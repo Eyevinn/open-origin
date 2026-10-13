@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -738,8 +739,9 @@ type recordingStates struct {
 	// dropped is fluxpackr_dropped_units_total per edge. Under its own lock,
 	// because the stages report drops from their own goroutines and not only
 	// from the sink's.
-	droppedMu sync.Mutex
-	dropped   map[monitor.Edge]int
+	droppedMu     sync.Mutex
+	dropped       map[monitor.Edge]int
+	droppedTracks map[monitor.Edge]map[api.TrackID]int
 }
 
 func (r *recordingStates) Dropped(edge monitor.Edge, n int) {
@@ -749,6 +751,28 @@ func (r *recordingStates) Dropped(edge monitor.Edge, n int) {
 		r.dropped = map[monitor.Edge]int{}
 	}
 	r.dropped[edge] += n
+}
+
+// DroppedOn records the track as well, so a test can say which track a stage
+// drop landed on (#768).
+func (r *recordingStates) DroppedOn(edge monitor.Edge, track api.TrackID, n int) {
+	r.Dropped(edge, n)
+	r.droppedMu.Lock()
+	defer r.droppedMu.Unlock()
+	if r.droppedTracks == nil {
+		r.droppedTracks = map[monitor.Edge]map[api.TrackID]int{}
+	}
+	if r.droppedTracks[edge] == nil {
+		r.droppedTracks[edge] = map[api.TrackID]int{}
+	}
+	r.droppedTracks[edge][track] += n
+}
+
+// droppedOnTracks is what was reported on one edge, per track.
+func (r *recordingStates) droppedOnTracks(edge monitor.Edge) map[api.TrackID]int {
+	r.droppedMu.Lock()
+	defer r.droppedMu.Unlock()
+	return maps.Clone(r.droppedTracks[edge])
 }
 
 // droppedOn is what was reported on one edge.
@@ -770,10 +794,8 @@ func (r *recordingStates) QueueDepth(monitor.Edge, int)                   {}
 func (r *recordingStates) Anchored(string, bool)                          {}
 func (r *recordingStates) PTSImplausible(api.TrackID, int64)              {}
 func (r *recordingStates) UnitsUnanchorable(api.TrackID, int64)           {}
-func (r *recordingStates) Reanchored(uint64)                              {}
+func (r *recordingStates) Reanchored(uint64, timing.ReanchorCause)        {}
 func (r *recordingStates) IngestClockSkew(api.TrackID, time.Duration)     {}
-func (r *recordingStates) IngestClockSkewPPM(api.TrackID, float64)        {}
-func (r *recordingStates) SkewWindowRestarted(api.TrackID)                {}
 func (r *recordingStates) FormatAdopted(api.TrackID, monitor.Adoption)    {}
 func (r *recordingStates) AVDrift(time.Duration)                          {}
 func (r *recordingStates) IngestJitter(string, time.Duration)             {}

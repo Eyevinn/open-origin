@@ -545,6 +545,8 @@ func (r *recordingReporter) Dropped(edge string, n int) {
 	r.drops[edge] += n
 }
 
+func (r *recordingReporter) DroppedOn(edge string, _ api.TrackID, n int) { r.Dropped(edge, n) }
+
 func (r *recordingReporter) QueueDepth(edge string, depth int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1360,7 +1362,7 @@ func startForwarding(t *testing.T, g *group, name string, sets *api.ParamSets) *
 	go func() {
 		defer close(f.done)
 		forwardLeg(t.Context(), leg{units: f.units, name: name, log: slog.New(slog.DiscardHandler)}, f.out,
-			report{to: g.reporter}, "", new(atomic.Int64), g.arbiter)
+			report{to: g.reporter}, "", new(atomic.Int64), g.arbiter, nil)
 	}()
 	return f
 }
@@ -1411,6 +1413,85 @@ func (f *forwarding) assertRestated(t *testing.T, what string, from []int64) {
 		}
 		if next := first + 1; next < len(forwarded) && forwarded[next].ParamSets != nil {
 			t.Errorf("%s %d: the restated sets rode on more than one unit", what, i+1)
+		}
+	}
+}
+
+// sendIDR is send with the video unit a random-access one.
+func (f *forwarding) sendIDR() {
+	unit := api.MediaUnit{TrackID: "v720", PTS: f.sent, ArrivalTS: f.g.clock.Now(), RandomAccess: true}
+	f.sent++
+	f.units <- unit
+	f.units <- api.MediaUnit{TrackID: "a128", ArrivalTS: unit.ArrivalTS}
+}
+
+// drain closes the leg and returns the video units it forwarded.
+func (f *forwarding) drain() []api.MediaUnit {
+	close(f.units)
+	<-f.done
+	close(f.out)
+	var forwarded []api.MediaUnit
+	for unit := range f.out {
+		if unit.TrackID == "v720" {
+			forwarded = append(forwarded, unit)
+		}
+	}
+	return forwarded
+}
+
+// TestASwitchBackOpensOnTheReturningLegsIDRCarryingItsSets is #825 through
+// forwardLeg: once the active is believed back, none of its P-frames is
+// forwarded; its IDR is, carrying the sets the channel has to hear again
+// (#605), and is the first unit the channel hears from it; and no unit the
+// standby delivers from that instant on is forwarded.
+func TestASwitchBackOpensOnTheReturningLegsIDRCarryingItsSets(t *testing.T) {
+	g := newColdGroup(t, SwitchBackPreferred, pair("v720", "a128")...)
+	g.deliver("main")
+	g.deliver("backup")
+	mainSets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68, 0xeb}}}
+	main := startForwarding(t, g, "main", mainSets)
+	backup := startForwarding(t, g, "backup",
+		&api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x4d}, {0x68, 0xee}}})
+	main.send()
+	backup.send()
+
+	g.arbiter.observed("main", api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()})
+	away := main.sent
+	for elapsed := time.Duration(0); elapsed < switchWindow+2*switchInterval; elapsed += switchInterval {
+		g.clock.Advance(switchInterval)
+		backup.send()
+		g.arbiter.observed("", api.SourceEvent{Kind: api.SourceHeartbeat, At: g.clock.Now()})
+		main.send()
+	}
+	if got := g.live(); got != "backup" || !g.returning() {
+		t.Fatalf("live leg is %s, pending switch-back %v: want the standby kept until the active's IDR",
+			got, g.returning())
+	}
+
+	g.clock.Advance(switchInterval)
+	idr := main.sent
+	main.sendIDR()
+	switched := backup.sent
+	backup.send()
+	g.clock.Advance(switchInterval)
+	main.send()
+	backup.send()
+
+	var back []api.MediaUnit
+	for _, unit := range main.drain() {
+		if unit.PTS >= away {
+			back = append(back, unit)
+		}
+	}
+	if len(back) == 0 || back[0].PTS != idr || !back[0].RandomAccess {
+		t.Fatalf("the active's first unit forwarded after the failover is %+v, want its IDR at PTS %d", back, idr)
+	}
+	if back[0].ParamSets != mainSets {
+		t.Error("the IDR the switch-back was made on does not carry the active's parameter sets")
+	}
+	for _, unit := range backup.drain() {
+		if unit.PTS >= switched {
+			t.Errorf("the standby's unit at PTS %d, delivered at or after the switch-back, was forwarded", unit.PTS)
 		}
 	}
 }

@@ -87,7 +87,7 @@ func TestEveryDrainPhaseRunsEvenWhenTheOneBeforeItOverran(t *testing.T) {
 		served:    served,
 	}
 
-	if err := drain.drain(); err != nil {
+	if err := drain.drain(nil); err != nil {
 		t.Errorf("an overrunning drain returned %v; the overrun is a log line and an exit status of "+
 			"zero, because a busy shutdown must not look like a crash to a supervisor (NFR-13)", err)
 	}
@@ -246,7 +246,7 @@ func TestADeclaredContributionDoorBindsAndSaysNobodyIsServingIt(t *testing.T) {
 		listeners: listeners,
 		served:    served,
 	}
-	if err := shutdown.drain(); err != nil {
+	if err := shutdown.drain(nil); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
 	released, err := net.Listen("tcp", addr)
@@ -311,7 +311,7 @@ func TestAnOverrunBehindAnOverrunIsStillReported(t *testing.T) {
 		listeners: listeners,
 		served:    served,
 	}
-	if err := shutdown.drain(); err != nil {
+	if err := shutdown.drain(nil); err != nil {
 		t.Errorf("a drain in which both listeners overran returned %v, want nil", err)
 	}
 
@@ -387,7 +387,7 @@ func TestADrainStopsTheChannelsAfterATransactionInFlight(t *testing.T) {
 	}
 
 	drained := make(chan error, 1)
-	go func() { drained <- node.supervision.drain() }()
+	go func() { drained <- node.supervision.drain(nil) }()
 	select {
 	case err := <-drained:
 		finish()
@@ -496,7 +496,7 @@ func TestAReloadQueuedBehindATransactionIsRefusedOnceTheDrainBegins(t *testing.T
 	time.Sleep(250 * time.Millisecond)
 
 	drained := make(chan error, 1)
-	go func() { drained <- node.supervision.drain() }()
+	go func() { drained <- node.supervision.drain(nil) }()
 	for deadline := time.Now().Add(10 * time.Second); node.supervision.readiness.Ready(); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			finish()

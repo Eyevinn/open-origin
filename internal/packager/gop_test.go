@@ -1951,6 +1951,10 @@ func aVideoIDRBehindTheHeldSampleEndsThePosition(t *testing.T, seam int, behind 
 		t.Errorf("the re-anchored run put %d units in the closed run's position and %d were counted "+
 			"dropped on %q, want all of them", newRun, got, StageEdge)
 	}
+	// On the video track's own series (#768).
+	if got := report.droppedTracks; len(got) != 1 || got["v720"] != newRun {
+		t.Errorf("the seam's drops were counted per track as %v, want all %d on v720", got, newRun)
+	}
 	body, complete := written.segment("v720", seamSeg)
 	if !complete {
 		t.Fatalf("video segment %d was never completed", seamSeg)
@@ -2645,9 +2649,8 @@ func specFor(t *testing.T, units []api.MediaUnit, track api.TrackID) TrackSpec {
 // half: 51 samples covering 489 600, a position running past its successor's
 // tfdt. Neither moved a position or a reading, so neither bought anything.
 //
-// An hour at 25 fps, because that is what owes the stage something: no slope is
-// published for the first timing.SlopeWarmUp units, and at 50 ppm one frame of
-// drift accrues every 20 000 frames after that.
+// An hour at 25 fps, because that is what owes the stage something: at 50 ppm
+// one frame of drift accrues every 20 000 frames.
 func TestADriftingClockGivesEveryPositionItsWholeContent(t *testing.T) {
 	for _, ppm := range []float64{+50, -50} {
 		t.Run(fmt.Sprintf("%+.0fppm", ppm), func(t *testing.T) { packageADriftingClock(t, ppm) })

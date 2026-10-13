@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.inputs.main.address.transport: an "ertmp" input is reached only through the node's listeners.rtmp door, which this document does not declare, so no encoder could ever reach it: add a listeners.rtmp block (#776)

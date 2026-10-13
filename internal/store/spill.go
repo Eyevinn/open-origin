@@ -614,6 +614,10 @@ func (s *Spill) EvictPartition(track api.TrackRef, partition int64) error {
 func (s *Spill) CommitOpenPacks(ctx context.Context) (int, error) {
 	var sealed atomic.Int64
 	done := make(chan struct{})
+	// stopped is the context's error at the early return, read only after done
+	// closes: a seal the deadline cut short must not answer nil whichever select
+	// case reports it (#779).
+	var stopped error
 	go func() {
 		defer close(done)
 		s.mu.Lock()
@@ -626,7 +630,8 @@ func (s *Spill) CommitOpenPacks(ctx context.Context) (int, error) {
 			keys = append(keys, key)
 		}
 		for _, key := range keys {
-			if ctx.Err() != nil {
+			if err := ctx.Err(); err != nil {
+				stopped = err
 				return
 			}
 			open := s.open[key]
@@ -646,6 +651,9 @@ func (s *Spill) CommitOpenPacks(ctx context.Context) (int, error) {
 
 	select {
 	case <-done:
+		if stopped != nil {
+			return int(sealed.Load()), fmt.Errorf("store: sealing the open packs in %s: %w", s.dir, stopped)
+		}
 		return int(sealed.Load()), nil
 	case <-ctx.Done():
 		return int(sealed.Load()), fmt.Errorf("store: sealing the open packs in %s: %w", s.dir, ctx.Err())
@@ -660,9 +668,20 @@ func (s *Spill) CommitOpenPacks(ctx context.Context) (int, error) {
 // pack of the partition before it is the open one, and its positions would be
 // in no tier once the ring let them go (#568). Sealed, they read back until the
 // window passes them.
-func (s *Spill) sealChannel(channel api.ChannelID) {
+//
+// stillRemoved is asked under s.mu, and a channel it answers false for is left
+// alone (#970). The caller read the removed set and let m.mu go before calling,
+// so a writer may have re-opened the channel since and opened a pack of its
+// own; sealing it would split its partition into two packs. Asked here, the
+// answer cannot go stale before the seal: a writer's Put needs s.mu, and
+// OpenWrite has taken the mark back before its writer can call one. Lock order
+// is s.mu then m.mu; nothing takes s.mu under m.mu (finishSweeps).
+func (s *Spill) sealChannel(channel api.ChannelID, stillRemoved func(api.ChannelID) bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !stillRemoved(channel) {
+		return
+	}
 	var keys []trackKey
 	for key := range s.open {
 		if key.channel == channel {

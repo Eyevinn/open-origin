@@ -1,8 +1,10 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -58,8 +60,30 @@ type Options struct {
 	// one the new generation removed (ReconcileStop) or one it no longer admits
 	// (ReconcileReject). It is called once the channel has stopped, so the
 	// composition root can drop what other packages hold under its id — the
-	// health store's series and the preview cell (#572). Optional.
+	// health store's series and the preview cell (#572). A channel whose stop
+	// the reapply's deadline cut is forgotten when its leftover pipeline ends,
+	// and that call runs with the hub's lock held (awaitLeftover, #771), so
+	// Forget must not call back into the Hub: it would deadlock. Optional.
 	Forget func(api.ChannelID)
+
+	// Release is told each channel whose pipeline ended in a failed or stopped
+	// lifecycle while it is still the set's channel under its id: a permanent
+	// defect, the restart-storm limit, a demotion, a source that closed. The
+	// channel stays configured, so what Forget drops — its health series, its
+	// preview — stays too; what Release is for is the store, which ages the
+	// channel's window, packs and quota share out one window later (#785,
+	// #568). A re-admitted pipeline's write session takes the mark back.
+	//
+	// It is not told a channel a reapply stops: a stop or a reject is Forget's,
+	// and a restart's replacement opens its own write session. Nor is it told
+	// while any pipeline under the id is still running, a leftover a reapply's
+	// deadline cut included: a mark the store acts on while something still
+	// writes there would seal a live writer's open pack (#586). Such a channel
+	// is released when the last leftover under its id ends. Nor is it told
+	// once Stop has closed the hub: the drain seals its own packs
+	// (releaseLocked). It runs with the hub's lock held, so it must not call
+	// back into the Hub. Optional.
+	Release func(api.ChannelID)
 }
 
 // Hub owns the running channel set.
@@ -70,11 +94,20 @@ type Hub struct {
 	describe func(config.ChannelConfig) []InputDescription
 	trace    func(TraceEvent)
 	forget   func(api.ChannelID)
+	release  func(api.ChannelID)
 
 	mu       sync.RWMutex
 	cfg      *config.Config
 	channels map[api.ChannelID]*Channel
 	order    []api.ChannelID
+
+	// leftovers are channels a reapply took out of the set whose stop its
+	// deadline cut: the pipeline was cancelled and has not ended, usually a
+	// stage blocked in a write to a stalled volume that cannot hear the
+	// cancellation. A leftover leaves the map when its pipeline ends. Stop
+	// waits for them beside the set, so a drain that says "drained" did not
+	// pass a pipeline still holding its goroutines and its open pack (#771).
+	leftovers map[*Channel]struct{}
 
 	// closed is set by Stop and never cleared. A hub that has stopped its
 	// channels installs no other: a Reconcile after it, or one still running
@@ -91,6 +124,11 @@ type Hub struct {
 	// betweenPutAndStart runs between put and Channel.Start, and is nil outside
 	// the test that puts a Stop there (#619).
 	betweenPutAndStart func()
+
+	// betweenLeftoverEndAndForget runs after a leftover's pipeline ended and
+	// before awaitLeftover decides whether to forget it, and is nil outside the
+	// test that re-installs the id there (#771).
+	betweenLeftoverEndAndForget func()
 }
 
 // New builds a hub over a configuration snapshot. No channel exists until Start:
@@ -109,15 +147,17 @@ func New(o Options) *Hub {
 		panic("hub: Options.Stages is required; a hub with no topology would supervise nothing")
 	}
 	return &Hub{
-		clk:      o.Clock,
-		logger:   o.Logger,
-		stages:   o.Stages,
-		describe: o.Describe,
-		trace:    o.Trace,
-		forget:   o.Forget,
-		cfg:      o.Config,
-		channels: make(map[api.ChannelID]*Channel),
-		lifetime: context.Background(),
+		clk:       o.Clock,
+		logger:    o.Logger,
+		stages:    o.Stages,
+		describe:  o.Describe,
+		trace:     o.Trace,
+		forget:    o.Forget,
+		release:   o.Release,
+		cfg:       o.Config,
+		channels:  make(map[api.ChannelID]*Channel),
+		leftovers: make(map[*Channel]struct{}),
+		lifetime:  context.Background(),
 	}
 }
 
@@ -164,7 +204,7 @@ func (h *Hub) startChannel(ctx context.Context, id api.ChannelID, chCfg config.C
 			rejection = &Rejection{Reason: "rejected", Detail: err.Error()}
 		}
 	}
-	h.installChannel(ctx, id, chCfg, rejection)
+	h.installChannel(ctx, id, chCfg, rejection, nil)
 }
 
 // installChannel carries out a decision already made about one channel: a nil
@@ -175,8 +215,12 @@ func (h *Hub) startChannel(ctx context.Context, id api.ChannelID, chCfg config.C
 // It runs no gate of its own. That is what lets the two callers differ in
 // exactly one thing — where the decision came from — while the channel that ends
 // up in h.channels is built the same way either way.
+//
+// A non-nil wait defers the admitted channel's Start to a goroutine that runs
+// wait first; the channel is in the set meanwhile, so a Stop or a later
+// reapply finds it there and stops it before it starts (#619, #971).
 func (h *Hub) installChannel(
-	ctx context.Context, id api.ChannelID, chCfg config.ChannelConfig, rejection *Rejection,
+	ctx context.Context, id api.ChannelID, chCfg config.ChannelConfig, rejection *Rejection, wait func(),
 ) {
 	h.mu.RLock()
 	policy := restartPolicyFrom(h.cfg.Node.Restart)
@@ -190,6 +234,7 @@ func (h *Hub) installChannel(
 		Inputs:  h.describeInputs(chCfg),
 		Restart: policy,
 		Trace:   h.trace,
+		onEnd:   h.channelEnded,
 	}
 
 	if rejection != nil {
@@ -209,6 +254,18 @@ func (h *Hub) installChannel(
 	if h.betweenPutAndStart != nil {
 		h.betweenPutAndStart()
 	}
+	if wait != nil {
+		go func() {
+			wait()
+			h.startInstalled(ctx, id, channel)
+		}()
+		return
+	}
+	h.startInstalled(ctx, id, channel)
+}
+
+// startInstalled starts a channel installChannel has put in the set.
+func (h *Hub) startInstalled(ctx context.Context, id api.ChannelID, channel *Channel) {
 	if !channel.Start(ctx) {
 		h.logger.Warn("channel not started: it was stopped for the drain before it started", "channel", id)
 		return
@@ -258,7 +315,10 @@ func (h *Hub) put(id api.ChannelID, channel *Channel) bool {
 func (h *Hub) remove(id api.ChannelID) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.removeLocked(id)
+}
 
+func (h *Hub) removeLocked(id api.ChannelID) {
 	delete(h.channels, id)
 	h.order = slices.DeleteFunc(h.order, func(known api.ChannelID) bool { return known == id })
 }
@@ -286,6 +346,10 @@ func (h *Hub) occupancyLocked() (running, used int) {
 // need fifty times the deadline to mean the same thing.
 //
 // It closes the hub: nothing is installed after it, whoever asks (#573).
+//
+// It waits under the same ctx for the leftovers, the pipelines a reapply's
+// deadline cut, and names each one that does not end in time: those were
+// cancelled already, so there is nothing to ask them, only the wait (#771).
 func (h *Hub) Stop(ctx context.Context) error {
 	h.mu.Lock()
 	h.closed = true
@@ -293,16 +357,29 @@ func (h *Hub) Stop(ctx context.Context) error {
 	for _, id := range h.order {
 		channels = append(channels, h.channels[id])
 	}
+	leftovers := make([]*Channel, 0, len(h.leftovers))
+	for channel := range h.leftovers {
+		leftovers = append(leftovers, channel)
+	}
 	h.mu.Unlock()
+	slices.SortFunc(leftovers, func(a, b *Channel) int { return cmp.Compare(a.id, b.id) })
 
-	failures := make([]error, len(channels))
+	stops := append(channels, leftovers...)
+	failures := make([]error, len(stops))
 	var wg sync.WaitGroup
-	for i, channel := range channels {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			failures[i] = channel.Stop(ctx)
-		}()
+	for i, channel := range stops {
+		if i < len(channels) {
+			wg.Go(func() { failures[i] = channel.Stop(ctx) })
+			continue
+		}
+		wg.Go(func() {
+			select {
+			case <-channel.ended():
+			case <-ctx.Done():
+				failures[i] = fmt.Errorf("hub: channel %s did not finish stopping: a reapply's stop of it "+
+					"was cut and its old pipeline is still running: %w", channel.id, ctx.Err())
+			}
+		})
 	}
 	wg.Wait()
 

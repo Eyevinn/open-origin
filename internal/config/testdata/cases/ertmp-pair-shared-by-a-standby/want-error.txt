@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.inputs.main.address.app: "live" is also the app of channels.news.inputs.backup, and both inputs take their stream key from listeners.rtmp.streamKeyRef, so every publish to either reaches channels.news.inputs.backup alone: give each its own app or its own streamKeyRef

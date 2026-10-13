@@ -1010,13 +1010,19 @@ type recordingReporter struct {
 	refused  []string
 	missed   []string
 	dropped  map[string]int
+
+	// droppedTracks is what was dropped per track, on the one edge this stage
+	// reports on (#768).
+	droppedTracks map[api.TrackID]int
 }
 
-func (r *recordingReporter) Dropped(edge string, n int) {
+func (r *recordingReporter) DroppedOn(edge string, track api.TrackID, n int) {
 	if r.dropped == nil {
 		r.dropped = map[string]int{}
+		r.droppedTracks = map[api.TrackID]int{}
 	}
 	r.dropped[edge] += n
+	r.droppedTracks[track] += n
 }
 
 func (r *recordingReporter) SegmentRefused(track api.TrackID, seg int64, _ error) {

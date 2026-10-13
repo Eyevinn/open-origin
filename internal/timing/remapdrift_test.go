@@ -8,21 +8,22 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
-// TestAPerTrackAnchorOnADriftingClockKeepsTheAudioWithItsVideo is #653. Both
-// tracks ride one encoder clock that runs off by ppm; fifty minutes into the
-// Interval the audio's timeline begins again at zero while the video's
+// TestAPerTrackAnchorOnADriftingClockCarriesTheClocksDrift is #653's residue,
+// accepted with drift correction's removal (ADR-0008's 2026-10-12 addendum).
+// Both tracks ride one encoder clock that runs off by ppm; fifty minutes into
+// the Interval the audio's timeline begins again at zero while the video's
 // continues — #233's shape, an audio feeder reconnecting — and the audio takes
 // a map of its own. Where it belongs is where the channel anchor puts its
 // original timestamp, which is where the video of the same instant is.
 //
-// The map used to restore the audio to the offset its track began the
-// Interval with. On a drifting clock a continuing unit no longer reads that:
-// it reads it plus the drift the clock has run since, and so does the video,
-// so the audio came back that far from its pictures — 150 ms early at +50 ppm,
-// 1.5 s either way at ±500 ppm, until the next channel re-anchor. It is held
-// to maxTrackAnchorAVSkew, the bound reanchorTrack itself keeps a re-mapped
-// track to.
-func TestAPerTrackAnchorOnADriftingClockKeepsTheAudioWithItsVideo(t *testing.T) {
+// The map restores the audio to the offset its track began the Interval with.
+// On a drifting clock a continuing unit no longer reads that: it reads it plus
+// the drift the clock has run since, and so does the video, so the audio comes
+// back that far from its pictures — 150 ms early at +50 ppm, 1.5 s either way
+// at ±500 ppm, until the next channel re-anchor. That and no more: it is held
+// to the clock's drift within maxTrackAnchorAVSkew, the bound reanchorTrack
+// itself keeps a re-mapped track to, and at 0 ppm to that bound alone.
+func TestAPerTrackAnchorOnADriftingClockCarriesTheClocksDrift(t *testing.T) {
 	const restartAt, after = 3000 * time.Second, 60 * time.Second
 	for _, ppm := range []float64{0, +50, +500, -500} {
 		rate := 1 + ppm/1e6
@@ -79,10 +80,10 @@ func TestAPerTrackAnchorOnADriftingClockKeepsTheAudioWithItsVideo(t *testing.T) 
 		if remapped == 0 {
 			t.Fatalf("%+.0f ppm: no audio after the restart was placed, so nothing was measured", ppm)
 		}
-		if worst.Abs() > maxTrackAnchorAVSkew {
-			t.Errorf("%+.0f ppm: the re-mapped audio sits %v from the video of the same instant, past %v; "+
-				"the clock had drifted %v since the anchor", ppm, worst, maxTrackAnchorAVSkew,
-				time.Duration(float64(restartAt)*ppm/1e6))
+		drifted := -time.Duration(float64(restartAt) * ppm / 1e6)
+		if (worst - drifted).Abs() > maxTrackAnchorAVSkew {
+			t.Errorf("%+.0f ppm: the re-mapped audio sits %v from the video of the same instant, want the %v "+
+				"the clock had drifted since the anchor, within %v", ppm, worst, drifted, maxTrackAnchorAVSkew)
 		}
 	}
 }

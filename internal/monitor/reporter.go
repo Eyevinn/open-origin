@@ -139,6 +139,20 @@ const (
 	// reported lost: its buffered units and the rest of any fragment a POST was
 	// delivering into it. The string is the door's.
 	EdgeCMAFIngest Edge = ingest.CMAFIngestEdge
+
+	// EdgeERTMPIngest is what an Enhanced RTMP publish had handed the branch
+	// and a stopping channel never forwarded: the tail of a batch a cancelled
+	// forward abandoned (#827). It is not ingest-demux, which A10 pages on,
+	// because a stop must never page. The string is the door's.
+	EdgeERTMPIngest Edge = ingest.ERTMPIngestEdge
+
+	// EdgeTSIngest is the same tail on the transport-stream doors, UDP, RTP
+	// and SRT, which share one demux path (#827): the access units a datagram
+	// had demuxed into and a stopping channel never forwarded. It also counts,
+	// under track="", each UDP or RTP datagram from an address the input's
+	// allowSources does not name (#826): the door's refusal, which belongs to
+	// no track and is no demux fault. The string is the doors'.
+	EdgeTSIngest Edge = ingest.TSIngestEdge
 )
 
 // AllEdges lists the edges in a stable order, so every edge gets a series whether
@@ -147,7 +161,18 @@ const (
 func AllEdges() []Edge {
 	return []Edge{
 		EdgeIngestDemux, EdgeDemuxTrunk, EdgeTimingReanchor,
-		EdgeTiming, EdgeSink, EdgePackager, EdgeCMAFIngest,
+		EdgeTiming, EdgeSink, EdgePackager, EdgeCMAFIngest, EdgeERTMPIngest, EdgeTSIngest,
+	}
+}
+
+// StageEdges are the edges one stage discards on, each counted per track (#768):
+// a stage holds the unit it drops, so it knows the track, and a count an
+// operator can turn into seconds needs that track's frame duration. Every other
+// edge is a transport's, counted in datagrams or packets that belong to no track,
+// and keeps one series with track="".
+func StageEdges() []Edge {
+	return []Edge{
+		EdgeTimingReanchor, EdgeTiming, EdgeSink, EdgePackager, EdgeCMAFIngest, EdgeERTMPIngest, EdgeTSIngest,
 	}
 }
 
@@ -239,8 +264,13 @@ type Reporter interface {
 	// (docs/runbook.md A25).
 	Anchored(source string, deterministic bool)
 
-	// Dropped reports units lost on an edge (ING-11, NFR-3).
+	// Dropped reports units lost on a transport edge (ING-11, NFR-3), which
+	// belong to no track and are counted under track="".
 	Dropped(edge Edge, n int)
+
+	// DroppedOn reports units one stage discarded on one of StageEdges, on the
+	// track they belonged to (#768).
+	DroppedOn(edge Edge, track api.TrackID, n int)
 
 	// QueueDepth reports how much an edge is currently holding.
 	QueueDepth(edge Edge, depth int)
@@ -267,29 +297,14 @@ type Reporter interface {
 	SegmentMissed(track api.TrackID, seg int64)
 
 	// Reanchored reports that the channel opened a new Interval under a broken
-	// anchor. The counter is what an operator reads to confirm a re-anchor
-	// happened, and how many times, without grepping the timeline for it.
-	Reanchored(intervalID uint64)
+	// anchor, and why as far as the anchoring stage could tell (#759). The
+	// counter is what an operator reads to confirm a re-anchor happened, and
+	// how many times, without grepping the timeline for it; the cause is what
+	// lets a rule read a rebind apart from an encoder restart.
+	Reanchored(intervalID uint64, cause timing.ReanchorCause)
 
 	// IngestClockSkew reports signed PTS-derived grid time minus arrival time.
 	IngestClockSkew(track api.TrackID, skew time.Duration)
-
-	// IngestClockSkewPPM reports the rate at which a track's source clock is
-	// running against this node's, in parts per million and signed, as the
-	// timing stage measures it over a bounded window of inter-frame steps
-	// (TIME-5). It is a slope where IngestClockSkew is a distance: the two
-	// answer different questions about the same pair of clocks, which is why
-	// the second one was added beside the first rather than replacing it.
-	IngestClockSkewPPM(track api.TrackID, ppm float64)
-
-	// SkewWindowRestarted reports that the timing stage's clock-skew estimator
-	// threw away a track's filter and its open slope window and began again from
-	// the current reading, for a reason that was not a re-anchor (#194). The
-	// window that follows one is a biased first window, so the count is what
-	// separates a slope measured in that regime from one measured out of it —
-	// which is a different question from how often the channel re-anchored, the
-	// reading Reanchored above already gives.
-	SkewWindowRestarted(track api.TrackID)
 
 	// AVDrift reports the absolute difference between reference audio and video
 	// PTS-grid-minus-arrival skew measured by the timing stage.
@@ -489,8 +504,11 @@ type channelHealth struct {
 	// dropped and depth are the per-edge NFR-3 evidence. Unlike the freshness
 	// map, both carry a zero for every declared edge from the moment a channel
 	// exists: "nothing has been dropped" is the assertion the trunk edge is there
-	// to make, and an absent series could not make it.
-	dropped map[Edge]int64
+	// to make, and an absent series could not make it. dropped is per track as
+	// well (#768): a transport edge holds one entry, under "", and a stage edge
+	// one per track the open Configuration declares, at zero until something is
+	// dropped (Open).
+	dropped map[Edge]map[api.TrackID]int64
 	depth   map[Edge]int64
 
 	// implausible and missed are per-track counters, absent until the first
@@ -506,15 +524,11 @@ type channelHealth struct {
 	missed       map[api.TrackID]int64
 
 	// reanchors is channel-scoped rather than per-track: a re-anchor is the
-	// channel's Interval boundary, not a fact about one rendition.
-	reanchors    int64
-	clockSkew    map[api.TrackID]time.Duration
-	clockSkewPPM map[api.TrackID]float64
+	// channel's Interval boundary, not a fact about one rendition. Per cause,
+	// every cause from zero (zeroCauses).
+	reanchors map[timing.ReanchorCause]int64
+	clockSkew map[api.TrackID]time.Duration
 
-	// skewRestarts is per track and absent until the track's first one, like
-	// refused and missed: a series that is zero everywhere says nothing an
-	// absent one does not.
-	skewRestarts map[api.TrackID]int64
 	avDrift      time.Duration
 	hasAVDrift   bool
 	ingestJitter map[string]time.Duration
@@ -548,7 +562,11 @@ type channelHealth struct {
 	// reasoning missing takes — while evictions follows refused and missed:
 	// absent until the first eviction, because a healthy track must not grow
 	// a zero series that buries the one that is actually losing segments.
-	resident  map[api.TrackID]int64
+	//
+	// resident is kept per Configuration and exported as the sum, because a
+	// reconfiguration that keeps a track's id leaves two namespaces under one
+	// {channel, track} for a window, each sweep reporting its own (#786).
+	resident  map[api.TrackID]map[api.ConfigID]int64
 	evictions map[api.TrackID]int64
 
 	// spillResident, packs and packsRefused are the disk tier's own three
@@ -558,8 +576,9 @@ type channelHealth struct {
 	// configured spill tier, and absent instead would be indistinguishable
 	// from no spill tier at all. The two counters follow evictions: absent
 	// until the first occurrence, so a fleet of healthy tracks does not bury
-	// the one whose volume is full.
-	spillResident map[api.TrackID]int64
+	// the one whose volume is full. spillResident is per Configuration for
+	// resident's reason.
+	spillResident map[api.TrackID]map[api.ConfigID]int64
 	packs         map[api.TrackID]int64
 	packsRefused  map[api.TrackID]int64
 
@@ -570,7 +589,7 @@ type channelHealth struct {
 
 	// declared is the tracks the Configuration this channel's stages last
 	// opened declares (Open). Released keeps a released namespace's store
-	// series for a track in it, because the live namespace reports under the
+	// counters for a track in it, because the live namespace reports under the
 	// same channel and track (#579).
 	declared []api.TrackID
 
@@ -629,14 +648,13 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 			segments:     map[api.TrackID]int64{},
 			refused:      map[api.TrackID]int64{},
 			missing:      map[api.TrackID]bool{},
-			dropped:      map[Edge]int64{},
+			dropped:      map[Edge]map[api.TrackID]int64{},
 			depth:        map[Edge]int64{},
 			implausible:  map[api.TrackID]int64{},
 			unanchorable: map[api.TrackID]int64{},
 			missed:       map[api.TrackID]int64{},
 			clockSkew:    map[api.TrackID]time.Duration{},
-			clockSkewPPM: map[api.TrackID]float64{},
-			skewRestarts: map[api.TrackID]int64{},
+			reanchors:    zeroCauses(),
 
 			ingestJitter:   map[string]time.Duration{},
 			inputActive:    map[string]bool{},
@@ -646,16 +664,19 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 			reordered:      map[string]int64{},
 			formatChanges:  map[api.TrackID]int64{},
 			adoptions:      map[api.TrackID]map[Adoption]int64{},
-			resident:       map[api.TrackID]int64{},
+			resident:       map[api.TrackID]map[api.ConfigID]int64{},
 			evictions:      map[api.TrackID]int64{},
 
-			spillResident:     map[api.TrackID]int64{},
+			spillResident:     map[api.TrackID]map[api.ConfigID]int64{},
 			packs:             map[api.TrackID]int64{},
 			packsRefused:      map[api.TrackID]int64{},
 			spillReadFailures: map[api.TrackID]int64{},
 		}
 		for _, edge := range AllEdges() {
-			channel.dropped[edge] = 0
+			channel.dropped[edge] = map[api.TrackID]int64{}
+			if !slices.Contains(StageEdges(), edge) {
+				channel.dropped[edge][""] = 0
+			}
 			channel.depth[edge] = 0
 		}
 		h.channels[id] = channel
@@ -674,24 +695,36 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 // the bound, so a track that can never produce again would hold its channel
 // unhealthy for the life of the process and page A5 for it.
 //
-// The channel-scoped readings (state, anchor, the SDT and EIT readout, the edge
-// counters) are not keyed by a track or an input and are left alone.
+// The channel-scoped readings (state, anchor, the SDT and EIT readout, the
+// transport edges' counters, every edge's depth) are not keyed by a track or an
+// input and are left alone. A stage edge's counters are, and get a zero for
+// each declared track (#768).
 func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string) Reporter {
 	reporter := h.Channel(id)
 	h.edit(id, func(c *channelHealth) {
 		c.declared = slices.Clone(tracks)
 		for _, series := range []map[api.TrackID]int64{
 			c.segments, c.refused, c.filled, c.implausible, c.unanchorable, c.missed,
-			c.skewRestarts, c.formatChanges, c.resident, c.evictions,
-			c.spillResident, c.packs, c.packsRefused, c.spillReadFailures,
+			c.formatChanges, c.evictions,
+			c.packs, c.packsRefused, c.spillReadFailures,
 		} {
 			retain(series, tracks)
 		}
+		retain(c.resident, tracks)
+		retain(c.spillResident, tracks)
 		retain(c.produced, tracks)
 		retain(c.missing, tracks)
 		retain(c.clockSkew, tracks)
-		retain(c.clockSkewPPM, tracks)
 		retain(c.adoptions, tracks)
+		// A stage edge's series is one per declared track, always (#768).
+		// track="" is kept: only ts-ingest has one, its allowlist drops, which
+		// are no track's and are not cut by a reopen (#826).
+		for _, edge := range StageEdges() {
+			retain(c.dropped[edge], append(slices.Clone(tracks), ""))
+			for _, track := range tracks {
+				c.dropped[edge][track] += 0
+			}
+		}
 
 		retain(c.reordered, inputs)
 		retain(c.ingestJitter, inputs)
@@ -794,10 +827,19 @@ func (r channelReporter) Anchored(source string, deterministic bool) {
 }
 
 func (r channelReporter) Dropped(edge Edge, n int) {
+	r.DroppedOn(edge, "", n)
+}
+
+func (r channelReporter) DroppedOn(edge Edge, track api.TrackID, n int) {
 	if n <= 0 {
 		return
 	}
-	r.edit(func(c *channelHealth) { c.dropped[edge] += int64(n) })
+	r.edit(func(c *channelHealth) {
+		if c.dropped[edge] == nil {
+			c.dropped[edge] = map[api.TrackID]int64{}
+		}
+		c.dropped[edge][track] += int64(n)
+	})
 }
 
 func (r channelReporter) QueueDepth(edge Edge, depth int) {
@@ -816,20 +858,30 @@ func (r channelReporter) SegmentMissed(track api.TrackID, _ int64) {
 	r.edit(func(c *channelHealth) { c.missed[track]++ })
 }
 
-func (r channelReporter) Reanchored(_ uint64) {
-	r.edit(func(c *channelHealth) { c.reanchors++ })
+// zeroCauses is a channel's re-anchor counts before its first: every cause
+// the stage names, at zero, so each is exported from the channel's first
+// scrape (MON-11).
+func zeroCauses() map[timing.ReanchorCause]int64 {
+	counts := map[timing.ReanchorCause]int64{}
+	for _, cause := range timing.ReanchorCauses() {
+		counts[cause] = 0
+	}
+	return counts
+}
+
+// Reanchored counts a re-anchor under its cause. One with none is the
+// anchoring stage's promise broken (#759), which the sink says as an ERROR
+// naming the channel and the track; it is counted under timeline, so the label
+// set stays the stage's (D4.5 on #955).
+func (r channelReporter) Reanchored(_ uint64, cause timing.ReanchorCause) {
+	if cause == "" {
+		cause = timing.CauseTimeline
+	}
+	r.edit(func(c *channelHealth) { c.reanchors[cause]++ })
 }
 
 func (r channelReporter) IngestClockSkew(track api.TrackID, skew time.Duration) {
 	r.edit(func(c *channelHealth) { c.clockSkew[track] = skew })
-}
-
-func (r channelReporter) IngestClockSkewPPM(track api.TrackID, ppm float64) {
-	r.edit(func(c *channelHealth) { c.clockSkewPPM[track] = ppm })
-}
-
-func (r channelReporter) SkewWindowRestarted(track api.TrackID) {
-	r.edit(func(c *channelHealth) { c.skewRestarts[track]++ })
 }
 
 func (r channelReporter) AVDrift(drift time.Duration) {
@@ -932,7 +984,24 @@ func (h *Health) PartitionEvicted(ref api.TrackRef, _ int64, segments int) {
 // track's ring currently holds nothing" is itself the fact worth a memory
 // graph seeing, not an absence of one.
 func (h *Health) Resident(ref api.TrackRef, segments int) {
-	h.editTrack(ref, func(c *channelHealth) { c.resident[ref.Track] = int64(segments) })
+	h.editTrack(ref, func(c *channelHealth) { setNamespace(c.resident, ref, int64(segments)) })
+}
+
+// setNamespace sets one namespace's figure of a per-Configuration gauge.
+func setNamespace(series map[api.TrackID]map[api.ConfigID]int64, ref api.TrackRef, value int64) {
+	if series[ref.Track] == nil {
+		series[ref.Track] = map[api.ConfigID]int64{}
+	}
+	series[ref.Track][ref.ConfigID] = value
+}
+
+// releaseNamespace deletes one namespace's figure, and the track's entry with
+// its last one: a track no namespace reports for has no series (#579).
+func releaseNamespace(series map[api.TrackID]map[api.ConfigID]int64, ref api.TrackRef) {
+	delete(series[ref.Track], ref.ConfigID)
+	if len(series[ref.Track]) == 0 {
+		delete(series, ref.Track)
+	}
 }
 
 // TimeShiftDepth records the depth this channel's retention arithmetic keeps
@@ -952,7 +1021,7 @@ func (h *Health) TimeShiftDepth(channel api.ChannelID, depth time.Duration) {
 // set rather than added: the store reports a total it already keeps, so
 // accumulating here would double-count every roll.
 func (h *Health) SpillResident(ref api.TrackRef, bytes int64) {
-	h.editTrack(ref, func(c *channelHealth) { c.spillResident[ref.Track] = bytes })
+	h.editTrack(ref, func(c *channelHealth) { setNamespace(c.spillResident, ref, bytes) })
 }
 
 // PackWritten records one committed pack. The byte count is not kept beside
@@ -979,17 +1048,21 @@ func (h *Health) SpillReadFailed(ref api.TrackRef) {
 }
 
 // Released drops the store's series for a track whose namespace the store has
-// forgotten (#579), unless the Configuration the channel last opened still
-// declares the track: its live namespace reports under the same channel and
-// track, so those series are still its. Until the release they stay, because
-// the ring still holds that namespace's segments and the series say so.
+// forgotten (#579). The two resident gauges lose that namespace's share, and go
+// with the track's last one (#786). The counters stay while the Configuration
+// the channel last opened still declares the track: its live namespace counts
+// under the same channel and track, so those series are still its. Until the
+// release they stay, because the ring still holds that namespace's segments
+// and the series say so.
 func (h *Health) Released(ref api.TrackRef) {
 	h.editTrack(ref, func(c *channelHealth) {
+		releaseNamespace(c.resident, ref)
+		releaseNamespace(c.spillResident, ref)
 		if slices.Contains(c.declared, ref.Track) {
 			return
 		}
 		for _, series := range []map[api.TrackID]int64{
-			c.resident, c.evictions, c.spillResident, c.packs, c.packsRefused, c.spillReadFailures,
+			c.evictions, c.packs, c.packsRefused, c.spillReadFailures,
 		} {
 			delete(series, ref.Track)
 		}

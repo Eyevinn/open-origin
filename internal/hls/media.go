@@ -282,25 +282,30 @@ type mediaRun struct {
 // beyond the handover belongs to it at all, and everything below the handover it
 // did not produce has been recorded missing, because a Configuration that ends
 // has no late segments left for the grace to protect (internal/packager's
-// closeMissingSpan). The per-track evidence in api.ManifestInput describes the
-// Configuration the projection landed on and nobody else, so it is spent on that
-// one alone.
+// closeMissingSpan) — up to the cell it closed in, and from its last completion
+// to the handover by the successor that opened there (internal/channel's
+// retiredTail, #721). The per-track evidence keyed by track alone — the
+// watermark, RetainedFrom — describes the Configuration the projection landed on
+// and nobody else, so it is spent on that one alone; the floors keyed by
+// Configuration are each span's own, spent as the next paragraph says.
 //
-// The retention floor is spent only when the Configuration in force is also the
-// oldest one actually listed, and that is not the same rule as the watermark's
-// beside it.
-// A floor raises the bottom of a run; applied to the newest of two runs it would
-// leave a hole in the middle of the document, and a media playlist has no way to
-// express one — the media sequence number of every segment after the hole would
-// stop being its grid position. Applying it to the document as a whole is worse:
-// a Configuration that started ten seconds ago reports a floor ten seconds back,
-// which is its own handover, so a document-wide floor would drop the previous
-// Configuration entirely and undo this change at every boundary. That is the same
-// clamp internal/dash's timeShiftBufferDepth makes and for the same reason. What
-// it costs is the case where a node has genuinely let go of the live
-// Configuration's own early positions within one window of its birth — a spill
-// volume that filled — where those positions are listed and 404 until the older
-// Configuration leaves the window.
+// The retention floor is a different rule from the watermark beside it: each
+// Configuration's own floor (api.ManifestInput.RetainedFromByConfig, #723) is
+// spent on the oldest run actually listed, whichever Configuration that is, and
+// on no other. A floor raises the bottom of a run; applied to the newest of two
+// runs it would leave a hole in the middle of the document, and a media playlist
+// has no way to express one — the media sequence number of every segment after
+// the hole would stop being its grid position. A floor that empties the oldest
+// run makes the next one the oldest listed, and that one's own floor is then
+// spent. Applying one floor to the document as a whole is worse: a Configuration
+// that started ten seconds ago reports a floor ten seconds back, which is its own
+// handover, so a document-wide floor would drop the retired Configuration
+// entirely and undo this change at every boundary. That is the same rule
+// internal/dash's timeShiftBufferDepth follows and for the same reason. What it
+// costs is the case where a node has genuinely let go of a newer Configuration's
+// own early positions while an older one is still listed — a spill volume that
+// filled within one window of a reconfiguration — where those positions are
+// listed and 404 until the older Configuration leaves the window.
 //
 // The sequence number is the first position listed. With nothing listed at all
 // there is no playlist to number (#338): mediaRuns returns no run, and
@@ -337,16 +342,17 @@ func mediaRuns(
 			listed.Last = config.Bound - 1
 		}
 
+		if len(runs) == 0 {
+			listed.First = timing.RetainedFrom(in, config, track, listed)
+		}
+
 		// The gaps are computed against the predictive edge and the run is then
 		// trimmed against them, in that order: a position is listed when it is
 		// known produced *or* known missing, and trimming needs to know which of
 		// the two a position at the top is. A span still open extends to this
 		// Configuration's own edge, which for a closed one is its handover.
-		gaps := timing.MissingSegments(in, config.ConfigID, config.Grid, judged, listed.Last)
+		gaps := timing.MissingSegments(in, config.ConfigID, config.Grid, judged, listed)
 		if config.Current {
-			if len(runs) == 0 {
-				listed.First = timing.RetainedFrom(in, track, listed)
-			}
 			listed.Last = timing.PackagedThrough(in, track, listed, gaps)
 		}
 		if listed.Count() == 0 {

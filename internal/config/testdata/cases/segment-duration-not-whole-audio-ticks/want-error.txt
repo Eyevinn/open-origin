@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.segmentDuration: a 2.1021s segment is 504504 ticks at timescale 240000, which is not a whole number of ticks at 48000 — that needs a multiple of 5 and it leaves 4 over — so a track counted at 48000 cannot end a segment where the grid does (TIME-2); use 2.002s

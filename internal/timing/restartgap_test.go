@@ -1,6 +1,8 @@
 package timing
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -51,6 +53,10 @@ type restartFixture struct {
 	// is the seam the live lane reproduced: the attempt bound admitted stream1
 	// and went on refusing stream0.
 	videoReturns bool
+
+	// resumeAt is the media time the second session's timestamps begin at,
+	// on a GOP start; zero begins them again at zero.
+	resumeAt time.Duration
 }
 
 func (f restartFixture) units() []api.MediaUnit {
@@ -63,13 +69,13 @@ func (f restartFixture) units() []api.MediaUnit {
 		step  int64
 		video bool
 	}
-	session := func(from, span time.Duration, tracks []track) {
+	session := func(from, span, at time.Duration, tracks []track) {
 		for _, tr := range tracks {
 			for pts := int64(0); pts < ticks(span); pts += tr.step {
 				all = append(all, api.MediaUnit{
 					TrackID: tr.id,
-					PTS:     pts,
-					DTS:     pts,
+					PTS:     ticks(at) + pts,
+					DTS:     ticks(at) + pts,
 					ArrivalTS: stageEpoch.Add(from +
 						time.Duration(pts)*time.Second/time.Duration(MPEG2TSTimescale)),
 					// Video is a random-access point once per 2 s segment;
@@ -82,12 +88,12 @@ func (f restartFixture) units() []api.MediaUnit {
 	video := track{"v720", videoStep, true}
 	audio := track{"a-main", audioStep, false}
 
-	session(0, f.before, []track{video, audio})
+	session(0, f.before, 0, []track{video, audio})
 	returning := []track{audio}
 	if f.videoReturns {
 		returning = []track{video, audio}
 	}
-	session(f.before+f.gap, f.after, returning)
+	session(f.before+f.gap, f.after, f.resumeAt, returning)
 
 	// Arrival order, stably.
 	for i := 1; i < len(all); i++ {
@@ -244,6 +250,205 @@ func TestAnEncoderRestartedInsideTheToleranceIsReanchored(t *testing.T) {
 			t.Errorf("before=%s gap=%s: the returning audio sits %s from its own arrival and %d/%d "+
 				"units were refused — it was placed on the anchor the restart abandoned",
 				c.before, c.gap, got.worstFromEdge, got.refusedVideo, got.refusedAudio)
+		}
+	}
+}
+
+// TestAnEncoderRestartedAFewFramesBehindItsRunIsReanchored is #755: an
+// encoder restarted a few frames behind the last unit placed, as ffmpeg 9
+// is when the live scenario starts it 0.5 s behind its reported out_time: the
+// node had received 0.37 s less than that, so the step back was 0.13 s, three
+// frames (ffmpeg 6.1.1's step back is the whole 0.5 s). Its run steps back for fewer
+// units than the Debounce a verdict needs, and then steps forward past the
+// old timeline's last timestamp, so the anchor decided it: a step back plus a
+// short outage is inside the tolerance, and the restart was placed on the
+// anchor it abandoned, its IDR behind media already placed and its GOPs off
+// the old boundaries, so the next positions went missing.
+func TestAnEncoderRestartedAFewFramesBehindItsRunIsReanchored(t *testing.T) {
+	const before = 3 * time.Second
+	// Off the old timeline's frames as well as on them: ffmpeg 9's replay
+	// stepped forward past the last unit placed by 2490 ticks, not a frame.
+	for _, c := range []struct {
+		frames int
+		off    time.Duration
+	}{{2, 0}, {4, 0}, {7, 0}, {3, 12 * time.Millisecond}} {
+		frames := c.frames
+		back := time.Duration(frames)*40*time.Millisecond + c.off
+		got := restartFixture{before: before, gap: 100 * time.Millisecond, after: 6 * time.Second,
+			videoReturns: true, resumeAt: before - back}.run(t)
+		if got.boundaries != 1 {
+			t.Errorf("begun %d frames before the first run's end: the restarted timeline opened %d "+
+				"Intervals, want 1 — an encoder begun again on a GOP start behind what was placed is a "+
+				"re-anchor", frames, got.boundaries)
+		}
+		if got.refusedVideo != 0 || got.refusedAudio != 0 {
+			t.Errorf("begun %d frames before the first run's end: %d/%d units were refused — the restart "+
+				"was placed on the anchor it abandoned", frames, got.refusedVideo, got.refusedAudio)
+		}
+	}
+}
+
+// TestAnEncoderRestartedOnTheWallClockContinuesOnItsAnchor is the third way a
+// restart can move a timeline: forward, by the outage, as an encoder whose
+// timestamps follow the wall clock begins again where the clock now is. Its
+// step is the outage: inside the tolerance it is a continuation on the step
+// alone, and past it the anchor in force still places each unit where its
+// arrival says, so nothing is held either way. The run continues on the same
+// anchor, opens no Interval, and the outage's positions are any input loss's
+// (developer-guide §8.16).
+func TestAnEncoderRestartedOnTheWallClockContinuesOnItsAnchor(t *testing.T) {
+	for _, gap := range []time.Duration{
+		100 * time.Millisecond, 3 * time.Second, 10 * time.Second, 60 * time.Second,
+	} {
+		const before = 20 * time.Second
+		got := restartFixture{before: before, gap: gap, after: 10 * time.Second,
+			videoReturns: true, resumeAt: before + gap}.run(t)
+		if got.boundaries != 0 {
+			t.Errorf("a %s outage on the wall clock opened %d Intervals, want 0 — a timeline that "+
+				"ran on with the clock has not moved the anchor", gap, got.boundaries)
+		}
+		if got.refusedVideo != 0 || got.refusedAudio != 0 || got.placed != got.sent {
+			t.Errorf("a %s outage on the wall clock: %d/%d units refused and %d of %d audio placed, "+
+				"want every unit placed", gap, got.refusedVideo, got.refusedAudio, got.placed, got.sent)
+		}
+		if got.worstFromEdge >= 2*time.Second {
+			t.Errorf("a %s outage on the wall clock: the returning audio sits %s from its own arrival, "+
+				"a whole segment or more", gap, got.worstFromEdge)
+		}
+	}
+}
+
+// TestARepeatedIDRIsNotARestart is the other side of
+// TestAnEncoderRestartedAFewFramesBehindItsRunIsReanchored: an IDR delivered
+// again, on the decode time it was placed at or one frame behind the last
+// unit placed, with the original timeline carrying on after it. It begins on
+// a GOP start behind what was placed, as a restart does, but the unit after
+// it continues the last unit placed: it opens no Interval, nothing but the
+// repeat is refused, and every original unit stays on the anchor.
+func TestARepeatedIDRIsNotARestart(t *testing.T) {
+	const at = 1500 // a GOP start: skewedVideoUnits' GOP is 50
+	for _, c := range []struct {
+		name  string
+		after int // the repeat follows units[after]
+	}{
+		{"on-its-own-decode-time", at},
+		{"one-frame-behind", at + 1},
+	} {
+		for _, paced := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/paced=%t", c.name, paced), func(t *testing.T) {
+				units := skewedVideoUnits(3000, 0)
+				if !units[at].RandomAccess {
+					t.Fatal("the repeated unit is not an IDR")
+				}
+				again := units[at]
+				again.ArrivalTS = units[c.after].ArrivalTS
+				again.Payload = []byte{1}
+				feed := append(slices.Clone(units[:c.after+1]), again)
+				feed = append(feed, units[c.after+1:]...)
+
+				report := &recordingReporter{}
+				options := videoOnly()
+				options.PaceToArrival = paced
+				options.Classification = issue233Policy()
+				options.Report = report
+				placed := runStage(t, feed, options)
+
+				var anchor *Anchor
+				originals := 0
+				for _, p := range placed {
+					if p.Boundary && p.Unit.DTS > units[0].DTS {
+						t.Errorf("a boundary opened at DTS %d: a repeated IDR is not a restart", p.Unit.DTS)
+					}
+					if len(p.Unit.Payload) == 1 {
+						continue
+					}
+					originals++
+					if anchor == nil {
+						anchor = &p.Anchor
+					} else if p.Anchor != *anchor {
+						t.Fatalf("the unit at DTS %d is on anchor %+v, not the channel's %+v",
+							p.Unit.DTS, p.Anchor, *anchor)
+					}
+				}
+				if originals != len(units) {
+					t.Errorf("%d of the feed's %d original units were placed, want all", originals, len(units))
+				}
+				if refused := len(report.implausible) + len(report.unanchorable); refused > 1 {
+					t.Errorf("%d units refused, want at most the repeat", refused)
+				}
+			})
+		}
+	}
+}
+
+// TestARedeliveredSpanKeepsEveryOriginalUnitWhereItWas is the probe delta 6
+// asked for (#955): a span of frames shorter than a GOP delivered again, as one
+// burst, beginning on an IDR and ending at the last unit placed, with the
+// original timeline carrying on after it. By its decode times it is an encoder
+// restarted that many frames behind with no outage, the shape
+// TestAnEncoderRestartedAFewFramesBehindItsRunIsReanchored re-anchors: each unit
+// of the span is its predecessor's next frame, and so is the first original
+// after it, so holdingRestart (#755) holds it as a restart and it may open an
+// Interval. What it must not do is move or lose the original timeline: the new
+// anchor snaps to the same grid boundary the old one placed the IDR on, so
+// every original unit is placed, at the grid time it had, and nothing is
+// refused. The span's own units are handed on again, as without #755.
+func TestARedeliveredSpanKeepsEveryOriginalUnitWhereItWas(t *testing.T) {
+	const at = 1500 // a GOP start: skewedVideoUnits' GOP is 50
+	for _, span := range []int{2, 5, 8, 20} {
+		for _, paced := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d-frames/paced=%t", span, paced), func(t *testing.T) {
+				units := skewedVideoUnits(3000, 0)
+				if !units[at].RandomAccess {
+					t.Fatal("the span does not begin on an IDR")
+				}
+				last := at + span - 1 // the last unit placed before the span arrives again
+				feed := slices.Clone(units[:last+1])
+				for _, unit := range units[at : last+1] {
+					unit.ArrivalTS = units[last].ArrivalTS
+					unit.Payload = []byte{1}
+					feed = append(feed, unit)
+				}
+				feed = append(feed, units[last+1:]...)
+
+				report := &recordingReporter{}
+				options := videoOnly()
+				options.PaceToArrival = paced
+				options.Classification = issue233Policy()
+				options.Report = report
+				placed := runStage(t, feed, options)
+
+				var first *GridUnit
+				originals, again, boundaries, moved := 0, 0, 0, 0
+				for _, p := range placed {
+					if p.Boundary && p.Unit.DTS > units[0].DTS {
+						boundaries++
+					}
+					if len(p.Unit.Payload) == 1 {
+						again++
+						continue
+					}
+					originals++
+					if first == nil {
+						first = &p
+					}
+					offset := p.Anchor.GridTime(p.Grid, p.Unit.PTS, MPEG2TSTimescale) - p.Unit.PTS
+					if offset != first.Anchor.GridTime(first.Grid, first.Unit.PTS, MPEG2TSTimescale)-first.Unit.PTS {
+						moved++
+					}
+				}
+				refused := len(report.implausible) + len(report.unanchorable)
+				t.Logf("span %d: %d boundaries, %d originals placed (%d moved), %d of the span placed again, %d refused",
+					span, boundaries, originals, moved, again, refused)
+				if originals != len(units) || moved != 0 {
+					t.Errorf("%d of the feed's %d original units were placed and %d of them moved, want "+
+						"all placed and none moved", originals, len(units), moved)
+				}
+				if refused != 0 || boundaries > 1 {
+					t.Errorf("%d units refused and %d Intervals opened, want none and at most one",
+						refused, boundaries)
+				}
+			})
 		}
 	}
 }

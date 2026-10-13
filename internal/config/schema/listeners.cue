@@ -351,6 +351,13 @@ package schema
 	// reload, and there is no field for it (#455). The streaming doors, SRT and
 	// RTMP, allow one second's worth at once. The rate itself is read at bind
 	// and takes effect on restart (#494); only that burst follows a reload.
+	//
+	// Size it per door against the encoder's peak rate (#794). A source over its
+	// bucket is cut, not slowed, and a TCP door (RTMP, CMAF-Ingest) receives a
+	// network pause's backlog at once. As a multiple k of the peak: on RTMP
+	// k ≥ 1 + the longest pause to ride out, in seconds; on CMAF-Ingest
+	// k ≥ the pause ÷ segmentDuration; on SRT, which never bursts, about 1.1.
+	// A cut encoder usually exits rather than reconnecting.
 	bytesPerSecond: int & >=0 | *0
 }
 
@@ -443,6 +450,12 @@ package schema
 	// multi-tenant node wants. Unlike the rest of this door it is resolved
 	// again for every applied generation, so a reload applies a changed one
 	// (#456).
+	//
+	// Every input that takes this key holds the routing pair (its app, this
+	// key), and the door routes a publish to the first input holding it. So
+	// two inputs on it need an app each: two that share one, across channels
+	// or as a channel's active and standby, are refused (#733). Give each its
+	// own app or its own streamKeyRef.
 	streamKeyRef?: #SecretRef
 
 	// readTimeout is "0s" and the loader refuses any other value (#285). A TCP

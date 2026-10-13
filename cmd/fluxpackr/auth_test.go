@@ -40,9 +40,9 @@ listeners: control: {
 	}
 }
 
-// TestServeRefusesATokenReferenceItCannotResolve: the reference is named, the
-// value is not — there is no value, which is the point of naming the reference
-// rather than carrying one (OPS-5).
+// TestServeRefusesATokenReferenceItCannotResolve: the token is named, the
+// variable is not — an unset variable's name may be the token itself, pasted
+// where the field wants a name (OPS-5, #799).
 func TestServeRefusesATokenReferenceItCannotResolve(t *testing.T) {
 	path := writeConfig(t, `
 listeners: control: {
@@ -60,8 +60,8 @@ listeners: control: {
 	if code == exitOK {
 		t.Fatalf("serve exited %d with an unresolvable token reference; it must refuse", code)
 	}
-	if !strings.Contains(stderr, "env:FLUXPACKR_TEST_UNSET_CONTROL_TOKEN") {
-		t.Errorf("the refusal does not name the reference:\n%s", stderr)
+	if !strings.Contains(stderr, "the control token") || strings.Contains(stderr, "FLUXPACKR_TEST_UNSET_CONTROL_TOKEN") {
+		t.Errorf("the refusal does not name the control token, or names the unset variable:\n%s", stderr)
 	}
 }
 

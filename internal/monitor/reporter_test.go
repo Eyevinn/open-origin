@@ -358,22 +358,57 @@ func TestASegmentMissedByDeadlineIsCountedPerTrack(t *testing.T) {
 
 // TestAReanchorMovesTheChannelScopedCounter: a re-anchor is the channel's
 // Interval boundary rather than a fact about one rendition, so the counter it
-// moves carries no track label.
+// moves carries no track label. It carries the cause (#759), every cause is
+// exported from zero, and a re-anchor moves only its own.
 func TestAReanchorMovesTheChannelScopedCounter(t *testing.T) {
 	clock := timing.NewScriptedClock(healthEpoch)
 	health := NewHealth(clock)
 
 	reporter := health.Channel("ch-a")
-	if exported := scrape(t, health); !strings.Contains(exported, `fluxpackr_reanchors_total{channel="ch-a"} 0`) {
-		t.Errorf("a channel that has never re-anchored has no series:\n%s", exported)
+	exported := scrape(t, health)
+	for _, cause := range timing.ReanchorCauses() {
+		series := `fluxpackr_reanchors_total{cause="` + string(cause) + `",channel="ch-a"} 0`
+		if !strings.Contains(exported, series) {
+			t.Errorf("a channel that has never re-anchored does not export %s:\n%s", series, exported)
+		}
+	}
+	if strings.Contains(exported, `cause="unknown"`) {
+		t.Errorf("a channel exports cause=\"unknown\" before any re-anchor reached it with no cause:\n%s", exported)
 	}
 
-	reporter.Reanchored(2)
-	reporter.Reanchored(3)
+	reporter.Reanchored(2, timing.CauseRebind)
+	reporter.Reanchored(3, timing.CauseRebind)
+	reporter.Reanchored(4, timing.CauseTimeline)
+
+	exported = scrape(t, health)
+	for series, want := range map[string]string{
+		`fluxpackr_reanchors_total{cause="rebind",channel="ch-a"}`:   "2",
+		`fluxpackr_reanchors_total{cause="timeline",channel="ch-a"}`: "1",
+	} {
+		if !strings.Contains(exported, series+" "+want) {
+			t.Errorf("want %s %s:\n%s", series, want, exported)
+		}
+	}
+}
+
+// TestAReanchorWithNoCauseIsCountedAsTimeline is D4.5 on #955: the stage stamps
+// a cause on every boundary it opens, so one that arrives with none is that
+// promise broken, and the sink says so as an ERROR naming the channel and the
+// track (TestACauselessReanchorIsSaidAsAnErrorAndCountedAsTimeline). The
+// counter keeps its closed label set: it counts it under timeline, every
+// corroborated break that is not a rebind, and no cause="unknown" appears.
+func TestAReanchorWithNoCauseIsCountedAsTimeline(t *testing.T) {
+	health := NewHealth(timing.NewScriptedClock(healthEpoch))
+	health.Channel("ch-a").Reanchored(2, "")
 
 	exported := scrape(t, health)
-	if !strings.Contains(exported, `fluxpackr_reanchors_total{channel="ch-a"} 2`) {
-		t.Errorf("the re-anchor counter did not move:\n%s", exported)
+	if want := `fluxpackr_reanchors_total{cause="timeline",channel="ch-a"} 1`; !strings.Contains(exported, want) {
+		t.Errorf("a re-anchor with no cause: want %s:\n%s", want, exported)
+	}
+	for _, label := range []string{`cause="unknown"`, `cause=""`} {
+		if strings.Contains(exported, label) {
+			t.Errorf("a re-anchor with no cause exported %s:\n%s", label, exported)
+		}
 	}
 }
 
@@ -382,9 +417,6 @@ func TestTimingAndFormatHealthAreExportedAtTheirOwningScopes(t *testing.T) {
 	reporter := health.Channel("ch-a")
 
 	reporter.IngestClockSkew("v720", 125*time.Millisecond)
-	// The slope beside the distance (TIME-5): a source clock 50 ppm fast, which
-	// the seconds gauge above cannot express and which no rescaling of it is.
-	reporter.IngestClockSkewPPM("v720", 50)
 	reporter.AVDrift(42 * time.Millisecond)
 	reporter.IngestJitter("hi", 7*time.Millisecond)
 	reporter.Reordered("hi", 3)
@@ -393,7 +425,6 @@ func TestTimingAndFormatHealthAreExportedAtTheirOwningScopes(t *testing.T) {
 	exported := scrape(t, health)
 	wants := []string{
 		`fluxpackr_ingest_clock_skew_seconds{channel="ch-a",track="v720"} 0.125`,
-		`fluxpackr_ingest_clock_skew_ppm{channel="ch-a",track="v720"} 50`,
 		`fluxpackr_av_drift_seconds{channel="ch-a"} 0.042`,
 		`fluxpackr_ingest_jitter_seconds{channel="ch-a",input="hi"} 0.007`,
 		`fluxpackr_ingest_reordered_packets_total{channel="ch-a",input="hi"} 3`,
@@ -466,38 +497,4 @@ func labelledGauge(t *testing.T, health *Health, name, label string) float64 {
 	}
 	t.Fatalf("no %s series with %s", name, label)
 	return 0
-}
-
-// TestASkewWindowRestartIsExportedPerTrackAndOnlyOnceItHappens is #194's
-// counter read where an operator reads it.
-//
-// Per track, because the estimator is per track and a ladder has several video
-// ones; and absent until the first restart, like refused and missed — a
-// series that is zero on every track of every channel says nothing its absence
-// does not. What makes it worth exporting at all is that the window after a
-// restart is a biased first window and nobody yet knows what rate a real feed
-// produces: a published fluxpackr_ingest_clock_skew_ppm within a window of an
-// increment here is provisional.
-func TestASkewWindowRestartIsExportedPerTrackAndOnlyOnceItHappens(t *testing.T) {
-	health := NewHealth(timing.NewScriptedClock(healthEpoch))
-	reporter := health.Channel("ch-a")
-
-	if exported := scrape(t, health); strings.Contains(
-		exported, "fluxpackr_ingest_clock_skew_restarts_total") {
-		t.Errorf("a track whose estimator has never restarted carries a series:\n%s", exported)
-	}
-
-	reporter.SkewWindowRestarted("v720")
-	reporter.SkewWindowRestarted("v720")
-	reporter.SkewWindowRestarted("v1080")
-
-	exported := scrape(t, health)
-	for _, want := range []string{
-		`fluxpackr_ingest_clock_skew_restarts_total{channel="ch-a",track="v720"} 2`,
-		`fluxpackr_ingest_clock_skew_restarts_total{channel="ch-a",track="v1080"} 1`,
-	} {
-		if !strings.Contains(exported, want) {
-			t.Errorf("missing %q:\n%s", want, exported)
-		}
-	}
 }

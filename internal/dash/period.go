@@ -56,99 +56,59 @@ type periodSpan struct {
 	// the document would stop shortening for the Configuration whose handover
 	// it was the moment its predecessor was dropped.
 	takeover bool
+
+	// floored reports that this Period's own retention floor raises its run
+	// (#723): the Period in force, and every Period from the oldest up to the
+	// first one its floor leaves anything in (heldFrom). A floor spent on a
+	// Period between two others could empty it, and #316's gate would then
+	// take it out of the middle of timeline.mpd, which a dynamic MPD may not
+	// do; its positions under the floor stay listed instead, the cost
+	// internal/hls pays for the same reason.
+	floored bool
+
+	// held marks the oldest Period its own namespace still holds anything of
+	// (heldFrom), computed once with floored: timeShiftBufferDepth measures from
+	// it.
+	held bool
 }
 
 // periods projects the document's Periods from the events, oldest first, ending
-// on the Configuration in force at the view instant.
+// on the Configuration in force at the view instant: timing.Listed, the one
+// rule internal/output reads retention floors by too.
 //
 // The oldest Configuration in the log takes over at the grid origin rather than
-// at its own first content: there is no earlier numbering for it to hand over
-// from, so it owns the grid from the epoch — which is what every document in
-// this tree said before a second Configuration existed, and why a
-// single-Configuration channel renders byte-identically to how it did.
-//
-// It is the oldest in the *log* and not the oldest in the *document*. A
-// Period's @start must not move between two updates of a dynamic MPD, and
-// deriving it from the rendered set would move cfg-2's start from its handover
-// to the origin on the update that drops cfg-1 — the same in-place mutation
-// this file exists to stop, one Period along.
+// at its own first content, which is what every document in this tree said
+// before a second Configuration existed, and why a single-Configuration channel
+// renders byte-identically to how it did. It is the oldest in the *log* and not
+// the oldest in the *document*: deriving it from the rendered set would move
+// cfg-2's start from its handover to the origin on the update that drops cfg-1,
+// an in-place mutation of a Period a client already has.
 func periods(in api.ManifestInput, lock api.TimingLock, now time.Time) []periodSpan {
-	chain := timing.ConfigChain(in, lock, now)
-	spans := make([]periodSpan, 0, len(chain))
-	for i, span := range chain {
-		spans = append(spans, periodSpan{
-			ConfigSpan: span, start: span.Handover, takeover: i > 0,
-		})
+	listed := timing.Listed(in, lock, now)
+	spans := make([]periodSpan, 0, len(listed))
+	for _, span := range listed {
+		spans = append(spans, periodSpan{ConfigSpan: span.ConfigSpan, start: span.Start, takeover: span.Takeover})
 	}
 	if len(spans) > 0 {
-		spans[0].start = 0
-		spans = inWindow(in, handovers(describable(spans)))
-	}
-	if len(spans) == 0 {
-		// api.TimingLockAt already refused a projection with no Configuration at
-		// all, so an empty list here means every row the loop saw was one it
-		// could not describe. The Configuration in force still has to be
-		// described, and describing it from the lock is exactly what this
-		// renderer did before there were Periods — so the floor of this change
-		// is the behaviour it replaces rather than a document with no Period in
-		// it, which is one a player retries forever.
-		return []periodSpan{{ConfigSpan: timing.ConfigSpan{
-			ConfigID: lock.ConfigID,
-			Grid:     in.Grid,
-			Inits:    in.Inits,
-			Bound:    timing.OpenBound,
-			Current:  true,
-		}}}
-	}
-	return spans
-}
-
-// describable drops a closed Period whose Configuration left no inits behind.
-// An AdaptationSet is what a Period is made of, so a Period with no track to
-// describe is not a shorter document but an invalid one — and the row that has
-// no inits is the row a renderer could not have rendered anyway.
-func describable(spans []periodSpan) []periodSpan {
-	kept := make([]periodSpan, 0, len(spans))
-	for _, span := range spans {
-		if !span.Current && len(span.Inits) == 0 {
-			continue
+		held := heldFrom(in, spans)
+		for i := range spans[:held+1] {
+			spans[i].floored = true
 		}
-		kept = append(kept, span)
-	}
-	return kept
-}
-
-// handovers is timing.FillBounds over start rather than Handover, because the
-// extent of a Period is carried by its successor's @start: the Periods kept
-// have strictly increasing starts, and each bound is the start of the one that
-// actually follows it in the document. The walk is backwards for the shared
-// function's reason — a forward walk would leave the Period before a dropped
-// one bounded at a start no longer in the document.
-func handovers(spans []periodSpan) []periodSpan {
-	return timing.FillBounds(spans,
-		func(s periodSpan) int64 { return s.start },
-		func(s periodSpan) api.GridConfig { return s.Grid },
-		func(s periodSpan, bound int64) periodSpan { s.Bound = bound; return s })
-}
-
-// inWindow drops the Periods that have left the advertised window, which is what
-// keeps the document bounded: a Period leaves when the position it hands over at
-// is no longer in the window, because every position it owns is below that one.
-//
-// The live Period is never dropped, and not by a special case: it is the one
-// Period with no handover above it, so there is no position for the window to
-// have passed. A channel with nothing listed still has to serve a manifest a
-// client reloads.
-func inWindow(in api.ManifestInput, spans []periodSpan) []periodSpan {
-	if in.Window.From.IsZero() {
+		spans[held].held = true
 		return spans
 	}
-	kept := make([]periodSpan, 0, len(spans))
-	for _, span := range spans {
-		if span.Bounded() && span.Bound <= timing.SegmentAt(span.Grid, in.Window.From) {
-			continue
-		}
-		kept = append(kept, span)
-	}
-	return kept
+	// api.TimingLockAt already refused a projection with no Configuration at
+	// all, so an empty list here means every row the chain saw was one it
+	// could not describe. The Configuration in force still has to be
+	// described, and describing it from the lock is exactly what this renderer
+	// did before there were Periods — so the floor of this change is the
+	// behaviour it replaces rather than a document with no Period in it, which
+	// is one a player retries forever.
+	return []periodSpan{{ConfigSpan: timing.ConfigSpan{
+		ConfigID: lock.ConfigID,
+		Grid:     in.Grid,
+		Inits:    in.Inits,
+		Bound:    timing.OpenBound,
+		Current:  true,
+	}}}
 }

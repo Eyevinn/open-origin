@@ -383,6 +383,10 @@ func TestEveryUnitAnUnpackageableEpochDropsIsCounted(t *testing.T) {
 		t.Errorf("an unpackageable epoch and the %d units of its track after it were dropped, and %d "+
 			"were counted on %q, want %d", quarantined, got, monitor.EdgeSink, want)
 	}
+	// On the quarantined track's own series and no other (#768).
+	if got := states.droppedOnTracks(monitor.EdgeSink); len(got) != 1 || got["a-main"] != 1+quarantined {
+		t.Errorf("the sink's drops landed on %v, want all %d on a-main", got, 1+quarantined)
+	}
 }
 
 // TestTheOldConfigurationClosesAsAReconfigurationNotAStop: ADR-0004's

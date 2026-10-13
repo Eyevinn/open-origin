@@ -6,6 +6,7 @@
 // to come from the document, and the loader's all-or-nothing rule means asking
 // for it asks for the whole declaration: this is the refusal that says so,
 // naming the field and the two ways out.
+listeners: cmafIngest: {host: "127.0.0.1", port: 9000}
 channels: news: {
 	anchorSource: "cmaf-ingest-tfdt"
 	inputs: contribution: {

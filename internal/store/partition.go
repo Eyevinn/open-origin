@@ -519,6 +519,14 @@ func (m *Memory) Forget(channel api.ChannelID) {
 	m.removed[channel] = struct{}{}
 }
 
+// isRemoved reports whether channel is still marked, under m.mu.
+func (m *Memory) isRemoved(channel api.ChannelID) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, removed := m.removed[channel]
+	return removed
+}
+
 // SweepRemoved sweeps every namespace of a forgotten channel at the node
 // clock's position, and releases each one the window has left entirely (#568).
 //
@@ -545,8 +553,11 @@ func (m *Memory) SweepRemoved(now time.Time) {
 			holding[key.channel] = struct{}{}
 		}
 		m.mu.Unlock()
+		if m.afterRemovedCopy != nil {
+			m.afterRemovedCopy()
+		}
 		for _, channel := range removed {
-			m.durable.sealChannel(channel)
+			m.durable.sealChannel(channel, m.isRemoved)
 		}
 		m.durable.dropIdleKept(now, func(channel api.ChannelID) bool {
 			_, holds := holding[channel]

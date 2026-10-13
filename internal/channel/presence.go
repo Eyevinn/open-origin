@@ -584,6 +584,12 @@ func (w stallWatch) Dropped(edge monitor.Edge, n int) {
 	}
 }
 
+func (w stallWatch) DroppedOn(edge monitor.Edge, track api.TrackID, n int) {
+	if w.report != nil {
+		w.report.DroppedOn(edge, track, n)
+	}
+}
+
 func (w stallWatch) SegmentMissed(track api.TrackID, seg int64) {
 	if w.report != nil {
 		w.report.SegmentMissed(track, seg)

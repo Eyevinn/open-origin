@@ -715,3 +715,25 @@ func TestSealingStopsWaitingWhenTheDeadlineIsGone(t *testing.T) {
 			sealed, err)
 	}
 }
+
+// deadContext reports a dead deadline through Err only: its Done channel never
+// fires, so CommitOpenPacks's select can reach nothing but the goroutine's own
+// answer. It is the window #779 names, made certain: the seal goroutine returned
+// early on ctx.Err() before the select was reached.
+type deadContext struct{ context.Context }
+
+func (deadContext) Done() <-chan struct{} { return nil }
+func (deadContext) Err() error            { return context.DeadlineExceeded }
+
+// TestCancelledSealNeverAnswersNil pins that a seal that stopped on the context
+// answers with the context's error, whichever select case reports it (#779).
+func TestCancelledSealNeverAnswersNil(t *testing.T) {
+	memStore, spill, _ := spilling(t, 40*time.Second, 0, nil)
+	session := openSession(t, memStore, 0)
+	writeSegments(t, session, testPartition+1)
+
+	sealed, err := spill.CommitOpenPacks(deadContext{t.Context()})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("CommitOpenPacks stopped by the deadline sealed %d, err=%v; want DeadlineExceeded", sealed, err)
+	}
+}

@@ -352,8 +352,14 @@ func TestOneLegRestartingAloneNeverMovesTheGridUnderTheOthers(t *testing.T) {
 // TestALoneAnomalyIsConcealedAndNeverBoundaryed is ADR-0008's first row, driven
 // through the live buffer rather than through classify alone: one unit's timestamp
 // jumped and the stream carried on exactly where it was, so there is nothing to
-// corroborate and no boundary to open. The unit is still placed — it is one frame
-// off, not unplaceable — which is what "conceal in-segment" means.
+// corroborate and no boundary to open.
+//
+// The unit itself is a lone timestamp outlier (#727): its one timestamp left the
+// timeline its neighbours agree on by more than DriftTolerance, which is a
+// corrupt timestamp, so it is counted implausible and dropped rather than placed
+// a position off. It used to be placed, and below the clamp that held its track
+// in the pacer behind it; repairing it from its neighbours instead would be
+// re-stamping it, which TIME-8 forbids.
 func TestALoneAnomalyIsConcealedAndNeverBoundaryed(t *testing.T) {
 	report := &recordingReporter{}
 	options := ladderTracks()
@@ -379,11 +385,11 @@ func TestALoneAnomalyIsConcealedAndNeverBoundaryed(t *testing.T) {
 	if boundaries := boundaryUnits(placed); len(boundaries) != 0 {
 		t.Fatalf("a lone anomaly opened %d boundaries, want 0: %v", len(boundaries), describe(boundaries))
 	}
-	if len(report.implausible) != 0 {
-		t.Errorf("a concealed unit was refused %d times; four seconds is placeable", len(report.implausible))
+	if len(report.implausible) != 1 {
+		t.Errorf("the lone outlier was counted implausible %d times, want once", len(report.implausible))
 	}
-	if got, want := placedOn(placed, legMid), 150; got != want {
-		t.Errorf("v720 placed %d of %d units; a concealed anomaly loses nothing", got, want)
+	if got, want := placedOn(placed, legMid), 149; got != want {
+		t.Errorf("%s placed %d of 150 units, want %d: the outlier alone is dropped", legMid, got, want)
 	}
 }
 

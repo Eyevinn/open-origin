@@ -242,12 +242,16 @@ func TestTheStoresPerTrackSeriesWithholdADerivedTrack(t *testing.T) {
 // is #579: a rendition a new Configuration dropped is cut by Open, and the old
 // namespace's sweeps then recreate its store series until the store releases
 // it. The release deletes them. A track the open Configuration still declares
-// keeps them, because its live namespace reports under the same channel and
-// track.
+// keeps its counters, because its live namespace reports under the same channel
+// and track, and its resident gauges lose only the released namespace's share
+// (#786).
 func TestAReleasedNamespaceTakesItsStoreSeriesWithItUnlessTheTrackIsStillDeclared(t *testing.T) {
 	health := NewHealth(timing.NewScriptedClock(healthEpoch))
 	health.Open("ch-a", []api.TrackID{"v720", "v1080"}, nil)
 	health.Open("ch-a", []api.TrackID{"v720"}, nil)
+	live := api.TrackRef{Channel: "ch-a", ConfigID: 2, Track: "v720"}
+	health.Resident(live, 4)
+	health.SpillResident(live, 200)
 
 	for _, track := range []api.TrackID{"v720", "v1080"} {
 		// The old Configuration's namespace, still being swept.
@@ -268,14 +272,35 @@ func TestAReleasedNamespaceTakesItsStoreSeriesWithItUnlessTheTrackIsStillDeclare
 		}
 	}
 	for _, family := range []string{
-		"fluxpackr_partition_resident_segments", "fluxpackr_partition_evictions_total",
-		"fluxpackr_spill_resident_bytes", "fluxpackr_spill_packs_total",
-		"fluxpackr_spill_packs_refused_total", "fluxpackr_spill_read_failures_total",
+		`fluxpackr_partition_resident_segments{channel="ch-a",track="v720"} 4` + "\n",
+		`fluxpackr_partition_evictions_total{channel="ch-a",track="v720"}`,
+		`fluxpackr_spill_resident_bytes{channel="ch-a",track="v720"} 200` + "\n",
+		`fluxpackr_spill_packs_total{channel="ch-a",track="v720"}`,
+		`fluxpackr_spill_packs_refused_total{channel="ch-a",track="v720"}`,
+		`fluxpackr_spill_read_failures_total{channel="ch-a",track="v720"}`,
 	} {
-		if !strings.Contains(exported, family+`{channel="ch-a",track="v720"}`) {
+		if !strings.Contains(exported, family) {
 			t.Errorf("the release of a retired namespace took %s for a track the live Configuration still declares:\n%s",
 				family, exported)
 		}
+	}
+}
+
+// TestOpenCutsEveryNamespaceOfADroppedTracksResidentGauges is #786's half of
+// #572: a Configuration that drops a rendition takes its resident gauges, every
+// ConfigID's share of them, at Open.
+func TestOpenCutsEveryNamespaceOfADroppedTracksResidentGauges(t *testing.T) {
+	health := NewHealth(timing.NewScriptedClock(healthEpoch))
+	health.Open("ch-a", []api.TrackID{"v720", "v1080"}, nil)
+	for _, configID := range []api.ConfigID{1, 2} {
+		ref := api.TrackRef{Channel: "ch-a", ConfigID: configID, Track: "v1080"}
+		health.Resident(ref, 3)
+		health.SpillResident(ref, 100)
+	}
+	health.Open("ch-a", []api.TrackID{"v720"}, nil)
+
+	if exported := scrape(t, health); strings.Contains(exported, `track="v1080"`) {
+		t.Errorf("a rendition the opened Configuration dropped keeps a resident gauge:\n%s", exported)
 	}
 }
 

@@ -146,7 +146,7 @@ channels: keyed: inputs: hi: {
 		return srtReapplyDocument(t) + fmt.Sprintf("listeners: srt: passphraseRef: %s\n", ref)
 	}
 	envRef := func(*testing.T) string { return fmt.Sprintf("env: %q", keyEnv) }
-	unsetKey := func(t *testing.T, _ string) string { unsetForTest(t, keyEnv); return keyEnv }
+	unsetKey := func(t *testing.T, _ string) string { unsetForTest(t, keyEnv); return unsetVariable(keyEnv) }
 
 	cases := []struct {
 		name     string
@@ -197,7 +197,7 @@ channels: keyed: inputs: hi: {
 				t.Run(arrival+"/changed", func(t *testing.T) {
 					node := start(t)
 					said := node.refuseEdit(t, arrival, strings.Replace(document, ref, brokenRef, 1))
-					requireNamesNotValue(t, said, c.field, brokenEnv, short, good)
+					requireNamesNotValue(t, said, c.field, unsetVariable(brokenEnv), short, good)
 				})
 				// The reference left as it is and broken behind the node is
 				// applied, with a warning that the next start refuses it (#648).
@@ -265,7 +265,10 @@ func TestACMAFIngestCredentialAStartWouldRefuseIsRefusedLive(t *testing.T) {
 	}{
 		{"to an unset variable",
 			func(*testing.T) string { return fmt.Sprintf("env: %q", credentialEnv) },
-			func(t *testing.T, _ string) string { unsetForTest(t, credentialEnv); return credentialEnv }},
+			func(t *testing.T, _ string) string {
+				unsetForTest(t, credentialEnv)
+				return unsetVariable(credentialEnv)
+			}},
 		{"to a missing file", fileRef(good), removeKeyFile},
 		// The door refuses an empty credential at bind, in bearer and basic
 		// mode alike, so a running node refuses one too.
@@ -302,7 +305,7 @@ func TestACMAFIngestCredentialAStartWouldRefuseIsRefusedLive(t *testing.T) {
 				t.Run(arrival+"/changed", func(t *testing.T) {
 					node := start(t)
 					said := node.refuseEdit(t, arrival, strings.Replace(document, ref, brokenRef, 1))
-					requireNamesNotValue(t, said, field, brokenEnv, good)
+					requireNamesNotValue(t, said, field, unsetVariable(brokenEnv), good)
 				})
 				t.Run(arrival+"/unchanged", func(t *testing.T) {
 					node := start(t)
@@ -520,10 +523,12 @@ channels: b: inputs: hi: {
 
 // TestAnERTMPKeyOnAGenerationThatDropsTheDoorKeepsTheKeyItLastRead is the gap
 // before #648 that its decision covers too. A generation that removes
-// listeners.rtmp leaves the door bound at start serving until a restart, and a
-// start on it reads no stream key, so a broken one refuses nothing and warns
-// about nothing. It used to be dropped, refusing that publisher at its next
-// reconnect; it now keeps the key the node last read, as an unchanged key does.
+// listeners.rtmp leaves the door bound at start serving until a restart. Its
+// key used to be dropped, refusing that publisher at its next reconnect; #648
+// kept the key the node last read. Since #776 such a generation does not load
+// at all: its eRTMP inputs sit behind a door the document does not declare, so
+// a start on it could reach none of them. It is refused naming the door, and
+// the publisher keeps the key the node last read because nothing was applied.
 func TestAnERTMPKeyOnAGenerationThatDropsTheDoorKeepsTheKeyItLastRead(t *testing.T) {
 	for _, arrival := range generationArrivals {
 		t.Run(arrival, func(t *testing.T) {
@@ -541,14 +546,24 @@ func TestAnERTMPKeyOnAGenerationThatDropsTheDoorKeepsTheKeyItLastRead(t *testing
 			if err := os.Remove(keyFile); err != nil {
 				t.Fatal(err)
 			}
+			response := httptest.NewRecorder()
 			if arrival == "SIGHUP" {
 				writeFile(t, node.path, doorless)
 				node.supervision.reapply()
-				node.requireApplied(t, nil)
 			} else {
-				response := httptest.NewRecorder()
 				node.control.ServeHTTP(response, node.request(t, http.MethodPut, "/api/config", doorless))
-				node.requireApplied(t, response)
+				if response.Code != http.StatusUnprocessableEntity {
+					t.Errorf("the transaction = %d, want %d: %s", response.Code, http.StatusUnprocessableEntity,
+						response.Body)
+				}
+			}
+			if generation := node.configs.Generation(); generation != 1 {
+				t.Errorf("a %s that drops listeners.rtmp under its eRTMP inputs was applied: generation %d",
+					arrival, generation)
+			}
+			if said := node.log.String() + response.Body.String(); !strings.Contains(said,
+				"add a listeners.rtmp block") {
+				t.Errorf("the refusal does not name the door to add (#776):\n%s", said)
 			}
 			if answer := node.publishRTMP(t, app, "the-stream-key"); answer != ertmpRouted {
 				t.Errorf("a publish with the key the node last read was %s after a generation that drops "+
@@ -610,14 +625,24 @@ func unsetForTest(t *testing.T, name string) {
 	}
 }
 
+// unsetVariable is what a case passes requireNamesNotValue as ref for a
+// variable this process does not set: one the refusal must not name, because
+// the name may be a credential pasted where the field wants a name (#799).
+func unsetVariable(name string) string { return unsetMark + name }
+
+const unsetMark = "unset variable "
+
 // requireNamesNotValue wants a refusal that names field and ref, and that quotes
-// none of values (OPS-5).
+// none of values (OPS-5). A ref from unsetVariable is a name it must not quote
+// either (#799).
 func requireNamesNotValue(t *testing.T, said, field, ref string, values ...string) {
 	t.Helper()
 	if !strings.Contains(said, field) {
 		t.Errorf("the refusal does not name the field %s:\n%s", field, said)
 	}
-	if !strings.Contains(said, ref) {
+	if name, unset := strings.CutPrefix(ref, unsetMark); unset {
+		values = append(values, name)
+	} else if !strings.Contains(said, ref) {
 		t.Errorf("the refusal does not name the reference %s:\n%s", ref, said)
 	}
 	for _, value := range values {

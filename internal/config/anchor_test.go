@@ -13,6 +13,7 @@ import (
 // inheritedChannel is a contribution channel on the deterministic anchor, with
 // the whole of its media format declared.
 const inheritedChannel = `
+listeners: cmafIngest: {host: "127.0.0.1", port: 9000}
 channels: news: {
 	anchorSource: "cmaf-ingest-tfdt"
 	frameRate:    "25"

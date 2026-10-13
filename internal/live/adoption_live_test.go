@@ -269,7 +269,14 @@ func adoptionLane(t *testing.T, template string, want adoptionExpectation) {
 	// way down every other paced lane takes.
 	h.expectsWarning("input lost", "the lane ends by letting the feeder's plan elapse")
 	h.expectsWarning("channel has been on filler", "the lane ends by letting the feeder's plan elapse")
-	h.expectsTruncationDiscards("the encoder restarts at the splice, and its new run's IDR can land inside the position the " +
+	// A bitrate-only change is absorbed without an Interval closing, so the
+	// cut it leaves is a hole the timeline does not count; an init-defining
+	// change closes one, and its cut is that re-anchor's.
+	splice := anyAmount
+	if want.newConfigurations > 0 {
+		splice = boundedByEvents
+	}
+	h.expectsTruncationDiscards(splice, "the encoder restarts at the splice, and its new run's IDR can land inside the position the "+
 		"old run left open: 48 units in the run that first counted it")
 	if want.newConfigurations > 0 {
 		h.expectsDiscards("sink", "the init-defining change opens a Configuration whose handover can be "+
@@ -477,7 +484,7 @@ func assertAdoptionReading(
 		t.Fatalf("scraping /metrics: %v", err)
 	}
 	values := ParseMetrics(body)
-	if got := values[`fluxpackr_reanchors_total{channel="adoption"}`]; got != 0 {
+	if got := reanchorsOf(values, "adoption"); got != 0 {
 		t.Errorf("%s: the splice opened %v Intervals; its only timeline step is +120 ms and"+
 			" `anomalous` needs both halves of its rule", template, got)
 	}
@@ -679,9 +686,8 @@ func assertAnnouncedCadence(
 // state="LIVE"} 1`, both tracks' `track_missing` 0, fourteen segments produced —
 // which is a predicate defect and not a channel that failed to go live.
 //
-// drift_live_test.go sidesteps the same helper by waiting on
-// `segments_produced_total` for its own channel; this is that, with the two
-// facts waitForLive actually holds.
+// This waits on `segments_produced_total` for its own channel instead, with
+// the two facts waitForLive actually holds.
 func waitForAdoptionLive(t *testing.T, h *Harness) {
 	t.Helper()
 	waitForAdoptionLiveOn(t, h, "v1080", "a-main")
@@ -1004,7 +1010,7 @@ func parseXSDuration(value string) (time.Duration, bool) {
 // adoptionEncodes are the two transport streams the feeder splices, generated
 // once per run by the command hack/tsfeed/README.md records.
 //
-// Generated rather than committed, for the drift lane's reason: a stream long
+// Generated rather than committed: a stream long
 // enough to carry a window on each side of the splice is tens of megabytes, and
 // `silence-check`'s own rationale is that a committed asset nothing re-derives
 // is a blob again within a release. LIVE_ADOPTION_FEEDS names a pre-generated

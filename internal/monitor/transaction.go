@@ -8,9 +8,11 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
@@ -169,6 +171,12 @@ type PlanStep struct {
 
 	// Reason is the rejection reason, and is empty for every other action.
 	Reason string `json:"reason,omitempty"`
+
+	// Unfinished is hub.UnfinishedStop on a step whose stop the reapply's
+	// deadline cut, and empty on every other: the channel's old pipeline is
+	// still running, usually a stage stuck on the volume, and the node keeps
+	// waiting for it (#771). A replacement runs beside it all the same.
+	Unfinished string `json:"unfinished,omitempty"`
 }
 
 // TransactionResult is what a transaction answers, refusals included.
@@ -214,10 +222,14 @@ type TransactionResult struct {
 	Errors []config.FieldError `json:"errors,omitempty"`
 
 	// Warnings are what a committed transaction was applied with but has to
-	// say, in Errors' shape and never with a value: a #SecretRef the edit left
-	// as the running generation declared it that cannot be read any more, which
-	// the next start will refuse (#648, Options.Resolve). The node logs each at
-	// WARN too. A refused transaction has none.
+	// say, in Errors' shape and never with a value: something the edit left as
+	// the running generation declared it that the next start will refuse — a
+	// #SecretRef that cannot be read any more (#648), or two eRTMP inputs on one
+	// app whose keys were rotated into one value (#733), as Options.Resolve
+	// returns them — or an input whose session a rotated key ended (KeyRotated,
+	// #781). The node logs each at WARN too. So are its windows that do not fit
+	// the tier this node started with (Options.WindowFit, #775), which the
+	// reconcile logs. A refused transaction has none.
 	Warnings []config.FieldError `json:"warnings,omitempty"`
 
 	// Refusal is the one-sentence reason for a refusal that has no field to
@@ -253,17 +265,20 @@ type Transactions struct {
 	// nothing to do with.
 	writable atomic.Pointer[writableDocument]
 
-	// warnings are the running generation's: what the transaction or the
-	// reload that applied it was applied with but had to say (#648), replaced
-	// by every generation applied after, and so cleared by one applied without
-	// any (#671). GET /api/config and the operator page read them, without mu
-	// for writable's reason. Nil is a node still on the generation it started
-	// on, which a start applies with none: it refuses what would be one.
-	warnings atomic.Pointer[[]config.FieldError]
+	// held is what the running generation could not apply or has to say: what
+	// the transaction or the reload that applied it was applied with (#648), its
+	// window-fit findings, and the fields only a restart applies (#775). It is
+	// replaced whole by every generation applied after, under mu (#751), and so
+	// cleared by one applied with none of them (#671). GET /api/config and the
+	// operator page read it, without mu for writable's reason. Nil is a node on
+	// the generation it started on with nothing to say about it.
+	held atomic.Pointer[heldFindings]
 
 	store     *config.Store
 	reconcile func(context.Context, *config.Config) []hub.ReconcileStep
 	resolve   func(*config.Config) (install, settle func(), warnings []config.FieldError, restart []string, err error)
+	windowFit func(*config.Config) []config.FieldError // Options.WindowFit, nil-safe through fit
+	sources   []config.Source                          // Options.Sources: the chain the dry run loads (#778)
 	logger    *slog.Logger
 
 	// readiness is the node's drain flag, read under mu by Apply (#573) and by
@@ -317,18 +332,33 @@ type writableDocument struct {
 	refusal  string
 }
 
+// heldFindings is Transactions.held: the running generation's two lists, one
+// value so a reader never sees one generation's warnings beside another's
+// restart list.
+type heldFindings struct {
+	warnings []config.FieldError
+	restart  []string
+}
+
 // newTransactions builds the node's transaction from the injected Options.
 func newTransactions(o Options) *Transactions {
 	t := &Transactions{
 		store:     o.Store,
 		reconcile: o.Reconcile,
 		resolve:   o.Resolve,
+		windowFit: o.WindowFit,
+		sources:   o.Sources,
 		logger:    o.Logger,
 		readiness: o.Readiness,
 		write:     config.WriteDocument,
 	}
 	if o.Store != nil {
 		t.bound, _ = o.Store.Current()
+		// The generation the node started on has no restart list and no
+		// warning a start would refuse, but its windows can still not fit.
+		if fit := t.fit(t.bound); len(fit) > 0 {
+			t.held.Store(&heldFindings{warnings: fit})
+		}
 	}
 	t.install(o.Document, o.DocumentRefusal)
 	return t
@@ -389,25 +419,56 @@ func (t *Transactions) Reload(
 	}
 	warnings, rotated := reload(t.install)
 	if next, generation := t.store.Current(); generation != before {
-		t.warnings.Store(&warnings)
-		t.restartRequired(context.Background(), next, generation, rotated)
+		t.held.Store(&heldFindings{
+			warnings: slices.Concat(warnings, t.fit(next)),
+			restart:  t.restartRequired(context.Background(), next, generation, rotated),
+		})
 	}
 }
 
-// Warnings are the warnings the running generation was applied with, which
-// stay until a generation applied without any replaces them (#671).
-func (t *Transactions) Warnings() []config.FieldError {
-	if warnings := t.warnings.Load(); warnings != nil {
-		return *warnings
+// Held is what the running generation could not apply or has to say, which
+// stays until a generation applied with none of it replaces it (#671, #775):
+// warnings are what it was applied with (#648) and its window-fit findings
+// (Options.WindowFit), restart the fields only a restart applies, by the rule
+// TransactionResult.TakesEffectOnRestart states. One read, for Writable's
+// reason: the two lists are one generation's.
+func (t *Transactions) Held() (warnings []config.FieldError, restart []string) {
+	if held := t.held.Load(); held != nil {
+		return held.warnings, held.restart
 	}
-	return nil
+	return nil, nil
+}
+
+// fit is Options.WindowFit, or nothing on a node without one.
+func (t *Transactions) fit(next *config.Config) []config.FieldError {
+	if t.windowFit == nil || next == nil {
+		return nil
+	}
+	return t.windowFit(next)
 }
 
 // UnreadableUnchangedSecret is the WARN line a warning from Options.Resolve is
 // logged under, by a committed transaction here and by the composition root's
-// reload, so the two paths say it in one sentence (#648).
-const UnreadableUnchangedSecret = "a secret reference the edit left unchanged cannot be read, and the next " +
-	"start will refuse it"
+// reload, so the two paths say it in one sentence (#648). A warning is what the
+// edit left as the applied generation had it and a start would refuse: a
+// reference gone bad on disk since (#648), or two eRTMP inputs whose keys were
+// rotated into one value (#733). The line says that much, and its `problem`
+// attribute says which.
+const UnreadableUnchangedSecret = "the edit left unchanged something the next start will refuse"
+
+// KeyRotated is the one warning from Options.Resolve that is not one the next
+// start will refuse: an input whose live session the generation's install ends,
+// because the key it was admitted with was rotated (#781). Its text is its kind,
+// because config.FieldError, the warnings' JSON shape, has no other field to
+// carry one, and this one constant is what the resolver writes and both
+// readers compare with. A committed transaction and the composition root's
+// reload log it under its own line rather than UnreadableUnchangedSecret's,
+// and the dry run, which cuts nothing, answers it as KeyRotatedWouldClose.
+const KeyRotated = "key rotated, session closed"
+
+// KeyRotatedWouldClose is KeyRotated as the dry run answers it: what applying
+// the document would do.
+const KeyRotatedWouldClose = "key rotated: applying this would close the session"
 
 // drainingRefusal is what a draining node says to a configuration change: in a
 // transaction's 503 and in a refused reload's log line, one sentence so the two
@@ -464,13 +525,19 @@ func (t *Transactions) Quiesce(ctx context.Context, stop func()) {
 // The rest of the generation is applied; these are not.
 func (t *Transactions) restartRequired(ctx context.Context, next *config.Config, generation uint64,
 	rotated []string) []string {
-	fields := append(config.RestartRequired(t.bound, next), rotated...)
+	fields := t.restartFields(next, rotated)
 	if len(fields) > 0 {
 		t.logger.WarnContext(ctx, "takes effect on restart: these settings, or the secrets they reference, "+
 			"differ from the ones this node started with, and the rest of the generation is applied without them",
 			"fields", strings.Join(fields, ", "), "generation", generation)
 	}
 	return fields
+}
+
+// restartFields is restartRequired's list without its line, which the dry run
+// answers for a candidate it applies nothing of (#775).
+func (t *Transactions) restartFields(next *config.Config, rotated []string) []string {
+	return append(config.RestartRequired(t.bound, next), rotated...)
 }
 
 // install is the one place the writable value is built, so that a node which has
@@ -491,21 +558,18 @@ func (t *Transactions) install(document *config.Document, refusal error) {
 	}
 }
 
-// candidateSources is the precedence chain a whole-document replacement and a
-// reload load a candidate through: this node's chain, flag layer included, with
-// the writable slot holding the candidate (config.Document.SourcesFor, #497). So
-// the dry run refuses what the transaction would refuse, at the same field. A
-// node with no writable document has no slot a candidate could fill, and no
-// transaction to agree with; it checks the candidate on its own, which is what a
-// config repository's CI asks of it.
+// candidateSources is the precedence chain a reload would load the candidate
+// through: this node's own chain, flag layer included, with the file named by
+// source holding the candidate, or with no source the file a transaction writes
+// (config.CandidateChain, #497). It is the same chain whatever the node may
+// write, so a ConfigMap node or a node of several read-only files is judged as
+// its SIGHUP will judge it, and not on the candidate alone (#778). It returns the
+// file the candidate replaced.
 //
-// It takes no mutex, for Writable's reason: the pointer is swapped whole, and
-// SourcesFor reads nothing a transaction stages into.
-func (t *Transactions) candidateSources(candidate []byte) []config.Source {
-	if document := t.writable.Load().document; document != nil {
-		return document.SourcesFor(candidate)
-	}
-	return []config.Source{config.FromBytes("candidate.cue", candidate)}
+// It takes no mutex: sources are fixed at construction, and CandidateChain reads
+// nothing a transaction stages into.
+func (t *Transactions) candidateSources(candidate []byte, source string) ([]config.Source, string, error) {
+	return config.CandidateChain(t.sources, source, candidate)
 }
 
 // Writable reports the file a transaction renames onto and, when there is none,
@@ -766,15 +830,21 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 	// itself (cmd/fluxpackr's reconcileGeneration), so the answer may outlive
 	// the client, which is harmless.
 	result.Generation = t.store.Swap(next)
-	result.Warnings = warnings
-	t.warnings.Store(&warnings)
 	for _, warning := range warnings {
+		if warning.Msg == KeyRotated {
+			t.logger.WarnContext(ctx, KeyRotated, "path", warning.Path, "generation", result.Generation)
+			continue
+		}
 		t.logger.WarnContext(ctx, UnreadableUnchangedSecret,
 			"path", warning.Path, "problem", warning.Msg, "generation", result.Generation)
 	}
 	result.TakesEffectOnRestart = t.restartRequired(ctx, next, result.Generation, rotated)
+	// The window fit is said beside them and logged by the reconcile (#775).
+	result.Warnings = slices.Concat(warnings, t.fit(next))
+	t.held.Store(&heldFindings{warnings: result.Warnings, restart: result.TakesEffectOnRestart})
 	install()
 	result.ETag = next.ETag(result.Generation)
+	t.extendWriteDeadline(ctx, next)
 	result.Plan = renderPlan(t.reconcile(context.WithoutCancel(ctx), next))
 	settle()
 	result.Status = http.StatusOK
@@ -917,8 +987,34 @@ func renderPlan(steps []hub.ReconcileStep) []PlanStep {
 			To:      step.To,
 			Reason:  step.Reason,
 		})
+		if step.Unfinished {
+			out[len(out)-1].Unfinished = hub.UnfinishedStop
+		}
 	}
 	return out
+}
+
+// writeDeadlineKey is the request context's key for the extender a mutating
+// route installs (handler.go's extendsWriteDeadline).
+type writeDeadlineKey struct{}
+
+// extendWriteDeadline moves the answer's write deadline past the reconcile
+// about to run, which may take next's whole drainTimeout. The control listener's
+// writeTimeout runs from when the request was read, and at the defaults the two
+// are equal, so a reconcile that spent its deadline left the server closing the
+// connection before the answer to an applied edit was written (#771). It runs
+// here, under the lock, so the wait for the lock is behind it too; the listener's
+// own writeTimeout is then the answer's budget after the reconcile. A listener
+// with no writeTimeout has no deadline to move, and a request that did not come
+// through a mutating route has no extender.
+func (t *Transactions) extendWriteDeadline(ctx context.Context, next *config.Config) {
+	extend, _ := ctx.Value(writeDeadlineKey{}).(func(time.Duration))
+	if extend == nil || t.bound == nil {
+		return
+	}
+	if write := t.bound.Listeners.Control.WriteTimeout.Duration(); write > 0 {
+		extend(next.Listeners.DrainTimeout.Duration() + write)
+	}
 }
 
 // audit is MON-9's record of a transaction and MON-10's record of who made it,
@@ -962,7 +1058,11 @@ func planSummary(plan []PlanStep) string {
 	}
 	parts := make([]string, 0, len(plan))
 	for _, step := range plan {
-		parts = append(parts, step.Channel+"="+step.Action)
+		part := step.Channel + "=" + step.Action
+		if step.Unfinished != "" {
+			part += "(" + step.Unfinished + ")"
+		}
+		parts = append(parts, part)
 	}
 	return strings.Join(parts, " ")
 }

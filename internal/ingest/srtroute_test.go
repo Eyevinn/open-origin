@@ -1,7 +1,6 @@
 package ingest
 
 import (
-	"context"
 	"log/slog"
 	"testing"
 	"time"
@@ -20,7 +19,10 @@ import (
 // The predecessor's context holds its deregistration until the test fires it
 // (ertmproute_test.go's heldContext), so the successor always finds the
 // predecessor's entry still in the table with its owner ended, and the
-// deregistration always runs after it.
+// deregistration always runs after it. The table's four clauses are
+// routetakeover_test.go's, on every door; what stays here is this door's own
+// queue: the late deregistration closes the connections queued on its own
+// route and leaves the restarted branch's alone.
 func TestARestartedSRTBranchTakesItsRouteFromAPredecessorsLateDeregistration(t *testing.T) {
 	rig := newSRTRig(t, nil)
 	door := rig.door
@@ -60,12 +62,6 @@ func TestARestartedSRTBranchTakesItsRouteFromAPredecessorsLateDeregistration(t *
 		t.Fatal("the predecessor's deregistration never ran: the connection queued on its route was not closed")
 	}
 
-	door.mu.Lock()
-	current, still := door.routes[route]
-	door.mu.Unlock()
-	if !still || current.owner != successorCtx {
-		t.Fatal("the predecessor's late deregistration removed the restarted branch's route")
-	}
 	select {
 	case got := <-arriving:
 		if got.conn != queued {
@@ -78,16 +74,6 @@ func TestARestartedSRTBranchTakesItsRouteFromAPredecessorsLateDeregistration(t *
 	case <-queued.closed:
 		t.Error("the predecessor's drain closed a connection queued for the restarted branch")
 	default:
-	}
-
-	// And the two rules around it: a redial on the successor's own context
-	// reuses its route, and a second live context on the same route is refused
-	// rather than handed the successor's.
-	if again, err := door.register(successorCtx, route, nil, log); err != nil || again != arriving {
-		t.Errorf("a redial on the same context got (%v, %v), want its own route", again, err)
-	}
-	if _, err := door.register(context.WithoutCancel(t.Context()), route, nil, log); err == nil {
-		t.Error("a second live context was handed a route another live branch owns")
 	}
 }
 

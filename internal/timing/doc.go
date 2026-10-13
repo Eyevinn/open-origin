@@ -16,9 +16,10 @@
 // has passed the grid position it landed on (StageOptions.PaceToArrival), and the
 // clock it reads is api.MediaUnit.ArrivalTS: internal/ingest stamps it from the
 // node's one clock as it reads the socket, so the newest arrival this package has
-// seen is that clock, measured where it belongs and carried in the stream. No
-// second reading, no Clock field, and no dependence on how promptly a goroutine
-// woke up.
+// seen is that clock, measured where it belongs and carried in the stream, for
+// as long as the arrivals come. A session whose arrivals have stopped leaves no
+// newest arrival to read, and only then does a paced stage read the clock the
+// channel injects (StageOptions.Clock, #889); nothing below cmd/ constructs one.
 //
 // Governed by: TIME-1..4, TIME-8, TIME-10, NFR-5, NFR-11; ADR-0002, ADR-0004.
 //

@@ -223,9 +223,11 @@ groups:
         annotations:
           summary: "{{ $labels.channel }}/{{ $labels.track }} is delivering timestamps the grid cannot place"
           description: >-
-            The plausibility clamp refused these units. A handful is the clamp
-            doing its job on corrupt packets; a run of them is a ladder leg whose
-            encoder restarted alone.
+            The timing stage refused these units for corrupt timestamps: past
+            the 60 s plausibility clamp, a PTS a segment or more from its DTS,
+            or a lone unit off the timeline its neighbours agree on (#727). A
+            handful is the stage doing its job on corrupt packets; a run of them
+            is a ladder leg whose encoder restarted alone.
             The counter is absent until its first increment, and the rule
             reads that first one too (#391).
           runbook_url: "docs/runbook.md#a8-implausible-timestamps"
@@ -280,6 +282,24 @@ groups:
             anchored to an assumed bitrate rather than to a measurement, and on a
             plain-UDP input it is close to blind; retune it per deployment.
           runbook_url: "docs/runbook.md#a10-sustained-ingest-loss"
+
+      - alert: FluxpackrMediaDiscardedContinuously
+        expr: >-
+          sum without (track) (
+            increase(fluxpackr_dropped_units_total{edge=~"timing-reanchor|timing|sink|packager|cmaf-ingest|ertmp-ingest|ts-ingest"}[5m])
+          ) > 0
+        for: 30m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.channel }} has discarded media on the {{ $labels.edge }} edge in every five minutes for half an hour"
+          description: >-
+            Each stage edge counts the cost of an event with a signal of its
+            own, and pays it in a burst. One that moves in every five-minute
+            window for thirty minutes is a stage discarding media continuously:
+            a track stuck in quarantine, or a track a degraded start opened
+            without. The per-track series under it say which track.
+          runbook_url: "docs/runbook.md#a28-media-discarded-continuously"
 
   # ----------------------------------------------------------------- storage
   - name: fluxpackr-storage
@@ -391,10 +411,10 @@ groups:
           description: >-
             PTS-derived grid time against arrival time. Ordinary encoder
             buffering, mux jitter and NTP-class skew stay under a couple of
-            seconds, and a drifting clock re-anchors at about two segments
-            of offset, so drift alone passes 5 s only where the segment
-            duration is over 2.5 s: this is the warning for an offset that
-            is not drift.
+            seconds. Nothing corrects a drifting source clock, so past that
+            this is either an offset that is not drift or a clock walking
+            away at its own rate: 5 s is about 28 h at 50 ppm and 8 min at
+            1 %. Fix the encoder's clock (NTP) before it reaches 30 s.
           runbook_url: "docs/runbook.md#a16-ingest-clock-skew"
 
       - alert: FluxpackrIngestClockSkewNearClamp
@@ -408,26 +428,11 @@ groups:
             A reading past 30 s either way: on a channel anchored on arrival the
             pacer refuses a unit whose position leads the clock by more than 30 s,
             so on the ahead side units may already be refused, and the plausibility
-            clamp refuses a unit 60 s off either way. Where the offset bound applies
-            (arrival anchoring with GOP-start IDRs) a drifting clock is re-anchored
-            long before this, so what gets here is an offset that is not drift; on a
-            cmaf-ingest-tfdt channel or a feed with no GOP-start IDR it may be drift.
+            clamp refuses a unit 60 s off either way. Nothing corrects a drifting
+            source clock, so a fast encoder clock gets here on its own and then
+            stops the output: every unit is refused at the 30 s lead cap. Fix the
+            encoder's clock (NTP); restarting the channel re-anchors it.
           runbook_url: "docs/runbook.md#a16-ingest-clock-skew"
-
-      - alert: FluxpackrIngestClockDrift
-        expr: abs(fluxpackr_ingest_clock_skew_ppm) > 100
-        for: 1h
-        labels:
-          severity: ticket
-        annotations:
-          summary: "{{ $labels.channel }}/{{ $labels.track }}'s source clock is more than 100 ppm off this node's"
-          description: >-
-            The encoder's clock is drifting, measured as a slope. The channel
-            re-anchors each time the accumulated offset passes one segment, so
-            this costs a discontinuity about every d/ppm seconds (5.5 h at
-            100 ppm with d = 2 s) rather than a growing offset. Fix NTP on the
-            encoder.
-          runbook_url: "docs/runbook.md#a27-ingest-clock-drift"
 
       - alert: FluxpackrAVDriftHigh
         expr: fluxpackr_av_drift_seconds > 0.1
@@ -443,7 +448,7 @@ groups:
           runbook_url: "docs/runbook.md#a17-audio-video-drift"
 
       - alert: FluxpackrReanchorChurn
-        expr: increase(fluxpackr_reanchors_total[1h]) >= 7
+        expr: sum without (cause) (increase(fluxpackr_reanchors_total[1h])) >= 7
         labels:
           severity: ticket
         annotations:
@@ -451,9 +456,7 @@ groups:
           description: >-
             Each re-anchor is an Interval boundary and a discontinuity every
             player has to absorb. One is an encoder restart; seven is a
-            contribution path that is restarting, or a source clock so far out
-            (past about 3900 ppm at d = 2 s) that it re-anchors at every segment
-            of accumulated offset.
+            contribution path that is restarting.
           runbook_url: "docs/runbook.md#a18-re-anchor-churn"
 
       - alert: FluxpackrAnchorNotDeterministic

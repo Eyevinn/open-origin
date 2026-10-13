@@ -1534,6 +1534,9 @@ func checkChannels(cfg *Config) error {
 	// door is node-level, so two channels' inputs overlap on it exactly as two
 	// of one channel's do (checkRouting).
 	paths := map[string]string{}
+	// pairs is every eRTMP routing pair declared so far, across channels, by
+	// reference: the door is node-level too (checkRouting).
+	pairs := map[ertmpPair]ertmpHolder{}
 	for _, id := range cfg.ChannelIDs() {
 		channel := cfg.Channels[id]
 		prefix := "channels." + string(id) + "."
@@ -1604,8 +1607,7 @@ func checkChannels(cfg *Config) error {
 		out.Fields = append(out.Fields, checkTracks(channel, prefix)...)
 		out.Fields = append(out.Fields, checkTrackNames(channel, prefix)...)
 		out.Fields = append(out.Fields, checkAddresses(channel, prefix)...)
-		out.Fields = append(out.Fields, checkRouting(channel, string(id), prefix, paths,
-			cfg.Listeners.RTMP != nil && cfg.Listeners.RTMP.StreamKeyRef != nil)...)
+		out.Fields = append(out.Fields, checkRouting(channel, string(id), prefix, paths, pairs, cfg.Listeners)...)
 		out.Fields = append(out.Fields, checkTransports(channel, prefix)...)
 		out.Fields = append(out.Fields, checkTimescales(channel, prefix, ingest.SourceTimescale)...)
 	}
@@ -1646,7 +1648,9 @@ func checkChannels(cfg *Config) error {
 // stream or a port, and it refuses the file rather than failing a channel at
 // runtime. The constructor's refusal is the floor under every other entry point,
 // not a replacement for reading the document. The two cannot drift apart, because
-// both are timing.SegmentHoldsWholeFrames and the sentence is one string.
+// both are timing.SegmentHoldsWholeFrames — and, for a channel with audio,
+// timing.SegmentHoldsWholeTicks at timing.AudioTimescale (#744) — and each
+// sentence is one string.
 func checkGrid(channel ChannelConfig, prefix string) []FieldError {
 	rate, declared := channel.Rate()
 	if !declared || channel.SegmentDuration <= 0 {
@@ -1654,15 +1658,42 @@ func checkGrid(channel ChannelConfig, prefix string) []FieldError {
 		// thing worth saying about this field.
 		return nil
 	}
-	err := timing.SegmentHoldsWholeFrames(api.GridConfig{
+	grid := api.GridConfig{
 		SegmentDuration: timing.TicksIn(time.Duration(channel.SegmentDuration), timing.VideoTimescale),
 		Timescale:       timing.VideoTimescale,
 		FrameRate:       rate,
-	})
+	}
+	var others []int64
+	if declaresAudio(channel) {
+		// A channel with audio also has a track at 48000, so the d the whole-frames
+		// refusal offers has to be whole there too (#881).
+		others = []int64{timing.AudioTimescale}
+	}
+	err := timing.SegmentHoldsWholeFrames(grid, others...)
+	if err == nil && len(others) > 0 {
+		// #744: a d of whole frames can still be no whole number of 48000 ticks —
+		// at 30000/1001 only every fifth frame count is — and the node's
+		// restatement of the grid for its audio tracks refuses it with this same
+		// sentence, so the channel would fail rather than go on air.
+		err = timing.SegmentHoldsWholeTicks(grid, timing.AudioTimescale)
+	}
 	if err == nil {
 		return nil
 	}
 	return []FieldError{{Path: prefix + "segmentDuration", Msg: err.Error()}}
+}
+
+// declaresAudio reports whether any of a channel's inputs declares an audio track,
+// which is what puts a track at timing.AudioTimescale on its grid.
+func declaresAudio(channel ChannelConfig) bool {
+	for _, name := range channel.InputNames() {
+		for _, track := range channel.Inputs[name].Tracks {
+			if track.Kind == "audio" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // hexColour is a six-digit RGB triple, the one form the appearance block accepts.
@@ -2134,6 +2165,25 @@ func sortedNames(set map[string]struct{}) []string {
 	return names
 }
 
+// ertmpPair is an eRTMP input's routing pair as the document declares it: its
+// app, and the reference its stream key is read from.
+type ertmpPair struct{ app, key string }
+
+// ertmpHolder is the input that declared an ertmpPair first, and whether its
+// key is the door-wide one.
+type ertmpHolder struct {
+	input string
+	door  bool
+}
+
+// keyField is the field the holder's stream key is declared at.
+func (h ertmpHolder) keyField() string {
+	if h.door {
+		return "listeners.rtmp.streamKeyRef"
+	}
+	return h.input + ".address.streamKeyRef"
+}
+
 // checkRouting holds the per-transport address rules CUE cannot state: the ones
 // that are relations between two fields of one struct, or between two inputs.
 //
@@ -2146,12 +2196,35 @@ func sortedNames(set map[string]struct{}) []string {
 // are here rather than with the readers because they are true of the document
 // whichever build reads it: an SRT listener input with a host is a document its
 // author misunderstood, in this build and in the one that lands the reader.
-func checkRouting(channel ChannelConfig, id, prefix string, paths map[string]string, doorKeyed bool) []FieldError {
+//
+// doors is the document's listeners section. pairs and paths are what earlier
+// channels declared, for the rules between two inputs on one door.
+func checkRouting(channel ChannelConfig, id, prefix string, paths map[string]string,
+	pairs map[ertmpPair]ertmpHolder, doors ListenersConfig) []FieldError {
 	var out []FieldError
+	var doorKey *SecretRef
+	if doors.RTMP != nil {
+		doorKey = doors.RTMP.StreamKeyRef
+	}
 
 	for _, name := range channel.InputNames() {
 		address := channel.Inputs[name].Address
 		at := prefix + "inputs." + name + ".address."
+
+		// A listener-mode SRT, eRTMP or CMAF-Ingest input has no socket of its
+		// own: it is reached through a node-level door, so one whose door the
+		// document does not declare is an input nothing can ever deliver to.
+		// Its channel would wait out its input timeout and fail, naming no
+		// door (#776). A running node's doors are judged against the ones it
+		// bound by InputsBehindAnUnboundDoor; the dial refusal is the floor.
+		if door := doorOf(address); door != "" && !doors.declares(door) {
+			out = append(out, FieldError{
+				Path: at + "transport",
+				Msg: fmt.Sprintf("%s is reached only through the node's listeners.%s door, which this "+
+					"document does not declare, so no encoder could ever reach it: add a listeners.%s "+
+					"block (#776)", describeDoorInput(address), door, door),
+			})
+		}
 
 		switch address.Transport {
 		case ingest.TransportUDP, ingest.TransportRTP:
@@ -2261,13 +2334,44 @@ func checkRouting(channel ChannelConfig, id, prefix string, paths map[string]str
 			// A publish is admitted by its stream key, the input's own or else
 			// the door-wide one, so an input with neither is one nothing can
 			// ever feed.
-			if address.StreamKeyRef == nil && !doorKeyed {
+			key, door := address.StreamKeyRef, address.StreamKeyRef == nil
+			if door {
+				key = doorKey
+			}
+			if key == nil {
 				out = append(out, FieldError{
 					Path: at + "streamKeyRef",
 					Msg: "is absent and listeners.rtmp declares no streamKeyRef either, so no publish " +
 						"could ever match this input: declare a key here, or a door-wide one",
 				})
+				break
 			}
+			// The door routes a publish by its app and key to the first input
+			// that holds them (internal/ingest's routeForKey), so a second input
+			// holding the same pair is one no publish reaches (#733). Here the
+			// pair is compared by reference; two references to one value are
+			// refused when the node resolves them (cmd/fluxpackr's
+			// ertmpCollisions).
+			pair := ertmpPair{app: address.App, key: key.String()}
+			holder := ertmpHolder{input: prefix + "inputs." + name, door: door}
+			earlier, taken := pairs[pair]
+			if !taken {
+				pairs[pair] = holder
+				break
+			}
+			from := "listeners.rtmp.streamKeyRef"
+			if !earlier.door || !door {
+				// Named by the fields that declare it and never by the
+				// reference: nothing has resolved it yet, and an env name may
+				// be a credential pasted where the field wants one (#799).
+				from = "the one reference " + earlier.keyField() + " and " + holder.keyField() + " declare"
+			}
+			out = append(out, FieldError{
+				Path: at + "app",
+				Msg: fmt.Sprintf("%q is also the app of %s, and both inputs take their stream key from %s, "+
+					"so every publish to either reaches %s alone: give each its own app or its own "+
+					"streamKeyRef", address.App, earlier.input, from, earlier.input),
+			})
 
 		case ingest.TransportCMAFIngest:
 			// Interface 1 appends the track and the fragment to the declared
@@ -2456,15 +2560,18 @@ func checkTimescales(channel ChannelConfig, prefix string, timescale func(transp
 	return out
 }
 
-// checkAddresses refuses a source allowlist, or an interface, on a unicast input.
+// checkAddresses refuses a source allowlist entry the socket could not apply,
+// and an interface on a unicast input.
 //
-// The allowlist is implemented as a source-specific multicast join (ING-3): the
-// kernel filters senders on the group. A unicast input performs no join, so the
-// field would be accepted, carried, and silently filter nothing — and an operator
-// who named sources would believe in a protection the socket does not have. The
-// group has to be a literal address for the same reason the join needs one.
+// On these two transports the allowlist is a comparison internal/ingest makes
+// at the read (#826): a datagram from an address the list does not name is
+// dropped and counted, and the entry is parsed by ingest.PeerAddr, SRT's parser.
+// On a multicast group it is also a source-specific join (ING-3), which takes an
+// exact address with no port; on a unicast input an entry may carry a port the
+// comparison ignores. Either way an entry that does not parse would match no sender and
+// refuse the encoder it was written for, so it is refused here by entry (#513).
 //
-// The interface is the same join's other argument and has the same fate (#285).
+// The interface is the join's other argument and is refused on a unicast input (#285).
 // A unicast socket binds host, which already names the address it receives on;
 // binding to a device instead is SO_BINDTODEVICE on Linux, privileged there, and
 // IP_BOUND_IF on Darwin — not one mechanism this build could promise.
@@ -2473,14 +2580,25 @@ func checkAddresses(channel ChannelConfig, prefix string) []FieldError {
 	for _, name := range channel.InputNames() {
 		address := channel.Inputs[name].Address
 		if address.Transport != ingest.TransportUDP && address.Transport != ingest.TransportRTP {
-			// The rule below is about a kernel join, and only these two
-			// transports perform one. An SRT listener's allowlist is a
-			// comparison the process makes in its accept path (ING-4), so it
-			// filters exactly what it says on a host that is not a multicast
-			// group — which is the one thing the refusal says it cannot do.
-			// Naming the transports the rule is *about* rather than the one it
-			// must skip keeps it correct for the transports still to land.
+			// The rules below are about a datagram socket, and only these two
+			// transports read one. An SRT listener's allowlist is checked with
+			// its routing (checkRouting). Naming the transports the rule is
+			// *about* rather than the one it must skip keeps it correct for the
+			// transports still to land.
 			continue
+		}
+		// The socket is IPv4 (internal/ingest's listen), so every datagram it
+		// reads arrives from an IPv4 address: an IPv6 entry, zoned or not,
+		// would match no sender and drop the encoder it was written for.
+		for i, entry := range address.AllowSources {
+			if addr, err := ingest.PeerAddr(entry); err == nil && !addr.Is4() {
+				out = append(out, FieldError{
+					Path: fmt.Sprintf("%sinputs.%s.address.allowSources[%d]", prefix, name, i),
+					Msg: fmt.Sprintf("%q is not an IPv4 address: a %s input reads an IPv4 socket, so "+
+						"every datagram arrives from an IPv4 address and this entry would match no "+
+						"sender", entry, address.Transport),
+				})
+			}
 		}
 		if ip := net.ParseIP(address.Host); ip != nil && ip.IsMulticast() {
 			// Each source becomes a source-specific join, which takes an
@@ -2499,13 +2617,17 @@ func checkAddresses(channel ChannelConfig, prefix string) []FieldError {
 			}
 			continue
 		}
-		if len(address.AllowSources) > 0 {
-			out = append(out, FieldError{
-				Path: prefix + "inputs." + name + ".address.allowSources",
-				Msg: fmt.Sprintf("names sources for %q, which is not a multicast group: the allowlist "+
-					"is a source-specific join the kernel filters, so on a unicast input it would "+
-					"silently filter nothing", address.Host),
-			})
+		// The read compares parsed addresses (ingest.PeerAddr), as SRT's
+		// accept path does, so the entry is refused in SRT's words.
+		for i, entry := range address.AllowSources {
+			if _, err := ingest.PeerAddr(entry); err != nil {
+				out = append(out, FieldError{
+					Path: fmt.Sprintf("%sinputs.%s.address.allowSources[%d]", prefix, name, i),
+					Msg: fmt.Sprintf("%q is not an IP address: the allowlist names exact addresses, "+
+						"with or without a port — no prefixes and no host names — and each is "+
+						"compared with the address a datagram arrives from", entry),
+				})
+			}
 		}
 		if address.Interface != "" {
 			out = append(out, FieldError{

@@ -50,25 +50,31 @@ func TestACMAFIngestCredentialOfTheWrongLengthIsRefused(t *testing.T) {
 		})
 	}
 
+	configured := CredentialDigest([]byte(expected))
 	for _, credential := range wrong {
-		if credentialMatches([]byte(credential), []byte(expected)) {
-			t.Errorf("credentialMatches(%q, %q) is true", credential, expected)
+		if credentialMatches(CredentialDigest([]byte(credential)), configured) {
+			t.Errorf("credentialMatches of %q's digest and %q's is true", credential, expected)
 		}
 	}
-	if !credentialMatches([]byte(expected), []byte(expected)) {
-		t.Error("credentialMatches of a credential and itself is false")
+	if !credentialMatches(CredentialDigest([]byte(expected)), configured) {
+		t.Error("credentialMatches of a credential's digest and its own is false")
 	}
 }
 
 // The CMAF-Ingest credential is compared over SHA-256 digests, as the control
-// token is, and never raw (#504).
+// token is, and never raw (#504); the configured credential's digest is the
+// one the door computed when it was built, and never one computed per request
+// (#777).
 //
 // subtle.ConstantTimeCompare returns at once on a length mismatch, so over the
-// raw values a refusal's timing is the configured credential's length. No test
-// can time that on a loaded machine (#65), so this reads the source instead:
-// authorize compares through credentialMatches in both schemes and calls
-// subtle.ConstantTimeCompare nowhere itself, and credentialMatches digests
-// both of its arguments and compares the two digests.
+// raw values a refusal's timing is the configured credential's length, and
+// hashing the configured credential per request made it that length in
+// 64-byte blocks. No test can time either on a loaded machine (#65), so this
+// reads the source instead: authorize compares, in both schemes, the digest of
+// what was presented with d.credentialDigest through credentialMatches, and
+// hashes nothing else and compares nothing itself; credentialMatches takes two
+// digests, compares them once and hashes nothing; and CredentialDigest is
+// SHA-256 over its argument.
 func TestTheCMAFIngestCredentialIsComparedOverDigests(t *testing.T) {
 	file, err := parser.ParseFile(token.NewFileSet(), "cmafingest.go", nil, parser.SkipObjectResolution)
 	if err != nil {
@@ -81,39 +87,56 @@ func TestTheCMAFIngestCredentialIsComparedOverDigests(t *testing.T) {
 		}
 	}
 
-	authorize, compare := functions["authorize"], functions["credentialMatches"]
-	if authorize == nil || compare == nil {
-		t.Fatal("cmafingest.go has no authorize or no credentialMatches; the comparison moved, and this test with it")
-	}
-	if got := callsTo(authorize, "", "credentialMatches"); len(got) != 2 {
-		t.Errorf("authorize calls credentialMatches %d times, want once per scheme (bearer, basic)", len(got))
-	}
-	if got := callsTo(authorize, "subtle", "ConstantTimeCompare"); len(got) != 0 {
-		t.Errorf("authorize calls subtle.ConstantTimeCompare %d times itself; over the raw credential that is "+
-			"a length oracle, so compare through credentialMatches", len(got))
+	authorize, compare, digest := functions["authorize"], functions["credentialMatches"], functions["CredentialDigest"]
+	if authorize == nil || compare == nil || digest == nil {
+		t.Fatal("cmafingest.go has no authorize, credentialMatches or CredentialDigest; the comparison moved, " +
+			"and this test with it")
 	}
 
-	var digested []string
-	for _, call := range callsTo(compare, "sha256", "Sum256") {
-		if name, ok := call.Args[0].(*ast.Ident); ok {
-			digested = append(digested, name.Name)
+	comparisons := callsTo(authorize, "", "credentialMatches")
+	if len(comparisons) != 2 {
+		t.Errorf("authorize calls credentialMatches %d times, want once per scheme (bearer, basic)", len(comparisons))
+	}
+	for _, call := range comparisons {
+		presented, ok := call.Args[0].(*ast.CallExpr)
+		if !ok || !isCallTo(presented, "", "CredentialDigest") {
+			t.Error("authorize's credentialMatches does not take the presented value's CredentialDigest first")
+		}
+		configured, ok := call.Args[1].(*ast.SelectorExpr)
+		if !ok || !isIdent(configured.X, "d") || configured.Sel.Name != "credentialDigest" {
+			t.Error("authorize's credentialMatches does not take d.credentialDigest, the digest computed when " +
+				"the door was built, second")
 		}
 	}
+	if got := callsTo(authorize, "", "CredentialDigest"); len(got) != len(comparisons) {
+		t.Errorf("authorize calls CredentialDigest %d times, want once per comparison, over what was presented",
+			len(got))
+	}
+	for _, pkg := range [][2]string{{"subtle", "ConstantTimeCompare"}, {"sha256", "Sum256"}} {
+		if got := callsTo(authorize, pkg[0], pkg[1]); len(got) != 0 {
+			t.Errorf("authorize calls %s.%s %d times itself; compare through credentialMatches, over the "+
+				"presented digest and the door's", pkg[0], pkg[1], len(got))
+		}
+	}
+
 	params := compare.Type.Params.List
 	if len(params) != 1 || len(params[0].Names) != 2 {
-		t.Fatalf("credentialMatches takes %d parameter groups, want (presented, expected []byte)", len(params))
+		t.Fatalf("credentialMatches takes %d parameter groups, want (presented, configured [sha256.Size]byte)",
+			len(params))
 	}
-	for _, param := range params[0].Names {
-		found := false
-		for _, name := range digested {
-			found = found || name == param.Name
-		}
-		if !found {
-			t.Errorf("credentialMatches does not digest %s with sha256.Sum256; it digests %v", param.Name, digested)
-		}
+	if array, ok := params[0].Type.(*ast.ArrayType); !ok || array.Len == nil {
+		t.Error("credentialMatches does not take two digests ([sha256.Size]byte); a slice would be a raw value")
 	}
 	if got := callsTo(compare, "subtle", "ConstantTimeCompare"); len(got) != 1 {
 		t.Errorf("credentialMatches calls subtle.ConstantTimeCompare %d times, want once, over the two digests", len(got))
+	}
+	if got := len(callsTo(compare, "sha256", "Sum256")) + len(callsTo(compare, "", "CredentialDigest")); got != 0 {
+		t.Errorf("credentialMatches hashes %d times; the configured digest is computed once, before any call", got)
+	}
+
+	sums := callsTo(digest, "sha256", "Sum256")
+	if len(sums) != 1 || !isIdent(sums[0].Args[0], digest.Type.Params.List[0].Names[0].Name) {
+		t.Error("CredentialDigest is not sha256.Sum256 over its argument")
 	}
 }
 

@@ -136,7 +136,14 @@ func renderTicks(ticks, timescale int64) time.Duration {
 // It takes an api.GridConfig rather than a Grid because its earliest caller holds
 // a configuration document and no chunk duration to build a Grid with, which is
 // SegmentAt's reason in grid.go.
-func SegmentHoldsWholeFrames(grid api.GridConfig) error {
+//
+// timescales are the other timescales the channel's tracks count in — the loader
+// passes AudioTimescale for a channel that declares audio (#881). The offer is
+// then also whole at each of them, and the nearest such d rather than the next:
+// at 30000/1001 the next whole-frame d past 2.1 s is 2.1021 s, which no audio
+// track can end a segment on, and the next past that is 2.5025 s, where 2.002 s
+// is nearer than either.
+func SegmentHoldsWholeFrames(grid api.GridConfig, timescales ...int64) error {
 	if grid.Timescale <= 0 || grid.SegmentDuration <= 0 {
 		return nil
 	}
@@ -155,11 +162,13 @@ func SegmentHoldsWholeFrames(grid api.GridConfig) error {
 	// a writable duration only when it is also a whole number of them. 361
 	// frames at 60 fps is 1444000 ticks and 6.01666…s, which is not — and
 	// offering it would be advice that fails this very check when typed. step is
-	// the smallest increment that is both at once, and the offer is the first
-	// multiple of it past d.
-	tick := grid.Timescale / gcd(grid.Timescale, int64(time.Second))
-	step := frame / gcd(frame, tick) * tick
+	// the smallest increment that is both at once (and whole at timescales), and
+	// with no other timescale the offer is the first multiple of it past d.
+	step := segmentStep(grid, timescales...)
 	whole := (grid.SegmentDuration/step + 1) * step
+	if len(timescales) > 0 {
+		whole = segmentOffer(grid, step)
+	}
 
 	return fmt.Errorf(
 		"a %s segment at %s fps is not a whole number of frames — at %d ticks to a frame it holds "+

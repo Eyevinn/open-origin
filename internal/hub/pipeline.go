@@ -55,7 +55,8 @@ type Pipeline struct {
 	source Source
 	sink   Sink
 
-	onEvent func(api.SourceEvent)
+	onEvent   func(api.SourceEvent)
+	discarded func(api.MediaUnit)
 
 	startOnce sync.Once
 	started   chan struct{}
@@ -79,6 +80,17 @@ func buildPipeline(src Source, sink Sink) *Pipeline {
 // holding up the source's next event while it runs.
 func (p *Pipeline) WatchSourceEvents(fn func(api.SourceEvent)) *Pipeline {
 	p.onEvent = fn
+	return p
+}
+
+// WatchDiscards registers the count for what the shutdown discards: each unit
+// still sent on the sink's input after the sink has returned, which drain reads
+// so the sender can finish and nothing ever reaches the sink (#885). A unit the
+// sink took and then dropped is the sink's own to count, so it never arrives
+// here. Like the tap, fn runs on the pipeline's goroutine and must not block,
+// and it must be called before Run.
+func (p *Pipeline) WatchDiscards(fn func(api.MediaUnit)) *Pipeline {
+	p.discarded = fn
 	return p
 }
 
@@ -152,7 +164,7 @@ func (p *Pipeline) Run(ctx context.Context) error {
 	// into a channel nobody reads. Cancelling and draining is what lets them
 	// finish their sends and close what they own.
 	cancel()
-	drain(media)
+	drain(media, p.discarded)
 	<-tapped
 	return cause
 }
@@ -211,10 +223,13 @@ func (p *Pipeline) markStarted() {
 	p.startOnce.Do(func() { close(p.started) })
 }
 
-// drain empties a media channel until its owner closes it. Discarding is the
-// whole body: the point is to unblock a sender, not to look at what it sent.
-func drain(media <-chan api.MediaUnit) {
-	for range media {
-		continue
+// drain empties a media channel until its owner closes it. The point is to
+// unblock a sender, not to look at what it sent; each unit is only counted, so
+// a discard is never silent (#885).
+func drain(media <-chan api.MediaUnit, discarded func(api.MediaUnit)) {
+	for unit := range media {
+		if discarded != nil {
+			discarded(unit)
+		}
 	}
 }

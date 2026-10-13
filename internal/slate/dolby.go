@@ -93,6 +93,21 @@ var dolbyMatrix = []dolbyRow{
 	},
 }
 
+// FrameSamples is how many samples one frame of the silence this package fills
+// an audio codec with presents: AAC-LC's samplesPerFrame, or the committed
+// Dolby frame's. False for a codec it has no silence for.
+func FrameSamples(codec api.CodecID) (int64, bool) {
+	if codec == api.CodecAAC {
+		return samplesPerFrame, true
+	}
+	for _, row := range dolbyMatrix {
+		if row.codec == codec {
+			return row.samplesPerFrame, true
+		}
+	}
+	return 0, false
+}
+
 // matches reports whether a live record is the one this row's frame was derived
 // for. The rate is compared on whichever field the syntax actually states, which
 // is the whole reason dolbyRow carries both.

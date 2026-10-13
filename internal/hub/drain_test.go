@@ -340,3 +340,84 @@ func TestAStopBetweenInstallAndStartStartsNothing(t *testing.T) {
 		t.Errorf("a channel that never started was logged as started (#619):\n%s", logged.String())
 	}
 }
+
+// TestWhatAStopDiscardsFromTheSinksInputIsCounted is #885's balance. Once the
+// sink returns, the pipeline drains the sink's input so an upstream stage can
+// finish its sends and close what it owns, and every unit it reads there is one
+// the sink never took. Each is counted, with its own track, through the hook the
+// stage builder registers, so for every track what the source sent is what the
+// sink consumed plus what the drain counted.
+//
+// The source here finishes its sends after the sink has returned, which is the
+// deterministic form of the race a real stage loses when its select picks the
+// send over the cancellation.
+func TestWhatAStopDiscardsFromTheSinksInputIsCounted(t *testing.T) {
+	const before, after = 6, 5
+	tracks := []api.TrackID{"video", "audio"}
+	sent := map[api.TrackID]int{}
+	consumed := map[api.TrackID]int{}
+	counted := map[api.TrackID]int{}
+
+	stages := func(o StageOptions) (Source, Sink) {
+		returned := make(chan struct{})
+		o.OnDiscard(func(unit api.MediaUnit) { counted[unit.TrackID]++ })
+		source := func(ctx context.Context) (<-chan api.MediaUnit, <-chan api.SourceEvent, error) {
+			media := make(chan api.MediaUnit)
+			events := make(chan api.SourceEvent)
+			go func() {
+				defer close(events)
+				defer close(media)
+				send := func(n int) {
+					for i := range n {
+						unit := api.MediaUnit{TrackID: tracks[i%len(tracks)]}
+						media <- unit
+						sent[unit.TrackID]++
+					}
+				}
+				send(before)
+				<-returned
+				send(after)
+				<-ctx.Done()
+			}()
+			return media, events, nil
+		}
+		sink := func(_ context.Context, in <-chan api.MediaUnit, _ <-chan api.SourceEvent) error {
+			defer close(returned)
+			for range before {
+				unit := <-in
+				consumed[unit.TrackID]++
+			}
+			<-o.Graceful
+			return nil
+		}
+		return source, sink
+	}
+
+	channels := New(Options{
+		Config: mustLoad(t, `channels: "ch-a": heartbeatInterval: "1h"`),
+		Clock:  scriptedClock(),
+		Logger: discardLogger(),
+		Stages: stages,
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	channels.Start(ctx)
+
+	stop, release := context.WithTimeout(t.Context(), 5*time.Second)
+	defer release()
+	if err := channels.Stop(stop); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+
+	for _, track := range tracks {
+		if sent[track] != consumed[track]+counted[track] {
+			t.Errorf("track %s: sent %d, the sink consumed %d and the drain counted %d; "+
+				"%d units were discarded after the sink returned and never counted (#885)",
+				track, sent[track], consumed[track], counted[track],
+				sent[track]-consumed[track]-counted[track])
+		}
+	}
+	if total := counted[tracks[0]] + counted[tracks[1]]; total != after {
+		t.Errorf("the drain counted %d units, want the %d sent after the sink returned", total, after)
+	}
+}

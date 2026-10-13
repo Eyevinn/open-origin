@@ -40,7 +40,14 @@ func TestAnEncoderWhoseSamplesCarryNoSetsDecodesFromItsOwnInit(t *testing.T) {
 		t.Run(door.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarnessWith(t, door.template, feedChoice{videoEncoder: encoderX264, coldStart: true})
-			h.expectsFillerReturnDiscards("the channel starts on slate, and the encoder that joins it arrives into positions the " +
+			// Bounded and not required on eRTMP, for the cold-start lane's
+			// reason: whether the join binds in a position the fill wrote is
+			// a phase its rows do not record (#933).
+			adoption := requiredAtEvents
+			if door.name == "ertmp" {
+				adoption = boundedByEvents
+			}
+			h.expectsFillerReturnDiscards(adoption, "the channel starts on slate, and the encoder that joins it arrives into positions the "+
 				"fill already wrote: 144 units in the run that first counted it")
 			tracks := []string{door.video, door.audio}
 			// The lane ends by closing the harness under a publishing encoder.

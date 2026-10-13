@@ -13,16 +13,16 @@ import (
 // fluxpackr_dropped_units_total{edge="timing-reanchor"} (#645). Each test
 // counts the units that went missing itself and holds the edge to that number.
 
-// TestAFastClocksReanchorCountsTheMediaThePacerHeld is discardPaced's path, at
-// the offset bound's re-anchor on a fast clock (#609): the units the pacer held
-// ahead of the clock for the old anchor are discarded with it.
+// TestAFastClocksReanchorCountsTheMediaThePacerHeld is discardPaced's path: a
+// +1 % clock has run three seconds ahead of its arrival when its encoder
+// restarts, and the units the pacer held ahead of the clock for the old anchor
+// are discarded with it.
 func TestAFastClocksReanchorCountsTheMediaThePacerHeld(t *testing.T) {
 	report := &recordingReporter{}
-	options := videoOnly()
-	options.PaceToArrival = true
+	options := lateReturnOptions(false)
 	options.Report = report
 
-	units := skewedVideoUnits(offsetBoundFrames, +900)
+	units := jumped(skewedVideoUnits(25*400, +10000), 300*time.Second, 10*time.Second)
 	placed := runStage(t, units, options)
 	if len(boundaryUnits(placed)) == 0 {
 		t.Fatal("the fixture never re-anchored, so this test asserts nothing about its discards")

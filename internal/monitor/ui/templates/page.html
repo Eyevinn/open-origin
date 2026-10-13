@@ -43,12 +43,13 @@ reading views must keep the line they have always had.
   </dl>
 </header>
 
-{{- if .Warnings}}
+{{- if or .Warnings .TakesEffectOnRestart}}
 {{- /*
 The running generation's warnings (#671): a form save answers 303, and without
 this the only record that the next start will refuse a reference is a log line.
 It is on every view, edit included, and stays until a generation applied
-without warnings replaces them.
+without warnings replaces them. The window-fit findings are among the warnings,
+and the fields only a restart applies are listed beside them (#775).
 */}}
 <section class="warnings">
   <p class="explain"><b>The running generation was applied with warnings.</b> They stay here until a
@@ -58,6 +59,9 @@ without warnings replaces them.
     <tbody>
     {{- range .Warnings}}
       <tr><td><code>{{.Path}}</code></td><td>{{.Msg}}</td></tr>
+    {{- end}}
+    {{- range .TakesEffectOnRestart}}
+      <tr><td><code>{{.}}</code></td><td>takes effect on restart: differs from what this node started with, and the rest of the generation is applied without it</td></tr>
     {{- end}}
     </tbody>
   </table>

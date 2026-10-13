@@ -57,6 +57,10 @@ func TestASessionClosedUnderAPOSTCountsWhatItDropped(t *testing.T) {
 		t.Errorf("the stop dropped %d buffered units and %d of the fragment, and %d were counted "+
 			"on %q, want %d", buffered, samples-buffered, got, CMAFIngestEdge, samples)
 	}
+	// On the track the units belonged to (#768).
+	if len(counting.tracks) != 1 || counting.tracks["v1080"] != samples {
+		t.Errorf("the stop's drops were counted per track as %v, want all %d on v1080", counting.tracks, samples)
+	}
 }
 
 // TestAFragmentDeliveredAfterCloseIsCountedWhole is offer's closed-first check. A

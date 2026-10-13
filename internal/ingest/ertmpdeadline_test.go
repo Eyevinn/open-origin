@@ -25,13 +25,16 @@ func TestAnRTMPPeerThatNeverHandshakesIsClosedAtReadHeaderTimeout(t *testing.T) 
 		tracks: []demux.TrackBinding{{ID: videoTrack, Kind: demux.KindVideo}},
 	})
 
+	// The door arms the deadline at accept, which can land before Dial returns, so
+	// the clock starts before Dial: the wait can then only be longer than the
+	// deadline, never shorter by the accept-to-return gap (#872).
+	began := time.Now()
 	conn, err := net.Dial("tcp", rig.listener.Addr().String())
 	if err != nil {
 		t.Fatalf("connecting to the door: %v", err)
 	}
 	defer func() { _ = conn.Close() }()
 
-	began := time.Now()
 	_ = conn.SetReadDeadline(began.Add(3 * time.Second))
 	if _, err := conn.Read(make([]byte, 1)); errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("a silent peer is still connected after %s with a %s readHeaderTimeout",

@@ -110,9 +110,18 @@ type backend interface {
 //
 // It is safe for concurrent use, and it is the frame cache as much as it is the
 // dispatcher: a Configuration's IDR and its run of P_Skips are encoded once and
-// handed back for every segment that repeats them, which is what makes a
-// sixty-second fill cost one frame's work rather than sixty seconds of it. The
-// audio backend needs nothing of the sort — a silence frame is committed rather
+// handed back for every segment that repeats them. With the overlay off that
+// makes a sixty-second fill cost one frame's work. The P-skips are encoded once
+// per Configuration; the IDR carries the clock, so with it on (the default) a
+// fill pays one IDR encode per segment, because on a grid of a second or more
+// each segment shows a new second: 11.6 ms for AVC 720p (Apple M3 Pro) and
+// 27 ms for AVC 1080p (x264, measured live) per track for the whole outage. The
+// live fill then never meets its own text again, so the two-entry idrCache
+// serves reads: a repeated read of one position, or a read beside the live
+// fill, reuses an encode. A real HEVC feed is degraded to flat grey, ignores
+// the clock and costs about 9 µs; a cold-started one on synthesised 16-CTU sets
+// draws the clock and costs 113 ms per segment at 1080p and 442 ms at 2160p.
+// The audio backend needs nothing of the sort — a silence frame is committed rather
 // than encoded — and is cached beside it anyway, because what the cache holds is
 // a prepared answer to "can this track be filled, and how", which the audio side
 // also pays a parse for.
@@ -145,6 +154,35 @@ type Generator struct {
 	// prepares counts the backends prepared, which is what the cache saves;
 	// the tests read it.
 	prepares int
+}
+
+// idrCache is a backend's IDRs, two of them keyed by overlay text and evicted
+// least recently used: the backend cannot tell a live fill from a read, so
+// "the live fill's text and the one a read last drew" is whichever two were
+// asked for last. The caller holds its own lock.
+type idrCache struct {
+	text    [2]string
+	idr     [2][]byte
+	recent  int
+	encodes int // IDRs encoded, which is what the cache saves; the tests read it
+}
+
+// get returns the IDR for text, encoding it on a miss in the older slot.
+func (c *idrCache) get(text string, encode func() ([]byte, error)) ([]byte, error) {
+	for i := range c.idr {
+		if c.idr[i] != nil && c.text[i] == text {
+			c.recent = i
+			return c.idr[i], nil
+		}
+	}
+	encoded, err := encode()
+	if err != nil {
+		return nil, err
+	}
+	c.encodes++
+	c.recent = 1 - c.recent
+	c.text[c.recent], c.idr[c.recent] = text, encoded
+	return encoded, nil
 }
 
 // cached is one prepared backend and when the cache last handed it out.

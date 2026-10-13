@@ -125,6 +125,11 @@ type Session struct {
 	// or -1 before a PAT arrived.
 	pmtPID int
 
+	// pmtArrival is when a packet last arrived on pmtPID: whether the program
+	// this session follows is still being sent, which is what a PAT naming
+	// another PMT PID is weighed against (#737).
+	pmtArrival time.Time
+
 	// program is that program's program_number, or -1 before a PAT arrived. It
 	// is the service_id an SDT row and an EIT section have to carry to be about
 	// this session rather than about a neighbour in the same multiplex.
@@ -191,6 +196,11 @@ type stream struct {
 
 	assembler *pes.Assembler
 	parser    elementary
+
+	// arrived is when a packet last arrived on this PID: whether the stream a
+	// track is bound to is still being sent, which is what a PMT withdrawing it
+	// is weighed against (#846).
+	arrived time.Time
 
 	// started is the arrival instant of the packet that opened the frame in
 	// progress, and previous is the one for the frame before it. A PES packet is
@@ -293,9 +303,10 @@ func (s *Session) Feed(pkt []byte, arrival time.Time, out *[]api.MediaUnit) erro
 
 	switch pid {
 	case psi.PATPID:
-		return s.feedPAT(payload, start)
+		return s.feedPAT(payload, start, arrival)
 	case s.pmtPID:
-		return s.feedPMT(payload, start)
+		s.pmtArrival = arrival
+		return s.feedPMT(payload, start, arrival)
 	case psi.SDTPID:
 		return s.feedSDT(payload, start, arrival)
 	case psi.EITPID:
@@ -444,7 +455,7 @@ func (s *Session) observePCR(pid int, pkt *packet.Packet, discontinuity bool) {
 	}
 }
 
-func (s *Session) feedPAT(payload []byte, start bool) error {
+func (s *Session) feedPAT(payload []byte, start bool, arrival time.Time) error {
 	sections, err := s.pat.Add(payload, start)
 	for _, section := range sections {
 		parsed, parseErr := psi.ParsePAT(section)
@@ -465,6 +476,18 @@ func (s *Session) feedPAT(payload []byte, start bool) error {
 				"programs", len(parsed.Programs), "program", parsed.Programs[0].Number)
 		}
 		chosen := parsed.Programs[0]
+		if s.pmtPID >= 0 && chosen.PMTPID != s.pmtPID && arrival.Sub(s.pmtArrival) <= maxArrivalSilence {
+			// The program in force is still being sent, so this PAT is a second
+			// sender's on the same input. Following each PAT in turn spliced the two
+			// into one track every PSI interval, and the splice's misplaced IDRs
+			// took the channel off air for good (#737). The sender already followed
+			// keeps the input until its PMT goes as quiet as maxArrivalSilence says
+			// a live input cannot.
+			s.announceOnce("second-program",
+				"a PAT names another program while the one followed is still being sent; keeping the one followed",
+				"followed", s.pmtPID, "announced", chosen.PMTPID)
+			continue
+		}
 		if s.program != chosen.Number {
 			// A different program is being followed, so everything the service
 			// information said is about a service this session is no longer on.
@@ -483,7 +506,7 @@ func (s *Session) feedPAT(payload []byte, start bool) error {
 	return err
 }
 
-func (s *Session) feedPMT(payload []byte, start bool) error {
+func (s *Session) feedPMT(payload []byte, start bool, arrival time.Time) error {
 	sections, err := s.pmt.Add(payload, start)
 	for _, section := range sections {
 		parsed, parseErr := psi.ParsePMT(section, s.limits.MaxPIDsPerProgram)
@@ -495,16 +518,81 @@ func (s *Session) feedPMT(payload []byte, start bool) error {
 			// A next-in-force section describes what will be, not what is.
 			continue
 		}
-		if s.havePMT && int(parsed.Version) == s.pmtVersion {
+		if s.havePMT && int(parsed.Version) == s.pmtVersion && s.sameStreams(parsed) {
+			// A repeat. The streams are compared as well as the version because an
+			// encoder restarted onto other PIDs starts again at the version the old
+			// one had, and a version-only check never followed it (#846).
 			continue
 		}
-		if s.havePMT {
+		if pid, sending := s.withdrawsASendingTrack(parsed, arrival); sending {
+			// Two senders on one PMT PID with other elementary PIDs: following each
+			// PMT in turn moved every track between them each PSI interval, the
+			// splice #737 took off air when the PMT PIDs differed. A track keeps the
+			// PID it is bound to until that PID goes as quiet as maxArrivalSilence
+			// says a live input cannot.
+			s.announceOnce("second-pmt",
+				"a PMT withdraws a stream a track is bound to while it is still being sent; keeping the one followed",
+				"pmtPID", s.pmtPID, "pid", pid)
+			continue
+		}
+		switch {
+		case !s.havePMT:
+		case int(parsed.Version) == s.pmtVersion:
+			s.announceOnce("pmt-streams",
+				"the PMT's streams changed at the same version", "version", s.pmtVersion)
+		default:
 			s.announceOnce("pmt-version",
 				"the PMT version changed", "from", s.pmtVersion, "to", int(parsed.Version))
 		}
 		s.adopt(parsed)
 	}
 	return err
+}
+
+// sameStreams reports whether a PMT announces exactly the streams in force: the
+// same PIDs, each carrying what it carries now.
+func (s *Session) sameStreams(pmt psi.PMT) bool {
+	if len(pmt.Streams) != len(s.streams) {
+		return false
+	}
+	for _, announced := range pmt.Streams {
+		st, held := s.streams[announced.PID]
+		if !held {
+			return false
+		}
+		if st.what != recognize(announced) {
+			return false
+		}
+	}
+	return true
+}
+
+// recognize is what an announced stream carries, with a stream type no codec
+// claims named by its number.
+func recognize(announced psi.Stream) recognized {
+	what, known := classify(announced.StreamType, announced.Descriptors)
+	if !known {
+		what = recognized{
+			Name: fmt.Sprintf("stream type 0x%02x", announced.StreamType),
+			Kind: KindData,
+		}
+	}
+	return what
+}
+
+// withdrawsASendingTrack names a PID a declared track is bound to that a PMT no
+// longer announces while packets are still arriving on it.
+func (s *Session) withdrawsASendingTrack(pmt psi.PMT, arrival time.Time) (int, bool) {
+	for _, pid := range s.sortedStreamPIDs() {
+		st := s.streams[pid]
+		if st.track == "" || st.arrived.IsZero() || arrival.Sub(st.arrived) > maxArrivalSilence {
+			continue
+		}
+		if !slices.ContainsFunc(pmt.Streams, func(announced psi.Stream) bool { return announced.PID == pid }) {
+			return pid, true
+		}
+	}
+	return 0, false
 }
 
 // adopt rebuilds the PID map from a PMT section.
@@ -518,13 +606,7 @@ func (s *Session) adopt(pmt psi.PMT) {
 
 	next := make(map[int]*stream, len(pmt.Streams))
 	for _, announced := range pmt.Streams {
-		what, known := classify(announced.StreamType, announced.Descriptors)
-		if !known {
-			what = recognized{
-				Name: fmt.Sprintf("stream type 0x%02x", announced.StreamType),
-				Kind: KindData,
-			}
-		}
+		what := recognize(announced)
 		if existing, held := s.streams[announced.PID]; held && existing.what == what {
 			next[announced.PID] = existing
 			existing.track = ""
@@ -679,6 +761,9 @@ func (s *Session) feedElementary(
 	pkt *packet.Packet, out *[]api.MediaUnit,
 ) error {
 	st, announced := s.streams[pid]
+	if announced {
+		st.arrived = arrival
+	}
 	if !announced || st.parser == nil {
 		// Either the PMT has not arrived yet or nothing maps this PID. Both are
 		// ordinary; neither is an error.

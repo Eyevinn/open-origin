@@ -166,6 +166,7 @@ func TestARemovedRenditionOrChannelLeavesNoSeriesBehind(t *testing.T) {
 	edited := time.Now()
 	h.expectsDiscards("timing", "the edit restarts the ladder, so the old pipeline's stage is cancelled with media "+
 		"still held and the restarted one starts again on the live feed (#658)")
+	h.expectsPipelineEndDiscards("the edit restarts the ladder with its feed running")
 	status, body := controlPut(t, h, "/api/config", tag, []byte(strings.Join(kept, "\n")))
 	if status != http.StatusOK || planAction(t, body) != "restart" {
 		t.Fatalf("PUT /api/config without the lo input = %d, want 200 and a restart: %s", status, body)

@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.inputs.main.address.transport: a "cmaf-ingest" input is reached only through the node's listeners.cmafIngest door, which this document does not declare, so no encoder could ever reach it: add a listeners.cmafIngest block (#776)

@@ -134,8 +134,12 @@ func tfdtPairPoster(h *Harness, binary, name, path string) (*Process, string) {
 func TestACMAFIngestPairWithIdenticalTfdtsSwitchesWithoutOpeningAnInterval(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "cmaf-ingest-pair")
-	h.expectsFillerReturnDiscards("the active publisher is killed and the channel fills until the pair switches, and the " +
-		"media that arrives for the filled positions is dropped: 143 units in the run that first counted it")
+	h.expectsFillerReturnDiscards(boundedByEvents, "the active publisher is killed and the channel fills until the pair switches, and the "+
+		"media that arrives for the filled positions is dropped: 143 units in the run that first counted it. Not required: the "+
+		"switch is made inside a tick, and a run whose fill has not closed on the timeline by the sweep has no return to "+
+		"require it at (1 of 3 on the Mac at c38c82ac, D9 on #955)")
+	h.expectsDiscards("sink", "unbounded until a timeline of this lane shows its fill closing before the "+
+		"sweep: the lane ends six seconds after the switch, and no archived run kept its node log (#769)")
 
 	// The arbiter announces the switch, and the announcement is this lane's
 	// subject rather than a surprise — declared here so the teardown sweep does
@@ -177,7 +181,7 @@ func TestACMAFIngestPairWithIdenticalTfdtsSwitchesWithoutOpeningAnInterval(t *te
 	// off the metric, because they are two independent records of one fact and
 	// a lane that read only one could be fooled by a defect in that one.
 	intervalsBefore := len(recordsOfType(timelineRecords(t, h), "interval.opened"))
-	reanchorsBefore := readCounter(t, h, `fluxpackr_reanchors_total{channel="ladder"}`)
+	reanchorsBefore := readReanchors(t, h, "ladder")
 	if intervalsBefore == 0 {
 		t.Fatalf("no interval.opened row before the switch, so the zero below would be a zero " +
 			"against nothing: the channel has not anchored")
@@ -220,7 +224,7 @@ func TestACMAFIngestPairWithIdenticalTfdtsSwitchesWithoutOpeningAnInterval(t *te
 
 	records := timelineRecords(t, h)
 	opened := len(recordsOfType(records, "interval.opened"))
-	reanchors := readCounter(t, h, `fluxpackr_reanchors_total{channel="ladder"}`)
+	reanchors := readReanchors(t, h, "ladder")
 
 	if got := opened - intervalsBefore; got != 0 {
 		t.Errorf("%d interval.opened rows after the switch, want 0.\n"+

@@ -3,7 +3,10 @@
 package live
 
 import (
+	"bytes"
 	"fmt"
+	"net/http"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -267,6 +270,102 @@ func TestAnOversizeFragmentIsRefusedAndTheChannelKeepsProducing(t *testing.T) {
 	if log := processText(h.node); strings.Contains(log, "credential") {
 		t.Fatalf("the node's log mentions a credential on a door in mode none:\n%s", log)
 	}
+}
+
+// aimMidPost sleeps until half a fragment past the chunked poster's next post
+// and returns the post after it, which a stop aimed there has to finish
+// before. The poster posts a fragment and then sleeps its duration, so post i
+// goes out at about began + i·fragment on every track. Half a fragment past a
+// post, a stop is not caught while a fragment's batch is on its way to the
+// trunk (#766). Each caller judges the stop's end on its own evidence.
+func aimMidPost(began time.Time, fragment time.Duration) time.Time {
+	next := int64(time.Since(began)/fragment) + 1
+	time.Sleep(time.Until(began.Add(time.Duration(next)*fragment + fragment/2)))
+	return began.Add(time.Duration(next+1) * fragment)
+}
+
+// TestACMAFIngestChannelRestartedMidPostCountsTheFragmentItDrops is path (f)'s
+// first live run (#729 item 2, #830): a control-plane restart of the channel,
+// with the node up and the poster's long-running POST open on each track.
+//
+// The restart closes the session that POST is attached to. The POST stays
+// open, so the encoder's next fragment is read into the closed session and
+// counted whole on cmaf-ingest (deliver, #658) before the door answers and
+// the encoder reconnects to the successor. That is one fragment a track a
+// stop, every time: eight restarts measured 50 video and 94 audio units each,
+// one grid position of each track, which is the fixture's fragment (one
+// segment, gen.go). So the edge is required to move at each pipeline end and
+// bounded by a position of each track's media a pipeline end.
+//
+// The stop is aimed half a fragment past one of the poster's posts. A stop
+// that landed while a fragment's batch was still on its way to the trunk
+// would add that fragment's tail (#766) and could read up to two positions.
+func TestACMAFIngestChannelRestartedMidPostCountsTheFragmentItDrops(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, "cmaf-ingest")
+
+	document, err := os.ReadFile(h.configPath)
+	if err != nil {
+		t.Fatalf("reading the scenario document: %v", err)
+	}
+	const anchor = `startPolicy: "strict"`
+	declared := regexp.MustCompile(`segmentDuration: "([^"]+)"`).FindSubmatch(document)
+	if !bytes.Contains(document, []byte(anchor)) || declared == nil {
+		t.Fatalf("the cmaf-ingest scenario no longer declares %s and a segmentDuration; this lane edits "+
+			"beside the first and aims by the second:\n%s", anchor, document)
+	}
+	fragment, err := time.ParseDuration(string(declared[1]))
+	if err != nil {
+		t.Fatalf("the scenario's segmentDuration %q: %v", declared[1], err)
+	}
+
+	h.declareDiscards("cmaf-ingest", eachPipelineEnd, requiredAtEvents, "the restart closes the session "+
+		"under the poster's open POST, whose next fragment is read into it and counted whole (#658, path (f))")
+	h.expectsDiscards("timing", "the restart cancels the old pipeline's stage with media still held, "+
+		"and the restarted one starts again on the live feed (#658)")
+	h.expectsPipelineEndDiscards("the restart ends the channel's pipeline with its feed posting")
+
+	began := h.startCMAFIngestFeed()
+	waitForLive(t, h, "stream0", "stream1")
+
+	nextPost := aimMidPost(began, fragment)
+	ended := func(track string) int { return strings.Count(processText(h.feed), "track "+track+": attempt") }
+	endedBefore := map[string]int{"stream0": ended("stream0"), "stream1": ended("stream1")}
+	_, tag, _ := controlConfig(t, h)
+	edited := bytes.Replace(document, []byte(anchor), []byte(anchor+"\n\theartbeatInterval: \"1s\""), 1)
+	if status, body := controlPut(t, h, "/api/config", tag, edited); status != http.StatusOK ||
+		planAction(t, body) != "restart" {
+		t.Fatalf("PUT /api/config with a new heartbeatInterval = %d, want 200 and a restart: %s", status, body)
+	}
+	// The bound has no headroom: it holds only if the stop finished before the
+	// next post, inside the half fragment the aim left it.
+	if late := time.Since(nextPost); late >= 0 {
+		t.Fatalf("inconclusive-harness: the restart outlasted half a segment (%s past the next post); the stop "+
+			"may have landed in a fragment's forward", late)
+	}
+
+	// The poster's own account of its POST ending, which it can only give after
+	// the door answered the fragment the closed session counted: it fails up
+	// to two writes past that fragment, since a write small enough to be taken
+	// whole can still succeed into the closing connection (audio, every run).
+	for track, before := range endedBefore {
+		h.WaitFor(3*fragment, "the poster's "+track+" POST to end under the restart", func() (bool, string, error) {
+			return ended(track) > before, processText(h.feed), nil
+		})
+	}
+	waitForLive(t, h, "stream0", "stream1")
+
+	body, err := h.metrics()
+	if err != nil {
+		t.Fatalf("scraping: %v", err)
+	}
+	evidence := map[string]float64{}
+	for name, value := range ParseMetrics(body) {
+		if strings.HasPrefix(name, `fluxpackr_dropped_units_total{channel="ladder",edge="cmaf-ingest",`) {
+			evidence[name] = value
+		}
+	}
+	t.Logf("after the restart: %v (report %s)", evidence, h.persistReport("cmaf-ingest-restart-mid-post", evidence))
 }
 
 // TestASegmentPostOverTheFragmentBudgetIsPackaged is #553 on a real socket:

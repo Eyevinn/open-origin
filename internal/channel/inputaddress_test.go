@@ -242,7 +242,10 @@ channels: news: {
 			inheritedSRT, "srt", true},
 	} {
 		t.Run(want.what, func(t *testing.T) {
-			cfg, err := config.Load(config.FromBytes("config.cue", []byte(want.document)))
+			// Both doors, since an input whose door is undeclared is refused (#776).
+			const doors = "listeners: {srt: {host: \"127.0.0.1\", port: 6000}, " +
+				"cmafIngest: {host: \"127.0.0.1\", port: 9000}}\n"
+			cfg, err := config.Load(config.FromBytes("config.cue", []byte(doors+want.document)))
 			if err != nil {
 				t.Fatalf("loading %s: %v", want.what, err)
 			}

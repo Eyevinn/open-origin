@@ -37,7 +37,7 @@ LIVE_CORRUPTION_SECONDS ?= 52
 #
 # go test's default -timeout is ten minutes. Every long lane in this file
 # already names its own because it is obviously longer than that
-# (live-corruption-soak, drift-soak, the scale lanes); `make live` did not,
+# (live-corruption-soak, the scale lanes); `make live` did not,
 # because for two milestones it was not. It is now: m3-contribution added the
 # three contribution doors' scenarios, the redundancy pair, the two anchors and
 # the adoption carriages, and the suite crosses ten minutes on this machine at
@@ -75,17 +75,6 @@ CALIBRATE_TIMEOUT_SECONDS ?= 1500
 # both the scenario duration and go test's deadline from this one knob.
 LIVE_CORRUPTION_SOAK_SECONDS ?= 7200
 
-# drift-soak's knobs: an hour each way at the criterion's 50 ppm, and no feed
-# unless one is named (each lane then generates its own). The +1 % lane runs its
-# own window rather than the hour, because what it measures is a cadence: a
-# re-anchor each time the accumulated offset since the anchor passes one
-# segment (#609), one per 200 s of media at +1 % with d = 2 s. Twenty-five
-# minutes holds about seven, which tells that cadence apart from #169's one per
-# 696 s estimator window. The lane's own default is the same number.
-LIVE_DRIFT_SECONDS ?= 3600
-LIVE_DRIFT_PPM ?= 50
-LIVE_DRIFT_PERCENT_SECONDS ?= 1500
-LIVE_DRIFT_FEED ?=
 # The always-on channel's own soak window (GEN-7). 7200 is the milestone's own
 # criterion; the scenario derives its cycle count from it and refuses a window
 # too short to hold two, so a shortened run says so rather than passing on one
@@ -197,7 +186,7 @@ PKG ?= ./...
 RUN ?=
 GO_TEST_RUN = $(if $(RUN),-run '$(RUN)',)
 
-.PHONY: check build test golden race cover vet-tags drift-soak conventions doc-refs prbody-check conformance-verdict-check tsfeed-check alerts-test handover-facts lint api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
+.PHONY: check build test golden race cover vet-tags conventions doc-refs prbody-check conformance-verdict-check tsfeed-check alerts-test handover-facts lint api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
 
 ## check: build, test, lint, the tagged-file type check, the two pkg/api gates,
 ## the convention greps, the doc-reference check, the PR-body and
@@ -308,15 +297,19 @@ cover:
 ## own residual paragraph asked to be extended. An Enhanced RTMP stream key is a
 ## bearer credential exactly as a control-plane token is — whoever has it can
 ## publish to the channel — and the door compares it once, in routeForKey, over
-## every candidate on the app with no early exit on the match. A `==` or a
-## bytes.Equal there leaks the key a byte at a time to a peer on a low-latency
-## path, and no test can time it. It compares through credentialMatches, the
-## CMAF-Ingest door's SHA-256 digest comparison in internal/ingest/cmafingest.go,
-## so the rule requires that call in routeForKey and subtle.ConstantTimeCompare
-## inside credentialMatches (#612). Since #612 a test reads it too:
-## TestTheStreamKeyIsComparedOverItsDigest fails a routeForKey that does not call
-## credentialMatches, so a `==` or a bytes.Equal in its place is red in make test
-## as well as here.
+## every key on the door, whatever its app, with no early exit on the match. A
+## `==` or a bytes.Equal there leaks the key a byte at a time to a peer on a
+## low-latency path, and no test can time it. It compares through
+## credentialMatches, the CMAF-Ingest door's SHA-256 digest comparison in
+## internal/ingest/cmafingest.go, of the presented key's digest with the one the
+## keyring computed at install (ERTMPKey.Digest), so the rule requires that call
+## in routeForKey, a read of .Digest and none of .Key there, no continue or break
+## in it (a skip by app is the declared-app oracle, #777), and
+## subtle.ConstantTimeCompare and no hashing inside credentialMatches (#612,
+## #777). TestTheStreamKeyIsComparedOverItsDigest and
+## TestTheCMAFIngestCredentialIsComparedOverDigests read the same shape exactly,
+## from the syntax tree, so each of those mutants is red in make test as well as
+## here.
 ##
 ## Every check reads the comment-stripped text, and the fail-closed ones have to:
 ## reading the raw file let a comment naming subtle.ConstantTimeCompare satisfy
@@ -331,11 +324,15 @@ cover:
 ## constant-time call — `if len(presented) != n` — reintroduces a timing oracle
 ## that no grep here refuses; both comparisons are over fixed-length digests, so
 ## there is nothing legitimate to length-test, and a reviewer who sees one should
-## refuse it. And the configured credential's length, to SHA-256 block
-## granularity: hashing takes time per 64-byte block, so a refusal's timing says
-## at most how many blocks long the configured key is. Before #612 routeForKey
-## compared the raw keys and subtle.ConstantTimeCompare's own length check told
-## a peer the key's length to the byte; comparing digests is what narrowed it.
+## refuse it. And the eRTMP door's total key count: every key on it is compared
+## per publish, so a refusal's time grows with the number of inputs the node
+## declares, which a peer cannot vary and which says nothing about any app.
+## Before #612 routeForKey compared the raw keys and subtle.ConstantTimeCompare's
+## own length check told a peer the key's length to the byte; comparing digests
+## narrowed it to 64-byte SHA-256 blocks, since every configured key was hashed
+## per call; and since #777 each configured digest is computed once (at install
+## for a stream key, when the door is built for the CMAF-Ingest credential), so
+## the one hashing a refusal does is of what the peer presented.
 ##
 ## The requirement-ID rule is #260's, and it runs from the document outward
 ## rather than from the code back. 43 of the 171 IDs REQUIREMENTS.md declares
@@ -431,8 +428,15 @@ conventions:
 		echo "$$keyguard: ertmpDoor.routeForKey does not compare the key's digest through credentialMatches (#65, #612)"; fail=1; }; \
 	! printf '%s\n' "$$keyfn" | grep -q 'subtle\.ConstantTimeCompare' || { \
 		echo "$$keyguard: ertmpDoor.routeForKey compares the raw key with subtle.ConstantTimeCompare, whose length check leaks the key's length; use credentialMatches (#612)"; fail=1; }; \
-	sed 's|//.*||' internal/ingest/cmafingest.go | awk '/^func credentialMatches\(/,/^}/' | grep -q 'subtle\.ConstantTimeCompare' || { \
+	{ printf '%s\n' "$$keyfn" | grep -q '\.Digest' && ! printf '%s\n' "$$keyfn" | grep -qE '\.Key([^[:alnum:]_]|$$)'; } || { \
+		echo "$$keyguard: ertmpDoor.routeForKey does not compare each key's installed Digest, or reads the raw Key; a configured key is hashed once, at install (#777)"; fail=1; }; \
+	! printf '%s\n' "$$keyfn" | grep -qwE 'continue|break' || { \
+		echo "$$keyguard: ertmpDoor.routeForKey leaves an iteration early; every key on the door is compared, whatever its app, or a refusal's timing says which apps are declared (#777)"; fail=1; }; \
+	credfn=$$(sed 's|//.*||' internal/ingest/cmafingest.go | awk '/^func credentialMatches\(/,/^}/'); \
+	printf '%s\n' "$$credfn" | grep -q 'subtle\.ConstantTimeCompare' || { \
 		echo "internal/ingest/cmafingest.go: credentialMatches does not call subtle.ConstantTimeCompare (#65, #612)"; fail=1; }; \
+	! printf '%s\n' "$$credfn" | grep -qE 'sha256\.Sum256|CredentialDigest\(' || { \
+		echo "internal/ingest/cmafingest.go: credentialMatches hashes; the configured digest is computed once, before any comparison (#777)"; fail=1; }; \
 	keyloose=$$(printf '%s\n' "$$keyfn" | grep -nE 'bytes\.(Equal|Compare)|reflect\.DeepEqual|slices\.Equal|strings\.Compare' || true); \
 	[ -z "$$keyloose" ] || { \
 		echo "$$keyguard: routeForKey compares with a variable-time helper; a stream key is a bearer credential (#65, OPS-5):"; \
@@ -637,32 +641,6 @@ live-corruption-soak: build
 		LIVE_CORRUPTION_SECONDS=$(LIVE_CORRUPTION_SOAK_SECONDS) \
 		go test -tags live -count=1 -v -timeout $$(( $(LIVE_CORRUPTION_SOAK_SECONDS) + 300 ))s ./internal/live \
 		-run '^TestACommittedCorruptionPlanNeverRestartsTheChannel$$'
-
-## drift-soak: TIME-5's clock-skew lanes. A source clock LIVE_DRIFT_PPM out
-## (default 50, the criterion's number, taken as a magnitude) for
-## LIVE_DRIFT_SECONDS each way (default 3600), then the +1 % lane for
-## LIVE_DRIFT_PERCENT_SECONDS (default 1500), one at a time. The Go deadline
-## follows both knobs plus ten minutes, so the three lanes and the feed
-## generation between them are not killed by go test's 10-minute default.
-##
-## It is its own target and not part of `make live` because an hour is what
-## these lanes need: the estimator's filter and slope window take
-## timing.SlopeWarmUp units to come in — 696 s at 25 fps — and at the tens of
-## ppm a real clock drifts by, one frame of drift takes thirteen minutes to
-## accumulate. A three-minute version of this asserts nothing about content,
-## because nothing could have cut a position in three minutes (#560). The +1 %
-## lane asserts one re-anchor per segment of accumulated offset, every 200 s of
-## media (#609).
-##
-## LIVE_DRIFT_FEED names a pre-generated transport stream muxed at tsfeed's own
-## 1.5 Mbit/s; without it each lane generates its own, which is ~700 MB for an
-## hour. NEEDS FFMPEG.
-drift-soak: build
-	@command -v ffmpeg >/dev/null || { echo "make drift-soak needs ffmpeg"; exit 1; }
-	@command -v python3 >/dev/null || { echo "make drift-soak needs python3"; exit 1; }
-	@case "$(LIVE_DRIFT_SECONDS)" in ''|*[!0-9]*|0) echo "LIVE_DRIFT_SECONDS must be a positive integer"; exit 2;; esac
-	@case "$(LIVE_DRIFT_PERCENT_SECONDS)" in ''|*[!0-9]*|0) echo "LIVE_DRIFT_PERCENT_SECONDS must be a positive integer"; exit 2;; esac
-	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) 		LIVE_DRIFT_SECONDS=$(LIVE_DRIFT_SECONDS) LIVE_DRIFT_PPM=$(LIVE_DRIFT_PPM) 		LIVE_DRIFT_PERCENT_SECONDS=$(LIVE_DRIFT_PERCENT_SECONDS) LIVE_DRIFT_FEED=$(LIVE_DRIFT_FEED) 		go test -tags live -count=1 -v -parallel 1 		-timeout $$(( 2 * $(LIVE_DRIFT_SECONDS) + 2 * $(LIVE_DRIFT_PERCENT_SECONDS) + 600 ))s ./internal/live 		-run '^TestA(Fast|Slow)SourceClockMovesNeitherTheGridNorTheContent|TestAOnePercentSourceClockReanchorsOncePerSegmentOfOffset$$'
 
 ## filler-soak: the always-on channel under periodic input loss for
 ## FILLER_SOAK_SECONDS (default 7200s, the milestone's own criterion), with RSS
@@ -917,12 +895,12 @@ macos-soak: build
 ## lint: vet plus the pinned golangci-lint
 lint:
 	go vet ./...
-	go tool golangci-lint run
+	go tool golangci-lint run --allow-serial-runners
 
 ## vet-tags: type-check the files `check` would otherwise never compile.
 ##
-## Twenty-nine files in internal/live are behind `//go:build live`, and one of
-## those is behind `live && darwin`. (Count them with an anchored pattern —
+## The files in internal/live behind `//go:build live` (one of them behind
+## `live && darwin`) are what this checks. (Count them with an anchored pattern —
 ## `grep -lE '^//go:build live' internal/live/*.go`. An unanchored grep for the
 ## string matches prose in the comments too, and has produced a wrong number
 ## here twice.) `go build`, `go test` and `go vet ./...`

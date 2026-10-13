@@ -9,8 +9,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync/atomic"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -69,6 +71,15 @@ type Options struct {
 	// give: it names the sources it was handed and which rule turned them down.
 	DocumentRefusal error
 
+	// Sources is this node's precedence chain as its reload reads it, flag
+	// layer included, handed over beside Document or its refusal. The dry run
+	// loads a candidate through it with one file replaced, on every node
+	// whatever it may write, so a ConfigMap node's CI gate gets the SIGHUP's
+	// verdict (#778). A chain with no file, a node configured by flags alone,
+	// takes the candidate as its file layer, under the flags; nil, a fixture's,
+	// judges the candidate on its own.
+	Sources []config.Source
+
 	// Reconcile converges the running channel set on a generation that has just
 	// been committed, and returns what it decided. It is the function the SIGHUP
 	// path runs, wired in by the composition root, so a transaction's plan and a
@@ -97,11 +108,13 @@ type Options struct {
 	// each of the two is its own. A dry run, and a transaction refused before
 	// its swap, call neither, so nothing is installed.
 	//
-	// warnings are what it accepted but has to say: a #SecretRef the edit left
-	// unchanged that cannot be read any more, which the next start will refuse
-	// (#648). They do not refuse anything. A transaction and the dry run answer
-	// them as warnings, in Errors' shape and never with a value, and a
-	// transaction logs them at WARN once it has committed.
+	// warnings are what it accepted but has to say: something the edit left
+	// unchanged that the next start will refuse — a #SecretRef that cannot be
+	// read any more (#648), or two eRTMP inputs on one app whose keys were
+	// rotated into one value (#733). They do not refuse anything. A
+	// transaction and the dry run answer them as warnings, in Errors' shape and
+	// never with a value, and a transaction logs them at WARN once it has
+	// committed.
 	//
 	// restart names each restart-only #SecretRef the generation declares as
 	// the node started with it, whose value it reads differently now: rotated
@@ -112,6 +125,15 @@ type Options struct {
 	//
 	// Nil is a node with nothing to resolve.
 	Resolve func(*config.Config) (install, settle func(), warnings []config.FieldError, restart []string, err error)
+
+	// WindowFit says whether a generation's windows fit the tier this node
+	// started with: one finding per window that has to fit in RAM, or one for
+	// a spill quota smaller than the windows it has to hold, naming the field
+	// and never a value. It refuses nothing. The node holds an applied
+	// generation's findings among its warnings, a transaction answers them, and
+	// the dry run answers them for its candidate (#775). It logs nothing; the
+	// reconcile logs an applied generation's. Nil is a node with nothing to say.
+	WindowFit func(*config.Config) []config.FieldError
 
 	// Channels is the running channel set, read and never mutated.
 	Channels ChannelStates
@@ -138,8 +160,9 @@ type Options struct {
 	Clock     timing.Clock
 	Logger    *slog.Logger
 
-	// Auth guards every route but /healthz (MON-10). It is resolved once at
-	// startup — see NewAuth — and is required rather than optional: a nil here
+	// Auth guards every route but /healthz and /readyz's status (MON-10). It
+	// is resolved once at startup — see NewAuth — and is required rather than
+	// optional: a nil here
 	// would be an unguarded control plane produced by forgetting a field, which
 	// is the failure this whole surface exists to make impossible.
 	Auth *Auth
@@ -207,10 +230,11 @@ func (c *ControlPlane) Quiesce(ctx context.Context, stop func()) {
 // run, and MON-9's five transactions — and the operator page over all of it
 // (MON-3).
 //
-// The shape below is the contract, not an arrangement: /healthz is registered
-// before the guarded group and every other route inside it, so adding a route
-// means adding a line inside the group and a route added anywhere else is
-// caught by the route-tree walk in auth_test.go rather than at the next audit.
+// The shape below is the contract, not an arrangement: the two probes, /healthz
+// and /readyz, are registered before the guarded group and every other route
+// inside it, so adding a route means adding a line inside the group and a route
+// added anywhere else is caught by the route-tree walk in auth_test.go rather
+// than at the next audit.
 func NewControlHandler(o Options) *ControlPlane {
 	if o.Auth == nil {
 		// Deliberately here and not inside the middleware. A nil Auth is a
@@ -251,23 +275,27 @@ func NewControlHandler(o Options) *ControlPlane {
 	router := chi.NewRouter()
 	router.Use(o.Metrics.middleware(o.Clock))
 
-	// /healthz is outside the group, and it is the only route that is. A
-	// liveness probe answers the question "is this process still there", and a
-	// liveness probe that needs a credential fails when the credential is
-	// wrong, missing, or rotated — at which point the orchestrator kills a
-	// process that was working. The exemption is a deliberate trade: the fact
+	// /healthz and /readyz are outside the group, and they are the only routes
+	// that are. A liveness probe answers the question "is this process still
+	// there", and a liveness probe that needs a credential fails when the
+	// credential is wrong, missing, or rotated — at which point the
+	// orchestrator kills a process that was working. The exemption is a deliberate trade: the fact
 	// that a process is running is not a secret worth that failure mode
 	// (MON-6, MON-10).
 	//
-	// /readyz is inside the group by the same argument read the other way. A
-	// readiness probe with the wrong credential takes the node out of rotation,
-	// which is recoverable and visible; it does not kill anything.
+	// /readyz trades its status for the same failure mode. A readiness probe
+	// that needs a credential keeps a node out of rotation for as long as the
+	// credential is wrong, missing or rotated, and puts the control token in
+	// every load balancer's and Deployment's probe definition. So anyone gets
+	// the status, one of three words (ready, not ready, draining), which is
+	// what a node has to tell whatever routes to it; the reason, which names this node's
+	// channels and tracks, is the inventory and stays behind the token (#798).
 	router.Get("/healthz", h.healthz)
+	router.Get("/readyz", h.readyz)
 
 	router.Group(func(guarded chi.Router) {
 		guarded.Use(o.Auth.middleware)
 
-		guarded.Get("/readyz", h.readyz)
 		guarded.Get("/preview.jpg", h.previewJPEG)
 
 		// MON-3's page and its one stylesheet. Both are GET and both are inside
@@ -287,8 +315,8 @@ func NewControlHandler(o Options) *ControlPlane {
 		// script, and a _method override would have put a dispatch in front of
 		// what auth_test.go's walk can see: the walk would prove the guard over
 		// one POST while several verbs travelled inside it.
-		guarded.Post("/config/channels/{id}", h.saveChannel)
-		guarded.Post("/config/templates/{id}", h.saveTemplate)
+		guarded.With(extendsWriteDeadline).Post("/config/channels/{id}", h.saveChannel)
+		guarded.With(extendsWriteDeadline).Post("/config/templates/{id}", h.saveTemplate)
 		// Get and not Handle. chi's Handle registers a pattern for *every*
 		// method, so /metrics answered a POST, a PUT and a DELETE identically —
 		// harmless, because promhttp reads a registry and writes nothing, and
@@ -323,11 +351,15 @@ func NewControlHandler(o Options) *ControlPlane {
 			// middleware passes `observe` no labels of its own (prometheus.go),
 			// so every control series is keyed by status code alone and these
 			// routes add no cardinality at all.
-			control.Put("/config", h.replaceConfig)
-			control.Put("/config/channels/{id}", h.putChannel)
-			control.Delete("/config/channels/{id}", h.deleteChannel)
-			control.Put("/config/templates/{id}", h.putTemplate)
-			control.Delete("/config/templates/{id}", h.deleteTemplate)
+			//
+			// Each extends its own write deadline past the reconcile it may
+			// run, so the answer is written (extendsWriteDeadline, #771).
+			mutating := control.With(extendsWriteDeadline)
+			mutating.Put("/config", h.replaceConfig)
+			mutating.Put("/config/channels/{id}", h.putChannel)
+			mutating.Delete("/config/channels/{id}", h.deleteChannel)
+			mutating.Put("/config/templates/{id}", h.putTemplate)
+			mutating.Delete("/config/templates/{id}", h.deleteTemplate)
 		})
 	})
 	return &ControlPlane{router: router, transactions: h.transactions}
@@ -341,10 +373,11 @@ type controlHandler struct {
 	events    ChannelEvents
 	readiness *Readiness
 
-	// auth is held for one thing the middleware cannot give a handler: the
+	// auth is held for two things the middleware cannot give a handler: the
 	// *name* of the credential a request arrived with, which is what the audit
-	// line a transaction writes identifies the actor by (MON-10). The guard
-	// itself is mounted on the group, not consulted here.
+	// line a transaction writes identifies the actor by (MON-10), and whether
+	// a /readyz caller may read the reason, which is the one route outside the
+	// group that consults it (reveals).
 	auth *Auth
 
 	// transactions is MON-9's one transaction, shared by the five mutating
@@ -378,14 +411,26 @@ func (h *controlHandler) healthz(w http.ResponseWriter, _ *http.Request) {
 // The policy is read per request from the current configuration rather than
 // captured when the handler was built, so a SIGHUP that changes it changes the
 // next probe's answer.
-func (h *controlHandler) readyz(w http.ResponseWriter, _ *http.Request) {
+//
+// The route is open (see NewControlHandler): the status code and the bare word
+// are anyone's, and the reason after "not ready:" is written only for a caller
+// that presents the token, or on a node that has none. A wrong token is treated
+// as none: the bare body, never a 401.
+func (h *controlHandler) readyz(w http.ResponseWriter, r *http.Request) {
+	// Asked first and on every state, so a wrong credential is logged whatever
+	// the node would have answered (reveals).
+	reveal := h.auth.reveals(r)
 	if !h.readiness.Ready() {
 		writeText(w, http.StatusServiceUnavailable, "draining\n")
 		return
 	}
 	cfg, _ := h.store.Current()
 	if holding := notReady(cfg.Readiness, h.channels.Snapshot(), h.health.Content()); holding != "" {
-		writeText(w, http.StatusServiceUnavailable, "not ready: "+holding+"\n")
+		body := "not ready\n"
+		if reveal {
+			body = "not ready: " + holding + "\n"
+		}
+		writeText(w, http.StatusServiceUnavailable, body)
 		return
 	}
 	writeText(w, http.StatusOK, "ready\n")
@@ -408,11 +453,19 @@ type configResponse struct {
 	Writable writableSource `json:"writable"`
 
 	// Warnings are what the running generation was applied with but had to
-	// say, in the shape a transaction and the dry run answer them: a #SecretRef
-	// the edit left unchanged that cannot be read any more, which the next
-	// start will refuse (#648). They stay until a generation applied without
-	// any replaces them, however it arrives (#671, Transactions.Warnings).
+	// say, in the shape a transaction and the dry run answer them: something
+	// the edit left unchanged that the next start will refuse — a #SecretRef
+	// that cannot be read any more (#648), or two eRTMP inputs on one app
+	// whose keys were rotated into one value (#733) — and its windows that do
+	// not fit the tier this node started with (Options.WindowFit, #775). They
+	// stay until a generation applied without any replaces them, however it
+	// arrives (#671, Transactions.Held).
 	Warnings []config.FieldError `json:"warnings,omitempty"`
+
+	// TakesEffectOnRestart names the fields the running generation sets
+	// differently from the one this node started with, which only a restart
+	// applies: TransactionResult's list, held the same way (#775).
+	TakesEffectOnRestart []string `json:"takes_effect_on_restart,omitempty"`
 }
 
 // writableSource is configResponse's answer to "may this node write its own
@@ -448,11 +501,13 @@ func (h *controlHandler) getConfig(w http.ResponseWriter, _ *http.Request) {
 	// One read, because the path and the refusal are one fact: see
 	// Transactions.Writable.
 	writablePath, writableRefusal := h.transactions.Writable()
+	warnings, restart := h.transactions.Held()
 	h.writeJSON(w, http.StatusOK, configResponse{
-		Generation: generation,
-		Effective:  cfg.EffectiveJSON(),
-		Writable:   writableSource{Path: writablePath, Refusal: writableRefusal},
-		Warnings:   h.transactions.Warnings(),
+		Generation:           generation,
+		Effective:            cfg.EffectiveJSON(),
+		Writable:             writableSource{Path: writablePath, Refusal: writableRefusal},
+		Warnings:             warnings,
+		TakesEffectOnRestart: restart,
 	})
 }
 
@@ -479,6 +534,22 @@ func (h *controlHandler) putTemplate(w http.ResponseWriter, r *http.Request) {
 
 func (h *controlHandler) deleteTemplate(w http.ResponseWriter, r *http.Request) {
 	h.transact(w, r, DeleteTemplate, 0)
+}
+
+// extendsWriteDeadline hands a mutating route's transaction the one way to move
+// its answer's write deadline, through http.ResponseController. Apply calls it
+// under the lock, before the reconcile (Transactions.extendWriteDeadline): the
+// listener's writeTimeout runs from when the request was read, and a transaction
+// may wait for the lock and then for the reconcile's whole drainTimeout before
+// it has an answer to write (#771). A writer that cannot move its deadline keeps
+// the listener's, which is the behaviour before this.
+func extendsWriteDeadline(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		controller := http.NewResponseController(w)
+		// The wall clock and not the node's: a connection's deadline is one.
+		extend := func(by time.Duration) { _ = controller.SetWriteDeadline(time.Now().Add(by)) }
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), writeDeadlineKey{}, extend)))
+	})
 }
 
 // transact is the whole of what a mutating route does: read a bounded body,
@@ -536,6 +607,11 @@ func (h *controlHandler) writeTransaction(w http.ResponseWriter, result Transact
 type validateResponse struct {
 	Valid bool `json:"valid"`
 
+	// Replaced is the file of this node's chain the candidate was loaded in
+	// place of: the one ?source= named, or the one a transaction writes, on a
+	// node that may write it or not (#778). Empty is a node that loads no file.
+	Replaced string `json:"replaced,omitempty"`
+
 	// GenerationWouldBe is what the generation counter would read had this
 	// document been applied — the dry run's answer to "am I about to change
 	// anything, and from what".
@@ -544,11 +620,19 @@ type validateResponse struct {
 	Errors []config.FieldError `json:"errors,omitempty"`
 
 	// Warnings are what a valid document would be applied with but has to
-	// say, in Errors' shape and never with a value: a #SecretRef the document
-	// leaves as the running generation declares it that cannot be read any
-	// more, which the next start will refuse (#648). They are TransactionResult's
-	// warnings, from the same resolve.
+	// say, in Errors' shape and never with a value: something the document
+	// leaves as the running generation declares it that the next start will
+	// refuse — a #SecretRef that cannot be read any more (#648), or two eRTMP
+	// inputs on one app whose keys were rotated into one value (#733). They are
+	// TransactionResult's warnings, from the same resolve, except that an input
+	// whose session a rotated key would end is KeyRotatedWouldClose: a dry run
+	// closes nothing (#781). The candidate's windows that would not fit the
+	// tier this node started with are among them (Options.WindowFit, #775).
 	Warnings []config.FieldError `json:"warnings,omitempty"`
+
+	// TakesEffectOnRestart is what applying the candidate would leave for a
+	// restart, by TransactionResult's rule (#775). The dry run answers no plan.
+	TakesEffectOnRestart []string `json:"takes_effect_on_restart,omitempty"`
 }
 
 func (h *controlHandler) validateConfig(w http.ResponseWriter, r *http.Request) {
@@ -561,21 +645,33 @@ func (h *controlHandler) validateConfig(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// The same Load a PUT of this document runs, over the same precedence chain
-	// — this node's sources, flag layer included, with the writable slot holding
-	// the candidate (candidateSources, #497) — and the same Resolve, resolved and
-	// never installed, so a document a transaction would refuse is not reported
-	// valid here (#450). One chain and one code path mean one set of error
-	// messages: what an operator sees here is what the PUT would answer.
-	candidate, err := config.Load(h.transactions.candidateSources(document)...)
+	// The same Load a SIGHUP runs, over the same precedence chain — this node's
+	// sources, flag layer included, with one file holding the candidate
+	// (candidateSources, #497, #778) — and the same Resolve, resolved and never
+	// installed, so a document the reload or a transaction would refuse is not
+	// reported valid here (#450). One chain and one code path mean one set of
+	// error messages: what an operator sees here is what the reload would log.
+	// Which file is a question only a chain of several files leaves open, and
+	// ?source= answers it; a missing or wrong answer is the request's error.
+	sources, replaced, err := h.transactions.candidateSources(document, r.URL.Query().Get("source"))
+	if err != nil {
+		h.writeJSON(w, http.StatusBadRequest, validateResponse{
+			Valid: false,
+			Errors: []config.FieldError{{Msg: err.Error() +
+				"; name the file this candidate replaces with ?source=<path>"}},
+		})
+		return
+	}
+	candidate, err := config.Load(sources...)
 	var warnings []config.FieldError
+	var rotated []string
 	if err == nil && h.transactions.resolve != nil {
-		if _, _, warnings, _, err = h.transactions.resolve(candidate); err != nil {
+		if _, _, warnings, rotated, err = h.transactions.resolve(candidate); err != nil {
 			errs := []config.FieldError{{Msg: err.Error()}}
 			if invalid := (*config.Error)(nil); errors.As(err, &invalid) {
 				errs = invalid.Fields // fields, as a transaction answers them (#615)
 			}
-			h.writeJSON(w, http.StatusUnprocessableEntity, validateResponse{Valid: false, Errors: errs})
+			h.writeJSON(w, http.StatusUnprocessableEntity, validateResponse{Valid: false, Replaced: replaced, Errors: errs})
 			return
 		}
 	}
@@ -583,22 +679,31 @@ func (h *controlHandler) validateConfig(w http.ResponseWriter, r *http.Request) 
 		var invalid *config.Error
 		if !errors.As(err, &invalid) {
 			h.writeJSON(w, http.StatusInternalServerError, validateResponse{
-				Valid:  false,
-				Errors: []config.FieldError{{Msg: err.Error()}},
+				Valid:    false,
+				Replaced: replaced,
+				Errors:   []config.FieldError{{Msg: err.Error()}},
 			})
 			return
 		}
 		h.writeJSON(w, http.StatusUnprocessableEntity, validateResponse{
-			Valid:  false,
-			Errors: invalid.Fields,
+			Valid:    false,
+			Replaced: replaced,
+			Errors:   invalid.Fields,
 		})
 		return
 	}
 
+	for i := range warnings {
+		if warnings[i].Msg == KeyRotated {
+			warnings[i].Msg = KeyRotatedWouldClose
+		}
+	}
 	h.writeJSON(w, http.StatusOK, validateResponse{
-		Valid:             true,
-		GenerationWouldBe: h.store.Generation() + 1,
-		Warnings:          warnings,
+		Valid:                true,
+		Replaced:             replaced,
+		GenerationWouldBe:    h.store.Generation() + 1,
+		Warnings:             slices.Concat(warnings, h.transactions.fit(candidate)),
+		TakesEffectOnRestart: h.transactions.restartFields(candidate, rotated),
 	})
 }
 

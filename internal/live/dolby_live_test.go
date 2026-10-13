@@ -108,7 +108,7 @@ func waitForAudioOnlyFill(t *testing.T, h *Harness, before map[string]float64, s
 func TestAnEAC3ChannelFillsItsAudioWithSilence(t *testing.T) {
 	t.Parallel()
 	h := newHarnessWith(t, "filler", feedChoice{audio: eac3FeedArgs})
-	h.expectsFillerReturnDiscards("the E-AC-3 audio returns into positions the fill wrote: 162 to 257 units in the run that " +
+	h.expectsFillerReturnDiscards(requiredAtEvents, "the E-AC-3 audio returns into positions the fill wrote: 162 to 257 units in the run that "+
 		"first counted it")
 	waitForLive(t, h, "v720", "a-main")
 	waitForPublishedHLSPlaylists(t, h)

@@ -1,6 +1,84 @@
 package config
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/Eyevinn/fluxpackr/internal/ingest"
+)
+
+// InputsBehindAnUnboundDoor is checkRouting's door-presence rule (#776), run
+// against the doors a running node bound rather than the ones next declares,
+// for #615's reason: a door block is restart-only (RestartRequired names it
+// whole), so a door next adds is not open until the node restarts, and an input
+// next adds behind it is one no encoder can reach until then. Its channel would
+// wait out its input timeout and fail. The composition root, which holds the
+// generation its doors were bound from, calls this for every generation a
+// reload, a transaction or a dry run brings, and refuses the generation over
+// what it returns. A start judges the document alone: every door it declares is
+// bound by that start.
+//
+// bound is the listeners section the running node started on. An input whose
+// door next does not declare either never gets here: Load has refused it.
+func InputsBehindAnUnboundDoor(bound ListenersConfig, next *Config) []FieldError {
+	var out []FieldError
+	for _, id := range next.ChannelIDs() {
+		channel := next.Channels[id]
+		for _, name := range channel.InputNames() {
+			address := channel.Inputs[name].Address
+			door := doorOf(address)
+			if door == "" || bound.declares(door) {
+				continue
+			}
+			out = append(out, FieldError{
+				Path: "channels." + string(id) + ".inputs." + name + ".address.transport",
+				Msg: fmt.Sprintf("%s is reached only through the node's listeners.%s door, and the running "+
+					"node bound none: it started without one, and a door added since takes effect only on "+
+					"restart, so no encoder could reach this input until then: restart the node with "+
+					"listeners.%s declared, then add the input (#776)", describeDoorInput(address), door, door),
+			})
+		}
+	}
+	return out
+}
+
+// doorOf is the listeners block a node-level door is declared by, for an input
+// reached only through one — a listener-mode SRT input, an eRTMP input, a
+// CMAF-Ingest input — and "" for one that binds or dials its own socket.
+func doorOf(address Address) string {
+	switch {
+	case address.Transport == ingest.TransportSRT && address.Mode == SRTListener:
+		return "srt"
+	case address.Transport == ingest.TransportERTMP:
+		return "rtmp"
+	case address.Transport == ingest.TransportCMAFIngest:
+		return "cmafIngest"
+	}
+	return ""
+}
+
+// declares reports whether l declares the door doorOf names.
+func (l ListenersConfig) declares(door string) bool {
+	switch door {
+	case "srt":
+		return l.SRT != nil
+	case "rtmp":
+		return l.RTMP != nil
+	case "cmafIngest":
+		return l.CMAFIngest != nil
+	}
+	return true
+}
+
+// describeDoorInput names an input doorOf gives a door, as a refusal states it.
+func describeDoorInput(address Address) string {
+	switch address.Transport {
+	case ingest.TransportSRT:
+		return fmt.Sprintf("a %s-mode %q input", SRTListener, address.Transport)
+	case ingest.TransportERTMP:
+		return fmt.Sprintf("an %q input", address.Transport)
+	}
+	return fmt.Sprintf("a %q input", address.Transport)
+}
 
 // InputsOnTheBoundSRTPort is #524's input-versus-door check, run against the
 // SRT door a running node has bound rather than the one next declares (#615).

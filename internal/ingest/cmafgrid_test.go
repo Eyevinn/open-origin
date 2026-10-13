@@ -571,6 +571,193 @@ func TestAPositiveIDROffsetWithNoEditListIsNamedOnceOnTheInheritedAnchor(t *test
 	}
 }
 
+// TestAVideoEditListPresentsTheIDRWhereItSaysOnTheArrivalAnchor is #739. An
+// encoder that reorders gives its IDR a composition offset and its video track
+// an edit list of the same, which says to present the IDR at its decode time:
+// that is where its audio's composition times put it. The arrival anchor snaps
+// the IDR's PTS to the grid and maps the audio by the same offset, so the door
+// hands over the PTS the edit list says, and the DTS with it so the offsets
+// stay the encoder's. Kept verbatim, the video was shown the edit list's span
+// late against the audio: 80 ms at libx264's -bf 2. With no edit list, and on
+// the inherited anchor, where the tfdt is the timeline and the packager's
+// normOf lands the IDR at d·N, the times are the encoder's.
+func TestAVideoEditListPresentsTheIDRWhereItSaysOnTheArrivalAnchor(t *testing.T) {
+	const idrOffset = 7200 // two pictures at 25 fps, in delivered (90 kHz) ticks
+	for _, row := range []struct {
+		name      string
+		timescale uint32 // the video mdhd's; the elst and the samples count in it
+		elst      bool   // whether the header carries an elst of the IDR's offset
+		inherited bool
+		shift     int64 // how much earlier than the encoder's the door times every unit, delivered
+	}{
+		{"an edit list on the arrival anchor", 90000, true, false, idrOffset},
+		// ffmpeg's dash muxer's own timescale at 25 fps, whose elst is 1024:
+		// the door converts it as it converts every timestamp, or it would
+		// correct 11.4 ms of the 80.
+		{"an edit list at 12800 on the arrival anchor", 12800, true, false, idrOffset},
+		{"no edit list on the arrival anchor", 90000, false, false, 0},
+		{"an edit list on the inherited anchor", 90000, true, true, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			options := CompositeOptions{}
+			if row.inherited {
+				options.SegmentDuration, options.Timescale = 2*time.Second, timing.VideoTimescale
+			}
+			session := &cmafSession{
+				branch: &branch{
+					options: options,
+					log:     slog.New(slog.DiscardHandler),
+					said:    map[string]bool{},
+				},
+				tracks: map[api.TrackID]*cmafTrack{"v1080": {id: "v1080"}},
+				units:  make(chan api.MediaUnit, ingestUnitBuffer),
+				closed: make(chan struct{}),
+			}
+
+			// Delivered ticks in the track's timescale, exact for every value here;
+			// whole seconds apart, as an epoch-sized tfdt times 90000 overflows.
+			track := func(delivered int64) int64 {
+				ts := int64(row.timescale)
+				return delivered/deliveredTimescale*ts + delivered%deliveredTimescale*ts/deliveredTimescale
+			}
+			init := testAVCInit(t, row.timescale)
+			if row.elst {
+				edts := &mp4.EdtsBox{}
+				edts.AddChild(&mp4.ElstBox{Entries: []mp4.ElstEntry{{MediaTime: track(idrOffset), MediaRateInteger: 1}}})
+				init.Moov.Traks[0].AddChild(edts)
+			}
+			arrival := time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
+			base := wallclockTfdt(arrival, testGridTicks)
+			samples := testVideoSamples(2, uint32(track(3600)))
+			samples[0].CompositionTimeOffset = int32(track(idrOffset))
+			samples[1].CompositionTimeOffset = int32(track(3600))
+			body := append(encodeInit(t, init), testFragment(t, 1, uint64(track(int64(base))), samples, 48)...)
+			items, err := collect(body, defaultFragmentBudget)
+			if err != nil {
+				t.Fatalf("reading the test stream: %v", err)
+			}
+			for _, item := range items {
+				if err := session.deliver("v1080", item, arrival); err != nil {
+					t.Fatalf("delivering the test stream: %v", err)
+				}
+			}
+
+			for i, want := range []struct{ dts, pts int64 }{
+				{int64(base), int64(base) + idrOffset},
+				{int64(base) + 3600, int64(base) + 3600 + 3600},
+			} {
+				unit := <-session.units
+				if unit.DTS != want.dts-row.shift || unit.PTS != want.pts-row.shift {
+					t.Errorf("unit %d: DTS %d PTS %d, want %d and %d: the encoder's less %d",
+						i, unit.DTS, unit.PTS, want.dts-row.shift, want.pts-row.shift, row.shift)
+				}
+			}
+		})
+	}
+}
+
+// TestAnAudioEditListSkipsItsPrimingOnBothAnchors is #828. An AAC encoder
+// starts its track with a priming frame and an edit list whose media_time
+// skips it, so every sample presents one AAC frame earlier than its
+// composition time. Nothing downstream normalises audio, so the door hands
+// over the times the edit list says on either anchor; kept verbatim, the
+// audio played that frame late: +21.3 ms at 48 kHz. With no edit list the
+// times are the encoder's, and an empty edit (media_time -1, a presentation
+// delay) or an identity one (media_time 0) moves nothing: the door applies the
+// first entry with a positive media_time. The video rows of #739's test above
+// pin that video moves on the arrival anchor only.
+func TestAnAudioEditListSkipsItsPrimingOnBothAnchors(t *testing.T) {
+	const rate, frame = 48000, 1024 // an AAC frame, in samples at the track's rate
+	const priming = frame * deliveredTimescale / rate
+	skip := mp4.ElstEntry{MediaTime: frame, MediaRateInteger: 1}
+	empty := mp4.ElstEntry{SegmentDuration: frame, MediaTime: -1, MediaRateInteger: 1}
+	identity := mp4.ElstEntry{MediaTime: 0, MediaRateInteger: 1}
+	for _, row := range []struct {
+		name      string
+		edits     []mp4.ElstEntry // the header's elst; nil is no edts at all
+		inherited bool
+		shift     int64 // how much earlier than the encoder's the door times every unit, delivered
+	}{
+		{"an edit list on the inherited anchor", []mp4.ElstEntry{skip}, true, priming},
+		{"an edit list on the arrival anchor", []mp4.ElstEntry{skip}, false, priming},
+		{"an empty edit before the priming skip", []mp4.ElstEntry{empty, skip}, true, priming},
+		{"an empty edit and an identity edit", []mp4.ElstEntry{empty, identity}, false, 0},
+		{"no edit list on the inherited anchor", nil, true, 0},
+		{"no edit list on the arrival anchor", nil, false, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			track := &cmafTrack{id: "a48"}
+			if row.inherited {
+				track.grid = testGridTicks
+			}
+			init := testAACInit(t, rate)
+			if row.edits != nil {
+				edts := &mp4.EdtsBox{}
+				edts.AddChild(&mp4.ElstBox{Entries: row.edits})
+				init.Moov.Traks[0].AddChild(edts)
+			}
+			arrival := time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
+			base := int64(wallclockTfdt(arrival, testGridTicks)) // whole seconds, so exact at 48 kHz
+			samples := []mp4.Sample{{Flags: syncSample, Dur: frame}, {Flags: syncSample, Dur: frame}}
+			body := append(encodeInit(t, init), testFragment(t, 1, uint64(base/deliveredTimescale*rate), samples, 48)...)
+			units := feed(t, track, body, arrival)
+			if len(units) != len(samples) {
+				t.Fatalf("%d units from %d samples", len(units), len(samples))
+			}
+			for i, unit := range units {
+				want := base + int64(i)*priming - row.shift
+				if unit.DTS != want || unit.PTS != want {
+					t.Errorf("unit %d: DTS %d PTS %d, want both %d: the encoder's less %d",
+						i, unit.DTS, unit.PTS, want, row.shift)
+				}
+			}
+		})
+	}
+}
+
+// TestAnEditListPastTheDecodeTimeBoundIsRefused is the edit list's share of
+// maxIngestTicks (#955, G2 S4). Its media_time is the peer's number, applied to
+// every unit's times as the tfdt is, so it meets the tfdt's bound: past 2^52
+// delivered ticks the header is refused by name. 2^62 at 90 kHz moved every unit
+// 2^62 ticks before the epoch, and at a timescale of 1000 its conversion
+// saturates, which moved them by math.MaxInt64; both are refused. An ordinary
+// priming skip, the bound's other side, is the audio test above.
+func TestAnEditListPastTheDecodeTimeBoundIsRefused(t *testing.T) {
+	for _, timescale := range []uint32{90000, 1000} {
+		t.Run(fmt.Sprintf("media_time 2^62 at %d", timescale), func(t *testing.T) {
+			track := &cmafTrack{id: "v1080"}
+			init := testAVCInit(t, timescale)
+			edts := &mp4.EdtsBox{}
+			edts.AddChild(&mp4.ElstBox{Version: 1, Entries: []mp4.ElstEntry{{MediaTime: 1 << 62, MediaRateInteger: 1}}})
+			init.Moov.Traks[0].AddChild(edts)
+			arrival := time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
+			body := append(encodeInit(t, init), testFragment(t, 1, 0, testVideoSamples(2, timescale/25), 48)...)
+
+			var units []api.MediaUnit
+			err := readIngestBoxes(bytes.NewReader(body), defaultFragmentBudget, nil,
+				func(item ingestItem) error {
+					if item.Init != nil {
+						_, _, err := track.header(item.Init)
+						return err
+					}
+					_, err := track.units(item.Fragment, arrival, &units)
+					return err
+				})
+			var refused *errIngestRefused
+			if !errors.As(err, &refused) || refused.reason != RefusedFragmentMalformed {
+				for _, unit := range units {
+					t.Logf("unit DTS %d PTS %d", unit.DTS, unit.PTS)
+				}
+				t.Fatalf("a header with an edit list of 2^62 ticks at %d: %v, want a %s refusal",
+					timescale, err, RefusedFragmentMalformed)
+			}
+			if len(units) != 0 {
+				t.Errorf("%d units delivered after the header was refused", len(units))
+			}
+		})
+	}
+}
+
 // TestAFeedFurtherBehindThanTheDeadlineGraceIsNamedOnceOnTheInheritedAnchor is
 // #346. On this anchor a position is tfdt / d, so an encoder's delivery delay is
 // not absorbed by the anchor, and one that delivers more than the packager's

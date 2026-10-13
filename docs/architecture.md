@@ -173,8 +173,9 @@ and is logged as such (`internal/output/listeners.go:23`).
    on a new grid. The retired Configuration is bounded and swept on its own grid
    (`internal/timing/projection.go:180` `BoundOn`, `internal/store/partition.go:440`; #498, #533).
    An MPD keeps it as a Period for one window; an HLS playlist drops it at the handover, so the
-   `EXT-X-MEDIA-SEQUENCE` moves backwards at an increase and HLS clients may stall until they reload
-   (`internal/hls/configuration.go:104` `listable`; `docs/user-guide.md` §5; #538).
+   `EXT-X-MEDIA-SEQUENCE` jumps, backwards at an increase and forwards at a decrease, and HLS
+   clients may stall until they reload (`internal/hls/configuration.go:104` `listable`;
+   `docs/user-guide.md` §5; #538).
 
 Failure branch: a missing `If-Match` is a 428 and a stale one a 412 carrying the current tag
 (`internal/monitor/transaction.go:829-851`); a channel that no longer fits admission is refused with
@@ -569,7 +570,7 @@ flowchart TB
 | `node.segdir` volume | disk spill tier, packs per partition | 0 or 1 per process (`node.cue:59`) | | not exposed | reclaimed at startup; survives SIGKILL (`internal/store/reclaim.go`). `segdirQuota` is required alongside it (`node.cue:72`) |
 | `tls.storage` directory | ACME certificates and account | 0 or 1 per listener (`internal/output/acme.go`) | | not exposed | renewed in-process by certmagic |
 | Prometheus | scrapes `/metrics`, evaluates `deploy/alerts.yaml` | external | | reaches `:8080` | rules assume a 15s scrape, 1m evaluation and a 2s grid (`deploy/alerts.yaml:20-22`) |
-| CDN or load balancer | fronts the public listener, terminates TLS unless the listener does | external | | | readiness on `/readyz` drives routing during drain |
+| CDN or load balancer | fronts the public listener, terminates TLS unless the listener does | external | | | readiness on `/readyz` drives routing during drain; the probe needs no token, the reason does (#798) |
 | Postgres | lease, timeline, config for multi-node HA | external | | | not connected in this build; configuration validates and warns `configured_inert` (`cmd/fluxpackr/serve.go:915-923`, `examples/ha-profile.cue`) |
 
 TLS is per listener, doors included: none, `static` (a certificate path plus a key reference), or
@@ -633,11 +634,10 @@ lanes need Docker (`.github/workflows/nightly.yml`).
   `drainTimeout` and the RTMP door's `streamKeyRef`, every `logging` field except `level`, and
   `node.segdir` and `segdirQuota` take effect only on restart (`internal/config/restart.go:8-55`,
   #494, #532). That includes a `static` certificate: it is loaded once, at bind
-  (`listeners.cue:167-168`), and the runbook's answer to a stalled renewal is to restart the node,
-  which costs one drain (`docs/runbook.md:1741-1743`). With the HA profile inert there is no second
-  node to drain onto, and the in-memory ring is lost on restart (the deployment table above), so a
-  routine certificate rotation or door edit takes every channel on the node through a drain and a
-  restart with an empty ring. Whether that is accepted until Milestone HA is not stated anywhere.
+  (`listeners.cue:167-168`), and the runbook's answer to a stalled renewal is to restart the node
+  ([runbook A24](runbook.md#a24-certificate-close-to-expiry)). What a rotation or door edit then
+  costs every channel on the node, with the HA profile inert, is stated in `docs/user-guide.md` §7,
+  "TLS: three modes" (#549).
 - **Physical view has no numbers of its own.** Host sizing, replica counts, and network zoning are
   absent from the repo; the runbook gives per-node capacity gates (`maxChannels` 50, `maxUnits` 700
   — `defaults.cue:70`, `:82`) but not host specs. The contribution doors have no default port at

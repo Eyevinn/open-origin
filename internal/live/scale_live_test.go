@@ -237,7 +237,9 @@ func (r *scaleRun) cutChannelInput(index int) {
 	delete(r.ownRelay, index)
 	portHandover.RLock()
 	defer portHandover.RUnlock()
-	r.reservation.reclaimUDP(r.ownRelayPort[index])
+	if err := r.reservation.reclaimUDP(r.ownRelayPort[index]); err != nil {
+		r.t.Logf("relay port %d stays free while channel %d's input is cut: %v", r.ownRelayPort[index], index, err)
+	}
 }
 
 func (r *scaleRun) restoreChannelInput(index int) {

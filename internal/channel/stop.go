@@ -131,8 +131,10 @@ func (s *Sink) finishedBoundary(track api.TrackID) bool {
 	// Nothing open is nothing in flight *now*: either this track completed the
 	// boundary, or the deadline backstop has already concluded what it held
 	// (PKG-5). It is asked again on the next tick and on every unit, so a track
-	// that reopens a position at or below the boundary is waited for again.
-	// Open past the boundary is the ordinary case — the next position's first
+	// that opens a position at or below the boundary is waited for again. That
+	// is only ever a position nothing has resolved: a unit for one the backstop
+	// or a completion already concluded is dropped by the packager and opens
+	// nothing (#818). Open past the boundary is the ordinary case — the next position's first
 	// unit closed this one.
 	return !writing || open > s.stop.position
 }
@@ -150,8 +152,10 @@ func (s *Sink) finishedBoundary(track api.TrackID) bool {
 // position after its last is the next node's or nobody's.
 //
 // A unit at or below the boundary is placed, whatever this track has done
-// before, which is what makes a track the backstop had concluded — and which is
-// therefore producing again — one the stop goes back to waiting for.
+// before. Where it lands on a position nothing has resolved, the packager opens
+// it, and the stop goes back to waiting for that track. Where it lands on one the
+// backstop or a completion already concluded, the packager drops it on its own
+// edge and opens nothing (#818), so the track stays finished.
 func (s *Sink) beyondBoundary(placed timing.GridUnit) bool {
 	if s.stop == nil || s.current != s.stop.generation {
 		return false

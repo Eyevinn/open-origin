@@ -89,6 +89,16 @@ drifting, relative encoder feed into an absolute grid position. Its cross-node d
 ADR-0002/0003.
 _Avoid_: "sync point", "start offset"
 
+**Late return**:
+A source back on the timeline it left off on, but later than those timestamps say — typically a
+relay replaying from its buffer — on a new transport session after its SRT, UDP or RTP session was
+lost. Because the session was lost, the return is marked, judged against the timing anchor, and
+re-anchored into a new Interval when the anchor no longer places it. A source that comes back late
+within one session (a silent UDP or RTP sender, a stalled Enhanced RTMP or arrival-anchored
+CMAF-Ingest session) is not a late return: nothing marks it, and it is placed on the anchor it left.
+_Avoid_: "late return" for a within-session stall; "restart" (an encoder restart is a new clock, a
+late return the same clock arriving late)
+
 **Timing lock**:
 The complete set of deterministic timing parameters a node must use to produce byte-identical output:
 the Configuration's grid parameters (framerate, `d`) and audio-frame→segment mapping, plus each
@@ -136,6 +146,14 @@ zero-based presentation timeline. Realized either by **retaining the span in pla
 or **exporting** it (copy-out) to a recording store; common-copy (one shared copy per programme + per-user
 entitlement rows), never a per-user media copy.
 _Avoid_: "clip" (implies editing), "DVR" (that is the transient time-shift window)
+
+**Catch-up**:
+Viewing a past span of a channel after it aired — addressed by a Programme from the EPG, or by
+time — through a view generated from the timeline over segments still held, with any filler span
+in it regenerated rather than read back. Unlike a Recording it keeps nothing: what has left the
+window or the archive cannot be caught up on.
+_Avoid_: "catch-up" for a receiver delivering at once what it held through a network stall (that is
+a burst)
 
 **Thumbnail track**:
 A derived, low-resolution image track for scrub-bar preview — JPEG thumbnails decoded from one video

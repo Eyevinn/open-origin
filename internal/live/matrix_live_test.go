@@ -288,8 +288,9 @@ func (r *matrixRun) reported() bool { return r.transport != "udp" }
 func (r *matrixRun) declareOutageNoise() {
 	r.expectsCounterToMove("fluxpackr_dropped_units_total",
 		"a cut lands wherever the stream is, and a message boundary is not a PES one")
-	r.expectsTruncationDiscards("the encoder is taken away wherever the stream is, and the one that returns can " +
-		"open on an IDR inside the position the old one left open")
+	// The packager's cut is each lane's own declaration, bounded where one
+	// position a re-anchor holds (#769): one unbounded declaration here
+	// would lift every lane's bound.
 	r.expectsWarning("a transport packet on this input could not be demuxed",
 		"the same half a PES packet, announced once per branch")
 	if r.reported() {
@@ -465,12 +466,22 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 				SourceIdleTimeout: arm.idle, AttemptsPerMinute: arm.attempts,
 			}, sender)
 			r.declareOutageNoise()
-			r.expectsFillerReturnDiscards("the encoder that went away comes back into positions the fill wrote over the outage: " +
-				"94 to 278 units in the run that first counted it")
-			r.expectsTruncationDiscards("the returning encoder's first IDR can land inside the position its predecessor left open: " +
+			// Bounded here, and required after the return where the fill wrote
+			// a position the return owns (#913), which is what kept SRT
+			// exempt before. The chunked poster stays exempt: one archived
+			// run of it closed its span past the re-anchor and sink stayed 0.
+			returnsRequired := arm.name != "cmaf-ingest-chunked" && strings.HasPrefix(sender, "ffmpeg")
+			returnsReason := "the encoder that went away comes back into positions the fill wrote over the outage: " +
+				"94 to 278 units in the run that first counted it"
+			r.expectsFillerReturnDiscards(boundedByEvents, returnsReason)
+			r.expectsTruncationDiscards(boundedByEvents, "the returning encoder's first IDR can land inside the position its predecessor left open: "+
 				"50 units on SRT in the run that first counted it")
-			r.expectsReanchorDiscards("the feed that returns after the outage is re-anchored, and the units of the new session " +
-				"that no Interval can place, ahead of its first IDR or below its boundary, are discarded: " +
+			if arm.name == "cmaf-ingest-chunked" {
+				r.expectsDiscards("timing-reanchor", "a chunked CMAF-Ingest re-anchor has measured past one position: "+
+					"147 to 149 units at one re-anchor, against 144 for a position of both tracks (#889)")
+			}
+			r.expectsReanchorDiscards(boundedByEvents, "the feed that returns after the outage is re-anchored, and the units of the new session "+
+				"that no Interval can place, ahead of its first IDR or below its boundary, are discarded: "+
 				"1 unit an arm, 17 on chunked CMAF-Ingest, in the run that first counted it (#645)")
 			r.startFeed(arm.feed)
 			waitForLive(t, r.Harness, r.tracks()...)
@@ -588,6 +599,24 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 				t.Errorf("%s: the outage produced %d filler.opened and %d filler.closed records, "+
 					"want one of each: one source went away once and came back once",
 					transport, len(opened), len(closed))
+			}
+			// Live-wins drops only the return's media for a position the fill
+			// wrote. A return that re-anchors on a boundary before the fill's
+			// next tick owns the position after the fill's last and drops
+			// nothing (#913: one udp-rtp run of 36 archived, and 25 SRT runs
+			// of 72); every archived run of these arms that closed its span
+			// past the re-anchor moved sink, so there the move stays required.
+			if returnsRequired {
+				wrote, err := fillWroteReturnPosition(processText(r.node), "ladder")
+				if err != nil {
+					t.Fatalf("%s: reading whether the fill wrote a position the return owns: %v", arm.name, err)
+				}
+				if wrote {
+					r.expectsFillerReturnDiscards(requiredAtEvents, returnsReason)
+				} else {
+					t.Logf("%s: the return re-anchored where the fill's span closed, so the fill wrote no "+
+						"position it owns and sink is bounded but not required to move", arm.name)
+				}
 			}
 			positions, _, err := mediaPositions(r.Harness, r.video)
 			if err != nil {
@@ -734,7 +763,7 @@ func TestAWedgedSourceIsEndedByWhicheverClockIsShortest(t *testing.T) {
 				ReadTimeout: arm.readTimeout, SourceIdleTimeout: arm.idle,
 				Passphrase: arm.transport == "srt"}, sender)
 			if !r.reported() {
-				r.expectsFillerReturnDiscards("on UDP the wedge is ended by the silence clause after the fill has begun, and the " +
+				r.expectsFillerReturnDiscards(anyAmount, "on UDP the wedge is ended by the silence clause after the fill has begun, and the "+
 					"source's last media lands in a filled position: 2 to 3 units in the run that first counted it")
 			}
 			// Permissions rather than predictions: the freeze stops the source
@@ -960,14 +989,27 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 			r := startMatrix(t, scenarioSpec{Transport: arm.transport, Framing: arm.framing, LossTimeout: "10s",
 				Passphrase: arm.transport == "srt"}, sender)
 			r.declareOutageNoise()
+			returnsReason := "a restart the transport reports goes to filler, and the restarted encoder's media for " +
+				"the filled positions is dropped: 144 to 278 units in the run that first counted it"
+			// Required on eRTMP only where the fill wrote a position the return
+			// owns, read off the node's log after the return (below, #913).
+			returnsRequired := r.reported() && arm.transport == "ertmp" && strings.HasPrefix(sender, "ffmpeg")
 			if r.reported() {
-				r.expectsFillerReturnDiscards("a restart the transport reports goes to filler, and the restarted encoder's media for " +
-					"the filled positions is dropped: 144 to 278 units in the run that first counted it")
+				// On SRT and CMAF-Ingest the restart can land past the filled
+				// positions.
+				r.expectsFillerReturnDiscards(boundedByEvents, returnsReason)
 			}
-			r.expectsTruncationDiscards("the restarted encoder's first IDR can land inside the position its predecessor left open: " +
+			r.expectsTruncationDiscards(boundedByEvents, "the restarted encoder's first IDR can land inside the position its predecessor left open: "+
 				"50 to 148 units in the run that first counted it")
-			r.expectsReanchorDiscards("the restart is re-anchored, and the units of the new session that no Interval can place, " +
-				"ahead of its first IDR or below its boundary, are discarded: 1 to 5 units an arm, 18 on " +
+			r.expectsDiscards("packager", "a restart's cut has measured past one position: a per-fragment "+
+				"CMAF-Ingest restart with B-frames cut 98 units of audio against 94 at one re-anchor, and "+
+				"gstreamer's 145 against 144 (#889)")
+			if arm.name == "cmaf-ingest-chunked" {
+				r.expectsDiscards("timing-reanchor", "a chunked CMAF-Ingest re-anchor has measured past one position: "+
+					"147 to 149 units at one re-anchor, against 144 for a position of both tracks (#889)")
+			}
+			r.expectsReanchorDiscards(boundedByEvents, "the restart is re-anchored, and the units of the new session that no Interval can place, "+
+				"ahead of its first IDR or below its boundary, are discarded: 1 to 5 units an arm, 18 on "+
 				"chunked CMAF-Ingest, in the run that first counted it (#645)")
 			r.startFeed(arm.feed)
 			waitForLive(t, r.Harness, r.tracks()...)
@@ -1002,7 +1044,7 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 			if arm.rtpRestart != nil {
 				feed.rtp = arm.rtpRestart
 			}
-			droppedKey := `fluxpackr_dropped_units_total{channel="ladder",edge="ingest-demux"}`
+			droppedKey := `fluxpackr_dropped_units_total{channel="ladder",edge="ingest-demux",track=""}`
 			droppedBefore, _, _, _ := r.metric(droppedKey)
 			if arm.replayBehind > 0 {
 				ran := lastOutTime(t, processText(first))
@@ -1025,8 +1067,34 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 							producedBefore, values[producedKey], live), nil
 				})
 			recovered := time.Since(stopped)
+			// Every archived eRTMP run moved sink while the paced stage held
+			// the lost session's tail. Released on time (#889), a B-frame
+			// sender's last frames can reach the position after the loss's,
+			// the fill writes nothing the return then anchors in, and sink
+			// stays 0 (3 of 3 ffmpeg-bframes runs on #928). Live-wins drops
+			// only the return's media for a position the fill wrote, so the
+			// move is required exactly there, as in the go-away lane.
+			if returnsRequired {
+				wrote, err := fillWroteReturnPosition(processText(r.node), "ladder")
+				if err != nil {
+					t.Fatalf("%s: reading whether the fill wrote a position the return owns: %v", arm.name, err)
+				}
+				if wrote {
+					r.expectsFillerReturnDiscards(requiredAtEvents, returnsReason)
+				} else {
+					t.Logf("%s: the restart re-anchored where the fill's span closed, so the fill wrote no "+
+						"position it owns and sink is bounded but not required to move", arm.name)
+				}
+			}
 			if r.framing == "rtp" {
-				dropped := ParseMetrics(mustScrape(t, r.Harness))[droppedKey] - droppedBefore
+				after, exported := ParseMetrics(mustScrape(t, r.Harness))[droppedKey]
+				if !exported {
+					// A transport edge's one series is always exported; a
+					// missing key is this reader out of step with the label
+					// set (#768), and would read as nothing dropped.
+					t.Fatalf("%s: no %s in the scrape", arm.name, droppedKey)
+				}
+				dropped := after - droppedBefore
 				t.Logf("%s: the ingest edge counted %.0f dropped across the restart", arm.name, dropped)
 				if dropped > matrixRTPRestartLoss {
 					t.Errorf("%s: the ingest edge counted %.0f units dropped across an encoder restart, "+
@@ -1223,6 +1291,8 @@ func TestANodeRestartRepublishesTheSameGridOnEveryTransport(t *testing.T) {
 			r := startMatrix(t, scenarioSpec{Transport: arm.transport, Framing: arm.framing, LossTimeout: "10s",
 				Passphrase: arm.transport == "srt"}, sender)
 			r.declareOutageNoise()
+			r.expectsTruncationDiscards(anyAmount, "the encoder is taken away with the node wherever the stream is, "+
+				"and the one that reconnects can open on an IDR inside the position the old one left open")
 			r.startFeed(arm.feed)
 			waitForLive(t, r.Harness, r.tracks()...)
 			waitForPublishedHLSPlaylists(t, r.Harness)
@@ -1550,10 +1620,12 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 				AttemptsPerMinute: attempts}, sender)
 			r.declareFlapNoise(arm.survives)
 			if r.reported() {
-				r.expectsFillerReturnDiscards("each reported loss in the flap fills, and the next reconnect returns into the filled " +
+				// Unbounded: the reconnects return into one open span, which
+				// closes once on the timeline (#769).
+				r.expectsFillerReturnDiscards(anyAmount, "each reported loss in the flap fills, and the next reconnect returns into the filled "+
 					"positions: 821 to 1903 units in the run that first counted it")
 			}
-			r.expectsTruncationDiscards("each reconnect's IDR can land inside a position the last session left open: 14 to 358 " +
+			r.expectsTruncationDiscards(anyAmount, "each reconnect's IDR can land inside a position the last session left open: 14 to 358 "+
 				"units in the run that first counted it")
 
 			r.startFeed(arm.feed)
@@ -1718,7 +1790,7 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 
 // declareFlapNoise is what a flapping arm owes the teardown sweep.
 func (r *matrixRun) declareFlapNoise(survives bool) {
-	r.expectsTruncationDiscards("each flap takes the encoder away wherever the stream is, and each reconnect can " +
+	r.expectsTruncationDiscards(anyAmount, "each flap takes the encoder away wherever the stream is, and each reconnect can "+
 		"open on an IDR inside a position the last session left open")
 	if survives {
 		r.expectsCounterToMove("fluxpackr_dropped_units_total",
@@ -1748,9 +1820,9 @@ func (r *matrixRun) declareFlapNoise(survives bool) {
 		r.expectsCounterToMove("fluxpackr_dropped_units_total",
 			"the encoder is taken away, by the flap or before it, and the session ends "+
 				"wherever the stream was")
-		r.expectsReanchorDiscards("each reconnect is a session the channel re-anchors on, and the units of the new session " +
-			"that no Interval can place, ahead of its first IDR or below its boundary, add up over the " +
-			"flap: 7 units on eRTMP, about 60 on SRT and 590 on CMAF-Ingest in the run that first " +
+		r.expectsReanchorDiscards(boundedByEvents, "each reconnect is a session the channel re-anchors on, and the units of the new session "+
+			"that no Interval can place, ahead of its first IDR or below its boundary, add up over the "+
+			"flap: 7 units on eRTMP, about 60 on SRT and 590 on CMAF-Ingest in the run that first "+
 			"counted it (#645)")
 	}
 }
@@ -1924,7 +1996,9 @@ func (r *matrixRun) holdBoundReconnect(t *testing.T, since time.Time, refusal st
 // **The claim:** a channel that declares its format goes on air on slate
 // before its first packet, holds through the strict start deadline with its
 // route still offered, and adopts the encoder that finally arrives — one
-// Configuration boundary, one discontinuity, one filler span, no restart.
+// filler span, no restart, and one Configuration boundary with a
+// discontinuity, or none at all when the encoder's sets describe the declared
+// init and are absorbed (#755).
 //
 // The transports differ in what "the route is still offered" can even be read
 // from, and each arm reads the strongest thing its door allows: no refusal of
@@ -1942,7 +2016,17 @@ func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 			r := startMatrix(t, scenarioSpec{Transport: transport, Framing: framing, Declared: true,
 				Window: "1m", Passphrase: transport == "srt"}, sender)
 			started := firstNodeLogInstant(t, r.Harness)
-			r.expectsFillerReturnDiscards("the channel starts on slate, and the encoder that joins it arrives into positions the " +
+			// Bounded on every arm and required on none, eRTMP included
+			// (#933). A return's sink move is required only where the
+			// timeline shows the fill wrote a position the return owns
+			// (#913), and a join's rows cannot show it: its interval.opened
+			// states the Configuration's handover, past the fill, and not the
+			// anchor the join was placed on. On eRTMP the join moved sink one
+			// position (v720 50, a-main 94) where the fill had written the
+			// position it binds in, and sink stayed 0, with no other edge
+			// found moving, where it bound in one the fill had not reached
+			// (#921's red run). Both runs' rows read the same.
+			r.expectsFillerReturnDiscards(boundedByEvents, "the channel starts on slate, and the encoder that joins it arrives into positions the "+
 				"fill already wrote: 144 units in the run that first counted it")
 
 			// --- slate before the first packet -----------------------------
@@ -1992,6 +2076,7 @@ func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 				t.Errorf("%s: %d of %d polls read an EXT-X-GAP on a cold-started channel's slate: %s",
 					transport, slate.gaps, slate.polls, slate.gappedTracks())
 			}
+			requireTheSlateAdvanced(t, transport+" cold-start slate", slate, hold, coldStartSegment, r.tracks()...)
 			sinceStart := time.Since(started)
 			if sinceStart < strictStartDeadline {
 				t.Fatalf("%s: the hold ended %s after the node started, inside the %s start "+
@@ -2018,24 +2103,45 @@ func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 				"deadline, over %d polls", transport, sinceStart, strictStartDeadline, slate.polls)
 
 			// --- the join --------------------------------------------------
+			//
+			// The join is one of two kinds, and the node's own counter says
+			// which (#755). An encoder whose sets describe another init than
+			// the declaration's is adopted: a Configuration boundary, a new
+			// EXT-X-MAP and a discontinuity. One whose sets describe the
+			// declared init and ride in band, as libx264's Constrained Baseline
+			// at -preset ultrafast does on the three transport-stream arms, is
+			// absorbed with no boundary at all (README; generation.go's
+			// absorbs). Which kind a sender is, is its encoder's business:
+			// VideoToolbox and the B-frame encode are adopted on every arm.
+			adoptedSeries := fmt.Sprintf(
+				`fluxpackr_format_adoptions_total{channel="ladder",outcome="adopted",track=%q}`, r.video)
+			absorbedSeries := fmt.Sprintf(
+				`fluxpackr_format_adoptions_total{channel="ladder",outcome="absorbed",track=%q}`, r.video)
 			joined := r.startFeed(coldStartMatrixFeed())
 			waitForLive(t, r.Harness, r.tracks()...)
-			r.WaitFor(30*time.Second, "the video track's EXT-X-MAP moving to the encoder's own Configuration",
+			r.WaitFor(30*time.Second, "the video track's EXT-X-MAP moving to the encoder's own Configuration, "+
+				"or the encoder's sets absorbed into the declared one",
 				func() (bool, string, error) {
-					return initAtTheLiveEdge(t, r.Harness, r.video) != synthesised,
-						initAtTheLiveEdge(t, r.Harness, r.video), nil
+					values := ParseMetrics(mustScrape(t, r.Harness))
+					last := initAtTheLiveEdge(t, r.Harness, r.video)
+					return last != synthesised || (values[absorbedSeries] >= 1 && values[adoptedSeries] == 0),
+						fmt.Sprintf("last=%q absorbed=%v adopted=%v", last, values[absorbedSeries], values[adoptedSeries]), nil
 				})
 			adopted := initAtTheLiveEdge(t, r.Harness, r.video)
+			join := "adopted"
+			if adopted == synthesised {
+				join = "absorbed"
+			}
 			positions, playlist, err := mediaPositions(r.Harness, r.video)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(playlist, "#EXT-X-DISCONTINUITY") {
+			if join == "adopted" && !strings.Contains(playlist, "#EXT-X-DISCONTINUITY") {
 				t.Errorf("%s: the video playlist changed its EXT-X-MAP from %s to %s without an "+
 					"EXT-X-DISCONTINUITY:\n%s", transport, synthesised, adopted, playlist)
 			}
-			t.Logf("%s join: EXT-X-MAP %s -> %s, %s after the encoder reported progress",
-				transport, synthesised, adopted, time.Since(joined))
+			t.Logf("%s join %s: EXT-X-MAP %s -> %s, %d discontinuities listed, %s after the encoder reported progress",
+				transport, join, synthesised, adopted, strings.Count(playlist, "#EXT-X-DISCONTINUITY"), time.Since(joined))
 			assertTheManifestStatesTheDeclaration(t, r.Harness, transport+" after the join",
 				coldStartAVCSize, coldStartAVCFrameRate)
 			settled := assertTheJoinServesEveryPositionItAdvertises(t, r.Harness, r.video, positions)
@@ -2049,12 +2155,16 @@ func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 				t.Fatalf("%s: scraping metrics after the join: %v", transport, err)
 			}
 			values := ParseMetrics(metrics)
-			adoptedSeries := fmt.Sprintf(
-				`fluxpackr_format_adoptions_total{channel="ladder",outcome="adopted",track=%q}`, r.video)
-			if count := values[adoptedSeries]; count < 1 {
+			configurations := len(recordsOfType(timelineRecords(t, r.Harness), "configuration.opened"))
+			switch {
+			case join == "adopted" && values[adoptedSeries] < 1:
 				t.Errorf("%s: %s = %v after a join that opened a new init; the boundary is in the "+
 					"playlist and the channel did not count it:\n%s",
-					transport, adoptedSeries, count, metrics)
+					transport, adoptedSeries, values[adoptedSeries], metrics)
+			case join == "absorbed" && (values[adoptedSeries] != 0 || configurations != 1):
+				t.Errorf("%s: the join kept the declared init, and counted %s = %v with %d "+
+					"configuration.opened records; an absorbed join opens no Configuration:\n%s",
+					transport, adoptedSeries, values[adoptedSeries], configurations, metrics)
 			}
 			// The audio half opens no boundary: the declaration's one channel
 			// at 48 kHz gives a synthesised AudioSpecificConfig byte-identical
@@ -2113,12 +2223,12 @@ func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 			dir := r.persistReport("matrix-cold-start-"+transport, map[string]any{
 				"transport": transport, "toSlate": toSlate.String(), "bound": coldStartBound.String(),
 				"heldForStart": sinceStart.String(), "strictStartDeadline": strictStartDeadline.String(),
-				"synthesisedInit": synthesised, "adoptedInit": adopted,
+				"synthesisedInit": synthesised, "adoptedInit": adopted, "join": join,
 				"slatePolls": slate.polls, "slateGapPolls": slate.gaps,
 				"boundaryPositionSettled": settled.String(),
 			})
-			t.Logf("%s: cold start → slate %s (bound %s) → held to %s → join → adopted %s; "+
-				"evidence in %s", transport, toSlate, coldStartBound, sinceStart, adopted, dir)
+			t.Logf("%s: cold start → slate %s (bound %s) → held to %s → join %s → %s; "+
+				"evidence in %s", transport, toSlate, coldStartBound, sinceStart, join, adopted, dir)
 			r.Close()
 		})
 	}

@@ -62,7 +62,7 @@ var mustBeWired = []string{
 var deliberatelyZero = map[string]string{
 	// --- packager.Options (filler.go): one regenerated filler position -------
 	//
-	// Six entries, and they are one claim said six ways: this packager serves a
+	// Seven entries, and they are one claim said seven ways: this packager serves a
 	// read. It is built and dropped inside repackage, writing into a
 	// segmentBuffer that is explicitly not a store session and not a timeline.
 
@@ -88,6 +88,9 @@ var deliberatelyZero = map[string]string{
 		"already open, and this packager is handed one position's units in order. The Origin's " +
 		"own logger names manifests it could not project (#222), which is not this packager's " +
 		"business.",
+	"packager.Options.Handover": "nil leaves no position before the one regenerated for the " +
+		"track to rule on (#859): this packager is handed one position's units and no row it " +
+		"could record would be written anyway (Missing is nil).",
 
 	// And one that is not about the read, but about what is being read.
 	"packager.Options.InheritedTimeline": "false, and it would change nothing if it were true: it " +

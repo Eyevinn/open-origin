@@ -61,8 +61,6 @@ type timelineRecord struct {
 	Payload map[string]any
 }
 
-var timelineLine = regexp.MustCompile(`^time=(\S+) .*msg="timeline event" channel=(\S+) at=(\S+) kind=(\S+) type=(\S+) event=("(?:[^"\\]|\\.)*")`)
-
 func timelineRecords(t *testing.T, h *Harness) []timelineRecord {
 	t.Helper()
 	var records []timelineRecord
@@ -324,11 +322,11 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 		t.Run(arm.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, "filler")
-			h.expectsFillerReturnDiscards("the input comes back into positions the fill wrote over its loss: 144 to 181 units in the " +
+			h.expectsFillerReturnDiscards(requiredAtEvents, "the input comes back into positions the fill wrote over its loss: 144 to 181 units in the "+
 				"run that first counted it")
 			if arm.wantNewInterval {
-				h.expectsReanchorDiscards("the encoder that returned is re-anchored on, and the units of the new session that no " +
-					"Interval can place, ahead of its first IDR or below its boundary, are discarded: 1 unit " +
+				h.expectsReanchorDiscards(boundedByEvents, "the encoder that returned is re-anchored on, and the units of the new session that no "+
+					"Interval can place, ahead of its first IDR or below its boundary, are discarded: 1 unit "+
 					"in the run that first counted it (#645)")
 			}
 			waitForLive(t, h, "v720", "a-main")
@@ -630,6 +628,10 @@ type spanObservation struct {
 	worstFreshness map[string]float64
 	polls          int
 	gaps           int
+	// firstEdge and lastEdge are the newest position the first track's
+	// playlist listed at the first poll and at the last, so a caller can say
+	// the span advanced rather than only that it never read a gap (#968).
+	firstEdge, lastEdge int64
 	// gapped is every (track, position) any poll saw advertised EXT-X-GAP. It
 	// is the positions and not a count because a gap inside a materialised
 	// filler span is a finding, and a finding needs its coordinates: which
@@ -686,6 +688,12 @@ func observeAcrossSpan(t *testing.T, h *Harness, phase time.Duration, tracks ...
 				}
 				if track == tracks[0] {
 					observation.numbers[position.Number]++
+				}
+			}
+			if track == tracks[0] && len(positions) > 0 {
+				observation.lastEdge = positions[len(positions)-1].Number
+				if observation.polls == 0 {
+					observation.firstEdge = observation.lastEdge
 				}
 			}
 		}
@@ -893,10 +901,10 @@ func TestAFlappingInputDoesNotFlapTheChannel(t *testing.T) {
 		t.Run(arm.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, "filler")
-			h.expectsTruncationDiscards("each flap is a hole inside a position, which is cut short there: 675 to 701 units in the " +
+			h.expectsTruncationDiscards(anyAmount, "each flap is a hole inside a position, which is cut short there: 675 to 701 units in the "+
 				"run that first counted it")
 			if arm.fillFirst {
-				h.expectsFillerReturnDiscards("the input flaps back onto a channel already filling: 34 to 66 units in the run that " +
+				h.expectsFillerReturnDiscards(boundedByEvents, "the input flaps back onto a channel already filling: 34 to 66 units in the run that "+
 					"first counted it")
 			}
 			waitForLive(t, h, "v720", "a-main")
@@ -1110,7 +1118,7 @@ func probeSegment(t *testing.T, h *Harness, ffprobe string, position Position) s
 func TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "filler")
-	h.expectsFillerReturnDiscards("the audio stream comes back into positions the fill wrote: 60 to 71 units in the run that " +
+	h.expectsFillerReturnDiscards(requiredAtEvents, "the audio stream comes back into positions the fill wrote: 60 to 71 units in the run that "+
 		"first counted it")
 	waitForLive(t, h, "v720", "a-main")
 	waitForPublishedHLSPlaylists(t, h)
@@ -1264,7 +1272,7 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 	t.Run("a whole-channel outage alarms at maxDuration", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t, "filler-deadline")
-		h.expectsFillerReturnDiscards("the whole channel returns from its outage into filled positions: 102 to 117 units in the " +
+		h.expectsFillerReturnDiscards(requiredAtEvents, "the whole channel returns from its outage into filled positions: 102 to 117 units in the "+
 			"run that first counted it")
 		// The alarm's own lines. This lane exists to make the channel exceed its
 		// maximum filler duration and come back, and readFillerAlarm parses both
@@ -1365,7 +1373,7 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 	t.Run("an audio-only outage never reaches the deadline", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t, "filler-deadline")
-		h.expectsFillerReturnDiscards("the audio rendition returns from its outage into filled positions: 102 to 117 units in the " +
+		h.expectsFillerReturnDiscards(requiredAtEvents, "the audio rendition returns from its outage into filled positions: 102 to 117 units in the "+
 			"run that first counted it")
 		waitForLive(t, h, "v720", "a-main")
 		waitForPublishedHLSPlaylists(t, h)
@@ -1447,7 +1455,7 @@ func TestAFillerChannelSoaksThroughPeriodicLoss(t *testing.T) {
 	cycle := outage + healthy
 
 	h := newHarness(t, "filler")
-	h.expectsFillerReturnDiscards("every periodic loss fills and every return lands in filled positions: 1093 units over the " +
+	h.expectsFillerReturnDiscards(boundedByEvents, "every periodic loss fills and every return lands in filled positions: 1093 units over the "+
 		"1200 s soak that first counted it")
 	waitForLive(t, h, "v720", "a-main")
 	waitForPublishedHLSPlaylists(t, h)
@@ -1637,7 +1645,7 @@ func TestAGapIsNeverTakenBackAtAnyLossTimeout(t *testing.T) {
 		t.Run(arm.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, arm.template)
-			h.expectsFillerReturnDiscards("the cut leg returns into positions the fill wrote: 9 to 213 units in the run that first " +
+			h.expectsFillerReturnDiscards(anyAmount, "the cut leg returns into positions the fill wrote: 9 to 213 units in the run that first "+
 				"counted it")
 			waitForLive(t, h, "v720", "a-main")
 			waitForPublishedHLSPlaylists(t, h)

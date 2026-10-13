@@ -385,7 +385,11 @@ func TestEveryTransportTheSchemaCarriesNowHasAReader(t *testing.T) {
 		`{transport: "ertmp", app: "live", streamKeyRef: {env: "KEY"}}`,
 		`{transport: "cmaf-ingest", path: "/ch1"}`,
 	} {
-		document := "channels: c: inputs: main: {\n\taddress: " + address +
+		// Each door block, since a listener-mode SRT, eRTMP or CMAF-Ingest
+		// input with none is refused (#776).
+		document := "listeners: {srt: {host: \"127.0.0.1\", port: 6000}, rtmp: {host: \"127.0.0.1\", port: 1935}, " +
+			"cmafIngest: {host: \"127.0.0.1\", port: 9000}}\n" +
+			"channels: c: inputs: main: {\n\taddress: " + address +
 			"\n\ttracks: [{name: \"v1080\", kind: \"video\", bandwidth: 6000000}]\n}\n"
 		if _, err := Load(FromBytes("config.cue", []byte(document))); err != nil {
 			t.Errorf("a channel declaring %s did not load: %v", address, err)
@@ -401,25 +405,18 @@ func TestEveryTransportTheSchemaCarriesNowHasAReader(t *testing.T) {
 }
 
 // TestAnSRTListenerInputMayNameItsPeers is the positive half of ING-4's
-// allowlist, and it is the case the loader's multicast rule must **not** fire
-// on.
+// allowlist.
 //
-// The same field name means a different mechanism on the two transports, which
-// is why this test exists rather than being obvious. On a multicast group
-// allowSources is a source-specific join and the kernel filters senders, so
-// checkAddresses refuses it on a host that is not a group: the field would be
-// carried and would silently filter nothing, and an operator who named sources
-// would believe in a protection the socket does not have. On an SRT listener
-// there is no join at all — the door is one UDP socket the node binds — so it is
-// a comparison internal/ingest makes in the accept path, before a connection is
-// admitted and before a payload byte is read. It therefore filters exactly what
-// it says, on any host, and a listener-mode input has no host at all.
-//
-// The refusal's own message and its multicast case are unchanged by this: that
-// rule is correct about UDP, and it now runs only for the two transports that
-// perform a join.
+// The same field name means a different mechanism per transport. On a multicast
+// group allowSources is a source-specific join and the kernel filters senders;
+// on a unicast UDP or RTP input it is a comparison the read makes (#826). On an
+// SRT listener there is no join at all — the door is one UDP socket the node
+// binds — so it is a comparison internal/ingest makes in the accept path, before
+// a connection is admitted and before a payload byte is read, and a
+// listener-mode input has no host at all.
 func TestAnSRTListenerInputMayNameItsPeers(t *testing.T) {
 	cfg, err := Load(FromBytes("config.cue", []byte(`
+listeners: srt: {host: "127.0.0.1", port: 6000}
 channels: c: inputs: main: {
 	address: {
 		transport: "srt", mode: "listener", streamid: "c/main"
@@ -432,35 +429,46 @@ channels: c: inputs: main: {
 		t.Fatalf("an SRT listener input naming its peers was refused: %v", err)
 	}
 	// And it is carried, not merely accepted: a field the loader admitted and
-	// dropped would be the same silent nothing the multicast refusal exists to
-	// prevent.
+	// dropped would filter nothing while the document said it did.
 	got := cfg.Channels["c"].Inputs["main"].Address.AllowSources
 	if len(got) != 2 || got[0] != "10.0.0.4" || got[1] != "10.0.0.5" {
 		t.Fatalf("the allowlist reached the decoded document as %#v, want both peers in order", got)
 	}
 }
 
-// TestTheMulticastAllowlistRuleStillFiresOnAUnicastUDPInput is the negative the
-// change above must not have cost. It is asserted here as well as in the
-// testdata case beside it, because the case is one document and this is the
-// rule: the exemption is per transport, so a UDP input is refused exactly as it
-// was.
-func TestTheMulticastAllowlistRuleStillFiresOnAUnicastUDPInput(t *testing.T) {
-	for _, transport := range []string{"udp", "rtp"} {
-		t.Run(transport, func(t *testing.T) {
-			_, err := Load(FromBytes("config.cue", []byte(`
+// TestAUnicastUDPInputMayNameItsSourcesAndAnEntryThatDoesNotParseIsRefused is
+// #826's loader half. On a unicast UDP or RTP input the allowlist is a
+// comparison the read makes, so the field loads and is carried, and an entry
+// ingest.PeerAddr does not parse is refused by index: the read would compare it
+// with no sender and drop the encoder it was written for. It is asserted here as
+// well as in the testdata case beside it, because the case is one document and
+// this is the rule, on both transports.
+func TestAUnicastUDPInputMayNameItsSourcesAndAnEntryThatDoesNotParseIsRefused(t *testing.T) {
+	document := func(transport, entry string) []byte {
+		return []byte(`
 channels: c: inputs: main: {
-	address: {transport: "`+transport+`", host: "10.0.0.9", port: 5000, allowSources: ["10.0.0.1"]}
+	address: {transport: "` + transport + `", host: "10.0.0.9", port: 5000, allowSources: ["10.0.0.1:5004", "` + entry + `"]}
 	tracks: [{name: "v1080", kind: "video", bandwidth: 6000000}]
 }
-`)))
+`)
+	}
+	for _, transport := range []string{"udp", "rtp"} {
+		t.Run(transport, func(t *testing.T) {
+			cfg, err := Load(FromBytes("config.cue", document(transport, "10.0.0.2")))
+			if err != nil {
+				t.Fatalf("a unicast input naming its sources was refused: %v", err)
+			}
+			if got := cfg.Channels["c"].Inputs["main"].Address.AllowSources; len(got) != 2 {
+				t.Fatalf("the allowlist reached the decoded document as %#v, want both entries", got)
+			}
+
+			_, err = Load(FromBytes("config.cue", document(transport, "10.0.0.0/24")))
 			if err == nil {
-				t.Fatal("a unicast input naming sources was accepted")
+				t.Fatal("a unicast input naming a CIDR prefix as a source was accepted")
 			}
 			for _, want := range []string{
-				"inputs.main.address.allowSources",
-				"which is not a multicast group",
-				"silently filter nothing",
+				"inputs.main.address.allowSources[1]",
+				`"10.0.0.0/24" is not an IP address`,
 			} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("the refusal does not contain %q:\n%v", want, err)

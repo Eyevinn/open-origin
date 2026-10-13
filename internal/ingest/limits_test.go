@@ -309,6 +309,20 @@ func TestAMovedBurstReSizesTheConnectionsAlreadyOpen(t *testing.T) {
 	}
 }
 
+// A streaming door's source reconnects with a full bucket, so each reconnect
+// earns it one burst, and what holds it to its rate across a reconnect loop is
+// the branch's redial (#793). The burst is the one the streaming doors are
+// handed, nil (Limits.Burst), read from the limiter rather than written here.
+func TestTheRedialDelayIsNoShorterThanAStreamingDoorsBurst(t *testing.T) {
+	burst := time.Duration((*Burst)(nil).seconds() * float64(time.Second))
+	if redialDelay < burst {
+		t.Fatalf("redialDelay is %v, shorter than the streaming doors' %v burst: a source "+
+			"cut on its rate reconnects with a full bucket, so each redial earns it one burst "+
+			"and the loop delivers more than its bytesPerSecond (4.08x on Enhanced RTMP at "+
+			"250 ms, #793)", redialDelay, burst)
+	}
+}
+
 // Zero on every bound means **no limit** and not "refuse everything". That
 // direction is the whole reason declaring a door is safe: a bound whose unset
 // value refused every connection would make the feature its own outage. The

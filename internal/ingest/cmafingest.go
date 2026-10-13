@@ -1567,6 +1567,12 @@ func (t *cmafTrack) wallclock(base int64, arrival time.Time) error {
 // after conversion (#555). Applied to the encoder's own number it held only for
 // a timescale near 90000: from a 25 Hz track a tfdt inside 2^52 converts to
 // 3600 times that, and the conversion wrapped an int64 negative.
+//
+// The bound is on the converted tfdt, not on every unit after it (#795). A
+// fragment's later units can pass it by at most one fragment's span, at most
+// maxSamplesPerFragment × (2^32 − 1) encoder ticks, about 6e16 delivered at an
+// mdhd timescale of 25, which cannot wrap an int64. A negative PTS at tfdt 0 is
+// legal (a signed trun version 1 composition offset), and the stage rebases it.
 const maxIngestTicks = int64(1) << 52
 
 // cmafTrack is one track's state across the POSTs that carry it: what its CMAF
@@ -1639,6 +1645,12 @@ type cmafTrack struct {
 	// that the first fragment after that header has been read for the IDR
 	// offset undisplacedOffset reports.
 	editList, offsetRead bool
+
+	// displacement is that edit list's media_time in delivered ticks, or zero:
+	// how much earlier than its composition times the encoder says this
+	// track's media presents. units applies it to audio on both anchors (#828)
+	// and to video on the arrival anchor (#739).
+	displacement int64
 }
 
 // undisplacedOffset is the IDR composition offset the packager normalises away
@@ -1692,21 +1704,22 @@ func (t *cmafTrack) behind(units []api.MediaUnit, arrival time.Time) (lag, bound
 		time.Duration(limit * int64(time.Second) / deliveredTimescale)
 }
 
-// displacesMedia reports whether a track's edit list moves its presentation:
-// an entry whose media_time is positive. An empty edit, media_time -1, and an
-// identity one, media_time 0, move nothing.
-func displacesMedia(trak *mp4.TrakBox) bool {
+// displacesMedia is how far a track's edit list moves its presentation, in the
+// track's timescale: the media_time of its first entry whose media_time is
+// positive, or zero. An empty edit, media_time -1, and an identity one,
+// media_time 0, move nothing.
+func displacesMedia(trak *mp4.TrakBox) int64 {
 	if trak.Edts == nil {
-		return false
+		return 0
 	}
 	for _, elst := range trak.Edts.Elst {
 		for _, entry := range elst.Entries {
 			if entry.MediaTime > 0 {
-				return true
+				return entry.MediaTime
 			}
 		}
 	}
-	return false
+	return 0
 }
 
 // readInitSegment is what a CMAF header tells this receiver about a track.
@@ -1961,8 +1974,21 @@ func (t *cmafTrack) header(init *mp4.InitSegment) (opened bool, label string, er
 			"a second CMAF header declares an mdhd timescale of %d and this track has been counting in %d",
 			timescale, t.timescale)
 	}
+	// The edit list moves every unit's times, so its media_time meets the bound
+	// a tfdt meets (maxIngestTicks), on the delivered value for the same reason
+	// (#555); a conversion that saturates is past it. Unbounded, a version 1
+	// elst of 2^62 put every unit that far before the epoch (#955).
+	mediaTime := displacesMedia(init.Moov.Traks[0])
+	displacement, exact := rescaleTicks(mediaTime, timescale, deliveredTimescale)
+	if displacement > maxIngestTicks {
+		return false, "", refuse(RefusedFragmentMalformed,
+			"a CMAF header's edit list declares a media_time of %d at timescale %d, past the %d "+
+				"ticks of %d Hz this receiver counts to", mediaTime, timescale, maxIngestTicks,
+			deliveredTimescale)
+	}
 	t.timescale, t.trex, t.label = timescale, trex, labl
-	t.editList, t.offsetRead = displacesMedia(init.Moov.Traks[0]), false
+	t.displacement, t.editList, t.offsetRead = displacement, mediaTime > 0, false
+	t.inexact = t.inexact || !exact
 	// The kind, from the codec identity the header declared, because the
 	// sync-start rule below is a video rule (paramsets.KindOf is the one place
 	// "AAC is audio" lives).
@@ -2109,6 +2135,11 @@ func (t *cmafTrack) units(
 	// it. The anchor is taken from a video track (ADR-0002), so video is where
 	// the grid can be honoured and where refusing costs the channel nothing it
 	// should have had.
+	//
+	// The boundary is judged once converted into delivered ticks, which
+	// rescaleTicks floors (#795). So from a track counting above 90 kHz, a
+	// boundary less than one delivered tick (11 µs) past N·d is on the grid and
+	// is delivered exactly on N·d; one any amount before N·d is refused.
 	if t.grid > 0 && t.video {
 		boundary, _ := t.rescale(base)
 		if _, err := timing.InheritedSegment(boundary, t.grid); err != nil {
@@ -2158,6 +2189,25 @@ func (t *cmafTrack) units(
 		presentation, exact := t.rescale(samples[i].PresentationTime())
 		if !exact {
 			inexact++
+		}
+		// **A video edit list, on the arrival anchor (#739).** An encoder that
+		// reorders gives its IDR a composition offset and its video an elst
+		// of the same: present the IDR at its decode time, which is where its
+		// audio's composition times put it. The anchor snaps the IDR's PTS to
+		// the grid and maps the audio by the same offset, so a PTS kept
+		// verbatim showed the video the elst's span late. Both times move, as
+		// the elst moves the whole media timeline, so the offsets stay the
+		// encoder's. Not on the inherited anchor: there the tfdt is the
+		// timeline, and the packager's normOf lands the IDR at d·N instead.
+		//
+		// **An audio edit list, on both anchors (#828).** An AAC encoder
+		// starts with a priming frame and an elst that skips it: every sample
+		// presents the elst's media_time earlier than its composition time,
+		// one AAC frame (21.3 ms at 48 kHz). Nothing downstream normalises audio
+		// the way normOf does video, so the door moves it on either anchor,
+		// or the audio plays that frame late against the video.
+		if !t.video || t.grid == 0 {
+			decode, presentation = decode-t.displacement, presentation-t.displacement
 		}
 		unit := api.MediaUnit{
 			TrackID:      t.id,
@@ -2272,7 +2322,14 @@ type CMAFIngestOptions struct {
 
 // CMAFIngestDoor is the process's CMAF-Ingest door.
 type CMAFIngestDoor struct {
-	auth    CMAFIngestAuth
+	auth CMAFIngestAuth
+
+	// credentialDigest is auth.Credential's CredentialDigest, computed once,
+	// when the door is built, as monitor.Auth holds the control token's: a
+	// request digests only what it presents (#777). A door in mode none
+	// compares nothing with it.
+	credentialDigest [sha256.Size]byte
+
 	limiter *Limiter
 	clock   timing.Clock
 	report  DoorReporter
@@ -2398,14 +2455,15 @@ func NewCMAFIngestDoor(o CMAFIngestOptions) (*CMAFIngestDoor, error) {
 	}
 
 	door := &CMAFIngestDoor{
-		auth:      o.Auth,
-		limiter:   limiter,
-		clock:     o.Clock,
-		report:    o.Report,
-		log:       log.With("door", "cmafIngest", "transport", TransportCMAFIngest),
-		budget:    budget,
-		idle:      o.SourceIdleTimeout,
-		rebinding: map[string]*rebindWait{},
+		auth:             o.Auth,
+		credentialDigest: CredentialDigest(o.Auth.Credential),
+		limiter:          limiter,
+		clock:            o.Clock,
+		report:           o.Report,
+		log:              log.With("door", "cmafIngest", "transport", TransportCMAFIngest),
+		budget:           budget,
+		idle:             o.SourceIdleTimeout,
+		rebinding:        map[string]*rebindWait{},
 	}
 	if !cmafIngestDoor.CompareAndSwap(nil, door) {
 		return nil, errors.New("ingest: a cmaf-ingest door is already installed in this process")
@@ -2459,7 +2517,10 @@ func (d *CMAFIngestDoor) Close() error {
 // route is dropped and the successor takes the prefix. detach matches on the
 // session, so the predecessor's late Close then finds no route of its own and
 // leaves the successor's in place, with no rebinding mark. A route whose owner
-// is still running stays refused.
+// is still running stays refused, and that refusal never meets a restarted
+// channel's predecessor: the hub never starts a source beside its
+// predecessor's live run, which internal/hub's
+// TestASourceNeverStartsBesideItsPredecessorsLiveRun holds (#791).
 func (d *CMAFIngestDoor) attach(ctx context.Context, b *branch, prefix string) (*cmafSession, error) {
 	tracks := make(map[string]api.TrackID, len(b.input.Tracks))
 	for _, track := range b.input.Tracks {
@@ -2774,18 +2835,25 @@ func (s *cmafSession) Close() error {
 		s.door.detach(s)
 		s.writing.Lock()
 		defer s.writing.Unlock()
-		held := 0
+		var held []api.MediaUnit
 		for drained := false; !drained; {
 			select {
-			case <-s.units:
-				held++
+			case unit := <-s.units:
+				held = append(held, unit)
 			default:
 				drained = true
 			}
 		}
-		s.branch.report.Dropped(CMAFIngestEdge, held)
+		s.branch.report.droppedUnits(CMAFIngestEdge, held)
 	})
 	return nil
+}
+
+// abandoned counts on CMAFIngestEdge the tail of a batch Produce took out of the
+// buffer and a stopping branch never forwarded (#766): Close cannot, because
+// the buffer no longer holds it, and each unit is in one of the two places.
+func (s *cmafSession) abandoned(units []api.MediaUnit) {
+	s.branch.report.droppedUnits(CMAFIngestEdge, units)
 }
 
 // arrived says the first POST of this session has been routed, which is what
@@ -3013,7 +3081,7 @@ func (s *cmafSession) deliver(track api.TrackID, item ingestItem, arrival time.T
 	}
 	for i, unit := range units {
 		if !s.offer(unit) {
-			s.branch.report.Dropped(CMAFIngestEdge, len(units)-i)
+			s.branch.report.droppedUnits(CMAFIngestEdge, units[i:])
 			return errIngestSessionClosed
 		}
 	}
@@ -3105,7 +3173,8 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// §5.2's NOTE: POST and PUT are functionally interchangeable throughout
 	// the specification, so both are served.
 	if r.Method != http.MethodPost && r.Method != http.MethodPut {
-		d.deny(w, r, refuse(RefusedMethod, "%s is not a POST or a PUT", r.Method))
+		// Without the method, which is a token the peer chose (#734, OPS-5).
+		d.deny(w, r, refuse(RefusedMethod, "the method is not a POST or a PUT"))
 		return
 	}
 
@@ -3341,8 +3410,10 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// The dropped connection. There is no status to answer with — the peer
 		// is gone — but the branch above must hear about it at once, which is
 		// what makes SourceLost immediate rather than a starvation timeout.
+		// Without the object name, which is the peer's: this loss is a
+		// SourceLost detail and reaches /api/streams (#734, OPS-5).
 		route.session.dropped(fmt.Errorf("ingest: the cmaf-ingest POST for track %s on input %s ended "+
-			"inside a box after %s", track, route.Input, object))
+			"inside a box", track, route.Input))
 	default:
 		d.deny(w, r, err)
 	}
@@ -3383,15 +3454,57 @@ func (d *CMAFIngestDoor) deny(w http.ResponseWriter, r *http.Request, err error)
 	}
 	w.WriteHeader(ingestRefusalStatus(refused.reason))
 
-	// The path is in the line and the credential never is. A path is the
-	// operator's own routing key and an operator debugging a misconfigured
-	// encoder needs to see it; a credential is a bearer secret (OPS-5).
+	// The path by its declared parts and the credential never (OPS-5). An
+	// operator debugging a misconfigured encoder needs to see which publishing
+	// point and track it reached; the rest of the path is the peer's string, and
+	// an encoder carries a token in it as readily as in the header (#734).
 	d.log.Warn("a cmaf-ingest request was refused",
 		"reason", refused.reason,
 		"status", ingestRefusalStatus(refused.reason),
-		"path", r.URL.Path,
+		"path", d.declaredPath(r.URL.Path),
 		"peer", peerOf(r),
 		"detail", refused.detail)
+}
+
+// The placeholders a refusal names an undeclared path by (#734, OPS-5).
+const (
+	undeclaredPath  = "(not a declared path)"
+	undeclaredTrack = "(not a declared track)"
+)
+
+// declaredPath is a request path as a log line may name it: by the parts the
+// document declares and by nothing else the peer chose (#734, OPS-5). The
+// publishing point, plus the track when it is a declared one;
+// "<prefix>/(not a declared track)" under a declared prefix; and "(not a
+// declared path)" otherwise. The query is never part of it, and neither is an
+// object name after the track.
+//
+// A publishing point whose branch is rebinding is named by its prefix alone:
+// it is declared, and its tracks went with the route.
+func (d *CMAFIngestDoor) declaredPath(path string) string {
+	normalised := normaliseIngestPath(path)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, route := range d.routes {
+		if normalised == route.Prefix {
+			return route.Prefix
+		}
+		remainder, under := strings.CutPrefix(normalised, route.Prefix+"/")
+		if !under {
+			continue
+		}
+		segment, _, _ := strings.Cut(remainder, "/")
+		if track, declared := route.Tracks[ingestTrackName(segment)]; declared {
+			return route.Prefix + "/" + string(track)
+		}
+		return route.Prefix + "/" + undeclaredTrack
+	}
+	for prefix := range d.rebinding {
+		if normalised == prefix || strings.HasPrefix(normalised, prefix+"/") {
+			return prefix
+		}
+	}
+	return undeclaredPath
 }
 
 // authorize answers the credential, before a body byte, in constant time.
@@ -3401,8 +3514,9 @@ func (d *CMAFIngestDoor) deny(w http.ResponseWriter, r *http.Request, err error)
 // wrong: three outcomes an attacker could tell apart are three bits about the
 // door's configuration (OPS-5, MON-12's closed label set).
 //
-// The comparison is credentialMatches, over the whole presented value, and
-// never a raw subtle.ConstantTimeCompare: see that function for why.
+// The comparison is credentialMatches, of the whole presented value's digest
+// with the one the door computed when it was built, and never a raw
+// subtle.ConstantTimeCompare: see that function for why.
 //
 // Digest is not implemented, and §5.2 item 5 names it as one of three
 // acceptable schemes — recorded as a deviation in this file's header.
@@ -3415,7 +3529,7 @@ func (d *CMAFIngestDoor) authorize(r *http.Request) string {
 		if !ok {
 			return RefusedUnauthorized
 		}
-		if !credentialMatches([]byte(presented), d.auth.Credential) {
+		if !credentialMatches(CredentialDigest([]byte(presented)), d.credentialDigest) {
 			return RefusedUnauthorized
 		}
 		return ""
@@ -3432,7 +3546,7 @@ func (d *CMAFIngestDoor) authorize(r *http.Request) string {
 		if err != nil {
 			return RefusedUnauthorized
 		}
-		if !credentialMatches(decoded, d.auth.Credential) {
+		if !credentialMatches(CredentialDigest(decoded), d.credentialDigest) {
 			return RefusedUnauthorized
 		}
 		return ""
@@ -3442,18 +3556,32 @@ func (d *CMAFIngestDoor) authorize(r *http.Request) string {
 	return RefusedUnauthorized
 }
 
-// credentialMatches compares a presented credential with the configured one
-// over their SHA-256 digests, as the control token is compared
-// (internal/monitor/auth.go, Auth.Verify), and in constant time.
+// CredentialDigest is a credential as the doors compare it: its SHA-256 digest,
+// which never leaves the process and is never logged (OPS-5). It is the node's
+// one digest function: the composition root's secretDigest (#733) is this, so
+// the digest it computes for an eRTMP key at install (ERTMPKey.Digest) is the
+// one the door compares a presented key's with.
 //
-// subtle.ConstantTimeCompare is constant-time only across inputs of one
-// length: it returns 0 at once when the lengths differ, so over the raw values
-// the time a refusal takes tells a peer the configured credential's length.
-// Two digests are always 32 bytes (#504). A length test anywhere above this
-// call would put the oracle back.
-func credentialMatches(presented, expected []byte) bool {
-	presentedDigest, expectedDigest := sha256.Sum256(presented), sha256.Sum256(expected)
-	return subtle.ConstantTimeCompare(presentedDigest[:], expectedDigest[:]) == 1
+// A configured credential is digested once — the CMAF-Ingest door's when the
+// door is built, each eRTMP key when its generation's table is installed — and
+// a presented one once per request or publish, as monitor.Auth does for the
+// control token (#777).
+func CredentialDigest(value []byte) [sha256.Size]byte { return sha256.Sum256(value) }
+
+// credentialMatches compares a presented credential's digest with a configured
+// one's, as the control token is compared (internal/monitor/auth.go,
+// Auth.Verify), and in constant time.
+//
+// It takes digests and hashes nothing. subtle.ConstantTimeCompare is
+// constant-time only across inputs of one length: it returns 0 at once when
+// the lengths differ, so over the raw values the time a refusal takes tells a
+// peer the configured credential's length. Two digests are always 32 bytes
+// (#504). And the configured digest is computed once, not per call, so a
+// refusal no longer takes time per 64-byte block of the configured credential
+// (#777): what is left is the presented value's own hashing, which the peer
+// already knows the length of.
+func credentialMatches(presented, configured [sha256.Size]byte) bool {
+	return subtle.ConstantTimeCompare(presented[:], configured[:]) == 1
 }
 
 // credentialOf reads one Authorization header's parameter for a scheme.

@@ -253,6 +253,27 @@ func distinctInput() Input {
 	}
 }
 
+// fillerLeaves is every leaf of a Filler under the name the hash test varies it
+// by: its document name, under "appearance." for a FillerAppearance field. It is
+// read off the structs, as inputLeaves is, so it cannot fall behind them (#773).
+func fillerLeaves() []string {
+	jsonName := func(f reflect.StructField) string {
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		return name
+	}
+	var leaves []string
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[Filler]()) {
+		if field.Type != reflect.TypeFor[FillerAppearance]() {
+			leaves = append(leaves, jsonName(field))
+			continue
+		}
+		for _, leaf := range reflect.VisibleFields(field.Type) {
+			leaves = append(leaves, jsonName(field)+"."+jsonName(leaf))
+		}
+	}
+	return leaves
+}
+
 // distinctFiller is a filler policy with every field away from its schema
 // default, so a leaf the hash forgot is a leaf the test below can see.
 func distinctFiller() Filler {
@@ -283,6 +304,15 @@ func TestTheConfigHashCoversEveryFillerLeaf(t *testing.T) {
 		"appearance.color":   func(f *Filler) { f.Appearance.Color = "#000000" },
 		"appearance.overlay": func(f *Filler) { f.Appearance.Overlay = true },
 		"gopPolicy":          func(f *Filler) { f.GOPPolicy = "pad" },
+	}
+
+	// A leaf added to Filler or FillerAppearance is one this test has to be taught
+	// to vary, or this fails naming it, as the input map below is held.
+	for _, leaf := range fillerLeaves() {
+		if _, ok := variations[leaf]; !ok {
+			t.Errorf("filler.%s has no variation here, so nothing proves Hash folds it in;\n"+
+				"add one, and fold the leaf into Hash if it then fails", leaf)
+		}
 	}
 
 	for leaf, vary := range variations {

@@ -17,33 +17,30 @@ import (
 // clock and none of them said so in a series. `timing.Grid.TicksSince`
 // differences a unit's `ArrivalTS` against an `AvailabilityStart` that carries
 // no monotonic reading, so Go falls back to wall-clock arithmetic and
-// `fluxpackr_ingest_clock_skew_ppm` is a difference between the encoder's clock
-// and *this host's wall clock* — the one `chronyd` or `ntpd` disciplines. An
-// operator reading twenty parts per million there had no way, from this node's
-// own series, to tell an encoder that needs fixing from a time daemon on this
-// machine doing its job. The two call for opposite actions.
+// `fluxpackr_ingest_clock_skew_seconds` walks away from zero at the rate of the
+// encoder's clock against *this host's wall clock* — the one `chronyd` or
+// `ntpd` disciplines. An operator watching it walk had no way, from this
+// node's own series, to tell an encoder that needs fixing from a time daemon
+// on this machine doing its job. The two call for opposite actions.
 //
 // That is not a theoretical margin. Measured on the machine #182 ran on, across
 // four 1500 s lanes: a background slew of +9 to +27 ppm, which is 20 to 44 % of
 // the ±50 ppm signal those lanes ran at, with hundred-second excursions to +83,
 // +155, +185 and **−621**. One lane averaged −21.45 ppm over the run and +31.76
-// over the window `clock_skew_ppm` reports — a swing of 53 ppm and a change of
-// sign, inside one run, with nothing about the source clock moving.
+// over a ten-minute window — a swing of 53 ppm and a change of sign, inside one
+// run, with nothing about the source clock moving.
 //
-// The reading is exported and wired into nothing. #169's `clockPastCorrection`
-// re-anchors a channel on the published slope, so a node whose own clock is
-// badly behaved can take re-anchors the feed never earned; correcting the gate
-// with this gauge is a separate decision about what the gate decides against,
-// and is deliberately not taken here (#193's scope, and see the note in
-// docs/runbook.md A16).
+// The reading is exported and wired into nothing: the node corrects no source
+// clock (ADR-0008's 2026-10-12 addendum), so it is a reading for an operator
+// and an input to no decision (see docs/runbook.md A16).
 //
 // The arithmetic is the one #182 validated rather than a new one: a Go
 // `time.Time` carries a wall reading and a monotonic one, `Round(0)` strips the
 // monotonic reading, and `Clock.Since` measures on it — so one instant read both
-// ways gives two elapsed times whose difference is the slew. The live drift lane
-// computes exactly this in four lines (`internal/live/drift_live_test.go`,
-// `driftSkewSample.wall`) and was checked against an independent external
-// sampler over the same 1502 s: in-process +17.63 ppm, external +17.63 ppm.
+// ways gives two elapsed times whose difference is the slew. The live drift
+// lane, since removed (2026-10-12), computed exactly this and was checked
+// against an independent external sampler over the same 1502 s: in-process
+// +17.63 ppm, external +17.63 ppm.
 //
 // Sampled on scrape rather than by a goroutine of its own, which is the rule
 // every collector in this package is under: nothing is pushed, so a series
@@ -77,12 +74,9 @@ type nodeClockSample struct {
 
 // nodeSlewWindow is how far back the fit reaches.
 //
-// Ten minutes, chosen to be the same order as the window the reading beside it
-// reports: `fluxpackr_ingest_clock_skew_ppm` publishes one estimator window of
-// 16384 inter-frame steps, which is 655 s at 25 fps and 273 s at 60. It is a
-// round number rather than that number because the node has one clock and many
-// channels, and a window derived from one channel's frame rate would be the
-// wrong window for every other channel on the node.
+// Ten minutes: long enough that the time daemon's single steps average out,
+// and a round number rather than one derived from a channel's frame rate,
+// because the node has one clock and many channels.
 //
 // Bounded at all — rather than fitted over the whole uptime — because what an
 // operator needs is what the time daemon is doing *now*. A lifetime average is
@@ -115,7 +109,7 @@ func newNodeClockCollector(clk timing.Clock) *nodeClockCollector {
 		anchorWall: anchor.Round(0),
 		slew: prometheus.NewDesc(
 			"fluxpackr_node_clock_slew_ppm",
-			"How fast this host's wall clock is running against its monotonic clock, in parts per million, fitted over the last ten minutes of scrapes. Signed: positive is a wall clock gaining on monotonic time, which is what a time daemon correcting a slow clock looks like. It is a property of this machine and not of any feed, so it carries no labels (MON-12) — one host has one clock, and a per-channel copy of it would be the same number many times. Read it beside fluxpackr_ingest_clock_skew_ppm, which is where it earns its place: that series is measured against this host's wall clock, so it already carries this slew with the sign flipped, and the two added together are what the encoder's clock is actually doing. A sum near zero is a healthy encoder and a node whose own clock is moving — fix chronyd/ntpd here, not the feed. A sum that stays at the reading while this gauge sits near zero is an encoder to fix, and the feed is where to go. Neither reading is small enough to ignore: measured across four 1500 s lanes on one machine, the background slew ran +9 to +27 ppm with hundred-second excursions to +155 and -621, and one lane changed sign inside a single run — the same size as a 50 ppm drift signal. Absent until sixty seconds of scrapes are in hand, because a rate over a shorter span is the last step the time daemon took rather than a slew. Wired into no guard and no re-anchor decision on purpose: it is a reading for an operator, not an input to the clock-past correction (#193).",
+			"How fast this host's wall clock is running against its monotonic clock, in parts per million, fitted over the last ten minutes of scrapes. Signed: positive is a wall clock gaining on monotonic time, which is what a time daemon correcting a slow clock looks like. It is a property of this machine and not of any feed, so it carries no labels (MON-12) — one host has one clock, and a per-channel copy of it would be the same number many times. Read it beside fluxpackr_ingest_clock_skew_seconds, which is measured against this host's wall clock and so walks away from zero at this slew, with the sign flipped, as well as at the encoder's own rate: a seconds gauge walking at this gauge's rate is a node whose own clock is moving — fix chronyd/ntpd here, not the feed — and one walking while this gauge sits near zero is an encoder to fix. Neither reading is small enough to ignore: measured across four 1500 s lanes on one machine, the background slew ran +9 to +27 ppm with hundred-second excursions to +155 and -621, and one lane changed sign inside a single run — the same size as a 50 ppm drift signal. Absent until sixty seconds of scrapes are in hand, because a rate over a shorter span is the last step the time daemon took rather than a slew. Wired into no guard and no re-anchor decision: it is a reading for an operator (#193).",
 			nil, nil,
 		),
 	}

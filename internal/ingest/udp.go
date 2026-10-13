@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
+	"slices"
 	"strconv"
 	"time"
 
@@ -163,6 +165,10 @@ func listen(ctx context.Context, address Address) (*net.UDPConn, error) {
 	}
 
 	if ip.IsMulticast() {
+		if err := ownGroupsOnly(conn); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("ingest: limiting %s to its own group: %w", address, err)
+		}
 		if err := join(ipv4.NewPacketConn(conn), ip, address); err != nil {
 			_ = conn.Close()
 			return nil, err
@@ -272,6 +278,15 @@ type datagramSocket struct {
 	// it is per session: a redial builds a new socket, and the window that was
 	// half-open when the input went away is not a reading about the new one.
 	rate rateMeter
+
+	// allow is the input's source allowlist, parsed (#826). A datagram
+	// from an address it does not name is dropped at the read and counted on
+	// the door's edge, ts-ingest, under track="" since a datagram is no
+	// track's, and not on edge: ingest-demux is demux faults only, and A10
+	// pages on it (#827). It is dropped ahead of the meter, so a stranger's
+	// datagrams are neither demuxed nor metered as this input's arrival rate.
+	// Empty admits every sender.
+	allow []netip.Addr
 }
 
 // dialSocket binds one session's socket and arranges for the context to close
@@ -287,6 +302,7 @@ func dialSocket(ctx context.Context, b *branch) (*datagramSocket, error) {
 	}
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	return &datagramSocket{
+		allow:   sourceAllowlist(b.input.Address),
 		conn:    conn,
 		buffer:  make([]byte, readBufferSize),
 		clock:   b.options.Clock,
@@ -299,23 +315,70 @@ func dialSocket(ctx context.Context, b *branch) (*datagramSocket, error) {
 
 // read takes one datagram off the wire, meters it, and reports the instant it
 // arrived.
+func (s *datagramSocket) read(ctx context.Context) ([]byte, time.Time, error) {
+	datagram, arrival, err := s.receive(ctx)
+	if datagram != nil {
+		s.meter(len(datagram), arrival)
+	}
+	return datagram, arrival, err
+}
+
+// meter counts one datagram of size bytes into the arrival meter, and publishes
+// the window when it closes.
+func (s *datagramSocket) meter(size int, arrival time.Time) {
+	if bits, packets, ready := s.rate.observe(size, arrival); ready {
+		s.report.IngestRate(s.input, bits, packets, arrival)
+	}
+}
+
+// receive is read without the meter, for a reader that meters only what it has
+// classified as the input's own: the RTP reader leaves its sender's RTCP out
+// (#797).
 //
 // The arrival comes off the injected clock, which is the whole of NFR-5 on this
 // path: it becomes api.MediaUnit.ArrivalTS, and a scripted-clock test and a live
 // node have to agree about the same line.
-func (s *datagramSocket) read(ctx context.Context) ([]byte, time.Time, error) {
-	read, _, err := s.conn.ReadFromUDP(s.buffer)
+//
+// A datagram from a source the allowlist does not name is counted on ts-ingest
+// and the read takes the next one: the filter sits here, ahead of the meter and
+// of any classification, so what is metered is what the input was fed.
+func (s *datagramSocket) receive(ctx context.Context) ([]byte, time.Time, error) {
+	read, from, err := s.conn.ReadFromUDPAddrPort(s.buffer)
+	for err == nil && len(s.allow) > 0 && !slices.Contains(s.allow, from.Addr().Unmap()) {
+		s.report.Dropped(TSIngestEdge, 1)
+		read, from, err = s.conn.ReadFromUDPAddrPort(s.buffer)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, time.Time{}, nil
 		}
 		return nil, time.Time{}, fmt.Errorf("ingest: reading %s: %w", s.input, err)
 	}
-	arrival := s.clock.Now()
-	if bits, packets, ready := s.rate.observe(read, arrival); ready {
-		s.report.IngestRate(s.input, bits, packets, arrival)
+	return s.buffer[:read], s.clock.Now(), nil
+}
+
+// sourceAllowlist is address's allowSources as the read compares them:
+// through PeerAddr, the parser SRT's accept path uses, so an entry means one
+// thing to the loader that refuses it and to the socket that applies it (#513,
+// #826). The comparison is on the address and never the port, which is the
+// sender's ephemeral choice. An entry that does not parse is left out; the
+// loader refuses one before a socket is bound with it.
+//
+// On a multicast group the list is also the source-specific join (join), and
+// the read applies it as well: the group's port is bound on every interface
+// before the join, so a unicast datagram to any of the host's addresses on it
+// arrives past the kernel's filter.
+//
+// It stops a mistaken or scanning sender, not a spoofing one: a datagram's
+// source address is whatever its sender wrote.
+func sourceAllowlist(address Address) []netip.Addr {
+	var allow []netip.Addr
+	for _, entry := range address.AllowSources {
+		if addr, err := PeerAddr(entry); err == nil {
+			allow = append(allow, addr)
+		}
 	}
-	return s.buffer[:read], arrival, nil
+	return allow
 }
 
 func (s *datagramSocket) Close() error {

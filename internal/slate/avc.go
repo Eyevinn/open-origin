@@ -65,10 +65,9 @@ type avcBackend struct {
 	segmentStride    int64
 	maxFrameNum      int64
 
-	mu      sync.Mutex
-	overlay string
-	idr     []byte
-	pskip   [][]byte
+	mu    sync.Mutex
+	idrs  idrCache
+	pskip [][]byte
 }
 
 // prepareAVC parses a target's parameter sets and works out everything about its
@@ -302,14 +301,11 @@ func (b *avcBackend) frames(elapsed time.Duration) (idr []byte, pskip [][]byte, 
 			return nil, nil, err
 		}
 	}
-	if b.idr == nil || b.overlay != overlay {
-		encoded, encErr := b.encodeIDR(overlay)
-		if encErr != nil {
-			return nil, nil, encErr
-		}
-		b.idr, b.overlay = encoded, overlay
+	idr, err = b.idrs.get(overlay, func() ([]byte, error) { return b.encodeIDR(overlay) })
+	if err != nil {
+		return nil, nil, err
 	}
-	return b.idr, b.pskip, nil
+	return idr, b.pskip, nil
 }
 
 // encodePSkips codes the run of empty frames that follows a segment's IDR.

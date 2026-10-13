@@ -1,13 +1,17 @@
 package ingest
 
 import (
+	"context"
+	"fmt"
 	"log/slog"
 	"net"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -167,4 +171,210 @@ func nullPacket() []byte {
 	pkt := make([]byte, demux.PacketSize)
 	pkt[0], pkt[1], pkt[2], pkt[3] = 0x47, 0x1F, 0xFF, 0x10
 	return pkt
+}
+
+// TestAUnicastInputDropsAndCountsADatagramFromASourceItsAllowlistDoesNotName is
+// #826's (b), per transport, through the transport's own dial: a datagram from
+// an address allowSources does not name is counted on the ts-ingest door edge,
+// never on ingest-demux, which is demux faults only (#827), and never handed to
+// the demuxer, and one from a named address is, whatever port the entry
+// carries, because the comparison is on the address.
+//
+// Every datagram here comes from 127.0.0.1, the one loopback address every test
+// host has, so the unlisted case names a documentation address (RFC 5737) and
+// the listed case names the sender, with a port it does not send from.
+func TestAUnicastInputDropsAndCountsADatagramFromASourceItsAllowlistDoesNotName(t *testing.T) {
+	const sent = 3
+	for _, transport := range []struct {
+		name     string
+		dial     func(context.Context, *branch) (session, error)
+		datagram func(sequence uint16) []byte
+	}{
+		{TransportUDP, dialUDP, func(uint16) []byte { return nullPacket() }},
+		{TransportRTP, dialRTP, func(sequence uint16) []byte { return rtpDatagram(sequence, nullPacket()) }},
+	} {
+		for _, tc := range []struct {
+			name      string
+			allow     []string
+			delivered bool
+		}{
+			{"unlisted source", []string{"192.0.2.7"}, false},
+			{"control: listed source", []string{"127.0.0.1:9"}, true},
+		} {
+			t.Run(transport.name+"/"+tc.name, func(t *testing.T) {
+				recorder := &recordingReporter{}
+				b := &branch{
+					input: InputSpec{
+						Name: "main",
+						Address: Address{
+							Transport: transport.name, Host: "127.0.0.1", Port: freePort(t),
+							AllowSources: tc.allow,
+						},
+						Tracks: []demux.TrackBinding{{ID: videoTrack, Kind: demux.KindVideo}},
+					},
+					options:               CompositeOptions{Clock: timing.SystemClock{}, Edge: "ingest-demux"},
+					report:                report{to: recorder},
+					log:                   slog.New(slog.DiscardHandler),
+					said:                  map[string]bool{},
+					reportedFormatChanges: map[api.TrackID]int{},
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				s, err := transport.dial(ctx, b)
+				if err != nil {
+					t.Fatalf("dialing: %v", err)
+				}
+				reader := s.(*tsSession).reader
+				defer func() { _ = reader.Close() }()
+
+				read := make(chan []byte, sent)
+				go func() {
+					defer close(read)
+					for {
+						datagram, _, err := reader.ReadDatagram(ctx)
+						if err != nil || datagram == nil {
+							return
+						}
+						read <- datagram
+					}
+				}()
+
+				sender, err := net.Dial("udp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(b.input.Address.Port)))
+				if err != nil {
+					t.Fatalf("dialing the input: %v", err)
+				}
+				defer func() { _ = sender.Close() }()
+				for i := range sent {
+					if _, err := sender.Write(transport.datagram(uint16(i + 1))); err != nil {
+						t.Fatalf("sending: %v", err)
+					}
+				}
+
+				wantDrops := sent
+				if tc.delivered {
+					wantDrops = 0
+					select {
+					case <-read:
+					case <-time.After(5 * time.Second):
+						t.Fatal("no datagram from a listed source reached the demuxer")
+					}
+				} else {
+					for deadline := time.Now().Add(5 * time.Second); recorder.dropped(TSIngestEdge) < sent &&
+						time.Now().Before(deadline); {
+						time.Sleep(time.Millisecond)
+					}
+					cancel()
+					for datagram := range read {
+						t.Errorf("a %d-byte datagram from an unlisted source reached the demuxer", len(datagram))
+					}
+					// The read goroutine has returned, so the meter is ours to read.
+					if got := meteredDatagrams(reader); got != 0 {
+						t.Errorf("the arrival meter counted %d datagrams from an unlisted source, want none: "+
+							"the filter must sit ahead of the meter (#797)", got)
+					}
+				}
+				if got := recorder.dropped(TSIngestEdge); got != wantDrops {
+					t.Errorf("ts-ingest counted %d drops, want %d", got, wantDrops)
+				}
+				if got := recorder.dropped("ingest-demux"); got != 0 {
+					t.Errorf("ingest-demux counted %d drops, want none: it is demux faults only (#827)", got)
+				}
+			})
+		}
+	}
+}
+
+// meteredDatagrams is how many datagrams a reader's arrival meter has counted
+// in its open window.
+func meteredDatagrams(reader datagramReader) int {
+	switch r := reader.(type) {
+	case udpReader:
+		return r.rate.packets
+	case *rtpReader:
+		return r.rate.packets
+	}
+	panic(fmt.Sprintf("no meter on a %T", reader))
+}
+
+// TestAMulticastInputDropsAUnicastDatagramFromASourceItsAllowlistDoesNotName is
+// #826's multicast half. A multicast input binds the group's port on every
+// interface before it joins (listen), so a unicast datagram sent to any of the
+// host's addresses on that port reaches the socket past the kernel's
+// source-specific join. The read compares it with the same list.
+//
+// The socket is dialSocket's, joined on the loopback interface. A host whose
+// loopback refuses a source-specific join skips, naming the error.
+func TestAMulticastInputDropsAUnicastDatagramFromASourceItsAllowlistDoesNotName(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		allow     []string
+		delivered bool
+	}{
+		{"unlisted source", []string{"192.0.2.7"}, false},
+		{"control: listed source", []string{"127.0.0.1"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := &recordingReporter{}
+			b := &branch{
+				input: InputSpec{Name: "main", Address: Address{
+					Transport: TransportUDP, Host: "239.255.82.6", Port: freePort(t),
+					Interface: loopbackInterface(t), AllowSources: tc.allow,
+				}},
+				options: CompositeOptions{Clock: timing.SystemClock{}, Edge: "ingest-demux"},
+				report:  report{to: recorder},
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			socket, err := dialSocket(ctx, b)
+			if err != nil {
+				t.Skipf("this host refuses a source-specific join on its loopback interface: %v", err)
+			}
+			defer func() { _ = socket.Close() }()
+			reader := udpReader{socket}
+
+			read := make(chan []byte, 1)
+			go func() {
+				defer close(read)
+				if datagram, _, err := reader.ReadDatagram(ctx); err == nil && datagram != nil {
+					read <- datagram
+				}
+			}()
+			sender, err := net.Dial("udp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(b.input.Address.Port)))
+			if err != nil {
+				t.Fatalf("dialing the input: %v", err)
+			}
+			defer func() { _ = sender.Close() }()
+			if _, err := sender.Write(nullPacket()); err != nil {
+				t.Fatalf("sending: %v", err)
+			}
+
+			wantDrops := 0
+			if tc.delivered {
+				select {
+				case <-read:
+				case <-time.After(5 * time.Second):
+					t.Fatal("a datagram from a listed source never reached the demuxer")
+				}
+			} else {
+				wantDrops = 1
+				for deadline := time.Now().Add(5 * time.Second); recorder.dropped(TSIngestEdge) < 1 &&
+					time.Now().Before(deadline); {
+					time.Sleep(time.Millisecond)
+				}
+				cancel()
+				for datagram := range read {
+					t.Errorf("a %d-byte unicast datagram from an unlisted source reached the demuxer", len(datagram))
+				}
+				if got := meteredDatagrams(reader); got != 0 {
+					t.Errorf("the arrival meter counted %d datagrams from an unlisted source, want none", got)
+				}
+			}
+			if got := recorder.dropped(TSIngestEdge); got != wantDrops {
+				t.Errorf("ts-ingest counted %d drops, want %d", got, wantDrops)
+			}
+			if got := recorder.dropped("ingest-demux"); got != 0 {
+				t.Errorf("ingest-demux counted %d drops, want none: it is demux faults only (#827)", got)
+			}
+		})
+	}
 }

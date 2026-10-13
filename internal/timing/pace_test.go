@@ -30,6 +30,10 @@ import (
 // for a second reading would put a clock in a package whose charter says nothing
 // below cmd/ constructs one, and would make the stage's output depend on how
 // promptly a goroutine woke up rather than on the stream.
+//
+// The one exception is a session whose arrivals have stopped, which leaves no
+// newest arrival to read: there the stage reads the clock the channel injects
+// (StageOptions.Clock), and pacelost_test.go is that half (#889).
 
 // burstEpoch is stageEpoch: 11:00:00.6, six tenths past a two-second boundary, so
 // the anchor snaps down to 11:00:00 and a healthy feed's grid instants run six

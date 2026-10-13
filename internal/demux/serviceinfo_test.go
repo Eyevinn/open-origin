@@ -136,6 +136,24 @@ func TestAnEITForAnotherServiceIsNotThisChannelsSchedule(t *testing.T) {
 	}
 }
 
+// TestAnEITScheduleSectionIsNotAnUnusablePacket (#953): a DVB multiplex
+// carries EIT schedule (0x50 to 0x6F) on PID 0x12 beside present/following.
+// It is a table nobody asked for, not a malformed one, so it is skipped without
+// an error: an error here is counted as an ingest-demux drop and logged as a
+// WARN for every schedule section the stream sends.
+func TestAnEITScheduleSectionIsNotAnUnusablePacket(t *testing.T) {
+	for _, tableID := range []byte{0x50, 0x5F, 0x60, 0x6F} {
+		session := serviceSession(t)
+		feed(t, session, patPacket(0),
+			eitPacket(0, tableID, 0, craftedServiceID,
+				eitEvent(7, observedAt.Add(72*time.Hour), time.Hour, "Next Tuesday")))
+		if got := session.Programmes(); len(got) != 0 {
+			t.Errorf("table 0x%02x: the session reports %+v, want nothing: a schedule is not now/next",
+				tableID, got)
+		}
+	}
+}
+
 // TestAnEmptyPresentFollowingSectionRetiresTheEventItReplaces. A multiplex says
 // "nothing is scheduled" with an empty event loop, and a readout that kept the
 // last event through it would claim a programme the stream has withdrawn.

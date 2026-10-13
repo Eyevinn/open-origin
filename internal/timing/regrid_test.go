@@ -99,7 +99,7 @@ func TestARetiredConfigurationsOpenSpanIsExtendedOnItsOwnGrid(t *testing.T) {
 		NowMS: now.UnixMilli(),
 	}
 
-	gaps := MissingSegments(in, 1, retired, "v", bound-1)
+	gaps := MissingSegments(in, 1, retired, "v", SegmentRun{First: from, Last: bound - 1})
 	for seg := from; seg < bound; seg++ {
 		if !gaps[seg] {
 			t.Errorf("position %d, inside the retired Configuration's open outage and below its bound %d,"+

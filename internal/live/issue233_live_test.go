@@ -36,10 +36,13 @@ func TestIssue233APlainEncoderRestartIsAbsorbedAtEveryOutageLength(t *testing.T)
 		t.Run(fmt.Sprintf("gap-%s", gap), func(t *testing.T) {
 			r := startMatrix(t, scenarioSpec{Transport: "cmaf-ingest", LossTimeout: "10s"}, "ffmpeg")
 			r.declareOutageNoise()
-			r.expectsFillerReturnDiscards("the encoder restarts after the gap into positions the fill wrote over it: 153 to 194 " +
+			r.expectsTruncationDiscards(anyAmount, "the encoder is taken away wherever the stream is, and the one that "+
+				"returns can open on an IDR inside the position the old one left open; never measured moving here, "+
+				"so no bound has been held against a run")
+			r.expectsFillerReturnDiscards(requiredAtEvents, "the encoder restarts after the gap into positions the fill wrote over it: 153 to 194 "+
 				"units in the run that first counted it")
-			r.expectsReanchorDiscards("the restart after the gap is re-anchored, and the units of the new session that no " +
-				"Interval can place, ahead of its first IDR or below its boundary, are discarded: 8 to 46 " +
+			r.expectsReanchorDiscards(boundedByEvents, "the restart after the gap is re-anchored, and the units of the new session that no "+
+				"Interval can place, ahead of its first IDR or below its boundary, are discarded: 8 to 46 "+
 				"units a gap in the run that first counted it (#645)")
 			r.startFeed(feed)
 			waitForLive(t, r.Harness, r.tracks()...)
@@ -87,8 +90,7 @@ func TestIssue233APlainEncoderRestartIsAbsorbedAtEveryOutageLength(t *testing.T)
 					}
 				}
 			}
-			reanchorKey := `fluxpackr_reanchors_total{channel="ladder"}`
-			if got := after[reanchorKey] - before[reanchorKey]; got != 1 {
+			if got := reanchorsOf(after, "ladder") - reanchorsOf(before, "ladder"); got != 1 {
 				t.Errorf("a %s outage opened %.0f Intervals under a broken anchor, want exactly 1: "+
 					"the returning timeline is one re-anchor and the grid does not move", gap, got)
 			}
@@ -103,7 +105,7 @@ func TestIssue233APlainEncoderRestartIsAbsorbedAtEveryOutageLength(t *testing.T)
 			dir := r.persistReport("issue233-restart-"+gap.String(), map[string]any{
 				"gap": gap.String(), "ranFor": ranFor.String(),
 				"recovered": time.Since(stopped).String(),
-				"reanchors": after[reanchorKey] - before[reanchorKey],
+				"reanchors": reanchorsOf(after, "ladder") - reanchorsOf(before, "ladder"),
 			})
 			t.Logf("gap=%s: the encoder restarted and the channel absorbed it in one re-anchor "+
 				"with nothing refused; evidence in %s", gap, dir)
@@ -148,8 +150,10 @@ func TestIssue233ATrackThatReturnsAloneOntoAChannelWithNoVideoKeepsItsMedia(t *t
 	r := startMatrix(t, scenarioSpec{Transport: "cmaf-ingest", LossTimeout: "10s",
 		AttemptsPerMinute: 8}, "ffmpeg")
 	r.declareFlapNoise(false)
-	r.expectsFillerReturnDiscards("the audio track returns alone into positions the fill wrote: 143 to 171 units in the run " +
+	r.expectsFillerReturnDiscards(requiredAtEvents, "the audio track returns alone into positions the fill wrote: 143 to 171 units in the run "+
 		"that first counted it")
+	r.expectsDiscards("sink", "the audio track's return alone has measured past two positions: 207 units "+
+		"against 188 for one return (#889)")
 	r.startFeed(feed)
 	waitForLive(t, r.Harness, r.tracks()...)
 	waitForPublishedHLSPlaylists(t, r.Harness)
@@ -220,8 +224,7 @@ func TestIssue233ATrackThatReturnsAloneOntoAChannelWithNoVideoKeepsItsMedia(t *t
 		"videoReturned": videoReturned, "implausible": implausible,
 		"unanchorable": unanchorable, "admissions": len(admitted),
 		"channelStates": channelStates(string(body)),
-		"reanchors": after[`fluxpackr_reanchors_total{channel="ladder"}`] -
-			before[`fluxpackr_reanchors_total{channel="ladder"}`],
+		"reanchors":     reanchorsOf(after, "ladder") - reanchorsOf(before, "ladder"),
 	})
 	t.Logf("the encoder returned %s after it was taken away; video producing again: %t; "+
 		"implausible %v, unanchorable %v; states %s; evidence in %s\nthe door admitted:\n%s",
@@ -265,7 +268,7 @@ func channelStates(body string) string {
 func TestIssue233ATrackThatReconnectsAloneKeepsItsMedia(t *testing.T) {
 	t.Parallel()
 	r := startMatrix(t, scenarioSpec{Transport: "cmaf-ingest", LossTimeout: "10s"}, "ffmpeg")
-	r.expectsTruncationDiscards("the track that reconnects alone opens a new run whose first sample can land inside the " +
+	r.expectsTruncationDiscards(anyAmount, "the track that reconnects alone opens a new run whose first sample can land inside the "+
 		"position its last session left open: 89 units in the run that first counted it")
 	// The reconnect is one closed POST on one track: the branch reports the
 	// track it lost and refuses the request that arrives while it rebinds
@@ -321,8 +324,7 @@ func TestIssue233ATrackThatReconnectsAloneKeepsItsMedia(t *testing.T) {
 			}
 		}
 	}
-	reanchorKey := `fluxpackr_reanchors_total{channel="ladder"}`
-	if got := after[reanchorKey] - before[reanchorKey]; got != 0 {
+	if got := reanchorsOf(after, "ladder") - reanchorsOf(before, "ladder"); got != 0 {
 		t.Errorf("one track reconnecting opened %.0f Intervals under a broken anchor; a track "+
 			"that cannot anchor the channel must not move the channel's anchor", got)
 	}
@@ -353,7 +355,7 @@ func TestIssue233ATrackThatReconnectsAloneKeepsItsMedia(t *testing.T) {
 		"avDriftGauge": after[`fluxpackr_av_drift_seconds{channel="ladder"}`],
 		"videoEdge":    videoEdge,
 		"audioEdge":    audioEdge,
-		"reanchors":    after[reanchorKey] - before[reanchorKey],
+		"reanchors":    reanchorsOf(after, "ladder") - reanchorsOf(before, "ladder"),
 	})
 	t.Logf("the audio track reconnected alone and kept its media; the two edges are %d positions "+
 		"apart and the A/V gauge (a sawtooth on this door) reads %.4fs; evidence in %s",

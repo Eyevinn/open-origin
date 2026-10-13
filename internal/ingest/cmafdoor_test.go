@@ -693,7 +693,10 @@ func TestTwoInputsOnOverlappingPublishingPointsAreRefusedAtBind(t *testing.T) {
 // overlap: a SourceLost and a redial for an encoder that never stopped.
 //
 // The predecessor's context is cancelled and its session deliberately left open,
-// which is the instant the race leaves behind.
+// which is the instant the race leaves behind. The table's clauses are
+// routetakeover_test.go's, on every door; what stays here is this door's own
+// end of it: POSTs reach the restarted branch's session and never the
+// predecessor's, and the predecessor's late Close leaves no rebinding mark.
 func TestARestartedCMAFBranchTakesItsRouteFromAPredecessorThatHasNotDetached(t *testing.T) {
 	door, _, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
 	input := func() *branch {
@@ -739,14 +742,9 @@ func TestARestartedCMAFBranchTakesItsRouteFromAPredecessorThatHasNotDetached(t *
 	}
 	receive(successor, 2)
 
-	// The predecessor's late Close removes only its own route, which is no
-	// longer in the table: the successor's stays, and the publishing point is
-	// not marked as rebinding.
+	// The predecessor's late Close does not mark the successor's publishing
+	// point as rebinding.
 	_ = predecessor.Close()
-	routes := door.snapshot()
-	if len(routes) != 1 || routes[0].session != successor {
-		t.Fatalf("after the predecessor's late Close the table holds %d routes, want the successor's alone", len(routes))
-	}
 	door.mu.Lock()
 	_, rebinding := door.rebinding["/live/ch1"]
 	door.mu.Unlock()
@@ -761,11 +759,6 @@ func TestARestartedCMAFBranchTakesItsRouteFromAPredecessorThatHasNotDetached(t *
 	case <-predecessor.units:
 		t.Error("a POST after the restart reached the predecessor's session")
 	default:
-	}
-
-	// A held prefix whose owner is still running stays refused.
-	if _, err := door.attach(context.WithoutCancel(t.Context()), input(), "/live/ch1"); err == nil {
-		t.Error("a second branch was given a publishing point a live branch holds")
 	}
 }
 

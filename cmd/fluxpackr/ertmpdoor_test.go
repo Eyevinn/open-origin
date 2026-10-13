@@ -229,7 +229,7 @@ func TestTheRTMPDoorsHandshakeDeadlineIsTheDocumentsReadHeaderTimeout(t *testing
 // and a frozen publisher must be lost well before five.
 func TestTheRTMPDoorReapsAFrozenPublisherAtTheDocumentsIdleTimeout(t *testing.T) {
 	const idle = time.Second
-	t.Setenv("FLUXPACKR_TEST_RTMP_KEY", "the-key")
+	t.Setenv("FLUXPACKR_TEST_RTMP_KEY", "the-reaped-stream-key")
 	// A channel of its own per run: the route a branch registers lives in
 	// internal/ingest's package-level table and is withdrawn asynchronously.
 	channel := fmt.Sprintf("reaped%d", time.Now().UnixNano())
@@ -270,7 +270,7 @@ channels: %[1]s: inputs: hi: {
 	}
 
 	frozen := make(chan struct{})
-	publishAndFreeze(t, listener.Addr().String()+"/"+channel+"#the-key", frozen)
+	publishAndFreeze(t, listener.Addr().String()+"/"+channel+"#the-reaped-stream-key", frozen)
 	select {
 	case <-units:
 	case <-time.After(10 * time.Second):
@@ -400,7 +400,11 @@ func TestAChannelAddedAfterTheBindIsPublishable(t *testing.T) {
 			},
 		}
 	})
-	keyring.installer(ertmpKeys(next))()
+	nextKeys, err := ertmpKeys(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyring.installer(nextKeys)()
 	keys := keyring.current()
 	if len(keys) != 2 {
 		t.Fatalf("the reloaded document has %d routes, want two", len(keys))

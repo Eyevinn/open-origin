@@ -111,10 +111,12 @@ type DoorLimits struct {
 	// AttemptsPerMinute is how often one source may try to connect.
 	AttemptsPerMinute int `json:"attemptsPerMinute"`
 
-	// BytesPerSecond is how fast one connection may deliver on average,
-	// measured before the demux. The burst it may deliver at once is not a
-	// field: the composition root sizes it from the channels' segmentDuration
-	// (#455, listeners.cue).
+	// BytesPerSecond is how fast one source may deliver on average, measured
+	// before the demux. On SRT and Enhanced RTMP a source is its connection;
+	// on CMAF-Ingest its requests share one budget. The burst it may deliver
+	// at once is not a field: on CMAF-Ingest the composition root sizes it
+	// from the channels' segmentDuration (#455, listeners.cue), and the
+	// streaming doors' is one second (#492).
 	BytesPerSecond int `json:"bytesPerSecond"`
 }
 
@@ -235,7 +237,8 @@ func (l ListenerConfig) Loopback() bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// AuthModeBearer requires a bearer token on every control route but /healthz.
+// AuthModeBearer requires a bearer token on every control route but /healthz,
+// and on /readyz for its reason only: its status answers anyone (#798).
 // It is named here so that internal/monitor, cmd/fluxpackr and this package's
 // own loader compare against a constant rather than against a string literal
 // repeated in three places. The other mode #Auth permits, "none", needs no
@@ -474,7 +477,11 @@ type SecretRef struct {
 	File string `json:"file,omitempty"`
 }
 
-// String renders the reference, never a value — SecretRef is safe to log.
+// String renders the reference, never a value. It is safe to log once the
+// reference has resolved, which shows an env one names a variable that is set;
+// an unresolved one is never rendered, because an unset variable's name may be a
+// credential pasted where the field wants a name (#799). It is also the identity
+// two generations' references are compared by (#669).
 func (s SecretRef) String() string {
 	switch {
 	case s.Env != "":

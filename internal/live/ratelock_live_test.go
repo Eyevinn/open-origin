@@ -115,7 +115,7 @@ var (
 func TestAMillisecondTimestampedPublishLocksTheBroadcastRateItIsNearest(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "rtmp-ratelock")
-	h.expectsTruncationDiscards("the publish's millisecond timestamps step unevenly until the rate locks, and a step read as " +
+	h.expectsTruncationDiscards(anyAmount, "the publish's millisecond timestamps step unevenly until the rate locks, and a step read as "+
 		"a hole cuts a position short: 2 to 3 units in the run that first counted it")
 
 	// The node is the side that binds on this door, so the harness started it

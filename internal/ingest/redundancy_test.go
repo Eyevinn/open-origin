@@ -1,11 +1,14 @@
 package ingest
 
 import (
+	"context"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/demux"
 	"github.com/Eyevinn/fluxpackr/internal/loss"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -44,7 +47,13 @@ type group struct {
 // for a single-rendition channel, and the shape the live lane runs.
 func newGroup(t *testing.T, switchBack string, inputs ...InputSpec) *group {
 	t.Helper()
-	g := newColdGroup(t, switchBack, inputs...)
+	return newGroupUnder(t, switchPolicy, switchBack, inputs...)
+}
+
+// newGroupUnder is newGroup under thresholds of its own.
+func newGroupUnder(t *testing.T, policy loss.Policy, switchBack string, inputs ...InputSpec) *group {
+	t.Helper()
+	g := newColdGroupUnder(t, policy, switchBack, inputs...)
 	// One unit each at the epoch: a leg that has never produced has no silence
 	// to measure.
 	g.deliver("main")
@@ -55,6 +64,12 @@ func newGroup(t *testing.T, switchBack string, inputs ...InputSpec) *group {
 // newColdGroup is newGroup at the instant the arbiter is built, before any leg
 // has delivered: a channel's cold start, or the first instant after a restart.
 func newColdGroup(t *testing.T, switchBack string, inputs ...InputSpec) *group {
+	t.Helper()
+	return newColdGroupUnder(t, switchPolicy, switchBack, inputs...)
+}
+
+// newColdGroupUnder is newColdGroup under thresholds of its own.
+func newColdGroupUnder(t *testing.T, policy loss.Policy, switchBack string, inputs ...InputSpec) *group {
 	t.Helper()
 	if len(inputs) == 0 {
 		inputs = []InputSpec{{Name: "main"}, {Name: "backup", Standby: true}}
@@ -68,7 +83,7 @@ func newColdGroup(t *testing.T, switchBack string, inputs ...InputSpec) *group {
 		Inputs:     inputs,
 		Clock:      clock,
 		Report:     reporter,
-		Redundancy: Redundancy{Loss: switchPolicy, SwitchBack: switchBack},
+		Redundancy: Redundancy{Loss: policy, SwitchBack: switchBack},
 	}, events, slog.New(slog.DiscardHandler))
 	if a == nil {
 		t.Fatal("newArbiter built nothing for a channel that declared a standby")
@@ -78,7 +93,7 @@ func newColdGroup(t *testing.T, switchBack string, inputs ...InputSpec) *group {
 
 // deliver offers one unit from a leg and reports whether it was forwarded.
 func (g *group) deliver(name string) bool {
-	claimed, _ := g.arbiter.saw(name, g.clock.Now())
+	claimed, _, _ := g.arbiter.saw(name, api.MediaUnit{ArrivalTS: g.clock.Now()})
 	return claimed
 }
 
@@ -104,6 +119,12 @@ func (g *group) live() string {
 		return g.arbiter.onStandby
 	}
 	return g.arbiter.actives[0]
+}
+
+// moved reports whether a switch event names, in its typed fields, the input
+// the channel left and the input it went to. Detail is free text for people.
+func moved(e api.SourceEvent, from, to string) bool {
+	return e.Previous == from && e.Input == to
 }
 
 // switches is every api.SourceSwitched emitted so far.
@@ -240,8 +261,11 @@ func TestSourceLostSwitchesWithoutWaitingOutTheTimeout(t *testing.T) {
 	if len(switches) != 1 {
 		t.Fatalf("%d switch events, want exactly one: %+v", len(switches), switches)
 	}
+	if !moved(switches[0], "main", "backup") {
+		t.Fatalf("the switch says Previous=%q Input=%q, want main to backup", switches[0].Previous, switches[0].Input)
+	}
 	if want := "from=main to=backup"; switches[0].Detail != want {
-		t.Fatalf("Detail = %q, want %q: the event has to name both inputs", switches[0].Detail, want)
+		t.Fatalf("Detail = %q, want %q: the text for people names both inputs", switches[0].Detail, want)
 	}
 	if !switches[0].At.Equal(g.clock.Now()) {
 		t.Errorf("the switch is stamped %v, want the instant it happened %v", switches[0].At, g.clock.Now())
@@ -301,8 +325,8 @@ func TestPreferredSwitchBackReturnsOnceTheActiveIsBelieved(t *testing.T) {
 	if len(switches) != 2 {
 		t.Fatalf("%d switch events, want the failover and the return: %+v", len(switches), switches)
 	}
-	if want := "from=backup to=main"; switches[1].Detail != want {
-		t.Fatalf("the return's Detail = %q, want %q", switches[1].Detail, want)
+	if !moved(switches[1], "backup", "main") {
+		t.Fatalf("the return says Previous=%q Input=%q, want backup to main", switches[1].Previous, switches[1].Input)
 	}
 	if !g.gauge("main") || g.gauge("backup") {
 		t.Fatalf("input_active reads main=%v backup=%v after the return", g.gauge("main"), g.gauge("backup"))
@@ -462,24 +486,30 @@ func TestAStandbysDiscardedUnitsAreNeverCountedOnTheTrunk(t *testing.T) {
 		merge(t.Context(), legs, out, report{to: reporter}, options.TrunkEdge, decide)
 	}()
 
-	send := func(name string) {
-		from[name] <- api.MediaUnit{TrackID: "v720", ArrivalTS: clock.Now()}
+	// Each leg counts its own DTS sequence, one unit per step and in lockstep:
+	// one encoder over two paths, the pair whose switch continues the anchor in
+	// force (#763).
+	send := func(name string, dts int64) {
+		from[name] <- api.MediaUnit{TrackID: "v720", DTS: dts, PTS: dts, ArrivalTS: clock.Now()}
 	}
 
 	// Ten units on each leg while the active is healthy: the standby's are
 	// discarded and the active's arrive.
+	dts := int64(0)
 	for range 10 {
+		dts++
 		clock.Advance(switchInterval)
-		send("main")
-		send("backup")
+		send("main", dts)
+		send("backup", dts)
 	}
 	// The active's socket closes, so the arbiter switches at once. From here
 	// the standby's units are the channel's.
 	decide.observed("main", api.SourceEvent{Kind: api.SourceLost, At: clock.Now()})
 	for range 10 {
+		dts++
 		clock.Advance(switchInterval)
-		send("main")
-		send("backup")
+		send("main", dts)
+		send("backup", dts)
 	}
 
 	for _, units := range from {
@@ -488,28 +518,30 @@ func TestAStandbysDiscardedUnitsAreNeverCountedOnTheTrunk(t *testing.T) {
 	<-done
 	close(out)
 
-	forwarded := 0
-	for range out {
-		forwarded++
+	var carried []int64
+	for unit := range out {
+		carried = append(carried, unit.DTS)
 	}
-	// Forty units offered, ten claimed from each leg in turn. The count is
-	// bounded rather than exact, and the reason is the switch's own boundary:
-	// a send returns when the forwarder has *received* the unit, and the
-	// arbiter decides a moment later, so the one unit in flight on either leg
-	// when the socket closed may be decided either side of the switch. It is
-	// at most one per leg: the legs are unbuffered and forwardLeg takes one
-	// unit at a time, so once the send of a leg's tenth returns, its ninth has
-	// been decided, and its eleventh is sent after the switch. The active's
-	// tenth decided after the switch is discarded (19), the standby's tenth
-	// decided after it is forwarded (21), and both at once is 20, so those are
-	// the only counts. PR #473 measured it: in 1,124 runs off twenty, the unit
-	// missing or added was always one of those two. What matters for the zero
-	// below is that discarding happened at all — forty forwarded would mean
-	// the arbiter is discarding nothing and the zero would be about a path
-	// never taken.
-	if forwarded < 19 || forwarded > 21 {
-		t.Fatalf("%d of 40 offered units reached the trunk, want about the 20 the channel claimed",
-			forwarded)
+	// Forty units offered, and the trunk carries each of the twenty instants
+	// exactly once, in order. The switch's own boundary is why that takes the
+	// legs' DTS: a send returns when the forwarder has *received* the unit, and
+	// the arbiter decides a moment later, so the one unit in flight on either
+	// leg when the socket closed may be decided either side of the switch. The
+	// active's tenth decided after it is discarded and the standby's tenth
+	// decided after it is forwarded, so by count alone the trunk carried 19,
+	// 20 or 21 (PR #473 measured both strays in 1,124 runs). The standby
+	// continues the trunk by DTS (continuity): it replays the tenth it held
+	// when the active's was discarded, and skips its own tenth when the
+	// active's was forwarded, so every interleaving carries the same twenty.
+	// What matters for the zero below is that discarding happened at all —
+	// forty forwarded would mean the arbiter is discarding nothing and the zero
+	// would be about a path never taken.
+	want := make([]int64, 0, 20)
+	for d := int64(1); d <= 20; d++ {
+		want = append(want, d)
+	}
+	if !slices.Equal(carried, want) {
+		t.Fatalf("the trunk carried DTS %v of 40 offered units, want each of 1 to 20 once, in order", carried)
 	}
 
 	reporter.mu.Lock()
@@ -541,7 +573,7 @@ func TestAStandbysWithheldParameterSetsReachTheChannelOnItsFirstForwardedUnit(t 
 	go func() {
 		defer close(done)
 		forwardLeg(t.Context(), leg{units: units, name: "backup", log: log}, out,
-			report{to: g.reporter}, "", new(atomic.Int64), g.arbiter)
+			report{to: g.reporter}, "", new(atomic.Int64), g.arbiter, nil)
 	}()
 
 	sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68, 0xeb}}}
@@ -657,7 +689,7 @@ func TestAnActiveThatNeverArrivesIsCoveredByADeliveredStandbyAtTheLossTimeout(t 
 			if !concluding {
 				t.Fatal("the standby unit that concluded the switch was discarded")
 			}
-			if switches := g.switches(); len(switches) != 1 || switches[0].Detail != "from=main to=backup" {
+			if switches := g.switches(); len(switches) != 1 || !moved(switches[0], "main", "backup") {
 				t.Fatalf("switch events %+v, want one from main to backup", switches)
 			}
 		})
@@ -757,7 +789,7 @@ func TestAStandbyThatHasNeverDeliveredIsNotSwitchedTo(t *testing.T) {
 	if !g.deliver("backup") {
 		t.Fatal("the standby's first unit did not take over a failed active")
 	}
-	if switches := g.switches(); len(switches) != 1 || switches[0].Detail != "from=main to=backup" {
+	if switches := g.switches(); len(switches) != 1 || !moved(switches[0], "main", "backup") {
 		t.Fatalf("switch events %+v, want one from main to backup", switches)
 	}
 }
@@ -810,5 +842,986 @@ func TestARestartedChannelIsBackOnTheActive(t *testing.T) {
 	}
 	if got := restarted.switches(); len(got) != 0 {
 		t.Fatalf("%d switch events on the restarted channel, want none: %+v", len(got), got)
+	}
+}
+
+// pair is one active and one standby that both declare these tracks, each
+// named "v…" a video track and anything else an audio one.
+func pair(tracks ...api.TrackID) []InputSpec {
+	var bindings []demux.TrackBinding
+	for _, track := range tracks {
+		kind := demux.KindAudio
+		if track[0] == 'v' {
+			kind = demux.KindVideo
+		}
+		bindings = append(bindings, demux.TrackBinding{ID: track, Kind: kind})
+	}
+	return []InputSpec{{Name: "main", Tracks: bindings}, {Name: "backup", Standby: true, Tracks: bindings}}
+}
+
+// offer hands the arbiter one unit of a track from a leg, at the clock's
+// instant, and reports whether it was forwarded.
+func (g *group) offer(name string, track api.TrackID, randomAccess bool) bool {
+	claimed, _, _ := g.arbiter.saw(name, api.MediaUnit{
+		TrackID: track, RandomAccess: randomAccess, ArrivalTS: g.clock.Now(),
+	})
+	return claimed
+}
+
+// returning reads the pending switch-back under the arbiter's lock.
+func (g *group) returning() bool {
+	g.arbiter.mu.Lock()
+	defer g.arbiter.mu.Unlock()
+	return g.arbiter.returning
+}
+
+// believedBack fails the active over and lets it deliver, with no unit that
+// could open a switch-back, until it is believed back: a window and one
+// interval, which TestPreferredSwitchBackReturnsOnceTheActiveIsBelieved shows
+// is past the return. It drains the failover's event.
+func (g *group) believedBack() {
+	g.t.Helper()
+	g.arbiter.observed("main", api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()})
+	g.run(switchWindow+switchInterval, "main", "backup")
+	if got := g.switches(); len(got) == 0 || !moved(got[0], "main", "backup") {
+		g.t.Fatalf("want the failover first, got %+v", got)
+	}
+}
+
+// TestASwitchBackWaitsForTheReturningLegsIDRAndIsAnnouncedThereOnce is #825's
+// option (b) and its edge 5. Once the active is believed back the standby keeps
+// the channel, with nothing announced, until the active delivers a video
+// random-access unit; the switch is made on that unit, which is forwarded, and
+// is announced once — the event, the gauge — at the instant it is made.
+func TestASwitchBackWaitsForTheReturningLegsIDRAndIsAnnouncedThereOnce(t *testing.T) {
+	g := newGroup(t, SwitchBackPreferred, pair("v1", "a1")...)
+	g.believedBack()
+
+	if got := g.live(); got != "backup" {
+		t.Fatalf("live leg is %s once the active is believed back and before its IDR, want backup", got)
+	}
+	if !g.returning() {
+		t.Fatal("no switch-back is pending once the active is believed back")
+	}
+	g.clock.Advance(switchInterval / 5)
+	if g.offer("main", "a1", true) || g.offer("main", "v1", false) {
+		t.Fatal("the active's audio frame or P-frame was forwarded before its IDR")
+	}
+	if !g.offer("backup", "v1", false) {
+		t.Fatal("the standby's unit was discarded while the switch-back waits")
+	}
+	if got := g.switches(); len(got) != 0 {
+		t.Fatalf("%d switch events before the IDR, want none: %+v", len(got), got)
+	}
+	if !g.gauge("backup") || g.gauge("main") {
+		t.Fatalf("input_active reads main=%v backup=%v before the IDR, want the standby live",
+			g.gauge("main"), g.gauge("backup"))
+	}
+
+	g.clock.Advance(switchInterval / 5)
+	at := g.clock.Now()
+	if !g.offer("main", "v1", true) {
+		t.Fatal("the active's IDR, the unit the switch-back is made on, was discarded")
+	}
+	if g.offer("backup", "v1", false) {
+		t.Fatal("the standby's unit at the switch instant was forwarded")
+	}
+	if g.returning() {
+		t.Fatal("a switch-back is still pending after it was made")
+	}
+	g.run(2*switchWindow, "main", "backup")
+
+	switches := g.switches()
+	if len(switches) != 1 {
+		t.Fatalf("%d switch events for the return, want one: %+v", len(switches), switches)
+	}
+	if !moved(switches[0], "backup", "main") {
+		t.Fatalf("the return says Previous=%q Input=%q, want backup to main", switches[0].Previous, switches[0].Input)
+	}
+	if !switches[0].At.Equal(at) {
+		t.Errorf("the return is stamped %v, want the IDR's instant %v", switches[0].At, at)
+	}
+	if !g.gauge("main") || g.gauge("backup") {
+		t.Fatalf("input_active reads main=%v backup=%v after the return", g.gauge("main"), g.gauge("backup"))
+	}
+}
+
+// TestASwitchBackToAnActiveWithNoVideoTrackIsMadeAtOnce is #825's edge 1: an
+// audio-only group has no IDR to wait for, so the return is made when the
+// active is believed back, on whatever evaluation reaches that.
+func TestASwitchBackToAnActiveWithNoVideoTrackIsMadeAtOnce(t *testing.T) {
+	g := newGroup(t, SwitchBackPreferred, pair("a1")...)
+	g.believedBack()
+	if got := g.live(); got != "main" {
+		t.Fatalf("live leg is %s once an audio-only active is believed back, want main", got)
+	}
+}
+
+// TestASwitchBackOnSeveralVideoTracksIsMadeOnTheFirstIDROfAny is #825's edge 2.
+// The switch is made on the first video random-access unit to arrive on any
+// video track the active declared — here the second — and on nothing else: not
+// an audio frame, which is random-access too, and not an undeclared track.
+func TestASwitchBackOnSeveralVideoTracksIsMadeOnTheFirstIDROfAny(t *testing.T) {
+	g := newGroup(t, SwitchBackPreferred, pair("v1", "v2", "a1")...)
+	g.believedBack()
+
+	g.clock.Advance(switchInterval / 5)
+	if g.offer("main", "a1", true) || g.offer("main", "v2", false) || g.offer("main", "data", true) {
+		t.Fatal("a unit that is not a declared video track's random-access unit made the switch-back")
+	}
+	if !g.offer("main", "v2", true) {
+		t.Fatal("the second video track's IDR, the first of any to arrive, did not make the switch-back")
+	}
+	if got := g.live(); got != "main" {
+		t.Fatalf("live leg is %s after the active's first IDR, want main", got)
+	}
+}
+
+// TestAReturningLegThatStopsQualifyingBeforeItsIDRLeavesTheChannelOnTheStandby
+// is #825's edge 3: the pending switch-back is abandoned, the standby keeps the
+// channel, and the return has to be believed afresh — an IDR arriving the
+// moment the leg is back, while the verdict is still held by the hysteresis
+// spacing, does not make it.
+func TestAReturningLegThatStopsQualifyingBeforeItsIDRLeavesTheChannelOnTheStandby(t *testing.T) {
+	for _, stop := range []struct {
+		name string
+		do   func(g *group)
+	}{
+		{"its socket closes", func(g *group) {
+			g.clock.Advance(switchInterval)
+			g.arbiter.observed("main", api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()})
+			g.deliver("backup")
+			g.clock.Advance(switchInterval)
+			g.arbiter.observed("main", api.SourceEvent{Kind: api.SourceReconnected, At: g.clock.Now()})
+		}},
+		{"it goes quiet", func(g *group) { g.run(switchSilence+switchInterval, "backup") }},
+	} {
+		t.Run(stop.name, func(t *testing.T) {
+			g := newGroup(t, SwitchBackPreferred, pair("v1", "a1")...)
+			g.believedBack()
+			stop.do(g)
+			if g.returning() {
+				t.Fatal("the switch-back is still pending after the active stopped qualifying")
+			}
+			if g.offer("main", "v1", true) {
+				t.Fatal("the active's IDR was forwarded after it stopped qualifying")
+			}
+			g.run(switchWindow/2, "main", "backup")
+			if g.offer("main", "v1", true) {
+				t.Fatal("the active's IDR made a return inside the window it has to be believed again over")
+			}
+			if got := g.live(); got != "backup" {
+				t.Fatalf("live leg is %s, want the standby kept", got)
+			}
+			if got := g.switches(); len(got) != 0 {
+				t.Fatalf("%d switch events after the failover, want none: %+v", len(got), got)
+			}
+
+			// Believed afresh, it returns on its next IDR.
+			g.run(switchWindow, "main", "backup")
+			if !g.offer("main", "v1", true) {
+				t.Fatal("the active's IDR did not make the switch-back once it was believed again")
+			}
+		})
+	}
+}
+
+// TestACMAFIngestLegsSwitchBackDoesNotWaitAnExtraFragment is #825's edge 4. A
+// CMAF-Ingest door's fragment opens on an IDR, and every unit of it carries the
+// POST's one arrival. A return believed on a fragment's first unit is made on
+// that unit; one believed between fragments, on a heartbeat or the standby's
+// unit, is made on the next fragment's first unit and stamped at its arrival.
+// Neither waits for the fragment after.
+func TestACMAFIngestLegsSwitchBackDoesNotWaitAnExtraFragment(t *testing.T) {
+	for _, shape := range []struct {
+		name          string
+		step          time.Duration
+		every         int
+		onTheFragment bool
+	}{
+		// The window is 6 s from the active's first fragment, a whole number of
+		// 0.75 s fragments: the return is believed on a fragment's own IDR.
+		{"believed on the fragment", 250 * time.Millisecond, 3, true},
+		// 0.8 s fragments: 6 s falls half-way between two.
+		{"believed between fragments", 200 * time.Millisecond, 4, false},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			g := newGroup(t, SwitchBackPreferred, pair("v1", "a1")...)
+			g.arbiter.observed("main", api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()})
+
+			believed := func() bool {
+				g.arbiter.mu.Lock()
+				defer g.arbiter.mu.Unlock()
+				return !g.arbiter.down("main")
+			}
+			fragment := []struct {
+				track api.TrackID
+				ra    bool
+			}{{"v1", true}, {"v1", false}, {"v1", false}, {"a1", true}}
+			for i := 1; i < 200; i++ {
+				g.clock.Advance(shape.step)
+				if i%shape.every == 1 {
+					before := believed()
+					for j, unit := range fragment {
+						if !g.offer("main", unit.track, unit.ra) {
+							continue
+						}
+						if j != 0 {
+							t.Fatalf("the switch-back was made on the fragment's unit %d, not its IDR", j)
+						}
+						if before == shape.onTheFragment {
+							t.Fatalf("believed before this fragment = %v, want %v: the switch-back "+
+								"waited a fragment past the return", before, !shape.onTheFragment)
+						}
+						switches := g.switches()
+						if len(switches) != 2 || !switches[1].At.Equal(g.clock.Now()) {
+							t.Fatalf("want the return stamped at the fragment's arrival %v, got %+v",
+								g.clock.Now(), switches)
+						}
+						return
+					}
+				}
+				g.deliver("backup")
+				g.arbiter.observed("", api.SourceEvent{Kind: api.SourceHeartbeat, At: g.clock.Now()})
+			}
+			t.Fatal("no switch-back")
+		})
+	}
+}
+
+// The switch on one clock (#763, #742 item 1's option c). A pair fed by one
+// encoder over two paths carries the same DTS on both legs, so a switch
+// continues the anchor in force and the trunk has to carry every instant once,
+// in order: a standby a unit ahead has had the unit after the active's last
+// discarded, one a unit behind delivers again a unit the trunk carried, and the
+// packager cuts the rest of the position at either (GEN-8). These drive each
+// leg's forwarder by hand, one unit at a time, so every interleaving of the
+// switch with the two legs' units is a case and not a race.
+
+// trunkRig is the trunk edge of a group, driven unit by unit.
+type trunkRig struct {
+	g    *group
+	cont *continuity
+	out  chan api.MediaUnit
+	legs map[string]*legForwarder
+	sets map[string]*api.ParamSets
+}
+
+// forward builds a forwarder per leg over one continuity, as merge does, and
+// gives each leg the parameter sets its first unit announces.
+func (g *group) forward(sets map[string]*api.ParamSets) *trunkRig {
+	f := &trunkRig{
+		g: g, cont: newContinuity(g.arbiter.window()), out: make(chan api.MediaUnit, 1024),
+		legs: map[string]*legForwarder{}, sets: sets,
+	}
+	for _, name := range []string{"main", "backup"} {
+		f.legs[name] = &legForwarder{
+			ctx: g.t.Context(), name: name, out: f.out, to: report{to: g.reporter},
+			waiting: new(atomic.Int64), decide: g.arbiter, cont: f.cont, door: name,
+		}
+	}
+	return f
+}
+
+// shape is how a leg's PTS sit against its DTS.
+type shape func(dts int64) int64
+
+// presentedInOrder is a stream with no B-frames: PTS is DTS.
+func presentedInOrder(dts int64) int64 { return dts }
+
+// withBFrames reorders presentation as I P B B over decode order, so PTS is
+// not monotonic and only DTS orders the stream.
+func withBFrames(dts int64) int64 { return dts + [4]int64{0, 3, 1, 2}[dts%4] }
+
+// take hands a leg one video unit at the clock's instant. A DTS below one is a
+// unit the leg has not reached yet, and nothing is sent.
+func (f *trunkRig) take(leg string, dts int64, pts shape, randomAccess bool) {
+	if dts < 1 {
+		return
+	}
+	unit := api.MediaUnit{
+		TrackID: "v1", DTS: dts, PTS: pts(dts), RandomAccess: randomAccess, ArrivalTS: f.g.clock.Now(),
+		Payload: []byte(leg),
+	}
+	if f.legs[leg].announced == nil {
+		unit.ParamSets = f.sets[leg]
+	}
+	f.legs[leg].take(unit)
+}
+
+// carried is everything the trunk has carried so far.
+func (f *trunkRig) carried() []api.MediaUnit {
+	var units []api.MediaUnit
+	for {
+		select {
+		case unit := <-f.out:
+			units = append(units, unit)
+		default:
+			return units
+		}
+	}
+}
+
+func dtsOf(units []api.MediaUnit) []int64 {
+	out := make([]int64, len(units))
+	for i, unit := range units {
+		out[i] = unit.DTS
+	}
+	return out
+}
+
+// run delivers n steps of both legs, the standby lead units ahead of the
+// active (behind, when lead is negative), from the active's DTS next, and
+// returns the active's next DTS.
+func (f *trunkRig) run(n int, next, lead int64, pts shape, legs ...string) int64 {
+	for range n {
+		f.g.clock.Advance(switchInterval)
+		for _, leg := range legs {
+			dts := next
+			if leg == "backup" {
+				dts += lead
+			}
+			f.take(leg, dts, pts, false)
+		}
+		next++
+	}
+	return next
+}
+
+// failover is the active lost at a step's end, the standby lead units ahead of
+// it, and returns what the trunk carried. In codeOrder the loss is reported
+// right after the active's last unit was sent and reaches the arbiter before
+// that unit is decided (#466's race): the standby's unit of the same step has
+// been decided, held, and the active's is decided after the switch. Otherwise
+// the loss lands mid-gap, after both.
+func failover(t *testing.T, lead int64, codeOrder bool, pts shape) []api.MediaUnit {
+	t.Helper()
+	g := newGroup(t, SwitchBackManual)
+	sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67}, {0x68}}}
+	f := g.forward(map[string]*api.ParamSets{"main": sets, "backup": sets})
+	next := f.run(5, 1, lead, pts, "main", "backup")
+	g.clock.Advance(switchInterval)
+	lost := api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()}
+	if codeOrder {
+		f.take("backup", next+lead, pts, false)
+		g.arbiter.observed("main", lost)
+		f.take("main", next, pts, false)
+	} else {
+		f.take("main", next, pts, false)
+		f.take("backup", next+lead, pts, false)
+		g.arbiter.observed("main", lost)
+	}
+	next++
+	f.run(5, next, lead, pts, "backup")
+	if got := g.live(); got != "backup" {
+		t.Fatalf("live leg is %s after the active was lost, want backup", got)
+	}
+	return f.carried()
+}
+
+// TestAFailoverOnOneClockCarriesEveryInstantOnceInOrder is the matrix the
+// issue owes: {lockstep, standby ahead, standby behind} × {loss mid-gap, loss
+// in code order} × {DTS = PTS, B-frames}. Whichever leg's unit was decided on
+// whichever side of the switch, the trunk carries DTS 1 to the standby's last,
+// each once and in order, and every unit's PTS is its own.
+func TestAFailoverOnOneClockCarriesEveryInstantOnceInOrder(t *testing.T) {
+	for _, lead := range []struct {
+		name string
+		by   int64
+	}{{"lockstep", 0}, {"standby ahead", 1}, {"standby behind", -1}} {
+		for _, order := range []struct {
+			name      string
+			codeOrder bool
+		}{{"loss mid-gap", false}, {"loss in code order", true}} {
+			for _, pts := range []struct {
+				name  string
+				shape shape
+			}{{"DTS = PTS", presentedInOrder}, {"B-frames", withBFrames}} {
+				t.Run(lead.name+"/"+order.name+"/"+pts.name, func(t *testing.T) {
+					carried := failover(t, lead.by, order.codeOrder, pts.shape)
+					last := 11 + lead.by
+					var want []int64
+					for dts := int64(1); dts <= last; dts++ {
+						want = append(want, dts)
+					}
+					if got := dtsOf(carried); !slices.Equal(got, want) {
+						t.Fatalf("the trunk carried DTS %v, want 1 to %d once each, in order", got, last)
+					}
+					for _, unit := range carried {
+						if unit.PTS != pts.shape(unit.DTS) {
+							t.Errorf("DTS %d carries PTS %d, want %d", unit.DTS, unit.PTS, pts.shape(unit.DTS))
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestAFailoverReplaysOnlyWhatTheStandbyHeldPastTheTrunk: the standby ahead
+// carries the instant after the active's last only in what it discarded, so the
+// failover replays that one unit from the held window, from the standby, and
+// carries its parameter sets on it: the first unit the standby forwards.
+func TestAFailoverReplaysOnlyWhatTheStandbyHeldPastTheTrunk(t *testing.T) {
+	carried := failover(t, 1, false, presentedInOrder)
+	first := slices.IndexFunc(carried, func(u api.MediaUnit) bool { return string(u.Payload) == "backup" })
+	if first < 0 || carried[first].DTS != 7 {
+		t.Fatalf("the standby's first forwarded unit is %v, want the DTS 7 it held past the active's 6",
+			dtsOf(carried[max(first, 0):]))
+	}
+	if carried[first].ParamSets == nil {
+		t.Error("the replayed unit, the standby's first on the trunk, does not carry its parameter sets")
+	}
+}
+
+// TestATwoEncoderPairIsStillReAnchored: two encoders are two clocks, so the
+// standby's DTS never meet the trunk's. Nothing it held is replayed and
+// nothing it sends is skipped: the trunk carries the active's media to the
+// switch and the standby's from it, and the step between them is TIME-8's
+// re-anchor, as it was before #763.
+func TestATwoEncoderPairIsStillReAnchored(t *testing.T) {
+	const otherClock = 1 << 40
+	carried := failover(t, otherClock, false, presentedInOrder)
+	want := []int64{1, 2, 3, 4, 5, 6}
+	for dts := int64(7); dts <= 11; dts++ {
+		want = append(want, dts+otherClock)
+	}
+	if got := dtsOf(carried); !slices.Equal(got, want) {
+		t.Fatalf("the trunk carried DTS %v, want the active's 1 to 6 and then the standby's live units "+
+			"from the switch, %v", got, want)
+	}
+}
+
+// TestAGenlockedPairIsContinuedNotReAnchored is the risk the user accepted
+// (#742's decision, risk 1): two encoders genlocked to one timeline carry the
+// same DTS with their own bytes, and where they describe their media with the
+// same sets they are continued by DTS like one encoder over two paths, not
+// re-anchored.
+func TestAGenlockedPairIsContinuedNotReAnchored(t *testing.T) {
+	g := newGroup(t, SwitchBackManual)
+	f := g.forward(map[string]*api.ParamSets{
+		"main":   {Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68}}},
+		"backup": {Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68}}},
+	})
+	next := f.run(6, 1, 1, presentedInOrder, "main", "backup")
+	g.arbiter.observed("main", api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()})
+	f.run(5, next, 1, presentedInOrder, "backup")
+
+	carried := f.carried()
+	want := []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+	if got := dtsOf(carried); !slices.Equal(got, want) {
+		t.Fatalf("the trunk carried DTS %v, want %v: the genlocked standby continued by DTS", got, want)
+	}
+	if got := carried[6]; string(got.Payload) != "backup" || got.ParamSets != f.sets["backup"] {
+		t.Fatalf("DTS 7 came from %s carrying %v, want the standby's replayed unit carrying its own sets",
+			got.Payload, got.ParamSets)
+	}
+}
+
+// TestAFailoverThatChangesTheConfigurationReplaysNothing is #855's gate
+// finding: a genlocked pair whose SPS differ (#762's lane) fails over into a
+// Configuration of its own. A unit replayed from the held window would open
+// that Configuration on media from before the switch, in a position the
+// Configuration being left had already concealed and published, so a takeover
+// whose sets differ from the trunk's forwards the standby's live units only, as
+// before #763, and the first of them carries its sets.
+func TestAFailoverThatChangesTheConfigurationReplaysNothing(t *testing.T) {
+	g := newGroup(t, SwitchBackManual)
+	f := g.forward(map[string]*api.ParamSets{
+		"main":   {Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68}}},
+		"backup": {Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x4d}, {0x68}}},
+	})
+	next := f.run(6, 1, 1, presentedInOrder, "main", "backup")
+	g.arbiter.observed("main", api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()})
+	f.run(5, next, 1, presentedInOrder, "backup")
+
+	carried := f.carried()
+	if got := fromLeg(carried, "backup", ""); !slices.Equal(got, span(8, 12)) {
+		t.Fatalf("the standby forwarded DTS %v, want its live units 8 to 12 and nothing it held", got)
+	}
+	if got := carried[6]; got.ParamSets != f.sets["backup"] {
+		t.Fatalf("the standby's first forwarded unit carries %v, want its own sets", got.ParamSets)
+	}
+}
+
+// TestAFailoverThatChangesTheConfigurationOpensItOnTheStandbysIDR is #855's
+// third review (Q1): #762's locked pair fails over at once, the standby two
+// units behind, and its IDR is at an instant the trunk already carried from the
+// active. Skipped as a repeat, it left the new Configuration to open on a
+// P-frame, with no head to decode from (#719). A takeover that changes the
+// Configuration stops skipping a video track at its random-access unit, so the
+// standby's units are forwarded from its IDR, as before #763.
+func TestAFailoverThatChangesTheConfigurationOpensItOnTheStandbysIDR(t *testing.T) {
+	g := newGroup(t, SwitchBackManual, pair("v1")...)
+	f := g.forward(map[string]*api.ParamSets{
+		"main":   {Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68}}},
+		"backup": {Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x4d}, {0x68}}},
+	})
+	idr := func(dts int64) bool { return dts%6 == 1 }
+	for d := int64(1); d <= 8; d++ {
+		g.clock.Advance(switchInterval)
+		f.take("main", d, presentedInOrder, idr(d))
+		f.take("backup", d-2, presentedInOrder, idr(d-2))
+	}
+	g.arbiter.observed("main", api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()})
+	for d := int64(7); d <= 12; d++ {
+		g.clock.Advance(switchInterval)
+		f.take("backup", d, presentedInOrder, idr(d))
+	}
+
+	carried := f.carried()
+	if got := fromLeg(carried, "backup", ""); !slices.Equal(got, span(7, 12)) {
+		t.Fatalf("the standby forwarded DTS %v, want its IDR at 7 and every unit after it", got)
+	}
+	if got := carried[8]; !got.RandomAccess || got.ParamSets != f.sets["backup"] {
+		t.Fatalf("the standby's first forwarded unit is DTS %d random-access=%v carrying %v, want its IDR "+
+			"carrying its own sets", got.DTS, got.RandomAccess, got.ParamSets)
+	}
+}
+
+// switchBack fails the active over, runs both legs, standby lead units ahead,
+// until the active is believed back, and then hands the arbiter the active's
+// IDR at DTS idr together with the standby's unit of the same instant, in the
+// order given. It returns the trunk's units from the active, and what the
+// active's door counted.
+func switchBack(t *testing.T, lead int64, idrFirst bool, sets map[string]*api.ParamSets) ([]api.MediaUnit, int) {
+	t.Helper()
+	g := newGroup(t, SwitchBackPreferred, pair("v1")...)
+	f := g.forward(sets)
+	next := f.run(4, 1, lead, presentedInOrder, "main", "backup")
+	g.arbiter.observed("main", api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()})
+	next = f.run(int(switchWindow/switchInterval)+2, next, lead, presentedInOrder, "main", "backup")
+	if !g.returning() {
+		t.Fatal("the active is not believed back")
+	}
+	f.carried()
+
+	g.clock.Advance(switchInterval)
+	if idrFirst {
+		f.take("main", next, presentedInOrder, true)
+		f.take("backup", next+lead, presentedInOrder, false)
+	} else {
+		f.take("backup", next+lead, presentedInOrder, false)
+		f.take("main", next, presentedInOrder, true)
+	}
+	if got := g.live(); got != "main" {
+		t.Fatalf("live leg is %s after the active's IDR, want main", got)
+	}
+	f.run(3, next+1, lead, presentedInOrder, "main", "backup")
+	var fromMain []api.MediaUnit
+	for _, unit := range f.carried() {
+		if string(unit.Payload) == "main" {
+			fromMain = append(fromMain, unit)
+		}
+	}
+	return fromMain, g.counted("main")
+}
+
+// TestASwitchBackOnOneClockStartsAtTheIDRAndReplaysNothingBeforeIt is #825's
+// make-before-break meeting #763. A switch-back is made on the returning
+// leg's IDR, so it starts there: with the standby behind, the unit the active
+// carried just before its IDR was discarded and stays discarded, counted on
+// its door as the instant nothing carried (#920), and the IDR is the first unit
+// the active forwards, carrying its sets.
+func TestASwitchBackOnOneClockStartsAtTheIDRAndReplaysNothingBeforeIt(t *testing.T) {
+	sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67}, {0x68}}}
+	fromMain, counted := switchBack(t, -1, true, map[string]*api.ParamSets{"main": sets, "backup": sets})
+	if counted != 1 {
+		t.Errorf("the active's door counted %d, want the one unit before its IDR that nothing carried", counted)
+	}
+	if len(fromMain) == 0 || !fromMain[0].RandomAccess {
+		t.Fatalf("the active's first forwarded unit after the switch-back is %v, want its IDR", dtsOf(fromMain))
+	}
+	if fromMain[0].ParamSets == nil {
+		t.Error("the IDR the switch-back is made on does not carry the active's parameter sets")
+	}
+	if got := dtsOf(fromMain); !slices.Equal(got, []int64{19, 20, 21, 22}) {
+		t.Fatalf("the active forwarded DTS %v after the switch-back, want its IDR at 19 and what follows", got)
+	}
+}
+
+// TestASwitchBackBehindTheTrunkSkipsTheRepeatsWhenTheSetsAgree: with the
+// standby ahead, the trunk already carries the instant of the active's IDR and
+// the one after it. The leg describes its media with the sets the trunk carries,
+// so the IDR opens no Configuration: it and the next unit are repeats, skipped,
+// and the active continues the trunk from the instant after. Nothing it held
+// was an instant the trunk went without, so its door counts nothing.
+func TestASwitchBackBehindTheTrunkSkipsTheRepeatsWhenTheSetsAgree(t *testing.T) {
+	sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67}, {0x68}}}
+	fromMain, counted := switchBack(t, 1, false, map[string]*api.ParamSets{"main": sets, "backup": sets})
+	if counted != 0 {
+		t.Errorf("the active's door counted %d, want nothing: the trunk carried every instant it held", counted)
+	}
+	if got := dtsOf(fromMain); !slices.Equal(got, []int64{21, 22}) {
+		t.Fatalf("the active forwarded DTS %v after the switch-back, want 21 and 22: the trunk carried "+
+			"the standby's 19 and 20", got)
+	}
+}
+
+// TestASwitchBackWhoseSetsDifferStillOpensOnItsIDR: a genlocked pair whose
+// SPS differ (#762's lane) switches back into a Configuration of its own, and
+// that Configuration has to open on the IDR (#825) even where the trunk already
+// carries its instant. The IDR is forwarded, with the active's sets.
+func TestASwitchBackWhoseSetsDifferStillOpensOnItsIDR(t *testing.T) {
+	fromMain, _ := switchBack(t, 1, false, map[string]*api.ParamSets{
+		"main":   {Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68}}},
+		"backup": {Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x4d}, {0x68}}},
+	})
+	if len(fromMain) == 0 || !fromMain[0].RandomAccess || fromMain[0].DTS != 19 {
+		t.Fatalf("the active forwarded DTS %v after the switch-back, want its IDR at 19 first", dtsOf(fromMain))
+	}
+	if fromMain[0].ParamSets == nil || fromMain[0].ParamSets.Records[0][1] != 0x64 {
+		t.Fatalf("the IDR carries %v, want the active's own sets", fromMain[0].ParamSets)
+	}
+}
+
+// fromLeg is the DTS of the units the trunk carried from one leg, on one track
+// or, with an empty track, on every track.
+func fromLeg(units []api.MediaUnit, leg string, track api.TrackID) []int64 {
+	var dts []int64
+	for _, unit := range units {
+		if string(unit.Payload) == leg && (track == "" || unit.TrackID == track) {
+			dts = append(dts, unit.DTS)
+		}
+	}
+	return dts
+}
+
+func span(from, to int64) []int64 {
+	var dts []int64
+	for d := from; d <= to; d++ {
+		dts = append(dts, d)
+	}
+	return dts
+}
+
+// TestAnEncoderRestartedAcrossAFailoverIsForwardedWhole is the review of PR
+// #855's first probe. The encoder behind a one-encoder pair restarts across a
+// failover, so the standby's new timeline starts near zero, far below every DTS
+// the trunk carried. None of it repeats a unit the trunk carried, so all of it
+// is forwarded: skipping by "at or below the trunk's last DTS" dropped every unit
+// of the new timeline, for as long as the encoder had been up.
+func TestAnEncoderRestartedAcrossAFailoverIsForwardedWhole(t *testing.T) {
+	for _, silence := range []time.Duration{switchInterval, 60 * time.Second} {
+		t.Run("restarted "+silence.String()+" after the failover", func(t *testing.T) {
+			g := newGroup(t, SwitchBackManual)
+			sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67}, {0x68}}}
+			f := g.forward(map[string]*api.ParamSets{"main": sets, "backup": sets})
+			f.run(5, 100000, 0, presentedInOrder, "main", "backup")
+			g.clock.Advance(switchInterval)
+			g.arbiter.observed("main", api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()})
+			f.carried()
+			g.clock.Advance(silence)
+			f.run(40, 1, 0, presentedInOrder, "backup")
+			if got := fromLeg(f.carried(), "backup", ""); !slices.Equal(got, span(1, 40)) {
+				t.Fatalf("the trunk carried %v of the restarted standby's DTS 1 to 40, want all of them", got)
+			}
+		})
+	}
+}
+
+// TestATimestampWrapAtAFailoverIsForwarded is the review's second probe: the
+// 33-bit MPEG-TS clock wraps just after the active's last unit, with the standby
+// behind. The standby's repeat of the active's last unit is skipped, and every
+// wrapped unit after it is forwarded.
+func TestATimestampWrapAtAFailoverIsForwarded(t *testing.T) {
+	g := newGroup(t, SwitchBackManual)
+	sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67}, {0x68}}}
+	f := g.forward(map[string]*api.ParamSets{"main": sets, "backup": sets})
+	const wrap = int64(1) << 33
+	f.run(5, wrap-5, -1, presentedInOrder, "main", "backup")
+	g.clock.Advance(switchInterval)
+	g.arbiter.observed("main", api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()})
+	f.carried()
+	g.clock.Advance(switchInterval)
+	f.take("backup", wrap-1, presentedInOrder, false)
+	f.run(20, 1, 0, presentedInOrder, "backup")
+	if got := fromLeg(f.carried(), "backup", ""); !slices.Equal(got, span(1, 20)) {
+		t.Fatalf("the trunk carried %v from the standby across the wrap, want its repeat of the active's last "+
+			"unit skipped and the wrapped DTS 1 to 20 forwarded", got)
+	}
+}
+
+// TestASwitchBackReplaysTheReturningLegsAudioButNoVideoBeforeItsIDR is #825
+// meeting #763 on a leg with audio. The switch-back is made on the active's
+// IDR, so no video it sent before the IDR goes on air. Audio is not what the
+// switch waits for: with the standby behind, the active's audio that arrived
+// ahead of its IDR is past what the trunk carried, and is replayed, so the
+// audio track carries every instant once. Before, that audio was a hole — the
+// review's third probe, and the 464 ms of a-main the live lane measured.
+func TestASwitchBackReplaysTheReturningLegsAudioButNoVideoBeforeItsIDR(t *testing.T) {
+	sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67}, {0x68}}}
+	carried, i := switchBackWithAudio(t, map[string]*api.ParamSets{"main": sets, "backup": sets})
+	if got := fromLeg(carried, "main", "v1"); !slices.Equal(got, span(i, i+3)) {
+		t.Errorf("the active's video on the trunk is %v, want its IDR at %d first and nothing before it", got, i)
+	}
+	var audio []int64
+	for _, unit := range carried {
+		if unit.TrackID == "a1" {
+			audio = append(audio, unit.DTS)
+		}
+	}
+	if !slices.Equal(audio, span(i-1, i+6)) {
+		t.Errorf("the trunk's audio across the switch-back is %v, want every instant %d to %d once", audio, i-1, i+6)
+	}
+}
+
+// TestASwitchBackThatChangesTheConfigurationReplaysNoAudio is the switch-back
+// half of #855's second review, which only a failover proved (#855's third
+// review): #762's locked pair, with audio, switches back into a Configuration
+// of its own. The audio the active sent ahead of its IDR is held as before, and
+// a held unit would open the Configuration on media from before the switch, so
+// none of it is replayed: the active's audio starts with its first live unit
+// after the IDR, as before #763.
+func TestASwitchBackThatChangesTheConfigurationReplaysNoAudio(t *testing.T) {
+	carried, i := switchBackWithAudio(t, map[string]*api.ParamSets{
+		"main":   {Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68}}},
+		"backup": {Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x4d}, {0x68}}},
+	})
+	if got := fromLeg(carried, "main", "v1"); !slices.Equal(got, span(i, i+3)) {
+		t.Errorf("the active's video on the trunk is %v, want its IDR at %d first", got, i)
+	}
+	if got := fromLeg(carried, "main", "a1"); !slices.Equal(got, span(i+4, i+6)) {
+		t.Errorf("the active's audio on the trunk is %v, want only its live units %d to %d: nothing it held "+
+			"before the IDR", got, i+4, i+6)
+	}
+}
+
+// switchBackWithAudio runs a pair with a video and an audio track, the standby
+// one step behind, through a failover and a switch-back made on the active's IDR
+// at the returned instant, with the active's audio for that instant and the
+// three after it arriving ahead of the IDR. It returns what the trunk carried
+// from just before the switch-back on. Each leg's video announces its own sets.
+func switchBackWithAudio(t *testing.T, sets map[string]*api.ParamSets) ([]api.MediaUnit, int64) {
+	t.Helper()
+	g := newGroup(t, SwitchBackPreferred, pair("v1", "a1")...)
+	f := g.forward(sets)
+	put := func(leg string, track api.TrackID, dts int64, randomAccess bool) {
+		unit := api.MediaUnit{TrackID: track, DTS: dts, PTS: dts, RandomAccess: randomAccess,
+			ArrivalTS: g.clock.Now(), Payload: []byte(leg)}
+		if track == "v1" && f.legs[leg].announced["v1"] == nil {
+			unit.ParamSets = sets[leg]
+		}
+		f.legs[leg].take(unit)
+	}
+	// The standby one step behind the active on both tracks.
+	step := func(i int64) {
+		g.clock.Advance(switchInterval)
+		put("main", "v1", i, false)
+		put("main", "a1", i, false)
+		if i > 1 {
+			put("backup", "v1", i-1, false)
+			put("backup", "a1", i-1, false)
+		}
+	}
+	i := int64(1)
+	for ; i <= 4; i++ {
+		step(i)
+	}
+	g.arbiter.observed("main", api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()})
+	for range int(switchWindow/switchInterval) + 2 {
+		step(i)
+		i++
+	}
+	if !g.returning() {
+		t.Fatal("the active is not believed back")
+	}
+	f.carried()
+
+	// The standby delivers instant i-1; the active's audio for i to i+3 arrives
+	// ahead of its IDR at i, on which the switch-back is made.
+	g.clock.Advance(switchInterval)
+	put("backup", "v1", i-1, false)
+	put("backup", "a1", i-1, false)
+	for a := i; a <= i+3; a++ {
+		put("main", "a1", a, false)
+	}
+	put("main", "v1", i, true)
+	if got := g.live(); got != "main" {
+		t.Fatalf("live leg is %s after the active's IDR, want main", got)
+	}
+	for n := int64(1); n <= 3; n++ {
+		g.clock.Advance(switchInterval)
+		put("main", "v1", i+n, false)
+		put("main", "a1", i+3+n, false)
+		put("backup", "v1", i+n-1, false)
+		put("backup", "a1", i+n-1, false)
+	}
+	return f.carried(), i
+}
+
+// segmentGranular is the arbiter's thresholds on a CMAF-Ingest door on a 2 s
+// grid, as the channel derives them (redundancyFor): the loss timeout the grid
+// defaults to, the default hysteresis, and the silence threshold a
+// segment-granular door needs, (2 - 1) + 2 x 2 = 5 s, longer than the loss
+// timeout (#920).
+var segmentGranular = loss.Policy{
+	LossTimeout: 2 * switchSegment, Hysteresis: 5 * time.Second, Silence: switchSegment/2 + 2*switchSegment,
+}
+
+// TestTheContinuityWindowHasNoHysteresisTerm is D4.8 on #955: the window is the
+// longer of the loss timeout and the silence threshold, and one silence
+// threshold more for a standby ahead of the active; the hysteresis is not a
+// term. On a 2 s grid at the defaults that is 5 s, where it was 6 s with the
+// hysteresis's 5 s standing in for the longer, and 10 s on a segment-granular
+// door, where the threshold was already the longer.
+func TestTheContinuityWindowHasNoHysteresisTerm(t *testing.T) {
+	plain := loss.Policy{LossTimeout: 2 * switchSegment, Hysteresis: 5 * time.Second, Silence: switchSegment / 2}
+	for _, row := range []struct {
+		name   string
+		policy loss.Policy
+		want   time.Duration
+	}{
+		{"a 2 s grid at the defaults", plain, 5 * time.Second},
+		{"a segment-granular door", segmentGranular, 10 * time.Second},
+	} {
+		if got := (&arbiter{thresholds: row.policy}).window(); got != row.want {
+			t.Errorf("%s: the window is %s, want %s", row.name, got, row.want)
+		}
+	}
+}
+
+// counted is what a leg's door edge counted.
+func (g *group) counted(leg string) int {
+	g.reporter.mu.Lock()
+	defer g.reporter.mu.Unlock()
+	return g.reporter.drops[leg]
+}
+
+// silentFailover runs both legs, the standby lead units ahead, until the active
+// goes silent, and then the standby alone until the arbiter switches on that
+// silence and three steps past it, with a heartbeat at every step as a branch's
+// ticker gives the merge. It returns what the trunk carried and the active's
+// last DTS.
+func silentFailover(f *trunkRig, lead int64) ([]api.MediaUnit, int64) {
+	g := f.g
+	g.t.Helper()
+	heartbeat := func() {
+		g.arbiter.observed("", api.SourceEvent{Kind: api.SourceHeartbeat, At: g.clock.Now()})
+	}
+	next := int64(1)
+	for range 6 {
+		next = f.run(1, next, lead, presentedInOrder, "main", "backup")
+		heartbeat()
+	}
+	last := next - 1
+	for g.live() != "backup" {
+		if next > last+int64(3*switchTimeout/switchInterval)+int64(g.arbiter.window()/switchInterval) {
+			g.t.Fatal("no failover on the active's silence")
+		}
+		next = f.run(1, next, lead, presentedInOrder, "backup")
+		heartbeat()
+	}
+	for range 3 {
+		next = f.run(1, next, lead, presentedInOrder, "backup")
+	}
+	return f.carried(), last
+}
+
+// TestAFailoverOnSilenceContinuesEveryInstantOnce is the failover a datagram
+// transport, and CMAF-Ingest, makes: nothing reports the active gone, so the
+// arbiter switches once it has been silent for its detection delay, which on a
+// segment-granular door is the silence threshold and not the loss timeout
+// (#920). By then the trunk's last unit is that delay old, and the standby's
+// copy of it older still when the standby is ahead. Continuity's window covers
+// both, so the standby in step, behind or ahead still holds the copy, and the
+// failover continues from it: every instant once, in order, and nothing counted
+// on either door. A window of one loss timeout let the copy go, replayed
+// nothing, and discarded the standby's media up to the switch uncounted.
+func TestAFailoverOnSilenceContinuesEveryInstantOnce(t *testing.T) {
+	for _, thresholds := range []struct {
+		name   string
+		policy loss.Policy
+	}{{"silence under the loss timeout", switchPolicy}, {"a segment-granular door", segmentGranular}} {
+		for _, lead := range []struct {
+			name string
+			by   int64
+		}{{"standby behind by more than a step", -2}, {"lockstep", 0}, {"standby ahead", 1}} {
+			t.Run(thresholds.name+"/"+lead.name, func(t *testing.T) {
+				g := newGroupUnder(t, thresholds.policy, SwitchBackManual)
+				sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67}, {0x68}}}
+				f := g.forward(map[string]*api.ParamSets{"main": sets, "backup": sets})
+				carried, _ := silentFailover(f, lead.by)
+				got := dtsOf(carried)
+				if !slices.Equal(got, span(1, got[len(got)-1])) {
+					t.Fatalf("the trunk carried DTS %v, want every instant once, in order", got)
+				}
+				if main, backup := g.counted("main"), g.counted("backup"); main+backup != 0 {
+					t.Fatalf("the doors counted main %d and backup %d, want nothing: nothing was lost", main, backup)
+				}
+			})
+		}
+	}
+}
+
+// TestWhatATakeoverDiscardsThatTheTrunkWentWithoutIsCountedOnItsDoor is #920's
+// second half. A takeover that cannot continue the trunk by DTS discards what
+// the standby held between the active's last unit and the switch, and nothing
+// carried those instants: on a pair whose sets differ (#855's gate) and on two
+// encoders, two clocks. Each such unit is counted once on the standby's door,
+// and the instant the trunk carried from the active is not: every instant of
+// the standby's from the active's last is forwarded or counted.
+func TestWhatATakeoverDiscardsThatTheTrunkWentWithoutIsCountedOnItsDoor(t *testing.T) {
+	const otherClock = 1 << 40
+	for _, pair := range []struct {
+		name   string
+		clock  int64
+		backup []byte
+	}{{"sets that differ", 0, []byte{0x67, 0x4d}}, {"two clocks", otherClock, []byte{0x67, 0x64}}} {
+		t.Run(pair.name, func(t *testing.T) {
+			g := newGroupUnder(t, segmentGranular, SwitchBackManual)
+			f := g.forward(map[string]*api.ParamSets{
+				"main":   {Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68}}},
+				"backup": {Codec: api.CodecAVC, Records: [][]byte{pair.backup, {0x68}}},
+			})
+			carried, last := silentFailover(f, pair.clock)
+			forwarded := fromLeg(carried, "backup", "")
+			if len(forwarded) == 0 {
+				t.Fatal("the standby forwarded nothing")
+			}
+			first := forwarded[0] - pair.clock
+			if got, want := g.counted("backup"), int(first-last-1); got != want || want == 0 {
+				t.Fatalf("the standby's door counted %d, want the %d units it held from DTS %d to %d, "+
+					"which the trunk went without", got, want, last+1, first-1)
+			}
+			if got := g.counted("main"); got != 0 {
+				t.Fatalf("the active's door counted %d, want nothing", got)
+			}
+		})
+	}
+}
+
+// TestCancelledTrunkCountsEachLegsHeldUnitOnItsDoor pins #887: a redundant pair
+// cancelled while both legs' forwarders block on a trunk nobody reads drops the
+// unit each holds, and each leg's own door counts it, once, and ingest-demux
+// does not.
+func TestCancelledTrunkCountsEachLegsHeldUnitOnItsDoor(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	rep := &recordingReporter{}
+	out := make(chan api.MediaUnit) // nobody reads: every forwarder blocks on it
+	legs := make([]leg, 0, 2)
+	for name, door := range map[string]string{"main": ERTMPIngestEdge, "backup": TSIngestEdge} {
+		units := make(chan api.MediaUnit)
+		legs = append(legs, leg{units: units, name: name, log: slog.Default(), door: door})
+		go func() { units <- api.MediaUnit{TrackID: "v1", DTS: 1}; close(units) }()
+	}
+	done := make(chan struct{})
+	go func() { merge(ctx, legs, out, report{to: rep}, "trunk", nil); close(done) }()
+	// Each leg's unit is held once the trunk edge's depth reads two.
+	deadline := time.Now().Add(5 * time.Second)
+	for rep.maxDepth("trunk") < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+	if got := rep.dropped(ERTMPIngestEdge); got != 1 {
+		t.Errorf("ertmp-ingest counted %d, want 1", got)
+	}
+	if got := rep.dropped(TSIngestEdge); got != 1 {
+		t.Errorf("ts-ingest counted %d, want 1", got)
+	}
+	if got := rep.dropped("ingest-demux"); got != 0 {
+		t.Errorf("ingest-demux counted %d, want 0", got)
 	}
 }

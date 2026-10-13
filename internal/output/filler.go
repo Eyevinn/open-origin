@@ -224,10 +224,9 @@ func filledPosition(events []api.TimelineEvent, ref api.TrackRef, seg int64, now
 	if parent, derived := iframe.ParentOf(ref.Track); derived {
 		filled = parent
 	}
-	marked := timing.MissingSegments(api.ManifestInput{
+	if timing.IsMissing(api.ManifestInput{
 		Grid: grid, Events: events, NowMS: now.UnixMilli(),
-	}, ref.ConfigID, grid, filled, last)
-	if marked[seg] {
+	}, ref.ConfigID, grid, filled, last, seg) {
 		return api.SlateTarget{}, api.SlateSpan{}, false
 	}
 
@@ -280,7 +279,28 @@ func configurationOf(events []api.TimelineEvent, ref api.TrackRef) (api.GridConf
 
 // fillerSpanAt reports which filler span an instant of one track falls in, and
 // where that span began — the instant the overlay clock counts from, for every
-// track it fills (#563).
+// track it fills (#563). It reads FilledRuns.
+func fillerSpanAt(events []api.TimelineEvent, configID api.ConfigID, track api.TrackID, at time.Time,
+) (time.Time, bool) {
+	for _, run := range FilledRuns(events, configID, track) {
+		if !at.Before(run.From) && (run.To.IsZero() || at.Before(run.To)) {
+			return run.SpanFrom, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// FilledRun is one stretch of one track's positions that a filler span covers,
+// [From, To) in time, with To zero for a span still open, and SpanFrom the
+// instant the span itself began.
+type FilledRun struct {
+	SpanFrom, From, To time.Time
+}
+
+// FilledRuns is every stretch of one track's positions a Configuration's filler
+// spans cover, in log order — the reading filledPosition regenerates slate by,
+// exported so that internal/channel's retiredTail leaves the same cells to the
+// fill (#721) and the two cannot disagree.
 //
 // The bounds are [From, To), the same half-open convention the span itself was
 // written with: FillerOpened names the first position filled and FillerClosed
@@ -300,11 +320,10 @@ func configurationOf(events []api.TimelineEvent, ref api.TrackRef) (api.GridConf
 //
 // A span with no closing row is still running as far as the log knows. It is
 // treated as extending forward, up to the bound filledPosition puts on it.
-func fillerSpanAt(events []api.TimelineEvent, configID api.ConfigID, track api.TrackID, at time.Time,
-) (time.Time, bool) {
+func FilledRuns(events []api.TimelineEvent, configID api.ConfigID, track api.TrackID) []FilledRun {
+	var runs []FilledRun
 	var from, joined time.Time
 	open, named := false, false
-
 	for _, event := range events {
 		switch row := event.(type) {
 		case api.FillerOpened:
@@ -328,8 +347,8 @@ func fillerSpanAt(events []api.TimelineEvent, configID api.ConfigID, track api.T
 			if left && !slices.Contains(row.Tracks, track) {
 				continue
 			}
-			if named && !at.Before(joined) && at.Before(row.To) {
-				return from, true
+			if named {
+				runs = append(runs, FilledRun{SpanFrom: from, From: joined, To: row.To})
 			}
 			named = false
 			if !left {
@@ -337,10 +356,10 @@ func fillerSpanAt(events []api.TimelineEvent, configID api.ConfigID, track api.T
 			}
 		}
 	}
-	if open && named && !at.Before(joined) {
-		return from, true
+	if open && named {
+		runs = append(runs, FilledRun{SpanFrom: from, From: joined})
 	}
-	return time.Time{}, false
+	return runs
 }
 
 // repackage turns the generated units into the segment a client asked for,

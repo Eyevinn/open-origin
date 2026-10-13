@@ -450,7 +450,8 @@ func ertmpLimitedDoor(t *testing.T, limits Limits) (net.Addr, *recordingDoor) {
 	counted := newRecordingDoor()
 	accept, err := NewERTMPDoor(ERTMPDoorOptions{
 		Keys: func() []ERTMPKey {
-			return []ERTMPKey{{Channel: "one", Input: "main", App: "live", Key: []byte("the-key")}}
+			return []ERTMPKey{{Channel: "one", Input: "main", App: "live", Key: []byte("the-key"),
+				Digest: CredentialDigest([]byte("the-key"))}}
 		},
 		Limits: limits,
 		Clock:  timing.NewScriptedClock(epoch),

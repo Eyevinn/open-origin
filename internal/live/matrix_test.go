@@ -1,6 +1,7 @@
 package live
 
 import (
+	"cmp"
 	"fmt"
 	"strconv"
 	"strings"
@@ -144,6 +145,12 @@ type scenarioSpec struct {
 	// that connect once turn it on, since an unencrypted SRT arm prices a path
 	// no operator deploys.
 	Passphrase bool
+
+	// InputHost and AllowSources are the UDP row's input address, read on that
+	// row alone. Empty InputHost is 127.0.0.1. The allowlist lane binds every
+	// interface so that an injector can arrive from a second address (#826).
+	InputHost    string
+	AllowSources []string
 }
 
 // matrixTrackNames is the one place a scenario's track names come from.
@@ -224,8 +231,16 @@ func scenarioDocument(s scenarioSpec) []byte {
 	b.WriteString("\tinputs: hi: {\n\t\taddress: ")
 	switch s.Transport {
 	case "udp":
-		fmt.Fprintf(&b, "{transport: %q, host: \"127.0.0.1\", port: @INPUT_HI_PORT@}\n",
-			addressTransport(s.Transport, s.Framing))
+		host := cmp.Or(s.InputHost, "127.0.0.1")
+		fmt.Fprintf(&b, "{transport: %q, host: %q, port: @INPUT_HI_PORT@", addressTransport(s.Transport, s.Framing), host)
+		if len(s.AllowSources) > 0 {
+			quoted := make([]string, len(s.AllowSources))
+			for i, source := range s.AllowSources {
+				quoted[i] = strconv.Quote(source)
+			}
+			fmt.Fprintf(&b, ", allowSources: [%s]", strings.Join(quoted, ", "))
+		}
+		b.WriteString("}\n")
 	case "srt":
 		fmt.Fprintf(&b, "{transport: \"srt\", mode: \"listener\", streamid: %q, allowSources: [\"127.0.0.1\"]}\n",
 			matrixStreamID)
@@ -307,6 +322,7 @@ func TestEveryGeneratedScenarioDocumentLoads(t *testing.T) {
 		"wedged":     {LossTimeout: "10s", SourceIdleTimeout: "5s", Passphrase: true},
 		"no-idle":    {LossTimeout: "10s", SourceIdleTimeout: "0s", ReadTimeout: "5s"},
 		"plain":      {},
+		"allow":      {InputHost: "0.0.0.0", AllowSources: []string{"127.0.0.1", "10.0.0.4"}},
 	}
 	for _, row := range matrixRows() {
 		transport, framing := row.transport, row.framing
@@ -325,6 +341,11 @@ func TestEveryGeneratedScenarioDocumentLoads(t *testing.T) {
 				address := ladder.Inputs["hi"].Address
 				if want := addressTransport(transport, framing); address.Transport != want {
 					t.Fatalf("address transport = %q, want %q", address.Transport, want)
+				}
+				if transport == "udp" && (address.Host != cmp.Or(shape.InputHost, "127.0.0.1") ||
+					strings.Join(address.AllowSources, ",") != strings.Join(shape.AllowSources, ",")) {
+					t.Fatalf("address host %q allowSources %q, want %q and %q", address.Host, address.AllowSources,
+						shape.InputHost, shape.AllowSources)
 				}
 				// The door is asserted as present-or-absent rather than by
 				// port, because "which transports need a door" is the fact a

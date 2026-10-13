@@ -307,7 +307,7 @@ func judgeGapsAcrossSpans(t *testing.T, h *Harness, observation spanObservation,
 func TestAnHEVCChannelFillsAndRecoversTwentyTimes(t *testing.T) {
 	t.Parallel()
 	h := newHarnessWith(t, "filler", feedChoice{videoEncoder: encoderX265})
-	h.expectsFillerReturnDiscards("each of the twenty outages ends in a return into filled positions: 2227 to 3560 units in " +
+	h.expectsFillerReturnDiscards(requiredAtEvents, "each of the twenty outages ends in a return into filled positions: 2227 to 3560 units in "+
 		"the run that first counted it")
 	waitForLive(t, h, "v720", "a-main")
 	waitForPublishedHLSPlaylists(t, h)

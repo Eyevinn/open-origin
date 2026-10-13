@@ -26,6 +26,7 @@ import (
 // loader and the door drops the list, since a nil list admits every peer.
 func TestAnSRTListenersDocumentedAllowlistRefusesAPeerItDoesNotName(t *testing.T) {
 	cfg, err := config.Load(config.FromBytes("config.cue", []byte(`
+listeners: srt: {host: "127.0.0.1", port: 6000}
 channels: c: inputs: main: {
 	address: {
 		transport: "srt", mode: "listener", streamid: "c/main"

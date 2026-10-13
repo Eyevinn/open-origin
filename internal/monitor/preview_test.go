@@ -33,7 +33,7 @@ import (
 //	501 — this codec will never decode here: stop asking
 //
 // The 401 is not asserted in this file. auth_test.go walks the router's own route
-// tree and requires every route but /healthz to answer 401 unauthenticated, so
+// tree and requires every route but the two probes to answer 401 unauthenticated, so
 // /preview.jpg is covered there by construction — and would be covered on the
 // commit that moved it out of the guarded group, which a test naming the path here
 // could not promise.

@@ -146,6 +146,7 @@ func newMutableNode(t *testing.T, document string, layers ...config.Source) *mut
 	node.options = Options{
 		Store:     node.store,
 		Document:  writable,
+		Sources:   sources,
 		Channels:  channels,
 		Health:    NewHealth(clock),
 		Readiness: &Readiness{},

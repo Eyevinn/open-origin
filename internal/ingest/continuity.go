@@ -1,0 +1,223 @@
+package ingest
+
+import (
+	"bytes"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// continuity is how a switch between two legs on one clock continues the
+// trunk by DTS (#763, #742 item 1's option c).
+//
+// # Why a switch needs it
+//
+// A pair fed by one encoder over two network paths carries the same timestamps
+// on both legs, so a switch continues the anchor in force (TIME-8 has nothing to
+// re-anchor) and whatever the trunk loses or repeats at the switch goes straight
+// to the packager. The standby's path is never in lockstep with the active's: a
+// standby one frame ahead has already had the unit that follows the active's
+// last discarded, and one frame behind delivers again a unit the trunk carried.
+// The packager reads that hole or step back as damage and cuts the rest of the
+// position on every track (GEN-8): measured at unit level, about a second of
+// media per failover, at most one segment.
+//
+// # What it does
+//
+// A standby's units are discarded while it does not carry the channel, and
+// this holds what it discarded for the arbiter's window (arbiter.window): the
+// longest the arbiter can take to act on a silent leg, which is not the loss
+// timeout alone — on a segment-granular door its silence threshold is longer
+// (#920) — and one silence threshold more for the unit the switch is made on.
+// When the leg takes the channel over, each track it carries on the trunk's
+// clock continues from the trunk's last unit: the units the leg
+// held after its own copy of that unit are forwarded first, and its live units
+// that repeat a DTS the trunk carried are skipped until the first one that does
+// not. Both are judged by DTS equality alone and never by order, so a timeline
+// that restarts or wraps across the switch is forwarded whole.
+//
+// A switch-back is made on the returning leg's video random-access unit
+// (arbiter.returning, #825), so nothing the leg held on a video track goes on
+// air before it. Its other tracks are not what the switch waits for, and their
+// held units after the trunk's last are forwarded as on a failover. Its repeats
+// are skipped as on a failover, the opening unit included when the trunk already
+// carries its instant: with the leg's sets the trunk's, the unit is a repeat,
+// with no Configuration for it to open.
+//
+// A takeover by a leg whose sets differ from the trunk's on any track opens a
+// Configuration, on any switch. It replays nothing: a held unit would open the
+// Configuration on media from before the switch, in a position the one being
+// left may already have concealed and published (#855's gate, on #762's locked
+// pair). Its repeats are skipped, but a video track's random-access unit is
+// never one: the Configuration has to start on it whatever its DTS (#719), so a
+// video track's skipping stops there (#855's third review).
+//
+// # What a takeover still discards is counted
+//
+// What the leg held and is not forwarded, where the trunk carried nothing for
+// it, is media no stage publishes, so the takeover returns it to be counted on
+// the leg's door edge, against its track (#920, as #887 counts the forwarder's
+// other drop). On the trunk's clock that is what the leg held after its copy of
+// the trunk's last unit and does not replay: a takeover that changes the
+// Configuration, and a switch-back's video tracks. On a track where the leg
+// holds no copy of it — another clock, or a trunk that never carried the track
+// — it is a held unit whose DTS the trunk did not carry that arrived after the
+// trunk's last unit on the track, the instants the trunk went without. What
+// the leg held while the trunk carried the same media is a duplicate, and is
+// counted on no series (merge's doc comment).
+//
+// # Same clock, and the risk the user accepted
+//
+// Nothing is judged ahead of the takeover: the two rules above are DTS
+// equality alone, between a unit the leg holds or sends and one the trunk
+// carried, both within one window of the unit the leg takes over on.
+// Fanned-out bytes return identical timestamps, so no tolerance and no timescale
+// is involved, and a leg whose DTS never equal the trunk's has neither a copy of
+// its last unit nor a repeat: it is forwarded as it comes, and re-anchored
+// downstream as it always was. Legs whose DTS match exactly are continued
+// whether or not they share an encoder: two encoders
+// genlocked to one timeline are continued rather than re-anchored (risk 1 of
+// #742's decision, accepted by the user on 2026-10-06), and so are two
+// encoders that stamp DTS by frame count from one start and were started less
+// than a window apart.
+type continuity struct {
+	mu sync.Mutex
+
+	// window is arbiter.window: how long a discarded unit is held, and how far
+	// back the trunk's DTS are remembered to judge a match against.
+	window time.Duration
+
+	// recent is every DTS the trunk forwarded per track within the window of
+	// its latest arrival, in order, and sets the parameter sets it last carried
+	// per track.
+	recent map[api.TrackID][]stamped
+	sets   map[api.TrackID]*api.ParamSets
+
+	// kept is each leg's discarded units within the window, in arrival order.
+	kept map[string][]api.MediaUnit
+}
+
+// stamped is one DTS the trunk forwarded, and when the unit carrying it arrived.
+type stamped struct {
+	dts int64
+	at  time.Time
+}
+
+func newContinuity(window time.Duration) *continuity {
+	return &continuity{
+		window: window,
+		recent: map[api.TrackID][]stamped{},
+		sets:   map[api.TrackID]*api.ParamSets{},
+		kept:   map[string][]api.MediaUnit{},
+	}
+}
+
+// forwarded records a unit the trunk carried.
+func (c *continuity) forwarded(u api.MediaUnit) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if u.ParamSets != nil {
+		c.sets[u.TrackID] = u.ParamSets
+	}
+	c.recent[u.TrackID] = within(append(c.recent[u.TrackID], stamped{u.DTS, u.ArrivalTS}), u.ArrivalTS, c.window,
+		func(s stamped) time.Time { return s.at })
+}
+
+// held keeps a unit a leg discarded.
+func (c *continuity) held(leg string, u api.MediaUnit) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.kept[leg] = within(append(c.kept[leg], u), u.ArrivalTS, c.window,
+		func(u api.MediaUnit) time.Time { return u.ArrivalTS })
+}
+
+// takeOver is a leg taking the channel over on opening: the held units to
+// forward ahead of it, in arrival order, the held units it discards that the
+// trunk carried nothing for, to be counted, and per track the leg carries on
+// the trunk's clock the DTS its units are skipped at as repeats, until the
+// first that is not one. reconfigures is whether the takeover changes the
+// Configuration, so that a video track's random-access unit ends its skipping
+// too. switchBack is a switch made on opening, the returning leg's video
+// random-access unit; video is the leg's video tracks, and announced the
+// parameter sets it last announced per track.
+func (c *continuity) takeOver(leg string, opening api.MediaUnit, switchBack bool,
+	video map[api.TrackID]bool, announced map[api.TrackID]*api.ParamSets,
+) (replay, dropped []api.MediaUnit, repeats map[api.TrackID]map[int64]bool, reconfigures bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	arrival := func(u api.MediaUnit) time.Time { return u.ArrivalTS }
+	kept := within(c.kept[leg], opening.ArrivalTS, c.window, arrival)
+	delete(c.kept, leg)
+
+	repeats = map[api.TrackID]map[int64]bool{}
+	carried := func(track api.TrackID) map[int64]bool {
+		if set, judged := repeats[track]; judged {
+			return set
+		}
+		set := map[int64]bool{}
+		for _, s := range within(c.recent[track], opening.ArrivalTS, c.window, func(s stamped) time.Time { return s.at }) {
+			set[s.dts] = true
+		}
+		repeats[track] = set
+		return set
+	}
+	// after is, per track the leg holds the trunk's last unit on, the index in
+	// kept of its own copy of it: what it held after that is what the trunk
+	// has not carried.
+	after := map[api.TrackID]int{}
+	for i, u := range kept {
+		if recent := c.recent[u.TrackID]; carried(u.TrackID)[u.DTS] && u.DTS == recent[len(recent)-1].dts {
+			after[u.TrackID] = i
+		}
+	}
+	carried(opening.TrackID)
+	// A takeover that changes the Configuration replays nothing: a held unit
+	// would open the leg's Configuration on media from before the switch, in a
+	// position the Configuration being left may already have published (#855's
+	// gate, #762's locked pair).
+	for track, sets := range announced {
+		if !sameSets(sets, c.sets[track]) {
+			reconfigures = true
+		}
+	}
+	for i, u := range kept {
+		from, holds := after[u.TrackID]
+		switch {
+		case holds && i > from && !reconfigures && (!switchBack || !video[u.TrackID]):
+			replay = append(replay, u)
+		case holds && i > from, !holds && c.went(u, carried(u.TrackID)):
+			dropped = append(dropped, u)
+		}
+	}
+	return replay, dropped, repeats, reconfigures
+}
+
+// went is whether the trunk went without a held unit on a track the leg holds
+// no copy of the trunk's last unit on: its DTS is not one the trunk carried,
+// and it arrived after the trunk's last unit on the track, or the trunk
+// carried none.
+func (c *continuity) went(u api.MediaUnit, carried map[int64]bool) bool {
+	recent := c.recent[u.TrackID]
+	return !carried[u.DTS] && (len(recent) == 0 || u.ArrivalTS.After(recent[len(recent)-1].at))
+}
+
+// within drops the head of a slice ordered by arrival while it is more than a
+// window older than now.
+func within[T any](s []T, now time.Time, window time.Duration, at func(T) time.Time) []T {
+	for len(s) > 0 && now.Sub(at(s[0])) > window {
+		s = s[1:]
+	}
+	return s
+}
+
+// sameSets reports whether two epochs are the same epoch: the same codec and
+// the same records in the same order (api.ParamSets). A track with no sets
+// announced on either side is the same as itself.
+func sameSets(a, b *api.ParamSets) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Codec == b.Codec && slices.EqualFunc(a.Records, b.Records, bytes.Equal)
+}

@@ -177,11 +177,12 @@ func bearerToken(header string) (string, bool) {
 	return header[len(scheme):], true
 }
 
-// middleware is the guard every control route but /healthz sits behind. It is
-// registered once, on the group in NewControlHandler, rather than per route:
-// remembering to guard each new route is the failure mode this exists to
-// remove, and auth_test.go walks the router's own route tree to prove no route
-// escaped.
+// middleware is the guard every control route but the two probes sits behind:
+// /healthz answers anyone, and /readyz answers its status to anyone and checks
+// the credential itself, through reveals. It is registered once, on the group
+// in NewControlHandler, rather than per route: remembering to guard each new
+// route is the failure mode this exists to remove, and auth_test.go walks the
+// router's own route tree to prove no route escaped.
 //
 // It is mounted even when no credential is configured. A group whose middleware
 // list changes with the configuration is a router with two shapes, and the one
@@ -194,8 +195,7 @@ func (a *Auth) middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		a.logger.Warn("control request rejected",
-			"route", requestedRoute(r), "peer", r.RemoteAddr, "reason", reason)
+		a.rejected(r, reason)
 
 		// WWW-Authenticate is what makes this a 401 rather than a 403: it names
 		// the scheme a caller should retry with.
@@ -204,6 +204,29 @@ func (a *Auth) middleware(next http.Handler) http.Handler {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = io.WriteString(w, unauthorized)
 	})
+}
+
+// reveals reports whether r may read what an open route keeps behind the token:
+// /readyz's reason, which names channels and tracks. It never refuses, so a
+// probe never fails on a credential; a caller that is not let in is told less.
+//
+// A request with no Authorization header is the probe this route is open for,
+// and logging it would write a line per probe per node. One that presents a
+// credential which does not verify is a misconfigured probe or a guess at the
+// one bit this route answers differently, and is logged as the middleware logs
+// a rejection, which is the only trace either leaves (#798).
+func (a *Auth) reveals(r *http.Request) bool {
+	ok, reason := a.Verify(r)
+	if !ok && r.Header.Get("Authorization") != "" {
+		a.rejected(r, reason)
+	}
+	return ok
+}
+
+// rejected is the one WARN a refused credential writes, wherever it was refused.
+func (a *Auth) rejected(r *http.Request, reason string) {
+	a.logger.Warn("control request rejected",
+		"route", requestedRoute(r), "peer", r.RemoteAddr, "reason", reason)
 }
 
 // unauthorized is what a rejected request is told, and the whole of its design

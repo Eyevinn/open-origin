@@ -57,6 +57,8 @@ var deliberatelyZero = map[string]string{
 		"sets it, under mu, and nothing clears it (#573).",
 	"Hub.betweenPutAndStart": "nil is \"nothing runs between put and Channel.Start\", which is production; " +
 		"only the test that puts a Stop there sets it (#619).",
+	"Hub.betweenLeftoverEndAndForget": "nil is \"nothing runs between a leftover's end and its Forget\", " +
+		"which is production; only the test that re-installs the id there sets it (#771).",
 
 	// --- Channel (channel.go) ------------------------------------------------
 
@@ -85,12 +87,19 @@ var deliberatelyZero = map[string]string{
 	"Channel.stopping": "false is \"this channel has not been asked to stop\", set by Stop in the " +
 		"same critical section as graceful so supervise can never read a channel that returned " +
 		"because it was asked to stop as one that failed.",
+	"Channel.reapplied": "false is \"no reapply has stopped this channel\", set by stopChannel " +
+		"under Hub.mu before it stops the channel (#785).",
+	"Channel.pipelineEnded": "false is \"this channel's pipeline has not ended\", set by " +
+		"Hub.channelEnded under Hub.mu once supervise has returned (#785).",
 
 	// --- Pipeline (pipeline.go) ----------------------------------------------
 
 	"Pipeline.onEvent": "nil is no tap, which is what buildPipeline promises: WatchSourceEvents " +
 		"is a separate call so a caller can build and subscribe in one expression, and a " +
 		"pipeline nobody taps runs with no observer rather than with a broken one.",
+	"Pipeline.discarded": "nil is no count, on onEvent's footing: WatchDiscards sets it, which " +
+		"runOnce calls with what the stage builder registered through StageOptions.OnDiscard, " +
+		"and a pipeline with none still drains, uncounted (#885).",
 	"Pipeline.startOnce": "a sync.Once's zero value is an Once that has not run; it is what makes " +
 		"Run's handshake fire once however many times Started is read.",
 	"Pipeline.wired": "an atomic.Bool's zero value is false, which is what a pipeline whose " +

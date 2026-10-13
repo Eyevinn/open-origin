@@ -107,7 +107,7 @@ func newDocument(in api.ManifestInput, id string, now time.Time, spans []periodS
 	document.PublishTime = mpd.DateTime(instant(now))
 	document.MinimumUpdatePeriod = mpd.Ptr(mpd.Duration(updatePeriod(spans, now, segment)))
 	document.MinBufferTime = mpd.Ptr(mpd.Duration(segment))
-	document.TimeShiftBufferDepth = mpd.Ptr(mpd.Duration(timeShiftBufferDepth(in, spans, now, segment)))
+	document.TimeShiftBufferDepth = mpd.Ptr(mpd.Duration(timeShiftBufferDepth(in, spans, now)))
 	document.SuggestedPresentationDelay = mpd.Ptr(mpd.Duration(2 * segment))
 	document.UTCTimings = []*mpd.DescriptorType{
 		// A client that anchors on its own clock computes a different live edge
@@ -242,66 +242,96 @@ func renderPeriods(
 // seconds old advertised a minute of depth over six seconds of content, and its
 // media playlist listed three segments.
 //
-// The result is truncated to whole grid positions, and that is the clamps'
-// doing rather than a nicety. A depth measured from the window the caller asked
-// for is a constant — Window.From is `now` minus the window, so the subtraction
-// gives back exactly what the operator configured — but a depth measured from a
-// handover or a floor is measured from a *fixed* grid instant, so it would grow
-// by a millisecond every millisecond and no two refreshes of one channel would
-// carry the same attribute. Everything else in this document is quantised
-// already: publishTime is written to the second, and the positions a client may
-// seek to are d apart. A depth reaching into the middle of a position promises
-// no extra position anyway, so truncating costs nothing and keeps two nodes
-// serving one second from disagreeing about a document neither of them was
-// asked for at a particular millisecond.
+// Which bound binds decides the arithmetic, and each rule is both stable and
+// covering on its own (#722):
 //
-// The retention floor applies only when the oldest Period *is* the Configuration
-// in force. api.ManifestInput's floors describe that Configuration alone, and a
-// floor of ~the reconfiguration instant is exactly what a fresh Configuration
-// reports — so applying it to a document that also lists the Configuration
-// before it would collapse the advertised depth to one segment at every
-// reconfiguration, on a document that goes on listing a full window. The
-// handover clamp has no such restriction: it is read from the log, about the
-// very Period it bounds, whichever Configuration that is.
-func timeShiftBufferDepth(
-	in api.ManifestInput, spans []periodSpan, now time.Time, segment time.Duration,
-) time.Duration {
+//   - **The window binds** — the oldest Period's first listed position is the
+//     one the window's bottom falls in — and the depth is the window itself.
+//     It is constant, so every refresh agrees, and the first listed position
+//     ends after the window's bottom, so it is inside.
+//   - **A grid boundary binds** — the oldest Period's handover, or its
+//     retention floor — and the depth runs from the start of that first listed
+//     position (timelineWindow's First, raised here to the floor, which
+//     timelineWindow does not read), truncated to whole positions of the
+//     oldest Period's own grid. Measured from a fixed instant it would grow by a
+//     millisecond every millisecond; truncated it moves once a position, like
+//     everything else here (publishTime is written to the second, and the
+//     positions a client may seek to are d apart). Truncating moves the edge up
+//     by less than one of those positions, so the edge stays at or after the
+//     first listed position's start and before its end: that position is inside
+//     and the one before it is not.
+//
+// Both halves were once wrong. Truncated on the live d, a d increase moved the
+// edge by up to one live d, more than a whole retired position. Measured from
+// the window's bottom snapped to the grid and then truncated, a window that is
+// not a whole number of positions (61 s at 2 s) made the depth flip between two
+// values inside one position. The one-position minimum is the oldest Period's d
+// too, so the depth is the window or a whole number of the positions it
+// describes, and the live d does not enter it.
+//
+// The retention floor is the oldest Period's own, whichever Configuration that is
+// (api.ManifestInput.RetainedFromByConfig, #723), and never the floor of the one
+// in force applied to an older Period: a floor of ~the reconfiguration instant is
+// exactly what a fresh Configuration reports, so that would collapse the
+// advertised depth to one segment at every reconfiguration, on a document that
+// goes on listing a full window. Applying the retired Period's own floor is what
+// keeps the depth off the positions its namespace has let go. A Period whose own
+// floor has passed its bound holds nothing at all, and the depth is then the next
+// Period's. The handover clamp is read from the log, about the very Period it
+// bounds, as before.
+func timeShiftBufferDepth(in api.ManifestInput, spans []periodSpan, now time.Time) time.Duration {
+	oldest := spans[0]
+	for _, span := range spans {
+		if span.held {
+			oldest = span
+			break
+		}
+	}
+	quantum := timing.SegmentDuration(oldest.Grid)
 	if in.Window.From.IsZero() {
-		return segment
+		return quantum
 	}
 	upper := now
 	if !in.Window.To.IsZero() {
 		upper = in.Window.To
 	}
 
-	oldest := spans[0]
-	earliest := in.Window.From
-	if at := timing.InstantOfSegment(oldest.Grid, oldest.Handover); at.After(earliest) {
-		earliest = at
+	first := timelineWindow(in, oldest, now).First
+	if floor, claimed := worstRetainedFrom(in, oldest); claimed && floor > first {
+		first = floor
 	}
-	if floor, claimed := worstRetainedFrom(in); claimed && oldest.Current {
-		if at := timing.InstantOfSegment(oldest.Grid, floor); at.After(earliest) {
-			earliest = at
+	if first <= timing.SegmentAt(oldest.Grid, in.Window.From) {
+		return max(upper.Sub(in.Window.From), quantum)
+	}
+	return max(upper.Sub(timing.InstantOfSegment(oldest.Grid, first)).Truncate(quantum), quantum)
+}
+
+// heldFrom is the index of the oldest Period its own namespace still holds
+// anything of: a Period whose retention floor has passed its bound has let go of
+// its whole run, and the next one is then the oldest with anything in it. The
+// Period in force always holds, because it has no bound.
+func heldFrom(in api.ManifestInput, spans []periodSpan) int {
+	for i, span := range spans {
+		if floor, claimed := worstRetainedFrom(in, span); !span.Bounded() || !claimed || floor < span.Bound {
+			return i
 		}
 	}
-	if depth := upper.Sub(earliest).Truncate(segment); depth > segment {
-		return depth
-	}
-	return segment
+	return len(spans) - 1
 }
 
 // worstRetainedFrom is the highest retention floor among the tracks this
-// document describes, and it reads Inits rather than the whole map: a per-track
-// media playlist narrows Inits to one rendition and a full MPD carries the
-// ladder, so a floor for a track that is not in this document is a floor about
-// somebody else's manifest.
-func worstRetainedFrom(in api.ManifestInput) (int64, bool) {
+// document describes in one Period, on that Period's own namespace (#723), and
+// it reads the Period's Inits rather than the whole map: a per-track media
+// playlist narrows Inits to one rendition and a full MPD carries the ladder, so
+// a floor for a track that is not in this document is a floor about somebody
+// else's manifest. timing.RetentionFloor says which floor is a span's own.
+func worstRetainedFrom(in api.ManifestInput, span periodSpan) (int64, bool) {
 	var (
 		worst   int64
 		claimed bool
 	)
-	for track := range in.Inits {
-		floor, known := in.RetainedFrom[track]
+	for track := range span.Inits {
+		floor, known := timing.RetentionFloor(in, span.ConfigSpan, track)
 		if !known {
 			continue
 		}

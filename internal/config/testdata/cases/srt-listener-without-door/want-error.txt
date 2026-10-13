@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.inputs.main.address.transport: a listener-mode "srt" input is reached only through the node's listeners.srt door, which this document does not declare, so no encoder could ever reach it: add a listeners.srt block (#776)

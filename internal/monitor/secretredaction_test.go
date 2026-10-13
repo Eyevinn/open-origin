@@ -42,7 +42,10 @@ func TestACredentialPastedIntoASecretRefNeverLeavesInA422(t *testing.T) {
 					headers = []string{"If-Match", node.etag(t)}
 				}
 				response := node.send(t, route.method, route.target, []byte(route.body), headers...)
-				body := response.Body.String()
+				// The dry run names the file it replaced (#778), and this
+				// fixture's file sits in a directory named after the subtest,
+				// which carries the credential: the path is not the leak.
+				body := strings.ReplaceAll(response.Body.String(), node.path, "<config.cue>")
 				if response.Code != http.StatusUnprocessableEntity {
 					t.Fatalf("%s = %d, want %d: %s", route.name, response.Code, http.StatusUnprocessableEntity, body)
 				}

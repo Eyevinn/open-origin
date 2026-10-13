@@ -87,6 +87,19 @@ func runServe(stdout, stderr io.Writer, args []string) int {
 }
 
 func serve(stdout, stderr io.Writer, flags *serveFlags) error {
+	// The signals are taken first, before anything else this run does, and not
+	// where the loop that reads them begins (#772). Go's default for SIGHUP,
+	// SIGINT and SIGTERM ends the process, so a reload or a stop sent to a node
+	// that was still starting killed it with no line, or exited it with no drain.
+	// What arrives before the loop is held by startWatch and acted on once the
+	// loop runs.
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT)
+	defer signal.Stop(signals)
+	readiness := &monitor.Readiness{}
+	start := watchStart(signals, readiness)
+	defer start.end()
+
 	sources, err := flags.sources()
 	if err != nil {
 		return err
@@ -104,6 +117,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		"version", version, "commit", commit, "built", date,
 		"role", cfg.Node.Role, "started_at", started.UTC().Format(time.RFC3339))
 	warnIfHAConfigured(logger, cfg)
+	warnExposed(logger, unfilteredInputs(cfg), plaintextDoors(cfg), unboundedDoors(cfg))
 
 	// The restart-only secrets as this start reads them, before the control
 	// token below is the first of them bound: a later generation that reads one
@@ -125,15 +139,14 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	}
 
 	configs := config.NewStore(cfg)
-	readiness := &monitor.Readiness{}
 	metrics := monitor.NewMetrics()
 
 	// The host's own clock discipline (#193), registered here because it needs
 	// nothing else: every other collector below waits on a hub, a store or a
 	// decoder, and this one reads the clock this function already holds. It is
-	// what lets an operator reading fluxpackr_ingest_clock_skew_ppm tell an
-	// encoder that is drifting from a chronyd on this node that is slewing —
-	// both land in that series and they call for opposite actions.
+	// what lets an operator watching fluxpackr_ingest_clock_skew_seconds walk
+	// tell an encoder that is drifting from a chronyd on this node that is
+	// slewing — both move that series and they call for opposite actions.
 	metrics.RegisterNodeClock(clock)
 
 	// The packager-health SLIs (MON-11) are held here and turned into series when
@@ -176,7 +189,13 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// inside the tier rather than trusted to these statements staying in this
 	// order, because an invariant that is only true at one call site is one
 	// refactor away from not being true at all.
-	reclaimSegDir(logger, spill, cfg)
+	//
+	// It is also where a signalled start ends (#772): the reclaim is the one step
+	// of the start that grows with the volume, and the last before anything binds
+	// or writes, so a start stopped here has nothing to drain.
+	if start.reclaim(logger, spill, cfg) {
+		return nil
+	}
 	warnIfTheWindowDoesNotFit(logger, cfg.Node, cfg)
 	segments := store.NewMemory(store.Options{
 		WriteThrough: spill,
@@ -213,6 +232,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	previewer := newPreviewer(previews, clock, cfg.Preview)
 	metrics.RegisterPreview(previewer)
 
+	forget, release := channelForgets(segments, slates, health, previews, previewer)
 	channels := hub.New(hub.Options{
 		Config: cfg,
 		Clock:  clock,
@@ -236,16 +256,8 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		// says a channel is ingesting is what that channel's own sources say
 		// they are (#166).
 		Describe: channel.DescribeInputs,
-		// A channel a reapply removes or no longer admits leaves the health
-		// store and the preview table with its pipeline, so readiness, the
-		// scrape and /api/streams stop reading a channel that is not there
-		// (#572).
-		Forget: func(id api.ChannelID) {
-			health.Forget(id)
-			previews.Forget(id)
-			previewer.Forget(id)
-			segments.Forget(id)
-		},
+		Forget:   forget,
+		Release:  release,
 		Trace: func(event hub.TraceEvent) {
 			// A channel that has failed terminally is the one trace an operator
 			// must not have to find between two heartbeats, so it is the one
@@ -336,6 +348,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		Store:           configs,
 		Document:        document,
 		DocumentRefusal: documentRefusal,
+		Sources:         sources, // the reload's chain, for the dry run (#778)
 		Channels:        channels,
 		Health:          health,
 		Preview:         previewer,
@@ -352,6 +365,9 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		Reconcile: controlReconcile(shutdown, channels, logger, cfg.Node, configs),
 		// The same function the reload runs, for Reconcile's reason (#450).
 		Resolve: resolve,
+		// Judged as reconcileGeneration judges it, and held with the generation
+		// it judged (#775).
+		WindowFit: windowFit(cfg.Node),
 	})
 
 	origin, err := newOrigin(segments, events, clock, configs, slates, metrics, logger)
@@ -415,13 +431,19 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	}
 
 	// Channels start after the listeners are bound, so a port conflict fails the
-	// run before any pipeline exists to unwind.
-	channels.Start(channelCtx)
+	// run before any pipeline exists to unwind. A start a SIGTERM or SIGINT has
+	// already ended starts none (#772): the loop drains what exists.
+	select {
+	case <-start.stopped:
+	default:
+		channels.Start(channelCtx)
+	}
 
 	served := make(chan error, 1)
 	go func() { served <- listeners.Serve() }()
 
-	return supervise(supervision{
+	reloadOwed, interrupted := start.end()
+	return supervise(signals, supervision{
 		logger:     logger,
 		clock:      clock,
 		flags:      flags,
@@ -436,7 +458,94 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		cmafIngest: cmafIngest,
 		resolve:    resolve,
 		shutdown:   shutdown,
+
+		reloadOwed:  reloadOwed,
+		interrupted: interrupted,
 	})
+}
+
+// startWatch reads the signals while the node starts, so none of them reaches
+// Go's default (#772). It acts on none of them but one: a SIGTERM or SIGINT fails
+// readiness at once, so a start that was told to stop never answers ready. The
+// rest waits for the loop, which acts on what arrived here once it runs: a SIGHUP
+// is its first reapply, which re-reads the file the sender just wrote, and a
+// SIGTERM or SIGINT is a drain of whatever the start got to.
+type startWatch struct {
+	stopped chan struct{} // closed at the first SIGTERM or SIGINT
+	signal  os.Signal     // that signal, read once stopped is closed or done is
+	reload  bool          // a SIGHUP arrived, read once done is closed
+	quit    chan struct{}
+	done    chan struct{}
+	once    sync.Once
+}
+
+func watchStart(signals <-chan os.Signal, readiness *monitor.Readiness) *startWatch {
+	w := &startWatch{stopped: make(chan struct{}), quit: make(chan struct{}), done: make(chan struct{})}
+	go func() {
+		defer close(w.done)
+		for {
+			select {
+			case <-w.quit:
+				return
+			case sig := <-signals:
+				switch {
+				case sig == syscall.SIGHUP:
+					w.reload = true
+				case w.signal == nil:
+					w.signal = sig
+					readiness.BeginDrain()
+					close(w.stopped)
+				}
+			}
+		}
+	}()
+	return w
+}
+
+// end stops the watch and says what arrived during it. Signals after it stay in
+// the channel for the loop.
+func (w *startWatch) end() (reload bool, stopped os.Signal) {
+	w.once.Do(func() { close(w.quit) })
+	<-w.done
+	return w.reload, w.signal
+}
+
+// reclaim runs reclaimSegDir and reports whether the start ends there, because a
+// SIGTERM or SIGINT arrived before the reclaim finished. The reclaim takes no
+// context: it is one call into the tier, and a sweep cut between two unlinks is
+// what a node killed at that moment leaves, which the next start's reclaim
+// already settles. So it is waited out for at most drainTimeout, the deadline a
+// drain would have had, counted from when the wait sees the signal: the signal
+// itself, if the reclaim was running, or the reclaim's start, if the signal came
+// during the load before it. Past it the process exits without the reclaim, as
+// an orchestrator's SIGKILL at that deadline would have made it.
+func (w *startWatch) reclaim(logger *slog.Logger, tier store.WriteThrough, cfg *config.Config) bool {
+	reclaimed := make(chan struct{})
+	go func() {
+		defer close(reclaimed)
+		reclaimSegDir(logger, tier, cfg)
+	}()
+	select {
+	case <-reclaimed:
+	case <-w.stopped:
+		deadline := cfg.Listeners.DrainTimeout.Duration()
+		select {
+		case <-reclaimed:
+		case <-time.After(deadline):
+			logger.Warn("the start was interrupted while it reclaimed the spill directory, which did not "+
+				"finish inside the drain deadline; exiting without it, and the next start reclaims again",
+				"signal", w.signal.String(), "deadline", deadline.String(), "segdir", cfg.Node.SegDir)
+			return true
+		}
+	}
+	select {
+	case <-w.stopped:
+		logger.Info("the start was interrupted before anything was serving; nothing to drain, exiting",
+			"signal", w.signal.String())
+		return true
+	default:
+		return false
+	}
 }
 
 // logTimeline follows the event log and writes what a channel records to the
@@ -515,6 +624,13 @@ type supervision struct {
 	// signal, and every reconcile is cut at it (#577). Nil, as in the shutdown
 	// fixtures, is a drain bounded by its own deadline alone.
 	shutdown *shutdownDeadline
+
+	// reloadOwed and interrupted are what arrived while the node started
+	// (startWatch, #772): a SIGHUP the loop answers with its first reapply, and
+	// the SIGTERM or SIGINT that ends the start in a drain. Zero, as in the
+	// fixtures, is a start nobody signalled.
+	reloadOwed  bool
+	interrupted os.Signal
 }
 
 // supervise is the signal loop: SIGHUP reapplies, SIGTERM and SIGINT drain.
@@ -526,10 +642,9 @@ type supervision struct {
 // the control API's mutating routes, which write the same file atomically and
 // then run the same converge this loop does. Neither is a watcher, and both end
 // at the document on disk.
-func supervise(s supervision) error {
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT)
-	defer signal.Stop(signals)
+//
+// signals is the channel serve took at its top (#772), and not one taken here.
+func supervise(signals <-chan os.Signal, s supervision) error {
 	return s.loop(signals)
 }
 
@@ -553,6 +668,14 @@ func (s supervision) loop(signals <-chan os.Signal) error {
 			s.reapply()
 		}()
 		return done
+	}
+
+	if s.interrupted != nil {
+		s.logger.Info("the start was interrupted; draining what it had started", "signal", s.interrupted.String())
+		return s.drain(signals)
+	}
+	if s.reloadOwed {
+		reapplying = reapply()
 	}
 
 	for {
@@ -579,7 +702,7 @@ func (s supervision) loop(signals <-chan os.Signal) error {
 			// A reapply still running is not waited for: the drain already
 			// waited for the lock it holds as long as the deadline allowed, and
 			// the hub it would reconcile is closed (#577).
-			return s.drain()
+			return s.drain(signals)
 		}
 	}
 }
@@ -651,11 +774,18 @@ func (s supervision) reload(adopt func(*config.Document, error)) (warnings []con
 	return nil, nil
 }
 
-// logUnchangedButBroken logs, once each, the references a generation applied
-// with although they cannot be read: left unchanged by the edit, gone bad on
-// disk since (#648). Each names its field and never a value.
+// logUnchangedButBroken logs, once each, what a generation was applied with
+// although a start would refuse it: a reference left unchanged by the edit and
+// gone bad on disk since (#648), or an eRTMP routing pair two unchanged
+// references were rotated into (#733). Each names its field and never a value.
+// An input whose session the generation ends for a rotated key is logged under
+// its own line (monitor.KeyRotated, #781).
 func logUnchangedButBroken(logger *slog.Logger, warnings []config.FieldError, generation uint64) {
 	for _, warning := range warnings {
+		if warning.Msg == monitor.KeyRotated {
+			logger.Warn(monitor.KeyRotated, "path", warning.Path, "generation", generation)
+			continue
+		}
 		logger.Warn(monitor.UnreadableUnchangedSecret,
 			"path", warning.Path, "problem", warning.Msg, "generation", generation)
 	}
@@ -738,6 +868,7 @@ func reconcileGeneration(
 	next *config.Config, generation uint64,
 ) []hub.ReconcileStep {
 	warnIfTheWindowDoesNotFit(logger.With("generation", generation), running, next)
+	warnExposed(logger.With("generation", generation), unfilteredInputs(next))
 
 	ctx, cancel := shutdown.bound(ctx, next.Listeners.DrainTimeout.Duration())
 	defer cancel()
@@ -749,7 +880,11 @@ func reconcileGeneration(
 	// "changed" count over both would make the property invisible in the one
 	// line most reapplies are read from.
 	var rebuilt, updated, untouched int
+	var unfinished []string
 	for _, step := range plan {
+		if step.Unfinished {
+			unfinished = append(unfinished, string(step.Channel))
+		}
 		switch step.Action {
 		case hub.ReconcileUnchanged:
 			untouched++
@@ -759,8 +894,14 @@ func reconcileGeneration(
 			rebuilt++
 		}
 	}
-	logger.Info("channels reconciled",
-		"channels", len(plan), "rebuilt", rebuilt, "updated", updated, "untouched", untouched)
+	attrs := []any{"channels", len(plan), "rebuilt", rebuilt, "updated", updated, "untouched", untouched}
+	if len(unfinished) > 0 {
+		// The channels whose old pipeline the deadline left running, which the
+		// node keeps waiting for (hub.UnfinishedStop, #771). Only when there are
+		// any: the line most reapplies are read from stays as it was.
+		attrs = append(attrs, "did_not_finish_stopping", strings.Join(unfinished, ","))
+	}
+	logger.Info("channels reconciled", attrs...)
 	return plan
 }
 
@@ -799,7 +940,11 @@ const (
 //
 // The two outcomes — finished, or ran out of time — are logged apart, because a
 // process that exits the same way in both cases has told an operator nothing.
-func (s supervision) drain() error {
+//
+// signals is the loop's, read here for the drain's length so a SIGHUP that
+// arrives during it is refused with a line rather than lost (#772). Nil, as in
+// the shutdown fixtures, is a drain nobody signals.
+func (s supervision) drain(signals <-chan os.Signal) error {
 	cfg, _ := s.configs.Current()
 	deadline := cfg.Listeners.DrainTimeout.Duration()
 	begun := s.clock.Now()
@@ -809,6 +954,7 @@ func (s supervision) drain() error {
 
 	ctx, cancel := s.shutdown.begin(deadline)
 	defer cancel()
+	defer s.refuseReloads(ctx, signals)()
 
 	// Every phase runs, whatever the one before it did with the deadline. A phase
 	// that overran leaves the next one nothing, and it then gives up immediately
@@ -885,6 +1031,36 @@ func (s supervision) drain() error {
 		s.logger.Info("drained", "elapsed", s.clock.Since(begun).String())
 	}
 	return errors.Join(err, served)
+}
+
+// refuseReloads reads signals while the drain runs (#772). A SIGHUP goes to the
+// reapply, whose Transactions.Reload refuses it on a draining node with #606's
+// line, so the refusal is the one sentence a queued reload already gets; a
+// second SIGTERM or SIGINT is the drain already under way. The stop it returns
+// waits for a refusal in flight, which takes the transaction lock: no longer than
+// ctx, because a holder still stuck when the deadline passed keeps that lock.
+func (s supervision) refuseReloads(ctx context.Context, signals <-chan os.Signal) (stop func()) {
+	quit, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-quit:
+				return
+			case sig := <-signals:
+				if sig == syscall.SIGHUP && s.control != nil {
+					s.reapply()
+				}
+			}
+		}
+	}()
+	return func() {
+		close(quit)
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	}
 }
 
 // shutdownDeadline is the one deadline a SIGTERM gives the whole shutdown
@@ -1124,6 +1300,115 @@ func warnIfHAConfigured(logger *slog.Logger, cfg *config.Config) {
 		"lease_ttl", cfg.Node.Postgres.LeaseTTL.String())
 }
 
+// exposure is one socket a document leaves open off loopback, as the startup
+// WARN line that says so: what anyone who reaches address can do, and the
+// field that closes it. Each rule that finds one returns a list of these, and
+// warnExposed prints them all in one shape, so an operator greps one form for
+// every way a node is reachable (#826, #732). Off loopback is
+// ListenerConfig.Loopback's reading, the one #509 and #364 refuse by.
+//
+// These are warnings and not refusals: a contribution network the operator
+// controls is a deployment the document cannot see.
+type exposure struct {
+	field, address, says string
+}
+
+func warnExposed(logger *slog.Logger, exposures ...[]exposure) {
+	for _, list := range exposures {
+		for _, e := range list {
+			logger.Warn(e.says, "field", e.field, "address", e.address)
+		}
+	}
+}
+
+// unfilteredInputs is every unicast udp or rtp input bound off loopback with no
+// allowSources (#826 (c)). A unicast port takes a datagram from anyone who can
+// reach it, and a second sender puts the channel on slate or puts its own
+// picture on it (#732 item 4, #737). A multicast group is left out: it is
+// reached by joining.
+//
+// It runs at startup and again on every reapply, beside the window warning and
+// for its reason (#576): a reload or a transaction can add an input, and a
+// startup check alone would never see it.
+func unfilteredInputs(cfg *config.Config) []exposure {
+	var out []exposure
+	for _, id := range cfg.ChannelIDs() {
+		channel := cfg.Channels[id]
+		for _, name := range channel.InputNames() {
+			address := channel.Inputs[name].Address
+			if address.Transport != ingest.TransportUDP && address.Transport != ingest.TransportRTP {
+				continue
+			}
+			ip := net.ParseIP(address.Host)
+			if (ip != nil && ip.IsMulticast()) || len(address.AllowSources) > 0 ||
+				(config.ListenerConfig{Host: address.Host}).Loopback() {
+				continue
+			}
+			out = append(out, exposure{
+				field:   fmt.Sprintf("channels.%s.inputs.%s.address.allowSources", id, name),
+				address: net.JoinHostPort(address.Host, strconv.Itoa(address.Port)),
+				says:    "anyone who can reach this unicast input's port can feed its channel: no allowSources names its senders",
+			})
+		}
+	}
+	return out
+}
+
+// plaintextDoors is the eRTMP door, and the CMAF-Ingest door in bearer or basic
+// mode, bound off loopback with no tls (#826 (e)): the stream key or the
+// credential crosses the network readable, to anyone on the path. SRT is not
+// here: its passphrase keys the handshake and never crosses the wire.
+func plaintextDoors(cfg *config.Config) []exposure {
+	var out []exposure
+	if door := cfg.Listeners.RTMP; door != nil && door.TLS == nil && !door.Loopback() {
+		out = append(out, exposure{
+			field:   "listeners.rtmp.tls",
+			address: door.Address(),
+			says:    "this door's stream keys cross the network readable: it has no tls",
+		})
+	}
+	if door := cfg.Listeners.CMAFIngest; door != nil && door.TLS == nil && !door.Loopback() &&
+		door.Auth.Mode != config.IngestAuthNone {
+		out = append(out, exposure{
+			field:   "listeners.cmafIngest.tls",
+			address: door.Address(),
+			says:    "this door's credential crosses the network readable: it has no tls",
+		})
+	}
+	return out
+}
+
+// unboundedDoors is every contribution door bound off loopback with no
+// attemptsPerMinute (#774, decided on #732 (c)): one address may present keys
+// as fast as the door answers them, so nothing but the key's own randomness
+// stands between a guesser and the channel. Door limits are read at bind, so it
+// runs at startup only, beside plaintextDoors.
+func unboundedDoors(cfg *config.Config) []exposure {
+	var out []exposure
+	unbounded := func(name string, door config.IngestDoorConfig, tries string) {
+		if door.Loopback() || door.Limits.AttemptsPerMinute != 0 {
+			return
+		}
+		out = append(out, exposure{
+			field:   "listeners." + name + ".limits.attemptsPerMinute",
+			address: door.Address(),
+			says: "nothing bounds credential guessing on this door: attemptsPerMinute is 0, so one address " +
+				"may try " + tries,
+		})
+	}
+	if door := cfg.Listeners.SRT; door != nil {
+		unbounded("srt", door.IngestDoorConfig, "passphrases as fast as the door answers")
+	}
+	if door := cfg.Listeners.RTMP; door != nil {
+		unbounded("rtmp", door.IngestDoorConfig, "stream keys as fast as the door answers")
+	}
+	if door := cfg.Listeners.CMAFIngest; door != nil {
+		unbounded("cmafIngest", door.IngestDoorConfig, "credentials as fast as the door answers; "+
+			"a bound must be at least 2, since each track of a source is one attempt")
+	}
+	return out
+}
+
 // openSpill builds the disk tier when the node is configured for one, and
 // returns a nil store.WriteThrough when it is not.
 //
@@ -1317,23 +1602,51 @@ func reclaimSegDir(logger *slog.Logger, tier store.WriteThrough, cfg *config.Con
 // process started with. Judged against the next document's tier instead, a
 // RAM-only node that reloaded a segdir lost its RAM warning, and a raised quota
 // silenced the refusal warning the old quota still earned (#614).
-func warnIfTheWindowDoesNotFit(logger *slog.Logger, node config.NodeConfig, cfg *config.Config) {
+//
+// It returns what it logged as well, one finding per line in the shape a
+// transaction's warnings take, naming the field and never a value: the window
+// of a RAM-only channel, or the node's quota. The control plane holds them for
+// the running generation and the dry run answers them for a candidate (#775,
+// windowFit); the startup call only logs.
+func warnIfTheWindowDoesNotFit(logger *slog.Logger, node config.NodeConfig, cfg *config.Config) []config.FieldError {
 	if node.Spills() {
-		warnIfTheQuotaCannotHoldTheWindow(logger, node, cfg)
-		return
+		return warnIfTheQuotaCannotHoldTheWindow(logger, node, cfg)
 	}
+	var findings []config.FieldError
 	for _, id := range cfg.ChannelIDs() {
 		channel := cfg.Channels[id]
 		projected := channel.ProjectedWindowBytes()
 		if projected < ramOnlyWindowWarning {
 			continue
 		}
-		logger.Warn("this channel's window has to fit in RAM: no spill tier is open (node.segdir takes effect "+
-			"on restart), so the ring holds the whole window",
+		findings = append(findings, config.FieldError{Path: "channels." + string(id) + ".window", Msg: ramOnlyWindow})
+		logger.Warn(ramOnlyWindow,
 			"channel", string(id),
 			"window", channel.Window.String(),
 			"projected_bytes", projected,
 			"projected_mib", mebibytes(projected))
+	}
+	return findings
+}
+
+// ramOnlyWindow and quotaShortOfTheWindow are the two window-fit sentences, said
+// once for the WARN line and the held finding alike.
+const (
+	ramOnlyWindow = "this channel's window has to fit in RAM: no spill tier is open (node.segdir takes effect " +
+		"on restart), so the ring holds the whole window"
+	quotaShortOfTheWindow = "the spill quota is smaller than the window it has to hold: " +
+		"packs will be refused and advertised positions will 404 inside the window"
+)
+
+// windowFit is the control plane's WindowFit: warnIfTheWindowDoesNotFit's
+// findings for a generation, judged against running, the node settings this
+// process started with, for reconcileGeneration's reason (#614). It logs nothing:
+// an applied generation's lines are reconcileGeneration's, and a dry run applies
+// nothing (#775).
+func windowFit(running config.NodeConfig) func(*config.Config) []config.FieldError {
+	silent := slog.New(slog.DiscardHandler)
+	return func(next *config.Config) []config.FieldError {
+		return warnIfTheWindowDoesNotFit(silent, running, next)
 	}
 }
 
@@ -1362,7 +1675,9 @@ func warnIfTheWindowDoesNotFit(logger *slog.Logger, node config.NodeConfig, cfg 
 // The projection is summed across channels, because the quota is node-wide: two
 // channels each comfortably inside it can still be over it together, which is
 // the case a per-channel check would miss entirely.
-func warnIfTheQuotaCannotHoldTheWindow(logger *slog.Logger, node config.NodeConfig, cfg *config.Config) {
+func warnIfTheQuotaCannotHoldTheWindow(
+	logger *slog.Logger, node config.NodeConfig, cfg *config.Config,
+) []config.FieldError {
 	var projected int64
 	unknown := 0
 	for _, id := range cfg.ChannelIDs() {
@@ -1378,10 +1693,9 @@ func warnIfTheQuotaCannotHoldTheWindow(logger *slog.Logger, node config.NodeConf
 
 	quota := node.SegDirQuota.Int64()
 	if projected <= quota {
-		return
+		return nil
 	}
-	logger.Warn("the spill quota is smaller than the window it has to hold: "+
-		"packs will be refused and advertised positions will 404 inside the window",
+	logger.Warn(quotaShortOfTheWindow,
 		"segdir", node.SegDir,
 		"quota", node.SegDirQuota.String(),
 		"projected_bytes", projected,
@@ -1390,6 +1704,7 @@ func warnIfTheQuotaCannotHoldTheWindow(logger *slog.Logger, node config.NodeConf
 		"channels", len(cfg.Channels),
 		"channels_with_no_declared_tracks", unknown,
 		"series_to_watch", "fluxpackr_spill_packs_refused_total")
+	return []config.FieldError{{Path: "node.segdirQuota", Msg: quotaShortOfTheWindow}}
 }
 
 // mebibytes rounds a projection up to whole MiB for a log line. config.Bytes's
@@ -1528,7 +1843,7 @@ func cmafIngestCredential(listeners config.ListenersConfig) ([]byte, error) {
 	if door == nil || door.Auth.CredentialRef == nil {
 		return nil, nil
 	}
-	credential, err := config.ResolveNonEmptySecret(*door.Auth.CredentialRef)
+	credential, err := resolveDoorSecret(*door.Auth.CredentialRef, "credential")
 	if err != nil {
 		return nil, fmt.Errorf("listeners.cmafIngest.auth.credentialRef: %w", err)
 	}
@@ -1677,9 +1992,6 @@ type secretUse struct {
 	// generations' uses at one field with equal identities are the same
 	// reference, unchanged (#648).
 	identity string
-	// atStart is whether a start on this generation reads it. An eRTMP key on
-	// a document with no RTMP door is the one that is not: no door, no key.
-	atStart bool
 	// named is whether resolve's error already names the field (a TLS pair's
 	// names .cert, .keyRef or the block itself).
 	named   bool
@@ -1687,6 +1999,14 @@ type secretUse struct {
 
 	srt  *ingest.SRTRoute // an SRT input's key, installed in the srt keyring
 	rtmp *ingest.ERTMPKey // an eRTMP route; Key is filled from resolve
+}
+
+// declared is how this generation declares an eRTMP route: the input and where
+// its key comes from (field names both), the reference, and the app. Two
+// generations that declare one route the same read its key from the same place
+// onto the same app (#733).
+func (u secretUse) declared() string {
+	return u.field + "\x00" + u.identity + "\x00" + u.rtmp.App
 }
 
 // restartOnly is whether the value is read once, at start, and held until a
@@ -1703,9 +2023,7 @@ func (u secretUse) refusal(err error) error {
 	return fmt.Errorf("%s: %w", u.field, err)
 }
 
-// secretUses is every #SecretRef a start on cfg reads, in a stable order, and
-// the eRTMP keys on a document with no RTMP door, which a start does not read
-// (atStart false) and a door bound at start still serves until a restart.
+// secretUses is every #SecretRef a start on cfg reads, in a stable order.
 //
 // The positions are held against the schema's own list by
 // TestEverySecretAStartReadsIsReadByALiveGeneration.
@@ -1724,7 +2042,7 @@ func secretUses(cfg *config.Config) []secretUse {
 				route := ingest.SRTRoute{Channel: string(id), Input: name}
 				uses = append(uses, secretUse{
 					field:    fmt.Sprintf("channels.%s.inputs.%s.address.passphraseRef", id, name),
-					identity: ref.String(), atStart: true, srt: &route,
+					identity: ref.String(), srt: &route,
 					resolve: func() ([]byte, error) { return resolveSRTPassphrase(*ref) },
 				})
 			case ingest.TransportERTMP:
@@ -1737,7 +2055,7 @@ func secretUses(cfg *config.Config) []secretUse {
 					path = "listeners.rtmp.streamKeyRef"
 				}
 				route := ingest.ERTMPKey{Channel: id, Input: name, App: address.App}
-				use := secretUse{field: field, path: path, fallback: input, atStart: cfg.Listeners.RTMP != nil,
+				use := secretUse{field: field, path: path, fallback: input,
 					rtmp: &route}
 				if ref == nil {
 					use.resolve = func() ([]byte, error) {
@@ -1747,8 +2065,9 @@ func secretUses(cfg *config.Config) []secretUse {
 				} else {
 					// An empty key is reported with the unreadable ones (#490): it
 					// can never match, since the door refuses an empty presented key.
+					// A short one is too: it can be guessed (#774).
 					use.identity = ref.String()
-					use.resolve = func() ([]byte, error) { return config.ResolveNonEmptySecret(*ref) }
+					use.resolve = func() ([]byte, error) { return resolveDoorSecret(*ref, "stream key") }
 				}
 				uses = append(uses, use)
 			}
@@ -1758,18 +2077,18 @@ func secretUses(cfg *config.Config) []secretUse {
 	l := cfg.Listeners
 	if l.SRT != nil && l.SRT.PassphraseRef != nil {
 		uses = append(uses, secretUse{field: "listeners.srt.passphraseRef", identity: l.SRT.PassphraseRef.String(),
-			atStart: true, named: true, resolve: func() ([]byte, error) { return srtDoorPassphrase(cfg) }})
+			named: true, resolve: func() ([]byte, error) { return srtDoorPassphrase(cfg) }})
 	}
 	if l.CMAFIngest != nil && l.CMAFIngest.Auth.CredentialRef != nil {
 		uses = append(uses, secretUse{field: "listeners.cmafIngest.auth.credentialRef",
-			identity: l.CMAFIngest.Auth.CredentialRef.String(), atStart: true, named: true,
+			identity: l.CMAFIngest.Auth.CredentialRef.String(), named: true,
 			resolve: func() ([]byte, error) { return cmafIngestCredential(l) }})
 	}
 	// The control token, as monitor.NewAuth reads it in bearer mode.
 	if auth := l.Control.Auth; auth != nil && auth.Mode == config.AuthModeBearer && auth.TokenRef != nil {
 		ref := auth.TokenRef
 		uses = append(uses, secretUse{field: "listeners.control.auth.tokenRef", identity: ref.String(),
-			atStart: true, resolve: func() ([]byte, error) { return config.ResolveNonEmptySecret(*ref) }})
+			resolve: func() ([]byte, error) { return config.ResolveNonEmptySecret(*ref) }})
 	}
 	// Every static TLS pair, loaded by the function terminationConfig binds
 	// with (output.StaticKeyPair): the certificate read, the key resolved, the
@@ -1796,7 +2115,7 @@ func secretUses(cfg *config.Config) []secretUse {
 		if block.KeyRef != nil {
 			identity += ", keyRef " + block.KeyRef.String()
 		}
-		uses = append(uses, secretUse{field: at, identity: identity, atStart: true, named: true,
+		uses = append(uses, secretUse{field: at, identity: identity, named: true,
 			resolve: func() ([]byte, error) {
 				pair, err := output.StaticKeyPair(at, block)
 				return bytes.Join(pair.Certificate, nil), err
@@ -1807,12 +2126,10 @@ func secretUses(cfg *config.Config) []secretUse {
 
 // generationSecrets is what a generation installs from outside the document,
 // read once: the SRT input keys and the eRTMP routing pairs the keyrings
-// install, and the eRTMP failures on a document with no RTMP door, which only
-// the installer logs.
+// install.
 type generationSecrets struct {
-	srt     map[ingest.SRTRoute][]byte
-	rtmp    []ingest.ERTMPKey
-	rtmpErr error
+	srt  map[ingest.SRTRoute][]byte
+	rtmp []ingest.ERTMPKey
 
 	// restart is each restart-only reference the generation declares as the
 	// node started with it, whose value it now reads differently: rotated
@@ -1839,7 +2156,7 @@ func startedSecrets(cfg *config.Config) map[string]startedSecret {
 			continue
 		}
 		if value, err := use.resolve(); err == nil {
-			started[use.field] = startedSecret{identity: use.identity, digest: sha256.Sum256(value)}
+			started[use.field] = startedSecret{identity: use.identity, digest: secretDigest(value)}
 		}
 	}
 	return started
@@ -1877,31 +2194,21 @@ func startedSecrets(cfg *config.Config) map[string]startedSecret {
 func startupSecrets(next, applied *config.Config, started map[string]startedSecret,
 	srtHeld map[ingest.SRTRoute][]byte, rtmpHeld []ingest.ERTMPKey) (generationSecrets, []config.FieldError, error) {
 	was := map[string]string{}
+	wasRoute := map[string]bool{} // each eRTMP route as applied declared it
 	if applied != nil {
 		for _, use := range secretUses(applied) {
-			if use.atStart {
-				was[use.field] = use.identity
+			was[use.field] = use.identity
+			if use.rtmp != nil {
+				wasRoute[use.declared()] = true
 			}
 		}
 	}
 	secrets := generationSecrets{srt: map[ingest.SRTRoute][]byte{}}
 	var warnings []config.FieldError
 	fallbacks := map[string][]string{} // a warning's path, to the inputs falling back to it
-	var rtmpProblems []error
+	var unchanged []bool               // per secrets.rtmp entry, whether applied declared it so
 	for _, use := range secretUses(next) {
 		value, err := use.resolve()
-		if err != nil && !use.atStart {
-			// An eRTMP key on a generation that drops listeners.rtmp, while the
-			// door bound at start still serves: no start reads it, so nothing
-			// refuses it, and like an unchanged key it keeps the value the node
-			// holds (#648). The installer logs the failure.
-			rtmpProblems = append(rtmpProblems, use.refusal(err))
-			held, holds := heldValue(use, srtHeld, rtmpHeld)
-			if !holds {
-				continue
-			}
-			value, err = held, nil
-		}
 		if err != nil {
 			identity, declared := was[use.field]
 			if !declared || identity != use.identity || use.identity == "" {
@@ -1930,7 +2237,7 @@ func startupSecrets(next, applied *config.Config, started map[string]startedSecr
 			}
 			value = held
 		}
-		if at, ok := started[use.field]; ok && at.identity == use.identity && at.digest != sha256.Sum256(value) {
+		if at, ok := started[use.field]; ok && at.identity == use.identity && at.digest != secretDigest(value) {
 			secrets.restart = append(secrets.restart, use.field)
 		}
 		switch {
@@ -1940,14 +2247,32 @@ func startupSecrets(next, applied *config.Config, started map[string]startedSecr
 			key := *use.rtmp
 			key.Key = value
 			secrets.rtmp = append(secrets.rtmp, key)
+			unchanged = append(unchanged, wasRoute[use.declared()])
 		}
+	}
+	// Two inputs one publish matches (#733): refused when the edit made the
+	// pair, by adding either input, moving its app or changing the reference
+	// its key is read from; a warning when both are as applied declared them,
+	// so the pair is applied's own or a value rotated behind them.
+	var refused []config.FieldError
+	for _, pair := range ertmpCollisions(secrets.rtmp) {
+		if unchanged[pair.first] && unchanged[pair.second] {
+			warning := pair.refusal(secrets.rtmp)
+			warning.Msg += "; neither input's app nor the reference its key is read from changed since the " +
+				"applied generation, so the edit is accepted, but the next start will refuse it"
+			warnings = append(warnings, warning)
+			continue
+		}
+		refused = append(refused, pair.refusal(secrets.rtmp))
+	}
+	if len(refused) > 0 {
+		return generationSecrets{}, nil, &config.Error{Fields: refused}
 	}
 	for i, warning := range warnings {
 		if inputs := fallbacks[warning.Path]; len(inputs) > 0 {
 			warnings[i].Msg += "; the inputs that fall back to it: " + strings.Join(inputs, ", ")
 		}
 	}
-	secrets.rtmpErr = errors.Join(rtmpProblems...)
 	return secrets, warnings, nil
 }
 
@@ -1986,8 +2311,30 @@ func resolveSRTPassphrase(ref config.SecretRef) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(value) < 10 || len(value) > 79 {
+	if len(value) < doorSecretFloor || len(value) > 79 {
 		return nil, fmt.Errorf("the reference %s resolves to a passphrase outside SRT's 10 to 79 bytes", ref)
+	}
+	return value, nil
+}
+
+// doorSecretFloor is the fewest bytes a contribution door's secret may have:
+// SRT's own floor, so the three doors share one number (#774, decided on #732).
+const doorSecretFloor = 10
+
+// resolveDoorSecret reads an eRTMP stream key, an input's or the door's, or the
+// CMAF-Ingest credential (in basic mode the whole "user:password", which is what
+// the door compares), and refuses one shorter than doorSecretFloor: the door
+// answers a wrong guess as fast as it can be sent, and with no
+// attemptsPerMinute nothing bounds how many are (#774). what names the kind of
+// secret. The refusal names the reference and the floor, never the value or its
+// length (OPS-5), in resolveSRTPassphrase's shape.
+func resolveDoorSecret(ref config.SecretRef, what string) ([]byte, error) {
+	value, err := config.ResolveNonEmptySecret(ref)
+	if err != nil {
+		return nil, err
+	}
+	if len(value) < doorSecretFloor {
+		return nil, fmt.Errorf("the reference %s resolves to a %s shorter than %d bytes", ref, what, doorSecretFloor)
 	}
 	return value, nil
 }
@@ -2024,11 +2371,15 @@ type srtKeyring struct {
 	bound *config.ListenerConfig
 }
 
-// install makes keys the node's, beside the keyring's door. keys is not
-// written again by anyone once it is passed here.
+// install makes keys the node's, beside the keyring's door, and ends each live
+// session the door admitted with a key the route no longer takes (#781). keys
+// is not written again by anyone once it is passed here.
 func (k *srtKeyring) install(keys map[ingest.SRTRoute][]byte) {
 	k.keys.Store(&keys)
 	ingest.InstallSRT(&ingest.SRTSettings{Door: k.door, Passphrases: keys})
+	if k.door != nil {
+		k.door.CloseRotated()
+	}
 }
 
 // held is the keys last installed, or nil before the first install. The map is
@@ -2120,7 +2471,9 @@ func srtRouteDeclaration(configs *config.Store) func(string, string) ingest.Rout
 // door is the one whose source POSTs a whole segment at line rate. SRT and
 // Enhanced RTMP stream: no read delivers a segment at once, so a segment's burst
 // there would only loosen the bound, and they pass nil, the limiter's one
-// second.
+// second. A source those doors cut reconnects with a full bucket, so that second
+// is coupled to the branch's redialDelay, which must not be shorter (#793,
+// ingest.Limits.Burst).
 func doorLimits(limits config.DoorLimits, burst *ingest.Burst) ingest.Limits {
 	return ingest.Limits{
 		Connections:       limits.Connections,
@@ -2138,9 +2491,19 @@ func doorLimits(limits config.DoorLimits, burst *ingest.Burst) ingest.Limits {
 // A segment because a contribution feed is paced in segments: a CMAF-Ingest
 // encoder POSTs one whole, at line rate, and a bucket of one second refused a
 // 2 s segment that was well inside its average rate. The longest in the
-// document because one Burst serves the whole door, and the longest is the
-// tightest bound that never refuses a compliant encoder. The floor keeps the capacity every budget had
-// before this, for a document of sub-second grids or of none.
+// document because one Burst serves the whole door. Since #492 the door picks
+// a source's budget after routing, so it could key a burst per route; it keeps
+// one because one per door is simple, and because a longer burst lets a
+// compliant encoder ride out a network pause: replaying a 2 s channel's encoder
+// through a 3 s pause (#731 item 2), the smallest bytesPerSecond that never cut
+// it over the replay was 0.81x its stream rate on a 6 s burst and 1.70x on its
+// own 2 s. That is a short window's margin, not a setting: the average is the
+// rate either way. The
+// edge is a reload that removes the longest channel: settle's Set shrinks the
+// burst, and every open budget is clamped to it at once (ingest.Limits.Burst),
+// so an encoder catching up after a pause just then is held to the smaller
+// bucket. The floor keeps the capacity every budget had before this, for a
+// document of sub-second grids or of none.
 func ingestBurst(cfg *config.Config) time.Duration {
 	longest := time.Second
 	if cfg == nil {
@@ -2185,7 +2548,7 @@ func ertmpAccept(
 	if err != nil {
 		return nil, nil, err
 	}
-	keyring := &ertmpKeyring{logger: logger}
+	keyring := &ertmpKeyring{}
 	keyring.install(keys)
 
 	accept, err := ingest.NewERTMPDoor(ingest.ERTMPDoorOptions{
@@ -2227,40 +2590,72 @@ func ertmpAccept(
 // stream key — where an SRT route missing its key falls back to the door's and,
 // on a door with none, admits an unencrypted peer. And the table is consulted
 // only when a publish arrives, so a publisher already on air is not affected by
-// its key leaving. Keeping a removed or replaced key through the reconcile would
-// only let a rotated-out key publish for as long as the reconcile takes.
+// its route leaving; the reconcile ends it with its channel. One whose key is
+// replaced is ended by install (#781). Keeping a removed or replaced key through
+// the reconcile would only let a rotated-out key publish for as long as the
+// reconcile takes.
 type ertmpKeyring struct {
-	logger *slog.Logger
-	keys   atomic.Pointer[[]ingest.ERTMPKey]
+	keys atomic.Pointer[[]ingest.ERTMPKey]
 }
 
 // current is the door's Keys: the last table installed, with no reference read.
 func (k *ertmpKeyring) current() []ingest.ERTMPKey { return *k.keys.Load() }
 
-// install makes keys the door's table, in one swap.
-func (k *ertmpKeyring) install(keys []ingest.ERTMPKey) { k.keys.Store(&keys) }
+// install makes keys the door's table, in one swap, and ends each live publish
+// routed by a key its route no longer takes (#781).
+func (k *ertmpKeyring) install(keys []ingest.ERTMPKey) {
+	table := digested(keys)
+	k.keys.Store(&table)
+	ingest.CloseRotatedERTMP(table)
+}
 
-// installer takes the next generation's routing pairs and failures, as
-// startupSecrets read them, and returns the install that makes them the door's,
-// which the generation runs after its swap.
+// digested is keys with each key's digest computed here, once per installed
+// generation, so the door digests only the key a publish presents
+// (ERTMPKey.Digest, #777). It fills a copy, so a table the door may be reading
+// is never written, whoever else holds the slice.
+func digested(keys []ingest.ERTMPKey) []ingest.ERTMPKey {
+	table := make([]ingest.ERTMPKey, len(keys))
+	for i, key := range keys {
+		key.Digest = secretDigest(key.Key)
+		table[i] = key
+	}
+	return table
+}
+
+// rotatedSessions is a monitor.KeyRotated warning for each input whose live session
+// installing secrets will end (srtKeyring.install, ertmpKeyring.install). It is
+// read before the install, so a session that arrives or ends in between is
+// cut or spared by the install's own reading, and only this list can be off.
+// Either keyring may be nil.
+func rotatedSessions(srt *srtKeyring, rtmp *ertmpKeyring, secrets generationSecrets) []config.FieldError {
+	var cut []config.FieldError
+	say := func(channel api.ChannelID, input string) {
+		cut = append(cut, config.FieldError{Path: fmt.Sprintf("channels.%s.inputs.%s", channel, input), Msg: monitor.KeyRotated})
+	}
+	if srt != nil && srt.door != nil {
+		for _, route := range srt.door.Rotated(secrets.srt) {
+			say(api.ChannelID(route.Channel), route.Input)
+		}
+	}
+	if rtmp != nil {
+		for _, key := range ingest.RotatedERTMP(digested(secrets.rtmp)) {
+			say(key.Channel, key.Input)
+		}
+	}
+	return cut
+}
+
+// installer takes the next generation's routing pairs, as startupSecrets read
+// them, and returns the install that makes them the door's, which the
+// generation runs after its swap.
 //
 // A key that does not resolve has either refused the generation (the edit
-// added or changed it, on a document with an RTMP door, #608) or been replaced
-// in keys by the key this keyring holds for that route (#648). keys holds every
-// route but one whose key cannot be read and that this keyring holds none for:
-// that route is dropped, and its publishes are refused as matching no key. On a
-// document with an RTMP door such a key is also one of startupSecrets' warnings.
-// err is only for a generation that drops listeners.rtmp while this door, bound
-// at startup, still runs until a restart: a start on it would read no stream
-// key, so nothing refuses or warns about it, and the install logs each failure
-// once per applied generation.
-func (k *ertmpKeyring) installer(keys []ingest.ERTMPKey, err error) (install func()) {
+// added or changed it, #608), been replaced in keys by the key this keyring
+// holds for that route (#648), or, unchanged and held by no value here, been
+// warned about by startupSecrets and dropped: keys holds every route but that
+// one, and its publishes are refused as matching no key.
+func (k *ertmpKeyring) installer(keys []ingest.ERTMPKey) (install func()) {
 	return func() {
-		if err != nil {
-			k.logger.Error("an rtmp stream key could not be read; publishes routed by it keep the key the "+
-				"node last read, or are refused where it read none, until a generation that can read it is "+
-				"applied", "error", err)
-		}
 		k.install(keys)
 	}
 }
@@ -2291,6 +2686,13 @@ func resolveGeneration(
 	srt *srtKeyring, rtmp *ertmpKeyring, burst *ingest.Burst, level *slog.LevelVar, previewer *preview.Decoder,
 	configs *config.Store, started map[string]startedSecret,
 ) func(*config.Config) (install, settle func(), warnings []config.FieldError, restart []string, err error) {
+	// The generation the node started on and bound its doors from: serve builds
+	// this before anything can swap the store, as monitor's transaction takes
+	// its bound generation (#776).
+	var bound *config.Config
+	if configs != nil {
+		bound, _ = configs.Current()
+	}
 	return func(next *config.Config) (install, settle func(), warnings []config.FieldError, restart []string,
 		err error) {
 		// The generation the node runs: resolve runs before the swap, so the
@@ -2311,9 +2713,17 @@ func resolveGeneration(
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
+		warnings = append(warnings, rotatedSessions(srt, rtmp, secrets)...)
 		// The door this node bound, which a reload does not move (#615).
 		if srt != nil && srt.bound != nil {
 			if fields := config.InputsOnTheBoundSRTPort(*srt.bound, next); len(fields) > 0 {
+				return nil, nil, nil, nil, &config.Error{Fields: fields}
+			}
+		}
+		// And an input behind a door it did not bind, which a reload does not
+		// open (#776).
+		if bound != nil {
+			if fields := config.InputsBehindAnUnboundDoor(bound.Listeners, next); len(fields) > 0 {
 				return nil, nil, nil, nil, &config.Error{Fields: fields}
 			}
 		}
@@ -2323,7 +2733,7 @@ func resolveGeneration(
 		}
 		if rtmp != nil {
 			// before is the SRT install, or the no-op on a node without one.
-			before, installRTMP := install, rtmp.installer(secrets.rtmp, secrets.rtmpErr)
+			before, installRTMP := install, rtmp.installer(secrets.rtmp)
 			install = func() {
 				before()
 				installRTMP()
@@ -2372,11 +2782,11 @@ func resolveGeneration(
 // running node reads the same references through startupSecrets (#648).
 //
 // The walk is secretUses', over the config's own sorted accessors, so two runs
-// of one document produce the same list in the same order. It matters for
-// exactly one pathological case — two inputs declaring the same app and the
-// same key — where the winner would otherwise be whichever the map walk reached
-// first, and a routing decision that differed between restarts is worse than a
-// routing decision that is simply wrong.
+// of one document produce the same list in the same order. Two inputs that
+// declare the same app and resolve to the same key, which the door could route
+// only to the first, are refused (ertmpCollisions, #733): the loader refuses the
+// pair written as one reference, and this the pair written as two references
+// that hold one value.
 func ertmpKeys(cfg *config.Config) ([]ingest.ERTMPKey, error) {
 	if cfg == nil {
 		return nil, nil
@@ -2398,7 +2808,61 @@ func ertmpKeys(cfg *config.Config) ([]ingest.ERTMPKey, error) {
 		key.Key = value
 		keys = append(keys, key)
 	}
+	for _, pair := range ertmpCollisions(keys) {
+		problems = append(problems, &config.Error{Fields: []config.FieldError{pair.refusal(keys)}})
+	}
 	return keys, errors.Join(problems...)
+}
+
+// secretDigest is a secret's value as this node compares it with another, or
+// with itself as it read it before: SHA-256, which never leaves the process and
+// is never logged, so neither the value nor its length is ever said (#669,
+// #733). It is internal/ingest's CredentialDigest, the one the doors compare a
+// presented credential's with, because the eRTMP door hashes the presented key
+// inside internal/ingest, which cannot import this package: the digest
+// ertmpKeyring.install stores for each key is then the door's by construction
+// (#777).
+func secretDigest(value []byte) [sha256.Size]byte { return ingest.CredentialDigest(value) }
+
+// ertmpCollision is two eRTMP routes, by their positions in a door's table,
+// that one publish matches: one app, and keys whose digests are equal. The door
+// routes such a publish to first alone (internal/ingest's routeForKey), so
+// second is reached by nothing (#733). The loader refuses two inputs whose keys
+// are read from one reference; this is two references that hold one value.
+type ertmpCollision struct{ first, second int }
+
+// ertmpCollisions is every pair of keys one publish matches, each later route
+// paired with the first that holds its app and key.
+func ertmpCollisions(keys []ingest.ERTMPKey) []ertmpCollision {
+	type pair struct {
+		app    string
+		digest [sha256.Size]byte
+	}
+	firsts := map[pair]int{}
+	var out []ertmpCollision
+	for i, key := range keys {
+		at := pair{app: key.App, digest: secretDigest(key.Key)}
+		if first, ok := firsts[at]; ok {
+			out = append(out, ertmpCollision{first: first, second: i})
+			continue
+		}
+		firsts[at] = i
+	}
+	return out
+}
+
+// refusal is c as a refusal of the later input's app: naming both inputs and
+// the app, never the key.
+func (c ertmpCollision) refusal(keys []ingest.ERTMPKey) config.FieldError {
+	first, second := keys[c.first], keys[c.second]
+	winner := fmt.Sprintf("channels.%s.inputs.%s", first.Channel, first.Input)
+	loser := fmt.Sprintf("channels.%s.inputs.%s", second.Channel, second.Input)
+	return config.FieldError{
+		Path: loser + ".address.app",
+		Msg: fmt.Sprintf("%q is also the app of %s, and the two inputs' stream key references resolve to one "+
+			"value, so every publish to either reaches %s alone: give each its own app or its own streamKeyRef",
+			second.App, winner, winner),
+	}
 }
 
 // announceUnserved says, once, that nothing answers on a door that has no
@@ -2491,6 +2955,32 @@ func channelWindow(configs *config.Store) func(api.ChannelID) time.Duration {
 // namespaces. It is the store's 10 s partition floor, so a release lands at most
 // one partition after the window has passed the channel's last segment.
 const removedSweepCadence = 10 * time.Second
+
+// channelForgets is the hub's two hooks for what other packages hold under a
+// channel's id.
+//
+// forget is for a channel a reapply removes or no longer admits: it leaves the
+// health store and the preview table with its pipeline, so readiness, the
+// scrape and /api/streams stop reading a channel that is not there (#572); the
+// store marks it for release one window later (#568); and its slate generator
+// goes (#785). views are the health store, the preview cells and the decoder.
+//
+// release is for a channel that failed or stopped and stays configured: it
+// keeps its health series, preview and slate, which say why and are rebuilt by
+// the next miss anyway, and gives back its window, packs and quota share one
+// window later (#785).
+func channelForgets(
+	segments *store.Memory, slates *channel.Slates, views ...interface{ Forget(api.ChannelID) },
+) (forget, release func(api.ChannelID)) {
+	forget = func(id api.ChannelID) {
+		for _, view := range views {
+			view.Forget(id)
+		}
+		segments.Forget(id)
+		slates.Forget(id)
+	}
+	return forget, segments.Forget
+}
 
 // sweepRemovedChannels drives store.Memory.SweepRemoved until ctx ends (#568).
 func sweepRemovedChannels(ctx context.Context, clock timing.Scheduler, segments *store.Memory) {

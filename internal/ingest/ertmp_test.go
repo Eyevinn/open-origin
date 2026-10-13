@@ -222,7 +222,8 @@ func newERTMPRigWith(t *testing.T, o ertmpRigOptions) *ertmpRig {
 
 	accept, err := NewERTMPDoor(ERTMPDoorOptions{
 		Keys: func() []ERTMPKey {
-			return []ERTMPKey{{Channel: channel, Input: "main", App: o.app, Key: []byte(o.key)}}
+			return []ERTMPKey{{Channel: channel, Input: "main", App: o.app, Key: []byte(o.key),
+				Digest: CredentialDigest([]byte(o.key))}}
 		},
 		Limits:            o.limits,
 		IdleTimeout:       o.idleTimeout,
@@ -1316,7 +1317,8 @@ func TestAPanicInOneConnectionLeavesTheDoorAccepting(t *testing.T) {
 	var panicked, served atomic.Int64
 	door := &ertmpDoor{
 		keys: func() []ERTMPKey {
-			return []ERTMPKey{{Channel: "one", Input: "main", App: "live", Key: []byte("the-key")}}
+			return []ERTMPKey{{Channel: "one", Input: "main", App: "live", Key: []byte("the-key"),
+				Digest: CredentialDigest([]byte("the-key"))}}
 		},
 		limiter: limiter,
 		report:  refusals,
@@ -1381,7 +1383,8 @@ func TestTheDoorsConnectionBoundRefusesAndIsCountedByTheLimiter(t *testing.T) {
 	refusals := &ertmpRefusalCounter{}
 	accept, err := NewERTMPDoor(ERTMPDoorOptions{
 		Keys: func() []ERTMPKey {
-			return []ERTMPKey{{Channel: "one", Input: "main", App: "live", Key: []byte("the-key")}}
+			return []ERTMPKey{{Channel: "one", Input: "main", App: "live", Key: []byte("the-key"),
+				Digest: CredentialDigest([]byte("the-key"))}}
 		},
 		Limits: Limits{Connections: 1},
 		Clock:  timing.NewScriptedClock(epoch),

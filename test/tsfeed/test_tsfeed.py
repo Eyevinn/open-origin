@@ -81,7 +81,7 @@ class TSFeedTest(unittest.TestCase):
 
         # Positive ppm is a fast source clock, so the datagram leaves *sooner*:
         # the period is shorter by exactly that fraction. This is the sign
-        # convention the runbook's A16 rule and the drift lanes both read.
+        # convention the runbook's A16 rule reads.
         fast = tsfeed.send_period(50)
         slow = tsfeed.send_period(-50)
         self.assertLess(fast, nominal)

@@ -268,6 +268,9 @@ func (c *droppingConn) Close() error { c.closed = true; return nil }
 type countingReport struct {
 	dropped map[string]int
 	rates   int
+
+	// tracks is what DroppedOn was handed, per track (#768).
+	tracks map[api.TrackID]int
 }
 
 func (r *countingReport) Dropped(edge string, n int) {
@@ -275,6 +278,15 @@ func (r *countingReport) Dropped(edge string, n int) {
 		r.dropped = map[string]int{}
 	}
 	r.dropped[edge] += n
+}
+
+// DroppedOn records the track as well (#768).
+func (r *countingReport) DroppedOn(edge string, track api.TrackID, n int) {
+	r.Dropped(edge, n)
+	if r.tracks == nil {
+		r.tracks = map[api.TrackID]int{}
+	}
+	r.tracks[track] += n
 }
 
 func (r *countingReport) QueueDepth(string, int)                                              {}
@@ -807,7 +819,9 @@ func TestTheDoorsThreeBoundsEachRefuseAndAreCounted(t *testing.T) {
 func TestAPanicInTheStreamIDParserCostsOneConnectionAndTheDoorGoesOnAccepting(t *testing.T) {
 	var poison atomic.Bool
 	poison.Store(true)
-	rig := newSRTRig(t, nil, func(door *SRTDoor) {
+	// One connection at a time: a panic that leaked its limiter slot would
+	// close the door to the next connection until the node restarted (#780).
+	rig := newSRTRig(t, func(o *SRTDoorOptions) { o.Limits = Limits{Connections: 1} }, func(door *SRTDoor) {
 		door.parse = func(raw string) (SRTRoute, error) {
 			if poison.Load() {
 				panic("a defect in the streamid parser")
@@ -815,7 +829,7 @@ func TestAPanicInTheStreamIDParserCostsOneConnectionAndTheDoorGoesOnAccepting(t 
 			return parseStreamID(raw)
 		}
 	})
-	rig.register(t, "ladder/hi")
+	arriving := rig.register(t, "ladder/hi")
 
 	if conn, err := rig.dial("ladder/hi", ""); err == nil {
 		_ = conn.Close()
@@ -823,19 +837,102 @@ func TestAPanicInTheStreamIDParserCostsOneConnectionAndTheDoorGoesOnAccepting(t 
 	}
 
 	// The door is still accepting, which is the whole assertion: the same
-	// listener, the same socket, the next connection.
+	// listener, the same socket, the next connection, and its slot.
 	poison.Store(false)
 	conn, err := rig.dial("ladder/hi", "")
 	if err != nil {
-		t.Fatalf("the door stopped accepting after a contained panic: %v", err)
+		t.Fatalf("the door stopped admitting after a contained panic: %v", err)
 	}
 	_ = conn.Close()
+	select {
+	case taken := <-arriving:
+		_ = taken.conn.Close()
+		taken.held.Close()
+	case <-time.After(10 * time.Second):
+		t.Fatal("the connection after the panic was never routed")
+	}
 
 	select {
 	case err := <-rig.served:
 		t.Fatalf("Serve returned after a contained panic: %v", err)
 	default:
 	}
+}
+
+// statsPanicConn is a connection whose Stats panics, which is dialSRT's first
+// call on a connection it has just taken.
+type statsPanicConn struct{ srtCloseSignal }
+
+func (*statsPanicConn) Stats(*srt.Statistics) {
+	panic("a defect between taking a connection and the session owning it")
+}
+
+// TestAPanicAfterABranchTakesAnSRTConnectionReleasesItAndTheNextIsAdmitted is
+// #610 on SRT: the branch's guard recovers the panic further up, so only a
+// defer in dialSRT closes the connection and its door hold. Left open, the
+// reconnecting encoder is refused as a republish of the dead one.
+func TestAPanicAfterABranchTakesAnSRTConnectionReleasesItAndTheNextIsAdmitted(t *testing.T) {
+	rig := newSRTRig(t, func(o *SRTDoorOptions) { o.Limits = Limits{Connections: 2} })
+	restore := InstallSRT(&SRTSettings{Door: rig.door})
+	t.Cleanup(func() { InstallSRT(restore) })
+
+	b := newBranch(CompositeOptions{Channel: "ladder", Clock: rig.clock}, InputSpec{
+		Name:      "hi",
+		Address:   Address{Transport: TransportSRT, Mode: SRTModeListener, StreamID: "ladder/hi"},
+		Tracks:    []demux.TrackBinding{{ID: "v1080", Kind: demux.KindVideo}},
+		Timescale: SourceTimescale(TransportSRT),
+	}, nil, dialSRT)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	panicked := make(chan any, 1)
+	go func() {
+		defer func() { panicked <- recover() }()
+		_, _ = dialSRT(ctx, b)
+	}()
+
+	// What admit does for a connection it routes: hold it, make it the route's
+	// live one, queue it. The branch registers on its own goroutine.
+	held, err := rig.door.limiter.Admit("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := &statsPanicConn{srtCloseSignal{closed: make(chan struct{})}}
+	route := routeOf(b)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		rig.door.mu.Lock()
+		registration := rig.door.routes[route]
+		if registration != nil {
+			registration.live = held
+			registration.arriving <- srtConnection{conn: conn, peer: "127.0.0.1:1", held: held}
+		}
+		rig.door.mu.Unlock()
+		if registration != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the branch never registered its route")
+		}
+	}
+
+	if got := <-panicked; got == nil {
+		t.Fatal("dialSRT did not panic: the test's fake no longer reaches Stats")
+	}
+	select {
+	case <-conn.closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the connection a panicking dialSRT had taken was left open")
+	}
+	if held.open() {
+		t.Fatal("the door hold of the connection a panicking dialSRT had taken was left held")
+	}
+
+	// The same route, the same branch registration: a reconnecting encoder is
+	// admitted and not refused as a republish of the dead one.
+	peer, err := rig.dial("ladder/hi", "")
+	if err != nil {
+		t.Fatalf("the reconnecting encoder was refused after a contained panic: %v", err)
+	}
+	_ = peer.Close()
 }
 
 // TestAChannelStoppingRemovesItsRouteAndLeavesEveryOtherChannelConnected is the

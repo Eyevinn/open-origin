@@ -20,13 +20,17 @@ import (
 // read in a failure message.
 const theToken = "a-control-plane-bearer-token"
 
-// TestEveryControlRouteButHealthzIsGuarded is the point of this file.
+// TestEveryControlRouteButTheProbesIsGuarded is the point of this file.
 //
 // It walks the router's own route tree rather than naming paths, so a route
 // registered outside the guarded group fails here on the commit that adds it
 // rather than at the next audit. A hand-written list would say what its author
 // knew in September; the tree says what the binary does.
-func TestEveryControlRouteButHealthzIsGuarded(t *testing.T) {
+//
+// Two routes are exempt, each with its own rule: /healthz answers anyone, and
+// /readyz answers its status to anyone and keeps its reason behind the token
+// (#798; readyz_auth_test.go holds the rest of that rule).
+func TestEveryControlRouteButTheProbesIsGuarded(t *testing.T) {
 	handler, _ := guardedControl(t, io.Discard)
 
 	routes, err := testroutes.Of(handler)
@@ -50,6 +54,16 @@ func TestEveryControlRouteButHealthzIsGuarded(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Errorf("%s unauthenticated = %d, want %d: liveness must not need a credential",
 					route, response.Code, http.StatusOK)
+			}
+			continue
+		}
+		if route.Pattern == "/readyz" {
+			// This fixture admits no channel, so the node is not ready and has
+			// a reason to withhold.
+			if response.Code != http.StatusServiceUnavailable || response.Body.String() != "not ready\n" {
+				t.Errorf("%s unauthenticated = %d %q, want %d %q: a readiness probe needs no credential "+
+					"and is told the status and not the reason",
+					route, response.Code, response.Body.String(), http.StatusServiceUnavailable, "not ready\n")
 			}
 			continue
 		}
@@ -388,9 +402,10 @@ func TestNewAuthResolvesTheReferenceOnce(t *testing.T) {
 	}
 }
 
-// TestNewAuthRefusesAReferenceItCannotResolve. Every message names the
-// reference and never a value: the reference is what an operator has to fix,
-// and the value is the one thing that must not reach a log.
+// TestNewAuthRefusesAReferenceItCannotResolve. No message carries a value: the
+// value is the one thing that must not reach a log. Every message names the
+// reference, which is what an operator has to fix, except an unset variable's,
+// whose name may be the value (#799).
 func TestNewAuthRefusesAReferenceItCannotResolve(t *testing.T) {
 	empty := filepath.Join(t.TempDir(), "empty")
 	if err := os.WriteFile(empty, []byte("\n"), 0o600); err != nil {
@@ -410,8 +425,10 @@ func TestNewAuthRefusesAReferenceItCannotResolve(t *testing.T) {
 			if err == nil {
 				t.Fatalf("NewAuth with %s succeeded; an unresolvable reference must refuse", name)
 			}
-			if !strings.Contains(err.Error(), ref.String()) {
-				t.Errorf("the failure does not name the reference %s: %v", ref, err)
+			// An unset variable's name may be a token pasted where the field
+			// wants a name, so that one failure names no reference (#799).
+			if unset := name == "an unset variable"; strings.Contains(err.Error(), ref.String()) == unset {
+				t.Errorf("the failure names the reference %s: %t, want %t: %v", ref, unset, !unset, err)
 			}
 		})
 	}
@@ -435,13 +452,19 @@ func TestAControlHandlerWithNoGuardIsNotAShape(t *testing.T) {
 // logging to w.
 func guardedControl(t *testing.T, w io.Writer) (http.Handler, dependencies) {
 	t.Helper()
+	return controlWith(t, config.Load, nil, guardedAuth(t, w))
+}
+
+// guardedAuth is what a node with theToken configured runs with, logging to w.
+func guardedAuth(t *testing.T, w io.Writer) *Auth {
+	t.Helper()
 	t.Setenv("FLUXPACKR_TEST_CONTROL_TOKEN", theToken)
 
 	auth, err := NewAuth(bearerListener(config.SecretRef{Env: "FLUXPACKR_TEST_CONTROL_TOKEN"}), logger(w))
 	if err != nil {
 		t.Fatalf("NewAuth: %v", err)
 	}
-	return controlWith(t, config.Load, nil, auth)
+	return auth
 }
 
 // unguardedAuth is what a loopback node with no configured token runs with.

@@ -166,8 +166,6 @@ type healthCollector struct {
 	reanchors     *prometheus.Desc
 	stateTime     *prometheus.Desc
 	clockSkew     *prometheus.Desc
-	clockSkewPPM  *prometheus.Desc
-	skewRestarts  *prometheus.Desc
 	avDrift       *prometheus.Desc
 	ingestJitter  *prometheus.Desc
 	inputActive   *prometheus.Desc
@@ -239,8 +237,8 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		dropped: prometheus.NewDesc(
 			"fluxpackr_dropped_units_total",
-			"Units lost on the edge. NFR-3 gives the two transport edges opposite policies: on ingest-demux a bounded window drops with gap accounting and a non-zero count is normal, and on demux-trunk dropping is forbidden and a non-zero count is a bug. Every other edge is one stage's deliberate discard, the cost of an event that has a signal of its own, and a climb with no such event beside it is worth a ticket (#658). timing-reanchor is media the anchoring stage discarded at a re-anchor because no Interval could place it — what the pacer was holding ahead of the clock for the anchor it abandoned, units of the anchoring run ahead of its IDR, a closed Interval's tail arriving late, and audio mapping below the new anchor — so it moves with fluxpackr_reanchors_total, by up to about a segment of media each time, or with an audio track's own re-map (#233), which that counter does not count (#645). On a fast clock an offset-bound re-anchor (#609) costs up to two segments in all: up to one on this edge, the media the pacer held ahead of the clock, and up to one more on the packager edge, the new Interval's media for the position the closed Interval was still publishing into (#654). timing is what the same stage discarded outside a re-anchor: when a channel's pipeline ends — its input closing, or a stop, a reload that rebuilds it, or a node's shutdown cancelling it — what it still held (the pacer's media ahead of the clock, a held evidence run, and units waiting for a first anchor that never came); the leading partial GOP ahead of the first anchor; and any unit that maps below the first anchor before the channel's first re-anchor, which is mostly audio at a channel's start. sink is a returning feed's media for a position the fill already wrote, media below a Configuration's handover, units past a graceful stop's boundary, and a track's units from a format epoch that cannot be packaged until one that can. packager is the rest of a position GEN-8 cut short at a hole or at a re-anchored IDR, and a position whose head was lost, each beside a segment.concealed row or a missing span; a re-anchor the offset bound takes on a fast clock can cut up to one segment of media this way (#654). cmaf-ingest is what a CMAF-Ingest session still held when it closed — its channel stopping or restarting, a restarted channel taking its route over (#556), or its input reported lost — with the rest of any fragment a POST was delivering into it. On ingest-demux the unit is not uniform: the reorder window counts whole datagrams — a sequence number that never arrived, or one that arrived too late to be placed — and a datagram carries seven transport packets in the standard framing, while the demuxer below it counts one unusable transport packet, or one datagram that is not a transport stream at all, as one. Which of the two is climbing depends on which failure is occurring, so read the magnitude as a trend rather than as a measurement of loss. On a plain UDP input this series is close to blind to the wire: UDP carries no sequence number, so the reorder window has nothing to detect loss by and what is left here is malformed datagrams and demux errors. Packets the network dropped are found one layer down by the demuxer, which marks the units discontinuous and never reaches this counter — by the continuity counter, and, where a cut took a whole multiple of sixteen packets off a PID and that counter reads unbroken across it, by the gap in arrivals (#252) — so a zero here is not evidence of a clean UDP wire.",
-			[]string{"channel", "edge"}, nil,
+			"Units lost on the edge. NFR-3 gives the two transport edges opposite policies: on ingest-demux a bounded window drops with gap accounting and a non-zero count is normal, and on demux-trunk dropping is forbidden and a non-zero count is a bug. Every other edge is one stage's deliberate discard, the cost of an event that has a signal of its own, and a climb with no such event beside it is worth a ticket (#658). Each of those seven stage edges is counted per track: one series for every track the channel declares, present at zero until something is dropped, and never one under track=\"\" (#768) but for ts-ingest's allowlist series, below. The two transport edges keep one series each, under track=\"\", because a datagram or a transport packet belongs to no track. A unit on a stage edge is one access unit of its track, so a track's count converts to seconds by that track's own frame duration: one over the frame rate for video (40 ms at 25 fps, 16.7 ms at 60 fps), and the codec's samples per frame over the sample rate for audio (21.3 ms for AAC's 1024 samples at 48 kHz). Summed over track, the count mixes those durations and reads as a trend rather than as seconds. A stage edge that moves in every five-minute window for half an hour is media being discarded continuously, which is a ticket (runbook A28). timing-reanchor is media the anchoring stage discarded at a re-anchor because no Interval could place it — what the pacer was holding ahead of the clock for the anchor it abandoned, units of the anchoring run ahead of its IDR, a closed Interval's tail arriving late, and audio mapping below the new anchor — so it moves with fluxpackr_reanchors_total, by up to about a segment of media each time, or with an audio track's own re-map (#233), which that counter does not count (#645). timing is what the same stage discarded outside a re-anchor: when a channel's pipeline ends — its input closing, or a stop, a reload that rebuilds it, or a node's shutdown cancelling it — what it still held (the pacer's media ahead of the clock, a held evidence run, and units waiting for a first anchor that never came); the leading partial GOP ahead of the first anchor; and any unit that maps below the first anchor before the channel's first re-anchor, which is mostly audio at a channel's start. sink is a returning feed's media for a position the fill already wrote, media below a Configuration's handover, units past a graceful stop's boundary, and a track's units from a format epoch that cannot be packaged until one that can. packager is the rest of a position GEN-8 cut short at a hole or at a re-anchored IDR, and a position whose head was lost, each beside a segment.concealed row or a missing span, and, at a re-anchor, the new run's media, video and audio, for the position the closed Interval still holds (#765). packager also counts a unit for a position the track has already settled while a later one is open, logged once per position as a refusal (#869). cmaf-ingest is what a CMAF-Ingest session still held when it closed — its channel stopping or restarting, a restarted channel taking its route over (#556), or its input reported lost — with the rest of any fragment a POST was delivering into it. ertmp-ingest and ts-ingest are the same for the other doors, Enhanced RTMP and the transport-stream doors (UDP, RTP and SRT): the access units a branch had already taken from its transport and not yet forwarded when its channel stopped, restarted or was rebuilt by a reload, which a channel whose trunk was not reading at that instant leaves behind (#827), so each moves with one of those and never on its own. ts-ingest also counts, under track=\"\" since a datagram is no track's, each datagram a UDP or RTP input with allowSources, unicast or multicast, receives from an address its list does not name (#826): that series moves on its own, with whoever sends to the port. On ingest-demux the unit is not uniform: the reorder window counts whole datagrams — a sequence number that never arrived, or one that arrived too late to be placed — and a datagram carries seven transport packets in the standard framing, while the demuxer below it counts one unusable transport packet, or one datagram that is not a transport stream at all, as one. A datagram that arrives after the reorder window has already declared its gap lost is counted twice, once as the gap and once as late. Which of the two is climbing depends on which failure is occurring, so read the magnitude as a trend rather than as a measurement of loss. On a plain UDP input this series is close to blind to the wire: UDP carries no sequence number, so the reorder window has nothing to detect loss by and what is left here is malformed datagrams and demux errors. Packets the network dropped are found one layer down by the demuxer, which marks the units discontinuous and never reaches this counter — by the continuity counter, and, where a cut took a whole multiple of sixteen packets off a PID and that counter reads unbroken across it, by the gap in arrivals (#252) — so a zero here is not evidence of a clean UDP wire.",
+			[]string{"channel", "edge", "track"}, nil,
 		),
 		depth: prometheus.NewDesc(
 			"fluxpackr_queue_depth",
@@ -249,7 +247,7 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		implausible: prometheus.NewDesc(
 			"fluxpackr_pts_implausible_total",
-			"Units the anchoring stage refused to place because their own PTS implied a grid position too far from their wall-clock arrival to be jitter. Non-zero means the track is receiving corrupt timestamps upstream; the unit is dropped and the channel keeps running (ING-12).",
+			"Units the anchoring stage refused to place because their own timestamps are corrupt: a PTS implying a grid position too far from its wall-clock arrival to be jitter, a PTS a whole segment or more from its DTS either way, or a lone unit whose timestamp left the timeline its neighbours agree on by more than the drift tolerance (#727). Non-zero means the track is receiving corrupt timestamps upstream; the unit is dropped and the channel keeps running (ING-12).",
 			[]string{"channel", "track"}, nil,
 		),
 		unanchorable: prometheus.NewDesc(
@@ -264,8 +262,8 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		reanchors: prometheus.NewDesc(
 			"fluxpackr_reanchors_total",
-			"Intervals the channel opened under a broken anchor (TIME-8) — an encoder restart, a PTS wrap, a PCR break absorbed as a re-anchor rather than a reconfiguration.",
-			[]string{"channel"}, nil,
+			"Intervals the channel opened under a broken anchor (TIME-8), by the cause the anchoring stage decided it on (#759): rebind a session that followed a lost one and came back on its old timeline (#471); timeline every other corroborated break — an encoder restart whichever way its timestamps begin again, over a torn session or not, a PTS wrap, a PCR break, a switch to another encoder, a parameter-set epoch, a frame rate that settled anew. Every cause is exported from 0. Sum over cause for the channel's re-anchors.",
+			[]string{"channel", "cause"}, nil,
 		),
 		stateTime: prometheus.NewDesc(
 			"fluxpackr_channel_state_time_seconds",
@@ -274,23 +272,13 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		clockSkew: prometheus.NewDesc(
 			"fluxpackr_ingest_clock_skew_seconds",
-			"Signed difference between the track's PTS-derived grid time and wall-clock arrival time, measured by the timing stage. An instantaneous distance and not an average: the value is the last unit this track placed, unsmoothed, so it carries that one unit's arrival stamp — and an access unit is not a fixed number of datagrams, so on a 1.5 Mbit/s transport an IDR's stamp lands behind an inter picture's, measured at 58 ms peak to peak across one feed. Two scrapes of this gauge divided by the time between them are therefore not a rate, which is worth saying because the result reads like one: that 58 ms is 16 ppm over an hour and 39 ppm over twenty-five minutes, on a feed whose clock has not moved at all. fluxpackr_ingest_clock_skew_ppm beside it is the rate.",
-			[]string{"channel", "track"}, nil,
-		),
-		clockSkewPPM: prometheus.NewDesc(
-			"fluxpackr_ingest_clock_skew_ppm",
-			"Rate at which the track's source clock is running against this node's, in parts per million, signed: positive means the source clock is fast. It is a slope, measured by the timing stage over a bounded window of 16384 inter-frame decode-timestamp steps — 655 s at 25 fps, 273 s at 60 — and restarted whenever the track's timeline breaks. A reading is published only when a window closes, so the series is absent for the first 17408 units of the track (696 s at 25 fps, the window plus the filter's warm-up) and refreshes once per window thereafter, not once per scrape: between closes it holds the last window's reading, which is how fast this clock is as last measured. Video tracks only, and measured rather than simplified: a multiplexed audio track arrives in bursts of several frames, so its window reads the mux's interleaving and not the clock — between 11 000 and 38 000 ppm on a feed measured to be 50 ppm fast. This is a rate and not a distance, which is the whole of its difference from fluxpackr_ingest_clock_skew_seconds beside it: a momentary excursion moves that gauge and leaves this one where it was, and a clock that is merely fast moves this one and walks that one steadily away from zero. Its precision is better than the word trend suggests — two 1500 s lanes put it within 1.3 and 1.9 ppm of an independently measured reference — but read what it measures carefully: the node's end of it is this host's wall clock, which NTP slews. On the machine that settled it, that slew sat at a steady +21 ppm with excursions to +120 while the time daemon corrected, which is the same order as the tens of ppm a real encoder drifts by. So a reading of a few tens of ppm on an otherwise healthy channel is as likely to be NTP here as a clock there: check this node's time service before the encoder's.",
+			"Signed difference between the track's PTS-derived grid time and wall-clock arrival time, measured by the timing stage. An instantaneous distance and not an average: the value is the last unit this track placed, unsmoothed, so it carries that one unit's arrival stamp — and an access unit is not a fixed number of datagrams, so on a 1.5 Mbit/s transport an IDR's stamp lands behind an inter picture's, measured at 58 ms peak to peak across one feed. Two scrapes of this gauge divided by the time between them are therefore not a rate, which is worth saying because the result reads like one: that 58 ms is 16 ppm over an hour and 39 ppm over twenty-five minutes, on a feed whose clock has not moved at all. A source clock that is merely fast or slow walks it steadily away from zero, and nothing in the node corrects that: once it is 30 s ahead the pacer refuses every unit (ADR-0008's 2026-10-12 addendum).",
 			[]string{"channel", "track"}, nil,
 		),
 		adoptions: prometheus.NewDesc(
 			"fluxpackr_format_adoptions_total",
 			"What the channel did about each format change, per track and per outcome (ADR-0008's response set). outcome is closed at three values: \"absorbed\" is a parameter-set change carried inband that altered no init-defining field, so the Configuration and its init stand and no boundary opens; \"adopted\" is one that altered an init-defining field, so a Configuration and a new init are announced; \"rate\" is a frame rate that settled at a new value, which opens a Configuration for a change no parameter set carries. Read beside fluxpackr_format_changes_total, which counts the same changes at the ingest edge where the outcome is not yet decided: changes without adoptions are changes the channel is still assembling, and adoptions without changes are the rate, which the demux never sees. Absent until the track's first adoption.",
 			[]string{"channel", "track", "outcome"}, nil,
-		),
-		skewRestarts: prometheus.NewDesc(
-			"fluxpackr_ingest_clock_skew_restarts_total",
-			"Times the track's clock-skew estimator threw away its filter and its open slope window and started again from the current reading, for a reason that was not a re-anchor: a repeated or backwards decode timestamp on a track that already had an estimate in progress. It matters because the window that follows a restart is a biased first window, and the bias is not small \u2014 on a deterministic clock-free fixture a zero-skew feed reads +20.87 ppm in its first published window, and a feed carrying a realistic 74 ms access-unit sawtooth is biased +19 ppm where every later window is clean to \u00b10.3 ppm. A track restarting often enough therefore never leaves that regime, and fluxpackr_ingest_clock_skew_ppm beside it reads a drift that is not there. A re-anchor restarts every track's estimator too and is deliberately not counted here: it drops the estimator with the anchor those readings were measured under, so there is nothing left to throw away, and fluxpackr_reanchors_total already counts it once for the channel. This climbing while that stays flat is the reading to act on \u2014 treat a published ppm within a window of an increment as provisional. What rate a real feed produces is the open question this series exists to answer, so there is deliberately no threshold and no alert rule: internal/timing's restart lane trips the counter with a backwards decode timestamp and proves the mechanism, and no live lane in this tree has been observed incrementing it. docs/runbook.md section 7 records that and what would have to be measured before a rule is written. Absent until the track's first restart.",
-			[]string{"channel", "track"}, nil,
 		),
 		avDrift: prometheus.NewDesc(
 			"fluxpackr_av_drift_seconds",
@@ -309,12 +297,12 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		ingestBitrate: prometheus.NewDesc(
 			"fluxpackr_ingest_bitrate_bps",
-			"What one input was delivering when its meter's window last closed, in bits per second. It is a reading and not a live rate: an input that goes silent publishes no further reading, so the series holds its last value and fluxpackr_ingest_rate_age_seconds beside it says how long ago that was. Absent until the input has delivered a full window.",
+			"What one input was delivering when its meter's window last closed, in bits per second, an RTP input's RTCP excluded. It is a reading and not a live rate: an input that goes silent publishes no further reading, so the series holds its last value and fluxpackr_ingest_rate_age_seconds beside it says how long ago that was. Absent until the input has delivered a full window.",
 			[]string{"channel", "input"}, nil,
 		),
 		ingestPackets: prometheus.NewDesc(
 			"fluxpackr_ingest_datagrams_per_second",
-			"Datagrams arriving on one input over the same window fluxpackr_ingest_bitrate_bps is measured on. Counted off the wire, before an RTP header is stripped or a reorder window holds anything back, so it is what the kernel handed over and not what reached the demuxer. It is absent — not zero — on an input whose transport has no datagrams at all, which is any transport whose wire format frames access units rather than transport-stream datagrams: a reading nobody took is an absence, and a zero there would read as 'no datagrams arriving' on an input that is delivering media. The bitrate series beside it is absent with it, from the same meter, for the same reason.",
+			"Datagrams arriving on one input over the same window fluxpackr_ingest_bitrate_bps is measured on. Counted off the wire, an RTP input's RTCP excluded, before an RTP header is stripped or a reorder window holds anything back, so it is what the kernel handed over and not what reached the demuxer. It is absent — not zero — on an input whose transport has no datagrams at all, which is any transport whose wire format frames access units rather than transport-stream datagrams: a reading nobody took is an absence, and a zero there would read as 'no datagrams arriving' on an input that is delivering media. The bitrate series beside it is absent with it, from the same meter, for the same reason.",
 			[]string{"channel", "input"}, nil,
 		),
 		ingestRateAge: prometheus.NewDesc(
@@ -344,7 +332,7 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		resident: prometheus.NewDesc(
 			"fluxpackr_partition_resident_segments",
-			"Segments the RAM ring currently holds for the track — the janitor's own ring fill (internal/store/partition.go), reported once a sweep has run. With a spill tier configured this is the hot tail (two partitions) and does not follow window; without one it is the whole window. Absent before eviction is configured for the channel or before the first partition roll.",
+			"Segments the RAM ring currently holds for the track — the janitor's own ring fill (internal/store/partition.go), reported once a sweep has run, and summed over the track's Configurations while a retired one still holds segments after a reconfiguration. With a spill tier configured this is the hot tail (two partitions) and does not follow window; without one it is the whole window. Absent before eviction is configured for the channel or before the first partition roll, and again once the store has released the track's last namespace — which a failed or stopped channel reaches a window later even while its Configuration still declares the track, so the series goes while the track's counters stay.",
 			[]string{"channel", "track"}, nil,
 		),
 		evictions: prometheus.NewDesc(
@@ -354,7 +342,7 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		spillResident: prometheus.NewDesc(
 			"fluxpackr_spill_resident_bytes",
-			"Bytes the disk spill tier currently holds for the track — every pack it has committed and not unlinked (internal/store/spill.go). Zero once the tier has looked at the track at all; absent when no spill tier is configured.",
+			"Bytes the disk spill tier currently holds for the track — every pack it has committed and not unlinked (internal/store/spill.go), summed over the track's Configurations. Zero once the tier has looked at the track at all; absent when no spill tier is configured, and once the store has released the track's last namespace, as for fluxpackr_partition_resident_segments.",
 			[]string{"channel", "track"}, nil,
 		),
 		packs: prometheus.NewDesc(
@@ -482,9 +470,13 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 		// Every declared edge, always. "Nothing has been dropped below the merge"
 		// is the claim NFR-3 makes, and a series that appeared only once something
 		// had been dropped could not be alerted on.
+		// A stage edge's series is one per declared track (#768), and a
+		// transport edge's is one, under track="".
 		for _, edge := range AllEdges() {
-			out <- prometheus.MustNewConstMetric(
-				c.dropped, prometheus.CounterValue, float64(channel.dropped[edge]), name, edge)
+			for track, count := range channel.dropped[edge] {
+				out <- prometheus.MustNewConstMetric(
+					c.dropped, prometheus.CounterValue, float64(count), name, edge, string(track))
+			}
 			out <- prometheus.MustNewConstMetric(
 				c.depth, prometheus.GaugeValue, float64(channel.depth[edge]), name, edge)
 		}
@@ -501,17 +493,12 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 			out <- prometheus.MustNewConstMetric(
 				c.missed, prometheus.CounterValue, float64(count), name, string(track))
 		}
-		out <- prometheus.MustNewConstMetric(
-			c.reanchors, prometheus.CounterValue, float64(channel.reanchors), name)
+		for cause, count := range channel.reanchors {
+			out <- prometheus.MustNewConstMetric(
+				c.reanchors, prometheus.CounterValue, float64(count), name, string(cause))
+		}
 		for track, skew := range channel.clockSkew {
 			out <- prometheus.MustNewConstMetric(c.clockSkew, prometheus.GaugeValue, skew.Seconds(), name, string(track))
-		}
-		for track, ppm := range channel.clockSkewPPM {
-			out <- prometheus.MustNewConstMetric(c.clockSkewPPM, prometheus.GaugeValue, ppm, name, string(track))
-		}
-		for track, count := range channel.skewRestarts {
-			out <- prometheus.MustNewConstMetric(
-				c.skewRestarts, prometheus.CounterValue, float64(count), name, string(track))
 		}
 		for track, outcomes := range channel.adoptions {
 			for outcome, count := range outcomes {
@@ -555,17 +542,17 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 				c.formatChanges, prometheus.CounterValue, float64(count), name, string(track))
 		}
 
-		for track, count := range channel.resident {
+		for track, byConfig := range channel.resident {
 			out <- prometheus.MustNewConstMetric(
-				c.resident, prometheus.GaugeValue, float64(count), name, string(track))
+				c.resident, prometheus.GaugeValue, float64(sumOf(byConfig)), name, string(track))
 		}
 		for track, count := range channel.evictions {
 			out <- prometheus.MustNewConstMetric(
 				c.evictions, prometheus.CounterValue, float64(count), name, string(track))
 		}
-		for track, bytes := range channel.spillResident {
+		for track, byConfig := range channel.spillResident {
 			out <- prometheus.MustNewConstMetric(
-				c.spillResident, prometheus.GaugeValue, float64(bytes), name, string(track))
+				c.spillResident, prometheus.GaugeValue, float64(sumOf(byConfig)), name, string(track))
 		}
 		for track, count := range channel.packs {
 			out <- prometheus.MustNewConstMetric(
@@ -587,4 +574,13 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 				c.timeShiftDepth, prometheus.GaugeValue, channel.timeShiftDepth.Seconds(), name)
 		}
 	}
+}
+
+// sumOf is a per-Configuration gauge's one exported figure: the sum over the
+// track's namespaces (#786).
+func sumOf[K comparable](values map[K]int64) (total int64) {
+	for _, value := range values {
+		total += value
+	}
+	return total
 }

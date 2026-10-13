@@ -104,11 +104,13 @@ type pageData struct {
 	// when there is a second document to edit.
 	Template string
 
-	// Warnings are the running generation's (Transactions.Warnings), which
-	// every view shows as a banner until a generation without any is applied:
-	// a form save answers 303 to a page that would otherwise never show them
-	// (#671). render sets it, so no view can leave it out.
-	Warnings []config.FieldError
+	// Warnings and TakesEffectOnRestart are the running generation's
+	// (Transactions.Held), which every view shows as a banner until a
+	// generation without any is applied: a form save answers 303 to a page that
+	// would otherwise never show them (#671), and a reload answers nobody
+	// (#775). render sets them, so no view can leave them out.
+	Warnings             []config.FieldError
+	TakesEffectOnRestart []string
 }
 
 // previewState is what the page says where the picture goes.
@@ -211,7 +213,7 @@ func (h *controlHandler) render(w http.ResponseWriter, _ *http.Request, data pag
 	// Rendered into a buffer before anything is written, so a template failure
 	// is a 500 with a log line rather than a half-drawn page under a 200. The
 	// same reason writeJSON encodes before it sets a header.
-	data.Warnings = h.transactions.Warnings()
+	data.Warnings, data.TakesEffectOnRestart = h.transactions.Held()
 	var body bytes.Buffer
 	if err := ui.Render(&body, data); err != nil {
 		h.logger.Error("rendering the operator page", "error", err)
@@ -292,14 +294,37 @@ func (h *controlHandler) history(channel api.ChannelID, at time.Time) ([]eventEn
 			historyWindow.String() + "."
 	}
 
-	// Newest first, then bounded — the other order would keep the oldest forty
-	// of a flapping channel, which is the opposite of what a status page is for.
+	return historyEntries(events), ""
+}
+
+// historyEntries describes a window of the log newest first, then bounded — the
+// other order would keep the oldest forty of a flapping channel, which is the
+// opposite of what a status page is for.
+//
+// A closed missing span is two identical rows on the log (internal/output's
+// adoptedHoles writes it so, and internal/channel's retiredTail with it), and it
+// is one fact, so it is one row here: the second copy would read as a second
+// outage, and right after a successor's open it would read as the new
+// Configuration's.
+func historyEntries(events []api.TimelineEvent) []eventEntry {
 	joins := fillerJoins(events)
 	entries := make([]eventEntry, 0, min(len(events), historyLimit))
 	for i := len(events) - 1; i >= 0 && len(entries) < historyLimit; i-- {
+		if i > 0 && restatesSpan(events[i-1], events[i]) {
+			continue
+		}
 		entries = append(entries, describe(events[i], joins[i]))
 	}
-	return entries, ""
+	return entries
+}
+
+// restatesSpan reports whether a row is the second copy of a closed missing
+// span: the same span as the row before it, at the same instant.
+func restatesSpan(previous, row api.TimelineEvent) bool {
+	a, isMissing := previous.(api.SegmentsMissing)
+	b, alsoMissing := row.(api.SegmentsMissing)
+	return isMissing && alsoMissing && a.ConfigID == b.ConfigID && a.Track == b.Track &&
+		a.From == b.From && a.To == b.To && a.Detected.Equal(b.Detected)
 }
 
 // fillerJoins marks each FillerOpened written while a span of its
@@ -370,7 +395,8 @@ func describe(event api.TimelineEvent, join bool) eventEntry {
 			entry.Detail += ": " + e.Reason
 		}
 	case api.SegmentsMissing:
-		entry.Detail = fmt.Sprintf("track %s produced nothing for positions [%d, %d)", e.Track, e.From, e.To)
+		entry.Detail = fmt.Sprintf("track %s of configuration %d produced nothing for positions [%d, %d)",
+			e.Track, e.ConfigID, e.From, e.To)
 	case api.SegmentConcealed:
 		entry.Detail = fmt.Sprintf("track %s position %d fell %s short and was concealed (%s)",
 			e.Track, e.Position, e.Shortfall, e.Policy)

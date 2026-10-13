@@ -148,7 +148,13 @@ type Resumption struct {
 
 // Hole is one run of grid positions a resumed window does not cover, half-open
 // [From, To) the way api.SegmentsMissing states a span.
+//
+// ConfigID is the namespace the span is in, and zero is the writer's own. One
+// caller sets it: a minted Configuration stating what its predecessor left
+// unruled up to this one's handover, which is the predecessor's namespace and
+// whose end only the successor knows (internal/channel's retiredTail, #721).
 type Hole struct {
+	ConfigID api.ConfigID
 	Track    api.TrackID
 	From, To int64
 }
@@ -436,8 +442,12 @@ func (w *Writer) adoptedHoles(o WriterOptions, at time.Time) []api.TimelineEvent
 		if hole.To <= hole.From {
 			continue
 		}
+		configID := w.configID
+		if hole.ConfigID != 0 {
+			configID = hole.ConfigID
+		}
 		span := api.SegmentsMissing{
-			ConfigID: w.configID,
+			ConfigID: configID,
 			Track:    hole.Track,
 			From:     hole.From,
 			To:       hole.To,

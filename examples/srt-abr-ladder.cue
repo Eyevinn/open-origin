@@ -20,7 +20,7 @@
 // rather than a late success:
 //
 //	umask 077
-//	printf 'a-passphrase-of-at-least-ten-characters' > /tmp/fluxpackr-srt-passphrase
+//	printf '1d670d3fbbc3684c3a0734100580581c' > /tmp/fluxpackr-srt-passphrase
 //
 // **Feed all three legs from one ffmpeg.** One process and one source, so the
 // IDRs are aligned across the renditions — the encoder contract this channel
@@ -32,13 +32,13 @@
 //	ffmpeg -re -f lavfi -i "testsrc2=size=1920x1080:rate=25" -f lavfi -i "sine=f=1000" \
 //	  -map 0:v -map 1:a -s:v 1920x1080 -b:v 6000k -g 50 -keyint_min 50 -sc_threshold 0 \
 //	    -c:v libx264 -c:a aac -b:a 128k -f mpegts \
-//	    "srt://127.0.0.1:5010?mode=caller&latency=120000&streamid=srt-in/hi&passphrase=a-passphrase-of-at-least-ten-characters&pkt_size=1316" \
+//	    "srt://127.0.0.1:5010?mode=caller&latency=120000&streamid=srt-in/hi&passphrase=1d670d3fbbc3684c3a0734100580581c&pkt_size=1316" \
 //	  -map 0:v -map 1:a -s:v 1280x720  -b:v 3000k -g 50 -keyint_min 50 -sc_threshold 0 \
 //	    -c:v libx264 -c:a aac -b:a 128k -f mpegts \
-//	    "srt://127.0.0.1:5010?mode=caller&latency=120000&streamid=srt-in/mid&passphrase=a-passphrase-of-at-least-ten-characters&pkt_size=1316" \
+//	    "srt://127.0.0.1:5010?mode=caller&latency=120000&streamid=srt-in/mid&passphrase=1d670d3fbbc3684c3a0734100580581c&pkt_size=1316" \
 //	  -map 0:v -map 1:a -s:v 960x540   -b:v 1200k -g 50 -keyint_min 50 -sc_threshold 0 \
 //	    -c:v libx264 -c:a aac -b:a 128k -f mpegts \
-//	    "srt://127.0.0.1:5010?mode=caller&latency=120000&streamid=srt-in/lo&passphrase=a-passphrase-of-at-least-ten-characters&pkt_size=1316"
+//	    "srt://127.0.0.1:5010?mode=caller&latency=120000&streamid=srt-in/lo&passphrase=1d670d3fbbc3684c3a0734100580581c&pkt_size=1316"
 //
 // `latency=120000` is microseconds — the protocol's own 120 ms default, stated
 // rather than left to the library because it is the number an SRT deployment is

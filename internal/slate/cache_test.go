@@ -3,6 +3,7 @@ package slate
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -105,5 +106,52 @@ func TestAChannelPreparesEachOfItsFillTargetsOnce(t *testing.T) {
 	if generator.prepares != before {
 		t.Errorf("the live Configuration's twelve targets prepared %d more after ten reconfigurations, want 0",
 			generator.prepares-before)
+	}
+}
+
+// TestTheIDRCacheKeepsTheTwoTextsLastAsked is #784: on a grid of a second or more
+// the clock makes every segment's IDR a new text, so the live fill never meets its own entry again,
+// and what the cache saves is a read's. Two entries, least recently used out,
+// so a read and the live fill beside it each keep theirs. The count is encodes,
+// which cost 11.6 to 27 ms; prepares cost a parse.
+func TestTheIDRCacheKeepsTheTwoTextsLastAsked(t *testing.T) {
+	backend, err := prepareAVC(Options{}, liveTarget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for step, want := range []struct {
+		asked   time.Duration
+		encodes int
+	}{
+		{5 * time.Second, 1},  // the read
+		{60 * time.Second, 2}, // the live fill
+		{5 * time.Second, 2},  // the read again: hit
+		{62 * time.Second, 3}, // the live fill's next segment evicts the older, the 60 s
+		{5 * time.Second, 3},  // the read survived it
+		{60 * time.Second, 4}, // the evicted one is encoded again
+	} {
+		if _, _, err := backend.frames(want.asked); err != nil {
+			t.Fatal(err)
+		}
+		if backend.idrs.encodes != want.encodes {
+			t.Fatalf("step %d (%v): %d IDRs encoded, want %d", step, want.asked, backend.idrs.encodes, want.encodes)
+		}
+	}
+}
+
+// TestAGreyHEVCSlateEncodesItsIDROnce is the other half: the degraded picture
+// ignores the clock, so every second of an outage is the one entry.
+func TestAGreyHEVCSlateEncodesItsIDROnce(t *testing.T) {
+	backend, err := prepareHEVC(Options{}, hevcTarget(hevcRecords(t, x265VPS8, x265SPS8, x265PPS8)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, asked := range []time.Duration{time.Second, 2 * time.Second, 90 * time.Second} {
+		if _, _, err := backend.frames(asked); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if backend.idrs.encodes != 1 {
+		t.Errorf("a grey slate encoded %d IDRs over three texts, want 1", backend.idrs.encodes)
 	}
 }

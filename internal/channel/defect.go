@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -119,7 +120,20 @@ func misalignedTracks(cause error) error { return permanentDefect{cause.Error()}
 // stated reason it goes off air looking exactly like a channel somebody stopped
 // (#75). The stage's own words carry the cause; this adds the one thing the stage
 // cannot know, which is that a channel was serving when it happened.
+//
+// The stage gives up the same way when the stream did state a grid and this
+// channel refused it: d is not a whole number of the stream's frames, or of a
+// track's ticks (#744). "No video" would then be false — the stream named its rate
+// — and would send the operator to the encoder rather than to the document, so
+// that cause says segmentDuration instead. The sentence names both refusals,
+// since ErrSegmentMisfit does not say which one it was; the cause after it does.
 func unanchorableStream(cause error) error {
+	if errors.Is(cause, timing.ErrSegmentMisfit) {
+		return permanentDefect{fmt.Sprintf(
+			"the channel's segmentDuration is not a whole number of the stream's frames, or not a "+
+				"whole number of a declared track's ticks, so no grid is built and nothing can be "+
+				"packaged: %s", cause.Error())}
+	}
 	return permanentDefect{fmt.Sprintf(
 		"the feed carries no video, so no interval can be anchored and nothing further "+
 			"can be packaged: %s", cause.Error())}

@@ -260,7 +260,8 @@ type reapplyNode struct {
 	configs     *config.Store
 	channels    *hub.Hub
 	door        *ingest.SRTDoor
-	rtmp        string // the rtmp engine's loopback address, when the rig has one
+	rtmp        string        // the rtmp engine's loopback address, when the rig has one
+	rtmpKeys    *ertmpKeyring // the routing table that engine reads, when the rig has one
 	burst       *ingest.Burst
 	path        string
 	log         *lockedLog
@@ -436,6 +437,7 @@ func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 	control := monitor.NewControlHandler(monitor.Options{
 		Store:     configs,
 		Document:  document,
+		Sources:   sources,
 		Channels:  channels,
 		Health:    monitor.NewHealth(clock),
 		Readiness: readiness,
@@ -445,6 +447,7 @@ func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 		Auth:      auth,
 		Reconcile: controlReconcile(shutdown, channels, logger, cfg.Node, configs),
 		Resolve:   resolve,
+		WindowFit: windowFit(cfg.Node),
 	})
 
 	return &reapplyNode{
@@ -465,6 +468,7 @@ func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 		channels: channels,
 		door:     door,
 		rtmp:     rtmpAddr,
+		rtmpKeys: rtmpKeys,
 		burst:    burst,
 		path:     path,
 		log:      logged,
@@ -520,4 +524,61 @@ func (n *reapplyNode) file(t *testing.T) []byte {
 		t.Fatalf("reading the writable document: %v", err)
 	}
 	return document
+}
+
+// TestAnInputBehindADoorTheNodeDidNotBindIsRefused is #776's live half: a node
+// started without listeners.rtmp takes a generation that adds the door and an
+// eRTMP input behind it. The door block is restart-only, so the generation
+// declares a door the node has not opened, and Load, which judges the document
+// alone, passes it. Applied, the channel would wait out its input timeout for a
+// publish nothing can deliver and go failed, which is terminal. The generation
+// is refused instead, by every arrival, saying the door takes effect on restart,
+// and no channel is started.
+func TestAnInputBehindADoorTheNodeDidNotBindIsRefused(t *testing.T) {
+	t.Setenv("FLUXPACKR_776_KEY", "news-stream-key-776")
+	const field = "channels.news.inputs.main.address.transport"
+	edited := reapplyDocument + `
+listeners: rtmp: {host: "127.0.0.1", port: 39523}
+channels: news: inputs: main: {
+	address: {transport: "ertmp", app: "live", streamKeyRef: env: "FLUXPACKR_776_KEY"}
+	tracks: [{name: "v1", kind: "video", bandwidth: 1_000_000}]
+}
+`
+	for _, arrival := range strictSecretArrivals {
+		t.Run(arrival, func(t *testing.T) {
+			// burst wires resolve, as serve always does; the rig binds no rtmp
+			// door because the document declares none.
+			node := newReapplyNode(t, reapplyRig{burst: true})
+
+			response := httptest.NewRecorder()
+			switch arrival {
+			case "SIGHUP":
+				if err := os.WriteFile(node.path, []byte(edited), 0o600); err != nil {
+					t.Fatalf("editing the document: %v", err)
+				}
+				node.supervision.reapply()
+			case "dry run":
+				node.control.ServeHTTP(response, node.request(t, http.MethodPost, "/api/config/validate", edited))
+			default:
+				node.control.ServeHTTP(response, node.request(t, http.MethodPut, "/api/config", edited))
+			}
+			said := node.log.String() + response.Body.String()
+
+			if generation := node.configs.Generation(); generation != 1 {
+				t.Errorf("a %s adding an eRTMP input behind a door the node did not bind was applied: "+
+					"generation %d\n%s", arrival, generation, said)
+			}
+			if channels := node.channels.Snapshot(); len(channels) != 0 {
+				t.Errorf("the %s started %d channels, want none: %+v", arrival, len(channels), channels)
+			}
+			if arrival != "SIGHUP" && response.Code != http.StatusUnprocessableEntity {
+				t.Errorf("the %s = %d, want %d: %s", arrival, response.Code, http.StatusUnprocessableEntity, said)
+			}
+			for _, want := range []string{field, "listeners.rtmp", "takes effect only on restart"} {
+				if !strings.Contains(said, want) {
+					t.Errorf("the %s's refusal does not name %q:\n%s", arrival, want, said)
+				}
+			}
+		})
+	}
 }

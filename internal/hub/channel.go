@@ -83,6 +83,21 @@ type StageOptions struct {
 	// every stage the builder makes, and no stage that does not care has to
 	// grow a parameter for it.
 	Graceful <-chan struct{}
+
+	// discards is where OnDiscard leaves the builder's count for the pipeline
+	// these stages are wired into. A pointer, because the options travel by
+	// value; nil in options built outside a channel, which have no pipeline.
+	discards *func(api.MediaUnit)
+}
+
+// OnDiscard registers fn to count each unit the pipeline discards from the
+// sink's input once the sink has returned (Pipeline.WatchDiscards, #885). It is
+// the builder's to call because the builder holds the channel's reporter and
+// the hub cannot: monitor imports this package.
+func (o StageOptions) OnDiscard(fn func(api.MediaUnit)) {
+	if o.discards != nil {
+		*o.discards = fn
+	}
 }
 
 // Stages builds one channel's pipeline.
@@ -123,6 +138,11 @@ type ChannelOptions struct {
 
 	// Trace receives every lifecycle transition and source event.
 	Trace func(TraceEvent)
+
+	// onEnd is called once supervise has returned, so the channel is failed or
+	// stopped and its pipeline has ended, before Stop's wait for it ends. The
+	// hub sets it (Hub.channelEnded, #785).
+	onEnd func(*Channel)
 }
 
 // Channel is one supervised pipeline and the state it publishes.
@@ -132,6 +152,12 @@ type Channel struct {
 	stages   Stages
 	trace    func(TraceEvent)
 	restarts *restarts
+	onEnd    func(*Channel)
+
+	// reapplied and pipelineEnded are the hub's, under Hub.mu: a reapply has
+	// stopped this channel, and its pipeline has ended (Hub.channelEnded).
+	reapplied     bool
+	pipelineEnded bool
 
 	// inputs is outside the mutex because it never changes: an edit to a
 	// channel's inputs is restart-affecting (config.LiveFields is window
@@ -226,6 +252,7 @@ func newChannel(o ChannelOptions) *Channel {
 		inputs:   o.Inputs,
 		trace:    o.Trace,
 		restarts: newRestarts(o.Restart, o.Clock),
+		onEnd:    o.onEnd,
 	}
 }
 
@@ -270,6 +297,9 @@ func (c *Channel) Start(ctx context.Context) bool {
 	go func() {
 		defer close(done)
 		c.supervise(runCtx, up)
+		if c.onEnd != nil {
+			c.onEnd(c)
+		}
 	}()
 
 	select {
@@ -357,6 +387,15 @@ func (c *Channel) stop(ctx context.Context, atBoundary bool) error {
 		cancel()
 		return fmt.Errorf("hub: channel %s did not finish draining: %w", c.id, ctx.Err())
 	}
+}
+
+// ended is closed when the channel's supervisor has returned, so no stage of it
+// is running any more. It is nil, and so never ready, for a channel that never
+// started; the hub asks it only of one whose stop timed out, which had started.
+func (c *Channel) ended() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.done
 }
 
 // State is the channel's condition now.

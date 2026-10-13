@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -124,6 +125,105 @@ channels: {a: template: "t", b: template: "t", c: {}}`,
 			}
 		})
 	}
+}
+
+// A segmentDuration of whole frames that is no whole number of 48000 ticks is
+// refused when the channel declares its rate and an audio track (#744). 2.1021 s
+// is 63 frames at 30000/1001, so the whole-frames check passes it, and the node's
+// audio restatement of the grid then fails the channel at runtime. 2.002 s (60
+// frames) is whole at both. A channel with no audio track has no track at 48000,
+// and a channel with no declared rate gives the loader nothing to judge — the
+// runtime refusal is that channel's floor (TestAChannelWhoseSegmentAudioCannotHold
+// FailsNamingTheTimescale in internal/channel).
+func TestASegmentDurationNoAudioTrackCanHoldIsRefused(t *testing.T) {
+	document := func(rate, d string, audio bool) string {
+		frameRate, resolution, channels := "", "", ""
+		if rate != "" {
+			frameRate = fmt.Sprintf("frameRate: %q\n", rate)
+			resolution, channels = `, resolution: "1920x1080"`, ", channels: 2"
+		}
+		tracks := `{name: "v", kind: "video", codec: "avc", bandwidth: 5_000_000` + resolution + `}`
+		if audio {
+			tracks += `, {name: "a", kind: "audio", codec: "aac", bandwidth: 128_000` + channels + `}`
+		}
+		return fmt.Sprintf(`channels: c: {
+%ssegmentDuration: %q
+window: "30s"
+inputs: main: {address: {transport: "udp", host: "127.0.0.1", port: 5000}, tracks: [%s]}
+}`, frameRate, d, tracks)
+	}
+	for _, each := range []struct {
+		name     string
+		document string
+		refused  bool
+	}{
+		{"2.1021s at 30000/1001 with audio", document("30000/1001", "2.1021s", true), true},
+		{"2.3023s at 30000/1001 with audio", document("30000/1001", "2.3023s", true), true},
+		{"1.1011s at 60000/1001 with audio", document("60000/1001", "1.1011s", true), true},
+		{"2.002s at 30000/1001 with audio", document("30000/1001", "2.002s", true), false},
+		{"2.1021s at 30000/1001, video only", document("30000/1001", "2.1021s", false), false},
+		{"2.1021s with the rate undeclared", document("", "2.1021s", true), false},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			errs := fieldErrors(t, each.document)
+			msg, refused := errs["channels.c.segmentDuration"]
+			if refused != each.refused || len(errs) != btoi(each.refused) {
+				t.Fatalf("errors = %v, want segmentDuration refused: %v", errs, each.refused)
+			}
+			if !refused {
+				return
+			}
+			for _, want := range []string{"48000", "use "} {
+				if !strings.Contains(msg, want) {
+					t.Errorf("the refusal does not say %q: %q", want, msg)
+				}
+			}
+		})
+	}
+}
+
+// The d a segmentDuration refusal offers is one the loader accepts when typed
+// back, for a channel with audio too (#881). At 30000/1001 the next whole-frame d
+// past 2.1 s is 2.1021 s, which is no whole number of 48000 ticks; the offer is
+// the nearest d whole at both, 2.002 s.
+func TestTheSegmentDurationARefusalOffersIsAccepted(t *testing.T) {
+	document := func(d string) string {
+		return fmt.Sprintf(`channels: c: {
+frameRate: "30000/1001"
+segmentDuration: %q
+window: "30s"
+inputs: main: {address: {transport: "udp", host: "127.0.0.1", port: 5000}, tracks: [
+	{name: "v", kind: "video", codec: "avc", bandwidth: 5_000_000, resolution: "1920x1080"},
+	{name: "a", kind: "audio", codec: "aac", bandwidth: 128_000, channels: 2},
+]}
+}`, d)
+	}
+	offered := regexp.MustCompile(`use (\S+?),? `)
+	for _, d := range []string{"2.1s", "2.1021s", "2.3023s", "5s", "2s"} {
+		t.Run(d, func(t *testing.T) {
+			msg, refused := fieldErrors(t, document(d))["channels.c.segmentDuration"]
+			if !refused {
+				t.Fatalf("%s at 30000/1001 with audio was not refused", d)
+			}
+			match := offered.FindStringSubmatch(msg + " ")
+			if match == nil {
+				t.Fatalf("the refusal offers no d: %q", msg)
+			}
+			if errs := fieldErrors(t, document(match[1])); errs != nil {
+				t.Errorf("%s is refused and offers %s, which is refused in turn: %v", d, match[1], errs)
+			}
+			if d == "2.1s" && match[1] != "2.002s" {
+				t.Errorf("2.1s offers %s, want 2.002s, the nearest d whole in frames and at 48000", match[1])
+			}
+		})
+	}
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // A CMAF-Ingest door that admits one attempt per source per minute refuses the

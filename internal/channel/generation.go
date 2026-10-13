@@ -300,6 +300,12 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	// on, the other reads the log.
 	resumed.Holes = append(resumed.Holes, s.unsettled(next, live, specs)...)
 
+	// And what the Configuration this one takes over from left unruled below
+	// this one's handover, on its own namespace (#721). Stated here because this
+	// is the moment the handover is known, with the opening rows, so no document
+	// ever lists the successor without it.
+	resumed.Holes = append(resumed.Holes, s.retiredTail(next, observed.grid.Config(), live)...)
+
 	opened := s.options.Clock.Now()
 
 	// GEN-7's machine, built once for the sink rather than once per generation.
@@ -356,9 +362,10 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	s.recordConfiguration(writer.Configuration())
 
 	media, err := packager.New(packager.Options{
-		Writer: writer,
-		Tracks: specs,
-		Clock:  s.options.Clock,
+		Writer:   writer,
+		Tracks:   specs,
+		Handover: s.trackHandovers(next, live, specs),
+		Clock:    s.options.Clock,
 		// Through the tracker rather than straight to the node's reporter. The
 		// packager's deadline backstop is what decides that a track stopped
 		// producing when no neighbour is producing either — the case the
@@ -463,8 +470,9 @@ func (t trackSpec) timescaleOn(grid timing.Grid) int64 {
 // nothing about this one's.
 //
 // The second result is the handover the Configuration about to open has to clear:
-// the position the Configuration in force took its own numbering over at, or
-// unoccupied when the one about to open *is* that Configuration resumed. Both
+// the position the Configuration in force took its own numbering over at, or,
+// when the one about to open *is* that Configuration resumed, the newest
+// position its run settled (#923). Both
 // answers come out of the same projection because they are the same question
 // asked twice — "what is already in front of us" — and reading them apart would
 // be two passes over one log that could disagree about which row is the prior
@@ -536,9 +544,17 @@ func (s *Sink) nextConfigID(observed observation) (opening, error) {
 		// outage keeps the position it took over at the first time it opened —
 		// internal/dash/period.go says so in as many words, "the first row wins,
 		// because the handover is when the numbering took over and a resumption is
-		// not a handover" — so there is nothing in front of it to clear. The store's
-		// monotonic cursor is what keeps the resumed run from rewriting the outage's
-		// numbers (ADR-0004), and that is a different rule at a different layer.
+		// not a handover" — so no earlier Configuration is in front of it to clear.
+		//
+		// Its own predecessor's last settled position is, though (#923). A restart
+		// under a running encoder brings the feed back inside one d, and its first
+		// IDR can snap into the cell the predecessor's stop just padded and
+		// completed. The store's monotonic cursor did not keep the resumed run out
+		// of it: it refuses the replay (ErrConflict), which reaches the operator
+		// as an A7 refusal on a healthy channel. So this run's first writable
+		// position is floored past the newest one any track settled, and its media
+		// below that is dropped and counted on the sink edge as below a handover,
+		// #611's drop. The Interval's anchor moves; the first row still wins.
 		//
 		// It is not a *resumption from the volume* either, which is the other
 		// question #119 asks and the reason this answer is not `resumed`. The log
@@ -553,13 +569,15 @@ func (s *Sink) nextConfigID(observed observation) (opening, error) {
 		// they are the only account of what the run before this one left unruled
 		// and this is the one branch that has to settle it — see unsettled
 		// (#123, #124).
-		return opening{configID: prior.ConfigID, occupied: unoccupied, continuing: events}, nil
+		return opening{configID: prior.ConfigID, occupied: s.settledThrough(prior.ConfigID),
+			continuing: events}, nil
 	}
 	minted, floorErr := s.aboveSpilled(prior.ConfigID + 1)
 	if floorErr != nil {
 		return opening{occupied: unoccupied}, floorErr
 	}
-	return opening{configID: minted, occupied: priorHandover(events, prior, observed.grid.Config())}, nil
+	return opening{configID: minted, occupied: priorHandover(events, prior, observed.grid.Config()),
+		retiring: prior, retiringLog: events}, nil
 }
 
 // opening is what the projection decided about the Configuration that is about
@@ -576,7 +594,8 @@ type opening struct {
 
 	// occupied is the handover the Configuration about to open has to clear: the
 	// position the Configuration in force took its own numbering over at, or
-	// unoccupied when the one about to open *is* that Configuration resumed.
+	// the newest position it settled when the one about to open *is* that
+	// Configuration resumed (settledThrough).
 	occupied int64
 
 	// resumed reports that this Configuration was matched against the volume's
@@ -591,6 +610,14 @@ type opening struct {
 	// predecessor of its own to settle for and a volume resume reads its window
 	// off the packs instead (resumedWindow).
 	continuing []api.TimelineEvent
+
+	// retiring is the Configuration a mint takes over from, set on exactly the
+	// branch where the log holds a Configuration in force and this one is not it
+	// (retiredTail, #721); its ConfigID is zero everywhere else, which no
+	// Configuration has. retiringLog is the log that projection read, which
+	// says where the predecessor was being filled.
+	retiring    api.TimingLock
+	retiringLog []api.TimelineEvent
 }
 
 // spilledConfigIDs is the half of a store that can say which ConfigIDs a
@@ -955,6 +982,160 @@ func (s *Sink) unsettled(next opening, live int64, specs []packager.TrackSpec) [
 	return holes
 }
 
+// trackHandovers is, per track, the first position this run owes a ruling on
+// (packager.Options.Handover, #859): the handover, or the position above the
+// newest one this namespace already holds for the track, whichever is higher.
+//
+// A mint's namespace is empty, so that is the handover. A resume's is not, and
+// a process that resumes inside the cell its predecessor's teardown completed
+// short hands over at a position the store holds: a track whose first unit
+// lands a cell later, ruled missing from the handover, would put EXT-X-GAP over
+// media the origin serves (#21). The newest position held is read where
+// unsettled and resumedWindow read it: the log's watermarks over a surviving
+// log, the volume's packs on a standalone resume.
+func (s *Sink) trackHandovers(next opening, live int64, specs []packager.TrackSpec) map[api.TrackID]int64 {
+	from := make(map[api.TrackID]int64, len(specs))
+	for _, spec := range specs {
+		from[spec.ID] = live
+	}
+	raise := func(track api.TrackID, held int64) {
+		if at, declared := from[track]; declared && held+1 > at {
+			from[track] = held + 1
+		}
+	}
+	if published, ok := s.options.Timeline.(packagedWatermarks); ok && len(next.continuing) > 0 {
+		for track, through := range published.PackagedThrough(s.options.Channel, next.configID) {
+			raise(track, through)
+		}
+	}
+	if durable, ok := s.options.Store.(spilledConfigIDs); ok && next.resumed {
+		for _, spec := range specs {
+			positions, err := durable.CommittedPositions(api.TrackRef{
+				Channel: s.options.Channel, ConfigID: next.configID, Track: spec.ID,
+			})
+			if err == nil && len(positions) > 0 {
+				raise(spec.ID, slices.Max(positions))
+			}
+		}
+	}
+	return from
+}
+
+// retiredTail is what the Configuration a mint takes over from left unruled
+// below the mint's handover: per track, the positions from the one after its
+// last completion up to the bound both renderers put on it, recorded as a closed
+// api.SegmentsMissing span on *its* namespace (#721).
+//
+// **Nobody else can state it.** The predecessor's own close records missing up
+// to internal/packager's endingAt, the cell its close fell in, and leaves that
+// cell to whatever takes over, on ADR-0002's premise that a successor opens in
+// it. Often it does not: on a coarser grid #611 pushes the successor past the
+// predecessor's last complete position, so a 2 s → 4 s reload takes over at the
+// next 4 s boundary, and any successor that anchors after a gap (an encoder
+// slow to return, a restart onto an edited declaration) takes over cells later.
+// The renderers bound a retired span by the successor's handover
+// (timing.FillBounds) and list every position below it, so every cell between
+// the close and the handover was listed, not written and not missing: a 404 for
+// as long as the Period stayed in the window. The end of that run is the
+// successor's handover, and the successor is the one who knows it.
+//
+// **From is the watermark plus one, not endingAt.** The watermark is the newest
+// position the predecessor completed in the store, its drained partial last cell
+// included, so From is strictly above every position that has bytes (#21's
+// direction, unsettled's argument). Where the predecessor's close already
+// recorded [watermark+1, endingAt) as one row, a span still open, this pair shares
+// its From and closes it at the handover; where it recorded nothing, this is the
+// whole tail. The closing cell is therefore in the span exactly when the
+// successor did not open in it: BoundOn rounds a takeover inside that cell down
+// to the cell itself, and the span is empty.
+//
+// A timeline that cannot answer for watermarks records nothing, and so does a
+// track it has none for, which is unsettled's posture: the cells stay as they
+// were rather than a run being guessed missing over bytes it may hold. The
+// second case is not reachable from this tree's writer, which seeds every track
+// it opens at the position before its anchor (output.Writer's seedPackaged)
+// before the Configuration is announced.
+//
+// **A fill still running keeps its cells.** A predecessor torn down while it
+// was being filled — a reconfiguration inside an outage, which carries the fill
+// on rather than closing it — has a filler span with no closing row, and the
+// origin regenerates slate for every position that span covers (internal/
+// output's filledPosition). Those cells are the fill's content, not a hole, so
+// no span is recorded over them: recording one would mark EXT-X-GAP where the
+// origin serves slate, and filledPosition would then refuse them too. A span
+// the predecessor closed covers only its own extent. output.FilledRuns is the
+// reading, shared with filledPosition so the two cannot disagree.
+//
+// What it cannot see is a predecessor still writing when the successor opens:
+// a reapply whose stop overran its drain deadline returns while the old Drain
+// runs on (#771), and a cell that Drain completes after this was recorded is
+// marked missing over bytes the store holds, until it leaves the window. The
+// watermark itself does not lag the store: a completion publishes it right
+// after the store accepts the bytes, and in standalone the only refusal is a
+// closed timeline.
+//
+// Derived tracks are skipped: an I-frame track records no rows of its own, and
+// its playlist reads its parent's (#663). Tracks are walked in the
+// predecessor's Inits order, which its row sorted by name, so the rows are a
+// function of the log (HA-4).
+func (s *Sink) retiredTail(next opening, grid api.GridConfig, handover int64) []output.Hole {
+	if next.retiring.ConfigID == 0 {
+		return nil
+	}
+	published, ok := s.options.Timeline.(packagedWatermarks)
+	if !ok {
+		return nil
+	}
+	prior := next.retiring
+	bound := timing.BoundOn(prior.Grid, grid, handover)
+	watermarks := published.PackagedThrough(s.options.Channel, prior.ConfigID)
+
+	var holes []output.Hole
+	for _, init := range prior.Inits {
+		if _, derived := iframe.ParentOf(init.Track); derived {
+			continue
+		}
+		reached, known := watermarks[init.Track]
+		if !known {
+			continue
+		}
+		from := reached + 1
+		for _, run := range output.FilledRuns(next.retiringLog, prior.ConfigID, init.Track) {
+			// The run's cells are those whose start falls in [From, To): from
+			// the first cell starting at or after From to the first starting at
+			// or after To, or to the bound for a run still open.
+			first, last := firstCellAtOrAfter(prior.Grid, run.From), bound
+			if !run.To.IsZero() {
+				last = min(bound, firstCellAtOrAfter(prior.Grid, run.To))
+			}
+			if first > from {
+				holes = appendHole(holes, prior.ConfigID, init.Track, from, min(first, bound))
+			}
+			from = max(from, last)
+		}
+		holes = appendHole(holes, prior.ConfigID, init.Track, from, bound)
+	}
+	return holes
+}
+
+// appendHole appends [from, to) when it holds anything.
+func appendHole(holes []output.Hole, configID api.ConfigID, track api.TrackID, from, to int64) []output.Hole {
+	if from >= to {
+		return holes
+	}
+	return append(holes, output.Hole{ConfigID: configID, Track: track, From: from, To: to})
+}
+
+// firstCellAtOrAfter is the first position of grid that starts at or after an
+// instant.
+func firstCellAtOrAfter(grid api.GridConfig, at time.Time) int64 {
+	cell := timing.SegmentAt(grid, at)
+	if timing.InstantOfSegment(grid, cell).Before(at) {
+		return cell + 1
+	}
+	return cell
+}
+
 // packagedWatermarks is the half of a timeline that can say how far each track
 // of a Configuration already got: the checkpoint internal/output publishes on
 // every completion, read back.
@@ -1174,8 +1355,23 @@ func (s *Sink) handoverFloor(projected int64) int64 {
 // after the stop, and so it is not complete and is not counted. The store's
 // watermark is not this: it names that drained partial cell too, and pushing
 // past it on a 2 s → 6 s restart dropped five seconds of the successor's own
-// media. A predecessor whose Interval never closed (a process that died) has no
-// such row and keeps the first-position floor.
+// media. A predecessor whose Interval never closed has no such row and keeps the
+// first-position floor, which is #611 again. In standalone a reapply whose stop
+// overruns its drain deadline returns while the old Drain still runs
+// (internal/hub's stopChannel logs "did not finish draining"). #771 keeps the
+// cut channel on the hub's leftover list, so Hub.Stop and Forget wait for it,
+// and the successor waits for it too, for up to one more drain deadline
+// (internal/hub's leftoverEndOrBound, #971). So the row can still land late
+// only after a stop that runs past both deadlines: the successor then opens
+// beside the old writer, and every standalone writer holds term 0, so the old
+// row is not fenced and is appended after the successor has read the log. A
+// probe on the 2 s → 4 s restart at 7 s (#955), before the wait, saw no row at
+// the successor's open, its Period start at 11:00:04 where the predecessor had
+// listed through 11:00:06, and the row appended once the old Drain ended. A panic inside the packager's
+// close no longer skips the writer's close, which closeGeneration defers. A
+// durable log (Milestone HA) adds a crash, and HA restates the floor from
+// evidence that survives one, such as the predecessor's published
+// packaged-through watermark (#724).
 //
 // Only on a coarser grid, which is the case the user decided on 2026-10-02.
 // On a finer grid or the same one a quick restart loses only the old run's
@@ -1207,6 +1403,21 @@ func lastClosed(events []api.TimelineEvent, configID api.ConfigID) (time.Time, b
 		}
 	}
 	return closed, found
+}
+
+// settledThrough is the newest position any track of one Configuration has
+// completed in the store, read off the log's watermarks as unsettled and
+// trackHandovers read it, or unoccupied where the timeline cannot answer.
+// Every track's and not one's, for handoverFloor's reason: a handover is one
+// position for the whole channel (#923).
+func (s *Sink) settledThrough(configID api.ConfigID) int64 {
+	settled := unoccupied
+	if published, ok := s.options.Timeline.(packagedWatermarks); ok {
+		for _, through := range published.PackagedThrough(s.options.Channel, configID) {
+			settled = max(settled, through)
+		}
+	}
+	return settled
 }
 
 // gridDuration is a grid's d as a duration.
@@ -1373,13 +1584,17 @@ func (s *Sink) describeTrack(id api.TrackID, sets api.ParamSets, grid timing.Gri
 // writer records the Configuration ending and releases both sessions. The order
 // matters — a writer closed first would have no session for the segments the
 // packager is still completing.
-func (g *generation) close() error {
+//
+// The writer closes whatever the packager does, a panic included: its close is
+// what appends IntervalClosed, and a Configuration with no such row leaves its
+// successor nothing to read #611's floor off (#724). The panic goes on
+// unwinding afterwards, to the hub's recover, exactly as before.
+func (g *generation) close() (err error) {
 	if g == nil {
 		return nil
 	}
-	packagerErr := g.packager.Close()
-	writerErr := g.writer.Close()
-	return errors.Join(packagerErr, writerErr)
+	defer func() { err = errors.Join(err, g.writer.Close()) }()
+	return g.packager.Close()
 }
 
 // closeForReconfigure tears the generation down the way a Configuration
@@ -1387,13 +1602,12 @@ func (g *generation) close() error {
 // as close does, but the writer records the ending as ADR-0004's
 // reconfiguration rather than as the channel stopping — see
 // output.Writer.CloseForReconfigure.
-func (g *generation) closeForReconfigure() error {
+func (g *generation) closeForReconfigure() (err error) {
 	if g == nil {
 		return nil
 	}
-	packagerErr := g.packager.Close()
-	writerErr := g.writer.CloseForReconfigure()
-	return errors.Join(packagerErr, writerErr)
+	defer func() { err = errors.Join(err, g.writer.CloseForReconfigure()) }()
+	return g.packager.Close()
 }
 
 // firstInitVersion is the version every Configuration's first init is stored

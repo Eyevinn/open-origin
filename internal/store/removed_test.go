@@ -349,3 +349,44 @@ func TestKeptPacksOfAChannelThatWritesAreLeftToItsEvictions(t *testing.T) {
 			total, kept)
 	}
 }
+
+// TestAChannelReAdmittedWhileTheSweepSealsKeepsItsOpenPack: SweepRemoved reads
+// the removed set under m.mu and seals each channel's open packs after letting
+// it go. A writer that re-opened the channel in between (OpenWrite takes the
+// mark back) and wrote had its open pack sealed under it, and its next write to
+// the same partition opened a second pack beside the first (#970, the
+// pre-existing gap #955's G3 recorded; #900's failed-then-re-admitted path
+// reaches it too).
+func TestAChannelReAdmittedWhileTheSweepSealsKeepsItsOpenPack(t *testing.T) {
+	spill := newSpillWith(t, t.TempDir(), removedWindow, 1<<20, nil)
+	memory := memoryOver(spill, removedWindow)
+	write := func(session api.SegmentWriteSession, seg int64) {
+		t.Helper()
+		if err := session.AppendChunk(trackV0, seg, bytesFor(seg)); err != nil {
+			t.Fatal(err)
+		}
+		if err := session.CompleteSegment(trackV0, seg); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	seg := int64(100 * testPartition)
+	stopped := openSession(t, memory, 0)
+	write(stopped, seg)
+	_ = stopped.Close()
+	memory.Forget(channelA)
+
+	memory.afterRemovedCopy = func() {
+		resumed := openSession(t, memory, 0)
+		write(resumed, seg+1)
+	}
+	memory.SweepRemoved(time.Unix(0, 0).Add(time.Duration(seg+2) * testD))
+
+	spill.mu.Lock()
+	open := spill.open[keyOf(refFor(trackV0, 1))]
+	spill.mu.Unlock()
+	if open == nil {
+		t.Error("the sweep sealed the open pack of a channel a writer had re-opened after the sweep read the " +
+			"removed set: its next write to the partition opens a second pack")
+	}
+}

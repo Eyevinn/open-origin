@@ -26,8 +26,13 @@ type Reporter interface {
 	// Dropped reports units lost on an edge. This is the only edge in the
 	// pipeline where loss is permitted: the ingest-to-demux edge has a bounded
 	// window and drops with gap accounting rather than blocking the read
-	// (ING-11, NFR-3).
+	// (ING-11, NFR-3). Its units belong to no track.
 	Dropped(edge string, n int)
+
+	// DroppedOn reports units of one track lost on an edge that counts per
+	// track: CMAFIngestEdge, whose units are access units of a declared track
+	// (#768).
+	DroppedOn(edge string, track api.TrackID, n int)
 
 	// QueueDepth reports how much an edge is currently holding.
 	QueueDepth(edge string, depth int)
@@ -112,6 +117,23 @@ type report struct{ to Reporter }
 func (r report) Dropped(edge string, n int) {
 	if r.to != nil && n > 0 {
 		r.to.Dropped(edge, n)
+	}
+}
+
+func (r report) DroppedOn(edge string, track api.TrackID, n int) {
+	if r.to != nil && n > 0 {
+		r.to.DroppedOn(edge, track, n)
+	}
+}
+
+// droppedUnits counts units on an edge that counts per track, each on its own.
+func (r report) droppedUnits(edge string, units []api.MediaUnit) {
+	counts := map[api.TrackID]int{}
+	for _, unit := range units {
+		counts[unit.TrackID]++
+	}
+	for track, n := range counts {
+		r.DroppedOn(edge, track, n)
 	}
 }
 

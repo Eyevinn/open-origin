@@ -129,10 +129,10 @@ func (s *Session) feedSDT(payload []byte, start bool, at time.Time) error {
 // feedEIT reads PID 0x12 and keeps the present and following events for this
 // session's program.
 //
-// The same three filters, for the same three reasons, plus the one psi.ParseEITPF
-// already applied on this caller's behalf: a schedule table shares this PID and
-// shares this syntax, and "what is on now" answered out of next Tuesday is a
-// confident wrong answer.
+// The same three filters, for the same three reasons, plus one before them: a
+// schedule table shares this PID and shares this syntax, and "what is on now"
+// answered out of next Tuesday is a confident wrong answer. psi.ParseEITPF
+// refuses one, and this caller skips it first, since it is not an error.
 //
 // The first event in the loop wins. A present/following section carries one event
 // by specification and that is what real streams send; a second one is not a
@@ -141,6 +141,13 @@ func (s *Session) feedSDT(payload []byte, start bool, at time.Time) error {
 func (s *Session) feedEIT(payload []byte, start bool, at time.Time) error {
 	sections, err := s.eit.Add(payload, start)
 	for _, section := range sections {
+		// A schedule table (0x50 to 0x6F) shares this PID on every DVB
+		// multiplex. It is a table nobody asked for, not a malformed one, so
+		// it is skipped rather than returned as an unusable packet, which
+		// would count it as an ingest-demux drop and a WARN (#953).
+		if len(section) > 0 && section[0] >= 0x50 && section[0] <= 0x6F {
+			continue
+		}
 		parsed, parseErr := psi.ParseEITPF(section, at)
 		if parseErr != nil {
 			err = errors.Join(err, parseErr)

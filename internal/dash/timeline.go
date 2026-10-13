@@ -52,7 +52,7 @@ func renderTimeline(in api.ManifestInput) ([]byte, string, error) {
 
 	spans := periods(in, lock, now)
 	document := newDocument(in, fmt.Sprintf("cfg-%d-timeline", lock.ConfigID), now, spans)
-	coverThePresentationDelay(document)
+	coverThePresentationDelay(document, timing.SegmentDuration(spans[0].Grid))
 	refreshTwiceASegment(document, timing.SegmentDuration(in.Grid))
 	document.Periods, err = listedPeriods(in, lock, spans, now)
 	if err != nil {
@@ -87,9 +87,17 @@ func renderTimeline(in api.ManifestInput) ([]byte, string, error) {
 // A $Number$ template has no such list. Its depth is the only thing that bounds
 // which positions a client computes as available, so the one-segment floor
 // stays there (#39).
-func coverThePresentationDelay(document *mpd.MPD) {
-	if *document.TimeShiftBufferDepth < *document.SuggestedPresentationDelay {
-		document.TimeShiftBufferDepth = mpd.Ptr(*document.SuggestedPresentationDelay)
+//
+// The raised depth is rounded up to whole positions of the oldest Period, the
+// quantum timeShiftBufferDepth works in, so it stays a number of the positions
+// it describes when that Period's d is not the live one (#722).
+func coverThePresentationDelay(document *mpd.MPD, quantum time.Duration) {
+	delay := time.Duration(*document.SuggestedPresentationDelay)
+	if time.Duration(*document.TimeShiftBufferDepth) < delay {
+		if quantum > 0 {
+			delay = (delay + quantum - 1) / quantum * quantum
+		}
+		document.TimeShiftBufferDepth = mpd.Ptr(mpd.Duration(delay))
 	}
 }
 
@@ -307,17 +315,27 @@ func segmentTimelineTemplate(
 	// track's pack happened to be open. So both bounds are narrowed here, per
 	// track, against that track's own evidence.
 	//
-	// Both narrowings apply to the Configuration in force and to no other. The
-	// watermark and the floor in api.ManifestInput are keyed by track for that
-	// Configuration alone, so a closed Period reads neither: above it is already
-	// bounded by the handover, which is a stronger claim than a watermark, and
-	// below it falls back to the window, which is what the floor's own doc
-	// comment calls the "nobody is claiming" case. A floor of ~the
-	// reconfiguration instant applied to the Period before it would erase that
-	// Period's whole run.
-	gaps := timing.MissingSegments(in, span.ConfigID, span.Grid, ref.Track, window.Last)
+	// The watermark applies to the Configuration in force and to no other: it is
+	// keyed by track for that Configuration alone, and a closed Period is already
+	// bounded above by the handover, which is a stronger claim than a watermark.
+	// The floor is each Period's own namespace's (api.ManifestInput.
+	// RetainedFromByConfig, #723): a retired namespace on a node whose spill
+	// refused packs has let its early positions go too, and a Period listed down
+	// to the window's bottom over them was a run of 404s for up to a window. Never
+	// the one in force's: a floor of ~the reconfiguration instant applied to the
+	// Period before it would erase that Period's whole run. It is spent on the
+	// Period in force, as it always was, and on a retired one only where
+	// periodSpan.floored says so — from the oldest Period up to the first one it
+	// leaves anything in — because a floor that emptied a Period between two
+	// others would take it out of the middle of the document (#316's gate).
+	//
+	// The Period in force is the exception that gate already lives with: its
+	// floor empties its run only when the node has let go of everything it wrote.
+	if span.floored || span.Current {
+		window.First = timing.RetainedFrom(in, span.ConfigSpan, ref.Track, window)
+	}
+	gaps := timing.MissingSegments(in, span.ConfigID, span.Grid, ref.Track, window)
 	if span.Current {
-		window.First = timing.RetainedFrom(in, ref.Track, window)
 		window.Last = timing.PackagedThrough(in, ref.Track, window, gaps)
 	}
 	template.SegmentTimeline = buildSegmentTimeline(window, span.Grid.SegmentDuration, gaps)

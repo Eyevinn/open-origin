@@ -97,8 +97,9 @@ func scrapeSlew(t *testing.T, metrics *Metrics) (float64, bool) {
 // reads positive, one that loses reads negative, and both read in parts per
 // million rather than in seconds per second.
 //
-// The scale arm is not decoration. The reading an operator adds to
-// fluxpackr_ingest_clock_skew_ppm has to be in that series' units, and a
+// The scale arm is not decoration. The reading an operator adds to the rate of
+// fluxpackr_ingest_clock_skew_seconds has to be in ppm, the units the runbook
+// reads that rate in, and a
 // collector that forgot the 1e6 exports 5e-5 for the same host — a number that
 // looks like a node whose clock is perfect.
 func TestTheHostSlewIsAFittedRateWithTheSignAndScaleOfTheWallClock(t *testing.T) {
@@ -121,7 +122,7 @@ func TestTheHostSlewIsAFittedRateWithTheSignAndScaleOfTheWallClock(t *testing.T)
 			if diff := ppm - host; diff < -0.5 || diff > 0.5 {
 				t.Errorf("a host whose wall clock runs %+.0f ppm against monotonic reads %+.4f ppm.\n"+
 					"The sign says which clock is fast and the scale is the one "+
-					"fluxpackr_ingest_clock_skew_ppm is in; both have to be right for the two to be added.",
+					"the runbook reads the seconds gauge's rate in; both have to be right for the two to be added.",
 					host, ppm)
 			}
 		})

@@ -480,6 +480,7 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit, events <-chan
 		// arrival-snapped anchor lands behind. A replay is ahead by design and is
 		// not paced.
 		PaceToArrival: s.options.Live,
+		Clock:         s.options.Clock,
 		Report:        s.options.Report,
 		Logger:        s.channelLog(),
 		Resumed:       s.options.Resumed,
@@ -509,6 +510,13 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit, events <-chan
 	defer func() { _ = s.closeGeneration() }()
 
 	consumed := s.consume(ctx, placed, events)
+	// What the sink still holds here was waiting for a Configuration that never
+	// opened — a strict refusal, or a pipeline that ended first — so it is
+	// dropped, and counted (#764).
+	for _, held := range s.held {
+		s.discarded(held.Unit.TrackID)
+	}
+	s.held = nil
 	closed := s.closeGeneration()
 
 	if errors.Is(consumed, api.ErrStaleTerm) {
@@ -660,7 +668,7 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit, events <-
 				// it was last seen. Counted, because it is media the stop
 				// cost (#658).
 				s.stillArriving(placed)
-				s.discarded()
+				s.discarded(placed.Unit.TrackID)
 				if s.boundaryReached() {
 					return nil
 				}
@@ -991,6 +999,7 @@ func (s *Sink) observe(ctx context.Context, placed timing.GridUnit) error {
 	}
 
 	if len(s.held) >= maxObservationUnits {
+		s.discarded(placed.Unit.TrackID)
 		return fmt.Errorf(
 			"channel: %s held %d units without every declared track stating its parameter sets",
 			s.options.Channel, len(s.held))
@@ -1241,8 +1250,8 @@ func (s *Sink) presentTracks() []trackSpec {
 // commitReconfigure for why, and holdPending for where they land.
 //
 // A unit below the open Configuration's handover is dropped, and so is a
-// quarantined track's; every unit this function drops is counted on the sink
-// edge (#658). The handover drop is the write side of the rule open states: a
+// quarantined track's and an absent one's; every unit this function drops is
+// counted on the sink edge (#658, #764). The handover drop is the write side of the rule open states: a
 // Configuration whose handover had to be pushed past its predecessor's does not
 // own the positions it was pushed over, so it must not write into them either.
 func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
@@ -1251,12 +1260,12 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 	// arrives: the epoch's own unit and every one after it are dropped, and
 	// counted (#658).
 	if s.unpackageable[track] && placed.Unit.ParamSets == nil {
-		s.discarded()
+		s.discarded(track)
 		return nil
 	}
 	if placed.Unit.ParamSets != nil {
 		if !s.reconfigureIfChanged(placed) {
-			s.discarded()
+			s.discarded(track)
 			return nil
 		}
 	}
@@ -1322,7 +1331,7 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 		// the handover drop below — what an operator sees is the filler span
 		// closing — but counted, because it is real media that never reaches
 		// a viewer (#658).
-		s.discarded()
+		s.discarded(track)
 		return nil
 	}
 
@@ -1352,16 +1361,25 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 		// of media from before a boundary is not one. What is visible is the
 		// boundary itself, which is a ConfigurationOpened row, and the units
 		// are counted (#658).
-		s.discarded()
+		s.discarded(track)
+		return nil
+	}
+	if s.absent[track] {
+		// A track the degraded start opened without, still undescribed: the
+		// Configuration has no fragmenter for it, so the unit is dropped here and
+		// counted rather than handed to a packager that would ignore it (#764).
+		// Its sets, when they arrive, adopt it above.
+		s.discarded(track)
 		return nil
 	}
 	return s.deliver(placed, seenAt)
 }
 
-// discarded counts one unit the sink dropped, on monitor.EdgeSink (#658).
-func (s *Sink) discarded() {
+// discarded counts one unit of track the sink dropped, on monitor.EdgeSink
+// (#658, #768).
+func (s *Sink) discarded(track api.TrackID) {
 	if s.options.Report != nil {
-		s.options.Report.Dropped(monitor.EdgeSink, 1)
+		s.options.Report.DroppedOn(monitor.EdgeSink, track, 1)
 	}
 }
 
@@ -1712,10 +1730,28 @@ func (s *Sink) reanchor(placed timing.GridUnit) error {
 	}
 
 	s.current.interval, s.current.anchor = next, anchor
+	cause := s.reanchorCause(placed, next)
 	if s.options.Report != nil {
-		s.options.Report.Reanchored(uint64(next))
+		s.options.Report.Reanchored(uint64(next), cause)
 	}
 	return nil
+}
+
+// reanchorCause is the cause a re-anchor is counted under. The anchoring stage
+// stamps one on every boundary it opens (#759), so a boundary with none is that
+// promise broken: it is said once, as an ERROR naming the channel and the track
+// whose unit opened it, and counted under timeline, every corroborated break
+// that is not a rebind (D4.5 on #955). A label of its own, cause="unknown",
+// was a series nobody read for a fault the log names.
+func (s *Sink) reanchorCause(placed timing.GridUnit, interval api.IntervalID) timing.ReanchorCause {
+	if placed.Cause != "" {
+		return placed.Cause
+	}
+	if log := s.channelLog(); log != nil {
+		log.Error("the anchoring stage opened an Interval with no re-anchor cause, which it stamps on every "+
+			"boundary; counted as timeline", "track", string(placed.Unit.TrackID), "interval", uint64(interval))
+	}
+	return timing.CauseTimeline
 }
 
 // channelLog is this sink's logger, scoped to the channel, and nil when the
@@ -1800,9 +1836,9 @@ func (s *Sink) gridDuration() int64 {
 // It is the whole declared set and not the present one, deliberately. The stage
 // runs before the sink has decided anything about absence, and a track that starts
 // arriving after a degraded Configuration opened without it still has to be placed
-// on the grid — the packager holds no fragmenter for it, so its units are ignored
-// rather than misfiled, and adopting it would be a new Configuration rather than an
-// adjustment to this one.
+// on the grid — the packager holds no fragmenter for it, so push drops its units,
+// counted, rather than misfiling them (#764), and adopting it would be a new
+// Configuration rather than an adjustment to this one.
 func (s *Sink) stageTracks() map[api.TrackID]timing.Track {
 	tracks := make(map[api.TrackID]timing.Track, len(s.options.Tracks))
 	for _, track := range s.options.Tracks {

@@ -105,12 +105,12 @@ func assertHEVCRestarts(t *testing.T, transport, sender string, files map[string
 	r := startMatrix(t, scenarioSpec{Transport: transport, Window: "1m"}, strings.Fields(sender)[0])
 	r.sender = sender
 	r.declareOutageNoise()
-	r.expectsFillerReturnDiscards("the restart goes to filler, and the restarted encoder's media for the filled positions " +
+	r.expectsFillerReturnDiscards(boundedByEvents, "the restart goes to filler, and the restarted encoder's media for the filled positions "+
 		"is dropped: 144 to 459 units in the run that first counted it")
-	r.expectsTruncationDiscards("the restarted encoder's first IDR can land inside the position its predecessor left " +
+	r.expectsTruncationDiscards(boundedByEvents, "the restarted encoder's first IDR can land inside the position its predecessor left "+
 		"open: 50 units on SRT in the run that first counted it")
-	r.expectsReanchorDiscards("each restart is re-anchored, and the units of the new session that no Interval can " +
-		"place, ahead of its first IDR or below its boundary, are discarded: 2 units an arm in the " +
+	r.expectsReanchorDiscards(boundedByEvents, "each restart is re-anchored, and the units of the new session that no Interval can "+
+		"place, ahead of its first IDR or below its boundary, are discarded: 2 units an arm in the "+
 		"run that first counted it (#645)")
 	tracks := r.tracks()
 

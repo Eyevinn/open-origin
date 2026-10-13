@@ -138,3 +138,31 @@ audio as well as video. A per-track bound was built and measured (PR #698, close
 kept the audio inside the `2·d` grace, but it moved the audio up to a segment from its pictures at
 every re-map. A track on a second clock is therefore an edge of the bound, and the runbook's clock
 section lists it.
+
+## Addendum (2026-10-12): a source clock's drift is not corrected — supersedes #609 and #656
+
+**Status:** accepted. Decided by the owner (2026-10-12, #955). Supersedes the #609 addendum with its
+amendment, the #656 addendum, and the #560 addendum's "Past ±1000 ppm the clock is re-anchored
+periodically, as #169 decided". Those addenda stay as the record of what was built and why.
+
+The node no longer corrects a drifting source clock at any rate. Removed: the offset bound (#609),
+the re-anchor of a clock measured past ±1000 ppm (#169), the clock-skew estimator both of them read
+with its two series (`fluxpackr_ingest_clock_skew_ppm`, `fluxpackr_ingest_clock_skew_restarts_total`),
+the clock hand-off between ladder legs it fed (#655's offset half, #706), #653's drift correction of
+an audio re-map, and runbook A27. The classification tree above stands: a step past the drift
+tolerance is still a re-anchor, and a steady skew, whose every step is one frame, is concealed at any
+rate. TIME-5's "too-large discrepancy → re-anchor" clause is refused.
+
+The cost is accepted. A fast clock's lead in the pacer grows at the clock's rate until the 30 s
+`MaxLead`, after which every unit is refused and the channel's output stops: about 8 h after an
+anchor at +1000 ppm, 50 minutes at +1 %. A slow clock's positions pass the `2·d` deadline grace and
+lose their late tails: at `d` = 2 s, 11 to 22 h after an anchor at 50 ppm. An audio track re-mapped
+alone (#233) on a drifting clock sits the clock's drift since the anchor off its video. #656's
+choice of one clock per channel holds with no bound behind it: every track rides the channel's one
+map. An operator sees the drift on `fluxpackr_ingest_clock_skew_seconds` (runbook A16: a ticket at
+5 s, a page at 30 s), and the fix is the encoder's clock, then a channel restart to re-anchor it.
+
+What it bought was a smaller anchoring stage. The bound and its estimator were more than fifteen
+changes and about 800 lines of `internal/timing/stage.go`, entangled with the late return removed
+in the same pass, and each of their edges (arrival jitter, stalls, per-fragment stamping, a lost
+anchoring leg) had been a defect of its own.

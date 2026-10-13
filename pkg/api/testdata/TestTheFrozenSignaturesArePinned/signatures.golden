@@ -31,6 +31,7 @@ type ManifestInput struct
 	Events []TimelineEvent
 	PackagedThrough map[TrackID]int64
 	RetainedFrom map[TrackID]int64
+	RetainedFromByConfig map[ConfigID]map[TrackID]int64
 	MeasuredPeak map[TrackID]int
 	MeasuredAverage map[TrackID]int
 	Window Window

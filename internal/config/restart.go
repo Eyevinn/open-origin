@@ -54,8 +54,25 @@ var reloadedFields = map[string]bool{
 	"node.postgres": true,
 }
 
-// RestartRequired names, in document order, each listeners.*, logging.* and
-// node.* field on which next differs from bound — the generation this node
+// readLive is the sections of Config RestartRequired does not walk, each with
+// what answers for it. Every other exported section is walked, one added
+// tomorrow included, so a section nobody classified is reported as taking effect
+// on restart (#773), the direction reloadedFields takes inside a section.
+var readLive = map[string]string{
+	// Moved by every generation's install (cmd/fluxpackr's resolveGeneration,
+	// previewLimits, #534).
+	"preview": "cmd/fluxpackr's resolveGeneration",
+	// Read per request off the current snapshot (internal/monitor's /readyz and
+	// /api/streams, MON-14).
+	"readiness": "internal/monitor's /readyz",
+	// A channel is compared by ChannelConfig.Hash and RestartHash, per channel
+	// (internal/hub's plan), and a template is already applied to the channels.
+	"channels":  "ChannelConfig.RestartHash",
+	"templates": "ChannelConfig.Hash, through the channels",
+}
+
+// RestartRequired names, in document order, each field of every section of
+// Config but the readLive ones on which next differs from bound — the generation this node
 // started on, which its listeners were bound from and its logger built from —
 // and which only a restart applies. A door declared or removed is named whole.
 // The names are document paths: the json tags, which roundtrip_test.go holds
@@ -71,9 +88,14 @@ func RestartRequired(bound, next *Config) []string {
 		return nil
 	}
 	var fields []string
-	changes("listeners", reflect.ValueOf(bound.Listeners), reflect.ValueOf(next.Listeners), &fields)
-	changes("logging", reflect.ValueOf(bound.Logging), reflect.ValueOf(next.Logging), &fields)
-	changes("node", reflect.ValueOf(bound.Node), reflect.ValueOf(next.Node), &fields)
+	for i := range reflect.TypeFor[Config]().NumField() {
+		field := reflect.TypeFor[Config]().Field(i)
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if !field.IsExported() || readLive[name] != "" {
+			continue
+		}
+		changes(name, reflect.ValueOf(*bound).Field(i), reflect.ValueOf(*next).Field(i), &fields)
+	}
 	return fields
 }
 

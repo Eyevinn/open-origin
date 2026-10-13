@@ -50,12 +50,14 @@ const lateReturnOutage = 3 * matrixSegment
 func TestASourceThatReturnsLateOnItsOwnTimelineReanchors(t *testing.T) {
 	t.Parallel()
 	r := startMatrix(t, scenarioSpec{Transport: "srt", LossTimeout: "10s"}, "ffmpeg")
-	r.expectsFillerReturnDiscards("the source is away long enough to fill, and its late return lands in filled positions: " +
+	r.expectsFillerReturnDiscards(requiredAtEvents, "the source is away long enough to fill, and its late return lands in filled positions: "+
 		"32 to 176 units in the runs that first counted it")
-	r.expectsTruncationDiscards("the late return's IDR can land inside the position the old session left open: 34 units in " +
+	r.expectsTruncationDiscards(boundedByEvents, "the late return's IDR can land inside the position the old session left open: 34 units in "+
 		"the run that first counted it")
-	r.expectsReanchorDiscards("the late return is re-anchored, which is the lane's subject, and the units no Interval " +
-		"can place, below the new boundary or the closed Interval's tail, are discarded: 9 units " +
+	r.expectsDiscards("packager", "a late return's cut has measured past one position: v720 82 against 50 "+
+		"at one re-anchor (#889)")
+	r.expectsReanchorDiscards(boundedByEvents, "the late return is re-anchored, which is the lane's subject, and the units no Interval "+
+		"can place, below the new boundary or the closed Interval's tail, are discarded: 9 units "+
 		"in the run that first counted it (#645)")
 	r.expectsCounterToMove("fluxpackr_dropped_units_total",
 		"the cut lands wherever the stream is, and the new session's demuxer starts inside a "+

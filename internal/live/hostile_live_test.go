@@ -144,7 +144,19 @@ type hostileLane struct {
 	// warnings are the node's own WARN lines this lane produces on purpose,
 	// declared for the teardown sweep.
 	warnings []string
+
+	// canary, when set, makes the lane's first hostile connects: ones that carry
+	// hostileCanary in the fields a peer controls, one per refusal reason the
+	// door names once (SRTDoor.once), so the line node.log keeps for each reason
+	// is a canary's. They are refused like any other and counted with the rest.
+	canary func(t *testing.T, h *Harness) []hostileOutcome
 }
+
+// hostileCanary is the string every lane carries in what its peer controls
+// (#734, OPS-5). A door names only what the document declares, so it must never
+// reach node.log: an encoder carries a credential in a streamid, a request path
+// or a stream key, and a door that logged the peer's string would log that.
+const hostileCanary = "CNRYd05a8d02a5"
 
 // TestTenThousandMalformedStreamIDsNeverReachTheSRTChannel is the SRT door's
 // lane.
@@ -154,7 +166,16 @@ func TestTenThousandMalformedStreamIDsNeverReachTheSRTChannel(t *testing.T) {
 		tracks:   []string{"v1080", "a-main"},
 		feed:     func(h *Harness) time.Time { return h.startSRTFeed() },
 		connect:  dialMalformedStreamID,
-		reasons:  []string{"streamid", "channel", "input", "transport", "stopped"},
+		canary: func(t *testing.T, h *Harness) []hostileOutcome {
+			// A shape, an undeclared channel and an undeclared input: the
+			// three reasons a streamid the document does not declare earns.
+			return []hostileOutcome{
+				dialStreamID(t, h, "ladder/"+hostileCanary+"/extra"),
+				dialStreamID(t, h, hostileCanary+"/main"),
+				dialStreamID(t, h, "ladder/"+hostileCanary),
+			}
+		},
+		reasons: []string{"streamid", "channel", "input", "transport", "stopped"},
 		// The door names a refusal reason once and lets the counter carry the
 		// rest (SRTDoor.once), so these are at most one line each however many
 		// connects arrive — which is itself the property MON-12 is about.
@@ -173,7 +194,15 @@ func TestTenThousandWrongKeyPublishesNeverReachTheRTMPChannel(t *testing.T) {
 		tracks:   []string{"v1080", "a-main"},
 		feed:     func(h *Harness) time.Time { return h.startRTMPFeed() },
 		connect:  dialWrongStreamKey,
-		reasons:  []string{"stream-key", "route", "tracks", "play", "unsupported-codec"},
+		canary: func(t *testing.T, h *Harness) []hostileOutcome {
+			// A key pasted into the app, and a key with no app at all.
+			return []hostileOutcome{
+				publishTo(t, fmt.Sprintf("rtmp://127.0.0.1:%d/%s/%s#%s",
+					h.ports.RTMP, rtmpLaneApp, hostileCanary, hostileCanary)),
+				publishTo(t, fmt.Sprintf("rtmp://127.0.0.1:%d/#%s", h.ports.RTMP, hostileCanary)),
+			}
+		},
+		reasons: []string{"stream-key", "route", "tracks", "play", "unsupported-codec"},
 		warnings: []string{
 			"the rtmp door refused a publish whose stream key matches no input on this app",
 			"the rtmp door refused a publish whose path is not an app and a stream key",
@@ -310,6 +339,22 @@ func runHostileLane(t *testing.T, lane hostileLane) {
 		unreached atomic.Int64
 		admitted  atomic.Int64
 	)
+	tally := func(outcome hostileOutcome) {
+		switch outcome {
+		case hostileRefusedByTheDoor:
+			refused.Add(1)
+		case hostileNeverReachedTheDoor:
+			unreached.Add(1)
+		case hostileAdmitted:
+			admitted.Add(1)
+		}
+	}
+	if lane.canary != nil {
+		for _, outcome := range lane.canary(t, h) {
+			tally(outcome)
+		}
+	}
+
 	interval := window / time.Duration(connects)
 	started := time.Now()
 	ticker := time.NewTicker(max(interval, time.Microsecond))
@@ -327,14 +372,7 @@ func runHostileLane(t *testing.T, lane hostileLane) {
 	for attempted.Load() < int64(connects) {
 		<-ticker.C
 		attempted.Add(1)
-		switch lane.connect(t, h) {
-		case hostileRefusedByTheDoor:
-			refused.Add(1)
-		case hostileNeverReachedTheDoor:
-			unreached.Add(1)
-		case hostileAdmitted:
-			admitted.Add(1)
-		}
+		tally(lane.connect(t, h))
 		if int(attempted.Load()) == midway {
 			value, ok, body, err := h.metric(producedKey)
 			if err != nil || !ok || value <= producedBefore {
@@ -401,6 +439,13 @@ func runHostileLane(t *testing.T, lane hostileLane) {
 	}
 	if log := processText(h.node); strings.Contains(strings.ToLower(log), "panic") {
 		t.Fatalf("the node logged a panic under %d hostile connects; evidence in %s", connects, dir)
+	}
+
+	// And no line the node wrote carries a string the hostile peer chose
+	// (#734, OPS-5).
+	if strings.Contains(processText(h.node), hostileCanary) {
+		t.Errorf("node.log carries the hostile peer's canary %q: a door logged a string the document "+
+			"does not declare (OPS-5); evidence in %s", hostileCanary, dir)
 	}
 
 	// Two: the channel did not restart.
@@ -561,9 +606,15 @@ func runHostileLane(t *testing.T, lane hostileLane) {
 // exist, which is the deepest a malformed streamid reaches.
 func dialMalformedStreamID(t *testing.T, h *Harness) hostileOutcome {
 	t.Helper()
+	return dialStreamID(t, h, malformedStreamID())
+}
+
+// dialStreamID dials the node's SRT door with one streamid and the lane's key.
+func dialStreamID(t *testing.T, h *Harness, streamID string) hostileOutcome {
+	t.Helper()
 
 	config := srt.DefaultConfig()
-	config.StreamId = malformedStreamID()
+	config.StreamId = streamID
 	config.Passphrase = srtLanePassphrase
 	config.ConnectionTimeout = 3 * time.Second
 	conn, err := srt.Dial("srt", fmt.Sprintf("127.0.0.1:%d", h.ports.SRT), config)
@@ -637,8 +688,15 @@ func dialWrongStreamKey(t *testing.T, h *Harness) hostileOutcome {
 	// The app is the document's and is not a secret; the key is not the
 	// lane's. Randomised so that ten thousand publishes present ten thousand
 	// distinct credentials.
-	target, err := url.Parse(fmt.Sprintf("rtmp://127.0.0.1:%d/%s#%s",
-		h.ports.RTMP, rtmpLaneApp, randomToken(16)))
+	return publishTo(t, fmt.Sprintf("rtmp://127.0.0.1:%d/%s#%s", h.ports.RTMP, rtmpLaneApp, randomToken(16)))
+}
+
+// publishTo publishes to one RTMP URL, whose fragment gortmplib sends as the
+// stream key, and classifies what the door did with it.
+func publishTo(t *testing.T, raw string) hostileOutcome {
+	t.Helper()
+
+	target, err := url.Parse(raw)
 	if err != nil {
 		// This lane's own URL is wrong, which is not the door's doing.
 		t.Fatalf("building the publish URL: %v", err)
@@ -682,9 +740,10 @@ func postOversizeFragment(t *testing.T, h *Harness) hostileOutcome {
 	// Under the publishing point cmaf-ingest.cue.tmpl declares, and on the
 	// track it declares: a path that routed nowhere would be refused by the
 	// routing gate before the budget was ever consulted, which would make this
-	// a lane about paths.
-	url := fmt.Sprintf("http://127.0.0.1:%d/live/ladder/stream0/%s.cmfv",
-		h.ports.CMAFIngest, randomToken(8))
+	// a lane about paths. The object name and the query are the peer's, and
+	// carry the canary on every POST: this door names every refusal (#734).
+	url := fmt.Sprintf("http://127.0.0.1:%d/live/ladder/stream0/%s%s.cmfv?token=%s",
+		h.ports.CMAFIngest, hostileCanary, randomToken(8), hostileCanary)
 	request, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("building the oversize POST: %v", err)

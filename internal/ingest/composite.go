@@ -232,6 +232,14 @@ const eventBuffer = 64
 // network does, and backing off would add latency to a recovery this process
 // does not control. The supervisor's exponential policy is for faults in this
 // process; this is not one.
+//
+// It is also what holds a streaming door's source to its BytesPerSecond across
+// reconnects (#793). A connection starts with a full bucket, so a source the
+// door cuts on its rate earns one burst per reconnect, and the streaming doors'
+// burst is one second (Limits.Burst): a redial no shorter than that keeps the
+// loop at its average (1.05x on Enhanced RTMP, 1.02x on SRT, measured), and a
+// 250 ms one let it deliver 4.08x and 2.45x. A test holds the two together:
+// TestTheRedialDelayIsNoShorterThanAStreamingDoorsBurst.
 const redialDelay = time.Second
 
 // Describe is what one declared input says about itself: the transport it is on,
@@ -308,6 +316,7 @@ func Composite(o CompositeOptions) func(context.Context) (<-chan api.MediaUnit, 
 				events: source.Events(),
 				name:   input.Name,
 				log:    log.With("input", input.Name),
+				door:   doorEdge(input.Address.Transport),
 			})
 		}
 
@@ -367,6 +376,8 @@ type leg struct {
 	events <-chan api.SourceEvent
 	name   string
 	log    *slog.Logger
+	// door is the edge this leg's transport counts its own drops on (doorEdge).
+	door string
 }
 
 // relayEvents forwards one source's events onto the composite's channel and
@@ -781,15 +792,61 @@ func (b *branch) produce(ctx context.Context, open session) error {
 		}
 		b.report.QueueDepth(b.options.Edge, open.depth())
 
-		for _, unit := range units {
+		for i, unit := range units {
 			select {
 			case <-ctx.Done():
+				abandon(open, units[i:])
 				return nil
 			case b.out <- unit:
 			}
 		}
 	}
 }
+
+// tailCounter is the optional half of a session or producer that counts the
+// tail of a batch a cancelled forward abandoned (#766).
+//
+// The batch has already left the transport's buffer, so its Close cannot see
+// it, and the branch cannot count it either: its own edge is ingest-demux,
+// which A10 pages on, and a stop must never page. The transport that buffered
+// the units counts them on its own edge; one without the method is unchanged.
+type tailCounter interface {
+	abandoned(units []api.MediaUnit)
+}
+
+// abandon hands a cancelled batch's unforwarded tail back to whichever of the
+// session or the producer under it counts one.
+func abandon(open session, units []api.MediaUnit) {
+	var holder any = open
+	if units, ok := open.(*unitSession); ok {
+		holder = units.producer
+	}
+	if counter, ok := holder.(tailCounter); ok {
+		counter.abandoned(units)
+	}
+}
+
+// doorEdge is the edge a transport's door counts its abandoned units on.
+func doorEdge(transport string) string {
+	switch transport {
+	case TransportCMAFIngest:
+		return CMAFIngestEdge
+	case TransportERTMP:
+		return ERTMPIngestEdge
+	default:
+		return TSIngestEdge
+	}
+}
+
+// TSIngestEdge is the fluxpackr_dropped_units_total edge the transport-stream
+// doors (UDP, RTP and SRT, which share tsSession) count on (#827): the tail of a
+// batch a stopping branch demuxed and never forwarded, counted per track, and,
+// under track="", a UDP or RTP datagram from an address the input's
+// allowSources does not name (#826). It is not ingest-demux, which A10 pages
+// on, because a stop must never page and ingest-demux is demux faults only.
+// internal/monitor names it in its edge vocabulary from here, so the string is
+// spelled once.
+const TSIngestEdge = "ts-ingest"
 
 // tsSession wraps one datagram reader in the transport-stream half every
 // datagram transport shares: the demux session, built fresh per bind so the
@@ -817,6 +874,14 @@ func (b *branch) tsSession(reader datagramReader) (session, error) {
 		}
 	}
 	return &tsSession{branch: b, reader: reader, demux: demuxer, torn: torn}, nil
+}
+
+// abandoned counts on TSIngestEdge the tail of a batch one datagram demuxed
+// into and a stopping branch never forwarded (#827). The batch is the branch's
+// alone: the reader and the demuxer have let it go, so close counts nothing
+// and each unit is counted once.
+func (s *tsSession) abandoned(units []api.MediaUnit) {
+	s.branch.report.droppedUnits(TSIngestEdge, units)
 }
 
 // demuxDatagram feeds one datagram's packets, counting what it could not use.
@@ -961,10 +1026,18 @@ func (b *branch) emit(event api.SourceEvent) {
 //
 // This is the trunk edge, and NFR-3's two policies meet here: a branch above it
 // may drop with gap accounting, and this may not. So it blocks on the forward,
-// and no unit the channel claimed can be discarded below this point — which is
+// and no unit the channel claimed can be lost below this point — which is
 // what makes dropped_units_total on this edge an assertion rather than a
 // measurement. The series exists and is expected to stay at zero forever; a
 // non-zero reading is a bug in this function and nothing else.
+//
+// One claimed unit is not forwarded, and it is a duplicate rather than a loss:
+// a leg that has just taken the channel over on the trunk's clock skips its
+// units that carry a DTS the trunk already carried on that track, until its
+// first that does not (continuity, #763). That instant's media is on the trunk
+// already, from the other leg, so nothing downstream is short of it and the
+// timeline has no hole for it. It is counted on no series — on this one it would
+// page A9 for the redundancy working, for the reason the next section gives.
 //
 // # Claimed, which is the word ING-13 made load-bearing
 //
@@ -986,7 +1059,10 @@ func (b *branch) emit(event api.SourceEvent) {
 // working. It is counted on none: the fact worth reporting is which leg is live,
 // and fluxpackr_input_active says that in one series per input with nothing per
 // unit and nothing per switch (MON-12). The trunk's zero is asserted after a
-// switch by TestAStandbysDiscardedUnitsAreNeverCountedOnTheTrunk.
+// switch by TestAStandbysDiscardedUnitsAreNeverCountedOnTheTrunk. The one
+// exception is media and not the redundancy working: what a leg held that the
+// trunk carried nothing for, and its takeover does not forward, is counted on
+// the leg's door edge (continuity, #920).
 //
 // Queue depth is a measurement, and on an unbuffered handoff it is the number of
 // forwarders currently blocked waiting for the sink to take a unit. That is the
@@ -999,7 +1075,11 @@ func merge(
 	var (
 		forwarding sync.WaitGroup
 		waiting    atomic.Int64
+		cont       *continuity
 	)
+	if decide != nil {
+		cont = newContinuity(decide.window())
+	}
 	for _, each := range legs {
 		forwarding.Add(1)
 		go func(l leg) {
@@ -1009,7 +1089,7 @@ func merge(
 			// somebody else's code called on the media path. A monitoring bug
 			// must cost metrics, never the node (guard.go).
 			if err := guarded("the trunk edge for "+l.name, func() {
-				forwardLeg(ctx, l, out, to, edge, &waiting, decide)
+				forwardLeg(ctx, l, out, to, edge, &waiting, decide, cont)
 			}); err != nil {
 				l.log.Error("the trunk edge stopped", "error", err)
 				// The source owns the channel it is still sending into, so the
@@ -1039,8 +1119,30 @@ func merge(
 // the whole loop body.
 func forwardLeg(
 	ctx context.Context, l leg, out chan<- api.MediaUnit, to report, edge string, waiting *atomic.Int64,
-	decide *arbiter,
+	decide *arbiter, cont *continuity,
 ) {
+	f := &legForwarder{
+		ctx: ctx, name: l.name, out: out, to: to, edge: edge, waiting: waiting, decide: decide, cont: cont,
+		door: l.door,
+	}
+	for unit := range l.units {
+		f.take(unit)
+	}
+}
+
+// legForwarder is forwardLeg's state across one leg's units.
+type legForwarder struct {
+	ctx     context.Context
+	name    string
+	out     chan<- api.MediaUnit
+	to      report
+	edge    string
+	waiting *atomic.Int64
+	decide  *arbiter
+	cont    *continuity
+	// door is the edge a unit this leg drops on cancellation is counted on.
+	door string
+
 	// announced is the parameter-set epoch each track of this leg last
 	// announced, forwarded or not, and owed is every track whose epoch the
 	// channel has to hear again because this leg has lost the channel since.
@@ -1054,54 +1156,109 @@ func forwardLeg(
 	// forwards per track carries the track's epoch, the way the timing stage
 	// carries the epoch of a unit it drops; a restated epoch the channel
 	// already holds is absorbed.
-	var announced map[api.TrackID]*api.ParamSets
-	var owed map[api.TrackID]bool
-	for unit := range l.units {
-		if decide != nil {
-			if unit.ParamSets != nil {
-				if announced == nil {
-					announced = map[api.TrackID]*api.ParamSets{}
+	announced map[api.TrackID]*api.ParamSets
+	owed      map[api.TrackID]bool
+
+	// carrying is whether this leg's last unit was claimed, and repeats is, per
+	// track it continues on the trunk's clock since it took the channel over,
+	// the DTS the trunk already carried: the leg's units carrying one are
+	// skipped until the first that does not (continuity, #763). reconfigures
+	// is whether that takeover changes the Configuration, which then opens on
+	// a video track's random-access unit whatever its DTS, so skipping that
+	// track ends there.
+	carrying     bool
+	repeats      map[api.TrackID]map[int64]bool
+	reconfigures bool
+}
+
+// take is one unit of the leg.
+func (f *legForwarder) take(unit api.MediaUnit) {
+	if f.decide != nil {
+		if unit.ParamSets != nil {
+			if f.announced == nil {
+				f.announced = map[api.TrackID]*api.ParamSets{}
+			}
+			f.announced[unit.TrackID] = unit.ParamSets
+		}
+		// The one place a standby's units can be dropped, and the only
+		// thing its role changes: the leg's branch is bound, demuxed and
+		// metered exactly like the active's, so a switch is a decision and
+		// not a connection setup. Nothing is counted here — see merge's doc
+		// comment. The sets are owed both ways the channel can have stopped
+		// hearing this leg: a discarded unit, and a switch away from it
+		// with no unit in between (#651). The whole unit and not its arrival
+		// alone, because a switch-back is made on the returning leg's video
+		// random-access unit (arbiter.returning, #825).
+		claimed, regained, back := f.decide.saw(f.name, unit)
+		if !claimed || regained {
+			if f.owed == nil {
+				f.owed = map[api.TrackID]bool{}
+			}
+			for track := range f.announced {
+				f.owed[track] = true
+			}
+		}
+		if f.cont != nil {
+			switch {
+			case !claimed:
+				// Held rather than counted: still a discard (#763).
+				f.cont.held(f.name, unit)
+			case !f.carrying:
+				// The leg has just taken the channel over, and on the trunk's
+				// clock it continues by DTS: what it held past the trunk goes
+				// first, and its repeats are skipped below. What it held that
+				// the trunk carried nothing for and does not go is counted on
+				// the leg's door, as emit counts its drop (#920, #887).
+				var replay, dropped []api.MediaUnit
+				replay, dropped, f.repeats, f.reconfigures = f.cont.takeOver(
+					f.name, unit, back, f.decide.video[f.name], f.announced)
+				f.to.droppedUnits(f.door, dropped)
+				for _, held := range replay {
+					f.emit(held)
 				}
-				announced[unit.TrackID] = unit.ParamSets
-			}
-			// The one place a standby's units can be dropped, and the only
-			// thing its role changes: the leg's branch is bound, demuxed and
-			// metered exactly like the active's, so a switch is a decision and
-			// not a connection setup. Nothing is counted — see merge's doc
-			// comment. The sets are owed both ways the channel can have stopped
-			// hearing this leg: a discarded unit, and a switch away from it
-			// with no unit in between (#651).
-			claimed, regained := decide.saw(l.name, unit.ArrivalTS)
-			if !claimed || regained {
-				if owed == nil {
-					owed = map[api.TrackID]bool{}
-				}
-				for track := range announced {
-					owed[track] = true
-				}
-			}
-			if !claimed {
-				continue
 			}
 		}
-		if owed[unit.TrackID] {
-			if unit.ParamSets == nil {
-				unit.ParamSets = announced[unit.TrackID]
+		f.carrying = claimed
+		if !claimed {
+			return
+		}
+		if carried, continuing := f.repeats[unit.TrackID]; continuing {
+			opens := f.reconfigures && unit.RandomAccess && f.decide.video[f.name][unit.TrackID]
+			if carried[unit.DTS] && !opens {
+				return
 			}
-			delete(owed, unit.TrackID)
+			delete(f.repeats, unit.TrackID)
 		}
-		if edge != "" {
-			to.QueueDepth(edge, int(waiting.Add(1)))
+	}
+	f.emit(unit)
+}
+
+// emit forwards one claimed unit onto the trunk.
+func (f *legForwarder) emit(unit api.MediaUnit) {
+	if f.owed[unit.TrackID] {
+		if unit.ParamSets == nil {
+			unit.ParamSets = f.announced[unit.TrackID]
 		}
-		select {
-		case <-ctx.Done():
-			// Drain rather than return: the source owns its channel and closes
-			// it, and abandoning the receive would leave it blocked on a send
-			// nobody takes.
-		case out <- unit:
-		}
-		if edge != "" {
-			to.QueueDepth(edge, int(waiting.Add(-1)))
-		}
+		delete(f.owed, unit.TrackID)
+	}
+	if f.cont != nil {
+		f.cont.forwarded(unit)
+	}
+	if f.edge != "" {
+		f.to.QueueDepth(f.edge, int(f.waiting.Add(1)))
+	}
+	select {
+	case <-f.ctx.Done():
+		// Drain rather than return: the source owns its channel and closes
+		// it, and abandoning the receive would leave it blocked on a send
+		// nobody takes. The unit held here is dropped, so the leg's door
+		// counts it, as it counts a cancelled batch's tail (#766, #827, #887);
+		// continuity's forwarded above is left as is, as the merge it serves
+		// ends with this context.
+		f.to.droppedUnits(f.door, []api.MediaUnit{unit})
+	case f.out <- unit:
+	}
+	if f.edge != "" {
+		f.to.QueueDepth(f.edge, int(f.waiting.Add(-1)))
 	}
 }

@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -48,19 +49,24 @@ const (
 )
 
 // rulesFile is the subset of Prometheus's rule-file schema this test reads. It
-// is deliberately not the whole schema: `labels`, `interval` and the templating
-// in `summary` are Prometheus's business, and a decoder that insisted on knowing
-// about them would fail on the next field Prometheus adds.
+// is deliberately not the whole schema: `interval`, `keep_firing_for` and the
+// templating in `summary` are Prometheus's business, and a decoder that insisted
+// on knowing about them would fail on the next field Prometheus adds. `for` and
+// `labels` are read because the runbook quotes them (#800).
 type rulesFile struct {
 	Groups []struct {
-		Name  string `json:"name"`
-		Rules []struct {
-			Alert       string            `json:"alert"`
-			Record      string            `json:"record"`
-			Expr        string            `json:"expr"`
-			Annotations map[string]string `json:"annotations"`
-		} `json:"rules"`
+		Name  string     `json:"name"`
+		Rules []rulesRow `json:"rules"`
 	} `json:"groups"`
+}
+
+type rulesRow struct {
+	Alert       string            `json:"alert"`
+	Record      string            `json:"record"`
+	Expr        string            `json:"expr"`
+	For         string            `json:"for"`
+	Labels      map[string]string `json:"labels"`
+	Annotations map[string]string `json:"annotations"`
 }
 
 // metricNamePattern is what a fluxpackr series looks like inside an expression.
@@ -218,7 +224,8 @@ func resolveFamily(name string, exported map[string]bool) string {
 // written out here. The list was the bug (#255). The hand-kept one this replaces
 // named nineteen of the Reporter's methods and was missing FormatAdopted,
 // IngestRate, IngestClockSkewPPM, SkewWindowRestarted, Health.DoorRefused and
-// DriftCorrected (which #560 has since removed) — so their families never
+// DriftCorrected (which #560 has since removed, as the drift-correction
+// removal did the two clock-skew estimator methods) — so their families never
 // reached the registry below, and the reverse check at the end of this file
 // was structurally blind to four of them: it named no rule, no runbook row
 // and no fault, with make check green.
@@ -618,4 +625,190 @@ func TestEveryRunbookAlertSectionHasARuleThatPointsAtIt(t *testing.T) {
 				runbookPath, heading[1], alertsPath, anchor)
 		}
 	}
+}
+
+// TestEveryRunbookAlertSectionQuotesItsRuleAsWritten holds the runbook's copy of
+// each rule to the rule (#800). The on-call reads the A-section of the alert that
+// paged, not alerts.yaml, and the section's argument ("Why 12 s") is about the
+// numbers it quotes; a threshold changed in the YAML alone passed every other
+// check here and left the page explaining a rule that no longer existed.
+//
+// The section format is the one the runbook's preface states. The section's
+// first ```promql block quotes the expression; comments are stripped and
+// whitespace normalised before the comparison. A block quoting one rule is
+// followed in the section by the line "`for: 2m`, **page**." or
+// "No `for:`, **ticket**." (A23's "severity **ticket**" is the same line). A
+// block quoting several rules gives each its own comment instead: a whole line
+// "# <AlertName>: for: 1h, ticket" over the expression, or a trailing
+// "# for: 10m, ticket" on a one-line expression (A16). A copy that names its
+// alert is matched by name, and an unnamed one by its expression.
+func TestEveryRunbookAlertSectionQuotesItsRuleAsWritten(t *testing.T) {
+	raw, err := os.ReadFile(runbookPath)
+	if err != nil {
+		t.Fatalf("reading %s: %v", runbookPath, err)
+	}
+	sections := runbookSections(string(raw))
+
+	byAnchor := map[string][]rulesRow{}
+	for _, group := range loadRules(t).Groups {
+		for _, rule := range group.Rules {
+			if _, fragment, ok := strings.Cut(rule.Annotations["runbook_url"], "#"); ok && rule.Alert != "" {
+				byAnchor[fragment] = append(byAnchor[fragment], rule)
+			}
+		}
+	}
+
+	checked := 0
+	for _, anchor := range sortedKeys(setOf(byAnchor)) {
+		rules := byAnchor[anchor]
+		section, ok := sections[anchor]
+		if !ok {
+			continue // TestEveryRuleCarriesARunbookAnchorThatResolves names it.
+		}
+		copies, err := quotedRules(section)
+		if err != nil {
+			t.Errorf("%s#%s: %v", runbookPath, anchor, err)
+			continue
+		}
+		if len(copies) != len(rules) {
+			t.Errorf("%s#%s quotes %d rules and %d rules in %s point at it",
+				runbookPath, anchor, len(copies), len(rules), alertsPath)
+		}
+		for _, rule := range rules {
+			quoted, ok := copyOf(rule, rules, copies)
+			if !ok {
+				t.Errorf("alert %s: expr: %s has\n\t%s\nand no copy in %s#%s matches it; the copies are\n\t%s",
+					rule.Alert, alertsPath, promqlText(rule.Expr), runbookPath, anchor, copiesText(copies))
+				continue
+			}
+			checked++
+			for _, field := range []struct{ name, yaml, runbook string }{
+				{"expr", promqlText(rule.Expr), quoted.expr},
+				{"for", orNone(rule.For), orNone(quoted.forDuration)},
+				{"severity", orNone(rule.Labels["severity"]), quoted.severity},
+			} {
+				if field.yaml != field.runbook {
+					t.Errorf("alert %s: %s: %s has\n\t%s\nand %s#%s has\n\t%s",
+						rule.Alert, field.name, alertsPath, field.yaml, runbookPath, anchor, field.runbook)
+				}
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatalf("no rule was compared with its runbook copy; the section reader is broken")
+	}
+	t.Logf("%d rules compared with their copies in %d sections", checked, len(byAnchor))
+}
+
+// ruleCopy is one rule as an A-section quotes it.
+type ruleCopy struct{ alert, expr, forDuration, severity string }
+
+var (
+	promqlBlockPattern = regexp.MustCompile("(?s)```promql\n(.*?)```")
+	// "`for: 2m`, **page**." and "No `for:`, severity **ticket**.", at a line's start.
+	statedPattern = regexp.MustCompile("(?m)^(?:No `for:`|`for: ([0-9a-z]+)`), (?:severity )?\\*\\*([a-z]+)\\*\\*")
+	// "for: 10m, ticket" and "FluxpackrX: no for:, keep_firing_for: 1h, ticket",
+	// as a comment in the block.
+	commentPattern = regexp.MustCompile(`^(?:(\w+): )?(?:[Nn]o for:|for: ([0-9a-z]+)),.*\b([a-z]+)$`)
+)
+
+// quotedRules reads the rules an A-section quotes, in the format the test above
+// describes.
+func quotedRules(section string) ([]ruleCopy, error) {
+	block := promqlBlockPattern.FindStringSubmatchIndex(section)
+	if block == nil {
+		return nil, errors.New("has no ```promql block quoting its rule")
+	}
+
+	var copies []ruleCopy
+	open := false // the last copy still takes expression lines
+	for line := range strings.SplitSeq(section[block[2]:block[3]], "\n") {
+		code, comment, _ := strings.Cut(line, "#")
+		code = strings.TrimSpace(code)
+		stated := commentPattern.FindStringSubmatch(strings.TrimSpace(comment))
+		if code == "" && stated == nil {
+			continue // a blank line, or a comment that states nothing
+		}
+		if !open || (code == "" && stated != nil) {
+			copies, open = append(copies, ruleCopy{}), true
+		}
+		last := &copies[len(copies)-1]
+		last.expr = strings.TrimSpace(last.expr + " " + code)
+		if stated != nil {
+			last.alert, last.forDuration, last.severity = stated[1], stated[2], stated[3]
+			open = code == "" // a trailing comment closes its one-line copy
+		}
+	}
+
+	for i := range copies {
+		if copies[i].severity != "" {
+			continue
+		}
+		stated := statedPattern.FindStringSubmatch(section[block[1]:])
+		if stated == nil {
+			return nil, errors.New("states no \"`for: …`, **severity**\" or \"No `for:`, **severity**\" line under its ```promql block")
+		}
+		copies[i].forDuration, copies[i].severity = stated[1], stated[2]
+	}
+	if len(copies) == 0 {
+		return nil, errors.New("has an empty ```promql block")
+	}
+	return copies, nil
+}
+
+// copyOf finds a rule's copy: by its alert name where the copies are named, as
+// the only copy where one rule points at the section, and by its expression
+// otherwise.
+func copyOf(rule rulesRow, rules []rulesRow, copies []ruleCopy) (ruleCopy, bool) {
+	if len(rules) == 1 && len(copies) == 1 && copies[0].alert == "" {
+		return copies[0], true
+	}
+	for _, quoted := range copies {
+		if quoted.alert != "" && quoted.alert == rule.Alert ||
+			quoted.alert == "" && quoted.expr == promqlText(rule.Expr) {
+			return quoted, true
+		}
+	}
+	return ruleCopy{}, false
+}
+
+// runbookSections is the text under each ## and ### heading of the runbook, by
+// the heading's anchor. A "# " line is a comment inside a code block, not a
+// heading.
+func runbookSections(runbook string) map[string]string {
+	sections := map[string]string{}
+	anchor := ""
+	for line := range strings.SplitSeq(runbook, "\n") {
+		if strings.HasPrefix(line, "## ") || strings.HasPrefix(line, "### ") {
+			anchor = anchorFor(strings.TrimSpace(strings.TrimLeft(line, "#")))
+			continue
+		}
+		sections[anchor] += line + "\n"
+	}
+	return sections
+}
+
+func promqlText(expr string) string { return strings.Join(strings.Fields(expr), " ") }
+
+func orNone(value string) string {
+	if value == "" {
+		return "none"
+	}
+	return value
+}
+
+func copiesText(copies []ruleCopy) string {
+	out := make([]string, len(copies))
+	for i, quoted := range copies {
+		out[i] = quoted.expr
+	}
+	return strings.Join(out, "\n\t")
+}
+
+func setOf[V any](m map[string]V) map[string]bool {
+	set := make(map[string]bool, len(m))
+	for key := range m {
+		set[key] = true
+	}
+	return set
 }

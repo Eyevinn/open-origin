@@ -109,6 +109,10 @@ var deliberatelyZero = map[string]string{
 	"arbiter.onStandby": "the empty string is \"the actives are carrying the channel\", which the " +
 		"field's own doc calls the whole of the arbiter's state. An arbiter constructed onto a " +
 		"standby would report a switch that never happened on fluxpackr_input_active.",
+	"arbiter.returning": "false is \"no switch-back is pending\", which is all a new arbiter can say: " +
+		"it starts on the actives, and only reassess, on the standby, sets it (#825).",
+	"arbiter.back": "false is \"the last switch was not a switch-back made on an opening unit\", " +
+		"which is true of a new arbiter: it has made no switch, and only reassess sets it (#763).",
 
 	// --- datagramSocket (udp.go): the UDP and RTP session --------------------
 

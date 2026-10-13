@@ -53,10 +53,11 @@ type ConfigSpan struct {
 	Bound int64
 
 	// Current reports whether this is the Configuration api.TimingLockAt landed
-	// on. Every per-track fact in api.ManifestInput — PackagedThrough,
-	// RetainedFrom, the measured bitrates — describes that Configuration alone,
-	// so a span for an earlier one must render from the log rather than from
-	// evidence about somebody else.
+	// on. The per-track facts in api.ManifestInput keyed by track alone —
+	// PackagedThrough, RetainedFrom, the measured bitrates — describe that
+	// Configuration alone, so a span for an earlier one renders from the log
+	// rather than from evidence about somebody else. The one fact keyed by
+	// Configuration, RetainedFromByConfig, is each span's own (RetentionFloor).
 	Current bool
 }
 
@@ -161,6 +162,72 @@ func FillHandovers(spans []ConfigSpan) []ConfigSpan {
 		func(s ConfigSpan) int64 { return s.Handover },
 		func(s ConfigSpan) api.GridConfig { return s.Grid },
 		func(s ConfigSpan, bound int64) ConfigSpan { s.Bound = bound; return s })
+}
+
+// ListedSpan is a Configuration as a document lists it: its ConfigSpan, the
+// position its Period starts at — its handover, or the grid origin for the
+// oldest Configuration in the log — and whether that start is a takeover from
+// an earlier Configuration.
+type ListedSpan struct {
+	ConfigSpan
+	Start    int64
+	Takeover bool
+}
+
+// Listed is the run of Configurations a document over this input lists at now,
+// oldest first: ConfigChain, less every retired Configuration that left no
+// inits to describe, each bounded by the start of the one that follows it, less
+// every one the window has wholly passed.
+//
+// It is one rule for two readers, so they cannot disagree about it.
+// internal/dash renders its Periods from it, and internal/output reads a
+// retention floor for exactly these Configurations (#723): a retired row with
+// no inits is not a Period, so the one before it is bounded by the next one
+// that is, later than the chain alone would say, and a floor the origin skipped
+// on the chain's bound was a floor the document then listed past.
+//
+// The oldest Configuration in the log takes over at the grid origin rather than
+// at its own first content: there is no earlier numbering for it to hand over
+// from, so it owns the grid from the epoch. It is the oldest in the *log* and
+// not the oldest listed: a Period's @start must not move between two updates of
+// a dynamic MPD.
+//
+// A Configuration with no inits is dropped because an AdaptationSet is what a
+// Period is made of: a Period with no track to describe is not a shorter
+// document but an invalid one. Bounds come from each kept span's start, by
+// FillBounds' backwards walk, because a forward one would leave the span before
+// a dropped one bounded at a start no longer in the document. A span leaves when
+// its bound is no longer in the window, because every position it owns is below
+// that one; the live span has no bound, so a channel with nothing listed still
+// has one, and a document with no window keeps every span.
+func Listed(in api.ManifestInput, lock api.TimingLock, now time.Time) []ListedSpan {
+	chain := ConfigChain(in, lock, now)
+	listed := make([]ListedSpan, 0, len(chain))
+	for i, span := range chain {
+		if !span.Current && len(span.Inits) == 0 {
+			continue
+		}
+		start := span.Handover
+		if i == 0 {
+			start = 0
+		}
+		listed = append(listed, ListedSpan{ConfigSpan: span, Start: start, Takeover: i > 0})
+	}
+	listed = FillBounds(listed,
+		func(s ListedSpan) int64 { return s.Start },
+		func(s ListedSpan) api.GridConfig { return s.Grid },
+		func(s ListedSpan, bound int64) ListedSpan { s.Bound = bound; return s })
+	if in.Window.From.IsZero() {
+		return listed
+	}
+	kept := listed[:0]
+	for _, span := range listed {
+		if span.Bounded() && span.Bound <= SegmentAt(span.Grid, in.Window.From) {
+			continue
+		}
+		kept = append(kept, span)
+	}
+	return kept
 }
 
 // BoundOn is a successor's takeover, a position on the successor's grid,
@@ -289,11 +356,21 @@ func TargetDuration(d time.Duration) time.Duration {
 	return time.Second
 }
 
-// MissingSegments is every grid position an api.SegmentsMissing span for this
-// track and Configuration covers, extended to liveEdge for a span still open —
-// read from the events and nothing else, which is what lets a document render
-// identically whether the request reaches a live channel or a stateless view
-// with nothing running (ARC-3).
+// MissingSegments is the grid positions an api.SegmentsMissing span for this
+// track and Configuration covers inside run, the run the caller lists — its
+// First already raised by the window, the handover and any floor, its Last the
+// edge — with a span still open extended to run.Last, read from the events and
+// nothing else, which is what lets a document render identically whether the
+// request reaches a live channel or a stateless view with nothing running
+// (ARC-3).
+//
+// It enumerates nothing outside run, and that is a bound and not a
+// convenience. A span's extent is a fact of the log and may be a restart's
+// whole outage — a predecessor's tail runs to its successor's handover however
+// late that came (#721) — and walking it all would cost every render one entry
+// per position of the outage. One bound, the caller's, so the positions marked
+// and the positions listed cannot come from two readings of the window. A
+// caller asking about one position asks IsMissing, which walks nothing.
 //
 // internal/packager only ever appends two rows for one outage — one when the
 // span opens, one amending it with the true extent when the track recovers or
@@ -311,13 +388,42 @@ func TargetDuration(d time.Duration) time.Duration {
 // is unaffected: its own bound is far below the frontier, so the min keeps the
 // two positions closeMissingSpan exists to state.
 //
-// grid is the Configuration's own, the grid its rows and liveEdge count on, and
+// grid is the Configuration's own, the grid its rows and run count on, and
 // the frontier is taken on it too (#539). On the live grid it is a number on
 // another d after a segmentDuration change: a retired span left open would stop
 // short of its bound at a d increase and list its outage as segments that 404.
 func MissingSegments(
-	in api.ManifestInput, configID api.ConfigID, grid api.GridConfig, track api.TrackID, liveEdge int64,
+	in api.ManifestInput, configID api.ConfigID, grid api.GridConfig, track api.TrackID, run SegmentRun,
 ) map[int64]bool {
+	out := map[int64]bool{}
+	for _, span := range missingSpans(in, configID, grid, track, run.Last) {
+		for seg := max(span[0], run.First); seg < span[1]; seg++ {
+			out[seg] = true
+		}
+	}
+	return out
+}
+
+// IsMissing is MissingSegments asked about one position: whether a span covers
+// seg, with the same extension of a span still open, at the cost of the rows
+// rather than of the positions they span.
+func IsMissing(
+	in api.ManifestInput, configID api.ConfigID, grid api.GridConfig, track api.TrackID, liveEdge, seg int64,
+) bool {
+	for _, span := range missingSpans(in, configID, grid, track, liveEdge) {
+		if span[0] <= seg && seg < span[1] {
+			return true
+		}
+	}
+	return false
+}
+
+// missingSpans is each recorded span's extent, [from, to), with a span still
+// open extended as MissingSegments describes and every extent ending at
+// liveEdge at the latest.
+func missingSpans(
+	in api.ManifestInput, configID api.ConfigID, grid api.GridConfig, track api.TrackID, liveEdge int64,
+) [][2]int64 {
 	type span struct {
 		to   int64
 		rows int
@@ -340,16 +446,13 @@ func MissingSegments(
 	}
 
 	frontier := SegmentAt(grid, time.UnixMilli(in.NowMS).UTC()) - DeadlineGraceSegments
-
-	out := map[int64]bool{}
+	out := make([][2]int64, 0, len(byFrom))
 	for from, s := range byFrom {
 		to := s.to
 		if reach := min(liveEdge+1, frontier); s.rows == 1 && reach > to {
 			to = reach
 		}
-		for seg := from; seg < to; seg++ {
-			out[seg] = true
-		}
+		out = append(out, [2]int64{from, min(to, liveEdge+1)})
 	}
 	return out
 }
@@ -425,12 +528,28 @@ func PackagedThrough(in api.ManifestInput, track api.TrackID, listed SegmentRun,
 // advertised window otherwise. It raises and never lowers — the floor narrows
 // the window an operator configured, it does not widen one. A track with no
 // entry leaves the bound where the caller put it.
-func RetainedFrom(in api.ManifestInput, track api.TrackID, listed SegmentRun) int64 {
-	floor, claimed := in.RetainedFrom[track]
+//
+// The floor is the span's own Configuration's (#723): a namespace's floor is a
+// position on its own grid about its own bytes, so a retired span reads its
+// entry in RetainedFromByConfig and only the span in force falls back to
+// RetainedFrom, which describes that Configuration alone.
+func RetainedFrom(in api.ManifestInput, span ConfigSpan, track api.TrackID, listed SegmentRun) int64 {
+	floor, claimed := RetentionFloor(in, span, track)
 	if !claimed || floor <= listed.First {
 		return listed.First
 	}
 	return floor
+}
+
+// RetentionFloor is a span's own floor for one track, and whether anybody is
+// claiming one: its entry in RetainedFromByConfig, or for the span in force its
+// entry in RetainedFrom.
+func RetentionFloor(in api.ManifestInput, span ConfigSpan, track api.TrackID) (int64, bool) {
+	floor, claimed := in.RetainedFromByConfig[span.ConfigID][track]
+	if !claimed && span.Current {
+		floor, claimed = in.RetainedFrom[track]
+	}
+	return floor, claimed
 }
 
 // NominalVideoBandwidth is the fallback @bandwidth/BANDWIDTH for an undeclared,

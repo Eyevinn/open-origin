@@ -22,6 +22,9 @@ import (
 // named. So the manifests themselves are rendered here. Whatever they name, the
 // store must read back. They are rendered at one d because across a d change the
 // renderers put the bound on the wrong grid (#533).
+//
+// internal/hub's release_test.go (same basename) is a different release: the hub
+// telling Options.Release that a configured channel's pipeline ended (#785).
 
 // retiredInit is config 1's one init, the bytes a manifest names at
 // ../1/v0/init-1.mp4.

@@ -118,13 +118,15 @@ func (c *Channel) runOnce(ctx context.Context, wired func()) (runningSince time.
 	cfg := c.cfg
 	c.mu.Unlock()
 
+	var discarded func(api.MediaUnit)
 	source, sink := c.stages(StageOptions{
 		ID:       c.id,
 		Config:   cfg,
 		Clock:    c.clk,
 		Graceful: c.stopSignal(),
+		discards: &discarded,
 	})
-	pipeline := buildPipeline(source, sink).WatchSourceEvents(c.observe)
+	pipeline := buildPipeline(source, sink).WatchSourceEvents(c.observe).WatchDiscards(discarded)
 
 	done := make(chan error, 1)
 	go func() { done <- pipeline.Run(ctx) }()

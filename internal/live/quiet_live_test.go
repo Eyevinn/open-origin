@@ -29,9 +29,11 @@ import (
 //
 // A scenario that means to move a counter or log a warning declares it by name
 // with a reason (expectsCounterToMove, expectsWarning), and a declaration with
-// no reason is refused. The declaration permits, it does not require: the
-// corruption lane asserts its own refusals rise, so a permission that went stale
-// there is red in that lane rather than silent here.
+// no reason is refused. A counter's declaration permits, it does not require:
+// the corruption lane asserts its own refusals rise, so a permission that went
+// stale there is red in that lane rather than silent here. A discard edge's
+// declaration can say more: that the edge moves by at most its event's size, or
+// that it must move once the event has happened (#769, discardbounds_test.go).
 
 // quietCounters are the four the sweep holds at zero. They are the ones whose
 // non-zero value is a ticket rather than a reading: bytes the archive would not
@@ -44,25 +46,55 @@ var quietCounters = []string{
 	"fluxpackr_dropped_units_total",
 }
 
-// discardEdges are fluxpackr_dropped_units_total's edges that count one stage's
-// deliberate discard: a re-anchor's (#645), and the anchoring stage's own, the
-// sink's, the packager's and the CMAF-Ingest door's (#658). Each is held at
-// zero, swept on its own and declared on its own, because a lane that drops
-// units at the demux on purpose says nothing about whether it re-anchors,
-// returns from filler or stops, and a family-wide declaration would let one
-// stand in for another. A declaration permits the edge to move and never
-// requires it, which is how a lane states an edge that may move: the
-// packager's depends on where a restart lands against the grid.
-var discardEdges = []string{"timing-reanchor", "timing", "sink", "packager", "cmaf-ingest"}
-
-// discards is the sweep's name for one of discardEdges.
-func discards(edge string) string {
-	return `fluxpackr_dropped_units_total{edge="` + edge + `"}`
+// trackless is the discard edge a fluxpackr_dropped_units_total series under
+// track="" is on, or "" for any other series. Every discard edge is counted per
+// track, and has no track="" series (#768), but ts-ingest: its track="" series
+// is the datagrams an input's allowSources refused (#826), which belong to no
+// track and are swept as that edge's, declared or not.
+func trackless(name string) string {
+	if !strings.HasPrefix(name, "fluxpackr_dropped_units_total{") || !strings.Contains(name, `track=""`) {
+		return ""
+	}
+	for _, edge := range discardEdges {
+		if edge != "ts-ingest" && strings.Contains(name, `edge="`+edge+`"`) {
+			return edge
+		}
+	}
+	return ""
 }
 
+// discardBound is how a discard declaration holds its edge's size.
+type discardBound int
+
+const (
+	// anyAmount permits the edge to move by any amount: the lane has a cause
+	// the timeline cannot count (a hole in the input, a corrupt parameter set,
+	// a handover pushed, several returns into one open span) or one measured
+	// past the event's size, and the declaration's reason names it.
+	anyAmount discardBound = iota
+	// boundedByEvents permits the edge to move by at most its event's size
+	// times the times the event is on the lane's timeline. It need not move:
+	// whether a re-anchor's or a return's media lands where it is discarded
+	// can depend on its phase against the grid.
+	boundedByEvents
+	// requiredAtEvents is boundedByEvents, and the edge must also have moved
+	// once its event is on the timeline: a lane whose event discards media
+	// every time it happens, measured so in every archived run of the lane. A
+	// run with the event nowhere on its timeline fails it (D9 on #955).
+	requiredAtEvents
+)
+
 // expectsDiscards declares that this scenario makes the event an edge's
-// discards are the cost of, and that it may discard media there.
+// discards are the cost of, and that it may discard media there, by any
+// amount.
 func (h *Harness) expectsDiscards(edge, reason string) {
+	h.t.Helper()
+	h.declareDiscards(edge, "", anyAmount, reason)
+}
+
+// declareDiscards is every discard declaration's one path: per is the event
+// whose size bounds the edge, unless bound is anyAmount.
+func (h *Harness) declareDiscards(edge string, per discardEvent, bound discardBound, reason string) {
 	h.t.Helper()
 	if !slices.Contains(discardEdges, edge) {
 		h.t.Fatalf("%s is not one of the discard edges %v", edge, discardEdges)
@@ -70,14 +102,30 @@ func (h *Harness) expectsDiscards(edge, reason string) {
 	if reason == "" {
 		h.t.Fatalf("the expectation for %s carries no reason", discards(edge))
 	}
-	h.movingCounters = append(h.movingCounters, quietDeclaration{match: discards(edge), reason: reason})
+	declaration := quietDeclaration{match: discards(edge), reason: reason}
+	if bound != anyAmount {
+		declaration.per, declaration.required = per, bound == requiredAtEvents
+	}
+	h.movingCounters = append(h.movingCounters, declaration)
 }
 
 // expectsReanchorDiscards declares that this scenario re-anchors and that the
-// re-anchor may discard media (#645).
-func (h *Harness) expectsReanchorDiscards(reason string) {
+// re-anchor may discard media (#645): at most a position of each track's media
+// a re-anchor, unless bound is anyAmount.
+func (h *Harness) expectsReanchorDiscards(bound discardBound, reason string) {
 	h.t.Helper()
-	h.expectsDiscards("timing-reanchor", reason)
+	h.declareDiscards("timing-reanchor", eachReanchor, bound, reason)
+}
+
+// expectsPipelineEndDiscards declares that this scenario ends a channel's
+// pipeline with the node up (a restart, a reload's rebuild, a removal), and
+// that what the trunk still sent after the sink returned may be discarded on
+// sink (#885): at most a position of each track's media a pipeline end. It
+// need not move, and rarely does.
+func (h *Harness) expectsPipelineEndDiscards(reason string) {
+	h.t.Helper()
+	h.declareDiscards("sink", eachPipelineEnd, boundedByEvents, "a pipeline that ends drops what its trunk "+
+		"still sent after the sink returned (#885): "+reason)
 }
 
 // The anchoring stage's own discards (#658) are swept against where each
@@ -135,10 +183,19 @@ func (h *Harness) watchChannelStarts() {
 					continue
 				}
 				if h.timingStart == nil {
-					h.timingStart = map[string]float64{}
+					h.timingStart = map[string]map[string]float64{}
 				}
 				if _, seen := h.timingStart[m[1]]; !seen {
-					h.timingStart[m[1]] = values[`fluxpackr_dropped_units_total{channel="`+m[1]+`",edge="timing"}`]
+					// Per track (#768): the sweep reads each track's series
+					// against its own value here.
+					prefix := `fluxpackr_dropped_units_total{channel="` + m[1] + `",edge="timing",`
+					start := map[string]float64{}
+					for series, value := range values {
+						if strings.HasPrefix(series, prefix) {
+							start[series] = value
+						}
+					}
+					h.timingStart[m[1]] = start
 				}
 			}
 			h.timingStartMu.Unlock()
@@ -164,33 +221,32 @@ func (h *Harness) timingAtStart(series string) (float64, bool) {
 	}
 	h.timingStartMu.Lock()
 	defer h.timingStartMu.Unlock()
+	// A track the channel declared after it first published started at zero.
 	start, seen := h.timingStart[m[1]]
-	return start, seen
+	return start[series], seen
 }
 
 // expectsFillerReturnDiscards declares that this scenario's feed returns into
 // positions the fill already wrote, whose media for them is dropped on the sink
-// edge (live-wins, #79, #658). reason says what returns.
-func (h *Harness) expectsFillerReturnDiscards(reason string) {
+// edge (live-wins, #79, #658): at most two positions of each track's media a
+// return, unless bound is anyAmount. reason says what returns.
+func (h *Harness) expectsFillerReturnDiscards(bound discardBound, reason string) {
 	h.t.Helper()
-	h.expectsDiscards("sink", "the fill's positions are the fill's, so the returning feed's media for "+
-		"them is dropped (live-wins): "+reason)
+	h.declareDiscards("sink", eachReturn, bound, "the fill's positions are the fill's, so the returning feed's "+
+		"media for them is dropped (live-wins): "+reason)
 }
 
 // expectsTruncationDiscards declares that this scenario may cut a position short
 // and that the packager drops the rest of it (GEN-8, #271, #658). It may move
 // and need not: whether an event lands inside a position still open depends on
-// its phase against the grid. reason says what cuts the position.
-func (h *Harness) expectsTruncationDiscards(reason string) {
+// its phase against the grid. Bounded, the cut is a re-anchor's, at most a
+// position of each track's media each; a hole in the input is anyAmount, since
+// the timeline counts no hole. reason says what cuts the position.
+func (h *Harness) expectsTruncationDiscards(bound discardBound, reason string) {
 	h.t.Helper()
-	h.expectsDiscards("packager", "a position cut short drops the rest of its media, and whether one is "+
-		"depends on where the cut lands against the grid: "+reason)
+	h.declareDiscards("packager", eachReanchor, bound, "a position cut short drops the rest of its media, and "+
+		"whether one is depends on where the cut lands against the grid: "+reason)
 }
-
-// quietDeclaration is one scenario's expectation: what may move or be logged,
-// and why. The reason is not decoration — an allow-list entry whose reason
-// nobody can state is an entry nobody can retire.
-type quietDeclaration struct{ match, reason string }
 
 // warningMessage lifts the msg= field out of a slog text line so repeats of one
 // warning collapse to one finding with a count, rather than to one finding per
@@ -258,9 +314,28 @@ func (h *Harness) unquietCounters() []string {
 	if err != nil {
 		return []string{fmt.Sprintf("/metrics did not answer at teardown with the node still up: %v", err)}
 	}
+	values := ParseMetrics(body)
+	// The declared discard edges' sizes and required moves, against the
+	// events on this node's own timeline: the scrape is this node's, so a
+	// retired node's events are not its counters' (#769).
 	var findings []string
-	for name, value := range ParseMetrics(body) {
+	if timeline, err := readDiscardTimeline(processText(h.node)); err != nil {
+		findings = append(findings, fmt.Sprintf("the node's timeline did not read, so no discard bound was held: %v", err))
+	} else {
+		var notes []string
+		findings, notes = discardBoundFindings(values, timeline, h.movingCounters)
+		for _, note := range notes {
+			h.t.Logf("teardown sweep: %s", note)
+		}
+	}
+	for name, value := range values {
 		family, _, _ := strings.Cut(name, "{")
+		if blank := trackless(name); blank != "" {
+			// At any value: a stage drop is always a track's, so a series
+			// without one is a drop that lost its track (#768).
+			findings = append(findings, fmt.Sprintf("%s = %v: the %s edge has a series under track=\"\"", name, value, blank))
+			continue
+		}
 		if !slices.Contains(quietCounters, family) || value == 0 {
 			continue
 		}

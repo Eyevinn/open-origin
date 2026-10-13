@@ -1,4 +1,7 @@
 {
   "valid": true,
-  "generation_would_be": 2
+  "generation_would_be": 2,
+  "takes_effect_on_restart": [
+    "listeners.control.port"
+  ]
 }

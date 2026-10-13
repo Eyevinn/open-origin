@@ -151,8 +151,11 @@ func TestAThousandAndOneRateNeedsATwoPointZeroZeroTwoSecondSegment(t *testing.T)
 // Advice that fails the check it is advice about is worse than no advice.
 func TestNewGridRefusesEveryPairThatHoldsNoWholeFrame(t *testing.T) {
 	// The golden's durations plus 1.5 s, which is the misfit that is neither a
-	// 1001-rate nor a 1.001-family d and so is the third shape's only witness.
-	durations := append(append([]time.Duration{}, segmentDurationTable...), 1500*time.Millisecond)
+	// 1001-rate nor a 1.001-family d and so is the third shape's only witness,
+	// and 2.1 s, whose next whole-frame d at 30000/1001 is 63 frames and no
+	// whole number of audio ticks (#971).
+	durations := append(append([]time.Duration{}, segmentDurationTable...),
+		1500*time.Millisecond, 2100*time.Millisecond)
 
 	refused := 0
 	for _, rate := range broadcastRates {
@@ -196,16 +199,26 @@ func TestNewGridRefusesEveryPairThatHoldsNoWholeFrame(t *testing.T) {
 				continue
 			}
 			cfg.SegmentDuration = TicksIn(offered, VideoTimescale)
-			if _, offerErr := NewGrid(cfg, 500*time.Millisecond); offerErr != nil {
+			grid, offerErr := NewGrid(cfg, 500*time.Millisecond)
+			if offerErr != nil {
 				t.Errorf("%s fps on %s: the refusal offers %s, which NewGrid refuses too: %v",
 					renderRate(rate), d, offered, offerErr)
+				continue
+			}
+			// NewGrid does not know whether the channel carries audio, and an
+			// audio track restates the grid at AudioTimescale (#971): an offer
+			// the audio restatement refuses is advice that fails at the next step.
+			if _, audioErr := grid.Track(AudioTimescale); audioErr != nil {
+				t.Errorf("%s fps on %s: the refusal offers %s, which an audio track refuses: %v",
+					renderRate(rate), d, offered, audioErr)
 			}
 		}
 	}
 
 	// The family is most of the table, and a rule that had quietly stopped
 	// refusing would otherwise pass every assertion above by refusing nothing.
-	if want := 43; refused != want {
+	// 43 is the golden's durations and 1.5 s; 2.1 s adds the five rates it misfits.
+	if want := 48; refused != want {
 		t.Errorf("NewGrid refused %d of the %d pairs, want %d; the family #179 measured has not "+
 			"changed, so a different count is this rule firing differently",
 			refused, len(broadcastRates)*len(durations), want)

@@ -122,7 +122,23 @@ type Limits struct {
 	// composition root sizes it from the document and moves it once per
 	// applied generation, and every budget reads it, so a reload re-sizes the
 	// connections already open as well as the next ones. Nil is one second,
-	// which is what the streaming doors run on (#492).
+	// which is what the streaming doors run on (#492). There it is coupled to
+	// redialDelay: a connection starts with a full bucket, so a source cut on
+	// its rate earns one burst per reconnect, and only a redial no shorter
+	// than the burst keeps it at its average
+	// (TestTheRedialDelayIsNoShorterThanAStreamingDoorsBurst).
+	//
+	// CMAF-Ingest is handed one Burst for the whole door, the document's
+	// longest segmentDuration. Since #492 the door picks a source's budget
+	// after routing, so it could key a burst per route; it keeps one because
+	// one per door is simple, and because a longer burst lets a compliant
+	// encoder ride out a network pause: replaying a 2 s channel's encoder
+	// through a 3 s pause (#731 item 2), the smallest bytesPerSecond that
+	// never cut it over the replay was 0.81x its stream rate on a 6 s burst
+	// and 1.70x on its own 2 s. That is a short window's margin, not a
+	// setting: the average is the rate either way. The edge is a reload: the settle step's shrink clamps every budget
+	// at once (take), so an encoder catching up after a pause just then is
+	// held to the smaller bucket.
 	Burst *Burst
 }
 

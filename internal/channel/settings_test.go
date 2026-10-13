@@ -298,6 +298,7 @@ channels: "ch-a": {
 // field; dropped here, the door would refuse the second publisher instead.
 func TestADocumentsRepublishPolicyReachesTheDoor(t *testing.T) {
 	cfg, err := config.Load(config.FromBytes("config.cue", []byte(`
+listeners: rtmp: {host: "127.0.0.1", port: 1935}
 channels: "ch-a": inputs: main: {
 	address: {transport: "ertmp", app: "live", streamKeyRef: env: "RTMP_KEY", republish: "replace"}
 	tracks: [{name: "v720", kind: "video", bandwidth: 3_000_000}]

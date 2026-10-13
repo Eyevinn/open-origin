@@ -156,6 +156,7 @@ func TestTheFillerBlocksGOPPolicyIsCarriedIntoTheSink(t *testing.T) {
 // names the drift. Both directions are read out here.
 func TestTheSchemaAndThePackagerSpellGOPPolicyTheSameWay(t *testing.T) {
 	const document = `
+listeners: cmafIngest: {host: "127.0.0.1", port: 9000}
 channels: news: {
 	filler: gopPolicy: %q
 	inputs: contribution: {

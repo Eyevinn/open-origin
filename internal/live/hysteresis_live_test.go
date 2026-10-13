@@ -27,7 +27,7 @@ func TestAReturnShorterThanTheWindowDoesNotEndTheFill(t *testing.T) {
 		hysteresis = 5 * time.Second
 	)
 	h := newHarness(t, "filler")
-	h.expectsFillerReturnDiscards("the feed returns inside the hysteresis window into positions the fill wrote: 93 to 247 " +
+	h.expectsFillerReturnDiscards(anyAmount, "the feed returns inside the hysteresis window into positions the fill wrote: 93 to 247 "+
 		"units in the run that first counted it")
 	waitForLive(t, h, "v720", "a-main")
 	waitForPublishedHLSPlaylists(t, h)

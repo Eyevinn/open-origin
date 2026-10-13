@@ -1,7 +1,6 @@
 package dash
 
 import (
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +43,6 @@ func TestARetiredPeriodOnAnotherDIsServedForExactlyOneWindow(t *testing.T) {
 			// The end of the last position that ends by the handover.
 			lastEnd := handoverAt.Truncate(d1)
 			goneAt := lastEnd.Add(retirementWindow)
-			wantEnd := strconv.FormatInt(lastEnd.Unix()*240000, 10)
 
 			gone := time.Time{}
 			for step := range 75 {
@@ -69,9 +67,9 @@ func TestARetiredPeriodOnAnotherDIsServedForExactlyOneWindow(t *testing.T) {
 				if !gone.IsZero() {
 					t.Fatalf("cfg-1 was dropped at %s and described again at %s:\n%s", gone, at, number)
 				}
-				if got := retiredTimelineEnd(t, timeline); got != wantEnd {
-					t.Fatalf("at %s cfg-1's video timeline ends at tick %s, want %s (%s):\n%s",
-						at, got, wantEnd, lastEnd, timeline)
+				if got := retiredTimelineEnd(t, timeline); !got.Equal(lastEnd) {
+					t.Fatalf("at %s cfg-1's video timeline ends at %s, want %s:\n%s",
+						at, got, lastEnd, timeline)
 				}
 			}
 			if !gone.Equal(goneAt) {
@@ -98,28 +96,13 @@ func regridded(at time.Time, d2 time.Duration, handoverAt time.Time) api.Manifes
 	return in
 }
 
-// retiredTimelineEnd is the tick cfg-1's first S run ends at, t + d·(r+1), read
-// off the document rather than recomputed. The video AdaptationSet comes first
-// and the fixture records no outage, so that run is the video's whole timeline.
-func retiredTimelineEnd(t *testing.T, timeline string) string {
+// retiredTimelineEnd is the instant cfg-1's video timeline ends at, read off the
+// document rather than recomputed (periodPositions).
+func retiredTimelineEnd(t *testing.T, timeline string) time.Time {
 	t.Helper()
-	period, _, _ := strings.Cut(timeline, `<Period id="cfg-2"`)
-	_, run, found := strings.Cut(period, "<S ")
-	if !found {
+	positions := periodPositions(t, timeline, "cfg-1", "v720")
+	if len(positions) == 0 {
 		t.Fatalf("cfg-1 lists no S run:\n%s", timeline)
 	}
-	run, _, _ = strings.Cut(" "+run, ">")
-	attr := func(name string) int64 {
-		_, value, found := strings.Cut(run, " "+name+`="`)
-		if !found {
-			return 0
-		}
-		value, _, _ = strings.Cut(value, `"`)
-		n, err := strconv.ParseInt(value, 10, 64)
-		if err != nil {
-			t.Fatalf("S@%s = %q: %v", name, value, err)
-		}
-		return n
-	}
-	return strconv.FormatInt(attr("t")+attr("d")*(attr("r")+1), 10)
+	return positions[len(positions)-1].end
 }

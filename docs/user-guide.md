@@ -96,8 +96,13 @@ the repository root. You do not need it for the quickstart; you will want it bef
 
 **Known rough edges you may hit:**
 
-- **Give dash.js `timeline.mpd` if a channel's first seconds matter to you.** A dash.js player that
-  loads `manifest.mpd` in a channel's first ~2 s can start 2 s behind the live edge instead of 4,
+- **Give dash.js `timeline.mpd`.** `manifest.mpd` implies every number by its `$Number$` template,
+  including a position no track has. Every slow source clock's re-anchor leaves one (about every
+  11 h at 50 ppm with 2 s segments). dash.js 4.7.4 asks for that number as soon as the clock makes
+  it due, is answered 404 and can stall for good. The node cannot end the Period early enough to
+  help: the position is recorded missing at the instant it falls due (#788, #745). `timeline.mpd`
+  leaves the position out of its S run, and dash.js plays across it. A dash.js player that loads
+  `manifest.mpd` in a channel's first ~2 s can start 2 s behind the live edge instead of 4,
   and can then stall once for about 2 s, because in that window the document advertises one
   segment of time-shift depth. `timeline.mpd` does not have this window, and it asks a player to
   re-read it **twice a segment** (`minimumUpdatePeriod` is `d`/2) where `manifest.mpd` asks once a
@@ -206,14 +211,15 @@ each with its own by-hand line.
 | Scenario | Do this | You should see |
 |---|---|---|
 | **ABR ladder** | Run the three-leg ffmpeg command from `examples/abr-ladder.cue`'s header and force switches with the player page's rendition buttons. | Three transport streams come out as one DASH manifest and one HLS multivariant playlist, and forced switches play without a stall. fluxpackr does not transcode: it verifies the legs are genuinely aligned rather than trusting it. |
-| **Encoder restart** | Kill ffmpeg mid-play and start it again with the same command. | `fluxpackr_reanchors_total` increments; the new timestamps are mapped onto the same unmoved grid, exactly one discontinuity is published to both protocols, and the stream's advertised start time never moves. |
+| **Encoder restart** | Kill ffmpeg mid-play and start it again with the same command. | `fluxpackr_reanchors_total` increments; the new timestamps are mapped onto the same unmoved grid, exactly one discontinuity is published to both protocols, and the stream's advertised start time never moves. An encoder whose timestamps follow the wall clock comes back ahead by the outage instead: it continues on the same anchor with no discontinuity, and the outage's positions are treated as any input loss. `docs/developer-guide.md` §8.16 has the rules. |
 | **Packager restart** | Ctrl-C the node while ffmpeg keeps running, then start it again. | The same grid and `availabilityStartTime` come back, because they were never stored. The DVR window comes back empty unless `node.segdir` gave it somewhere to live — section 8, before a rolling deploy. |
 | **Resolution change** | Restart the feed with a different `-s:v`. | A new Configuration: new init segments, a new DASH Period, and an HLS playlist that bridges the boundary with `EXT-X-DISCONTINUITY` and a second `EXT-X-MAP`. The audio position the boundary falls in can be short — a `segment.concealed` row with a `pad` policy on the audio track — because the retired encode's last frames are dropped rather than published (`docs/developer-guide.md` §8.12). The multivariant playlist's `RESOLUTION`/`CODECS` describe only the current Configuration. |
 | **Time-shift and DVR seek** | Set `window: "10m"` and drag the player's scrubber back — or add `?nowMS=<unix-millis>` to any manifest URL to see the document exactly as it was at that instant. | Recent segments live in RAM, older ones spill into packs on disk and read back byte-identical. After a `SIGKILL` mid-write, fully written packs survive the restart and half-written ones are cleaned up. |
 | **Input loss and recovery** | Kill one ffmpeg leg (or the whole feed); watch `fluxpackr_channel_state`, `fluxpackr_segments_filled_total` and `fluxpackr_segment_freshness_seconds`; then restore the feed. | `DEGRADED` within one to two segment durations, then `FILLER` after `filler.lossTimeout` with the missing tracks generated, freshness under a segment duration throughout and no `EXT-X-GAP`. Killing one rendition of a ladder degrades only that track. Recovery re-anchors into a new Interval when the timestamps came back broken, or when a feed whose SRT, UDP or RTP session was lost came back on a new session with its old timeline, seconds later than those timestamps say (a relay replaying a buffer; runbook [A7](runbook.md#a7-spans-the-archive-refused)); a feed whose timestamps ran on through the outage keeps its anchor. Request counts stay green on a dead channel and are exactly the wrong thing to watch. |
+| **A source that returns late on its own timeline** | Put a relay that buffers between the encoder and an SRT input, drop its connection for a few segments and then let it reconnect and send on, late, from where it stopped. | Where the return comes on a new session of a door that stamps it (SRT, or UDP or RTP whose session was lost and bound again) the channel re-anchors at the return: one `EXT-X-DISCONTINUITY` (one Period still in DASH), then every position full, with the programme carrying on from where it stopped. A return within one session is not stamped (a UDP or RTP sender that goes silent without its session being lost, an Enhanced RTMP or arrival-anchored CMAF-Ingest session that stalls), and it costs: the channel places it on the anchor it left, so a return more than 2·`d` late, counting how far into its position the anchor fell, has its positions completed short, about half of them listed `EXT-X-GAP`, and their late tails refused by the archive (runbook [A7](runbook.md#a7-spans-the-archive-refused)), for as long as it stays late: nothing re-anchors it until the channel re-anchors for another reason or restarts. OBS and ffmpeg restart their timelines when they reconnect (OBS's `init_connect` resets its timestamp offset and drops what it buffered), so they re-anchor on the step at once and are not this case. `docs/developer-guide.md` §8.14 has the mechanism. |
 | **Corrupted input** | Replay the committed capture through `hack/tsfeed/tsfeed.py` with one of the seeded corruption plans. | The channel logs, conceals or degrades — it never panics and never restarts, because a restart would silently drop the DVR window. `DEGRADED` is a normal reading here, and **corruption can open a new Configuration**: a bit flip inside a parameter set is indistinguishable from an encoder legitimately changing one, so the channel closes the Interval `reason: "reconfigured"` and opens a new DASH Period and HLS discontinuity from nothing but a damaged SPS. |
 | **RTP loss and reordering** | Feed with `hack/tsfeed/tsfeed.py --transport rtp` and its loss and reordering options. | Adjacent swaps put back in order by a reorder window sixteen datagrams deep, sequence holes declared as ingest loss, production advancing, zero channel restarts. RTP is the only input with a reorder window, because it is the only one that numbers its datagrams; SRT reorders inside `latency`, and Enhanced RTMP and CMAF-Ingest arrive over TCP. |
-| **A source clock that drifts** | Feed with `hack/tsfeed/tsfeed.py --ppm`. | Inside ±1000 ppm the channel lets the encoder's clock lead or lag: nothing is dropped or padded for it frame by frame, the grid never moves and no position is cut short. What grows is the distance between the encoder's timestamps and this node's clock, at the clock's own rate: a fast clock's media waits that much longer in the pacer, a slow clock's positions complete that much later. Once that distance has grown by one segment duration since the anchor, the channel re-anchors on the next IDR: one Interval, one DASH Period and one `EXT-X-DISCONTINUITY` per segment of drift, about every 11 h at 50 ppm with 2 s segments (#609). A clock past 100 ppm for an hour raises runbook [A27](runbook.md#a27-ingest-clock-drift)'s ticket. `fluxpackr_ingest_clock_skew_seconds` is the distance, `fluxpackr_ingest_clock_skew_ppm` the rate, and `fluxpackr_node_clock_slew_ppm` says whether it is the encoder's clock or this node's own NTP — add the two, and runbook [A16](runbook.md#a16-ingest-clock-skew) has the arithmetic. Past ±1000 ppm the same re-anchor simply comes sooner, every few minutes at +1 %. |
+| **A source clock that drifts** | Feed with `hack/tsfeed/tsfeed.py --ppm`. | The channel lets the encoder's clock lead or lag and corrects nothing: no frame is dropped or padded for it, the grid never moves and nothing re-anchors for it (ADR-0008's 2026-10-12 addendum). What grows is the distance between the encoder's timestamps and this node's clock, at the clock's own rate, shown by `fluxpackr_ingest_clock_skew_seconds`. A fast clock's media waits that much longer in the pacer, so the channel's latency grows, and once the lead passes 30 s **every unit is refused and the output stops**: about 8 h after the anchor at +1000 ppm, 50 minutes at +1 %. A slow clock's positions complete that much later, and once that passes the 2·`d` deadline grace their late tails are refused: at 2 s segments after 11 to 22 h at 50 ppm. Runbook [A16](runbook.md#a16-ingest-clock-skew) tickets the distance at 5 s and pages at 30 s. The fix is the encoder's clock (NTP), then a channel restart to re-anchor; `fluxpackr_node_clock_slew_ppm` says whether it is the encoder's clock or this node's own NTP ([Reading the clock series](runbook.md#reading-the-clock-series)). |
 | **Multicast input** | Run `examples/multicast.cue`: the unicast configuration with a group address (`239.x.x.x`) **and an `interface` field beside it**, naming the interface to join the group on. | Playlists consistent across tracks on a machine that routes multicast. A single-host run reaches the channel through the kernel's own loopback of a joined group and does not verify the "many receivers on the network" half; that needs a second machine. |
 
 ## 4. Watching it in a real browser
@@ -285,23 +291,38 @@ Five rules worth knowing before they surprise you:
   25 or 30 fps a `"2.002s"` grid is the one that does not fit, and 25 fps does not fit `"1.5s"` or
   `"2.5s"` either. If you declare `frameRate`, the loader refuses the document and names the
   duration to use. If you do not, the rate is locked from the stream and no grid is built at that
-  `segmentDuration`, so the channel opens no Configuration and never goes on air — the reason it
-  prints names the anchor rather than the grid, so on a channel that stops without ever reaching
+  `segmentDuration`, so the channel opens no Configuration and never goes on air. Its reason names
+  `segmentDuration` and offers a duration whole in both frames and 48 kHz audio ticks, even on a
+  channel with no audio: at 30000/1001 a `"2.1s"` grid is offered `"2.002s"`, not the 63-frame
+  `"2.1021s"` an audio track would refuse (#971). So on a channel that stops without ever reaching
   LIVE, check `segmentDuration` against the stream's frame rate first. This matters most on Enhanced
   RTMP, where 29.97 fps is the common case. It also has to be at least `"1s"`, and the loader
   refuses less: a DASH `$Number$` is the grid position since 1970 and `@startNumber` is 32 bits,
   which at 1 s lasts until 2106 and below about 0.42 s has already run out.
-- **Changing `segmentDuration` on a live channel breaks HLS clients for a moment.** A new `d` is a
-  new Configuration on a new grid, and an HLS segment's media sequence number is its grid position,
-  which is what keeps every variant on one number per instant (PKG-6). So an increase moves
-  `EXT-X-MEDIA-SEQUENCE` *backwards* at the handover, which RFC 8216 §6.2.2 does not allow, and an
-  HLS client may stall or refuse the playlist until it reloads. A decrease jumps it forward, which a
-  client reads as missed segments. Either way, a change that moves `segmentDuration` rounded to the
-  nearest second also changes `EXT-X-TARGETDURATION` at the handover, which RFC 8216 §6.2.1 does not
-  allow within a playlist either. DASH is unaffected: the new Configuration is a Period of its own,
-  and the old one's Period stays in both `manifest.mpd` and `timeline.mpd` for one window on its own
-  `d`, every segment in it fetchable by `$Number$` and by `$Time$` (#564). Make the change in a
-  maintenance window (#538).
+- **Changing `segmentDuration` on a live channel is a stream restart for an HLS client.** A new `d`
+  is a new Configuration on a new grid, and an HLS segment's media sequence number is its grid
+  position, whole `d`s since 1970, which is what keeps every variant on one number per instant
+  (PKG-6). So at the handover `EXT-X-MEDIA-SEQUENCE` jumps by *t* (1/new `d` − 1/old `d`), with *t*
+  the seconds since 1970: negative at an increase, positive at a decrease, while the playlist drops
+  the old Configuration's segments whole. For 2 s ↔ 4 s that is arithmetic, about 447 million today
+  and 7.9 million more each year, not a measurement. RFC 8216 §6.2.2 allows neither direction: the
+  sequence may not decrease, and it grows by one for each segment removed. A change that moves
+  `segmentDuration` rounded to the nearest second, in either direction, also changes
+  `EXT-X-TARGETDURATION` at the handover, which §6.2.1 does not allow within a playlist either. And
+  the playlist restarts at one segment: it stays below §6.2.2's three target durations for about two
+  new segments (about 8 s at 2 s → 4 s, about 4 s at 4 s → 2 s), and its timeshift depth builds back
+  up over one window. An HLS client may stall, refuse the playlist or skip until it reloads. The
+  timings were measured live, once each way, and are in
+  [`internal/dchange-hls-2026-10-05.md`](internal/dchange-hls-2026-10-05.md) (#720
+  item 5, #717 item 4).
+  DASH keeps the old Configuration as a Period of its own, in both `manifest.mpd` and
+  `timeline.mpd`, for one window on its own `d` and inside the advertised `timeShiftBufferDepth`
+  (#722), and every segment `timeline.mpd` lists in it is fetchable by `$Number$` and by `$Time$`
+  (#564), on a node whose spill quota is below the window too (#723). The positions between the old
+  Configuration's last segment and the handover are a gap, and the DASH documents say so their own
+  way: `timeline.mpd` leaves them out of its S run, and `manifest.mpd`, which cannot state a hole,
+  still implies them by `$Number$`. There they answer 404 and wedge dash.js (#788, #745), so give
+  dash.js `timeline.mpd`. Make the change in a maintenance window (#538).
 - **Track names are storage keys.** They appear in every segment URL. Two inputs may not declare the
   same track name — that would be two byte streams competing for one key, and the channel refuses it.
   For the same reason a name ending in `-iframe` is refused outright: that is how the node names the
@@ -325,27 +346,39 @@ credential, a listener's address, timeouts or `tls` — waits for the next start
 edit applies. `drainTimeout` and `listeners.rtmp.streamKeyRef` are the two that apply on reload. The
 logger and the spill tier are built once, at start, so `logging.handler`, `logging.utc`,
 `node.segdir` and `node.segdirQuota` wait for a restart too. The node logs a WARN naming each such
-field as "takes effect on restart", and a transaction's answer lists them under
-`takes_effect_on_restart`. Two things refuse the edit instead, so the node keeps what it runs.
+field as "takes effect on restart", and a transaction's answer, the dry run's, `GET /api/config` and
+the operator page's banner list them under `takes_effect_on_restart` until a restart, or a generation that sets them back (#775). Three things refuse the edit instead, so the node keeps what it runs.
 The first is a secret reference the edit adds or changes that a start would refuse: an SRT
 `passphraseRef`, the door's or an input's, that cannot be read or is outside 10 to 79 bytes; an
-eRTMP stream key, the control `tokenRef` or a CMAF-Ingest `credentialRef` that cannot be read or is
-empty; or a static TLS pair whose `tls.cert` or `tls.keyRef` cannot be read or that does not match
+eRTMP stream key or a CMAF-Ingest `credentialRef` that cannot be read or is shorter than 10 bytes
+(#774); the control `tokenRef` that cannot be read or is empty; or a static TLS pair whose `tls.cert` or `tls.keyRef` cannot be read or that does not match
 (#608, #641). A reference the edit leaves as the running generation declares it does not refuse the
 edit even when it has gone bad on disk since: the edit is applied, and the node logs a WARN and
 answers with a warning that the next start will refuse it, keeping the SRT input or eRTMP key it
-last read (#648). A restart-only secret rotated behind an unchanged reference (the SRT door's
+last read (#648). An SRT input key or an eRTMP stream key rotated behind an unchanged reference
+applies on reload, and ends the session admitted with the old key: every encoder on a rotated input
+reconnects once, with the new key, and the node names the input with the warning `key rotated,
+session closed` (#781). A restart-only secret rotated behind an unchanged reference (the SRT door's
 `passphraseRef`, the CMAF-Ingest `credentialRef`, the control `tokenRef`, a static TLS pair) keeps
 the value it was bound with until a restart; the node names that reference under
 `takes_effect_on_restart` and in the WARN line (#669). The second refusal is a udp or rtp input on
-the port the running SRT door is still bound to after an edit moved `listeners.srt.port` (#615). `logging.level` applies on reload, and so do
+the port the running SRT door is still bound to after an edit moved `listeners.srt.port` (#615).
+The third is an SRT listener-mode, eRTMP or CMAF-Ingest input behind a door the running node did
+not bind: a door block the edit adds opens only on restart, so an input added behind it is refused
+until the node restarts with the door declared (#776). Every document, at start and on reload,
+must declare the door block such an input arrives through (`listeners.srt`, `listeners.rtmp` or
+`listeners.cmafIngest`), or it does not load, so an edit that drops a door removes that door's
+inputs in the same edit. `logging.level` applies on reload, and so do
 `node.role`, `node.maxChannels` and `node.maxUnits`, against which every reload re-admits the
 channels.
 `preview.cadence`, `preview.deadline` and `preview.maxPixels` apply on reload too, from the next
 `/preview.jpg` decode; one already running finishes under the bounds it started with.
 `node.restart` reaches each channel a reload starts or restarts, and not one it leaves running
-unchanged. You can also pre-flight a document without applying it. The dry run validates it the way
-a PUT of it would, flag overrides included:
+unchanged. You can also pre-flight a document without applying it. The dry run loads it the way a
+`SIGHUP` would: the node's own chain, its other files and flag overrides included, with your document
+in one file's place. That holds on a node that may write nothing, such as a Kubernetes ConfigMap
+mount, so a config repository can gate its CI on it (#778). The answer's `replaced` names the file
+your document stood in for:
 
 ```sh
 curl -X POST --data-binary @mychannels.cue localhost:8080/api/config/validate
@@ -392,6 +425,9 @@ the connection presents. `examples/contribution-doors.cue` is the three of them 
 **SRT.** Runs in either direction. A disconnect is a *fact* here rather than an inference, so an
 outage opens filler in tens of milliseconds instead of a full `lossTimeout` (section 6.1). A caller
 whose peer rejects it logs the reason by name and counts it; the runbook's § 7 says how to read it.
+A refused `streamid` is logged by its declared parts only, because an encoder can carry a credential
+in it: the route when your document declares it, `<channel>/(not a declared input)` under a declared
+channel, and `(not a declared route)` otherwise. The refusal's reason says which rule it broke.
 
 | Field | Default | What it decides |
 |---|---|---|
@@ -410,9 +446,17 @@ whose peer rejects it logs the reason by name and counts it; the runbook's § 7 
 one thing to know before pointing a 29.97 fps encoder at it: a 30000/1001 source steps 33 and 34
 ms alternately, so the grid rate is fitted over a window rather than read off two steps.
 
+**One routing pair reaches one input.** The door sends a publish to the first input that holds its
+(`app`, stream key), so two inputs that share an app and a key value cannot both be fed. Such a
+document is refused: two inputs on the door-wide `listeners.rtmp.streamKeyRef`, a channel's active
+and standby inputs among them, or one `#SecretRef` written twice, at load; two references that hold
+one value, at start, and by a reload, a transaction or a dry run whose edit makes the pair. When the
+pair comes from a key rotated behind unchanged references, the generation is applied with a warning
+that the next start will refuse it (#733). Give each input its own app or its own `streamKeyRef`.
+
 | Field | Default | What it decides |
 |---|---|---|
-| `streamKeyRef` | — | an input may leave out its own when `listeners.rtmp.streamKeyRef` sets one key for the whole door; an input with neither is refused at load. A key that resolves empty is reported as an unreadable one is: it fails the start, and a reload, a transaction or a dry run that adds or changes it is refused with the field and the reference named (#608); one the edit leaves as it was is a warning, and the node keeps the key it last read (#648) |
+| `streamKeyRef` | — | an input may leave out its own when `listeners.rtmp.streamKeyRef` sets one key for the whole door; an input with neither is refused at load. A key, the input's or the door's, must be at least 10 bytes, because the door answers a wrong guess as fast as one is sent: make each with `openssl rand -hex 16`, which is safe in a URL where base64's `+` and `/` may need percent-encoding, never a channel name or a word, since length is not randomness (runbook § 10). A key that resolves empty or shorter than 10 bytes is reported as an unreadable one is: it fails the start, and a reload, a transaction or a dry run that adds or changes it is refused with the field and the reference named (#608); one the edit leaves as it was is a warning, and the node keeps the key it last read (#648) |
 | `republish` on the input | `"refuse"` | a second publisher with the same key is refused, so a stolen key cannot take a live channel off air; `"replace"` hands the channel to the newcomer, for switching encoders by hand |
 | `listeners.rtmp.idleTimeout` | `5s` | a publisher that stops sending without disconnecting — an encoder wedged on a full disk, a stalled capture card — is let go after this, re-armed on every message the node reads; that is what turns a frozen encoder into a reported loss and gives the connection slot back. Set it to `0s` to switch the clock off, and raise it on an uplink that stalls for seconds at a time. It is this door's read deadline, so `readTimeout` must stay `"0s"` and any other value is refused |
 | `listeners.rtmp.readHeaderTimeout` | `10s` | bounds connect, publish and the routing decision together |
@@ -424,17 +468,23 @@ ms alternately, so the grid rate is fitted over a window rather than read off tw
 as a prefix. It is the one transport that carries its own timeline. **The door is single-tenant**:
 it has one credential, and no input declares its own, so any encoder holding it may POST to every
 channel's publishing point on the door. A node has one such door, so a deployment that must keep
-one customer's encoder out of another's channel runs one node per tenant (runbook § 10).
+one customer's encoder out of another's channel runs one node per tenant (runbook § 10). A refused
+request's path is logged by its declared parts only, for every reason: the publishing point, with
+the track when it is a declared one, `<prefix>/(not a declared track)` under a declared publishing
+point, and `(not a declared path)` otherwise. The query and the object name are never logged.
 
 | Field or rule | Default | What it decides |
 |---|---|---|
 | `anchorSource: "cmaf-ingest-tfdt"` on the channel | `"arrival-time"` | builds the grid from the fragments' `tfdt`, which is what lets two nodes fed the same bytes produce the same segment boundaries. It costs a declaration — the whole media format, or the loader refuses the channel — and **`segmentDuration` has to be a whole multiple of the encoder's fragment duration**: a fragment's position *is* its `tfdt` over `d`, so a boundary that is not a multiple of `d` is not on the grid, and the door refuses it `off-grid` with a 400 and the arithmetic in the log line. Two-second fragments into a four-second grid means every second fragment refused |
 | how late the encoder may deliver on that anchor | about 2·`d` | the packager gives a position up 2·`d` after it ends, and this anchor cannot absorb a delivery delay because the position *is* the `tfdt`. An encoder whose fragments arrive later than that loses every audio position for as long as it runs — each closed short at the deadline, its real frames then refused (runbook A7) — and every video position gets a `missing` row. The door logs one warning per input naming the lag and the bound in milliseconds; the fix is on the encoder: its clock or its latency |
 | B-frames on that anchor | — | each video segment's first picture is presented at its grid start, so an encoder that gives its IDR a positive composition offset without an edit list has its video shown that much earlier against its audio. The door logs one warning naming the offset in milliseconds; turn on the encoder's edit list (`elst`) to keep its A/V sync |
+| ffmpeg's dash muxer on that anchor | — | stock ffmpeg's dash muxer always writes `tfdt` from 0, so it cannot feed `anchorSource: "cmaf-ingest-tfdt"` without a re-timer in front of it that puts its timeline on the wall clock: its first fragment is refused under `reason="tfdt-not-wallclock"` (#795) |
+| an encoder's track timescale | the encoder's | ffmpeg's dash muxer ignores `-video_track_timescale` given on its own; pass it as `-format_options video_track_timescale=N` (#795) |
+| a 44.1 kHz AAC track | — | has no slate: the generated silence is 48 kHz AAC (section 6.2), so a loss on a 44.1 kHz track gets no filler. Have the encoder send 48 kHz (#795) |
 | a track label (`labl`) | — | read and logged, never applied. The track's `name` in your document is in every segment URL and store key, so a label off the wire cannot rename it, and no manifest carries the label either |
 | NAL unit lengths | 4 bytes | video samples must carry 4-byte NAL unit lengths (`lengthSizeMinusOne` 3 in the `avcC` or `hvcC`), which is what ffmpeg, GPAC and cmafposter write. A CMAF header declaring 1 or 2 bytes — conformant to ISO/IEC 14496-15, but not packageable here — is refused with a 415 under `reason="init-unpackageable"`, and the log line names the box and the size |
-| `listeners.cmafIngest.auth.mode` | `"none"` | the door's admission rule. `"bearer"` compares each request's `Authorization: Bearer` token, and `"basic"` its `user:password`, with the value `credentialRef` points at — `{env: "VARIABLE"}` or `{file: "/path/to/secret"}`, read once when the door binds; a request without the credential is answered 401 and counted under `reason="unauthorized"`. The credential is door-wide: it admits a publisher to every channel's publishing point on this door, whatever path the request names. `"none"` admits every request, so the loader accepts it only on a door whose `host` is a loopback address or `localhost`; an empty host binds every interface and any other name is not resolved, so a door on either with `"none"` is refused at load, naming `listeners.cmafIngest.auth.mode` |
-| fragment size | 16 MiB, no field | the bound is per CMAF fragment (a `moof` and its `mdat`), not per request. A fragment over it is refused with a 400 under `reason="fragment-too-large"`, the log line names the budget, and the rest of that request is not read. A request has no size bound of its own, whatever its `Content-Length` says: a POST carrying a whole segment as several chunks is taken as long as each chunk is inside 16 MiB. A segment sent as **one** fragment reaches the bound at about 67 Mbps on a 2 s grid, 33 Mbps on 4 s and 22 Mbps on 6 s; above that, have the encoder send CMAF chunks |
+| `listeners.cmafIngest.auth.mode` | `"none"` | the door's admission rule. `"bearer"` compares each request's `Authorization: Bearer` token, and `"basic"` its `user:password`, with the value `credentialRef` points at — `{env: "VARIABLE"}` or `{file: "/path/to/secret"}`, read once when the door binds; a request without the credential is answered 401 and counted under `reason="unauthorized"`. The credential, in `"basic"` mode the whole `user:password`, must be at least 10 bytes, or the start fails and an edit that adds or changes it is refused (#774); make it with `openssl rand -hex 16` (runbook § 10). The credential is door-wide: it admits a publisher to every channel's publishing point on this door, whatever path the request names. `"none"` admits every request, so the loader accepts it only on a door whose `host` is a loopback address or `localhost`; an empty host binds every interface and any other name is not resolved, so a door on either with `"none"` is refused at load, naming `listeners.cmafIngest.auth.mode` |
+| fragment size | 16 MiB, no field | the bound is per CMAF fragment (a `moof` and its `mdat`), not per request. A fragment over it is refused with a 400 under `reason="fragment-too-large"`, the log line names the budget, and the rest of that request is not read. A request has no size bound of its own, whatever its `Content-Length` says: a POST carrying a whole segment as several chunks is taken as long as each chunk is inside 16 MiB. A segment sent as **one** fragment reaches the bound at about 67 Mbps on a 2 s grid, 33 Mbps on 4 s and 22 Mbps on 6 s; above that, have the encoder send CMAF chunks. The budget is a fixed 16 MiB, whatever bandwidth the document declares. ffmpeg's dash muxer sends one fragment per segment unless it is given `-streaming 1`, which makes it send chunks. **One refused fragment ends an ffmpeg sender**, which exits about 3 s later, so a channel not yet live fails to start, and one on air goes to slate until the encoder is restarted (#829) |
 | `listeners.cmafIngest.sourceIdleTimeout` | `8s` | how long a bound input may deliver nothing before the door reports it gone, on an open POST or between two of them (section 6.1) |
 
 **The shared limiter.** All three doors are behind one limiter — connections per door, connection
@@ -450,7 +500,10 @@ door takes one request per track and, on the normative shape, one per fragment; 
 needs the same peer address **and** the same publishing point **and** an accepted credential, so a
 second client behind the same NAT gets nothing from it, and tracks whose *first* requests arrive
 together are each charged — so `attemptsPerMinute` is at least 2 on that door, and the loader
-refuses 1 (the default, 0, is unbounded).
+refuses 1 (the default, 0, is unbounded). With no bound one address may try stream keys,
+passphrases or credentials as fast as the door answers, so a door bound off loopback with
+`attemptsPerMinute` at 0 is a startup warning naming `listeners.<door>.limits.attemptsPerMinute`
+(#774); the examples set 60.
 `bytesPerSecond` is a source's average: on SRT and eRTMP a source is its connection,
 and on CMAF-Ingest it is the same peer address, publishing point and accepted credential as the
 exemption above, so its requests, every track's together, share one budget. On CMAF-Ingest a
@@ -459,12 +512,47 @@ declares, and never less than one second's worth, so an encoder that POSTs a who
 rate is not refused by the limiter (nor by the fragment size above while each of its fragments is
 inside 16 MiB); the node sizes that from the document and re-sizes it on every reload, and
 there is no field for it. The streaming doors, SRT and eRTMP, allow one second's worth at once.
+**Size `bytesPerSecond` per door, as a multiple k of the encoder's peak rate, not its nominal
+one.** A source over its bucket is cut, not slowed: the door closes its connection, and on
+CMAF-Ingest refuses its request with a 429. A TCP door, eRTMP or CMAF-Ingest, receives a network
+pause's backlog at once when the path clears, so the bound has to hold the pause as well as the
+stream. On eRTMP k ≥ 1 + the longest pause to ride out, in seconds; on CMAF-Ingest k ≥ the pause ÷
+`segmentDuration`; on SRT about 1.1 is enough, because SRT drops what is older than its latency and
+never bursts (#731 item 2). **A cut encoder usually exits rather than reconnecting**, as ffmpeg
+and GStreamer did when measured, so an undersized bound costs the encoder, not a moment: the
+channel goes to slate and stays there until the encoder is restarted (`docs/runbook.md`, "Reading
+a door's refusal reasons"). (#794)
 **An SRT input in
 `mode: "caller"` is outside the limiter**: the node dials that connection rather than admitting it
 at the door. **A UDP or RTP input has no door, so it has no
-limiter either**, and on a unicast address it has no source filter: `allowSources` and `interface`
-are the two arguments of a multicast join, and the loader refuses both on a unicast `host`. Anyone
-who can reach a unicast port can feed it, so protect it with the network's ACL.
+limiter either**. `allowSources` is a filter the node applies to every datagram, on a unicast `host`
+and on a multicast group alike: one from an address the list does not name is dropped and counted
+on `fluxpackr_dropped_units_total` at the `ts-ingest` edge, under `track=""`, before the demuxer or the arrival
+meter sees it. On a multicast group the list is also the source-specific join, so the kernel filters
+the group's senders; the read's filter still matters there, because the group's port is bound on
+every interface and a unicast datagram sent to the host on that port arrives past the join. Entries
+are exact IPv4 addresses, since the input's socket is IPv4: on a unicast `host` with or without a
+port the comparison ignores, on a group with none. An IPv6 address, a CIDR prefix or a host name is
+refused at load. Without the list, anyone
+who can reach a unicast port feeds the channel: a second sender puts it on slate, or puts its own
+picture on it, and an interleaved one can leave it down (#737). The demuxer keeps the program it follows while that program's PMT keeps arriving, and follows another program once the followed PMT has been silent for 1 s. Beneath that, a track is not moved off an elementary PID that delivered within the last 1 s (#846), whatever PMT PID announces the move, so two senders on the same PMT PID with different elementary PIDs are held apart too. A PMT announcing other streams is weighed even when its version matches the one in force, so an encoder restarted onto new PIDs is followed. The cost is that an encoder announcing new PIDs while still sending the old ones is followed only once the old ones go quiet. Because the tracks follow media arrivals, how slowly either sender repeats its PSI does not matter to the picture. A sender whose PSI repeats slower than every 1 s (TR 101 290 asks 0.5 s) can still move the program the demuxer follows to the other sender. When the two announce different program numbers, the input's `service` block in `/api/streams` can then name the other sender's service while the picture is still the first sender's.
+The node warns, once per such input
+at startup and again on each reload, when the port is off loopback and no `allowSources` names its
+senders. The filter stops a mistaken or scanning sender, not a spoofing one: a
+datagram's source address is whatever its sender wrote, so a sender who knows the encoder's address
+passes. Nor does it stop a flood: the node filters a datagram only after the kernel has queued it
+in the input's one receive buffer, so a sender that floods the port can fill that buffer and starve
+the encoder's datagrams. Only the flood's datagrams are dropped and counted on `ts-ingest`; the
+encoder's lost ones are dropped by the kernel, uncounted. Protect the port with the network's ACL as
+well. `interface` is the join's other argument,
+and the loader refuses it on a unicast `host`.
+
+**An RTP sender's RTCP goes to the input's port + 1**, every 5 s or so (RFC 3550 §11), unless the
+sender multiplexes it onto the media port. The node ignores RTCP on an RTP input, whichever port
+it arrives on: it is not counted, logged or metered. So leave port + 1 free of other inputs. An
+RTP input there ignores the reports too, but a plain-UDP input there counts each one as a stray
+datagram on `ingest-demux` ("not a whole number of transport packets: 28 bytes"), on a channel
+whose own encoder is healthy.
 
 ### Scrubbing: the I-frame playlist you did not configure
 
@@ -510,6 +598,14 @@ encoder did not say".
 packet's `hdrMdcv` and `hdrCll`, and an `mdcv` or `clli` box in a CMAF-Ingest encoder's own init,
 are not read, so an encoder that described HDR only there gets an init with `colr` and no `mdcv` or
 `clli`, and nothing reports it.
+
+**A switch from PQ to HLG keeps the PQ metadata, and CMAF-Ingest reads HDR10 metadata from the
+samples only.** An encoder that switches mid-publish from HDR10 (PQ) to HLG withdraws nothing, by
+#557's decision: the HLG Configuration's init keeps the PQ stream's mastering display (`mdcv`) and
+content light level (`clli`) unless the HLG stream sends SEI of its own, while both manifests
+signal HLG, from the transfer characteristics. A CMAF-Ingest encoder must carry HDR10 metadata as
+SEI messages 137 (mastering display) and 144 (content light level) in its samples, as ffmpeg with
+x265 does; `mdcv` and `clli` boxes in its init are not read. (#802)
 
 **One colour volume per channel is the assumption.** A ladder mixing a PQ rendition with an SDR one
 is not a supported configuration, is not tested, and is refused by name with both track names in the
@@ -655,6 +751,16 @@ re-initialisation — that is what makes it seamless.
   whose slate a viewer sees: an internal diagnostic burnt over the picture is a channel publishing
   its own incident report.
 
+  The clock counts time on slate since **this Configuration's** filler span opened, not since the
+  input was last seen. When the encoder comes back in a new format and dies again, the new span
+  starts at `00:00:00` though the channel has been dark far longer. A node restart is the same:
+  the restarted node starts from an empty timeline, so a channel that declares its format puts up
+  a fresh slate and counts from `00:00:00`. A channel that does not declare one puts up no slate
+  after a restart mid-outage, because it fails at its start deadline (section 3). Within one run
+  of the node the timeline, and the `timeline event` lines in its log, keep the full history.
+  Across a restart only the log lines do: a filler position from before the restart answers 404
+  (section 6.6).
+
 A change to any of the three re-renders past filler too, not only the next outage: a past filler
 span is regenerated on read in the appearance the channel has now (section 6.6).
 
@@ -663,7 +769,10 @@ stereo are the layouts this build fills. A filled audio segment carries the same
 the same `tfdt` a live one at that number would.
 
 The picture changes once per second of outage (the overlay clock), so a segment's frames are cached
-and reused; a 1280×720 IDR costs roughly 13 ms once per second of outage.
+and reused; each filled segment pays one IDR encode, 11.6 ms for AVC 1280×720 (Apple M3 Pro) and
+27 ms for 1080p (measured live), per track. A real HEVC feed is degraded to flat grey with no clock
+and costs about 9 µs; a cold-started HEVC channel (§6.5) draws the clock and costs about 113 ms per
+segment at 1080p and 442 ms at 2160p. The P-skip frames are encoded once.
 
 By hand: kill ffmpeg under a playing `ffplay` and leave it dead. The picture goes to bars with the
 outage clock counting, the player never stalls, and `fluxpackr_segment_freshness_seconds` stays
@@ -903,6 +1012,16 @@ shortfall, and what each policy actually codes.
   `FILLER` if its other tracks are live, the position is marked `EXT-X-GAP`, and
   `fluxpackr_segments_missed_deadline_total` counts it.
 
+  **DASH keeps one Period through such an outage, and the track's positions are a gap (ADR-0012).**
+  Any track recorded missing while the others play on gets this treatment: an unfillable Dolby
+  shape, or any track on a channel whose `lossTimeout` is longer than the outage. The Period does
+  not end and the track stays in it: `timeline.mpd` stops the track's S run at the first missing
+  position, `manifest.mpd` still implies those numbers by `$Number$` and answers them 404, and HLS
+  marks them `EXT-X-GAP`. A player is expected to fall back to another track or rendition. dash.js
+  4.7.4 does not: on `timeline.mpd` it froze about 2 s into a one-track outage and did not recover
+  once the track returned (3 of 3 runs against `hack/player`). That is a known player limit, not a
+  fault of the stream (#788).
+
   **One window into such an outage, DASH goes off the air and HLS does not.** Any track recorded
   missing for a whole `window` does it: an unfillable Dolby shape (AC-3 at anything but 2.0 and
   192 kbps, say) or any track on a channel whose `lossTimeout` is longer than its `window`. Once the
@@ -912,7 +1031,8 @@ shortfall, and what each policy actually codes.
   deliberate (#565, decided 2026-10-02). The alternative is a document whose live Period has a
   Representation with an empty `SegmentTimeline`. dash.js 4.7.4 throws on that in a Period it is
   already playing, and then stops fetching segments and the manifest. It did so in 3 of 3 runs
-  against `hack/player`, and it did not recover once the timeline listed again. A 404 at least leaves a player that reloads something to come back to.
+  against `hack/player`, and it did not recover once the timeline listed again. A 404 at least
+  leaves a player that reloads something to come back to.
 - **Not filled:** AV1. The generator refuses the codec by name rather than producing something the
   live init cannot decode, and the channel behaves as it did before this feature — degraded, with
   gaps marked.
@@ -945,8 +1065,10 @@ row of the Interval that ended carries `IntervalAnchorBroken`, which is the same
 restart gives, because from the grid's point of view it is the same event: a new clock.
 
 Whether the audience sees slate depends on the transport, and it is the same distinction section 6.1
-draws. On a datagram transport the switch costs a short filler span — nothing reports the active's
-departure, so the channel waits out the silence first. On SRT, Enhanced RTMP or CMAF-Ingest the
+draws. On a datagram transport nothing reports the active's departure, so the switch waits out the
+silence first, and usually costs a short filler span. Not always: the switch and the channel's fill
+judge the same `lossTimeout` on different clocks, the switch on each unit the standby delivers and
+the fill on the channel's own tick, so a failover can switch before any filler opens (#964). On SRT, Enhanced RTMP or CMAF-Ingest the
 closed connection is reported and the switch is made on the report, so there is usually no filler
 span at all.
 
@@ -966,10 +1088,75 @@ with no standby.
   it is meant to: a pair flapping between its legs is a fault upstream, not a feature.
 
 **Two feeds, not one fanned out to two ports.** If both legs carry the same bytes from one encoder,
-they return the same PTS, so a switch continues the anchor already in force and opens **no Interval
-at all**. That is a perfectly good deployment — a redundant network path to one encoder — and it is
-not redundancy against an encoder failing. Two encoders have two clocks, so a switch is a genuine
-re-anchor.
+they return the same timestamps, so a switch continues the anchor already in force and opens **no
+Interval at all**. That is a perfectly good deployment — a redundant network path to one encoder —
+and it is not redundancy against an encoder failing. Two encoders have two clocks, so a switch is a
+genuine re-anchor.
+
+**A switch between legs on one clock is continued by DTS, so a failover on one is seamless.** The
+two paths are never in step: a standby a frame ahead has already sent the unit after the active's
+last, and one a frame behind sends again a unit the channel already has. The node keeps what the
+standby sent while it was not on air for the redundancy window (below). When the standby takes over,
+the node forwards what it kept after its own copy of the last unit the channel carried. It then
+skips the standby's units that repeat a decode timestamp the channel already carried, up to the
+first one that does not. So the unit at the switch is neither lost nor repeated, except in the cases
+the next paragraphs and the list below name. A failing active that drops a unit while the standby is
+behind can step the timeline back once. A timeline that restarts or wraps across the switch is
+forwarded whole, because only an exact repeat is skipped.
+
+Legs count as on one clock when the standby's decode timestamps match the ones the channel carried
+exactly, within the redundancy window: the longer of `lossTimeout` and the silence threshold
+(section 6.1), plus that threshold. That is 10 s on a channel with a CMAF-Ingest input and 5 s on
+any other, on a 2 s grid at the defaults (#920). `hysteresis` is not a term, so a switch it delays
+past the window re-anchors. A pair of encoders genlocked to one timeline
+matches. So does a pair that stamps decode times by frame count from the same start and was started
+within the redundancy window of each other. Both are continued like a single encoder rather than
+re-anchored: until the new leg's next IDR, a player decodes its pictures against the old leg's. If
+such a pair describes its video with different parameter sets, a switch opens a new Configuration.
+Then nothing the leg taking over sent before the switch is forwarded. Its repeats are skipped, but
+never a video IDR, because the new Configuration starts on it. So the switch can lose the units
+between the two legs' positions, as before #763. Encoders whose timestamps never meet are
+re-anchored, as before.
+
+A switch-back starts at the active's IDR (below), and nothing the active sent on its video tracks
+before the IDR goes on air. When both legs carry the same parameter sets, its audio is continued
+like a failover's. Units that repeat what is already on air are still skipped. That includes the
+IDR when the channel already has its instant and the active carries the same parameter sets. So
+with the standby behind, a switch-back can still miss the video the standby had not yet sent when
+the active's IDR arrived: at most the units between the two legs' positions. On a datagram
+transport, a failover still waits out the silence first, as above.
+
+**What a switch costs, by the shape of the pair.** The node tells the shapes apart by two tests:
+do the legs' decode timestamps match exactly, within the redundancy window, and do they carry equal
+parameter sets? Timestamps that match are continued; timestamps that never meet are re-anchored.
+
+- **One encoder, its bytes carried to both legs over two paths** (#763). The guarantee above holds:
+  the unit at the switch is neither lost nor repeated, and the pictures are the same ones, so there
+  is no drift. It has exceptions. On a datagram transport a failover waits out the silence first. A
+  failing active that drops a unit while the standby is behind can step the timeline back once. With
+  the standby behind, a switch-back misses the video units before the returning leg's IDR that it
+  had not sent, and replays the audio (#825, #763).
+- **Two encoders whose timestamps do not meet**, such as free-running encoders: a re-anchor, one
+  Interval, at the switch.
+- **Two encoders whose timestamps match** (genlocked to one timeline, or stamping by frame count
+  from one start and started within the redundancy window of each other), **with identical parameter
+  sets**: continued, not re-anchored (#763). Their pictures differ, so a failover publishes frames
+  predicted from the other encoder's pictures until the new leg's next IDR. How visible that is
+  depends on how far apart the two encoders' pictures are: from not at all for two encoders on one
+  capture, to plainly broken blocks for two whose captures are a frame apart (measured in
+  [`internal/midgop-switch-2026-10-05.md`](internal/midgop-switch-2026-10-05.md), #718). The
+  decoder stays silent and nothing is recorded, so the node cannot see it. As above, a datagram
+  failover waits out the silence first. A switch-back opens on the active's IDR (#825), so it does
+  not show this.
+- **The same two encoders with differing parameter sets**: the switch opens a new Configuration
+  (#763), and the position at the switch can be lost on a failover (a switch-back opens on the IDR).
+  As above, a datagram failover waits out the silence first. A reconfiguring track whose first video
+  unit is not a sync sample has that lost position recorded missing, so `EXT-X-GAP` in HLS and
+  absent from DASH (#719). So does a track whose first unit under a new Configuration lands past the
+  Configuration's handover: the positions before it are recorded missing (`EXT-X-GAP` in HLS, absent
+  from `timeline.mpd`), not listed bare (#859). On a resume, positions the store already holds for
+  the track are never marked. On a takeover that reconfigures, audio can start up to the lag between
+  the two legs after video (one frame, 40 ms, in the review's rig).
 
 **`switchBack` decides whether the channel returns.** Under `"preferred"` it returns to the active
 once that leg has delivered for the filler hysteresis window; under `"manual"`, the default, it
@@ -977,8 +1164,27 @@ stays on the standby until an operator restarts the channel. No endpoint or fiel
 channel back. A restart builds the group again and starts it on the active, and any of three things
 restarts a channel: `DELETE` then `PUT` of it through the API, an edit to any of its fields other
 than `window` (the one field a reload applies in place), or a node restart. Restart it once the
-active's encoder is delivering again. A standby that itself dies returns the channel to a healthy
+active's encoder is delivering again. On the eRTMP, SRT and CMAF-Ingest doors the restart also
+disconnects the encoders, which have to reconnect (section 7, "A restart disconnects a door's
+encoder"). A standby that itself dies returns the channel to a healthy
 active under either policy.
+
+**A switch-back is made on the active's next IDR; a failover is made at once.** Once the active has
+delivered for the hysteresis window, the standby keeps carrying the channel until the active
+delivers a video random-access unit (an IDR) on any of its video tracks, and the channel switches on
+that unit. So the returning leg's first published picture is one a player can decode, and it carries
+the leg's parameter sets. For an encoder that sends IDRs normally, the wait is about one of the
+active's GOPs, with the standby on air throughout. While a switch-back waits, the active's input
+reads as up and the channel stays on the standby: `fluxpackr_input_active` names the standby. A
+channel that stays on its standby while its active is up is waiting for the active's video IDR,
+which an active whose video has stalled while its audio flows never sends. `SourceSwitched` and
+`fluxpackr_input_active` move once, at that unit, not when the active was first believed back. If
+the active drops its connection or goes quiet before its IDR arrives, nothing switches: the standby
+keeps the channel, and the active has to deliver for the whole window again. A pair with no video
+track switches back as soon as the active is believed. A CMAF-Ingest active's fragments each start
+on an IDR, so its return lands on the fragment it is believed on, or the next one to arrive. A
+failover — the active lost, or a standby lost while the active is healthy — does not wait: the leg
+being left has stopped, so there is nothing to keep on air.
 
 **At a channel's start, the active gets one loss timeout.** A standby that has never delivered is
 never switched to. Until the active has delivered once since the channel started, a standby takes
@@ -995,7 +1201,7 @@ follows the rules above.
 
 | Port | Purpose | Endpoints |
 |---|---|---|
-| `:8080` (control) | operators only | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/config`, `POST /api/config/validate`, `PUT /api/config`, `PUT\|DELETE /api/config/channels/{id}`, `PUT\|DELETE /api/config/templates/{id}`, `/` (the UI), `/ui.css`, `/preview.jpg`, `POST /config/channels/{id}`, `POST /config/templates/{id}` (the UI's own forms) |
+| `:8080` (control) | operators only; `/healthz` and `/readyz`'s status to anyone (the `/readyz` reason needs the token) | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/config`, `POST /api/config/validate`, `PUT /api/config`, `PUT\|DELETE /api/config/channels/{id}`, `PUT\|DELETE /api/config/templates/{id}`, `/` (the UI), `/ui.css`, `/preview.jpg`, `POST /config/channels/{id}`, `POST /config/templates/{id}` (the UI's own forms) |
 | `:8081` (public) | players/CDN only | `/channels/{ch}/hls/index.m3u8`, `/channels/{ch}/hls/{track}.m3u8`, `/channels/{ch}/dash/manifest.mpd`, `/channels/{ch}/dash/timeline.mpd`, `/channels/{ch}/{configID}/{track}/init-{v}.mp4`, `…/{number}.m4s`, `…/time/{time}.m4s` |
 
 **Compression on the public port is negotiated, and only for the documents.** A player or CDN that
@@ -1036,10 +1242,41 @@ channels, and the response body is the per-channel plan — which channels resta
 which were not touched. A stale `If-Match` is a 412 carrying the current tag, so an operator who
 lost a race retries rather than overwrites. An applied answer, and the dry run's, may also carry
 `warnings`, in the same shape as a refusal's `errors` — a field's path and a message, never a value.
-Today they name a secret reference the edit left unchanged that cannot be read any more, which the
-next start will refuse (#648). `GET /api/config` returns the running generation's warnings under
-`warnings`, and the operator page shows them in a banner, until a generation applied without any
-replaces them (#671).
+Each names something the edit left as the running generation had it that the next start will
+refuse: a secret reference that cannot be read any more (#648), or two eRTMP inputs on one app whose
+keys were rotated into one value (#733). One more names an input whose live session the generation
+ends because its key was rotated, `key rotated, session closed`; the dry run, which closes nothing,
+says `key rotated: applying this would close the session` (#781). A window the node's tier cannot
+hold is a warning too, judged against the tier the node started with: a window a RAM-only node has to
+hold in RAM (`channels.<id>.window`), or windows the spill quota is smaller than (`node.segdirQuota`).
+Beside the warnings, `takes_effect_on_restart` names each field the edit sets differently from what
+the node started with that only a restart applies. `GET /api/config` returns the running
+generation's `warnings` and `takes_effect_on_restart`, however the generation arrived — a
+transaction, a form save or a `SIGHUP` — and the operator page shows both in a banner, until a
+generation applied without any replaces them (#671, #775). The dry run answers both for its
+candidate, and no plan.
+
+**A restart disconnects a door's encoder.** A channel the plan restarts is stopped and its successor
+started in the same reapply, within milliseconds, and so is a channel restarted any other way: a
+`DELETE` then `PUT`, its supervisor restarting it after a failure, or the restart that puts a
+`switchBack: "manual"` channel back on its active. (A node restart ends every connection with the
+process; the fields only it applies are the ones `takes_effect_on_restart` names.) The successor
+takes the channel's route over, so the encoder's return is admitted with nothing refused, but not
+its connection: on the eRTMP door the stop hangs up the publisher, on the SRT door (listener mode)
+it closes the connection, and on the CMAF-Ingest door it answers the POST in flight with
+`Connection: close`. The encoder has to reconnect, and on CMAF-Ingest send its header again. UDP and
+RTP senders are not affected: the successor binds beside the closing socket and the sender never
+notices. An input key rotated on reload ends the session the same way, on that input alone, whether
+or not the channel restarts (#781, section 5 above). With an encoder that reconnects at once, a
+viewer sees one held picture until the new Interval opens, 2.2 to 2.8 s after the restart on eRTMP
+and 0.5 to 2.4 s on SRT, against 0.3 to 2.2 s on UDP and RTP. On CMAF-Ingest the held picture is
+followed by one or two `EXT-X-GAP` positions, and the new Interval opens 2.5 to 6.9 s after the
+restart. These are a sample, five runs of each door and sender: #730's probe and four runs of #792's
+lane. ffmpeg, `gst-launch-1.0` and `tsp` do not reconnect by themselves: run them under something
+that restarts them. Without a reconnect the channel does not recover by itself: one that declares
+its format serves slate until the encoder is back, and one that does not fails at its start deadline
+(section 3), five segments after the restart (`docs/runbook.md` A1, A14). An SRT input in caller
+mode, where the node dials the encoder, is not measured (#919). (#792)
 
 **Which file gets written.** A node's configuration is a precedence chain — built-in defaults, then
 whatever files and flags you gave it — and a transaction has to write exactly one of them. The rule
@@ -1050,14 +1287,25 @@ is written back is **your own CUE**, not the effective rendering — your commen
 your field order survive an edit made through the API or the page — and the write is atomic: a temp
 file in the same directory, then a rename.
 
+**Which file the dry run replaces.** `POST /api/config/validate` writes nothing, so it does not need
+a writable file: it loads the chain a `SIGHUP` loads with the posted document in one file's place, and
+answers with that file under `replaced`, then `valid`, the `errors` the reload would log, or the
+`warnings`. Without a parameter the document takes the file a transaction would write by the rule
+above, whether or not the node may write it: the one file, which on a ConfigMap node is the symlink
+`-config` names, or the one marked. `?source=<path>` names the file
+instead, spelled as the chain names it, and a path the chain does not load is 400. `fluxpackr serve`
+loads at most one file, its `-config`, so a chain of several files with none marked arises only for
+a node built in code; on one, a dry run without `?source=` is 400 listing the files to choose from
+(#778).
+
 **The UI edits too**, through the same transaction. Open a channel, follow *edit*, and what is in
 the textarea is the operator's own CUE — the channel's declaration as the file holds it, so a channel
 built from a template still says so and the template is editable in its own right. The save is
 refused whole exactly as the API's is, and the form is redrawn with the errors beside it and nothing
 written. The delete is a button and never a link, because a link preloader would delete a channel.
 
-**Opening the UI.** Everything on `:8080` except `/healthz` needs the bearer token when one is
-configured, and that includes the UI page, its stylesheet, its thumbnails and its forms. A browser
+**Opening the UI.** Everything on `:8080` except `/healthz`, and `/readyz`'s status, needs the
+bearer token when one is configured, and that includes the UI page, its stylesheet, its thumbnails and its forms. A browser
 cannot supply a bearer token on its own — there is no login page and no `?token=` — so either bind
 the control listener to loopback with no token and reach it directly or over a port-forward, which
 is the default, or put a proxy in front that authenticates you and sets the `Authorization` header.
@@ -1109,7 +1357,11 @@ own encryption, negotiated in the handshake from `passphraseRef`. The absence of
 first mode, plaintext, which for a delivery origin behind a CDN is usually the right answer.
 `mode: "static"` loads a `cert` path and a `keyRef` for a certificate the deployment already manages.
 `mode: "acme"` obtains and renews its own, and needs `domains`, `email` and `storage` — the loader
-refuses a document missing any of them.
+refuses a document missing any of them. **What a rotation costs:** a `static` certificate is loaded
+once, at bind, so rotating it is a restart, and so is any other listener edit that only a restart
+applies. Each one drains every channel on the node and starts it again with an empty ring. That is
+accepted until Milestone HA provides a second node to drain onto (#549); when to rotate is
+[runbook A24](runbook.md#a24-certificate-close-to-expiry).
 
 ```cue
 listeners: control: {
@@ -1160,6 +1412,15 @@ channels reaches the budget first, which is the point. Watch `fluxpackr_node_uni
 `fluxpackr_node_units_budget` — the budget gauge is read from the live configuration at scrape time,
 so it follows a SIGHUP — and the runbook argues when to raise which gate.
 
+The budget does not price memory, and one cost it misses is a redundant pair's (§6.9). While both
+legs are healthy, the arbiter keeps what the standby sent for max(`lossTimeout`, silence) + silence,
+which is 5·`segmentDuration` at the defaults. Its copies keep their whole fragment buffers alive, so
+a pair holds roughly the standby's bitrate × 5·d ÷ 8, plus about a third for read slack. A
+CMAF-Ingest pair at 1.2 Mbps on a 10 s grid held 8 to 11 MB above the same channel with no standby
+(heap profile, three samples). That scales to about 50 MB at 6 Mbps on the same grid. The cost
+grows linearly with bitrate and `segmentDuration`, so allow for it before putting many high-bitrate
+pairs on a long grid (#969).
+
 The metrics to alert on, in order of usefulness:
 
 - `fluxpackr_segment_freshness_seconds` — seconds since each track completed a segment. **This is
@@ -1208,6 +1469,10 @@ What that leaves an operator to decide:
   segment completes is held until that segment exists — at most 1.5·`d` + 0.5 s — so a player that
   loads in that window starts normally instead of failing on an empty document; a CDN in front needs
   an origin read timeout longer than that hold.
+
+A filesystem that checksums its data (ZFS, btrfs) turns silent damage to a spill pack into a read
+error. The node counts that read in `fluxpackr_spill_read_failures_total` and names the pack in a
+WARN (`docs/runbook.md` section 7 says what the counter does not see).
 
 So if viewers seek — a DVR product, a catch-up product, anything where the scrubber is part of the
 offer — configure `node.segdir` with a `segdirQuota` the volume can actually hold **before** the

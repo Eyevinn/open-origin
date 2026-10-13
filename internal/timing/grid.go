@@ -1,6 +1,7 @@
 package timing
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -88,7 +89,14 @@ type Grid struct {
 //
 // The refusal is SegmentHoldsWholeFrames and not a second reading of the same
 // remainder, so the sentence an operator meets here, at config load and in the
-// generator is one string from one derivation and the three cannot disagree.
+// generator is one string from one derivation.
+//
+// Its offer is whole at AudioTimescale as well (#971). A grid does not say
+// whether its channel carries audio, and an audio track restates it at 48000
+// (Track), so an offer whole in frames alone — 2.1021 s at 30000/1001, 63
+// frames — would be refused by the next check it met. A video-only channel is
+// offered the coarser d too, which is still one it can run; the loader, which
+// knows the tracks, offers the finer one there (config's checkGrid).
 func NewGrid(cfg api.GridConfig, chunk time.Duration) (Grid, error) {
 	switch {
 	case cfg.Timescale <= 0:
@@ -118,8 +126,8 @@ func NewGrid(cfg api.GridConfig, chunk time.Duration) (Grid, error) {
 			"timing: a segment duration of %d ticks at %d/%d fps is shorter than one frame",
 			cfg.SegmentDuration, cfg.FrameRate.Num, cfg.FrameRate.Den)
 	}
-	if err := SegmentHoldsWholeFrames(cfg); err != nil {
-		return Grid{}, fmt.Errorf("timing: %w", err)
+	if err := SegmentHoldsWholeFrames(cfg, AudioTimescale); err != nil {
+		return Grid{}, segmentMisfit{fmt.Errorf("timing: %w", err)}
 	}
 	return g, nil
 }
@@ -268,14 +276,88 @@ func TrackSegmentDuration(grid api.GridConfig, timescale int64) (int64, error) {
 		return grid.SegmentDuration, nil
 	}
 
-	product := grid.SegmentDuration * timescale
-	if product%grid.Timescale != 0 {
-		return 0, fmt.Errorf(
-			"timing: a segment of %d ticks at timescale %d is not a whole number of ticks at %d",
-			grid.SegmentDuration, grid.Timescale, timescale)
+	if err := SegmentHoldsWholeTicks(grid, timescale); err != nil {
+		return 0, segmentMisfit{fmt.Errorf("timing: %w", err)}
 	}
-	return product / grid.Timescale, nil
+	return grid.SegmentDuration * timescale / grid.Timescale, nil
 }
+
+// SegmentHoldsWholeTicks reports whether a grid's d is a whole number of ticks at
+// another timescale, and names a segment duration that is when it is not.
+//
+// It is SegmentHoldsWholeFrames' sibling, and it exists for the same reason: a grid
+// alone decides it, so the loader can say it against the operator's document
+// rather than a channel discovering it at runtime (#744). The case that found it is
+// audio. A 30000/1001 frame is 8008 ticks of 240000 and a 48000 tick is 5 of them,
+// so a d of n frames is whole at AudioTimescale only when n is a multiple of five —
+// 2.1021 s (63 frames) builds a grid that no audio track can end a segment on.
+//
+// The duration offered is segmentOffer's: the nearest d that survives every check
+// it will meet when typed back — whole at both timescales, a writable number of
+// nanoseconds and, when the grid carries a rate, whole frames — so 2.1021 s at
+// 30000/1001 is offered 2.002 s, the nearer of the two either side of it.
+func SegmentHoldsWholeTicks(grid api.GridConfig, timescale int64) error {
+	if grid.Timescale <= 0 || grid.SegmentDuration <= 0 || timescale <= 0 {
+		return nil
+	}
+	whole := grid.Timescale / gcd(grid.Timescale, timescale)
+	remainder := grid.SegmentDuration % whole
+	if remainder == 0 {
+		return nil
+	}
+
+	return fmt.Errorf(
+		"a %s segment is %d ticks at timescale %d, which is not a whole number of ticks at %d — "+
+			"that needs a multiple of %d and it leaves %d over — so a track counted at %d "+
+			"cannot end a segment where the grid does (TIME-2); use %s",
+		renderTicks(grid.SegmentDuration, grid.Timescale), grid.SegmentDuration, grid.Timescale,
+		timescale, whole, remainder, timescale,
+		renderTicks(segmentOffer(grid, segmentStep(grid, timescale)), grid.Timescale))
+}
+
+// segmentStep is the smallest increment of d that an operator can write — a tick
+// is 1/240000 s, not a whole number of nanoseconds (see SegmentHoldsWholeFrames) —
+// that is whole frames when the grid carries a rate, and whole at each of
+// timescales.
+func segmentStep(grid api.GridConfig, timescales ...int64) int64 {
+	step := grid.Timescale / gcd(grid.Timescale, int64(time.Second))
+	if grid.FrameRate.Num > 0 && grid.FrameRate.Den > 0 {
+		if frame, err := (Grid{cfg: grid}).frameDuration(); err == nil {
+			step = lcm(step, frame)
+		}
+	}
+	for _, timescale := range timescales {
+		step = lcm(step, grid.Timescale/gcd(grid.Timescale, timescale))
+	}
+	return step
+}
+
+// segmentOffer is the multiple of step nearest d, the later one on a tie or when
+// the earlier would be no segment at all (#881). Nearest rather than next because
+// an audio-aware step is coarse — half a second at 30000/1001 — and the next one
+// past 2.1 s is 2.5025 s when 2.002 s is the d the operator almost typed.
+func segmentOffer(grid api.GridConfig, step int64) int64 {
+	lower := grid.SegmentDuration / step * step
+	upper := lower + step
+	if lower > 0 && grid.SegmentDuration-lower < upper-grid.SegmentDuration {
+		return lower
+	}
+	return upper
+}
+
+func lcm(a, b int64) int64 { return a / gcd(a, b) * b }
+
+// ErrSegmentMisfit is what a grid refused for its segment duration matches: d is
+// not a whole number of the stream's frames, or not a whole number of a track's
+// ticks. It is how a reader that only holds the wrapped cause — the channel's
+// failure reason — tells "retype segmentDuration" apart from "the feed is wrong".
+var ErrSegmentMisfit = errors.New("timing: the segment duration does not fit the stream")
+
+// segmentMisfit marks a refusal as ErrSegmentMisfit without changing its words.
+type segmentMisfit struct{ error }
+
+func (segmentMisfit) Is(target error) bool { return target == ErrSegmentMisfit }
+func (m segmentMisfit) Unwrap() error      { return m.error }
 
 // Track is the grid as one track's own timescale sees it. Video counts in the
 // Configuration's timescale; audio keeps 48000 (TIME-2), so the segment duration

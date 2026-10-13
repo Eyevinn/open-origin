@@ -41,7 +41,7 @@ A node binds **two** listeners, and the split is structural rather than conventi
 
 | | Default bind | Serves |
 |---|---|---|
-| **control** | `127.0.0.1:8080` | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/config`, `POST /api/config/validate` |
+| **control** | `127.0.0.1:8080` | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/config`, `POST /api/config/validate`; with a bearer token configured, all but `/healthz` and `/readyz`'s status need it |
 | **public delivery** | `:8081` | `/channels/{ch}/dash/manifest.mpd` · `…/dash/timeline.mpd` · `…/hls/index.m3u8` · `…/hls/{track}.m3u8` · `…/{configID}/{track}/init-{v}.mp4` · `…/{number}.m4s` · `…/time/{time}.m4s` |
 
 ```sh

@@ -2,6 +2,7 @@ package timing
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -50,6 +51,21 @@ func TestAChannelStartingCountsWhatItsFirstAnchorLeavesBehind(t *testing.T) {
 		}
 		if got := report.dropped[ReanchorEdge]; got != 0 {
 			t.Errorf("paced %t: a channel starting counted %d on %q", paced, got, ReanchorEdge)
+		}
+		// Each on the track it belonged to, video and audio both (#768).
+		perTrack := map[api.TrackID]int{}
+		for _, unit := range units {
+			perTrack[unit.TrackID]++
+		}
+		for _, unit := range placed {
+			perTrack[unit.Unit.TrackID]--
+		}
+		maps.DeleteFunc(perTrack, func(_ api.TrackID, n int) bool { return n == 0 })
+		if len(perTrack) < 2 {
+			t.Fatalf("paced %t: only %v went missing, so this asserts nothing about mixed tracks", paced, perTrack)
+		}
+		if got := report.droppedTracks[StageEdge]; !maps.Equal(got, perTrack) {
+			t.Errorf("paced %t: the start's drops were counted per track as %v, want %v", paced, got, perTrack)
 		}
 	}
 }

@@ -96,8 +96,10 @@ func TestASettledFrameRateMintsAConfigurationAndNoInterval(t *testing.T) {
 	if want := `fluxpackr_format_adoptions_total{channel="ch-a",outcome="rate",track="v720"} 1`; !strings.Contains(exported, want) {
 		t.Errorf("the rate adoption was not counted:\nwant %s\ngot:\n%s", want, exported)
 	}
-	if strings.Contains(exported, `fluxpackr_reanchors_total{channel="ch-a"} 0`) == false {
-		t.Errorf("fluxpackr_reanchors_total moved for a rate change:\n%s", exported)
+	for _, cause := range timing.ReanchorCauses() {
+		if series := `fluxpackr_reanchors_total{cause="` + string(cause) + `",channel="ch-a"} 0`; !strings.Contains(exported, series) {
+			t.Errorf("fluxpackr_reanchors_total moved for a rate change (want %s):\n%s", series, exported)
+		}
 	}
 }
 

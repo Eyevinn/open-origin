@@ -174,7 +174,8 @@ type rtpReader struct {
 // and named once and then does not exist: the loop reads again rather than
 // returning an error, because on a multicast group a stray datagram from
 // something else entirely is an ordinary event and not a reason to rebind the
-// input.
+// input. RTCP is the exception: it is the sender's own, so it is dropped before
+// the meter and without a count or a name (isRTCP).
 func (r *rtpReader) ReadDatagram(ctx context.Context) ([]byte, time.Time, error) {
 	for {
 		if len(r.released) > 0 {
@@ -183,12 +184,16 @@ func (r *rtpReader) ReadDatagram(ctx context.Context) ([]byte, time.Time, error)
 			return payload, r.arrival, nil
 		}
 
-		datagram, arrival, err := r.read(ctx)
+		datagram, arrival, err := r.receive(ctx)
 		if err != nil || datagram == nil {
 			// A nil datagram with no error is the cancelled read: the socket
 			// was closed by the context and there is nothing more to release.
 			return nil, time.Time{}, err
 		}
+		if isRTCP(datagram) {
+			continue
+		}
+		r.meter(len(datagram), arrival)
 		r.released, r.arrival = r.depacketize(datagram, arrival), arrival
 	}
 }
@@ -224,6 +229,24 @@ func (r *rtpReader) depacketize(datagram []byte, arrival time.Time) [][]byte {
 	r.report.Dropped(r.edge, lost)
 	r.report.Reordered(r.input, recovered)
 	return released
+}
+
+// isRTCP is RFC 5761 §4's test for an RTCP packet among RTP ones: version 2, at
+// least the 8 bytes of an RTCP header, and a second byte of 192 to 223, the RTCP
+// packet types (SR is 200, RR 201), which an RTP reading would take for a
+// marker bit and a payload type of 64 to 95. Payload type 33, MPEG-2 transport
+// stream, is a second byte of 33, or 161 with the marker set, and a dynamic
+// type is 96 or more, so neither is caught.
+//
+// The RTP door drops such a packet without counting, naming or metering it. A
+// sender's RTCP is the companion of the stream, not a stray: every RFC 3550
+// sender sends it to the media port plus one, and one that multiplexes sends it
+// to the media port itself, so an RTP input on either port receives it from a
+// healthy encoder on a clean network (#797). Counted, it would climb
+// ingest-demux and name a payload type the encoder never sent; metered, it
+// would keep the arrival-age gauge young after the encoder stopped.
+func isRTCP(datagram []byte) bool {
+	return len(datagram) >= 8 && datagram[0]>>6 == RTPVersion && datagram[1] >= 192 && datagram[1] <= 223
 }
 
 // observeJitter is RFC 3550's smoothed interarrival-jitter estimator. Transit is

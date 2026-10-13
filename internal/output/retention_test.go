@@ -89,6 +89,25 @@ func (r *countingReporter) refusals() []int64 {
 func spillingFixture(t *testing.T, segments int64) (*Origin, *countingReporter) {
 	t.Helper()
 
+	memStore, events, reporter := spilledChannel(t, segments)
+	origin, err := NewOrigin(OriginOptions{
+		Store:    memStore,
+		Timeline: events,
+		Clock:    timing.NewScriptedClock(originEpoch),
+		Window:   func(api.ChannelID) time.Duration { return spillWindow },
+	})
+	if err != nil {
+		t.Fatalf("NewOrigin: %v", err)
+	}
+	return origin, reporter
+}
+
+// spilledChannel is spillingFixture's store and log, before an origin is put
+// over them: Configuration 1 on v720 at d = 2 s, segments positions written
+// from firstSegment under the refusing quota.
+func spilledChannel(t *testing.T, segments int64) (*store.Memory, *timeline.InProcess, *countingReporter) {
+	t.Helper()
+
 	const d = 2 * time.Second
 	retention := func(api.ChannelID) store.Retention {
 		return store.Retention{Window: spillWindow, SegmentDuration: d}
@@ -152,17 +171,7 @@ func spillingFixture(t *testing.T, segments int64) (*Origin, *countingReporter) 
 				firstSegment+i, err)
 		}
 	}
-
-	origin, err := NewOrigin(OriginOptions{
-		Store:    memStore,
-		Timeline: events,
-		Clock:    timing.NewScriptedClock(originEpoch),
-		Window:   func(api.ChannelID) time.Duration { return spillWindow },
-	})
-	if err != nil {
-		t.Fatalf("NewOrigin: %v", err)
-	}
-	return origin, reporter
+	return memStore, events, reporter
 }
 
 // TestEverySegmentTheWindowListsSurvivesARefusedPack is the defect in miniature.

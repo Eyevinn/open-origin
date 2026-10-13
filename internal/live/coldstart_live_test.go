@@ -107,7 +107,7 @@ func TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt(t *tes
 		videoEncoder: encoderX265,
 		coldStart:    true,
 	})
-	h.expectsFillerReturnDiscards("the channel starts on slate, and the encoder that joins it arrives into positions the fill " +
+	h.expectsFillerReturnDiscards(requiredAtEvents, "the channel starts on slate, and the encoder that joins it arrives into positions the fill "+
 		"already wrote: 144 units in the run that first counted it")
 	tracks := []string{"v720", "a-main"}
 	started := firstNodeLogInstant(t, h)
@@ -220,36 +220,34 @@ func TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt(t *tes
 }
 
 // ---------------------------------------------------------------------------
-// The AVC cold start, in two arms
+// The AVC cold start's shared pieces
 // ---------------------------------------------------------------------------
 //
 // The lane above is HEVC, from the codecs epic. The shape an operator actually
 // copies is AVC — `examples/cold-start.cue`, the user guide's scenario 14 — and
-// until these two arms it had been verified exactly once, by a person driving a
-// node by hand in M2 (`docs/internal/archive/m2-verification.md`, "Phase 1 — the cold
-// start on a real node"), plus unit tests over the decision
-// (`internal/channel/coldstart_test.go`). Nothing in `make live` started an AVC
-// channel on slate with no feed and then had an encoder join it.
+// it runs in the transport matrix (matrix_live_test.go's
+// TestAColdStartedChannelServesSlateAndAdoptsItsEncoder), on every transport,
+// with the declarations and helpers below. Before that lane it had been
+// verified exactly once, by a person driving a node by hand in M2
+// (`docs/internal/archive/m2-verification.md`, "Phase 1 — the cold start on a
+// real node"), plus unit tests over the decision
+// (`internal/channel/coldstart_test.go`).
 //
-// Two arms and one set of assertions, because the second arm is not a second
-// codec — it is the same channel behind a door, and the door is where cold
-// start earns its documented claim. `startPolicy: "strict"` is the default, and
-// a strict channel whose publisher misses the ten-second start deadline fails,
-// closes its branch and **withdraws its route from the door**: every later
-// publish on that key is refused for as long as the node runs (#168,
-// `docs/runbook.md`). §6.5 of the user guide offers cold start as the answer to
-// that, and `docs/internal/archive/scenario-walkthrough-record.md`'s SRT section warns
-// a person running the seven scenarios to delete or feed the unfed channels for
-// the same reason. So the SRT arm holds the channel through the deadline with
+// The doors are where cold start earns its documented claim.
+// `startPolicy: "strict"` is the default, and a strict channel whose publisher
+// misses the ten-second start deadline fails, closes its branch and **withdraws
+// its route from the door**: every later publish on that key is refused for as
+// long as the node runs (#168, `docs/runbook.md`). §6.5 of the user guide
+// offers cold start as the answer to that, and
+// `docs/internal/archive/scenario-walkthrough-record.md`'s SRT section warns a
+// person running the seven scenarios to delete or feed the unfed channels for
+// the same reason. So the lane holds the channel through the deadline with
 // nothing connected, proves the route is still there, and only then dials.
-//
-// What differs between the arms is the transport and nothing else: the same
-// declaration, the same encoder, the same size and rate, the same assertions.
 
-// coldStartAVCSize is the coded size both cold-start AVC templates declare,
-// restated here because the feed has to match it (#77). One value for both arms
-// deliberately — a size that differed between them would be a second variable
-// in a comparison that has one.
+// coldStartAVCSize is the coded size the matrix's declared channel states,
+// restated here because the feed has to match it (#77). One value for every
+// transport deliberately — a size that differed between them would be a second
+// variable in a comparison that has one.
 const coldStartAVCSize = "1280x720"
 
 // coldStartAVCFrameRate is the same declaration's rate as a multivariant
@@ -259,15 +257,15 @@ const coldStartAVCSize = "1280x720"
 // declaration from a manifest carrying whatever the lane had just computed.
 const coldStartAVCFrameRate = "25.000"
 
-// coldStartSegment is the two-second grid both cold-start AVC templates
-// declare, restated for the assertions that need a duration rather than a
+// coldStartSegment is the two-second grid the matrix's declared channel
+// states, restated for the assertions that need a duration rather than a
 // playlist reading.
 const coldStartSegment = 2 * time.Second
 
 // strictStartDeadline is the wait a channel that declared *nothing* spends
 // before `startPolicy: "strict"` rejects it: five segments (internal/channel's
-// startGraceSegments), which is ten on this grid. It is the deadline the SRT
-// arm's whole point is about, and the lane holds its channel past it before
+// startGraceSegments), which is ten on this grid. It is the deadline the cold
+// start's door half is about, and the lane holds its channel past it before
 // anything dials, because a route proved alive at nine seconds proves nothing.
 const strictStartDeadline = 5 * coldStartSegment
 
@@ -275,9 +273,8 @@ const strictStartDeadline = 5 * coldStartSegment
 // here for the mirror of its reason.
 //
 // The HEVC lane guards against running on the AVC path under an HEVC name. This
-// one guards against the reverse, which is the likelier accident now that there
-// are two cold-start templates in one directory: a copied template, or a
-// LIVE_VIDEO_ENCODER pinned to libx265, would put the codecs epic's subject
+// one guards against the reverse, which is the likelier accident: a declaration
+// copied from the HEVC template, or a LIVE_VIDEO_ENCODER pinned to libx265, would put the codecs epic's subject
 // under this lane's name and every assertion below would pass. Read from the
 // manifest a player reads, for the reason that one gives.
 func assertVideoIsAVCOnTheWire(t *testing.T, h *Harness) {
@@ -322,7 +319,7 @@ var (
 // have to agree — that is the whole reason startColdStartFeed takes the size
 // and the rate as arguments — and when they do, the join changes the sample
 // entry and nothing a viewer's window is sized by. It was worth writing: a
-// mutation probe fed this arm a 640x360 encoder against a 1280x720 declaration
+// mutation probe fed an AVC cold start a 640x360 encoder against a 1280x720 declaration
 // and the lane was **green**, because every other assertion here is about the
 // join *happening* and none of them was about what was joined. A boundary is
 // easy to observe and says nothing about whether the right media crossed it.
@@ -371,182 +368,37 @@ func assertDASHIsAddressable(t *testing.T, h *Harness, label string) {
 	})
 }
 
-// aColdStartedAVCChannelAdoptsALateEncoder is both arms. The transport is in
-// `join`, which dials whatever the arm's template declared and returns the
-// instant the feed reported progress; everything else here is shared, which is
-// what makes the two arms comparable rather than merely similar.
-func aColdStartedAVCChannelAdoptsALateEncoder(t *testing.T, h *Harness, arm string, join func() time.Time) {
+// requireTheSlateAdvanced is what the hold's observation must read besides its
+// gaps (#968). "No poll read an EXT-X-GAP" is a reading of 0, and an observer
+// that polled nothing, or polled a playlist that stopped moving, reads 0 too:
+// the lane passed on it and asserted nothing. So the same observation must also
+// have polled, seen the slate's numbering unbroken, watched the live edge move
+// by the positions the hold spans, and read freshness inside d + d/4 on every
+// track — a reading above 0 that a stalled fill would push past.
+func requireTheSlateAdvanced(t *testing.T, label string, slate spanObservation, hold, segment time.Duration, tracks ...string) {
 	t.Helper()
-	tracks := []string{"v720", "a-main"}
-	started := firstNodeLogInstant(t, h)
-
-	// --- the bound -----------------------------------------------------------
-	//
-	// The HEVC lane's measurement, unchanged: slate *published* rather than
-	// slate decided, measured from the node's own first log line for the reason
-	// coldStartBound states.
-	waitForFillerState(t, h)
-	waitForFilledSegments(t, h, tracks...)
-	waitForPublishedHLSPlaylists(t, h)
-	records := timelineRecords(t, h)
-	opened := recordsOfType(records, "filler.opened")
-	if len(opened) == 0 {
-		t.Fatalf("a declared channel with no feed opened no filler span:\n%s", processText(h.node))
+	low, high, hole, ok := slate.contiguous()
+	if slate.polls == 0 || len(slate.numbers) == 0 {
+		t.Fatalf("%s: the observation polled %d times and saw %d positions, so its 0 gaps say nothing",
+			label, slate.polls, len(slate.numbers))
 	}
-	configurations := recordsOfType(records, "configuration.opened")
-	if len(configurations) == 0 {
-		t.Fatalf("a declared channel opened no Configuration before its first packet:\n%s", processText(h.node))
+	if !ok {
+		t.Fatalf("%s: the slate's numbering breaks after %d (observed %d..%d over %d polls)",
+			label, hole, low, high, slate.polls)
 	}
-	toSlate := opened[0].Logged.Sub(started)
-	t.Logf("%s cold start: configuration.opened at %s, filler.opened at %s, both from the node's first log line",
-		arm, configurations[0].Logged.Sub(started), toSlate)
-	if toSlate > coldStartBound || toSlate < 0 {
-		t.Errorf("%s: a declared AVC channel published slate %s after the node started, and GEN-5's bound is %s",
-			arm, toSlate, coldStartBound)
+	// One position fewer than the hold spans: the first and the last poll
+	// each land anywhere inside a position.
+	want := max(int64(hold/segment)-1, 1)
+	if advanced := slate.lastEdge - slate.firstEdge; advanced < want {
+		t.Fatalf("%s: the live edge moved %d position(s) (%d to %d) over a %s hold, want at least %d",
+			label, advanced, slate.firstEdge, slate.lastEdge, hold, want)
 	}
-	// LIVE must never have been true. A channel that discovered its format from
-	// a feed that arrived early would satisfy every line above and would not be
-	// a cold start at all.
-	if state, present, body, err := h.metric(`fluxpackr_channel_state{channel="ladder",state="LIVE"}`); err != nil {
-		t.Fatalf("%s: scraping channel_state: %v", arm, err)
-	} else if !present || state != 0 {
-		t.Fatalf("%s: channel_state LIVE = %v (present=%t) while the channel is on slate with no feed:\n%s",
-			arm, state, present, body)
-	}
-
-	assertVideoIsAVCOnTheWire(t, h)
-	assertTheManifestStatesTheDeclaration(t, h, arm+" cold-start slate", coldStartAVCSize, coldStartAVCFrameRate)
-	synthesised := initAtTheLiveEdge(t, h, "v720")
-	positions, _, err := mediaPositions(h, "v720")
-	if err != nil {
-		t.Fatal(err)
-	}
-	report, err := ProbeAvailability(t.Context(), h.public, positions)
-	requireCompleteAvailability(t, arm+" cold-start slate", positions, report, err)
-	assertDASHIsAddressable(t, h, arm+" cold-start slate")
-
-	// --- past the deadline ---------------------------------------------------
-	//
-	// The channel is held on slate until the ten-second strict start deadline
-	// has gone by with a margin, because that deadline is what the second arm
-	// is about and a route proved alive before it proves nothing. The wait is
-	// an observation rather than a sleep: it is also the evidence that the
-	// slate is continuous and ungapped while nothing at all is connected.
-	hold := time.Until(started.Add(strictStartDeadline + coldStartSegment))
-	if hold < 2*coldStartSegment {
-		hold = 2 * coldStartSegment
-	}
-	slate := observeAcrossSpan(t, h, hold, tracks...)
-	if slate.gaps != 0 {
-		t.Errorf("%s: %d of %d polls read an EXT-X-GAP on a cold-started channel's slate: %s",
-			arm, slate.gaps, slate.polls, slate.gappedTracks())
-	}
-	sinceStart := time.Since(started)
-	if sinceStart < strictStartDeadline {
-		t.Fatalf("%s: the hold ended %s after the node started, which is inside the %s start deadline; "+
-			"nothing below would be the counter-case this lane exists for", arm, sinceStart, strictStartDeadline)
-	}
-	// The three readings that say the channel did **not** take the strict
-	// rejection: it is not STOPPED, it has not restarted, and its log carries
-	// none of absentInputs' sentence. A channel that failed its deadline would
-	// fail all three, and it is the first that a withdrawn route follows from.
-	if state, present, body, err := h.metric(`fluxpackr_channel_state{channel="ladder",state="STOPPED"}`); err != nil {
-		t.Fatalf("%s: scraping channel_state: %v", arm, err)
-	} else if present && state != 0 {
-		t.Fatalf("%s: the channel is STOPPED %s after the node started. A declared channel must not reach the "+
-			"start deadline at all (user guide §6.5):\n%s", arm, sinceStart, body)
-	}
-	if log := processText(h.node); strings.Contains(log, "no input at ") {
-		t.Fatalf("%s: the node applied the strict start policy to a channel that declared its format:\n%s", arm, log)
-	}
-	restarts, _, _, _ := h.metric(`fluxpackr_channel_restarts_total{channel="ladder"}`)
-	if restarts != 0 {
-		t.Fatalf("%s: channel_restarts_total = %v on a channel that has only ever served slate", arm, restarts)
-	}
-	t.Logf("%s: still on slate %s after the node started, past the %s strict start deadline, over %d polls",
-		arm, sinceStart, strictStartDeadline, slate.polls)
-
-	// --- the join ------------------------------------------------------------
-	//
-	// A real encoder arrives, late. Expect a Configuration boundary for the
-	// video half and none for the audio: slate is coded AVC Baseline and x264
-	// defaults to High, which is a difference in the sample entry's codec
-	// string and so init-defining (user guide §6.5), while the synthesised
-	// AudioSpecificConfig for one mono channel at 48 kHz is byte-identical to
-	// ffmpeg's — which is why the templates declare `channels: 1` (#77).
-	joined := join()
-	waitForLive(t, h, tracks...)
-	h.WaitFor(30*time.Second, arm+": the video track's EXT-X-MAP moving to the encoder's own Configuration",
-		func() (bool, string, error) {
-			return initAtTheLiveEdge(t, h, "v720") != synthesised, initAtTheLiveEdge(t, h, "v720"), nil
-		})
-	adopted := initAtTheLiveEdge(t, h, "v720")
-	_, playlist, err := mediaPositions(h, "v720")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(playlist, "#EXT-X-DISCONTINUITY") {
-		t.Errorf("%s: the video playlist changed its EXT-X-MAP from %s to %s without an EXT-X-DISCONTINUITY:\n%s",
-			arm, synthesised, adopted, playlist)
-	}
-	t.Logf("%s join: EXT-X-MAP %s -> %s, %s after the feed reported progress",
-		arm, synthesised, adopted, time.Since(joined))
-	// The encoder that joined is the one the channel was declared for, which is
-	// the half of the join a boundary alone cannot tell you. See the helper.
-	assertTheManifestStatesTheDeclaration(t, h, arm+" after the join", coldStartAVCSize, coldStartAVCFrameRate)
-
-	// The counter that says the channel *decided* this rather than merely
-	// looking different afterwards. `adopted` is the outcome for a change that
-	// altered an init-defining field (MON-12, ADR-0008's response set), which
-	// is what a Baseline-to-High join is; the audio is counted for nothing,
-	// because its records never changed.
-	metrics, err := h.metrics()
-	if err != nil {
-		t.Fatalf("%s: scraping metrics after the join: %v", arm, err)
-	}
-	values := ParseMetrics(metrics)
-	videoAdopted := values[`fluxpackr_format_adoptions_total{channel="ladder",outcome="adopted",track="v720"}`]
-	if videoAdopted < 1 {
-		t.Errorf("%s: format_adoptions_total{outcome=\"adopted\",track=\"v720\"} = %v after a join that opened a "+
-			"new init; the boundary is in the playlist and the channel did not count it:\n%s", arm, videoAdopted, metrics)
-	}
-	for _, outcome := range []string{"absorbed", "adopted", "rate"} {
-		series := fmt.Sprintf(`fluxpackr_format_adoptions_total{channel="ladder",outcome=%q,track="a-main"}`, outcome)
-		if got := values[series]; got != 0 {
-			t.Errorf("%s: %s = %v, want 0 — the declared mono AAC matches what ffmpeg sends, so the audio half "+
-				"adopts nothing (#77)", arm, series, got)
+	for _, track := range tracks {
+		if slate.worstFreshness[track] <= 0 {
+			t.Fatalf("%s: %s read no freshness above 0 over %d polls", label, track, slate.polls)
 		}
 	}
-	if got := values[`fluxpackr_channel_restarts_total{channel="ladder"}`]; got != 0 {
-		t.Errorf("%s: channel_restarts_total = %v across the join; adoption is a reconfiguration and not a restart",
-			arm, got)
-	}
-
-	// And the transition on the timeline, which is the record an external
-	// adapter would store: the span the channel opened before its first packet
-	// is closed by the media that arrived, rather than left open beside a live
-	// channel.
-	after := timelineRecords(t, h)
-	closed := recordsOfType(withoutFillerJoins(after), "filler.closed")
-	if len(closed) == 0 {
-		t.Fatalf("%s: the channel is LIVE and no filler.closed record was written; the cold start's span is still "+
-			"open on the timeline:\n%s", arm, processText(h.node))
-	}
-	if reopened := recordsOfType(withoutFillerJoins(after), "filler.opened"); len(reopened) != 1 || len(closed) != 1 {
-		t.Errorf("%s: %d filler.opened and %d filler.closed records, want exactly one of each — a cold start is "+
-			"one span, ended once", arm, len(reopened), len(closed))
-	}
-	if opened := recordsOfType(after, "configuration.opened"); len(opened) != 2 {
-		t.Errorf("%s: %d configuration.opened records, want the declared one and the encoder's", arm, len(opened))
-	}
-
-	dir := h.persistReport("cold-start-avc-"+arm, map[string]any{
-		"arm": arm, "toSlate": toSlate.String(), "bound": coldStartBound.String(),
-		"heldForStart": sinceStart.String(), "strictStartDeadline": strictStartDeadline.String(),
-		"synthesisedInit": synthesised, "adoptedInit": adopted,
-		"videoAdoptions": videoAdopted, "slatePolls": slate.polls, "slateGapPolls": slate.gaps,
-	})
-	t.Logf("%s: cold start → slate %s (bound %s) → held to %s → join → adopted %s; evidence in %s",
-		arm, toSlate, coldStartBound, sinceStart, adopted, dir)
-	h.Close()
+	assertFreshnessHeld(t, slate, segment, label, tracks...)
+	t.Logf("%s: live edge %d to %d over %d polls, positions %d..%d unbroken",
+		label, slate.firstEdge, slate.lastEdge, slate.polls, low, high)
 }

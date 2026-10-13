@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -329,6 +331,10 @@ func TestTheReanchorCounterMoves(t *testing.T) {
 	if report.intervals != 2 {
 		t.Errorf("the re-anchor reported Interval %d, want 2", report.intervals)
 	}
+	// An encoder restart is a timeline break, not a rebind (#759).
+	if len(report.causes) != 1 || report.causes[0] != timing.CauseTimeline {
+		t.Errorf("the encoder restart was counted under %v, want [%s]", report.causes, timing.CauseTimeline)
+	}
 }
 
 // TestARestartWithNewSettingsIsOneBoundaryAndNotTwo is where a re-anchor and a
@@ -407,11 +413,43 @@ type countingReanchors struct {
 
 	reanchors int
 	intervals uint64
+	causes    []timing.ReanchorCause
 }
 
-func (c *countingReanchors) Reanchored(intervalID uint64) {
+func (c *countingReanchors) Reanchored(intervalID uint64, cause timing.ReanchorCause) {
+	c.causes = append(c.causes, cause)
 	c.reanchors++
 	c.intervals = intervalID
+}
+
+// TestACauselessReanchorIsSaidAsAnErrorAndCountedAsTimeline is D4.5 on #955:
+// the anchoring stage stamps a cause on every boundary it opens (#759), so one
+// with none is that promise broken. The sink counts it under timeline and says
+// it once, as an ERROR naming the channel and the track whose unit opened it;
+// a boundary with a cause is counted under it and says nothing.
+func TestACauselessReanchorIsSaidAsAnErrorAndCountedAsTimeline(t *testing.T) {
+	for _, row := range []struct {
+		stamped, want timing.ReanchorCause
+		errors        int
+	}{
+		{"", timing.CauseTimeline, 1},
+		{timing.CauseRebind, timing.CauseRebind, 0},
+	} {
+		var logged bytes.Buffer
+		sink := &Sink{options: SinkOptions{Channel: "ch",
+			Logger: slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))}}
+		placed := timing.GridUnit{Unit: api.MediaUnit{TrackID: "v720"}, Boundary: true, Cause: row.stamped}
+
+		if got := sink.reanchorCause(placed, 2); got != row.want {
+			t.Errorf("a boundary stamped %q is counted under %q, want %q", row.stamped, got, row.want)
+		}
+		lines := strings.Count(logged.String(), "level=ERROR")
+		named := strings.Contains(logged.String(), "channel=ch") && strings.Contains(logged.String(), "track=v720")
+		if lines != row.errors || row.errors > 0 && !named {
+			t.Errorf("a boundary stamped %q logged %d ERROR lines, want %d naming channel ch and track v720:\n%s",
+				row.stamped, lines, row.errors, logged.String())
+		}
+	}
 }
 
 // --- the runt segment at a re-anchor ---------------------------------------

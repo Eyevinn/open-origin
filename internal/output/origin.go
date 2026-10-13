@@ -18,6 +18,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -667,10 +668,45 @@ func (o *Origin) manifestFailed(
 func (o *Origin) manifestInput(
 	channel api.ChannelID, protocol api.Protocol, track api.TrackID, nowMS int64,
 ) (api.ManifestInput, error) {
+	in, lock, err := o.projectedInput(channel, protocol, track, nowMS)
+	if err != nil {
+		return api.ManifestInput{}, err
+	}
+	// The floor is read for the Configuration the projection landed on and for
+	// the same reason as the watermark: segment numbers live in a
+	// {configID, track} namespace, so a floor from the Configuration before this
+	// one names positions on a grid this document does not describe. And every
+	// other Configuration the document lists has its own, because a document goes
+	// on listing the one before for a window and its namespace has a floor of its
+	// own (#723); the one in force is read once for both fields.
+	//
+	// It comes off the store while the watermark comes off the log, and that
+	// asymmetry is deliberate. A watermark is published and read back because
+	// HA-4 forbids a follower to form its own opinion about which positions
+	// exist — two nodes rendering one instant must not disagree. Retention is
+	// not that kind of fact: two nodes have two rings and two volumes and
+	// genuinely different depths, and a node advertising a depth it does not hold
+	// is precisely the defect this closes. A store that is not the local tier
+	// answers nil, which is the "nobody is claiming" case every renderer already
+	// falls back from, so a view service over an archive keeps rendering the
+	// window it was configured with.
+	in.RetainedFromByConfig = o.retainedByConfig(channel, in, lock)
+	in.RetainedFrom = in.RetainedFromByConfig[lock.ConfigID]
+	return in, nil
+}
+
+// projectedInput is manifestInput without the retention floors: everything a
+// document is rendered from that the log states, and the projection's lock. A
+// $Time$ segment request needs the events and nothing the store would have to
+// be asked for, and asking it on every segment GET was a store-wide lock per
+// request for floors nobody read.
+func (o *Origin) projectedInput(
+	channel api.ChannelID, protocol api.Protocol, track api.TrackID, nowMS int64,
+) (api.ManifestInput, api.TimingLock, error) {
 	now := time.UnixMilli(nowMS).UTC()
 	window := o.windowFor(channel)
 	if window <= 0 {
-		return api.ManifestInput{}, fmt.Errorf("output: %s: %w", channel, errNotDeclared)
+		return api.ManifestInput{}, api.TimingLock{}, fmt.Errorf("output: %s: %w", channel, errNotDeclared)
 	}
 	from := now.Add(-window)
 
@@ -679,12 +715,12 @@ func (o *Origin) manifestInput(
 	// the window, and dropping it would leave the projection with no grid.
 	events, err := o.timeline.QueryChannel(channel, time.Time{}, time.Time{})
 	if err != nil {
-		return api.ManifestInput{}, fmt.Errorf("output: reading %s's timeline: %w", channel, err)
+		return api.ManifestInput{}, api.TimingLock{}, fmt.Errorf("output: reading %s's timeline: %w", channel, err)
 	}
 
 	lock, err := api.TimingLockAt(events, now)
 	if err != nil {
-		return api.ManifestInput{}, fmt.Errorf("output: projecting %s at %s: %w",
+		return api.ManifestInput{}, api.TimingLock{}, fmt.Errorf("output: projecting %s at %s: %w",
 			channel, now.Format(time.RFC3339), err)
 	}
 
@@ -702,13 +738,13 @@ func (o *Origin) manifestInput(
 		// The narrowing found nothing, and the renderer must not be handed an empty
 		// ladder to guess at: a media playlist for a track this Configuration never
 		// carried is a 404, told apart here from the 500 a projection failure gets.
-		return api.ManifestInput{}, fmt.Errorf("output: %s carries no track %s in configuration %d at %s: %w",
+		return api.ManifestInput{}, api.TimingLock{}, fmt.Errorf("output: %s carries no track %s in configuration %d at %s: %w",
 			channel, track, lock.ConfigID, now.Format(time.RFC3339), errNoSuchTrack)
 	}
 
 	measuredPeak, measuredAverage := o.timeline.MeasuredBitrate(channel, lock.ConfigID)
 
-	return api.ManifestInput{
+	in := api.ManifestInput{
 		Grid:  lock.Grid,
 		Inits: inits,
 		// The watermark is read for the Configuration the projection landed on,
@@ -723,26 +759,49 @@ func (o *Origin) manifestInput(
 		// bitrates change.
 		MeasuredPeak:    measuredPeak,
 		MeasuredAverage: measuredAverage,
-		// The floor is read for the same Configuration and for the same reason:
-		// segment numbers live in a {configID, track} namespace, so a floor from
-		// the Configuration before this one names positions on a grid this
-		// document does not describe.
-		//
-		// It comes off the store while the watermark above comes off the log, and
-		// that asymmetry is deliberate. A watermark is published and read back
-		// because HA-4 forbids a follower to form its own opinion about which
-		// positions exist — two nodes rendering one instant must not disagree.
-		// Retention is not that kind of fact: two nodes have two rings and two
-		// volumes and genuinely different depths, and a node advertising a depth it
-		// does not hold is precisely the defect this closes. A store that is not
-		// the local tier answers nil, which is the "nobody is claiming" case every
-		// renderer already falls back from, so a view service over an archive keeps
-		// rendering the window it was configured with.
-		RetainedFrom: o.store.RetainedFrom(channel, lock.ConfigID),
-		Window:       api.Window{From: from},
-		Protocol:     protocol,
-		NowMS:        nowMS,
-	}, nil
+		Window:          api.Window{From: from},
+		Protocol:        protocol,
+		NowMS:           nowMS,
+	}
+	return in, lock, nil
+}
+
+// retainedByConfig is the store's retention floor for each Configuration a
+// document over this input lists — timing.Listed, the one rule internal/dash
+// renders its Periods by — and always for the one in force, keyed by ConfigID.
+// A namespace the store claims nothing about has no entry, which is
+// RetainedFrom's "nobody is claiming".
+//
+// The listed chain and not the log: every RetainedFrom takes the store's lock
+// and walks its tracks, and a manifest is rendered on every client refresh, so a
+// channel reconfigured a hundred times over its life would pay a hundred of them
+// for the one or two Configurations a window can hold. A channel with no window
+// declared never gets here: manifestInput answers it as undeclared.
+//
+// The store answers only for namespaces this process has written or swept, so
+// a Configuration a previous process retired has no floor here even if its
+// packs are still on the volume. That is unreachable in standalone, where no
+// document lists one because the in-process log that named it died with that
+// process, and it is Milestone HA's concern: a durable log keeps it, and its
+// retired Period then falls back to the window, as every Configuration did
+// before #723. TestAFloorIsOnlyClaimedForANamespaceThisRunHolds pins that.
+func (o *Origin) retainedByConfig(
+	channel api.ChannelID, in api.ManifestInput, lock api.TimingLock,
+) map[api.ConfigID]map[api.TrackID]int64 {
+	out := map[api.ConfigID]map[api.TrackID]int64{}
+	current := false
+	for _, span := range timing.Listed(in, lock, time.UnixMilli(in.NowMS).UTC()) {
+		current = current || span.ConfigID == lock.ConfigID
+		if floors := o.store.RetainedFrom(channel, span.ConfigID); floors != nil {
+			out[span.ConfigID] = floors
+		}
+	}
+	if !current {
+		if floors := o.store.RetainedFrom(channel, lock.ConfigID); floors != nil {
+			out[lock.ConfigID] = floors
+		}
+	}
+	return out
 }
 
 // windowFor resolves the channel's advertised live window, or zero for a
@@ -850,7 +909,7 @@ func (o *Origin) serveMediaByTime(w http.ResponseWriter, r *http.Request) {
 	// The events come from the same projection every manifest is rendered
 	// from, so a time-addressed request answers against the same log a client
 	// just read the timeline out of.
-	in, err := o.manifestInput(ref.Channel, protocolDASHTimeline, "", o.clk.Now().UnixMilli())
+	in, _, err := o.projectedInput(ref.Channel, protocolDASHTimeline, "", o.clk.Now().UnixMilli())
 	if err != nil {
 		writeText(w, http.StatusNotFound, "no such segment\n")
 		return
@@ -907,26 +966,35 @@ func (o *Origin) trackRef(w http.ResponseWriter, r *http.Request) (api.TrackRef,
 func (o *Origin) stream(w http.ResponseWriter, r *http.Request, ref api.TrackRef, seg int64) {
 	reader, _, err := o.store.Read(ref, seg)
 	if err != nil {
-		if body, filled := o.regenerate(ref, seg); filled {
-			// A position inside a past filler span: nothing stored it (ARC-2)
-			// and the log says what it was, so it is generated again rather
-			// than refused (ARC-3, filler.go). It is whole by construction —
-			// there is no writer still appending to something that was
-			// computed — so it goes out with a length, which is the one way a
-			// regenerated segment's response differs from a stored one's.
-			w.Header().Set("Content-Type", "video/mp4")
-			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-			w.Header().Set("Cache-Control", "public, max-age=3600")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(body)
-			return
+		// Only a store that never held the position regenerates (#746 (a)). A
+		// filled position is refused by every durable tier (AD-6), so a pack
+		// that does not read back may have held real media at this position:
+		// slate there could be wrong and is cached for an hour, where a 404 is
+		// only a miss. ErrAbandoned is the interface's other never-completed
+		// answer; store.Memory.Read returns it from neither tier today (only
+		// segment.ReadAt does, after the 200).
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrAbandoned) {
+			if body, filled := o.regenerate(ref, seg); filled {
+				// A position inside a past filler span: nothing stored it (ARC-2)
+				// and the log says what it was, so it is generated again rather
+				// than refused (ARC-3, filler.go). It is whole by construction —
+				// there is no writer still appending to something that was
+				// computed — so it goes out with a length, which is the one way a
+				// regenerated segment's response differs from a stored one's.
+				w.Header().Set("Content-Type", "video/mp4")
+				w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+				w.Header().Set("Cache-Control", "public, max-age=3600")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(body)
+				return
+			}
 		}
 		// A segment that was never written and one that has been evicted past the
 		// window are the same answer to a client: 404, fall back (ADR-0012). So
-		// is one whose spill pack does not read back, which a client can do
-		// nothing else with either; the store has already counted that read and
-		// named the pack once (store.Memory.Read, #570), so it is not a miss to
-		// the operator.
+		// is one whose spill pack does not read back, inside a filler span or
+		// not, which a client can do nothing else with either; the store has
+		// already counted that read and named the pack once (store.Memory.Read,
+		// #570), so it is not a miss to the operator.
 		writeText(w, http.StatusNotFound, "no such segment\n")
 		return
 	}

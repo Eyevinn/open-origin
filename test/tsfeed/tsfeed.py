@@ -169,15 +169,23 @@ def send_period(ppm=0.0):
 
 
 # The PTS bits a `pts` flip may touch: 2**18 ticks is 2.9 s at 90 kHz and 2**31 is
-# 6.6 h. The floor is past the drift tolerance any channel runs with, so the
-# damaged unit is a corrupt timestamp rather than jitter; the ceiling keeps the
-# top bit alone so the value stays inside 33 bits and the flip is a step and not
-# a wrap. A flip downward by a few seconds lands on a position the store has
-# already completed and is refused there (segments_refused_total); one upward,
-# or downward by more than a minute, is refused by the timing stage's
-# plausibility clamp (pts_implausible_total). Which bit is the rng's, so a phase
-# reaches both counters and no two consecutive flips corroborate each other into
-# a re-anchor (#223).
+# 6.6 h. The floor is past the drift tolerance (half a segment) of any channel
+# up to d = 5.8 s, so the damaged unit is a corrupt timestamp rather than
+# jitter; the ceiling keeps the top bit alone so the value stays inside 33 bits
+# and the flip is a step and not a wrap. On a PES carrying a PTS alone, as every
+# PES of the committed capture and every audio PES does, a flip either way of any
+# bit here is refused by the timing stage and counted on pts_implausible_total
+# (#727): the unit's step leaves the timeline its neighbours agree on. On one
+# carrying a DTS as well it is refused only when PTS - DTS leaves (-d, d). A
+# bit-18 flip moves PTS - DTS by 2.91 s, so from d = 2.92 s (a little sooner for
+# a flip toward an intact DTS the PTS already led) it stays inside (-d, d) and is
+# placed, not refused, and from 5.83 s so does bit 19: the within-bound edge
+# #727 accepted. Before #727 only the
+# 60 s plausibility clamp and a paced stage's 30 s lead saw it, so upward it was
+# counted from bit 22 (paced) or 23 (unpaced) and downward by a few seconds it
+# landed on a position the store had already completed and was refused there
+# (segments_refused_total). Which bit is the rng's, so no two consecutive flips
+# corroborate each other into a re-anchor (#223).
 PTS_BITS = range(18, 32)
 
 

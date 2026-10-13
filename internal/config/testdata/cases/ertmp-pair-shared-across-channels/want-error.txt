@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.beta.inputs.main.address.app: "live" is also the app of channels.alpha.inputs.main, and both inputs take their stream key from listeners.rtmp.streamKeyRef, so every publish to either reaches channels.alpha.inputs.main alone: give each its own app or its own streamKeyRef

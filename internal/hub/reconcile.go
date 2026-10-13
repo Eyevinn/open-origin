@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -76,11 +77,26 @@ type ReconcileStep struct {
 
 	// Reason is the rejection reason, and is empty for every other action.
 	Reason string
+
+	// Unfinished is set on a step whose stop the reapply's deadline cut: the
+	// channel's old pipeline was cancelled and had not ended when Reconcile
+	// returned, so the hub keeps it as a leftover and waits for it (#771). A
+	// restart's replacement and a start's channel run beside it all the same.
+	// It is false in the trace, which is written before anything runs.
+	Unfinished bool
 }
+
+// UnfinishedStop is what a step whose Unfinished is set says, in the answer to a
+// transaction, its audit line and the reload's "channels reconciled" line.
+const UnfinishedStop = "did not finish stopping"
 
 // Detail renders the step as the one line that reaches the trace, the log, and
 // the golden fixture.
 func (s ReconcileStep) Detail() string {
+	if s.Unfinished {
+		s.Unfinished = false
+		return s.Detail() + ", " + UnfinishedStop
+	}
 	switch s.Action {
 	case ReconcileUnchanged:
 		return fmt.Sprintf("unchanged (hash %s)", s.To)
@@ -157,20 +173,22 @@ func (h *Hub) Reconcile(ctx context.Context, next *config.Config) []ReconcileSte
 	// rejected record, a failed one, or a channel whose ChannelConfig changed.
 	// Stopping first is not optional for a reject: a channel the node no longer
 	// admits must not keep running behind its own rejection.
-	var draining []api.ChannelID
-	for _, step := range plan {
+	var draining []int
+	for i, step := range plan {
 		switch step.Action {
 		case ReconcileStop, ReconcileStart, ReconcileRestart, ReconcileReject:
-			draining = append(draining, step.Channel)
+			draining = append(draining, i)
 		case ReconcileUnchanged, ReconcileUpdate:
 		}
 	}
-	h.stopChannels(ctx, draining)
+	h.stopChannels(ctx, plan, draining)
 	for _, step := range plan {
 		// A restart and a start build a pipeline that opens its own
 		// Configuration (monitor.Health.Open); a stop and a reject build none,
-		// so what is held under the id goes with the pipeline (#572).
-		if h.forget != nil && (step.Action == ReconcileStop || step.Action == ReconcileReject) {
+		// so what is held under the id goes with the pipeline (#572). An
+		// unfinished stop's pipeline has not gone yet, so its leftover forgets
+		// it when it ends (awaitLeftover, #771).
+		if h.forget != nil && !step.Unfinished && (step.Action == ReconcileStop || step.Action == ReconcileReject) {
 			h.forget(step.Channel)
 		}
 	}
@@ -183,7 +201,11 @@ func (h *Hub) Reconcile(ctx context.Context, next *config.Config) []ReconcileSte
 			// and all. Re-running the gate here is what made the trace say one
 			// thing and the node do another, because the gate reads the node's
 			// live occupancy and the plan reads the document.
-			h.installChannel(lifetime, step.Channel, next.Channels[step.Channel], refusals[step.Channel])
+			var wait func()
+			if step.Unfinished && step.Action == ReconcileRestart {
+				wait = h.leftoverEndOrBound(step.Channel, next.Listeners.DrainTimeout.Duration())
+			}
+			h.installChannel(lifetime, step.Channel, next.Channels[step.Channel], refusals[step.Channel], wait)
 		case ReconcileUnchanged, ReconcileStop, ReconcileUpdate:
 			// Nothing to do here: unchanged is the point, and stops and updates
 			// already ran.
@@ -356,7 +378,7 @@ func (h *Hub) updateChannel(id api.ChannelID, cfg config.ChannelConfig) {
 	channel.Update(cfg)
 }
 
-// stopChannel drains a channel and forgets it. The rebuild that follows a
+// stopChannel drains a channel and takes it out of the set. The rebuild that follows a
 // restart constructs a new one, so a restarted channel's attempt count starts at
 // zero — which is what makes a SIGHUP the operator act that recovers a channel
 // the storm limit gave up on.
@@ -365,29 +387,175 @@ func (h *Hub) updateChannel(id api.ChannelID, cfg config.ChannelConfig) {
 // one place the two stops differ (Channel.StopAtOnce says why). A reapply has
 // nobody to finish the position for, and a rebuilt channel's replacement is
 // waiting behind the stop.
-func (h *Hub) stopChannel(ctx context.Context, id api.ChannelID) {
-	h.mu.RLock()
+//
+// A stop the deadline cuts reports true. The channel leaves the set all the
+// same, so its replacement can be installed and settle can run, but not the
+// hub's books: it goes on the leftover list in the same critical section, so
+// Stop sees it in one place or the other, and awaitLeftover takes it off when
+// its pipeline ends (#771). forget is whether the step is one that forgets the
+// channel, which then waits for that end too.
+func (h *Hub) stopChannel(ctx context.Context, id api.ChannelID, forget bool) (unfinished bool) {
+	h.mu.Lock()
 	channel, known := h.channels[id]
-	h.mu.RUnlock()
+	if known {
+		channel.reapplied = true
+	}
+	h.mu.Unlock()
 	if !known {
-		return
+		return false
 	}
 
-	if err := channel.StopAtOnce(ctx); err != nil {
-		h.logger.Warn("channel did not finish draining", "channel", id, "error", err)
+	err := channel.StopAtOnce(ctx)
+	if err == nil {
+		h.remove(id)
+		return false
 	}
-	h.remove(id)
+	h.logger.Warn("channel did not finish draining", "channel", id, "error", err)
+	h.mu.Lock()
+	h.removeLocked(id)
+	h.leftovers[channel] = struct{}{}
+	h.mu.Unlock()
+	go h.awaitLeftover(channel, forget)
+	return true
 }
 
-// stopChannels drains every channel it is handed at once, under the one ctx,
-// and returns when each has stopped or run out of time. They stop in parallel
-// for the reason Hub.Stop does: the drain deadline is the reapply's and not each
-// channel's, so channels drained one after another would give the first the
-// whole deadline and each later one only what the others left (#493).
-func (h *Hub) stopChannels(ctx context.Context, ids []api.ChannelID) {
+// awaitLeftover takes a channel off the leftover list once its pipeline ends,
+// and forgets it then if its step was a stop or a reject. A later reapply that
+// started a pipeline under the same id is left alone: that pipeline opened its
+// own Configuration, and forgetting the id would drop the new channel's series.
+// So is another leftover under the same id, which forgets it when it ends.
+// It releases the id when the set's channel under it failed or stopped while
+// this one was still running (releaseLocked, #785).
+//
+// The look and the Forget are one critical section. This runs outside the
+// control plane's lock, so a reapply that re-installs the id could otherwise
+// put and start its channel between the two, and Forget would erase the new
+// channel's health, preview cell and store namespaces (#771). Calling Forget
+// under h.mu is safe: each of its targets takes only its own lock and calls
+// nothing in this package (cmd/fluxpackr's hub.Options.Forget).
+func (h *Hub) awaitLeftover(channel *Channel, forget bool) {
+	<-channel.ended()
+	if h.betweenLeftoverEndAndForget != nil {
+		h.betweenLeftoverEndAndForget()
+	}
+	h.mu.Lock()
+	delete(h.leftovers, channel)
+	if forget && h.forget != nil && !h.heldLocked(channel.id) {
+		h.forget(channel.id)
+	}
+	h.releaseLocked(channel.id)
+	h.mu.Unlock()
+	h.logger.Info("channel finished stopping after its reapply had moved on", "channel", channel.id)
+}
+
+// leftoverEndOrBound returns what a restart's replacement waits on when the
+// reapply's deadline cut the stop before it (#971): the end of the leftover
+// under id (each, if a reapply cut more than one), or bound on the hub's clock, whichever comes first. A replacement
+// that opened beside a still-running predecessor read the timeline before the
+// predecessor's IntervalClosed row landed — every standalone writer holds term
+// 0, so nothing fences that row — and started its Period before positions the
+// predecessor had listed (#611, #724). bound is one more drain deadline, so a
+// leftover stuck in a write cannot keep the channel off air: at the bound the
+// replacement starts as it did before. The ticker is made here, before the
+// reapply returns, so a scripted clock's advance after it is not missed.
+func (h *Hub) leftoverEndOrBound(id api.ChannelID, bound time.Duration) func() {
+	var ended []<-chan struct{}
+	h.mu.RLock()
+	for leftover := range h.leftovers {
+		if leftover.id == id {
+			ended = append(ended, leftover.ended())
+		}
+	}
+	h.mu.RUnlock()
+	if len(ended) == 0 || bound <= 0 {
+		return nil
+	}
+	ticker := h.clk.NewTicker(bound)
+	return func() {
+		defer ticker.Stop()
+		for _, done := range ended {
+			select {
+			case <-done:
+			case <-ticker.Ticks():
+				return
+			}
+		}
+	}
+}
+
+// heldLocked reports whether something under id still owns what Forget would
+// drop: a channel in the set with a pipeline, or another leftover.
+func (h *Hub) heldLocked(id api.ChannelID) bool {
+	if current, ok := h.channels[id]; ok && current.stages != nil {
+		return true
+	}
+	for leftover := range h.leftovers {
+		if leftover.id == id {
+			return true
+		}
+	}
+	return false
+}
+
+// channelEnded is each channel's onEnd: its pipeline has ended in a failed or
+// stopped lifecycle. A channel no reapply stopped is one that stays configured
+// with nothing running, and the store releases what it holds one window later
+// (Options.Release, #785).
+//
+// The look and the mark are one critical section under h.mu, as awaitLeftover's
+// are. A channel a reapply stopped is left alone: every channel that leaves the
+// set leaves through stopChannel, which sets reapplied first, so this also
+// covers a leftover, whose end can land after its replacement opened its write
+// session; a mark then would have SweepRemoved seal a live writer's open pack
+// (#586).
+func (h *Hub) channelEnded(c *Channel) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if c.reapplied {
+		return
+	}
+	c.pipelineEnded = true
+	h.releaseLocked(c.id)
+}
+
+// releaseLocked releases id when the set's channel under it has ended on its
+// own and no leftover under it is still running. awaitLeftover calls it too:
+// a channel that failed while an older pipeline under its id was still stuck
+// in a write is released once that one ends.
+//
+// A closed hub releases nothing. Its channels end because the node is
+// draining, and the process exits long before a window passes, so a release
+// buys nothing; it would cost the drain its own seal, because the removed-
+// channel sweeper seals a marked channel's open packs on its next tick, ahead
+// of the drain's CommitOpenPacks and inside a channels-phase overrun that is
+// meant to leave them footerless (#785 review, B1).
+func (h *Hub) releaseLocked(id api.ChannelID) {
+	if h.release == nil || h.closed {
+		return
+	}
+	if current, ok := h.channels[id]; !ok || !current.pipelineEnded {
+		return
+	}
+	for leftover := range h.leftovers {
+		if leftover.id == id {
+			return
+		}
+	}
+	h.release(id)
+}
+
+// stopChannels drains every channel the plan's steps at indices name at once,
+// under the one ctx, and returns when each has stopped or run out of time,
+// marking the steps whose stop ran out. They stop in parallel for the reason
+// Hub.Stop does: the drain deadline is the reapply's and not each channel's, so
+// channels drained one after another would give the first the whole deadline
+// and each later one only what the others left (#493).
+func (h *Hub) stopChannels(ctx context.Context, plan []ReconcileStep, indices []int) {
 	var wg sync.WaitGroup
-	for _, id := range ids {
-		wg.Go(func() { h.stopChannel(ctx, id) })
+	for _, i := range indices {
+		step := &plan[i]
+		forget := step.Action == ReconcileStop || step.Action == ReconcileReject
+		wg.Go(func() { step.Unfinished = h.stopChannel(ctx, step.Channel, forget) })
 	}
 	wg.Wait()
 }

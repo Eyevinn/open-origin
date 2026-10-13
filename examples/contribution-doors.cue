@@ -20,12 +20,16 @@
 //
 // **The three credentials are file references and never values.** Write them
 // before starting the node: a secret reference is resolved once, at bind, so a
-// file that arrives later is a startup failure rather than a late success.
+// file that arrives later is a startup failure rather than a late success. The
+// values below are placeholders for this walkthrough; make your own with
+// `openssl rand -hex 16` (docs/runbook.md §10). Each door refuses one shorter
+// than 10 bytes, and length is not randomness: a dictionary word is guessed
+// first.
 //
 //	umask 077
-//	printf 'a-passphrase-of-at-least-ten-characters' > /tmp/fluxpackr-srt-passphrase
-//	printf 'a-stream-key' > /tmp/fluxpackr-rtmp-stream-key
-//	printf 'a-cmaf-ingest-token' > /tmp/fluxpackr-cmaf-ingest-token
+//	printf '1d670d3fbbc3684c3a0734100580581c' > /tmp/fluxpackr-srt-passphrase
+//	printf '794fadb1dda6cdb161ef1b915b7b4d1c' > /tmp/fluxpackr-rtmp-stream-key
+//	printf 'f3307f8cf644c0da2c1dfb68cc3c5e64' > /tmp/fluxpackr-cmaf-ingest-token
 //
 // Then feed any one of them. SRT, as a caller dialling the door — note
 // `-f mpegts` before an `srt://` output, which ffmpeg cannot infer from a scheme
@@ -34,14 +38,14 @@
 //	ffmpeg -re -f lavfi -i "testsrc2=size=1280x720:rate=25" -f lavfi -i "sine=f=1000" \
 //	  -map 0:v -map 1:a -c:v libx264 -b:v 3000k -g 50 -keyint_min 50 -sc_threshold 0 \
 //	  -c:a aac -b:a 128k -f mpegts \
-//	  "srt://127.0.0.1:5010?mode=caller&latency=120000&streamid=srt-in/main&passphrase=a-passphrase-of-at-least-ten-characters&pkt_size=1316"
+//	  "srt://127.0.0.1:5010?mode=caller&latency=120000&streamid=srt-in/main&passphrase=1d670d3fbbc3684c3a0734100580581c&pkt_size=1316"
 //
 // Enhanced RTMP, as a publisher — `-f flv` before an `rtmp://` output, for the
 // same reason:
 //
 //	ffmpeg -re -f lavfi -i "testsrc2=size=1280x720:rate=25" -f lavfi -i "sine=f=1000" \
 //	  -map 0:v -map 1:a -c:v libx264 -b:v 3000k -g 50 -keyint_min 50 -sc_threshold 0 \
-//	  -c:a aac -b:a 128k -f flv "rtmp://127.0.0.1:5011/live/a-stream-key"
+//	  -c:a aac -b:a 128k -f flv "rtmp://127.0.0.1:5011/live/794fadb1dda6cdb161ef1b915b7b4d1c"
 //
 // CMAF-Ingest, as chunked POSTs of CMAF fragments — the one door whose feeder
 // this repository ships, presenting the door's bearer token:
@@ -151,6 +155,11 @@ channels: {
 	"rtmp-in": {
 		inputs: main: {
 			address: {
+				// The app and the key are the pair a publish is routed by, and
+				// one pair reaches one input. A second eRTMP input copied from
+				// this one needs an app or a key of its own: two inputs on
+				// "live" whose keys are one value would both route to the first,
+				// so the node refuses them (#733).
 				transport: "ertmp", app: "live"
 				streamKeyRef: file: "/tmp/fluxpackr-rtmp-stream-key"
 				// What happens when a second publisher arrives with the same

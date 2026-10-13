@@ -60,7 +60,7 @@ type inheritedReport struct {
 	reanchors int
 }
 
-func (r *inheritedReport) Reanchored(uint64) { r.reanchors++ }
+func (r *inheritedReport) Reanchored(uint64, timing.ReanchorCause) { r.reanchors++ }
 
 func TestATrunkOnAnInheritedTimelineNumbersEverySegmentByItsOwnTfdt(t *testing.T) {
 	run, _ := runInherited(t, readFixture(t))

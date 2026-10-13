@@ -3,12 +3,24 @@
 package live
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Eyevinn/dash-mpd/mpd"
+	"github.com/Eyevinn/mp4ff/mp4"
 )
 
 // The failover lane: ING-13's criterion at the only level it can be settled at.
@@ -58,13 +70,18 @@ import (
 func TestTwentyFailoverCyclesSwitchAndReturnWithNoRefusedSegment(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "redundancy")
-	h.expectsFillerReturnDiscards("each outage fills before the switch, and the leg that takes over arrives into filled " +
+	h.expectsFillerReturnDiscards(anyAmount, "each outage fills before the switch, and the leg that takes over arrives into filled "+
 		"positions: 2821 to 3538 units in the run that first counted it")
-	h.expectsTruncationDiscards("each switch is a re-anchor whose IDR can land inside the position the other leg left " +
+	h.expectsTruncationDiscards(anyAmount, "each switch is a re-anchor whose IDR can land inside the position the other leg left "+
 		"open: 634 to 653 units in the run that first counted it")
-	h.expectsReanchorDiscards("every switch between the two live encoders is a re-anchor, and each can discard what the " +
-		"pacer held ahead of the clock for the old anchor as well as what maps below the new one: " +
+	h.expectsReanchorDiscards(anyAmount, "every switch between the two live encoders is a re-anchor, and each can discard what the "+
+		"pacer held ahead of the clock for the old anchor as well as what maps below the new one: "+
 		"1700 units over the twenty cycles in the run that first counted it (#645)")
+	h.declareDiscards("ts-ingest", eachReanchor, boundedByEvents, "the two encoders' timestamps never meet, so a failover "+
+		"continues nothing, and what the standby held from the active's last unit to the switch is counted on its door "+
+		"(#920): a loss timeout of media and the arbiter's lag, about one position on this grid, a failover and almost "+
+		"nothing a switch-back, so one position a switch, each a re-anchor, bounds a cycle: 1027 units on v720 and 2057 "+
+		"on a-main over the twenty cycles in the run that first counted it")
 	waitForLive(t, h, "v720", "a-main")
 	waitForPublishedHLSPlaylists(t, h)
 
@@ -91,7 +108,7 @@ func TestTwentyFailoverCyclesSwitchAndReturnWithNoRefusedSegment(t *testing.T) {
 	})
 
 	intervalsBefore := len(recordsOfType(timelineRecords(t, h), "interval.opened"))
-	reanchorsBefore := readCounter(t, h, `fluxpackr_reanchors_total{channel="ladder"}`)
+	reanchorsBefore := readReanchors(t, h, "ladder")
 
 	// Each half-cycle waits for the *re-anchor*, not merely for the gauge to
 	// move, and that ordering is the lane's one hard-won lesson. A first version
@@ -149,7 +166,7 @@ func TestTwentyFailoverCyclesSwitchAndReturnWithNoRefusedSegment(t *testing.T) {
 
 	// **Forty re-anchors**, the metric beside the timeline. A18 is crossed on
 	// purpose; see the header.
-	reanchors := readCounter(t, h, `fluxpackr_reanchors_total{channel="ladder"}`)
+	reanchors := readReanchors(t, h, "ladder")
 	if got, want := reanchors-reanchorsBefore, float64(2*cycles); got != want {
 		t.Errorf("fluxpackr_reanchors_total moved by %.0f across %d cycles, want %.0f", got, cycles, want)
 	}
@@ -263,6 +280,13 @@ func TestAnActiveThatNeverArrivesBringsTheChannelUpOnItsStandby(t *testing.T) {
 	h.expectsWarning("the channel switched input",
 		"the restarted node starts with its active cut, so the standby takes the channel a loss timeout after its first unit, "+
 			"and the restored active returns under preferred")
+	h.expectsReanchorDiscards(boundedByEvents, "the restored active returns under preferred, each switch is a re-anchor, and the audio "+
+		"re-map at the switch back can discard what maps below the new anchor, when the phase against the grid "+
+		"allows (runbook A7, #233, #645): 11 units on a-main in the run that first counted it (#892)")
+	h.expectsDiscards("ts-ingest", "the cold start's switch discards what the standby delivered before it, which the channel "+
+		"carried nothing for, and counts it on the door (#920): a loss timeout of media and the arbiter's lag, just over the "+
+		"one position the timeline's single re-anchor allows, so no event bounds it: 51 units on v720 and 77 on a-main in "+
+		"the run that first counted it")
 
 	// redundancy.cue.tmpl's filler.lossTimeout, which is the arbiter's too.
 	const lossTimeout = 2 * time.Second
@@ -366,4 +390,645 @@ func countSwitches(t *testing.T, h *Harness) (away, back int) {
 		}
 	}
 	return away, back
+}
+
+// TestALockedPairWhoseSetsDifferPublishesEachLegUnderItsOwnSets is #718 item 3's
+// lane (#762): a redundancy pair whose standby describes its video differently,
+// which no other lane has. Every other pair in this suite runs two encoders with
+// the same arguments, so their SPS and PPS are byte-identical and a restatement
+// after a switch (#605, #651) equals the sets the channel already holds: one that
+// went missing, or carried the wrong leg's, changed nothing a lane could see, and
+// the #605 mutant passed all three redundancy lanes.
+//
+// So the pair here is #718's case C1: two encoders locked on one timeline whose
+// SPS differ by the level alone, as the item 2 probe that found #719 ran it. Both
+// legs are pinned to libx264 because its sets are a function of its arguments and
+// it honours -level, so the difference is the same on every machine; the lane
+// encodes one frame with each leg's own arguments and refuses to run if the two
+// SPS are equal, because then it would pass for a channel that never restated
+// anything.
+//
+// One timeline makes every switch a Configuration change and not a re-anchor,
+// and the lane cycles failover and switch-back under the template's hysteresis
+// and under zero, the second being #651's arm. After every switch it holds three
+// things:
+//
+//  1. the Configuration in force carries the SPS of the leg carrying the
+//     channel, in its configuration.opened row and in the init its EXT-X-MAP
+//     serves (#605, #651);
+//  2. every segment the HLS playlists or the SegmentTimeline MPD list answers
+//     200, a gap 200 or 404 (#719);
+//  3. after a switch-back, the Configuration it opened starts on an IDR: its
+//     first position is a segment and not a gap, and that segment's first sample
+//     is a sync sample (#825's make-before-break).
+//
+// Failover stays immediate by design, so it opens its Configuration on whatever
+// unit the standby sends next and may lose that position's head to a gap; 1 and
+// 2 are what it is held to. Since #825 it is also the only switch that reaches
+// a lost head, so it is the failovers that hold #719: with #719's fix reverted,
+// a failover's position is listed bare and answers 404.
+func TestALockedPairWhoseSetsDifferPublishesEachLegUnderItsOwnSets(t *testing.T) {
+	t.Parallel()
+	template, err := os.ReadFile(filepath.Join("..", "..", "hack", "live", "redundancy.cue.tmpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hysteresis := templateDuration(t, template, "hysteresis")
+	for _, arm := range []time.Duration{hysteresis, 0} {
+		t.Run("hysteresis="+arm.String(), func(t *testing.T) {
+			t.Parallel()
+			runLockedPair(t, withTemplateDuration(t, template, "hysteresis", arm))
+		})
+	}
+}
+
+func runLockedPair(t *testing.T, body []byte) {
+	h := newHarnessFromBody(t, "redundancy", body, feedChoice{
+		videoEncoder:  encoderX264,
+		lockedStandby: []string{"-level:v", "4.1"},
+	})
+	h.expectsWarning("the channel switched input",
+		"the lane cuts and restores the active, and each switch is announced once")
+	h.expectsFillerReturnDiscards(anyAmount, "each failover fills before the switch, and the standby arrives into filled positions")
+	h.expectsTruncationDiscards(anyAmount, "a switch is a Configuration change, and the leg left behind can leave its last position short")
+	h.declareDiscards("ts-ingest", eachReanchor, boundedByEvents, "a failover whose sets differ replays nothing (#855), "+
+		"so what the standby held after its copy of the active's last unit is counted on its door (#920): a loss timeout "+
+		"of media and the arbiter's lag, about one position on this grid, a failover and almost nothing a switch-back, so "+
+		"one position a switch, each opening a Configuration, bounds a cycle: 97 units on v720 and 180 on a-main over "+
+		"two cycles in the run that first counted it")
+	h.expectsReanchorDiscards(boundedByEvents, "each switch opens a Configuration, which closes the Interval and "+
+		"anchors the next one on the new leg's unit, so audio that decodes below that anchor is discarded as at any "+
+		"re-anchor (#645): 15 units on a-main in 1 of 4 hysteresis=3s runs at 80989148, 0 in the others (#935)")
+	// The pair is on one timeline, so no switch breaks the anchor's timeline:
+	// the bound is the Configuration change's, a position a switch, and a
+	// re-anchor past it would mean the lane had stopped running its case.
+
+	// Two cycles, and not one, because the #605 mutant's first missed
+	// restatement is cycle 2's failover: each leg restates on the first switch
+	// that hands it the channel and forgets its sets after that, so one cycle
+	// passes the mutant. Two cycles are also four failovers across the arms, and
+	// #719 is reached per failover (one that lands on an IDR loses no head).
+	const cycles = 2
+	segment := templateDuration(t, body, "segmentDuration")
+	lossTimeout := templateDuration(t, body, "lossTimeout")
+	hysteresis := templateDuration(t, body, "hysteresis")
+	// The longest a switch-back waits for the returning leg's IDR (#825).
+	gop := legGOP(t, h)
+	// From the unit a switch is made on to a playlist naming its Configuration:
+	// the position that unit lands in, the next one (on a failover the fill's
+	// frontier), and the listing, which names a position once it is complete.
+	publish := 3 * segment
+
+	sps := map[string][]byte{"main": legSPS(t, h, false), "backup": legSPS(t, h, true)}
+	if bytes.Equal(sps["main"], sps["backup"]) {
+		t.Fatalf("both legs encode the same SPS (%x), so no switch can show whose sets the channel carries", sps["main"])
+	}
+	whose := func(got []byte) string {
+		for leg, want := range sps {
+			if bytes.Equal(got, want) {
+				return leg + "'s"
+			}
+		}
+		return fmt.Sprintf("neither leg's (%x)", got)
+	}
+	t.Logf("SPS level_idc: main %d, backup %d", sps["main"][3], sps["backup"][3])
+
+	waitForLive(t, h, "v720", "a-main")
+
+	settle := func(step, leg string, bound time.Duration, switchBack bool) {
+		t.Helper()
+		var config lockedConfig
+		h.WaitFor(bound, fmt.Sprintf("%s: %s carrying the channel under a Configuration with its SPS", step, leg),
+			func() (bool, string, error) {
+				live, observation, err := liveLegIs(h, leg)
+				if err != nil {
+					return false, observation, err
+				}
+				config, err = lockedConfigInForce(t, h)
+				if err != nil {
+					return false, observation, err
+				}
+				return live && bytes.Equal(config.rowSPS, sps[leg]), fmt.Sprintf("%s; Configuration %s in force, its row carrying %s SPS",
+					observation, config.id, whose(config.rowSPS)), nil
+			})
+
+		// 1. The init the playlist points at, not only the row.
+		if got := initSPS(t, h, config.init); !bytes.Equal(got, sps[leg]) {
+			t.Errorf("%s: Configuration %s's init %s carries %s SPS while %s carries the channel",
+				step, config.id, config.init, whose(got), leg)
+		}
+
+		// 2. Every segment either document lists answers 200 (#719): HLS's
+		// positions other than gaps, and every S the SegmentTimeline MPD lists,
+		// since it omits a gap rather than marking it. A gap answers 200 or 404.
+		for _, track := range []string{"v720", "a-main"} {
+			positions, _, err := mediaPositions(h, track)
+			if err != nil {
+				t.Fatalf("%s: reading the %s playlist: %v", step, track, err)
+			}
+			for _, result := range probeToleratingHangs(t.Context(), h.public, positions).Positions {
+				if result.Gap && (result.Status == http.StatusOK || result.Status == http.StatusNotFound) {
+					continue
+				}
+				if result.Status != http.StatusOK {
+					t.Errorf("%s: %s lists position %d (gap=%t) and it answers %d (0 is no response; #719)",
+						step, track, result.Number, result.Gap, result.Status)
+				}
+			}
+		}
+		for _, listed := range dashListedSegments(t, h) {
+			if _, status, err := h.get(h.public, listed); err != nil || status != http.StatusOK {
+				t.Errorf("%s: timeline.mpd lists %s and it answers %d (%v; #719)", step, listed, status, err)
+			}
+		}
+
+		// 3. A switch-back's Configuration opens on an IDR.
+		if switchBack {
+			first, ok := firstPositionOf(t, h, "v720", config.id)
+			switch {
+			case !ok:
+				t.Errorf("%s: the v720 playlist lists no position of Configuration %s", step, config.id)
+			case first.Gap:
+				t.Errorf("%s: Configuration %s's first position %d is a gap: the switch-back opened it on a "+
+					"unit that is not an IDR and lost its head (#825)", step, config.id, first.Number)
+			case !opensOnSyncSample(t, h, first):
+				t.Errorf("%s: Configuration %s's first position %d does not start on a sync sample (#825)",
+					step, config.id, first.Number)
+			default:
+				t.Logf("%s: Configuration %s opens on an IDR at position %d", step, config.id, first.Number)
+			}
+		}
+	}
+
+	settle("before any switch", "main", publish, false)
+	for cycle := 1; cycle <= cycles; cycle++ {
+		h.cutLeg("hi")
+		settle(fmt.Sprintf("cycle %d failover", cycle), "backup", lossTimeout+publish, false)
+		h.restoreLeg("hi")
+		settle(fmt.Sprintf("cycle %d switch-back", cycle), "main", hysteresis+gop+publish, true)
+	}
+	if away, back := countSwitches(t, h); away != cycles || back != cycles {
+		t.Errorf("the log records %d switches to the standby and %d back, want %d of each", away, back, cycles)
+	}
+	h.Close()
+}
+
+// templateField matches one `name: "duration"` field of a scenario document.
+func templateField(name string) *regexp.Regexp {
+	return regexp.MustCompile(`(\b` + name + `:\s*)"([^"]+)"`)
+}
+
+// templateDuration reads one duration field out of a scenario document, so a
+// lane's bounds are the grid it runs on rather than a copy of it.
+func templateDuration(t *testing.T, body []byte, name string) time.Duration {
+	t.Helper()
+	matches := templateField(name).FindAllSubmatch(body, -1)
+	if len(matches) != 1 {
+		t.Fatalf("the scenario document has %d %s fields, want one", len(matches), name)
+	}
+	value, err := time.ParseDuration(string(matches[0][2]))
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return value
+}
+
+// withTemplateDuration is the document with one duration field set.
+func withTemplateDuration(t *testing.T, body []byte, name string, value time.Duration) []byte {
+	t.Helper()
+	templateDuration(t, body, name)
+	return templateField(name).ReplaceAll(body, []byte(`${1}"`+value.String()+`"`))
+}
+
+// legSPS encodes one frame with a redundancy leg's own video arguments and
+// returns its SPS, which is the SPS that leg's encoder sends.
+func legSPS(t *testing.T, h *Harness, standby bool) []byte {
+	t.Helper()
+	args := []string{"-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", redundantLegPicture}
+	args = append(args, h.redundantLegEncoder(standby)...)
+	args = append(args, "-frames:v", "1", "-an", "-f", "h264", "pipe:1")
+	stream, err := exec.CommandContext(t.Context(), "ffmpeg", args...).Output()
+	if err != nil {
+		t.Fatalf("encoding a frame with %v: %v", args, err)
+	}
+	for _, nal := range bytes.Split(stream, []byte{0, 0, 1}) {
+		if nal = bytes.TrimRight(nal, "\x00"); len(nal) > 3 && nal[0]&0x1f == 7 {
+			return nal
+		}
+	}
+	t.Fatalf("a frame encoded with %v carries no SPS", args)
+	return nil
+}
+
+// legGOP is the active leg's GOP: its encoder's -g over the picture's rate.
+func legGOP(t *testing.T, h *Harness) time.Duration {
+	t.Helper()
+	args := h.redundantLegEncoder(false)
+	index := slices.Index(args, "-g")
+	rate := regexp.MustCompile(`rate=(\d+)`).FindStringSubmatch(redundantLegPicture)
+	if index < 0 || index+1 == len(args) || rate == nil {
+		t.Fatalf("no -g in %v or no rate in %s", args, redundantLegPicture)
+	}
+	frames, framesErr := strconv.Atoi(args[index+1])
+	perSecond, rateErr := strconv.Atoi(rate[1])
+	if framesErr != nil || rateErr != nil || perSecond == 0 {
+		t.Fatalf("-g %s at rate %s: %v %v", args[index+1], rate[1], framesErr, rateErr)
+	}
+	return time.Duration(frames) * time.Second / time.Duration(perSecond)
+}
+
+// dashListedSegments is every media segment URL the SegmentTimeline MPD lists,
+// in every Period and Representation, each S expanded by its repeat count.
+func dashListedSegments(t *testing.T, h *Harness) []string {
+	t.Helper()
+	manifest := h.publicBase + "/channels/ladder/dash/timeline.mpd"
+	body, status, err := h.get(h.public, manifest)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("fetching %s: status=%d err=%v", manifest, status, err)
+	}
+	document, err := mpd.MPDFromBytes(body)
+	if err != nil {
+		t.Fatalf("%s does not parse: %v", manifest, err)
+	}
+	base, _ := url.Parse(manifest)
+	var segments []string
+	for _, period := range document.Periods {
+		for _, set := range period.AdaptationSets {
+			for _, representation := range set.Representations {
+				template := representation.GetSegmentTemplate()
+				if template == nil || template.SegmentTimeline == nil {
+					t.Fatalf("%s: Representation %s has no SegmentTimeline:\n%s", manifest, representation.Id, body)
+				}
+				var at uint64
+				for _, s := range template.SegmentTimeline.S {
+					if s.T != nil {
+						at = *s.T
+					}
+					if s.R < 0 {
+						t.Fatalf("%s: an open-ended S@r in Representation %s:\n%s", manifest, representation.Id, body)
+					}
+					for range s.R + 1 {
+						relative := strings.ReplaceAll(template.Media, "$Time$", strconv.FormatUint(at, 10))
+						reference, err := url.Parse(relative)
+						if err != nil {
+							t.Fatalf("%s: media %q: %v", manifest, relative, err)
+						}
+						segments = append(segments, base.ResolveReference(reference).String())
+						at += s.D
+					}
+				}
+			}
+		}
+	}
+	if len(segments) == 0 {
+		t.Fatalf("%s lists no segment:\n%s", manifest, body)
+	}
+	return segments
+}
+
+// lockedConfig is the Configuration a v720 playlist's live edge is under: its
+// id, the SPS its configuration.opened row records, and its init's URI.
+type lockedConfig struct {
+	id     string
+	rowSPS []byte
+	init   string
+}
+
+var initConfig = regexp.MustCompile(`/channels/ladder/([^/]+)/v720/`)
+
+func lockedConfigInForce(t *testing.T, h *Harness) (lockedConfig, error) {
+	positions, playlist, err := mediaPositions(h, "v720")
+	if err != nil {
+		return lockedConfig{}, err
+	}
+	if len(positions) == 0 {
+		return lockedConfig{}, fmt.Errorf("the v720 playlist lists nothing:\n%s", playlist)
+	}
+	config := lockedConfig{init: positions[len(positions)-1].Init}
+	match := initConfig.FindStringSubmatch(config.init)
+	if match == nil {
+		return lockedConfig{}, fmt.Errorf("the live edge's init %q names no Configuration", config.init)
+	}
+	config.id = match[1]
+	for _, record := range recordsOfType(timelineRecords(t, h), "configuration.opened") {
+		if fmt.Sprint(record.Payload["configID"]) != config.id {
+			continue
+		}
+		var inits []struct {
+			Track     string `json:"track"`
+			ParamSets struct {
+				Records [][]byte `json:"records"`
+			} `json:"paramSets"`
+		}
+		raw, _ := json.Marshal(record.Payload["inits"])
+		if err := json.Unmarshal(raw, &inits); err != nil {
+			return lockedConfig{}, fmt.Errorf("Configuration %s's inits: %w", config.id, err)
+		}
+		for _, init := range inits {
+			for _, set := range init.ParamSets.Records {
+				if init.Track == "v720" && len(set) > 3 && set[0]&0x1f == 7 {
+					config.rowSPS = set
+				}
+			}
+		}
+	}
+	if config.rowSPS == nil {
+		return config, fmt.Errorf("no configuration.opened row records a v720 SPS for Configuration %s", config.id)
+	}
+	return config, nil
+}
+
+// initSPS is the SPS an init's avcC carries.
+func initSPS(t *testing.T, h *Harness, uri string) []byte {
+	t.Helper()
+	body, status, err := h.get(h.public, uri)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("fetching the init %s: status=%d err=%v", uri, status, err)
+	}
+	parsed, err := mp4.DecodeFile(bytes.NewReader(body))
+	if err != nil || parsed.Init == nil || len(parsed.Init.Moov.Traks) == 0 {
+		t.Fatalf("the init %s does not parse: %v", uri, err)
+	}
+	entry := parsed.Init.Moov.Traks[0].Mdia.Minf.Stbl.Stsd.AvcX
+	if entry == nil || entry.AvcC == nil || len(entry.AvcC.SPSnalus) == 0 {
+		t.Fatalf("the init %s carries no avcC SPS", uri)
+	}
+	return entry.AvcC.SPSnalus[0]
+}
+
+// firstPositionOf is the first position a playlist lists under a Configuration.
+func firstPositionOf(t *testing.T, h *Harness, track, configID string) (Position, bool) {
+	t.Helper()
+	positions, _, err := mediaPositions(h, track)
+	if err != nil {
+		t.Fatalf("reading the %s playlist: %v", track, err)
+	}
+	for _, position := range positions {
+		if strings.Contains(position.Init, "/"+configID+"/") {
+			return position, true
+		}
+	}
+	return Position{}, false
+}
+
+// opensOnSyncSample reports whether a position's segment starts on a sync sample.
+func opensOnSyncSample(t *testing.T, h *Harness, position Position) bool {
+	t.Helper()
+	body, status, err := h.get(h.public, position.URI)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("fetching position %d: status=%d err=%v", position.Number, status, err)
+	}
+	parsed, err := mp4.DecodeFile(bytes.NewReader(body))
+	if err != nil || len(parsed.Segments) == 0 || len(parsed.Segments[0].Fragments) == 0 {
+		t.Fatalf("position %d does not parse as a segment: %v", position.Number, err)
+	}
+	samples, err := parsed.Segments[0].Fragments[0].GetFullSamples(nil)
+	if err != nil || len(samples) == 0 {
+		t.Fatalf("position %d: reading its first sample: %v", position.Number, err)
+	}
+	return mp4.IsSyncSampleFlags(samples[0].Flags)
+}
+
+// TestAOneEncoderPairOnTwoPathsSwitchesWithoutCuttingAPosition is #763's lane:
+// a redundancy pair fed by one encoder over two network paths, which is a
+// redundant path and not a redundant encoder. Both legs carry the same bytes and
+// the same timestamps, so a switch continues the anchor in force (no Interval
+// opens) and whatever the trunk loses or repeats at the switch reaches the
+// packager, which cuts the rest of the position at a hole or a step back
+// (GEN-8). The trunk continues such a switch by DTS (internal/ingest's
+// continuity), and this lane is what a viewer sees of it.
+//
+// The standby's path runs one frame of the feed ahead of the active's in one arm
+// and one behind it in the other, one frame being the smallest skew a path can
+// have that is not lockstep. Each switch is measured from the node's own
+// evidence: the units the packager, the sink and a re-anchor discarded between
+// the switch and the publication of the position after it, and every
+// segment.concealed and segments.missing row in that span, whose shortfall is
+// the cut a viewer sees.
+//
+// What it holds, and what it only logs:
+//
+//   - **No Interval opens** in either arm: one encoder is one clock. Before
+//     #763 a switch-back with the standby ahead stepped the trunk's DTS back to
+//     the returning leg's IDR, and one of four switches re-anchored.
+//   - **A switch-back with the standby ahead cuts nothing.** The trunk already
+//     carries the instant of the returning leg's IDR and the next, so the leg
+//     continues after them (#825's switch-back is made on the IDR, and with the
+//     sets the trunk already carries it opens no Configuration). Before #763
+//     both switch-backs cut v720's position at the IDR: 1.92 s and 1.96 s short,
+//     50 units on the packager edge each, and a-main 229 ms short in one.
+//   - A switch-back with the standby behind is logged. Its video starts at the
+//     returning leg's IDR and replays nothing the leg sent before it (#825), so
+//     a video unit the standby had not delivered yet when the IDR arrived stays
+//     a hole: one frame of v720 at the boundary, counted on ts-ingest (#920),
+//     when the phase lets the IDR arrive first. Its audio is replayed past the
+//     trunk's like a failover's. Before #763 it measured v720 40 ms short in
+//     one cycle and a-main 464 ms in the other.
+//   - A failover is logged. On this transport the cut is a tap that stops, so
+//     the switch waits out the loss timeout, and the filler covers it when its
+//     tick judges the trunk starved before the standby arrives (the redundancy
+//     template's header; not every time, #964): the rows are the cut's and the
+//     fill's.
+//     Before #763: v720 1.4 s to 1.64 s and a-main 1.65 s to 1.93 s short at
+//     every failover, in both arms.
+func TestAOneEncoderPairOnTwoPathsSwitchesWithoutCuttingAPosition(t *testing.T) {
+	t.Parallel()
+	frame := time.Second / feedVideoFrameRate
+	for _, arm := range []struct {
+		name string
+		lead time.Duration
+	}{{"standby-behind", -frame}, {"standby-ahead", frame}} {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			runOneEncoderPair(t, arm.lead)
+		})
+	}
+}
+
+func runOneEncoderPair(t *testing.T, lead time.Duration) {
+	template, err := os.ReadFile(filepath.Join("..", "..", "hack", "live", "redundancy.cue.tmpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarnessFromBody(t, "redundancy", template, feedChoice{oneEncoder: true, standbyLead: lead})
+	h.expectsWarning("the channel switched input",
+		"the lane cuts and restores the active, and each switch is announced once")
+	h.expectsFillerReturnDiscards(anyAmount, "a failover that fills before the switch has the standby arrive into filled positions")
+	// Per switch the node logged, not per return from filler: a failover need
+	// not fill (#964). The arbiter and the channel's fill judge the same loss
+	// timeout on different clocks, the arbiter on each standby unit and the fill
+	// on the sink's tick, so a switch that delivers the standby before the tick
+	// has judged the trunk starved opens no span.
+	h.declareDiscards("ts-ingest", eachSwitch, boundedByEvents, "with the standby behind, the video unit before the "+
+		"returning leg's IDR that the standby had not sent yet is a hole, counted on the active's door (#920): one frame "+
+		"a switch-back, 1 unit on v720 in the run that first counted it")
+	segment := templateDuration(t, template, "segmentDuration")
+	lossTimeout := templateDuration(t, template, "lossTimeout")
+	hysteresis := templateDuration(t, template, "hysteresis")
+	gop := legGOP(t, h)
+
+	waitForLive(t, h, "v720", "a-main")
+	h.WaitFor(20*time.Second, "the active leg carrying the channel", func() (bool, string, error) {
+		return liveLegIs(h, "main")
+	})
+	intervalsBefore := len(recordsOfType(timelineRecords(t, h), "interval.opened"))
+
+	const cycles = 2
+	for cycle := 1; cycle <= cycles; cycle++ {
+		measureSwitch(t, h, fmt.Sprintf("cycle %d failover", cycle), "backup", lossTimeout+3*segment,
+			func() { h.cutLeg("hi") })
+		back := measureSwitch(t, h, fmt.Sprintf("cycle %d switch-back", cycle), "main", hysteresis+gop+3*segment,
+			func() { h.restoreLeg("hi") })
+		if lead > 0 && len(back.cut) != 0 {
+			t.Errorf("cycle %d: the switch-back with the standby ahead cut %v; the trunk already carried the "+
+				"returning leg's IDR instant, so the leg continues after it (#763)", cycle, back.cut)
+		}
+	}
+	if away, back := countSwitches(t, h); away != cycles || back != cycles {
+		t.Errorf("the log records %d switches to the standby and %d back, want %d of each", away, back, cycles)
+	}
+	// One encoder is one clock: every switch continues the anchor in force.
+	if opened := len(recordsOfType(timelineRecords(t, h), "interval.opened")) - intervalsBefore; opened != 0 {
+		t.Errorf("%d Intervals opened across %d switches of one encoder's two paths, want none", opened, 2*cycles)
+	}
+	h.Close()
+}
+
+// switchCost is what one switch cost the channel, read off the node: the
+// units each edge discarded, every concealed or missing row written, and cut,
+// the rows for the position the switch was seen at or a later one.
+type switchCost struct {
+	packager, sink, reanchor float64
+	rows, cut                []string
+}
+
+// measureSwitch runs one switch and reports its cost: from the action to the
+// playlist listing the second position after the last one listed when the
+// switch was seen, so the position the switch landed in is complete and judged.
+func measureSwitch(t *testing.T, h *Harness, step, leg string, bound time.Duration, act func()) switchCost {
+	t.Helper()
+	// Summed over the edge's per-track series (#768).
+	dropped := func(edge string) float64 {
+		body, err := h.metrics()
+		if err != nil {
+			t.Fatalf("reading the %s edge: %v", edge, err)
+		}
+		value, exported := droppedOn(ParseMetrics(body), "ladder", edge)
+		if !exported {
+			t.Fatalf("the %s edge exported no per-track series for the channel", edge)
+		}
+		return value
+	}
+	packager, sink, reanchor := dropped("packager"), dropped("sink"), dropped("timing-reanchor")
+	rows := len(timelineRecords(t, h))
+	act()
+	h.WaitFor(bound, step+": "+leg+" carrying the channel", func() (bool, string, error) {
+		return liveLegIs(h, leg)
+	})
+	switched := lastListed(t, h, "v720")
+	h.WaitFor(bound, step+": the position after the switch published", func() (bool, string, error) {
+		last := lastListed(t, h, "v720")
+		return last >= switched+2, fmt.Sprintf("v720 lists up to %d, want %d", last, switched+2), nil
+	})
+	cost := switchCost{
+		packager: dropped("packager") - packager,
+		sink:     dropped("sink") - sink,
+		reanchor: dropped("timing-reanchor") - reanchor,
+	}
+	for _, row := range timelineRecords(t, h)[rows:] {
+		track, _ := row.Payload["track"].(string)
+		var at int64
+		var described string
+		switch row.Type {
+		case "segment.concealed":
+			position, _ := row.Payload["position"].(float64)
+			shortfall, _ := row.Payload["shortfall"].(float64)
+			at = int64(position)
+			described = fmt.Sprintf("%s@%d short %s", track, at, time.Duration(shortfall).Round(time.Millisecond))
+		case "segments.missing":
+			from, _ := row.Payload["from"].(float64)
+			to, _ := row.Payload["to"].(float64)
+			at = int64(to) - 1
+			described = fmt.Sprintf("%s@[%d,%d) missing", track, int64(from), int64(to))
+		default:
+			continue
+		}
+		cost.rows = append(cost.rows, described)
+		if at >= switched {
+			cost.cut = append(cost.cut, described)
+		}
+	}
+	t.Logf("MEASURE %s: v720 listed up to %d at the switch; dropped packager=%.0f sink=%.0f timing-reanchor=%.0f; "+
+		"rows=%v", step, switched, cost.packager, cost.sink, cost.reanchor, cost.rows)
+	return cost
+}
+
+// lastListed is the highest position a track's media playlist lists.
+func lastListed(t *testing.T, h *Harness, track string) int64 {
+	t.Helper()
+	positions, playlist, err := mediaPositions(h, track)
+	if err != nil {
+		t.Fatalf("reading the %s playlist: %v\n%s", track, err, playlist)
+	}
+	if len(positions) == 0 {
+		return -1
+	}
+	return positions[len(positions)-1].Number
+}
+
+// startOneEncoderPair is the redundancy pair's feed when the scenario asks for
+// one encoder over two paths (feedChoice.oneEncoder): one ffmpeg sends to a
+// fan-out socket, which forwards every datagram unchanged to both legs' taps and
+// holds the one on the later path back by the skew. The bytes, and so the
+// timestamps and the parameter sets, are the same on both legs.
+func (h *Harness) startOneEncoderPair() *Process {
+	loopback := net.IPv4(127, 0, 0, 1)
+	fan, err := net.ListenUDP("udp4", &net.UDPAddr{IP: loopback})
+	if err != nil {
+		h.t.Fatalf("binding the fan-out socket: %v", err)
+	}
+	h.t.Cleanup(func() { _ = fan.Close() })
+	near := &net.UDPAddr{IP: loopback, Port: h.ports.RelayHi}
+	far := &net.UDPAddr{IP: loopback, Port: h.ports.RelayStandby}
+	skew := h.choice.standbyLead
+	if skew > 0 {
+		near, far = far, near
+	} else {
+		skew = -skew
+	}
+	type datagram struct {
+		due  time.Time
+		body []byte
+	}
+	later := make(chan datagram, 1<<14)
+	go func() {
+		for d := range later {
+			time.Sleep(time.Until(d.due))
+			_, _ = fan.WriteToUDP(d.body, far)
+		}
+	}()
+	go func() {
+		defer close(later)
+		buf := make([]byte, 64<<10)
+		for {
+			n, _, err := fan.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			body := slices.Clone(buf[:n])
+			_, _ = fan.WriteToUDP(body, near)
+			later <- datagram{due: time.Now().Add(skew), body: body}
+		}
+	}()
+	args := []string{
+		"-hide_banner", "-loglevel", "error", "-re",
+		"-f", "lavfi", "-i", redundantLegPicture,
+		"-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
+		"-map", "0:v", "-map", "1:a",
+	}
+	args = append(args, h.redundantLegEncoder(false)...)
+	args = append(args, "-c:a", "aac", "-b:a", "96k", "-f", "mpegts",
+		fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", fan.LocalAddr().(*net.UDPAddr).Port),
+		"-progress", "pipe:1", "-nostats")
+	return startProcess(h.t, "ffmpeg one encoder, two paths", "ffmpeg", args...)
 }

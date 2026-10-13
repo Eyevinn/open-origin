@@ -135,6 +135,9 @@ type Memory struct {
 	// removed is the channels Forget marked and no write session has reopened:
 	// the ones SweepRemoved ages out on the node clock (#568).
 	removed map[api.ChannelID]struct{}
+	// afterRemovedCopy runs in SweepRemoved after it has read removed and let
+	// m.mu go, before it seals (#970). Nil outside the store's own tests.
+	afterRemovedCopy func()
 	// unreadable is the packs whose read failure has been logged, so a viewer
 	// seeking through a broken one is one WARN rather than one per request
 	// (#570). It holds a path per corrupt pack, which is a handful on a volume

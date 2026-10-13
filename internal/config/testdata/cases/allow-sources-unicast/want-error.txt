@@ -1,2 +1,3 @@
 invalid configuration:
-  channels.news.inputs.main.address.allowSources: names sources for "10.0.0.9", which is not a multicast group: the allowlist is a source-specific join the kernel filters, so on a unicast input it would silently filter nothing
+  channels.news.inputs.main.address.allowSources[0]: "10.0.0.0/24" is not an IP address: the allowlist names exact addresses, with or without a port — no prefixes and no host names — and each is compared with the address a datagram arrives from
+  channels.news.inputs.main.address.allowSources[1]: "encoder.example.com" is not an IP address: the allowlist names exact addresses, with or without a port — no prefixes and no host names — and each is compared with the address a datagram arrives from

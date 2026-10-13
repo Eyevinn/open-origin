@@ -29,7 +29,7 @@ const unsetSecretEnv = "FLUXPACKR_TEST_641_NOBODY_SETS"
 
 // readAtStart are the positions a start reads. Each document puts the position
 // at field, with %s for the reference; the generation must be refused naming
-// field and the reference.
+// field, and not the unset variable (#799).
 var readAtStart = map[string]struct{ field, document string }{
 	"channels.*.inputs.*.address.passphraseRef": {"channels.c.inputs.main.address.passphraseRef", `
 listeners: srt: {host: "127.0.0.1", port: 6000}
@@ -117,9 +117,7 @@ func TestEverySecretAStartReadsIsReadByALiveGeneration(t *testing.T) {
 				t.Fatalf("a generation that adds %s, which cannot be read, was accepted live; a start refuses it",
 					c.field)
 			}
-			if !strings.Contains(err.Error(), c.field) || !strings.Contains(err.Error(), unsetSecretEnv) {
-				t.Errorf("the refusal does not name %s and the reference: %v", c.field, err)
-			}
+			requireNamesNotValue(t, err.Error(), c.field, unsetVariable(unsetSecretEnv))
 		})
 		// Unchanged: the node runs the same reference, broken on disk, and a
 		// generation that leaves it as it is is applied with a warning naming
@@ -132,10 +130,10 @@ func TestEverySecretAStartReadsIsReadByALiveGeneration(t *testing.T) {
 			if err != nil {
 				t.Fatalf("a generation that leaves %s as the node runs it was refused: %v", c.field, err)
 			}
-			if len(warnings) != 1 || !strings.Contains(warnings[0].Path+warnings[0].Msg, c.field) ||
-				!strings.Contains(warnings[0].Msg, unsetSecretEnv) {
-				t.Errorf("want one warning naming %s and the reference, got %+v", c.field, warnings)
+			if len(warnings) != 1 {
+				t.Fatalf("want one warning naming %s, got %+v", c.field, warnings)
 			}
+			requireNamesNotValue(t, warnings[0].Path+": "+warnings[0].Msg, c.field, unsetVariable(unsetSecretEnv))
 		})
 	}
 }

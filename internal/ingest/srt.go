@@ -2,11 +2,13 @@ package ingest
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -126,8 +128,9 @@ const (
 	RefusedEncryption = "encryption"
 
 	// RefusedPeer is a peer the input's source allowlist does not name. On UDP
-	// an allowlist is a source-specific join the kernel filters; on an SRT
-	// listener it is this comparison.
+	// and RTP an allowlist filters at the read, on unicast and multicast (IPv4
+	// entries; udp.go), and on a group it is also the source-specific join; at
+	// the SRT door it is this comparison.
 	RefusedPeer = "peer"
 
 	// RefusedRepublish is a second connection for a route that already has one,
@@ -198,9 +201,12 @@ var (
 	errAlreadyBound   = errors.New("ingest: this input already has a connection")
 )
 
-// errNoSRTDoor is a listener-mode input on a node whose document declares no
-// listeners.srt. The loader cannot refuse it — checkIngestDoors judges the door
-// block and this is a channel's input — so it is a refusal at dial, named.
+// errNoSRTDoor is a listener-mode input on a node that bound no srt door. The
+// loader refuses a document that declares such an input and no listeners.srt,
+// and a running node refuses a generation that adds one behind a door it did
+// not bind (internal/config's checkRouting and InputsBehindAnUnboundDoor, #776),
+// so no document reaches here. It is the floor under them, for a channel built
+// some other way: a refusal at dial, named.
 var errNoSRTDoor = errors.New(
 	"ingest: this node binds no srt listener, so a listener-mode input can never be reached")
 
@@ -231,11 +237,17 @@ func (r SRTRoute) String() string { return r.Channel + "/" + r.Input }
 // length check, a scan for control characters, then one split.
 //
 // Control characters are refused rather than stripped, and that is the rule
-// worth stating. This string reaches a log line, a SourceEvent detail and
-// /api/streams; a newline in it is a forged log record and a NUL is a truncated
-// one, and sanitising would mean two ids that differ only in an escape becoming
-// one route. Refusing keeps the routing key and the rendered key the same
-// string.
+// worth stating. A route this accepts is the routing key, and once a channel
+// declares it, it reaches a log line, a SourceEvent detail and /api/streams; a
+// newline in it is a forged log record and a NUL is a truncated one, and
+// sanitising would mean two ids that differ only in an escape becoming one
+// route. Refusing keeps the routing key and the rendered key the same string.
+//
+// A refusal never quotes the streamid, and neither does the door (#734,
+// OPS-5). The string came from an unauthenticated peer and an encoder carries
+// credentials in it — MediaMTX's documented SRT syntax is
+// publish:<path>:<user>:<pass> — so a refused one is named by its declared
+// parts only (SRTDoor.declaredRoute), and these errors name the rule it broke.
 func parseStreamID(raw string) (SRTRoute, error) {
 	if raw == "" {
 		return SRTRoute{}, errStreamIDEmpty
@@ -282,12 +294,12 @@ func parseStreamID(raw string) (SRTRoute, error) {
 	// a resource begins with the marker exactly when the channel half does,
 	// because the marker carries no separator.
 	if strings.HasPrefix(resource, srtStreamIDPrefix) {
-		return SRTRoute{}, fmt.Errorf("%w: %q", errStreamIDAmbiguous, resource)
+		return SRTRoute{}, errStreamIDAmbiguous
 	}
 
 	channel, input, split := strings.Cut(resource, "/")
 	if !split || channel == "" || input == "" || strings.Contains(input, "/") {
-		return SRTRoute{}, fmt.Errorf("%w: %q", errStreamIDShape, resource)
+		return SRTRoute{}, errStreamIDShape
 	}
 	return SRTRoute{Channel: channel, Input: input}, nil
 }
@@ -523,6 +535,25 @@ func dialSRT(ctx context.Context, b *branch) (session, error) {
 		return nil, err
 	}
 
+	// The connection and its door hold are released on every way out but the
+	// one that hands them to the session, a panic included (#610 on SRT): the
+	// branch's guard recovers a panic further up, so nothing on the error path
+	// would run for one, and the open connection would make the door refuse the
+	// reconnecting encoder as a republish of a dead one.
+	started := false
+	var stop func() bool
+	defer func() {
+		if !started {
+			if stop != nil {
+				stop()
+			}
+			_ = taken.conn.Close()
+			if taken.held != nil {
+				taken.held.Close()
+			}
+		}
+	}()
+
 	// The latency the handshake settled on, which is the larger of the two
 	// ends' and so not necessarily the one this node configured (#272). Read
 	// once per connection because it is fixed for a connection's life.
@@ -533,8 +564,8 @@ func dialSRT(ctx context.Context, b *branch) (session, error) {
 	b.log.Info("the srt connection negotiated its latency", "peer", taken.peer,
 		"mode", b.input.Address.Mode, "latency", negotiated, "configured", configuredSRTLatency(b))
 
-	stop := context.AfterFunc(ctx, func() { _ = taken.conn.Close() })
-	return b.tsSession(&srtReader{
+	stop = context.AfterFunc(ctx, func() { _ = taken.conn.Close() })
+	sess, err := b.tsSession(&srtReader{
 		conn:     taken.conn,
 		peer:     taken.peer,
 		buffer:   make([]byte, srt.MAX_PAYLOAD_SIZE),
@@ -547,6 +578,8 @@ func dialSRT(ctx context.Context, b *branch) (session, error) {
 		header:   taken.header,
 		read:     taken.read,
 	})
+	started = err == nil
+	return sess, err
 }
 
 // srtConnection is one open connection as a dial hands it over: the connection,
@@ -1022,14 +1055,21 @@ type srtRegistration struct {
 	// queued or bound. Guarded by the door's mutex.
 	live *Connection
 
+	// session is the connection live holds, and admittedWith the
+	// CredentialDigest of the key it was admitted with: the input's own or the
+	// door's, or none. A generation that installs another key for the route
+	// ends it (CloseRotated, #781). The digest never leaves the process and is
+	// never logged. Guarded by the door's mutex, as live is.
+	session      srt.Conn
+	admittedWith [sha256.Size]byte
+
 	// allow is the input's source allowlist, as peer addresses. Empty admits
 	// any peer.
 	//
-	// On UDP the same field is a source-specific multicast join the kernel
-	// filters (udp.go), which is why checkAddresses refuses it on a unicast
-	// host: there, the field would be carried and silently filter nothing. Here
-	// it is a comparison this process makes, so it filters exactly what it
-	// says.
+	// On UDP and RTP the same field filters at the read, on unicast and
+	// multicast alike (udp.go, #826), and on a multicast group it is also the
+	// source-specific join. Here it is a comparison this process makes on the
+	// connection's peer address.
 	allow []string
 }
 
@@ -1168,6 +1208,21 @@ func (d *SRTDoor) admit(request srt.ConnRequest, answered *bool) {
 		return
 	}
 
+	// Released on every way out but the hand-over to a route, a panic included
+	// (#453 on SRT): serveOne's guard answers an unanswered request, but the
+	// slot and, once Accept has run, the connection are only this function's to
+	// release. A door of N connections would else be closed by N panics.
+	var conn srt.Conn
+	handedOver := false
+	defer func() {
+		if !handedOver {
+			if conn != nil {
+				_ = conn.Close()
+			}
+			held.Close()
+		}
+	}()
+
 	route, err := d.parse(request.StreamId())
 	if err != nil {
 		held.Close()
@@ -1178,14 +1233,15 @@ func (d *SRTDoor) admit(request srt.ConnRequest, answered *bool) {
 	registration, reason, err := d.lookup(route, peer, request.IsEncrypted())
 	if err != nil {
 		held.Close()
-		d.refuseCounted(request, answered, rejectionFor(reason), peer, route.String(), reason, err)
+		d.refuseCounted(request, answered, rejectionFor(reason), peer, d.declaredRoute(route, reason), reason, err)
 		return
 	}
 
 	// The passphrase, for this connection and from the input's own key if it
 	// declared one. It is set after the streamid has said which input this is
 	// for, which is why it cannot be a field of the listener's config.
-	if passphrase := d.keyFor(route); len(passphrase) > 0 {
+	passphrase := d.keyFor(route)
+	if len(passphrase) > 0 {
 		if err := request.SetPassphrase(string(passphrase)); err != nil {
 			held.Close()
 			// The error is the library's report that the key did not work. It
@@ -1199,13 +1255,14 @@ func (d *SRTDoor) admit(request srt.ConnRequest, answered *bool) {
 	}
 
 	*answered = true
-	conn, err := request.Accept()
+	accepted, err := request.Accept()
 	if err != nil {
 		held.Close()
 		d.log.Warn("an srt connection this door admitted could not be established",
 			"peer", peer, "route", route.String(), "error", err)
 		return
 	}
+	conn = accepted
 
 	// The registration lookup returned may have been dropped since: the lock was
 	// released for Accept, and a channel stopping in between deletes its route
@@ -1220,14 +1277,20 @@ func (d *SRTDoor) admit(request srt.ConnRequest, answered *bool) {
 	routed := false
 	var cause error
 	if current {
-		registration.live = held
+		registration.live, registration.session = held, conn
+		registration.admittedWith = CredentialDigest(passphrase)
 		select {
 		case registration.arriving <- srtConnection{conn: conn, peer: peer, held: held,
 			header: d.options.ReadHeaderTimeout, read: d.options.ReadTimeout}:
 			routed = true
+			handedOver = true
 		default:
 		}
 	} else {
+		// The straddle (#730 D7, accepted): an Accept that spans a takeover
+		// lands here, closed under `stopped` although a successor already
+		// waits. The window is about 2 ms, the length of Accept, and the cost
+		// is one redialDelay: the encoder redials onto the successor.
 		// What lookup would have said a moment later, asked under the same
 		// lock lookup asks it under: a channel that stopped is `stopped`, and
 		// one a reload removed is `channel`, `input` or `transport`.
@@ -1311,16 +1374,18 @@ func (d *SRTDoor) lookup(route SRTRoute, peer string, encrypted bool) (*srtRegis
 // that channel's inputs, then that input's transport — so one mistake earns one
 // message, which is the rule the loader's own checks are under.
 func (d *SRTDoor) undeclared(route SRTRoute) (string, error) {
+	// A route the document does not declare is the peer's string and not the
+	// operator's, so its error names the rule and not the route (#734, OPS-5).
 	if d.options.Declares == nil {
 		// A door that cannot read the document says the one thing it knows for
 		// certain: nothing is listening for this route now.
-		return RefusedStopped, fmt.Errorf("%w: %s", errChannelStopped, route)
+		return RefusedStopped, errChannelStopped
 	}
 	switch d.options.Declares(route.Channel, route.Input) {
 	case RouteUnknownChannel:
-		return RefusedChannel, fmt.Errorf("%w: %s", errUnknownChannel, route.Channel)
+		return RefusedChannel, errUnknownChannel
 	case RouteUnknownInput:
-		return RefusedInput, fmt.Errorf("%w: %s on channel %s", errUnknownInput, route.Input, route.Channel)
+		return RefusedInput, errUnknownInput
 	case RouteNotSRT:
 		return RefusedTransport, fmt.Errorf("%w: %s", errNotSRTInput, route)
 	case RouteDeclaredSRT:
@@ -1329,7 +1394,98 @@ func (d *SRTDoor) undeclared(route SRTRoute) (string, error) {
 	// An unnamed RouteDeclaration is a programming error in the composition
 	// root, and refusing is the only safe answer: the alternative is admitting
 	// a connection on a verdict nothing in this file understands.
-	return RefusedStopped, fmt.Errorf("%w: %s", errChannelStopped, route)
+	return RefusedStopped, errChannelStopped
+}
+
+// The placeholders a log line names an undeclared route by (#734, OPS-5).
+const (
+	undeclaredRoute = "(not a declared route)"
+	undeclaredInput = "(not a declared input)"
+)
+
+// declaredRoute is a refused route as a log line may name it: by the parts the
+// document declares and by nothing else the peer chose (#734, OPS-5). The
+// route itself when it is declared, "<channel>/(not a declared input)" under a
+// declared channel, and "(not a declared route)" otherwise. reason is the one
+// lookup refused it under, which already says which of the three it is; a
+// stopped route is asked of the document again, because a door that cannot
+// read the document refuses an undeclared route under that reason too.
+func (d *SRTDoor) declaredRoute(route SRTRoute, reason string) string {
+	switch reason {
+	case RefusedChannel:
+		return undeclaredRoute
+	case RefusedInput:
+		return route.Channel + "/" + undeclaredInput
+	case RefusedStopped:
+		if d.options.Declares == nil || d.options.Declares(route.Channel, route.Input) != RouteDeclaredSRT {
+			return undeclaredRoute
+		}
+	}
+	return route.String()
+}
+
+// Rotated is each route keys declares whose live session was admitted with a
+// key other than the one keys holds for it, sorted: the sessions CloseRotated
+// ends once keys is installed (#781). keys is a generation's per-input keys, as
+// the composition root resolved them; a route with none in it is admitted with
+// the door's key, which only a restart changes, and is not named.
+func (d *SRTDoor) Rotated(keys map[SRTRoute][]byte) []SRTRoute {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var rotated []SRTRoute
+	for route, key := range keys {
+		if registration, held := d.routes[route]; held && len(key) > 0 && registration.rotated(key) {
+			rotated = append(rotated, route)
+		}
+	}
+	slices.SortFunc(rotated, func(a, b SRTRoute) int { return strings.Compare(a.String(), b.String()) })
+	return rotated
+}
+
+// CloseRotated ends every live session admitted with a key other than the one
+// its route is admitted with now (keyFor): the decision on #750 item 2, that a
+// key rotated live ends the sessions using the old one. The encoder reconnects
+// with the new key at its next dial. A session whose key did not change is
+// untouched.
+//
+// It does not block, because it runs inside a generation's install, before the
+// reconcile and outside its bound (#751): the routes are released under the
+// door's lock, so the next dial is not refused as a republish, and each
+// connection is closed on a goroutine of its own. Each session's reader then
+// fails its read and the branch redials, as for any lost connection.
+//
+// A cut session the branch has not taken yet, because it is waiting out its
+// redial delay, is drained from the route's queue as well: the queue holds one,
+// and the new key's dial would be refused behind it as a republish.
+func (d *SRTDoor) CloseRotated() {
+	var cut []srtConnection
+	d.mu.Lock()
+	for route, registration := range d.routes {
+		if registration.rotated(d.keyFor(route)) {
+			cut = append(cut, srtConnection{conn: registration.session, held: registration.live})
+			registration.live, registration.session = nil, nil
+			select {
+			case queued := <-registration.arriving:
+				cut = append(cut, queued)
+			default:
+			}
+		}
+	}
+	d.mu.Unlock()
+	for _, session := range cut {
+		go func() {
+			_ = session.conn.Close()
+			if session.held != nil {
+				session.held.Close()
+			}
+		}()
+	}
+}
+
+// rotated is whether this registration's live session was admitted with a key
+// other than key. The caller holds the door's mutex.
+func (r *srtRegistration) rotated(key []byte) bool {
+	return r.live != nil && r.live.open() && !credentialMatches(r.admittedWith, CredentialDigest(key))
 }
 
 // keyFor is the passphrase one route's connections must present: the input's
@@ -1372,7 +1528,10 @@ func (d *SRTDoor) register(
 			// Two inputs on one route. checkTrackNames refuses two inputs on one
 			// track name for the same shape of reason; this one the loader
 			// cannot see, because the route is derived from the channel's name
-			// and a second channel of the same name is not a document.
+			// and a second channel of the same name is not a document. It is
+			// never a restarted channel's predecessor: the hub never starts a
+			// source beside its predecessor's live run, which internal/hub's
+			// TestASourceNeverStartsBesideItsPredecessorsLiveRun holds (#791).
 			return nil, fmt.Errorf("ingest: the srt route %s is already registered", route)
 		}
 		// An owner that has ended is a restarted channel's predecessor on its

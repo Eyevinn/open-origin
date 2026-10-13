@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/demux"
 	"github.com/Eyevinn/fluxpackr/internal/loss"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -170,6 +171,34 @@ type arbiter struct {
 	// and under a zero hysteresis it is believed back on its very first one.
 	lost map[string]bool
 
+	// video is each leg's declared video tracks, and returning is set while a
+	// preferred switch-back has been decided but not yet made (#825, #718 item
+	// 2's option b): the actives are believed back, and the standby keeps the
+	// channel until an active delivers a unit that opens it. A unit opens it
+	// when it is a random-access unit on one of that active's declared video
+	// tracks — the first such unit to arrive, on whichever video track carries
+	// it; a group whose actives declare no video track has nothing to wait for
+	// and switches back at once. The switch is then made on that unit, inside
+	// saw, so the unit is forwarded from the returning leg carrying the sets it
+	// owes (#605/#651) and is the first the channel hears from it.
+	//
+	// returning is re-derived on every evaluation rather than latched: an
+	// active that dies or stops qualifying before its unit arrives — its
+	// verdict goes down, or the run it was believed on breaks — clears it, the
+	// standby keeps the channel, and the return has to be believed afresh. A
+	// failover clears it too, and stays immediate — the leg it leaves is gone,
+	// so there is nothing to wait on.
+	// A CMAF-Ingest leg's fragments open on an IDR and every unit of one shares
+	// its arrival, so a return believed on a fragment's first unit is made on
+	// that unit, and one believed between fragments on the next one's.
+	video     map[string]map[api.TrackID]bool
+	returning bool
+
+	// back is whether the last switch was a switch-back made on an opening
+	// unit, which a leg it hands the channel to continues from that unit rather
+	// than from the trunk's last DTS (continuity, #763).
+	back bool
+
 	thresholds loss.Policy
 	switchBack string
 	clock      timing.Scheduler
@@ -187,8 +216,17 @@ type arbiter struct {
 // fluxpackr_input_active is absent rather than pinned at 1.
 func newArbiter(o CompositeOptions, events chan<- api.SourceEvent, log *slog.Logger) *arbiter {
 	var actives, standbys, order []string
+	video := map[string]map[api.TrackID]bool{}
 	for _, input := range o.Inputs {
 		order = append(order, input.Name)
+		for _, track := range input.Tracks {
+			if track.Kind == demux.KindVideo {
+				if video[input.Name] == nil {
+					video[input.Name] = map[api.TrackID]bool{}
+				}
+				video[input.Name][track.ID] = true
+			}
+		}
 		if input.Standby {
 			standbys = append(standbys, input.Name)
 			continue
@@ -209,6 +247,7 @@ func newArbiter(o CompositeOptions, events chan<- api.SourceEvent, log *slog.Log
 		delivered:  make(map[string]bool, len(order)),
 		firstUnit:  make(map[string]time.Time, len(order)),
 		lost:       make(map[string]bool, len(order)),
+		video:      video,
 		opened:     opened,
 		thresholds: o.Redundancy.Loss,
 		order:      order,
@@ -228,6 +267,30 @@ func newArbiter(o CompositeOptions, events chan<- api.SourceEvent, log *slog.Log
 	return a
 }
 
+// window is how far back continuity holds what a leg discarded and remembers
+// the trunk's DTS (#920): the longer of the loss timeout and the silence
+// threshold, and one silence threshold more. 5 s on a 2 s grid at the
+// defaults, and 10 s with a segment-granular door, whose threshold is the
+// longer (5 s against 4 s).
+//
+// The longer of the two is the span a leg can go without delivering before
+// this arbiter reads it as down: starvation needs the silence threshold as
+// well as the loss timeout, and an active that never delivered is failed over
+// a loss timeout after the standby's first unit. The silence threshold more is
+// for a standby ahead of the active: its copy of the channel's last unit
+// arrived before the active's did, so it is that much older at the switch, and
+// without the term a failover on silence with the standby a step ahead lets it
+// go and loses every instant up to the switch
+// (TestAFailoverOnSilenceContinuesEveryInstantOnce).
+//
+// The hysteresis Decide holds a verdict for after a leg's last transition is
+// not a term (D4.8 on #955): a switch it delays past the window forwards the
+// standby as it comes, re-anchored downstream as before #920.
+func (a *arbiter) window() time.Duration {
+	p := a.thresholds
+	return max(p.LossTimeout, p.Silence) + max(p.Silence, 0)
+}
+
 // claims reports whether this leg's units are the ones being forwarded.
 func (a *arbiter) claims(name string) bool {
 	if a.onStandby != "" {
@@ -241,14 +304,18 @@ func (a *arbiter) claims(name string) bool {
 	return false
 }
 
-// saw folds one unit in and reports whether it may be forwarded, and whether it
-// is the leg's first claimed unit since a switch took the channel away from it.
+// saw folds one unit in and reports whether it may be forwarded, whether it is
+// the leg's first claimed unit since a switch took the channel away from it,
+// and, on that unit, whether the switch that gave the channel back was a
+// switch-back made on an opening unit (returning).
 //
 // The claim is read *after* the verdict, which is the one ordering that makes a
 // switch lossless: the unit that arrives on the standby at the instant the
 // arbiter moves is forwarded rather than discarded, so the trunk sees the two
-// legs' media meet with nothing in between.
-func (a *arbiter) saw(name string, at time.Time) (claimed, regained bool) {
+// legs' media meet with nothing in between. It is also what lets a switch-back
+// be made on the returning leg's opening unit itself (returning).
+func (a *arbiter) saw(name string, unit api.MediaUnit) (claimed, regained, back bool) {
+	at := unit.ArrivalTS
 	a.mu.Lock()
 	if d := a.legs[name]; d != nil {
 		if !a.delivered[name] {
@@ -261,16 +328,21 @@ func (a *arbiter) saw(name string, at time.Time) (claimed, regained bool) {
 		}
 		d.Saw(name, at)
 	}
-	moved := a.reassess()
+	opener := ""
+	if unit.RandomAccess && a.video[name][unit.TrackID] {
+		opener = name
+	}
+	moved := a.reassess(opener)
 	claimed = a.claims(name)
 	regained = claimed && a.lost[name]
 	if regained {
 		delete(a.lost, name)
 	}
+	back = regained && a.back
 	a.mu.Unlock()
 
 	a.announce(moved)
-	return claimed, regained
+	return claimed, regained, back
 }
 
 // observed folds one leg's transport event in.
@@ -284,7 +356,7 @@ func (a *arbiter) observed(name string, event api.SourceEvent) {
 	if d := a.legs[name]; d != nil {
 		d.Observe(event)
 	}
-	moved := a.reassess()
+	moved := a.reassess("")
 	a.mu.Unlock()
 
 	a.announce(moved)
@@ -299,14 +371,15 @@ type switchover struct {
 }
 
 // reassess advances every leg's edge, re-decides every leg, and returns the one
-// switch it concluded, or nil.
+// switch it concluded, or nil. opener is the leg whose unit this evaluation
+// rides when that unit may open a switch-back (returning), and empty otherwise.
 //
 // Every leg's edge and not only the arriving one: where nothing is arriving on
 // a leg there is no neighbour to measure it against, so the injected clock is
 // the only edge left — internal/loss's absolute clause, which is what makes the
 // starvation verdict reachable on a leg that has gone silent without its socket
 // closing.
-func (a *arbiter) reassess() *switchover {
+func (a *arbiter) reassess(opener string) *switchover {
 	now := a.clock.Now()
 	for name, d := range a.legs {
 		d.Advance(now)
@@ -341,6 +414,7 @@ func (a *arbiter) reassess() *switchover {
 		return nil
 	}
 
+	a.returning = false
 	if a.down(a.onStandby) {
 		// The standby itself has gone. Returning to a healthy active is a
 		// failover and not a switch-back, so the policy does not gate it: the
@@ -359,8 +433,28 @@ func (a *arbiter) reassess() *switchover {
 		// a second threshold: coming back needs a run of real media sustained
 		// for the hysteresis window *and* the window's spacing from the last
 		// transition, so an outside observer times the return at max(the run,
-		// the spacing) exactly as a fill's recovery is timed.
-		return a.moveTo(a.onStandby, a.actives[0], now)
+		// the spacing) exactly as a fill's recovery is timed. The switch itself
+		// waits for an active's opening unit (returning), and only while the
+		// run the return was believed on is unbroken: an active that lost its
+		// socket or went quiet since has stopped qualifying, and a verdict held
+		// up by the hysteresis spacing does not make it qualify again.
+		waits := slices.ContainsFunc(a.actives, func(name string) bool { return len(a.video[name]) > 0 })
+		if !waits {
+			return a.moveTo(a.onStandby, a.actives[0], now)
+		}
+		broken := slices.ContainsFunc(a.actives, func(name string) bool {
+			d := a.legs[name]
+			return !d.Sustained(name, d.Edge())
+		})
+		if broken {
+			return nil
+		}
+		if slices.Contains(a.actives, opener) {
+			moved := a.moveTo(a.onStandby, a.actives[0], now)
+			a.back = true
+			return moved
+		}
+		a.returning = true
 	}
 	return nil
 }
@@ -392,6 +486,7 @@ func (a *arbiter) firstHealthy(names []string) string {
 
 // moveTo records the switch and snapshots what every leg's gauge now reads.
 func (a *arbiter) moveTo(from, to string, at time.Time) *switchover {
+	a.back = false
 	var claimed []string
 	for _, name := range a.order {
 		if a.claims(name) {

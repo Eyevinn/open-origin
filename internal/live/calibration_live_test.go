@@ -449,7 +449,10 @@ func (r *calibrationRun) reportDroppedUnits() {
 	}
 	total, channels := 0.0, 0
 	for name, value := range ParseMetrics(body) {
-		if strings.HasPrefix(name, "fluxpackr_dropped_units_total{") && value > 0 {
+		// The ingest edge only: a stage edge has a series per track (#768),
+		// and this counts channels.
+		if strings.HasPrefix(name, "fluxpackr_dropped_units_total{") &&
+			strings.Contains(name, `edge="ingest-demux"`) && value > 0 {
 			total += value
 			channels++
 		}

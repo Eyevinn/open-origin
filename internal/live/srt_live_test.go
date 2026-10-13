@@ -39,12 +39,12 @@ import (
 func TestASRTListenerModeInputServesAChannelAndADisconnectFillsItAheadOfStarvation(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "srt")
-	h.expectsFillerReturnDiscards("the feed reconnects after the disconnect into positions the fill wrote: 86 to 125 units " +
+	h.expectsFillerReturnDiscards(anyAmount, "the feed reconnects after the disconnect into positions the fill wrote: 86 to 125 units "+
 		"in the run that first counted it")
-	h.expectsTruncationDiscards("the reconnected feed's IDR can land inside the position the old session left open: 50 " +
+	h.expectsTruncationDiscards(anyAmount, "the reconnected feed's IDR can land inside the position the old session left open: 50 "+
 		"units in the run that first counted it")
-	h.expectsReanchorDiscards("the feed that reconnects after the disconnect is re-anchored, and the units of the new " +
-		"session that no Interval can place, ahead of its first IDR or below its boundary, are " +
+	h.expectsReanchorDiscards(anyAmount, "the feed that reconnects after the disconnect is re-anchored, and the units of the new "+
+		"session that no Interval can place, ahead of its first IDR or below its boundary, are "+
 		"discarded: 1 unit in the run that first counted it (#645)")
 
 	// The node is the side that binds, so the harness started it with no feed

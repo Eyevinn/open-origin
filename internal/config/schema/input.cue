@@ -82,10 +82,30 @@ package schema
 	// joins nothing, and host already names the address it receives on.
 	interface?: string
 
-	// allowSources is an optional SSM or ACL allowlist. Anyone on the segment can
-	// inject into a multicast group, so a source that can be named should be.
-	// Each entry is a source-specific join, so it is an exact address with no
-	// port, and the loader refuses any other (checkAddresses, #513).
+	// allowSources is an optional source allowlist.
+	//
+	// On every host it is a comparison the read makes (#826): a datagram from
+	// an address the list does not name is dropped and counted as a drop on the
+	// ingest-demux edge. The socket is IPv4, so each entry is an exact IPv4
+	// address; on a unicast host with or without a port the comparison
+	// ignores, parsed as an SRT listener's are. The loader refuses an IPv6
+	// address, a prefix or a host name (checkAddresses). Without it, anyone who can reach a unicast port feeds
+	// the channel, and the node warns at startup and on a reload when that port
+	// is off loopback.
+	//
+	// On a multicast group it is also the source-specific join (SSM): the
+	// kernel filters senders on the group. Anyone on the segment can inject
+	// into a group, so a source that can be named should be. Each entry is a
+	// join, so it is an exact address with no port, and the loader refuses any
+	// other (checkAddresses, #513). The read's comparison still applies there,
+	// because the group's port is bound on every interface and a unicast
+	// datagram to the host on that port arrives past the join.
+	//
+	// Either way it stops a mistaken or scanning sender, not a spoofing one: a
+	// datagram's source address is whatever its sender wrote, so a sender who
+	// knows the encoder's address passes. Nor does it stop a flood: the kernel
+	// queues a datagram in the input's one receive buffer before the read
+	// filters it, so a flooding sender can starve the encoder's datagrams.
 	allowSources?: [...string]
 } | {
 	// SRT (ING-4). The only transport with two directions, which is why mode is
@@ -152,13 +172,11 @@ package schema
 	// rather than leaving to be discovered.
 	//
 	// On a multicast group it is a source-specific join and the *kernel*
-	// filters senders, which is why the loader refuses it there on a unicast
-	// host: the field would be carried and would silently filter nothing. On
-	// an SRT listener there is no join to make — the door is one UDP socket
-	// the node binds — so it is a comparison *this process* makes in the
-	// accept path, before a connection is admitted and before a payload byte
-	// is read. It therefore filters exactly what it says on any host, which is
-	// why the loader's multicast rule does not run for this transport.
+	// filters senders; on a unicast udp or rtp host it is a comparison the
+	// read makes per datagram. On an SRT listener there is no join to make —
+	// the door is one UDP socket the node binds — so it is a comparison *this
+	// process* makes in the accept path, before a connection is admitted and
+	// before a payload byte is read.
 	//
 	// Its entries are exact addresses; no prefixes. Each is an IP address,
 	// with or without a port and IPv6 bracketed or not, and the accept path
@@ -191,6 +209,17 @@ package schema
 	// Absent takes listeners.rtmp.streamKeyRef, the door-wide key, and the
 	// loader refuses an input with neither (checkChannels): a publish no key
 	// could ever match is a channel nothing can feed.
+	//
+	// The pair, app and key, routes a publish to one input, so two inputs that
+	// share an app need keys of their own (#733). The door sends a publish to
+	// the first input holding its pair and never reaches the second, so two
+	// such inputs are refused: at load when their keys are read from one
+	// reference (both on the door-wide key, or one #SecretRef written twice).
+	// Two references that hold one value are refused by a start, and by a
+	// reload, a transaction or a dry run whose edit makes the pair; one that
+	// comes from values rotated behind unchanged references is applied with a
+	// warning that the next start will refuse it. Give each its own app or its
+	// own streamKeyRef.
 	streamKeyRef?: #SecretRef
 
 	// republish is what happens when a second publisher arrives with the same

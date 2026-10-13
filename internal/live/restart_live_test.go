@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 )
 
 // This file's one scenario stops and restarts the shared feed process — the
@@ -33,14 +35,13 @@ const ladderSegmentDuration = 2 * time.Second
 func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "ladder")
-	h.expectsFillerReturnDiscards("the restart goes to filler, and the restarted encoder's media for the filled positions is " +
+	h.expectsFillerReturnDiscards(boundedByEvents, "the restart goes to filler, and the restarted encoder's media for the filled positions is "+
 		"dropped: 256 to 269 units in the run that first counted it")
-	h.expectsReanchorDiscards("the restart is re-anchored, and the units of the new session that no Interval can place, " +
-		"ahead of its first IDR or below its boundary, are discarded: 1 unit in the run that first " +
+	h.expectsReanchorDiscards(boundedByEvents, "the restart is re-anchored, and the units of the new session that no Interval can place, "+
+		"ahead of its first IDR or below its boundary, are discarded: 1 unit in the run that first "+
 		"counted it (#645)")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
-	key := `fluxpackr_reanchors_total{channel="ladder"}`
-	before, ok, raw, err := h.metric(key)
+	before, ok, raw, err := h.reanchors("ladder")
 	if err != nil || !ok {
 		t.Fatalf("reanchor baseline: present=%t err=%v\n%s", ok, err, raw)
 	}
@@ -84,10 +85,20 @@ func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 	// and is measured there; the bound waitForFillerState carries is slack.
 	fillerAt, fillerOpened := waitForFillerState(t, h)
 	h.restartFeed()
+	timelineBefore := reanchorsFor(ParseMetrics([]byte(raw)), "ladder", timing.CauseTimeline)
+	var restarted string
 	h.WaitFor(30*time.Second, "exactly one re-anchor after encoder restart", func() (bool, string, error) {
-		value, present, body, err := h.metric(key)
+		value, present, body, err := h.reanchors("ladder")
+		restarted = body
 		return present && value == before+1, fmt.Sprintf("want=%.0f got=%.0f present=%t\n%s", before+1, value, present, body), err
 	})
+	// Counted as what it is (#759, #814): the restarted encoder came back on a
+	// UDP door's new session, the one after a lost one, and on a timeline of its
+	// own. That is a timeline break and not a rebind, which is a session back
+	// on the timeline the lost one was on.
+	if got := reanchorsFor(ParseMetrics([]byte(restarted)), "ladder", timing.CauseTimeline) - timelineBefore; got != 1 {
+		t.Errorf("the encoder restart moved cause=%q by %.0f, want 1:\n%s", timing.CauseTimeline, got, restarted)
+	}
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 	// The bytes either side of the re-anchor, read here rather than at the end
 	// of the scenario because the position the Interval died inside is twenty

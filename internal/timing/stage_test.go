@@ -658,34 +658,27 @@ type recordingReporter struct {
 		track api.TrackID
 		seg   int64
 	}
-	clockSkew    map[api.TrackID]time.Duration
-	skewPPM      map[api.TrackID]float64
-	skewRestarts map[api.TrackID]int
-	avDrift      time.Duration
+	clockSkew map[api.TrackID]time.Duration
+	avDrift   time.Duration
 
-	// skewSeries is every value the seconds gauge took, in order, where
-	// clockSkew holds only the last. A scrape reads the last, which is what
-	// makes the series the thing to assert against: what #182 turned on is how
-	// far two scrapes of it can differ on a feed whose clock is not moving.
-	skewSeries []time.Duration
-
-	// skewPPMSeries is every slope published, in order, where skewPPM holds
-	// only the last. The first one a window closes is not like the ones after
-	// it — see TestTwoSamplesOfTheSecondsGaugeAreNotASlope — so a test that
-	// reads only the last cannot say so.
-	skewPPMSeries []float64
-
-	// dropped is every count Dropped was handed, per edge (#645).
-	dropped map[string]int
+	// dropped is every count Dropped was handed, per edge (#645), and
+	// droppedTracks the same per track (#768).
+	dropped       map[string]int
+	droppedTracks map[string]map[api.TrackID]int
 }
 
 var _ Reporter = (*recordingReporter)(nil)
 
-func (r *recordingReporter) Dropped(edge string, n int) {
+func (r *recordingReporter) DroppedOn(edge string, track api.TrackID, n int) {
 	if r.dropped == nil {
 		r.dropped = map[string]int{}
+		r.droppedTracks = map[string]map[api.TrackID]int{}
 	}
 	r.dropped[edge] += n
+	if r.droppedTracks[edge] == nil {
+		r.droppedTracks[edge] = map[api.TrackID]int{}
+	}
+	r.droppedTracks[edge][track] += n
 }
 
 func (r *recordingReporter) PTSImplausible(track api.TrackID, seg int64) {
@@ -707,22 +700,6 @@ func (r *recordingReporter) IngestClockSkew(track api.TrackID, skew time.Duratio
 		r.clockSkew = map[api.TrackID]time.Duration{}
 	}
 	r.clockSkew[track] = skew
-	r.skewSeries = append(r.skewSeries, skew)
-}
-
-func (r *recordingReporter) IngestClockSkewPPM(track api.TrackID, ppm float64) {
-	if r.skewPPM == nil {
-		r.skewPPM = map[api.TrackID]float64{}
-	}
-	r.skewPPM[track] = ppm
-	r.skewPPMSeries = append(r.skewPPMSeries, ppm)
-}
-
-func (r *recordingReporter) SkewWindowRestarted(track api.TrackID) {
-	if r.skewRestarts == nil {
-		r.skewRestarts = map[api.TrackID]int{}
-	}
-	r.skewRestarts[track]++
 }
 
 func (r *recordingReporter) AVDrift(drift time.Duration) { r.avDrift = drift }

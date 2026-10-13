@@ -38,7 +38,18 @@ Follow one video frame:
 
 1. **`internal/ingest`** owns the wire. `composite.go`'s `branch` is the `api.IngestSource` for all
    five transports (`udp.go`, `rtp.go`, `srt.go`, `ertmp.go`, `cmafingest.go`), merges N inputs into
-   one stream, and `reorder.go` is the jitter window. Every byte is treated as hostile.
+   one stream, and `reorder.go` is the jitter window. Every byte is treated as hostile. A door
+   that keeps a routing table (eRTMP, SRT, CMAF-Ingest) keeps four clauses, so that a restarted
+   channel's successor takes its route over: the context that registered an entry reuses it, an
+   entry whose owner has ended is taken over, an entry whose owner is still live is refused, and
+   cleanup removes only its own entry. CMAF-Ingest is exempt from the first, since its route lives
+   for one session and the rebinding mark covers the gap (#232). The clauses are one table in
+   `routetakeover_test.go`, `TestTheRouteTakeoverClausesHoldOnEveryDoor`, run on each door through
+   a `routeTable` adapter; a new door with a routing table adds an adapter there. Across a
+   restart the successor takes the entry over, but not the connection: the stop lets the door's
+   encoder go, and `internal/live`'s
+   `TestARestartedChannelAdmitsItsReconnectingEncoderOnEveryTransport` holds the return end to end
+   (#792).
 2. **`internal/demux`** owns what the bytes mean: PAT/PMT (`psi/`), PES reassembly (`pes/`),
    access-unit and parameter-set parsing (`es/`). It *detects* discontinuities; the *response* lives
    downstream.
@@ -301,6 +312,7 @@ states both numbers. The rest are recorded here because nothing in the build fai
 | `dash-mpd` | v0.17.0 | MPD rendering |
 | `hls-m3u8` | v0.6.5 | playlist rendering |
 | `gots` | v3.0.1 | TS demux |
+| fluxpackr workflow plugin | 1.1.0 | the `/fluxpackr:*` Claude Code skills that plan, build and review work here; private repository `Wkkkkk/fluxpackr-workflow`, installed as its README says |
 
 **The Go row is a floor and an observation, not a pin.** Under the default `GOTOOLCHAIN=auto` Go
 runs a newer *installed* toolchain as-is, so the toolchain a `make check` ran under is a property of
@@ -376,7 +388,8 @@ holds each committed `testdata/*.ts` capture to a row that names it.
 value measures nothing the day the value's default moves, and reads its own silence as its finding
 being fixed: a lane that filtered for `"policy":"short"` stopped selecting any row when the default
 moved to `pad`. Select on the kind of thing — every `segment.concealed` row, whatever covered it —
-and assert the policy separately if the policy is the subject.
+and assert the policy separately if the policy is the subject. The same holds for a quiet-counter
+lane: it names which counter must move, never "any of N moved" (#223).
 
 **A rate-limited announcer gets a scripted-clock test** (*review*). Any line, metric or alarm that
 suppresses repeats owes a test that advances a `timing.ScriptedClock` across the suppression window
@@ -860,6 +873,19 @@ this Configuration has produced, read off the log rather than the store, so a re
 advertises the width the bytes support and a minted one starts at the live edge; a node that has
 *not* restarted advertises the depth its operator configured.
 
+**A source that returns late on its own timeline is one discontinuity when its session was lost.** A
+relay or gateway that buffers through an outage and then sends on, late, on a new SRT, UDP or RTP
+session is re-anchored at the return (§8.14): the outage's positions, then one
+`EXT-X-DISCONTINUITY` (no DASH Period: a re-anchor stays inside the Configuration's Period) at the
+return, then every position full with the programme continuing from where it stopped. A return
+within one session, which nothing stamps (a UDP or RTP sender that goes silent without its session
+being lost, an Enhanced RTMP or arrival-anchored CMAF-Ingest session that stalls), is placed on the
+anchor it had left for as long as it stays late: each 2 s position holds about 0.9 s of picture and
+0.6 s of sound and is padded out with a held frame and silence, and about half of those positions
+are listed `EXT-X-GAP` (which an HLS player skips and a `$Number$` DASH client fetches). Nothing
+re-anchors it until the channel re-anchors for another reason or restarts (ADR-0008's 2026-10-12
+addendum removed the offset bound that once did, about 36 s later).
+
 ### 8.11 Which of these are single-node facts
 
 Sections 8.8 to 8.10 describe the **standalone** profile from HA-1: no database, a RAM ring and
@@ -909,9 +935,7 @@ a unit for a position already settled` — and the retired encode's is published
 There are two guards on that, and they act at different moments. The margin itself is not
 symmetric: ADR-0002's snap rounds an anchor *down*, so the extra segment explains a unit sitting
 **behind** its own arrival and can never put one ahead; ahead of its arrival a unit gets
-`DriftTolerance` and no segment with it. The one forward excursion the stage can name keeps the full
-margin: a clock the estimator has measured past `maxCorrectablePPM` runs ahead of its own arrival by
-design.
+`DriftTolerance` and no segment with it.
 
 The second guard is the stage stating the same rule from the second side, and it is the one that
 catches a tail arriving *inside* the tolerance as well. A unit that **continues the timeline the
@@ -983,12 +1007,16 @@ encoder for a zero-latency one needs no Configuration boundary and no clamp.
 **The tfdt anchor.** Units are placed by **decode** time (`placedBy`, `internal/timing/stage.go`),
 because a fragment decodes over its own position whatever offsets the encoder chose. Composition
 offsets are then **normalised** to the opening IDR's (`normOf`), so the IDR presents at d·N and the
-output has the same shape as every other anchor; decode times stay verbatim. The switch is
+output has the same shape as every other anchor; the packager keeps decode times verbatim (the door
+has already moved audio by its `elst`, below). The switch is
 `packager.Options.InheritedTimeline`, from the declaration, because a follower's `api.TimingAnchor`
 does not say which constructor made it (HA-4). Only video moves, as the encoder's own `elst` would
 move it; an encoder with a positive IDR offset and no `elst` has its video shown that much earlier
 against its audio, which was accepted, and the door logs it once per track (`undisplacedOffset`,
-`internal/ingest/cmafingest.go`).
+`internal/ingest/cmafingest.go`). On the arrival anchor, which snaps the IDR's PTS, the door applies
+that `elst` itself: video DTS and PTS move earlier by its `media_time` (#739). An audio `elst`, which
+skips an AAC encoder's priming frame, the door applies on both anchors, since nothing downstream
+normalises audio (#828).
 
 **The join.** A muxer interleaves by decode time, so at a join a reordered feed's first video
 reaches the sink before its first audio, and a tick in that window would read the audio as dead air.
@@ -1062,8 +1090,81 @@ the units after it arrive as early or as late as the delivery rather than as the
 continuity break on a burst-delivered feed fails the anchor by the burst's lead, and so does every
 unit after it. Judged to the end of the run, that re-anchored a feed whose timeline never moved,
 and on audio it re-mapped the track seconds off its video. The arrival gap before a receiver's
-catch-up (#252) fails the anchor by the stall, and the first debounce of catch-up corroborates it.
+post-stall burst (#252) fails the anchor by the stall, and the first debounce of the burst
+corroborates it.
 Judged to the end of the run, that re-anchored twice in an input that never reconnected
-(`internal/timing/rebind_test.go`). The cost is stated rather than hidden: a UDP or RTP sender that
-goes silent without its socket failing, and returns late on its old timeline, is still one session
-and is placed as it was before #471.
+(`internal/timing/rebind_test.go`).
+
+**A return no session stamps.** A UDP or RTP sender that goes silent without its session being
+lost, or an Enhanced RTMP or arrival-anchored CMAF-Ingest session that stalls, returns late on its
+old timeline within one session, so nothing stamps it, and the stage does not tell it apart from a
+continuing source: its one-frame step reads as a continuation and it is placed on the anchor it
+left, every unit its whole lateness behind its arrival. Past the 2·`d` grace each position is
+completed short at its deadline and the tail that arrives after it is refused by the store (runbook
+A7), for as long as it stays late. #726 judged such a return on its arrivals and re-anchored it at
+the return, and #609's offset bound re-anchored it later (measured for a 6 s silence, 42 s later,
+with about 1050 units placed past the grace in between); both were removed (decided 2026-10-12,
+ADR-0008's addendum of that date), so nothing re-anchors it until the channel re-anchors for another
+reason or restarts, and this cost is accepted.
+
+### 8.15 An audio timeline that restarts alone: the re-map and its residue
+
+**The mechanism.** When a track with no GOP-start IDR (audio, always) has its own timeline move while
+the channel's does not, it cannot break the channel anchor (ADR-0002), so `reanchorTrack`
+(`internal/timing/stage.go`) gives it a map of its own onto the same grid, with no Interval (#233).
+The map is derived from the offset this Interval established for the track and not from its new
+arrivals, so the track is put back where it sat before its timeline moved. `settledDrift` takes the
+track's own offset (`intervalDrift`) first; a track that has placed nothing under the anchor in
+force yet takes instead the offset of the first video track, by name, that has one, which is where
+ADR-0002's snap put the whole Configuration.
+
+**The residue.** On a drifting clock that offset is no longer where the track would sit now: the
+channel's clock has run on since it was recorded, and so has the video's reading. So the re-mapped
+audio sits the clock's rate times the time since the anchor off its pictures, until the next channel
+re-anchor puts both tracks on one map again (#653): −150 ms fifty minutes into an Interval at
++50 ppm, ∓1.5 s at ±500 ppm (`TestAPerTrackAnchorOnADriftingClockCarriesTheClocksDrift`, negative is
+audio early). #653 moved the offset on by the anchoring video's measured slope; that slope came from
+the clock-skew estimator, which was removed with drift correction (ADR-0008's 2026-10-12 addendum),
+and the residue is accepted with it. It takes three conditions together: a channel anchored on
+arrival, a restart of the audio's timeline alone, and a drifting encoder clock. A channel on
+`anchorSource: cmaf-ingest-tfdt` never re-maps a track, since its positions are the encoder's own
+`tfdt` over `d`. Runbook A17 states it for an operator.
+
+### 8.16 An encoder that restarts: which way its timeline moved
+
+**The rule.** On an arrival-anchored channel a restarted encoder is judged by where its first
+units sit against the last unit its track placed, and `anomalous` (`internal/timing/stage.go`)
+gives three answers. A held unit re-anchors once `Debounce` units corroborate it; the defaults are
+`DriftTolerance` = `d`/2 and `Debounce` = 8 (`internal/channel/stages.go`).
+
+- **Behind by more than the tolerance**, such as a timeline begun again at zero. Every unit decodes
+  before the last one placed, so each is held, and its drift from the Interval's own offset is past
+  the tolerance. The channel re-anchors and publishes one discontinuity
+  (`TestAnEncoderThatRestartsBothTracksTogetherIsReanchoredAtAnyOutage`,
+  `TestAnEncoderThatRestartsInsideTheSnapMarginIsReanchored`, #253).
+- **Behind by less than the tolerance.** The units are still held on the backward step alone (#269).
+  A run that stays behind for `Debounce` units or more, eight frames, re-anchors on that evidence
+  (`TestAnEncoderRestartedInsideTheToleranceIsReanchored`). A run one to seven frames behind passes
+  the last placed unit before the verdict, and is kept held while it opened on a GOP start and each
+  unit is its next frame (`holdingRestart`, #755;
+  `TestAnEncoderRestartedAFewFramesBehindItsRunIsReanchored`). An IDR delivered again, with the
+  original timeline carrying on after it, does not meet that and opens nothing
+  (`TestARepeatedIDRIsNotARestart`).
+- **Ahead, with timestamps that follow the wall clock.** The step is the outage, but the anchor in
+  force still places every unit where its arrival says, so nothing is held. The run continues on the
+  same anchor with no Interval, and the outage's positions are any input loss's (§8.4)
+  (`TestAnEncoderRestartedOnTheWallClockContinuesOnItsAnchor`).
+
+**The limitation.** `holdingRestart` asks each unit to be the next frame. A restart two or three
+frames behind that loses its second frame breaks that chain before the verdict, so it is placed on
+the anchor it abandoned and its next positions go missing. A run with a frame missing cannot be told
+apart from an IDR delivered again two frames back, so this is accepted (decided 2026-10-12, #963). A restart that comes back late on its *old* timeline is §8.14's case, not this one.
+
+**A whole GOP delivered again.** A GOP sent a second time from its IDR, with the original timeline
+carrying on after it, is by its decode times an encoder restarted that far behind, and the stage
+cannot tell the two apart (#269, #755). A short re-delivery re-anchors onto the boundary the
+original anchor placed the IDR on, and every original unit keeps its position. A late one, from
+1.4 s late at `d` = 2 s and 25 fps, snaps one segment later: the GOP plays twice and every later
+position moves by one `d`. This cost is documented, not fixed (#971). Telling a retry from a restart belongs at a door that knows it retried,
+such as an arrival-anchored CMAF-Ingest door taking an encoder's fragment retry (DASH-IF Interface 1
+§6.2 item 5), not in the timing stage.

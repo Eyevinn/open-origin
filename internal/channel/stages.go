@@ -167,6 +167,29 @@ func (s *Slates) For(id api.ChannelID, cfg config.ChannelConfig) api.SlateGenera
 	return generator
 }
 
+// Forget drops a channel's generator, for a channel a reapply removed or no
+// longer admits (hub.Options.Forget, #785). Nothing regenerates with it after
+// that: the origin's slate lookup reads the snapshot the reapply has already
+// swapped, which no longer declares the channel. A channel that comes back is
+// built a new entry on its first sight, as For does for any channel.
+//
+// A channel that failed or stopped and stays configured is not forgotten here
+// (hub.Options.Release, #785, #970). It is still declared, so the origin's next
+// regeneration of a filler position in its window calls For and rebuilds the
+// entry: forgetting it would free nothing for longer than that and would pay
+// the frame cache's encodes again. So the table holds at most one entry per
+// channel the live snapshot declares — For's two callers are a stage the hub
+// admitted and the origin, which asks only for a declared channel — and each
+// entry at most its generator's cache, 2·Targets backends of two IDRs each.
+// The one way past that bound is an origin read of the snapshot before a
+// reapply swapped it, calling For after this ran: one entry, until the id is
+// declared and removed again.
+func (s *Slates) Forget(id api.ChannelID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.built, id)
+}
+
 // fillTargets is how many tracks one Configuration of a channel fills: each
 // declared track, and the I-frame track derived from each video one (#667).
 func fillTargets(cfg config.ChannelConfig) int {
@@ -293,6 +316,14 @@ func Stages(o Options) hub.Stages {
 			Logger:            o.Logger,
 			Resumed:           resumptions.Resumed,
 		})
+		if report != nil {
+			// What the pipeline discards from the sink's input once the sink
+			// has returned is the sink's edge: handed to it, never taken
+			// (#885).
+			stage.OnDiscard(func(unit api.MediaUnit) {
+				report.DroppedOn(monitor.EdgeSink, unit.TrackID, 1)
+			})
+		}
 		return source, sink.Drain
 	}
 }

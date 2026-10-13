@@ -319,15 +319,14 @@ func TestAnSRTInputKeyThatDoesNotResolveRefusesTheGeneration(t *testing.T) {
 			node := newReapplyNode(t, reapplyRig{document: document, srt: true})
 
 			channel := fmt.Sprintf("unkeyed%d", time.Now().UnixNano())
+			field := "channels." + channel + ".inputs.hi.address.passphraseRef"
 			response := node.declare(t, arrival, channel, srtListenerAddress(channel, unset))
 			if response != nil {
 				if response.Code != http.StatusUnprocessableEntity {
 					t.Errorf("a %s whose input key cannot be read = %d, want %d: %s",
 						arrival, response.Code, http.StatusUnprocessableEntity, response.Body)
 				}
-				if !strings.Contains(response.Body.String(), unset) {
-					t.Errorf("the refusal does not name the reference that could not be read:\n%s", response.Body)
-				}
+				requireNamesNotValue(t, response.Body.String(), field, unsetVariable(unset))
 				if file := string(node.file(t)); file != document {
 					t.Errorf("a refused %s wrote the file:\n%s", arrival, file)
 				}
@@ -335,9 +334,7 @@ func TestAnSRTInputKeyThatDoesNotResolveRefusesTheGeneration(t *testing.T) {
 				if !strings.Contains(node.log.String(), "keeping the current configuration") {
 					t.Errorf("the refused reload did not say it was keeping what it had:\n%s", node.log)
 				}
-				if !strings.Contains(node.log.String(), unset) {
-					t.Errorf("the refusal does not name the reference that could not be read:\n%s", node.log)
-				}
+				requireNamesNotValue(t, node.log.String(), field, unsetVariable(unset))
 			}
 			if generation := node.configs.Generation(); generation != 1 {
 				t.Errorf("a generation whose input key cannot be read was applied: the node is at generation %d",

@@ -242,10 +242,20 @@ func (f *fragmenter) truncate(seg int64) error {
 //     comes first — the next completion's jump-over rule or the deadline backstop
 //     (closeSegment, completeOverdue) — which is EXT-X-GAP and a 404 (PKG-5)
 //     rather than a corrupt segment: GEN-8's own rule for a position with nothing
-//     decodable.
+//     decodable. So is a spliced position whose generator declines (closeSegment).
+//
+// Both rules start from expected, which is noSegment until a track's first
+// completion, so a lost head that is the first position a track ever reaches is
+// made expected here, under every policy: a reconfiguration committed on a
+// non-sync unit opens its Configuration on exactly that position, and judged by
+// nobody it was listed bare and answered 404 (#719). A position splice covers
+// completes and moves expected past it, as any completion does.
 func (f *fragmenter) loseHead(gu timing.GridUnit) error {
 	f.discarded()
 	f.damagedSeg = gu.Segment
+	if f.expected == noSegment {
+		f.expected = gu.Segment
+	}
 	if f.packager.policy != PolicySplice || f.packager.conceal == nil {
 		return nil
 	}
@@ -253,6 +263,10 @@ func (f *fragmenter) loseHead(gu timing.GridUnit) error {
 	trackGrid, err := gu.Grid.Track(f.spec.Timescale)
 	if err != nil {
 		return fmt.Errorf("packager: placing segment %d of %s: %w", gu.Segment, f.spec.ID, err)
+	}
+	// Opened here and not in push, so the positions it skipped are ruled here.
+	if err := f.ruleSkipped(gu.Segment); err != nil {
+		return err
 	}
 	start := trackGrid.PresentationStart(gu.Segment)
 	if err := f.openSegment(gu, start); err != nil {

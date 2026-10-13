@@ -245,6 +245,31 @@ type ManifestInput struct {
 	// node holds none of it.
 	RetainedFrom map[TrackID]int64
 
+	// RetainedFromByConfig is RetainedFrom for every Configuration a document
+	// lists, keyed by ConfigID and then by track: each namespace's own floor,
+	// as the store reports it per {channel, ConfigID}.
+	//
+	// It exists because RetainedFrom is keyed by track alone and so can only
+	// describe the Configuration in force, while a document goes on listing the
+	// one before it for a window after a reconfiguration. A node whose spill
+	// refused packs has let that retired namespace's early positions go as well,
+	// and without its own floor a renderer listed them down to the window's
+	// bottom: 404s, on the one span the floor was not applied to (#723). It is
+	// a second field rather than a change to the first because this struct is
+	// frozen, and an additive field is the route a frozen row takes.
+	//
+	// A renderer raises a span's bottom by that span's own floor only where that
+	// cannot empty a run between two others: an HLS media playlist on the oldest
+	// run it lists, an MPD on every Period from the oldest up to the first one
+	// whose namespace still holds anything, and the MPD's depth is measured from
+	// that Period, the oldest its namespace still holds.
+	//
+	// The entry for the Configuration in force, where present, says what
+	// RetainedFrom says. A Configuration or a track with no entry is one nobody
+	// is claiming anything about, which is RetainedFrom's absence and has its
+	// fallback.
+	RetainedFromByConfig map[ConfigID]map[TrackID]int64
+
 	// MeasuredPeak is the largest bit rate any one segment of a track has
 	// actually delivered so far in this Configuration, in bits per second: the
 	// segment's size in bits over its EXTINF duration, which is the arithmetic

@@ -29,7 +29,7 @@ import (
 func TestOneOfTwoSRTInputsGoingAwayDegradesTheChannelAndFillsOnlyItsTracks(t *testing.T) {
 	t.Parallel()
 	h := newHarnessWith(t, "srt-two-input", feedChoice{door: "srt"})
-	h.expectsFillerReturnDiscards("the input that went away comes back into positions the fill wrote for its tracks: 94 " +
+	h.expectsFillerReturnDiscards(anyAmount, "the input that went away comes back into positions the fill wrote for its tracks: 94 "+
 		"units in the run that first counted it")
 
 	h.WaitFor(15*time.Second, "the node's srt door to name the address it bound", func() (bool, string, error) {

@@ -257,8 +257,8 @@ func TestAResolutionChangeKeepsBothProtocolsContinuous(t *testing.T) {
 	h := newHarness(t, "reconfigure")
 	h.expectsDiscards("sink", "the resolution change opens a Configuration whose handover can be pushed "+
 		"past its predecessor's, and the media below it is dropped: 57 units in the run that first counted it")
-	h.expectsReanchorDiscards("the resolution change opens a Configuration on a new anchor, and the retired encode's " +
-		"tail and what maps below the new IDR are discarded: 2 units in the run that first " +
+	h.expectsReanchorDiscards(boundedByEvents, "the resolution change opens a Configuration on a new anchor, and the retired encode's "+
+		"tail and what maps below the new IDR are discarded: 2 units in the run that first "+
 		"counted it (#645)")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 	var initialMPD []byte

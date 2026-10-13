@@ -106,46 +106,13 @@ func TestASegmentDurationChangeAcrossARestartWritesNearTheRestart(t *testing.T) 
 	}
 }
 
-// runOnSegmentDuration is runTrunkOn on a declared segmentDuration of d. The run
-// stops a moment after its last unit, which is the instant it reports: the
-// clock is moved there before the source ends, so the Interval closes when a
-// stop at that moment would close it.
+// runOnSegmentDuration is runTrunkOn on a declared segmentDuration of d, on
+// every track of the fixture (runOnTracks).
 func runOnSegmentDuration(
 	t *testing.T, segments *store.Memory, events *timeline.InProcess, base time.Time, d time.Duration,
 ) (*Sink, time.Time) {
 	t.Helper()
-
-	units := readFixture(t)
-	options := sinkOptions(segments, events, base)
-	options.SegmentDuration = d
-	clock := timing.NewScriptedClock(base)
-	options.Clock = clock
-	sink := NewSink(options)
-	media, sourceEvents, err := syntheticSource(units, base)(t.Context())
-	if err != nil {
-		t.Fatalf("starting the synthetic source: %v", err)
-	}
-	go func() {
-		for range sourceEvents {
-		}
-	}()
-	var last time.Duration
-	for _, unit := range units {
-		last = max(last, unit.arrivalOffset)
-	}
-	stop := base.Add(last + 10*time.Millisecond)
-	stopped := make(chan api.MediaUnit)
-	go func() {
-		defer close(stopped)
-		for unit := range media {
-			stopped <- unit
-		}
-		clock.Advance(stop.Sub(clock.Now()))
-	}()
-	if err := sink.Drain(t.Context(), stopped, nil); err != nil {
-		t.Fatalf("Drain on d=%s: %v", d, err)
-	}
-	return sink, stop
+	return runOnTracks(t, segments, events, base, d, nil)
 }
 
 // playlistListed is the v720 positions the HLS media playlist lists without a

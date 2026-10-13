@@ -3,11 +3,13 @@ package main
 import (
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,18 +34,131 @@ import (
 // srtDoorEpoch is the instant the scripted clocks in this file start at.
 var srtDoorEpoch = time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC)
 
-// freePort takes a port from the kernel and gives it straight back, which is
-// enough for a test that only needs three numbers that are not each other's.
+// freePort returns a number free in both TCP and UDP, drawn from below the
+// kernel's ephemeral range: the SRT door and the UDP inputs it names bind UDP,
+// and the kernel keeps the two namespaces apart.
+//
+// Below the range is what closes the window #858 left (#968). A number the
+// kernel handed out for port 0 is one it can hand to the next socket that
+// binds port 0, in any process, between this helper closing its probe and the
+// door binding the number: a live lane's node, or a parallel test. The kernel
+// never hands out a number below the range for port 0, so only a socket bound
+// to that exact number can still take it.
 func freePort(t *testing.T) int {
 	t.Helper()
 
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	low, span := belowEphemeral(t)
+	return freePortFrom(t, func() int { return low + rand.IntN(span) })
+}
+
+// belowEphemeral is the pool freePort draws from: the 12,768 numbers under the
+// first port of Linux's ip_local_port_range, or under 32768, Linux's default
+// first port, where there is no such file. macOS's range starts at 49152.
+func belowEphemeral(t *testing.T) (low, span int) {
+	t.Helper()
+
+	first := 32768
+	if text, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range"); err == nil {
+		fields := strings.Fields(string(text))
+		if len(fields) != 2 {
+			t.Fatalf("ip_local_port_range reads %q", text)
+		}
+		if first, err = strconv.Atoi(fields[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	low = max(first-12768, 1024)
+	if low >= first {
+		t.Fatalf("the ephemeral range starts at %d, which leaves no unprivileged port below it", first)
+	}
+	return low, first - low
+}
+
+// handedOut is every number freePortFrom has returned in this test binary, so
+// two calls never return the same one.
+var handedOut = struct {
+	sync.Mutex
+	ports map[int]bool
+}{ports: map[int]bool{}}
+
+// freePortFrom returns the first candidate not already handed out that a TCP
+// listener and a UDP socket can both bind.
+func freePortFrom(t *testing.T, candidate func() int) int {
+	t.Helper()
+
+	handedOut.Lock()
+	defer handedOut.Unlock()
+	for range 100 {
+		port := candidate()
+		if handedOut.ports[port] {
+			continue
+		}
+		listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if err != nil {
+			continue
+		}
+		_ = listener.Close()
+		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+		if err == nil {
+			_ = conn.Close()
+			handedOut.ports[port] = true
+			return port
+		}
+	}
+	t.Fatal("no port free in both TCP and UDP")
+	return 0
+}
+
+// TestAFreePortIsNotOneAnotherSocketHoldsOverUDP holds a UDP port and offers it
+// as the first candidate: the TCP-only helper returned it.
+func TestAFreePortIsNotOneAnotherSocketHoldsOverUDP(t *testing.T) {
+	held, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	_ = listener.Close()
-	return port
+	defer func() { _ = held.Close() }()
+	taken := held.LocalAddr().(*net.UDPAddr).Port
+
+	offers := []int{taken}
+	low, span := belowEphemeral(t)
+	got := freePortFrom(t, func() int {
+		if len(offers) > 0 {
+			port := offers[0]
+			offers = offers[1:]
+			return port
+		}
+		return low + rand.IntN(span)
+	})
+	if got == taken {
+		t.Fatalf("freePort returned %d, which a UDP socket holds", taken)
+	}
+}
+
+// TestAFreePortIsNoNumberAPortZeroBindCanBeHanded is #858's remaining window
+// (#968): between freePort's probe closing and the door binding, any socket
+// that binds port 0 is handed a number from the ephemeral range, so a number
+// from that range can be taken from under the door. freePort's numbers lie
+// below the range, and two calls never return the same one.
+func TestAFreePortIsNoNumberAPortZeroBindCanBeHanded(t *testing.T) {
+	text, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
+	if err != nil {
+		t.Skipf("no ip_local_port_range to read the ephemeral range from: %v", err)
+	}
+	var first, last int
+	if _, err := fmt.Sscan(string(text), &first, &last); err != nil {
+		t.Fatalf("ip_local_port_range reads %q: %v", text, err)
+	}
+	seen := map[int]bool{}
+	for range 50 {
+		port := freePort(t)
+		if port >= first && port <= last {
+			t.Fatalf("freePort returned %d, inside the ephemeral range %d-%d a port-0 bind is handed from", port, first, last)
+		}
+		if seen[port] {
+			t.Fatalf("freePort returned %d twice", port)
+		}
+		seen[port] = true
+	}
 }
 
 func srtConfig(t *testing.T, shape func(*config.Config)) *config.Config {

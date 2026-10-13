@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -39,6 +40,11 @@ import (
 // than a piece of it (OPS-5, DRM-8). That is the property every caller of this
 // leans on when it puts a resolution failure in a startup log.
 //
+// **An unset variable is not named either** (#799). A credential pasted where
+// the field wants a variable name, `{env: "K7QJ2XWZPM4RT6HBN3QF"}`, passes the
+// schema's name pattern, so the name is the secret and the variable is unset.
+// Its error names neither, and the caller names the field.
+//
 // **A file reference is trimmed of trailing whitespace and an environment
 // variable is not**, and the asymmetry is the point rather than an oversight. A
 // file holding a secret is almost always a file an operator or a secret mount
@@ -61,8 +67,7 @@ func ResolveSecret(ref SecretRef) ([]byte, error) {
 	case ref.Env != "":
 		value, set := os.LookupEnv(ref.Env)
 		if !set {
-			return nil, fmt.Errorf(
-				"config: the reference %s names a variable this process's environment does not set", ref)
+			return nil, errors.New("config: the reference names a variable this process's environment does not set")
 		}
 		return []byte(value), nil
 

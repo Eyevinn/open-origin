@@ -22,6 +22,7 @@ import (
 // is not.
 var allowedLabelNames = []string{
 	"channel",   // bounded and validated channel IDs (MON-12)
+	"cause",     // why a re-anchor opened its Interval, timing.ReanchorCauses (#759)
 	"code",      // HTTP status code
 	"edge",      // a pipeline edge: ingest-demux or demux-trunk (NFR-3)
 	"input",     // one of a channel's configured inputs

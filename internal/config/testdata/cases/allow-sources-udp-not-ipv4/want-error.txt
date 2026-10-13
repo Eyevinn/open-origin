@@ -1,0 +1,5 @@
+invalid configuration:
+  channels.a.inputs.main.address.allowSources[0]: "2001:db8::4" is not an IPv4 address: a udp input reads an IPv4 socket, so every datagram arrives from an IPv4 address and this entry would match no sender
+  channels.a.inputs.main.address.allowSources[1]: "fe80::1%en0" is not an IPv4 address: a udp input reads an IPv4 socket, so every datagram arrives from an IPv4 address and this entry would match no sender
+  channels.a.inputs.main.address.allowSources[2]: "[2001:db8::5]:5000" is not an IPv4 address: a udp input reads an IPv4 socket, so every datagram arrives from an IPv4 address and this entry would match no sender
+  channels.b.inputs.main.address.allowSources[0]: "2001:db8::6" is not an IPv4 address: a rtp input reads an IPv4 socket, so every datagram arrives from an IPv4 address and this entry would match no sender

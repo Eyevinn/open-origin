@@ -260,14 +260,51 @@ func (d *Document) Render() ([]byte, error) {
 // constructing a Source cannot fail and every failure arrives from Load.
 func (d *Document) Sources() []Source { return d.chain(d.Render) }
 
-// SourcesFor is Sources with the writable slot replaced by candidate instead of
-// the rendered document: the chain a whole-document replacement is validated
-// through, for the dry run that must neither stage into this document nor wait
-// on the transaction that does (POST /api/config/validate, #497). It reads only
-// what OpenDocument fixed, so it is safe to call beside a transaction staging
-// into this document.
-func (d *Document) SourcesFor(candidate []byte) []Source {
-	return d.chain(func() ([]byte, error) { return candidate, nil })
+// CandidateChain is a node's precedence chain with one file source read from
+// candidate instead: what a reload would load had that file held candidate, flag
+// layer included, for the dry run (POST /api/config/validate, #497). It returns
+// the name of the file the candidate replaced.
+//
+// path names that file. Empty takes the slot OpenDocument would write, chosen by
+// writableSource's rule and whatever the file's writability, so a ConfigMap
+// symlink or a read-only file is judged in its own place under the flags (#778).
+// A chain whose files that rule cannot choose between, or a path that is not one
+// of its files, is refused naming the files. A chain with no file at all, a node
+// configured by flags alone, takes the candidate as the file layer it lacks.
+//
+// It reads nothing from disk, so it is safe beside a transaction staging into
+// this node's document.
+func CandidateChain(sources []Source, path string, candidate []byte) ([]Source, string, error) {
+	var files []int
+	for i, s := range sources {
+		if s.file {
+			files = append(files, i)
+		}
+	}
+	read := func() ([]byte, error) { return candidate, nil }
+
+	var index int
+	switch {
+	case path != "":
+		index = slices.IndexFunc(sources, func(s Source) bool { return s.file && s.name == path })
+		if index < 0 && len(files) == 0 {
+			return nil, "", fmt.Errorf("config: %s is not a configuration file of this node, which loads no file", path)
+		}
+		if index < 0 {
+			return nil, "", fmt.Errorf("config: %s is not one of the configuration files this node loads (%s)",
+				path, sourceNames(sources, files))
+		}
+	case len(files) == 0:
+		return append([]Source{{name: "candidate.cue", read: read}}, sources...), "", nil
+	default:
+		var err error
+		if index, err = writableSource(sources); err != nil {
+			return nil, "", err
+		}
+	}
+	out := slices.Clone(sources)
+	out[index] = Source{name: sources[index].name, read: read, file: true}
+	return out, sources[index].name, nil
 }
 
 // chain is the caller's precedence chain with the writable slot read by read.

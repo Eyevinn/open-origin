@@ -39,6 +39,10 @@ import (
 // The predecessor's context holds its withdraw until the test fires it, so the
 // successor's dial always finds the predecessor's entry still in the table with
 // its owner ended — the takeover path — and the withdraw always runs after it.
+// The table's four clauses are routetakeover_test.go's, on every door; what
+// stays here is this door's own end of it: the late withdraw hangs up the
+// publisher waiting on its own route, and a publish through the listener
+// reaches the restarted branch.
 func TestARestartedChannelsRouteSurvivesItsPredecessorsLateWithdraw(t *testing.T) {
 	predecessorCtx := newHeldContext(t)
 	rig := newERTMPRigWith(t, ertmpRigOptions{
@@ -93,17 +97,6 @@ func TestARestartedChannelsRouteSurvivesItsPredecessorsLateWithdraw(t *testing.T
 			}
 			drainERTMP(t, got.open, 5)
 			_ = got.open.close()
-
-			// And the two rules around it: a redial on the successor's own
-			// context reuses its route, and a second live context on the same
-			// routing pair is refused rather than handed the successor's.
-			if again, err := rig.router.await(t.Context(), rig.branch); err != nil || again != successor {
-				t.Errorf("a redial on the same context got (%p, %v), want its own route %p",
-					again, err, successor)
-			}
-			if _, err := rig.router.await(context.WithoutCancel(t.Context()), rig.branch); err == nil {
-				t.Error("a second live context was handed a route another live branch owns")
-			}
 			return
 		case <-poll.C:
 			if slices.Contains(rig.refusals.counted(), "ertmp/"+RefusedRoute) {

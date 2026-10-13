@@ -70,8 +70,9 @@ type Reporter interface {
 	// short because nothing closed it the ordinary way.
 	SegmentMissed(track api.TrackID, seg int64)
 
-	// Dropped reports n units this stage discarded, always on StageEdge.
-	Dropped(edge string, n int)
+	// DroppedOn reports n units of a track this stage discarded, always on
+	// StageEdge (#768).
+	DroppedOn(edge string, track api.TrackID, n int)
 }
 
 // StageEdge is the fluxpackr_dropped_units_total edge the packager counts the
@@ -79,9 +80,11 @@ type Reporter interface {
 // or at a re-anchored IDR, and the units of a position whose head was lost.
 // Each is a decision taken with a timeline row or a policy beside it, and the
 // counter is what says how much media the decision cost. Audio overlapping a
-// sample already held (#264) is not counted: that span was presented once
-// already, so nothing a viewer would have seen is lost. internal/monitor names
-// it in its edge vocabulary from here, so the string is spelled once.
+// sample already held (#264) is counted too (#765): only at a failover was that
+// span presented once already; at a quick encoder restart the dropped frames are
+// the restarted encoder's own first 0.2–0.7 s of audio, never presented.
+// internal/monitor names it in its edge vocabulary from here, so the string is
+// spelled once.
 const StageEdge = "packager"
 
 // MissingRecorder is where a span the deadline backstop caught lands on the
@@ -106,6 +109,17 @@ type Options struct {
 	// Tracks is the Configuration's track set. The packager holds one fragmenter
 	// per entry and nothing that spans them.
 	Tracks []TrackSpec
+
+	// Handover is, per track, the first grid position this run owes a ruling
+	// on: the Configuration's handover (internal/channel's generation.handover),
+	// or the position above the newest one a resumed namespace already holds for
+	// the track. Both renderers list every track from the handover, so a track
+	// whose first unit opens a later position owes a ruling on the ones it never
+	// reached: that track's expected starts here, and the jump-over rule records
+	// them missing (#859). A track with no entry, which is every track of a
+	// box-level test or of internal/output's one-position regeneration, leaves
+	// expected unset until its first completion.
+	Handover map[api.TrackID]int64
 
 	// Clock stamps the instant a segment completed, for the freshness SLI, and
 	// is what CheckDeadlines compares an open segment's deadline against.
@@ -232,7 +246,10 @@ func New(o Options) (*Packager, error) {
 		p.tracks[spec.ID] = &fragmenter{
 			spec: spec, packager: p, openSeg: noSegment, refusedSeg: noSegment,
 			expected: noSegment, missingFrom: noSegment, damagedSeg: noSegment,
-			reorderedSeg: noSegment, inbandSets: inband, filledSeg: noSegment,
+			reorderedSeg: noSegment, inbandSets: inband, filledSeg: noSegment, handover: noSegment,
+		}
+		if handover, stated := o.Handover[spec.ID]; stated {
+			p.tracks[spec.ID].handover = handover
 		}
 		p.order = append(p.order, spec.ID)
 	}
@@ -396,10 +413,12 @@ func (f *fragmenter) reporter() Reporter {
 	return f.packager.report
 }
 
-// discarded counts one unit this track dropped on StageEdge (#658).
+// discarded counts one unit this track dropped on StageEdge (#658), under its
+// own track (#768). A derived track has no reporter, so the I-frame sibling
+// never has a series of its own.
 func (f *fragmenter) discarded() {
 	if report := f.reporter(); report != nil {
-		report.Dropped(StageEdge, 1)
+		report.DroppedOn(StageEdge, f.spec.ID, 1)
 	}
 }
 
@@ -553,6 +572,9 @@ type fragmenter struct {
 	configID api.ConfigID
 	grid     timing.Grid
 
+	// pushed is whether push has seen a unit of this track.
+	pushed bool
+
 	// expected is the next grid position CheckDeadlines has not yet resolved,
 	// once openSeg itself is no longer it. A track that stops producing
 	// entirely never has anything open — nothing arrives to open it — so
@@ -563,7 +585,9 @@ type fragmenter struct {
 	// CheckDeadlines keep discovering that the *next* position, and the one
 	// after it, are also overdue, for as long as the track stays dead.
 	//
-	// It is noSegment until the first segment this track ever completes —
+	// It is noSegment until the first segment this track ever completes, the
+	// first position whose head it loses with nothing opened (loseHead), or its
+	// first unit landing past the Configuration's handover (Options.Handover) —
 	// before that there is nothing established to be overdue about, which is
 	// TrackMissing's fact to report, not this one's.
 	//
@@ -572,6 +596,10 @@ type fragmenter struct {
 	// overdue, and a cursor only the judging half moves is one that goes on
 	// judging positions the producing half has already put in the store.
 	expected int64
+
+	// handover is Options.Handover's entry for this track, and noSegment when
+	// it has none.
+	handover int64
 
 	// damagedSeg is the segment the ingest has been cut off from, and it is the
 	// truncation half of GEN-8. Units keep arriving for a position after the
@@ -631,7 +659,14 @@ type fragmenter struct {
 
 // push is the whole segment and chunk state machine.
 func (f *fragmenter) push(gu timing.GridUnit) error {
-	f.configID, f.grid = gu.ConfigID, gu.Grid
+	if !f.pushed && f.handover != noSegment && f.handover < gu.Segment {
+		// This track's first unit, past the handover: the positions between are
+		// listed for it and hold nothing, so they are this track's to rule on
+		// before the one this unit opens (#859). It is #719's rule for a lost
+		// head, from the handover rather than the head.
+		f.expected = f.handover
+	}
+	f.configID, f.grid, f.pushed = gu.ConfigID, gu.Grid, true
 
 	if f.refusedSeg == gu.Segment {
 		// Still inside the span the archive refused. Dropping the rest of it is
@@ -660,14 +695,32 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		// only visible against what this fragmenter has already done.
 		//
 		// Inert before the first position opens, because openSeg is noSegment
-		// then. Inert on #52's re-arm path too: the backstop has already set
-		// openSeg to noSegment there, so a unit at or below the stop boundary is
-		// still admitted, exactly as finishedBoundary documents.
+		// then, and once the backstop has concluded the open position, which
+		// sets it to noSegment: the branch below answers for that.
+		//
+		// Each refused unit is counted on the packager edge, as the lost-head
+		// branch above counts its own; the WARN stays once per position (#869).
+		f.discarded()
 		if f.reorderedSeg != gu.Segment {
 			f.reorderedSeg = gu.Segment
 			f.packager.log.Warn("packager: refusing a unit for a position already settled",
 				"track", f.spec.ID, "position", gu.Segment, "open", f.openSeg)
 		}
+		return nil
+	}
+	if f.openSeg == noSegment && f.expected != noSegment && gu.Segment < f.expected {
+		// A unit for a position this track has already resolved, with nothing
+		// open: the backstop concluded it, or a completion did. The paced stage
+		// holds units its clock has not reached, the clock stands still through
+		// a silence, and the return's first arrival releases them past the
+		// deadline the backstop has just concluded their position at (#818).
+		// Reopened, the position's bytes differ from the ones the store holds
+		// and it is refused (runbook A7): an audio unit, a sync sample, did
+		// exactly that, where a video one lost its head and was dropped. So
+		// each is dropped and counted here, beside the position's
+		// segment.concealed row or missing span. Not on #52's re-arm path,
+		// which waits only on a position nothing has resolved.
+		f.discarded()
 		return nil
 	}
 
@@ -697,10 +750,13 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		// nominal duration across the overlap, so the position carries the same
 		// span of media twice: 96 AAC frames in a 2 s position, measured live.
 		// The overlap can be presented once, so the units inside it are dropped
-		// and the timeline resumes on the first unit past the held one.
+		// and the timeline resumes on the first unit past the held one. At a
+		// quick encoder restart the same seam drops the new run's first audio,
+		// which nothing presented, so each is counted (#765).
 		//
 		// Unit by unit for audio alone, because every audio unit is a sync
 		// sample and dropping one costs that frame alone. Video is below.
+		f.discarded()
 		return nil
 	}
 
@@ -824,11 +880,8 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		// row existed at all as fourteen consecutive filled audio positions
 		// behind an EXT-X-GAP (#21), and before it moved here as one position
 		// un-marked for one poll and marked the next (#27).
-		if f.missingFrom == noSegment && f.expected != noSegment && f.expected < gu.Segment {
-			f.missingFrom = f.expected
-			if err := f.recordMissingSpan(gu.Segment, f.packager.clk.Now()); err != nil {
-				return err
-			}
+		if err := f.ruleSkipped(gu.Segment); err != nil {
+			return err
 		}
 		if err := f.openSegment(gu, dts); err != nil {
 			if !archiveRefused(err) {
@@ -963,6 +1016,13 @@ func (f *fragmenter) closeMissingSpan() error {
 // after a supervisor's backoff or a reconcile's stop and start, and its own
 // media begins wherever it begins — so the cell excluded here, and every cell up
 // to its handover, is its to rule (internal/channel's unsettled, #124).
+//
+// Nor does a minted successor always open in this cell: on a coarser grid #611
+// pushes it past this Configuration's last complete position, and after any gap
+// it anchors cells later. The end of what this Configuration leaves unruled is
+// that successor's handover, which nothing here can know, so the successor
+// records it on this Configuration's namespace when it opens (internal/channel's
+// retiredTail, #721).
 //
 // A fragmenter that has never seen a unit has no grid to ask, and returns
 // noSegment — which is below any expected and so settles nothing, the same
@@ -1113,6 +1173,17 @@ func (f *fragmenter) checkDeadline(now time.Time) error {
 	return f.recordMissingSpan(resolvedThrough+1, now)
 }
 
+// ruleSkipped opens a missing span over the positions between expected and the
+// one about to open, which nobody ruled on: push's jump-over rule, and loseHead's
+// under splice, which opens its position itself (#859).
+func (f *fragmenter) ruleSkipped(opening int64) error {
+	if f.missingFrom != noSegment || f.expected == noSegment || f.expected >= opening {
+		return nil
+	}
+	f.missingFrom = f.expected
+	return f.recordMissingSpan(opening, f.packager.clk.Now())
+}
+
 // nextUnresolved is the one grid position CheckDeadlines has not yet decided
 // about: whatever is currently open, or — once nothing is, because a track
 // that stops producing never has anything open again — the next position
@@ -1156,7 +1227,11 @@ func (f *fragmenter) completeOverdue(target int64) (bool, error) {
 		f.abandon(target, err)
 		return false, nil
 	}
-	return true, nil
+	// A position loseHead opened for splice and the generator then declined is
+	// released unpublished with nothing in it (closeSegment), so nothing serves
+	// it either (#719). A completed one keeps its sample count until the next
+	// openSegment.
+	return f.segSamples > 0, nil
 }
 
 // recordMissingSpan re-records the currently open missing span with its

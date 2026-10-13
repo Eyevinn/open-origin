@@ -49,12 +49,12 @@ func TestAnEncoderRestartOnADeclaredChannelPadsWhatTheDecoderCanRead(t *testing.
 	// libx264 by name: the scenario is the sets it writes at -preset ultrafast,
 	// and another encoder would be a different pair of SPSs.
 	h := newHarnessWith(t, "declared-restart", feedChoice{videoEncoder: encoderX264, coldStart: true})
-	h.expectsFillerReturnDiscards("the restart goes to filler, and the restarted encoder's media for the filled positions is " +
+	h.expectsFillerReturnDiscards(boundedByEvents, "the restart goes to filler, and the restarted encoder's media for the filled positions is "+
 		"dropped: 144 units in the run that first counted it")
-	h.expectsTruncationDiscards("the restarted encoder's first IDR can land inside the position its predecessor left open: " +
+	h.expectsTruncationDiscards(boundedByEvents, "the restarted encoder's first IDR can land inside the position its predecessor left open: "+
 		"50 units in the run that first counted it")
-	h.expectsReanchorDiscards("the restart is re-anchored, and the units of the new session that no Interval can place, " +
-		"ahead of its first IDR or below its boundary, are discarded: 1 unit in the run that first " +
+	h.expectsReanchorDiscards(boundedByEvents, "the restart is re-anchored, and the units of the new session that no Interval can place, "+
+		"ahead of its first IDR or below its boundary, are discarded: 1 unit in the run that first "+
 		"counted it (#645)")
 	tracks := []string{"v720", "a-main"}
 
