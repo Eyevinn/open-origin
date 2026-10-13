@@ -65,6 +65,16 @@ func ac3Frame44100(fill byte, padded bool) []byte {
 	return frame
 }
 
+// assertUnitOwnsItsBytes fails when a unit's bytes changed after its input was
+// cleared: it starts with the syncword and ends in its frame's fill byte.
+func assertUnitOwnsItsBytes(t *testing.T, unit api.MediaUnit, fill byte) {
+	t.Helper()
+	if len(unit.Payload) < 8 || unit.Payload[0] != 0x0B || unit.Payload[1] != 0x77 ||
+		unit.Payload[len(unit.Payload)-1] != fill {
+		t.Errorf("a unit changed with its input: it must be a copy (pes.Frame.Payload is reused)")
+	}
+}
+
 func TestAnAC3PESPayloadFramesEverySyncframeItCarries(t *testing.T) {
 	parser := NewAC3(1 << 20)
 
@@ -78,6 +88,13 @@ func TestAnAC3PESPayloadFramesEverySyncframeItCarries(t *testing.T) {
 	}
 	if len(units) != 3 {
 		t.Fatalf("a payload of three syncframes produced %d access units", len(units))
+	}
+
+	// The assembler hands its buffer back for the frame after next (pes.go), so
+	// a unit that still views the payload is overwritten. Clear it as that would.
+	clear(payload)
+	for i, fill := range []byte{0x11, 0x22, 0x33} {
+		assertUnitOwnsItsBytes(t, units[i], fill)
 	}
 
 	// One six-block syncframe is 1536 samples: 2880 ticks of the 90 kHz clock
@@ -117,6 +134,10 @@ func TestAnEAC3PESPayloadIsFramedAndDescribedAsEAC3(t *testing.T) {
 	}
 	if len(units) != 2 {
 		t.Fatalf("a payload of two syncframes produced %d access units", len(units))
+	}
+	clear(payload)
+	for i, fill := range []byte{0x11, 0x22} {
+		assertUnitOwnsItsBytes(t, units[i], fill)
 	}
 	if want := int64(90000 + 2880); units[1].PTS != want {
 		t.Errorf("the second frame is at %d, want %d", units[1].PTS, want)

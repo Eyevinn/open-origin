@@ -1406,13 +1406,19 @@ channels reaches the budget first, which is the point. Watch `fluxpackr_node_uni
 so it follows a SIGHUP — and the runbook argues when to raise which gate.
 
 The budget does not price memory, and one cost it misses is a redundant pair's (§6.9). While both
-legs are healthy, the arbiter keeps what the standby sent for max(`lossTimeout`, silence) + silence,
-which is 5·`segmentDuration` at the defaults. Its copies keep their whole fragment buffers alive, so
-a pair holds roughly the standby's bitrate × 5·d ÷ 8, plus about a third for read slack. A
-CMAF-Ingest pair at 1.2 Mbps on a 10 s grid held 8 to 11 MB above the same channel with no standby
-(heap profile, three samples). That scales to about 50 MB at 6 Mbps on the same grid. The cost
-grows linearly with bitrate and `segmentDuration`, so allow for it before putting many high-bitrate
-pairs on a long grid (#969).
+legs are healthy, the arbiter keeps what the standby sent from its copy of the channel's last unit
+on, which is one or two of the standby's fragments, and never longer than max(`lossTimeout`,
+silence) + silence: at the defaults 5·`segmentDuration` on a CMAF-Ingest pair, whose door is
+segment-granular, and 2.5·`segmentDuration` on a TS, SRT or RTMP pair. On CMAF-Ingest its copies
+keep their whole fragment buffers alive. A CMAF-Ingest pair at 1.2 Mbps on a 10 s grid, fed 2 s
+fragments, held 18.5 to 21.4 MB in use against 17.2 to 22.9 MB for the same channel with no
+standby, and 26.6 to 28.4 MB before this bound (heap profile, three samples each): within the
+control's spread. An encoder that sends one fragment per segment holds up to two segments of the
+standby's bitrate (derived, not measured). A pair whose legs' timestamps never match, two encoders
+on two clocks, still holds the whole window. On CMAF-Ingest that is roughly the standby's bitrate
+× 5·d ÷ 8 plus about a third for read slack, about 50 MB at 6 Mbps on a 10 s grid (extrapolated);
+a TS, SRT or RTMP pair holds about half of it. Allow for it before putting many high-bitrate
+two-encoder pairs on a long grid (#969).
 
 The metrics to alert on, in order of usefulness:
 

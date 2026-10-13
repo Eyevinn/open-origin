@@ -267,8 +267,9 @@ func newArbiter(o CompositeOptions, events chan<- api.SourceEvent, log *slog.Log
 	return a
 }
 
-// window is how far back continuity holds what a leg discarded and remembers
-// the trunk's DTS (#920): the longer of the loss timeout and the silence
+// window is the longest continuity holds what a leg discarded, which it prunes
+// to what a takeover can replay (#969), and how far back it remembers the
+// trunk's DTS (#920): the longer of the loss timeout and the silence
 // threshold, and one silence threshold more. 5 s on a 2 s grid at the
 // defaults, and 10 s with a segment-granular door, whose threshold is the
 // longer (5 s against 4 s).

@@ -27,10 +27,11 @@ import (
 // # What it does
 //
 // A standby's units are discarded while it does not carry the channel, and
-// this holds what it discarded for the arbiter's window (arbiter.window): the
-// longest the arbiter can take to act on a silent leg, which is not the loss
-// timeout alone — on a segment-granular door its silence threshold is longer
-// (#920) — and one silence threshold more for the unit the switch is made on.
+// this holds what it discarded from its copy of the trunk's last unit on (#969),
+// and never longer than the arbiter's window (arbiter.window): the longest the
+// arbiter can take to act on a silent leg, which is not the loss timeout alone
+// — on a segment-granular door its silence threshold is longer (#920) — and
+// one silence threshold more for the unit the switch is made on.
 // When the leg takes the channel over, each track it carries on the trunk's
 // clock continues from the trunk's last unit: the units the leg
 // held after its own copy of that unit are forwarded first, and its live units
@@ -85,8 +86,8 @@ import (
 type continuity struct {
 	mu sync.Mutex
 
-	// window is arbiter.window: how long a discarded unit is held, and how far
-	// back the trunk's DTS are remembered to judge a match against.
+	// window is arbiter.window: the longest a discarded unit is held, and how
+	// far back the trunk's DTS are remembered to judge a match against.
 	window time.Duration
 
 	// recent is every DTS the trunk forwarded per track within the window of
@@ -95,7 +96,8 @@ type continuity struct {
 	recent map[api.TrackID][]stamped
 	sets   map[api.TrackID]*api.ParamSets
 
-	// kept is each leg's discarded units within the window, in arrival order.
+	// kept is each leg's discarded units within the window, in arrival order,
+	// from its latest unit per track whose DTS the trunk carried (prune).
 	kept map[string][]api.MediaUnit
 }
 
@@ -123,14 +125,65 @@ func (c *continuity) forwarded(u api.MediaUnit) {
 	}
 	c.recent[u.TrackID] = within(append(c.recent[u.TrackID], stamped{u.DTS, u.ArrivalTS}), u.ArrivalTS, c.window,
 		func(s stamped) time.Time { return s.at })
+	for leg, kept := range c.kept {
+		c.kept[leg] = prune(kept, u.TrackID, c.recent[u.TrackID])
+	}
+}
+
+// prune drops what a leg held on a track before its latest copy there of the
+// trunk's last unit, a standby ahead, or, holding no copy, before its newest
+// unit there when the trunk carried its DTS, a standby in step or behind. A
+// takeover neither replays nor counts what is dropped: it replays only what
+// the leg held after its copy of the trunk's last unit (#969). A track with
+// neither keeps what it holds, capped by the
+// window: a standby that came up ahead holds nothing the trunk has carried
+// yet, and its copy of the trunk's last is found on a later call. Judging that
+// track by arrival instead loses the standby's lead at the failover, uncounted
+// (TestAFailoverOnSilenceContinuesEveryInstantOnce). The dropped units are
+// cleared, so the fragment buffers their payloads view are released.
+func prune(kept []api.MediaUnit, track api.TrackID, recent []stamped) []api.MediaUnit {
+	// The copy first, as takeOver anchors on it: a DTS that recurs within the
+	// window, an encoder restarted twice to one base, can make the leg's
+	// newest unit one the trunk carried while it still holds the copy (#979).
+	from, newest := -1, -1
+	for i := len(kept) - 1; i >= 0 && from < 0; i-- {
+		if kept[i].TrackID != track {
+			continue
+		}
+		if kept[i].DTS == recent[len(recent)-1].dts {
+			from = i
+		}
+		if newest < 0 {
+			newest = i
+		}
+	}
+	if from < 0 && newest >= 0 &&
+		slices.ContainsFunc(recent, func(s stamped) bool { return s.dts == kept[newest].DTS }) {
+		from = newest
+	}
+	if from <= 0 {
+		return kept
+	}
+	n := 0
+	for i, u := range kept {
+		if i >= from || u.TrackID != track {
+			kept[n] = u
+			n++
+		}
+	}
+	clear(kept[n:])
+	return kept[:n]
 }
 
 // held keeps a unit a leg discarded.
 func (c *continuity) held(leg string, u api.MediaUnit) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.kept[leg] = within(append(c.kept[leg], u), u.ArrivalTS, c.window,
-		func(u api.MediaUnit) time.Time { return u.ArrivalTS })
+	kept := append(c.kept[leg], u)
+	c.kept[leg] = within(kept, u.ArrivalTS, c.window, func(u api.MediaUnit) time.Time { return u.ArrivalTS })
+	// The units the window let go are cleared, or the backing array keeps
+	// their payloads' fragment buffers alive (#969).
+	clear(kept[:len(kept)-len(c.kept[leg])])
 }
 
 // takeOver is a leg taking the channel over on opening: the held units to

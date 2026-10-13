@@ -1228,7 +1228,7 @@ func TestAFailoverOnOneClockCarriesEveryInstantOnceInOrder(t *testing.T) {
 	for _, lead := range []struct {
 		name string
 		by   int64
-	}{{"lockstep", 0}, {"standby ahead", 1}, {"standby behind", -1}} {
+	}{{"lockstep", 0}, {"standby ahead", 1}, {"standby ahead by two", 2}, {"standby behind", -1}} {
 		for _, order := range []struct {
 			name      string
 			codeOrder bool
@@ -1736,7 +1736,10 @@ func TestAFailoverOnSilenceContinuesEveryInstantOnce(t *testing.T) {
 		for _, lead := range []struct {
 			name string
 			by   int64
-		}{{"standby behind by more than a step", -2}, {"lockstep", 0}, {"standby ahead", 1}} {
+		}{
+			{"standby behind by more than a step", -2}, {"lockstep", 0}, {"standby ahead", 1},
+			{"standby ahead by more than a step", 2},
+		} {
 			t.Run(thresholds.name+"/"+lead.name, func(t *testing.T) {
 				g := newGroupUnder(t, thresholds.policy, SwitchBackManual)
 				sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67}, {0x68}}}
@@ -1751,6 +1754,121 @@ func TestAFailoverOnSilenceContinuesEveryInstantOnce(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestAStandbyHoldsOnlyFromItsCopyOfTheTrunksLastUnit is #969's bound. With
+// both legs healthy, what the standby holds is its copy of the trunk's last
+// unit and what it holds past or behind it, and not a window of its media: on
+// a CMAF-Ingest door every held payload is a view into its fragment's mdat,
+// so a held window kept that many fragments alive.
+func TestAStandbyHoldsOnlyFromItsCopyOfTheTrunksLastUnit(t *testing.T) {
+	for _, lead := range []struct {
+		name string
+		by   int64
+	}{{"standby behind by two", -2}, {"lockstep", 0}, {"standby ahead", 1}, {"standby ahead by two", 2}} {
+		t.Run(lead.name, func(t *testing.T) {
+			g := newGroup(t, SwitchBackManual)
+			sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67}, {0x68}}}
+			f := g.forward(map[string]*api.ParamSets{"main": sets, "backup": sets})
+			steps := 3 * int(g.arbiter.window()/switchInterval)
+			f.run(steps, 1, lead.by, presentedInOrder, "main", "backup")
+			// The copy of the trunk's last, the units past or behind it, and the
+			// one the standby sent in the step after the trunk's.
+			if got, most := len(f.cont.kept["backup"]), int(max(lead.by, -lead.by))+2; got > most {
+				t.Fatalf("the standby holds %d units after %d steps, want at most %d", got, steps, most)
+			}
+		})
+	}
+}
+
+// TestAStandbyAheadOfAnEncoderRestartedTwiceStillHoldsItsCopy is #979's first
+// review finding. The encoder restarts twice within a window to the same DTS
+// base, and the standby two units ahead is already in the third life: its
+// newest unit repeats a DTS the trunk carried in the second. That unit is not
+// the standby's copy of the trunk's last unit, which it holds two units
+// earlier, so the prune keeps the copy, and the failover replays the two units
+// past it, as takeOver anchors on the copy.
+func TestAStandbyAheadOfAnEncoderRestartedTwiceStillHoldsItsCopy(t *testing.T) {
+	const lead = 2
+	dts := func(content int64) int64 {
+		switch {
+		case content < 10:
+			return 1000 + content
+		case content < 14:
+			return content - 9 // the second life, from 1
+		default:
+			return content - 13 // the third, from 1 again
+		}
+	}
+	g := newGroup(t, SwitchBackManual)
+	sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67}, {0x68}}}
+	f := g.forward(map[string]*api.ParamSets{"main": sets, "backup": sets})
+	for content := int64(1); content <= 13; content++ {
+		g.clock.Advance(switchInterval)
+		f.take("main", dts(content), presentedInOrder, false)
+		f.take("backup", dts(content+lead), presentedInOrder, false)
+	}
+	g.clock.Advance(switchInterval)
+	g.arbiter.observed("main", api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()})
+	for content := int64(14); content <= 18; content++ {
+		f.take("backup", dts(content+lead), presentedInOrder, false)
+		g.clock.Advance(switchInterval)
+	}
+	if got := fromLeg(f.carried(), "backup", ""); len(got) < 2 || !slices.Equal(got[:2], []int64{1, 2}) {
+		t.Fatalf("the standby forwarded %v, want the DTS 1 and 2 it held past its copy of the active's last "+
+			"(DTS 4) first", got)
+	}
+}
+
+// fragments delivers steps whole fragments of n units each, every unit of a
+// fragment at one arrival as a CMAF-Ingest door hands them over, the standby's
+// a fragment ahead of the active's and first, and returns the active's next
+// DTS.
+func (f *trunkRig) fragments(steps, n int, next int64, legs ...string) int64 {
+	for range steps {
+		f.g.clock.Advance(switchInterval)
+		for _, leg := range legs {
+			from := next
+			if leg == "backup" {
+				from += int64(n)
+			}
+			for dts := from; dts < from+int64(n); dts++ {
+				f.take(leg, dts, presentedInOrder, dts == from)
+			}
+		}
+		next += int64(n)
+	}
+	return next
+}
+
+// TestAFailoverWithTheStandbyAFragmentAheadContinuesEveryInstantOnce is the
+// fragment burst (#969): a CMAF-Ingest standby a fragment ahead has held all of
+// the active's next fragment, at one arrival before the active's last unit.
+// It holds that fragment and its copy of the trunk's last, about two fragments
+// and not a window of them, and the failover replays the fragment: every
+// instant once, in order, and nothing counted on either door.
+func TestAFailoverWithTheStandbyAFragmentAheadContinuesEveryInstantOnce(t *testing.T) {
+	const n = 4
+	g := newGroup(t, SwitchBackManual)
+	sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67}, {0x68}}}
+	f := g.forward(map[string]*api.ParamSets{"main": sets, "backup": sets})
+	steps := 3 * int(g.arbiter.window()/switchInterval)
+	next := f.fragments(steps, n, 1, "backup", "main")
+	if got := len(f.cont.kept["backup"]); got > 2*n {
+		t.Fatalf("the standby holds %d units after %d fragments, want at most two fragments' %d", got, steps, 2*n)
+	}
+	g.arbiter.observed("main", api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()})
+	f.fragments(3, n, next, "backup")
+	if got := g.live(); got != "backup" {
+		t.Fatalf("live leg is %s after the active was lost, want backup", got)
+	}
+	got := dtsOf(f.carried())
+	if !slices.Equal(got, span(1, got[len(got)-1])) || got[len(got)-1] <= next {
+		t.Fatalf("the trunk carried DTS %v, want every instant once, in order, past the active's last %d", got, next-1)
+	}
+	if main, backup := g.counted("main"), g.counted("backup"); main+backup != 0 {
+		t.Fatalf("the doors counted main %d and backup %d, want nothing: nothing was lost", main, backup)
 	}
 }
 
