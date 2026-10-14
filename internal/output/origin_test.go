@@ -1,21 +1,29 @@
 package output
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/dash-mpd/mpd"
 	"github.com/Eyevinn/fluxpackr/internal/dash" // registers both DASH renderers
 	"github.com/Eyevinn/fluxpackr/internal/hls"  // registers both HLS renderers
+	"github.com/Eyevinn/fluxpackr/internal/iframe"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/preview"
+	"github.com/Eyevinn/fluxpackr/internal/slate"
 	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/fluxpackr/internal/testroutes"
 	"github.com/Eyevinn/fluxpackr/internal/timeline"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -1144,5 +1152,448 @@ func TestATimeThatIsNotASegmentBoundaryIsNotFound(t *testing.T) {
 				t.Errorf("GET %s = %d, want %d: %s", tc.path, response.Code, tc.want, body)
 			}
 		})
+	}
+}
+
+// thumbsTrack is v720's thumbnail track, named by the rule internal/iframe
+// owns.
+var thumbsTrack = api.TrackID("v720" + iframe.ThumbnailSuffix)
+
+// sheetChannel is a channel whose v720 track has a thumbnail track beside it,
+// written the way #481's stage writes one: an init with no bytes, and each
+// sheet s stored once under its last tile's grid position s·3k+2k.
+type sheetChannel struct {
+	origin   *Origin
+	segments *store.Memory
+	events   *timeline.InProcess
+	metrics  *monitor.Metrics
+	// through is one past the last grid position written.
+	through int64
+	// span is 3k, the positions one sheet covers, and k the tile spacing.
+	span, k int64
+	// sheets are the sheet numbers written, oldest first.
+	sheets []int64
+}
+
+// sheetFixture writes sheets·3k grid positions of v720 on a grid of d, with a
+// sheet every 3k of them. Its k is timing.ThumbnailCadence's, the one #481's
+// stage writes by, so the origin is asserted to read by the same k and not by
+// a copy of O2. A non-zero window bounds the store's ring.
+func sheetFixture(t *testing.T, d time.Duration, sheets int64, window time.Duration) sheetChannel {
+	t.Helper()
+
+	options := store.Options{}
+	if window > 0 {
+		options.Retention = func(api.ChannelID) store.Retention {
+			return store.Retention{Window: window, SegmentDuration: d}
+		}
+	}
+	segments := store.NewMemory(options)
+	events := timeline.New()
+	t.Cleanup(func() { _ = events.Close() })
+
+	grid := api.GridConfig{
+		SegmentDuration:   timing.TicksIn(d, timing.VideoTimescale),
+		Timescale:         timing.VideoTimescale,
+		FrameRate:         api.Rational{Num: 25, Den: 1},
+		AvailabilityStart: timing.Epoch(),
+	}
+	writer, err := NewWriter(t.Context(), WriterOptions{
+		Channel:     "ch-a",
+		ConfigID:    1,
+		Store:       segments,
+		Timeline:    events,
+		Checkpoints: events,
+		Clock:       timing.NewScriptedClock(originEpoch),
+		Grid:        grid,
+		Tracks:      []api.TrackID{"v720", thumbsTrack},
+		Inits: []Init{
+			{Ref: api.InitRef{Track: "v720", Version: 1, ParamSets: videoParamSets}, Data: []byte("video-init-bytes")},
+			{Ref: api.InitRef{Track: thumbsTrack, Version: 1, ParamSets: videoParamSets}},
+		},
+		Classification: api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
+		Anchor:         api.TimingAnchor{PTS: 0, At: originEpoch},
+		Window:         max(window, 60*time.Second),
+	})
+	if err != nil {
+		t.Fatalf("NewWriter: %v", err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+
+	write := func(track api.TrackID, seg int64, body []byte) {
+		segment, beginErr := writer.BeginSegment(track, seg)
+		if beginErr != nil {
+			t.Fatalf("BeginSegment(%s, %d): %v", track, seg, beginErr)
+		}
+		if err := segment.Append(body); err != nil {
+			t.Fatalf("Append(%s, %d): %v", track, seg, err)
+		}
+		if err := segment.Complete(); err != nil {
+			t.Fatalf("Complete(%s, %d): %v", track, seg, err)
+		}
+	}
+	k := timing.ThumbnailCadence(grid)
+	channel := sheetChannel{segments: segments, events: events, span: preview.SheetTiles * k, k: k}
+	first := timing.SegmentAt(grid, originEpoch)
+	for seg := first; seg < first+sheets*channel.span; seg++ {
+		write("v720", seg, []byte(fmt.Sprintf("segment-%d-bytes", seg)))
+		if sheet := seg / channel.span; seg == timing.SheetPosition(grid, sheet) {
+			write(thumbsTrack, seg, sheetBytes(sheet))
+			channel.sheets = append(channel.sheets, sheet)
+		}
+	}
+	channel.through = first + sheets*channel.span
+	if len(channel.sheets) < 2 {
+		t.Fatalf("the fixture wrote %d sheets; every test here needs two", len(channel.sheets))
+	}
+
+	channel.metrics = monitor.NewMetrics()
+	channel.origin, err = NewOrigin(OriginOptions{
+		Store:    segments,
+		Timeline: events,
+		Clock:    timing.NewScriptedClock(originEpoch),
+		Window:   func(api.ChannelID) time.Duration { return max(window, 60*time.Second) },
+		Metrics:  channel.metrics,
+	})
+	if err != nil {
+		t.Fatalf("NewOrigin: %v", err)
+	}
+	return channel
+}
+
+// sheetBytes is what the fixture stores as sheet s: a JPEG's SOI marker and
+// bytes no text path would carry unchanged, so a served copy that was
+// re-encoded on the way out does not compare equal.
+func sheetBytes(sheet int64) []byte {
+	return append([]byte{0xff, 0xd8, 0xff, 0x00, 0x80}, decimal(sheet)...)
+}
+
+// TestEveryListedSheetIsTheOneStoredUnderItsKey is the sheet key stated once
+// and read three ways (#481): the fixture writes each sheet under
+// timing.SheetPosition, as the stage does, and on every grid of the probe both
+// DASH documents and the HLS image playlist list exactly the sheets written,
+// each of which the origin serves as the bytes stored for that number. A
+// renderer or the origin with its own copy of s·3k+2k that drifted from the
+// writer's lists a sheet the origin 404s, or serves another sheet's bytes.
+func TestEveryListedSheetIsTheOneStoredUnderItsKey(t *testing.T) {
+	const sheets = 5
+	for _, ms := range []int64{960, 1000, 1600, 1920, 2000, 2500, 3000, 3200, 3840, 4000, 5000, 6000,
+		7000, 10000, 15000, 20000, 30000} {
+		d := time.Duration(ms) * time.Millisecond
+		t.Run(d.String(), func(t *testing.T) {
+			grid := api.GridConfig{SegmentDuration: timing.TicksIn(d, timing.VideoTimescale), Timescale: timing.VideoTimescale}
+			positions := sheets*preview.SheetTiles*timing.ThumbnailCadence(grid) + 2
+			channel := sheetFixture(t, d, sheets, time.Duration(positions)*d)
+			origin, err := NewOrigin(OriginOptions{
+				Store:    channel.segments,
+				Timeline: channel.events,
+				Clock:    timing.NewScriptedClock(originEpoch.Add(time.Duration(positions) * d)),
+				Window:   func(api.ChannelID) time.Duration { return time.Duration(positions) * d },
+				Metrics:  monitor.NewMetrics(),
+			})
+			if err != nil {
+				t.Fatalf("NewOrigin: %v", err)
+			}
+
+			listed := map[string][]int64{
+				"dash/timeline.mpd": listedDASHSheets(t, origin, "/channels/ch-a/dash/timeline.mpd", channel.sheets),
+				"dash/manifest.mpd": listedDASHSheets(t, origin, "/channels/ch-a/dash/manifest.mpd", channel.sheets),
+				"hls image playlist": listedHLSSheets(t, origin,
+					"/channels/ch-a/hls/"+string(thumbsTrack)+".m3u8"),
+			}
+			for document, numbers := range listed {
+				if !slices.Equal(numbers, channel.sheets) {
+					t.Errorf("%s lists sheets %v, want the %v written (k=%d)", document, numbers, channel.sheets, channel.k)
+				}
+				for _, sheet := range numbers {
+					path := "/channels/ch-a/1/" + string(thumbsTrack) + "/" + decimal(sheet) + ".jpg"
+					if body, response := get(t, origin, path); response.Code != http.StatusOK || !bytes.Equal(body, sheetBytes(sheet)) {
+						t.Errorf("%s lists sheet %d: GET %s = %d %q, want 200 %q", document, sheet, path,
+							response.Code, body, sheetBytes(sheet))
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestAViewNodeRendersTheSameThumbnailDocuments is HA-4 for the image track
+// (#1006): a leader's origin — the channel's window looked up, its slate
+// source, its metrics — and a channel-less one given only the store, the log
+// and the same view instant answer every document that lists the thumbnail
+// track with the same bytes. ARC-3 makes a document a function of
+// ManifestInput, so nothing a node holds about the channel may reach the image
+// AdaptationSet or the image playlist. The sheets themselves are not compared:
+// they are leader-generated and may differ between nodes (ADR-0010), which is
+// why both origins here read one store.
+func TestAViewNodeRendersTheSameThumbnailDocuments(t *testing.T) {
+	const d = 2 * time.Second
+	const sheets = 3
+	channel := sheetFixture(t, d, sheets, 0)
+	at := originEpoch.Add(time.Duration(sheets*channel.span) * d)
+
+	// The leader's slate source is a real generator, as channelSlate hands a
+	// production leader: a nil one is what a node that regenerates nothing has,
+	// which is the view's side of the comparison, not the leader's.
+	generator := slate.New(slate.Options{})
+	leader, err := NewOrigin(OriginOptions{
+		Store:    channel.segments,
+		Timeline: channel.events,
+		Clock:    timing.NewScriptedClock(at),
+		Window:   func(api.ChannelID) time.Duration { return defaultWindow },
+		Slate: func(api.ChannelID) SlateSource {
+			return SlateSource{Generator: generator, Chunk: time.Second}
+		},
+		Metrics: monitor.NewMetrics(),
+	})
+	if err != nil {
+		t.Fatalf("NewOrigin(leader): %v", err)
+	}
+	view, err := NewOrigin(OriginOptions{
+		Store:    channel.segments,
+		Timeline: channel.events,
+		Clock:    timing.NewScriptedClock(at),
+	})
+	if err != nil {
+		t.Fatalf("NewOrigin(view): %v", err)
+	}
+
+	for _, path := range []string{
+		"/channels/ch-a/dash/manifest.mpd",
+		"/channels/ch-a/dash/timeline.mpd",
+		"/channels/ch-a/hls/index.m3u8",
+		"/channels/ch-a/hls/" + string(thumbsTrack) + ".m3u8",
+	} {
+		want, response := get(t, leader, path)
+		if response.Code != http.StatusOK {
+			t.Fatalf("leader GET %s = %d: %s", path, response.Code, want)
+		}
+		if !bytes.Contains(want, []byte(thumbsTrack)) {
+			t.Fatalf("the leader's %s does not name %s, so this test asserts nothing about it:\n%s",
+				path, thumbsTrack, want)
+		}
+		got, response := get(t, view, path)
+		if response.Code != http.StatusOK || !bytes.Equal(got, want) {
+			t.Errorf("view GET %s = %d, not the leader's bytes\nleader:\n%s\nview:\n%s",
+				path, response.Code, want, got)
+		}
+	}
+	if listed := listedHLSSheets(t, view, "/channels/ch-a/hls/"+string(thumbsTrack)+".m3u8"); len(listed) == 0 {
+		t.Errorf("the view's image playlist lists no sheet of the %v written", channel.sheets)
+	}
+}
+
+// listedDASHSheets is the sheet numbers a DASH document's image Representation
+// addresses. A flat @duration template addresses every number from its
+// @startNumber on, so of those it is the ones written.
+func listedDASHSheets(t *testing.T, origin *Origin, path string, written []int64) []int64 {
+	t.Helper()
+	body, response := get(t, origin, path)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s = %d: %s", path, response.Code, body)
+	}
+	document, err := mpd.ReadFromString(string(body))
+	if err != nil {
+		t.Fatalf("parsing %s: %v", path, err)
+	}
+	var numbers []int64
+	for _, period := range document.Periods {
+		for _, set := range period.AdaptationSets {
+			if set.ContentType != "image" {
+				continue
+			}
+			template := set.Representations[0].SegmentTemplate
+			start := int64(*template.StartNumber)
+			if template.SegmentTimeline == nil {
+				for _, sheet := range written {
+					if sheet >= start {
+						numbers = append(numbers, sheet)
+					}
+				}
+				continue
+			}
+			for _, s := range template.SegmentTimeline.S {
+				for range s.R + 1 {
+					numbers = append(numbers, start)
+					start++
+				}
+			}
+		}
+	}
+	return numbers
+}
+
+// listedHLSSheets is the sheet numbers an HLS image playlist lists.
+func listedHLSSheets(t *testing.T, origin *Origin, path string) []int64 {
+	t.Helper()
+	body, response := get(t, origin, path)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s = %d: %s", path, response.Code, body)
+	}
+	var numbers []int64
+	for line := range strings.Lines(string(body)) {
+		line = strings.TrimSpace(line)
+		if !strings.HasSuffix(line, ".jpg") {
+			continue
+		}
+		name := line[strings.LastIndex(line, "/")+1 : len(line)-len(".jpg")]
+		var sheet int64
+		if _, err := fmt.Sscan(name, &sheet); err != nil {
+			t.Fatalf("%s lists %q, which names no sheet number", path, line)
+		}
+		numbers = append(numbers, sheet)
+	}
+	return numbers
+}
+
+// TestASheetIsServedAsTheJPEGThatWasStored is #482's criterion 1, on both of
+// #481's grids: the URL's number is the sheet, and the sheet is stored under
+// its last tile's position, so a sheet the store holds is served whole, as
+// image/jpeg, with a media segment's caching.
+func TestASheetIsServedAsTheJPEGThatWasStored(t *testing.T) {
+	for _, grid := range []struct {
+		name string
+		d    time.Duration
+	}{
+		{"a 2 s grid tiles every fifth position", 2 * time.Second},
+		{"a 3.2 s grid tiles every third position", 3200 * time.Millisecond},
+		// O2 rounds 10 s / d, and 1.67 rounds where truncating would not.
+		{"a 6 s grid tiles every second position", 6 * time.Second},
+	} {
+		t.Run(grid.name, func(t *testing.T) {
+			channel := sheetFixture(t, grid.d, 3, 0)
+			for _, sheet := range channel.sheets {
+				path := "/channels/ch-a/1/" + string(thumbsTrack) + "/" + decimal(sheet) + ".jpg"
+				body, response := get(t, channel.origin, path)
+				if response.Code != http.StatusOK {
+					t.Fatalf("GET %s = %d: %s", path, response.Code, body)
+				}
+				if got, want := response.Header().Get("Content-Type"), "image/jpeg"; got != want {
+					t.Errorf("GET %s Content-Type = %q, want %q", path, got, want)
+				}
+				if got, want := response.Header().Get("Cache-Control"), "public, max-age=3600"; got != want {
+					t.Errorf("GET %s Cache-Control = %q, want a media segment's %q", path, got, want)
+				}
+				if want := sheetBytes(sheet); !bytes.Equal(body, want) {
+					t.Errorf("GET %s served %q, want the stored %q", path, body, want)
+				}
+
+				// The position the sheet is stored under is not its address:
+				// read as a sheet number it names a sheet far ahead.
+				position := sheet*channel.span + channel.span - channel.k
+				path = "/channels/ch-a/1/" + string(thumbsTrack) + "/" + decimal(position) + ".jpg"
+				if _, response := get(t, channel.origin, path); response.Code != http.StatusNotFound {
+					t.Errorf("GET %s = %d, want 404: a grid position is not a sheet number", path, response.Code)
+				}
+			}
+		})
+	}
+}
+
+// TestEachTrackKindAnswersOnlyItsOwnRoutes is #482's criterion 2, and the init
+// beside it. Every path below names bytes the store holds, so each 404 is the
+// route refusing the track's kind and not a miss: a thumbnail track's sheet as
+// .m4s would go out as video/mp4, its empty init would be a 200 with no body,
+// and a media segment would go out as image/jpeg.
+func TestEachTrackKindAnswersOnlyItsOwnRoutes(t *testing.T) {
+	channel := sheetFixture(t, 2*time.Second, 3, 0)
+	sheet := channel.sheets[0]
+	position := sheet*channel.span + channel.span - channel.k
+	thumbs := "/channels/ch-a/1/" + string(thumbsTrack) + "/"
+
+	for _, tc := range []struct{ name, path string }{
+		{"a sheet's position as .m4s", thumbs + decimal(position) + ".m4s"},
+		{"a sheet's position as a $Time$ .m4s", thumbs + "time/" +
+			decimal(position*timing.TicksIn(2*time.Second, timing.VideoTimescale)) + ".m4s"},
+		{"a thumbnail track's init", thumbs + "init-1.mp4"},
+		{"a media track's segment as a sheet", "/channels/ch-a/1/v720/" + decimal(sheet) + ".jpg"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if body, response := get(t, channel.origin, tc.path); response.Code != http.StatusNotFound {
+				t.Errorf("GET %s = %d (%s), want 404:\n%q", tc.path, response.Code,
+					response.Header().Get("Content-Type"), body)
+			}
+		})
+	}
+
+	// The media track's own routes are unchanged by the thumbnail track beside it.
+	for _, path := range []string{
+		"/channels/ch-a/1/v720/" + decimal(position) + ".m4s",
+		"/channels/ch-a/1/v720/init-1.mp4",
+	} {
+		if body, response := get(t, channel.origin, path); response.Code != http.StatusOK {
+			t.Errorf("GET %s = %d, want 200: %s", path, response.Code, body)
+		}
+	}
+}
+
+// TestASheetBehindTheWindowIsAMiss is #482's criterion 3. The origin applies no
+// floor of its own: the store's janitor evicts the thumbnail track's
+// partitions by grid position like any track's, and a sheet it evicted is the
+// same 404 an evicted media segment is (ADR-0012).
+func TestASheetBehindTheWindowIsAMiss(t *testing.T) {
+	// 90 s of media under a 30 s window, as evictingFixture writes.
+	channel := sheetFixture(t, 2*time.Second, 3, evictionWindow)
+	oldest, newest := channel.sheets[0], channel.sheets[len(channel.sheets)-1]
+
+	ref := api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: thumbsTrack}
+	if _, _, err := channel.segments.Read(ref, oldest*channel.span+channel.span-channel.k); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the store reads the oldest sheet as %v, want ErrNotFound: nothing was evicted, "+
+			"so this fixture tests nothing", err)
+	}
+	thumbs := "/channels/ch-a/1/" + string(thumbsTrack) + "/"
+	if _, response := get(t, channel.origin, thumbs+decimal(oldest)+".jpg"); response.Code != http.StatusNotFound {
+		t.Errorf("GET the evicted sheet %d = %d, want 404", oldest, response.Code)
+	}
+	if body, response := get(t, channel.origin, thumbs+decimal(newest)+".jpg"); response.Code != http.StatusOK {
+		t.Errorf("GET the newest sheet %d = %d, want 200: %s", newest, response.Code, body)
+	}
+}
+
+// TestTheSheetRouteIsRegistered is #482's criterion 4: internal/testroutes
+// holds no list of routes, it walks a router, so the walk of the origin's own
+// is what lists the .jpg route, for both methods every origin route answers.
+func TestTheSheetRouteIsRegistered(t *testing.T) {
+	origin, _ := fixture(t)
+	routes, err := testroutes.Of(origin.handler)
+	if err != nil {
+		t.Fatalf("testroutes.Of(origin): %v", err)
+	}
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		want := testroutes.Route{Method: method, Pattern: "/channels/{channel}/{configID}/{track}/{number}.jpg"}
+		if !slices.Contains(routes, want) {
+			t.Errorf("the origin's routes do not include %s: %v", want, routes)
+		}
+	}
+}
+
+// TestASheetIsCountedUnderItsOwnKind: a sheet is neither a media segment nor
+// an init, so a .jpg delivery is counted as kind="image" and the media
+// series stay CMAF only (MON-2).
+func TestASheetIsCountedUnderItsOwnKind(t *testing.T) {
+	channel := sheetFixture(t, 2*time.Second, 3, 0)
+	thumbs := "/channels/ch-a/1/" + string(thumbsTrack) + "/"
+	get(t, channel.origin, thumbs+decimal(channel.sheets[0])+".jpg")
+	get(t, channel.origin, thumbs+"init-1.mp4")
+
+	families, err := channel.metrics.Registry().Gather()
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+	counted := map[string]float64{}
+	for _, family := range families {
+		if family.GetName() != "fluxpackr_delivery_requests_total" {
+			continue
+		}
+		for _, series := range family.GetMetric() {
+			labels := map[string]string{}
+			for _, label := range series.GetLabel() {
+				labels[label.GetName()] = label.GetValue()
+			}
+			counted[labels["kind"]+" "+labels["code"]] += series.GetCounter().GetValue()
+		}
+	}
+	if want := map[string]float64{"image 200": 1, "init 404": 1}; !maps.Equal(counted, want) {
+		t.Errorf("fluxpackr_delivery_requests_total by kind and code = %v, want %v", counted, want)
 	}
 }

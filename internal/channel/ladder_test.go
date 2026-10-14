@@ -159,7 +159,7 @@ func TestEachRenditionCarriesTheBandwidthItWasDeclaredWith(t *testing.T) {
 
 	announced := 0
 	for _, ref := range run.inits(t) {
-		if parent, derived := iframe.ParentOf(ref.Track); derived {
+		if parent, kind := iframe.ParentOf(ref.Track); kind == iframe.KindIFrame {
 			// PKG-12's I-frame track is announced beside its parent and declared
 			// by nobody, so the operator's number is not its number: it carries
 			// one frame where the rendition carries a position, and internal/hls
@@ -827,6 +827,9 @@ func (r *recordingStates) FillerExceeded(exceeded bool) {
 	r.exceeded = exceeded
 	r.alarms++
 }
+
+// ThumbnailFailed is dropped: no ladder test declares thumbnails.
+func (r *recordingStates) ThumbnailFailed(string, int) {}
 
 // The two DEMUX-6 readouts are dropped rather than recorded. They travel this
 // interface because it is the seam a stage reports through, but no assertion in

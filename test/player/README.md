@@ -274,9 +274,27 @@ node hack/player/drive.mjs --help
 
 Launches `{channel: 'chrome'}` — the system-installed Google Chrome, never Playwright's bundled
 Chromium (see "Pinned dependencies" above) — with `--autoplay-policy=no-user-gesture-required
---mute-audio`, navigates to the page, and drives one of six scenarios:
-`abr-settle`, `forced-switch`, `kill-rendition`, `encoder-restart`, `reconfiguration`, `dvr-seek`.
-An unknown `--scenario` fails immediately, printing that exact list rather than a stack trace.
+--mute-audio`, navigates to the page, and drives one of seven scenarios:
+`abr-settle`, `forced-switch`, `kill-rendition`, `encoder-restart`, `reconfiguration`, `dvr-seek`,
+`thumbnails`. An unknown `--scenario` fails immediately, printing that exact list rather than a
+stack trace.
+
+`thumbnails` (#485) asks dash.js 4.7.4's `provideThumbnail(time, cb)` — through the page's
+`fluxpackrHarness.dash.thumbnailAt(presentationTime)`, which hands dash.js the DVR-relative offset
+it takes — at three points across the Period being played, and holds each answer to the tile the point's
+presentation time owes on the node's absolute sheet grid, within one cadence, with the sheet served
+as `image/jpeg`. With `--control` it then reconfigures the encoder and measures, before and after a
+reload, the share of the new Period's listed sheets dash.js answers for: dash.js builds a Period's
+thumbnail controller once, so a Period whose image set did not exist when the player first saw it
+gets none until a reload (#992, an accepted limit). The share before the reload is recorded, not
+graded; after it, every sample is owed. Two more places dash.js has no answer, both measured and
+kept out of the graded samples: a Period it has not activated (its thumbnail controller is built in
+`Stream.activate`), so earlier Periods of a player that joined at the live edge — recorded as
+`earlierPeriods`; and the newest listed sheet, which the node lists at its last tile, a cadence
+before its span ends and dash.js counts it available, so a time in it resolves to `NaN.jpg`.
+hls.js has no thumbnail API and is reported
+blocked-not-failed here; that it plays beside an `EXT-X-IMAGE-STREAM-INF` is `abr-settle`'s and
+`forced-switch`'s to show, on the same channel (`TestPlayersAnswerThumbnailsBesideTheLadder`).
 
 All switch/seek control goes through `window.fluxpackrHarness`'s own APIs, exactly as documented
 above — `drive.mjs` never sets `video.currentTime` to force a rendition, and its DVR-seek scenario

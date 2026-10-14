@@ -394,6 +394,14 @@ type Reporter interface {
 	// a slot it has never spoken about, which produces no call at all.
 	ProgrammeObserved(following bool, title string, start time.Time, window time.Duration, at time.Time)
 
+	// ThumbnailFailed counts n blank thumbnail tiles under one reason: a
+	// decode that failed, under preview's reasons, or a tile the stage's queue
+	// had no room for, under "queue" (PKG-12, #481). The stage reports every
+	// reason with n zero when a Configuration opens on a channel that declares
+	// thumbnails, so each series is present from zero. It is not DroppedOn: a
+	// blank tile discards no media unit.
+	ThumbnailFailed(reason string, n int)
+
 	// FillerExceeded reports whether the channel has been wholly on filler for
 	// longer than its configured maximum (GEN-7), which is the point the channel
 	// is declared dead.
@@ -529,6 +537,11 @@ type channelHealth struct {
 	reanchors map[timing.ReanchorCause]int64
 	clockSkew map[api.TrackID]time.Duration
 
+	// thumbnailFailures is per reason, channel-scoped like reanchors: a
+	// channel has one image track. Present from the stage's first report,
+	// which it makes at zero (ThumbnailFailed).
+	thumbnailFailures map[string]int64
+
 	avDrift      time.Duration
 	hasAVDrift   bool
 	ingestJitter map[string]time.Duration
@@ -655,6 +668,8 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 			missed:       map[api.TrackID]int64{},
 			clockSkew:    map[api.TrackID]time.Duration{},
 			reanchors:    zeroCauses(),
+
+			thumbnailFailures: map[string]int64{},
 
 			ingestJitter:   map[string]time.Duration{},
 			inputActive:    map[string]bool{},
@@ -869,6 +884,11 @@ func zeroCauses() map[timing.ReanchorCause]int64 {
 	return counts
 }
 
+// ThumbnailFailed counts blank thumbnail tiles under their reason.
+func (r channelReporter) ThumbnailFailed(reason string, n int) {
+	r.edit(func(c *channelHealth) { c.thumbnailFailures[reason] += int64(n) })
+}
+
 // Reanchored counts a re-anchor under its cause. One with none is the
 // anchoring stage's promise broken (#759), which the sink says as an ERROR
 // naming the channel and the track; it is counted under timeline, so the label
@@ -960,9 +980,14 @@ func (r channelReporter) FormatChanged(track api.TrackID, n int) {
 // cardinality on every ladder. One place rather than five spellings, for the
 // reason internal/iframe exists at all: the next family added here inherits the
 // rule instead of having to remember it.
+//
+// A thumbnail track gets none either, for the same cardinality (PKG-12's rule
+// for production rows): it is a derived sibling, not a rendition.
 func (h *Health) editTrack(ref api.TrackRef, f func(*channelHealth)) {
-	if _, derived := iframe.ParentOf(ref.Track); derived {
+	switch _, kind := iframe.ParentOf(ref.Track); kind {
+	case iframe.KindIFrame, iframe.KindThumbnail:
 		return
+	case iframe.KindNone:
 	}
 	h.edit(ref.Channel, f)
 }

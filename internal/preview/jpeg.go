@@ -2,6 +2,8 @@ package preview
 
 import (
 	"bytes"
+	"image"
+	"image/jpeg"
 
 	"github.com/Eyevinn/hi264/pkg/frame"
 	"github.com/Eyevinn/hi264/pkg/yuv"
@@ -21,7 +23,9 @@ import (
 // a 1920x1088 frame is roughly 70 kB here, which is one screenshot, not a stream.
 const jpegQuality = 80
 
-// encodeJPEG renders a frame hi264 decoded.
+// pictureOf renders a frame hi264 decoded into RGB, which is the picture both
+// halves share: `/preview.jpg` encodes it whole, and a thumbnail tile scales it
+// first (#479).
 //
 // The colour comes from the epoch's records rather than off the frame, even
 // though hi264 fills ColorDescriptionValid, MatrixCoefficients and
@@ -33,17 +37,17 @@ const jpegQuality = 80
 // rendered through BT.601 coefficients is not a subtly different picture, it is
 // visibly wrong in the greens, and a preview whose colours are wrong is a
 // preview an operator learns to distrust.
-func encodeJPEG(f *frame.Frame, colour paramsets.Colour) ([]byte, error) {
+func pictureOf(f *frame.Frame, colour paramsets.Colour) *image.NRGBA {
 	space, valueRange := previewColour(colour)
-	return writeJPEG(f, space, valueRange)
+	return yuv.FrameToImageCS(f, space, valueRange)
 }
 
-// encodeHEVCJPEG renders a frame hi265 decoded, which takes two steps the hi264
+// hevcPictureOf renders a frame hi265 decoded, which takes two steps the hi264
 // path does not.
 //
 // The first is the frame type. hi265 returns its own *frame.Frame and not
 // hi264's, despite the nearly identical shape, so the planes are carried across
-// into the type hi264's JPEG writer takes. Nothing is copied: the three plane
+// into the type hi264's RGB conversion takes. Nothing is copied: the three plane
 // fields are slice headers over hi265's own buffers, which nothing writes to
 // again once the picture is finished, and the whole frame is unreachable at the
 // end of this call either way.
@@ -56,9 +60,8 @@ func encodeJPEG(f *frame.Frame, colour paramsets.Colour) ([]byte, error) {
 // than less: an HEVC contribution feed is BT.709 or BT.2020 far more often than
 // it is BT.601, so a silent default is wrong on the common case instead of the
 // rare one.
-func encodeHEVCJPEG(f *hevcframe.Frame, colour paramsets.Colour) ([]byte, error) {
-	space, valueRange := previewColour(colour)
-	return writeJPEG(&frame.Frame{
+func hevcPictureOf(f *hevcframe.Frame, colour paramsets.Colour) *image.NRGBA {
+	return pictureOf(&frame.Frame{
 		Width:   f.Width,
 		Height:  f.Height,
 		Y:       f.Y,
@@ -66,7 +69,7 @@ func encodeHEVCJPEG(f *hevcframe.Frame, colour paramsets.Colour) ([]byte, error)
 		Cr:      f.Cr,
 		StrideY: f.StrideY,
 		StrideC: f.StrideC,
-	}, space, valueRange)
+	}, colour)
 }
 
 // colourOf reads what the epoch says about its colour, for whichever codec the
@@ -88,8 +91,8 @@ func colourOf(latest *IDR) paramsets.Colour {
 	return colour
 }
 
-// previewColour turns a colour description into the two arguments hi264's JPEG
-// writer takes. Only the matrix is read of the three code points, for
+// previewColour turns a colour description into the two arguments hi264's RGB
+// conversion takes. Only the matrix is read of the three code points, for
 // internal/slate's stated reason: the yuv package derives its whole conversion
 // from the matrix, and a renderer that guessed a colour space from the
 // primaries would disagree with the decoder it is rendering for.
@@ -110,11 +113,13 @@ func previewColour(colour paramsets.Colour) (yuv.ColorSpace, yuv.Range) {
 	return space, valueRange
 }
 
-// writeJPEG is the encode both paths share, so the quality, the writer and the
-// failure's reason are settled once rather than once per codec.
-func writeJPEG(f *frame.Frame, space yuv.ColorSpace, valueRange yuv.Range) ([]byte, error) {
+// writeJPEG is the encode every picture shares — both codecs' previews and the
+// thumbnail sheet — so the quality, the writer and the failure's reason are
+// settled once. It is the same jpeg.Encode yuv.WriteJPEGCS runs over the same
+// conversion, so splitting the decode from the encode moved no preview byte.
+func writeJPEG(picture image.Image) ([]byte, error) {
 	var out bytes.Buffer
-	if err := yuv.WriteJPEGCS(&out, f, jpegQuality, space, valueRange); err != nil {
+	if err := jpeg.Encode(&out, picture, &jpeg.Options{Quality: jpegQuality}); err != nil {
 		return nil, failed(ReasonDecode, "encoding the picture as JPEG: %s", err)
 	}
 	return out.Bytes(), nil

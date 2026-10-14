@@ -437,6 +437,28 @@ window.fluxpackrHarness = {
     },
     quality: (level) => { if (dashState && dashState.player) dashState.player.setQualityFor('video', level); },
     seek: (offset) => { if (dashState && dashState.player) dashState.player.seek(offset); },
+    // The DVR window as presentation times: getDVRSeekOffset(0) is its start,
+    // and the offset it clamps to is its end less the live delay.
+    dvr: () => {
+      if (!dashState || !dashState.player) return null;
+      const p = dashState.player;
+      return { start: p.getDVRSeekOffset(0), end: p.getDVRSeekOffset(Number.MAX_SAFE_INTEGER) };
+    },
+    // dash.js 4.7.4's thumbnail API is provideThumbnail(time, callback), with
+    // `time` relative to the DVR window's start as seek()'s is (#485). This
+    // takes a presentation time, hands dash.js the offset of it, and answers
+    // the presentation time dash.js mapped that offset back to beside the
+    // thumbnail, so a caller judges the answer against the time it was for.
+    thumbnailAt: (time) => new Promise((resolve) => {
+      if (!dashState || !dashState.player) { resolve(null); return; }
+      const p = dashState.player;
+      const offset = time - p.getDVRSeekOffset(0);
+      const mapped = p.getDVRSeekOffset(offset);
+      p.provideThumbnail(offset, (t) => resolve({
+        time: mapped,
+        thumbnail: t ? { url: t.url, x: t.x, y: t.y, width: t.width, height: t.height } : null,
+      }));
+    }),
   },
 };
 </script>

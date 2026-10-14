@@ -149,8 +149,11 @@ func listedPeriods(in api.ManifestInput, lock api.TimingLock, spans []periodSpan
 	buildTemplate := func(span periodSpan, trackTimescale int64, ref api.InitRef) (*mpd.SegmentTemplateType, error) {
 		return segmentTimelineTemplate(in, span, trackTimescale, ref, timelineWindow(in, span, now))
 	}
+	sheets := func(span periodSpan, track api.TrackID) *mpd.SegmentTemplateType {
+		return listedSheets(in, span, track, timelineWindow(in, span, now))
+	}
 	var document mpd.MPD
-	if err := renderPeriods(&document, in, spans, buildTemplate); err != nil {
+	if err := renderPeriods(&document, in, spans, buildTemplate, sheets); err != nil {
 		return nil, err
 	}
 	listed := listing(document.Periods)

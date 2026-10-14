@@ -33,6 +33,7 @@ export const SCENARIOS = Object.freeze([
   "encoder-restart",
   "reconfiguration",
   "dvr-seek",
+  "thumbnails",
 ]);
 
 // The verification ledger vocabulary. The driver emits the first four while
@@ -63,6 +64,7 @@ export const CONTROL_SCENARIOS = Object.freeze([
   "kill-rendition",
   "encoder-restart",
   "reconfiguration",
+  "thumbnails",
 ]);
 
 export function needsControl(scenario) {
@@ -947,6 +949,128 @@ export function evaluateRecoveryAfterMutation({
     reason: described?.reason || `observed for ${elapsedTotal.toFixed(1)}s after the mutation, over which currentTime advanced ${advancedTotal.toFixed(1)}s, with no fatal error, no freeze, and the playhead moving at the last sample`,
     evidence: described?.evidence || { elapsedTotal, advancedTotal, stallSeconds: stalled, currentTime: last.currentTime, height: heightOf(last, player) },
   };
+}
+
+// --- thumbnails (PKG-12, #485) ------------------------------------------
+//
+// dash.js 4.7.4 answers a thumbnail request with provideThumbnail(time, cb):
+// `time` is relative to the DVR window's start, as seek()'s is, and it maps it
+// to a presentation time through getDVRSeekOffset before ThumbnailController
+// picks a tile by that time modulo the sheet's duration. The node's sheets sit
+// on the absolute grid: sheet s covers [s·S, (s+1)·S) of the presentation
+// timeline for a sheet duration S, tile i of it the i-th cadence of that span
+// (internal/dash/thumbnail.go). So the tile a presentation time `p` owes is
+// floor(p / cadence) counted across sheets, and that is what an answer is held
+// to, whatever dash.js did to address it.
+
+// parseXsDuration reads an xs:duration (PnDTnHnMnS) into seconds, or null.
+export function parseXsDuration(value) {
+  const m = /^P(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$/.exec(value || "");
+  if (!m || value === "P" || value.endsWith("T")) return null;
+  const [, d = 0, h = 0, min = 0, sec = 0] = m;
+  return Number(d) * 86400 + Number(h) * 3600 + Number(min) * 60 + Number(sec);
+}
+
+function attribute(text, name) {
+  const m = new RegExp(`\\b${name}="([^"]*)"`).exec(text);
+  return m ? m[1] : null;
+}
+
+// imageSheetsOfLastPeriod reads the newest Period of an MPD and the sheets its
+// image AdaptationSet lists by an S run: the Period's id and start, and the
+// layout's tile count, a sheet's duration, and the first listed sheet's number
+// and presentation time with how many follow it — or sheets null when the
+// newest Period lists no image set, which the node leaves out until it has a
+// sheet to list (#316).
+export function imageSheetsOfLastPeriod(mpdText) {
+  const periods = [...mpdText.matchAll(/<Period\b([^>]*)>([\s\S]*?)<\/Period>/g)];
+  if (periods.length === 0) return null;
+  const [, periodAttrs, body] = periods[periods.length - 1];
+  const periodId = attribute(periodAttrs, "id");
+  const periodStart = parseXsDuration(attribute(periodAttrs, "start")) ?? 0;
+  const set = /<AdaptationSet\b(?=[^>]*contentType="image")[^>]*>([\s\S]*?)<\/AdaptationSet>/.exec(body);
+  const layout = set && /<EssentialProperty\b(?=[^>]*schemeIdUri="http:\/\/dashif\.org\/thumbnail_tile")[^>]*value="(\d+)x(\d+)"/.exec(set[1]);
+  const template = set && /<SegmentTemplate\b([^>]*)>/.exec(set[1]);
+  const s = set && /<S\b([^>]*?)\/?>/.exec(set[1]);
+  if (!layout || !template || !s) return { periodId, periodStart, sheets: null };
+  const timescale = Number(attribute(template[1], "timescale") || 1);
+  const pto = Number(attribute(template[1], "presentationTimeOffset") || 0);
+  const t = Number(attribute(s[1], "t") || 0);
+  return {
+    periodId,
+    periodStart,
+    sheets: {
+      tiles: Number(layout[1]) * Number(layout[2]),
+      sheetSeconds: Number(attribute(s[1], "d")) / timescale,
+      firstSheet: Number(attribute(template[1], "startNumber") || 1),
+      firstTime: periodStart + (t - pto) / timescale,
+      count: Number(attribute(s[1], "r") || 0) + 1,
+    },
+  };
+}
+
+// tileMidpoints is the middle of every cadence whose middle is in [from, to): a
+// sample there names one tile, with half a cadence either side of it.
+export function tileMidpoints(from, to, cadenceSeconds) {
+  const points = [];
+  for (let i = Math.floor(from / cadenceSeconds - 0.5); (i + 0.5) * cadenceSeconds < to; i++) {
+    if ((i + 0.5) * cadenceSeconds >= from) points.push((i + 0.5) * cadenceSeconds);
+  }
+  return points;
+}
+
+// judgeThumbnail holds one provideThumbnail answer to the tile its presentation
+// time owes, within one cadence either way (#485 criterion 5), and to the sheet
+// being served.
+export function judgeThumbnail({ time, thumbnail, fetched }, { cadenceSeconds, tiles }) {
+  const expectedTile = Math.floor(time / cadenceSeconds + 1e-9);
+  if (!thumbnail) return { ok: false, time, expectedTile, reason: `dash.js answered no thumbnail at ${time.toFixed(3)}` };
+  const sheet = /\/(\d+)\.jpg(?:[?#].*)?$/.exec(thumbnail.url || "");
+  if (!sheet) return { ok: false, time, expectedTile, reason: `the thumbnail URL ${thumbnail.url} names no sheet number` };
+  const returnedTile = Number(sheet[1]) * tiles + Math.round(thumbnail.x / thumbnail.width);
+  const reasons = [];
+  if (thumbnail.y !== 0) reasons.push(`y=${thumbnail.y} on a ${tiles}x1 sheet`);
+  if (Math.abs(returnedTile - expectedTile) > 1) {
+    reasons.push(`tile ${returnedTile} is ${returnedTile - expectedTile} cadences from tile ${expectedTile}, which time ${time.toFixed(3)} owes`);
+  }
+  if (!fetched || fetched.status !== 200) reasons.push(`${thumbnail.url} answered ${fetched ? fetched.status : "nothing"}`);
+  else if (!/^image\/jpeg/.test(fetched.contentType || "")) reasons.push(`${thumbnail.url} is served as ${fetched.contentType}`);
+  return {
+    ok: reasons.length === 0,
+    time,
+    expectedTile,
+    returnedTile,
+    exact: returnedTile === expectedTile,
+    url: thumbnail.url,
+    reason: reasons.join("; ") || "the owed tile, served",
+  };
+}
+
+// evaluateThumbnailPoints is criterion 5's verdict over the points sampled in
+// the window: passed when there are as many as it asks for and each is judged
+// right.
+export function evaluateThumbnailPoints({ judged, required = 3 }) {
+  if (judged.length < required) {
+    return blockedNotFailedVerdict(`only ${judged.length} of ${required} points fit the window's listed sheets`, { judged });
+  }
+  const wrong = judged.filter((j) => !j.ok);
+  if (wrong.length > 0) {
+    return { verdict: "measured-not-passed", status: "failed", reason: wrong.map((j) => j.reason).join(" | "), evidence: { judged } };
+  }
+  return {
+    verdict: "passed",
+    status: "settled",
+    reason: `${judged.length} points, each answered with its owed tile (${judged.filter((j) => j.exact).length} exactly)`,
+    evidence: { judged },
+  };
+}
+
+// thumbnailFraction is the share of samples dash.js answered with a served,
+// right tile: #992's measurement of a Period whose image set the player had
+// not seen when it loaded.
+export function thumbnailFraction(judged) {
+  const answered = judged.filter((j) => j.ok).length;
+  return { answered, total: judged.length, fraction: judged.length === 0 ? null : answered / judged.length };
 }
 
 // --- control refusal --------------------------------------------------

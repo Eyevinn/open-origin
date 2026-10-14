@@ -11,9 +11,12 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/fluxpackr/internal/iframe"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/packager"
 	"github.com/Eyevinn/fluxpackr/internal/slate"
+	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -242,3 +245,87 @@ func TestARecurringRefusalIsAnnouncedAgainWithItsCount(t *testing.T) {
 type discardingReporter struct{ monitor.Reporter }
 
 func (discardingReporter) SegmentRefused(api.TrackID, int64, error) {}
+
+// TestOnlyTheChannelDeclaringThumbnailsDeclaresAnImageTrack is F9 at the
+// composition root (#1004): the node hands Stages one tile decoder, and only
+// a channel whose document says thumbnails: true is given it. Two declaring
+// channels, identical but for that field, are run through the Stages a node
+// builds, and the Configuration each opens is read back: the first declares
+// v720-thumbs, the second no image track at all, so no channel takes a decode
+// load it did not ask for.
+func TestOnlyTheChannelDeclaringThumbnailsDeclaresAnImageTrack(t *testing.T) {
+	channel := func(port int, thumbnails bool) string {
+		return fmt.Sprintf(`{
+	frameRate:       "25"
+	segmentDuration: "2s"
+	thumbnails:      %t
+	inputs: main: {
+		address: {transport: "udp", host: "127.0.0.1", port: %d}
+		tracks: [
+			{name: "v720", kind: "video", bandwidth: 2_500_000, resolution: "1280x720"},
+			{name: "a-main", kind: "audio", bandwidth: 96_000, channels: 2},
+		]
+	}
+}`, thumbnails, port)
+	}
+	cfg, err := config.Load(config.FromBytes("config.cue", fmt.Appendf(nil, "channels: {\n\"thumbs\": %s\n\"plain\": %s\n}\n",
+		channel(5000, true), channel(5002, false))))
+	if err != nil {
+		t.Fatalf("loading the document: %v", err)
+	}
+
+	events := newEvents(t)
+	stages := Stages(Options{Store: store.NewMemory(store.Options{}), Timeline: events, Thumbnails: &greyDecoder{}})
+	for _, tc := range []struct {
+		id   api.ChannelID
+		want string
+	}{
+		{"thumbs", "[v720-thumbs]"},
+		{"plain", "[]"},
+	} {
+		t.Run(string(tc.id), func(t *testing.T) {
+			clock := timing.NewScriptedClock(sinkEpoch)
+			_, sink := stages(hub.StageOptions{ID: tc.id, Config: cfg.Channels[tc.id], Clock: clock})
+			run := &starvedRun{
+				clock:   clock,
+				in:      make(chan api.MediaUnit),
+				said:    make(chan api.SourceEvent),
+				drained: make(chan error, 1),
+				t:       t,
+			}
+			go func() { run.drained <- sink(t.Context(), run.in, run.said) }()
+			// A declaring channel fed nothing cold-starts once its loss timeout
+			// has passed (coldStartGrace), and opens its Configuration then.
+			run.starve(cfg.Channels[tc.id].Filler.LossTimeout.Duration() + sinkSegment)
+			if err := run.stop(); err != nil {
+				t.Fatalf("Drain: %v", err)
+			}
+
+			rows, err := events.QueryChannel(tc.id, time.Time{}, time.Time{})
+			if err != nil {
+				t.Fatalf("QueryChannel: %v", err)
+			}
+			opened := 0
+			for _, row := range rows {
+				configuration, ok := row.(api.ConfigurationOpened)
+				if !ok {
+					continue
+				}
+				opened++
+				var images []api.TrackID
+				for _, ref := range configuration.Inits {
+					if _, kind := iframe.ParentOf(ref.Track); kind == iframe.KindThumbnail {
+						images = append(images, ref.Track)
+					}
+				}
+				if got := fmt.Sprint(images); got != tc.want {
+					t.Errorf("channel %s (thumbnails: %t) opened with image tracks %s, want %s",
+						tc.id, cfg.Channels[tc.id].Thumbnails, got, tc.want)
+				}
+			}
+			if opened == 0 {
+				t.Fatalf("channel %s opened no Configuration, so this asserts nothing", tc.id)
+			}
+		})
+	}
+}

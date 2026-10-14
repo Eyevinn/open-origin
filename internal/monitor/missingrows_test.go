@@ -44,3 +44,17 @@ func TestAClosedMissingSpanReadsOnceAndNamesItsConfiguration(t *testing.T) {
 		}
 	}
 }
+
+// TestAnImageTracksResumeFloorReadsAsOne: the one span an image track records is
+// a resume's floor (#481, review-995 r3 and r4), so the history
+// says which sheets are not listed rather than that the track produced nothing.
+func TestAnImageTracksResumeFloorReadsAsOne(t *testing.T) {
+	floor := api.SegmentsMissing{ConfigID: 1, Track: "v720-thumbs", From: 60, To: 71,
+		Detected: time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)}
+	entries := historyEntries([]api.TimelineEvent{floor, floor})
+	want := "image track v720-thumbs of configuration 1 lists no sheet below position 71: " +
+		"when this run resumed, a sheet in [60, 71) was neither on the volume nor one it would write"
+	if len(entries) != 1 || entries[0].Detail != want {
+		t.Errorf("the image track's floor reads %+v, want one row %q", entries, want)
+	}
+}

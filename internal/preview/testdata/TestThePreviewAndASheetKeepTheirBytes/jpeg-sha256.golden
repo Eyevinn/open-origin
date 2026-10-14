@@ -1,0 +1,3 @@
+preview.jpg  avc    ../channel/testdata/capture.ts  first IDR   50369 B  f2812a763bc9538fcd973684546f2ccbb8aa61a12a2c24439446db89fbc75e4a
+preview.jpg  hevc   ../demux/testdata/capture-hevc.ts  first IDR   52027 B  7ff363ad29f4536cf14d091afa559f3a9166234fe4caed7fcb10038a6e63e1c2
+sheet        avc    ../channel/testdata/capture.ts  IDRs 0-2  320x180 tiles   19074 B  1873029c4cd8bfac64ee5153b72573230817ed7f942cc8d1ac0cddd8d4374f8f

@@ -156,11 +156,15 @@ _Avoid_: "catch-up" for a receiver delivering at once what it held through a net
 a burst)
 
 **Thumbnail track**:
-A derived, low-resolution image track for scrub-bar preview — JPEG thumbnails decoded from one video
-variant's IDRs at a configurable cadence and tiled into image segments (DASH-IF tiled-thumbnail / HLS
+A derived, low-resolution image track for scrub-bar preview, opted into per channel
+(`thumbnails: true`): JPEG tiles decoded from the IDRs of the channel's smallest video rendition,
+one tile per about 10 s, three to a **sheet**, each sheet one object (DASH-IF tiled-thumbnail / HLS
 image playlist). Distinct from an I-frame playlist (which scrubs video but yields no preview images).
-Leader-generated (pluggable hi264/hi265 in-process; AV1 has no in-process decoder, and the external
-avcodec path ADR-0014 names for it is not built) and archived like any track.
+Decoded in-process by hi264/hi265 behind the preview's permit; AV1 has no in-process decoder, and the
+external avcodec path ADR-0014 names for it is not built, so a channel with no AVC or HEVC video has
+no Thumbnail track. Archived like any track, slate tiles included. "Image track" is the same thing
+named the way HLS and DASH name it (`EXT-X-IMAGE-STREAM-INF`, the image AdaptationSet), and the code
+and the operator docs use both.
 _Avoid_: "I-frame track" (different thing), "preview" (that is the monitor's single latest image)
 
 **I-frame track**:

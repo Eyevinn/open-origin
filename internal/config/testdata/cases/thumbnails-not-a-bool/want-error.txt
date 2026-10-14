@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.thumbnails: invalid value "yes" (must be one of: bool, false)

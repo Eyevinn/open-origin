@@ -62,6 +62,10 @@ type ChannelConfig struct {
 	// sizes the ring behind it.
 	Window Duration `json:"window"`
 
+	// Thumbnails opts the channel into PKG-12's tiled-JPEG image track
+	// (ADR-0010). False is the default and the ordinary case.
+	Thumbnails bool `json:"thumbnails"`
+
 	// StartPolicy is what a declared track whose input never arrives does to the
 	// channel at start.
 	StartPolicy string `json:"startPolicy"`
@@ -581,6 +585,11 @@ func (c ChannelConfig) hash(includeLive bool) string {
 	_, _ = fmt.Fprintf(digest, "filler.appearance.overlay=%t\n", c.Filler.Appearance.Overlay)
 	_, _ = fmt.Fprintf(digest, "filler.gopPolicy=%s\n", c.Filler.GOPPolicy)
 	_, _ = fmt.Fprintf(digest, "switchBack=%s\n", c.SwitchBack)
+	// Folded only when set, so a channel that does not opt in keeps the hash it
+	// had before the field existed.
+	if c.Thumbnails {
+		_, _ = fmt.Fprintf(digest, "thumbnails=%t\n", c.Thumbnails)
+	}
 
 	// The inputs are folded in name order, and every leaf of every one of them:
 	// an address the hash ignored would be an operator moving a channel to a new

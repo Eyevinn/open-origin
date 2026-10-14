@@ -17,5 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cold start on slate, and a partial-GOP policy
 - `/readyz`, a bearer-guarded control listener, a read-only operator page, SDT/EIT service
   information in `/api/streams`, alert rules in `deploy/alerts.yaml`, and a graceful drain
+- `thumbnails: true` writes a channel's scrub-bar thumbnails: a 3x1 sheet of JPEG tiles every
+  three tiles, from its lowest-resolution AVC or HEVC rendition
+
+### Changed
+
+- `/preview.jpg` serves the channel's lowest-resolution video rendition, not the first declared one
 
 [Unreleased]: https://github.com/Eyevinn/fluxpackr/commits/main

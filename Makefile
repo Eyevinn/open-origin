@@ -739,13 +739,18 @@ scale-load: build
 ## time on the machine whose numbers you mean to keep, and run nothing else on
 ## it while they run.
 ##
+## CALIBRATE_THUMBNAILS=1 declares `thumbnails: true` on every channel: the
+## image track's term is that arm's slope less its transport arm's (#485).
+##
 ## NEEDS FFMPEG. Outside `make check` and outside `make live`.
 calibrate-weights: build
 	@command -v ffmpeg >/dev/null || { echo "make calibrate-weights needs ffmpeg"; exit 1; }
 	@case "$(CALIBRATE_CHANNELS)" in ''|*[!0-9]*|0) echo "CALIBRATE_CHANNELS must be a positive integer"; exit 2;; esac
 	@case "$(CALIBRATE_TRANSPORT)" in udp|srt|ertmp|cmaf-ingest) ;; *) echo "CALIBRATE_TRANSPORT must be one of udp srt ertmp cmaf-ingest"; exit 2;; esac
+	@case "$(CALIBRATE_THUMBNAILS)" in ''|0|1) ;; *) echo "CALIBRATE_THUMBNAILS must be 0 or 1"; exit 2;; esac
 	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
 		CALIBRATE=1 CALIBRATE_TRANSPORT=$(CALIBRATE_TRANSPORT) CALIBRATE_CHANNELS=$(CALIBRATE_CHANNELS) \
+		CALIBRATE_THUMBNAILS=$(CALIBRATE_THUMBNAILS) \
 		go test -tags live -count=1 -v -timeout $(CALIBRATE_TIMEOUT_SECONDS)s ./internal/live \
 		-run '^TestThePerChannelCostOfOneTransport$$'
 

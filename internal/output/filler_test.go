@@ -98,6 +98,14 @@ func fillLive(t *testing.T) filledChannel {
 // going after another (#563, #566).
 func fillLiveJoining(t *testing.T, joined int64) filledChannel {
 	t.Helper()
+	return fillLiveAnnouncing(t, joined)
+}
+
+// fillLiveAnnouncing is fillLiveJoining with further inits announced beside
+// v720's and its I-frame track's, the way internal/channel announces a derived
+// track: in Inits and not in Tracks.
+func fillLiveAnnouncing(t *testing.T, joined int64, extra ...Init) filledChannel {
+	t.Helper()
 
 	segments := store.NewMemory(store.Options{})
 	events := timeline.New()
@@ -119,7 +127,7 @@ func fillLiveJoining(t *testing.T, joined int64) filledChannel {
 		Grid:          gridConfig,
 		ChunkDuration: fillerChunk,
 		Tracks:        []api.TrackID{"v720"},
-		Inits: []Init{
+		Inits: append([]Init{
 			{
 				Ref:  api.InitRef{Track: "v720", Version: 1, ParamSets: slateParamSets},
 				Data: []byte("video-init-bytes"),
@@ -133,7 +141,7 @@ func fillLiveJoining(t *testing.T, joined int64) filledChannel {
 				Ref:  api.InitRef{Track: iframeTrack, Version: 1, ParamSets: slateParamSets},
 				Data: []byte("iframe-init-bytes"),
 			},
-		},
+		}, extra...),
 		Anchor: api.TimingAnchor{PTS: 0, At: originEpoch},
 		Window: 60 * time.Second,
 	})

@@ -81,7 +81,8 @@ func renderNumber(in api.ManifestInput) ([]byte, string, error) {
 		return nil, "", err
 	}
 	document := newDocument(in, fmt.Sprintf("cfg-%d", lock.ConfigID), now, spans)
-	if err := renderPeriods(document, in, spans, segmentTemplate); err != nil {
+	sheets := numberedSheets(in, now)
+	if err := renderPeriods(document, in, spans, segmentTemplate, sheets); err != nil {
 		return nil, "", err
 	}
 
@@ -158,9 +159,12 @@ func updatePeriod(spans []periodSpan, now time.Time, segment time.Duration) time
 // as a duration, which is arithmetically true and reads as a defect.
 //
 // Only the addressing each Representation carries tells the two modes apart,
-// and it arrives as buildTemplate.
+// and it arrives as buildTemplate, and for a thumbnail track's sheets as sheets
+// (thumbnail.go). The image AdaptationSet follows the media ones, so a channel
+// without thumbnails renders as it did.
 func renderPeriods(
 	document *mpd.MPD, in api.ManifestInput, spans []periodSpan, buildTemplate segmentTemplateBuilder,
+	sheets sheetAddressing,
 ) error {
 	for _, span := range spans {
 		period := mpd.NewPeriod()
@@ -172,6 +176,13 @@ func renderPeriods(
 			if err != nil {
 				return err
 			}
+			period.AdaptationSets = append(period.AdaptationSets, set)
+		}
+		set, err := renderThumbnailSet(in, span, sheets)
+		if err != nil {
+			return err
+		}
+		if set != nil {
 			period.AdaptationSets = append(period.AdaptationSets, set)
 		}
 		document.Periods = append(document.Periods, period)

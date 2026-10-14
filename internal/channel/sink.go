@@ -273,6 +273,12 @@ type SinkOptions struct {
 	// /preview.jpg answer differently depending on whether the segment was in
 	// RAM, on spill, or already gone.
 	Preview *preview.Cell
+
+	// Thumbnails is the decoder a channel declaring thumbnails: true makes its
+	// image track's tiles with: the node's one preview.Decoder, so a tile and a
+	// /preview.jpg never decode at once (MON-4). Nil opens no image track, which
+	// is every channel that did not declare one (see thumbnail.go).
+	Thumbnails TileDecoder
 }
 
 // ChannelTimeline is the timeline as this package uses it: the frozen seam —
@@ -1406,6 +1412,7 @@ func (s *Sink) deliver(placed timing.GridUnit, seenAt time.Time) error {
 	// Configuration describes has made it (see generation.wrote).
 	s.presence.saw(placed.Unit.TrackID, placed.Segment, seenAt)
 	s.tapPreview(placed, seenAt)
+	s.current.thumbs.tap(placed, s.observed.sets[placed.Unit.TrackID], seenAt)
 	// After the push too: a position closes, and its pad is coded, while the
 	// first unit of the next one is pushed, so the sets that unit carries must
 	// not yet be in force for it.
@@ -1440,8 +1447,10 @@ func (s *Sink) tapPreview(placed timing.GridUnit, seenAt time.Time) {
 	if s.options.Preview == nil || !placed.Unit.RandomAccess {
 		return
 	}
+	// isVideo first: every audio unit is a random access point, and previewTrack
+	// measures each video track's SPS.
 	track := placed.Unit.TrackID
-	if track != s.previewTrack() {
+	if !s.isVideo(track) || track != s.previewTrack() {
 		return
 	}
 	sets, described := s.observed.sets[track]
@@ -1456,21 +1465,43 @@ func (s *Sink) tapPreview(placed timing.GridUnit, seenAt time.Time) {
 	s.options.Preview.Put(sets.Codec, sets.Records, placed.Unit.Payload, seenAt)
 }
 
-// previewTrack is the declared video track the preview is taken from: the first
-// one, in declaration order.
+// previewTrack is the video track the preview is taken from: of the declared
+// video tracks this Configuration opened, the one with the smallest picture in
+// luma samples, ties going to declaration order (O8). A track absent under the
+// degraded start policy is no candidate, and neither is one whose parameter sets
+// cannot be measured.
 //
-// Declaration order and not "the highest bitrate", because the answer has to be
-// the same on every node and across every restart — an operator comparing two
-// nodes' previews is comparing two pictures, and a rule that reads a bandwidth
-// hint would silently change which rendition it showed when the operator edited
-// one number in the ladder.
-func (s *Sink) previewTrack() api.TrackID {
-	for _, declared := range s.options.Tracks {
-		if declared.kind == paramsets.KindVideo {
-			return declared.id
+// The size is read off the parameter sets the Configuration opened with, and not
+// off a bandwidth hint, because the answer has to be the same on every node and
+// across every restart (HA-4) — an operator comparing two nodes' previews is
+// comparing two pictures, and a rule that read a number the operator edits would
+// silently change which rendition it showed. A new Configuration can change the
+// answer, when an encoder rescales a rendition, and that is intended.
+func (s *Sink) previewTrack() api.TrackID { return s.smallestVideo(s.observed.sets) }
+
+// smallestVideo is previewTrack's rule over a given set of parameter sets: a
+// Configuration being opened asks it of the observation it opens with, before
+// that observation is the sink's (see thumbnailInit).
+func (s *Sink) smallestVideo(observed map[api.TrackID]api.ParamSets) api.TrackID {
+	var chosen api.TrackID
+	smallest := 0
+	for _, declared := range s.presentTracks() {
+		if declared.kind != paramsets.KindVideo {
+			continue
+		}
+		sets, described := observed[declared.id]
+		if !described {
+			continue
+		}
+		width, height, err := paramsets.VideoDimensions(sets)
+		if err != nil {
+			continue
+		}
+		if luma := width * height; chosen == "" || luma < smallest {
+			chosen, smallest = declared.id, luma
 		}
 	}
-	return ""
+	return chosen
 }
 
 // reconfigureIfChanged folds a unit's paramset epoch into the reconfiguration

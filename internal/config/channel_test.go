@@ -81,6 +81,8 @@ func TestTheConfigHashCoversEveryField(t *testing.T) {
 			distinct.SetString("changed")
 		case reflect.Int64:
 			distinct.SetInt(int64(7 * time.Second))
+		case reflect.Bool:
+			distinct.SetBool(true)
 		case reflect.Map:
 			// A composite field needs a value that differs in every leaf, not just
 			// in its length: a hash that folded in the input names and not the
@@ -136,6 +138,8 @@ func TestRestartHashCoversEveryFieldButTheLiveOnes(t *testing.T) {
 			distinct.SetString("changed")
 		case reflect.Int64:
 			distinct.SetInt(int64(7 * time.Second))
+		case reflect.Bool:
+			distinct.SetBool(true)
 		case reflect.Map:
 			distinct.Set(reflect.ValueOf(map[string]Input{"hi": distinctInput()}))
 		case reflect.Struct:

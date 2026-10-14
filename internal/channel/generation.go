@@ -158,6 +158,10 @@ type generation struct {
 	// Scoped to the generation because a new init is a new starting point for
 	// every decoder.
 	inband map[api.TrackID]heardSets
+
+	// thumbs is the image track's stage, nil on a Configuration with none
+	// (thumbnail.go).
+	thumbs *thumbnails
 }
 
 // heardSets is what inband holds for one track: the latest position a sample
@@ -271,6 +275,12 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	if err != nil {
 		return nil, err
 	}
+	// The image track is an init and not a spec: the packager never sees it,
+	// and neither ConfigurationOpened.Tracks nor MON-11 lists it (PKG-12).
+	imageInit, thumbs := s.thumbnailInit(observed)
+	if thumbs != nil {
+		inits = append(inits, imageInit)
+	}
 
 	// PKG-6, before a single byte is written. A track set whose timescales put
 	// segment N at two different instants cannot be switched between, and the
@@ -289,7 +299,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	// because this reads a footer per track off the volume and a Configuration
 	// that cannot be packaged is not going to spend them.
 	live := timing.SegmentAt(observed.grid.Config(), published.At)
-	resumed, adoptedFrom := s.resumedWindow(next, observed.grid.Config(), live, specs)
+	resumed, adoptedFrom := s.resumedWindow(next, observed.grid.Config(), live, specs, imageInit.Ref.Track)
 	announced := timing.PullBackTo(published, observed.grid.Config(), adoptedFrom)
 
 	// And what the run before this one left unruled, on the one branch that has
@@ -416,6 +426,8 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		s.options.Report.Anchored(s.options.AnchorSource, s.options.InheritedTimeline)
 	}
 
+	thumbs.start(ctx, writer, thumbnailStart(resumed, imageInit.Ref.Track, adoptedFrom))
+
 	// The generation exists, so the tracker may speak. Reporting from its
 	// constructor would have left a metric claiming a channel is live behind a
 	// writer or a packager that then failed to build.
@@ -438,6 +450,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		tracks:  len(declaredNames(specs)),
 		derived: derivedTracks(specs),
 		inband:  map[api.TrackID]heardSets{},
+		thumbs:  thumbs,
 	}
 
 	// Which of this Configuration's tracks the generator can stand in for, asked
@@ -795,8 +808,16 @@ func (s *Sink) resumedOrMintedAboveSpilled(observed observation) (api.ConfigID, 
 // this run does, which is what every restart did before #119. That is
 // resumptionRecord's posture and internal/store's: a disk problem costs depth,
 // never liveness.
+//
+// **An image track inherits its watermark and one hole** (#481). It holds one
+// position in 3k, a sheet's last tile, so a hole per run between them would
+// mark every other position missing. The newest sheet below live is its
+// watermark, and the stage never rewrites it, since it writes sheets from above
+// it (thumbnailStart). The hole is everything below the newest sheet key the
+// volume lacks over inherited media (heldSheetsFrom), which the renderers start
+// the track's run above.
 func (s *Sink) resumedWindow(next opening, grid api.GridConfig, live int64,
-	specs []packager.TrackSpec) (output.Resumption, int64) {
+	specs []packager.TrackSpec, image api.TrackID) (output.Resumption, int64) {
 
 	durable, ok := s.options.Store.(spilledConfigIDs)
 	if !next.resumed || !ok {
@@ -834,7 +855,69 @@ func (s *Sink) resumedWindow(next opening, grid api.GridConfig, live int64,
 	if len(held) == 0 {
 		return output.Resumption{}, live
 	}
-	return inheritedWindow(specNames(specs), held, adoptedFrom, live), adoptedFrom
+	resumed := inheritedWindow(specNames(specs), held, adoptedFrom, live)
+	if image != "" {
+		// A volume that will not read the image track's positions costs its
+		// listed sheets until the next one is written, and nothing more.
+		sheets, _ := durable.CommittedPositions(api.TrackRef{
+			Channel: s.options.Channel, ConfigID: next.configID, Track: image,
+		})
+		newest := int64(-1)
+		for i := len(sheets) - 1; i >= 0; i-- {
+			if sheets[i] < live {
+				newest = sheets[i]
+				resumed.PackagedThrough[image] = newest
+				break
+			}
+		}
+		parent, _ := iframe.ParentOf(image)
+		if floor := heldSheetsFrom(grid, sheets, held[parent], newest, adoptedFrom, live); floor > adoptedFrom {
+			resumed.Holes = append(resumed.Holes, output.Hole{Track: image, From: adoptedFrom, To: floor})
+		}
+	}
+	return resumed, adoptedFrom
+}
+
+// heldSheetsFrom is the lowest position from which a renderer may list a
+// resumed image track: above the newest sheet key in [from, live) the volume
+// does not hold and nobody will write. A key with the tile track's inherited
+// media under it was the previous run's to write, and a sheet written blank
+// there now would show a picture that is wrong rather than absent; so would
+// one below the newest held sheet, which the stage never goes back to. A key
+// with no media under it above that sheet, the restart's downtime, is a gap
+// the stage writes blank (thumbnailStart, V5), so it does not move the floor
+// (#481, review-995 B2 and B3). The span below the floor is the resume's one
+// hole on the image track, which the renderers spend as a floor, since a sheet
+// run is never broken (timing.HeldFrom).
+func heldSheetsFrom(grid api.GridConfig, sheets, media []int64, newest, from, live int64) int64 {
+	floor := from
+	if first, last, ok := timing.SheetsIn(grid, timing.SegmentRun{First: from, Last: live - 1}); ok {
+		for sheet := first; sheet <= last; sheet++ {
+			key := timing.SheetPosition(grid, sheet)
+			if _, under := slices.BinarySearch(media, key); !slices.Contains(sheets, key) && (under || key < newest) {
+				floor = key + 1
+			}
+		}
+	}
+	return floor
+}
+
+// thumbnailStart is the first position a Configuration's thumbnail stage
+// writes sheets from: the window the Configuration adopted, raised above both
+// the image track's hole and its newest inherited sheet; live itself on a
+// Configuration that inherited nothing, whose adopted window starts there.
+// Every sheet between there and live is one heldSheetsFrom left listed with
+// no media under it, which the stage writes blank (review-995 B3).
+func thumbnailStart(resumed output.Resumption, image api.TrackID, from int64) int64 {
+	if newest, inherited := resumed.PackagedThrough[image]; inherited {
+		from = max(from, newest+1)
+	}
+	for _, hole := range resumed.Holes {
+		if hole.Track == image {
+			from = max(from, hole.To)
+		}
+	}
+	return from
 }
 
 // inheritedWindow turns "these are the positions each track has on the volume"
@@ -1092,8 +1175,13 @@ func (s *Sink) retiredTail(next opening, grid api.GridConfig, handover int64) []
 
 	var holes []output.Hole
 	for _, init := range prior.Inits {
-		if _, derived := iframe.ParentOf(init.Track); derived {
+		// Neither derived kind is a hole of its own: an I-frame track's filled
+		// positions are its parent's, and a thumbnail track's sheets are stored,
+		// never regenerated (ADR-0010).
+		switch _, kind := iframe.ParentOf(init.Track); kind {
+		case iframe.KindIFrame, iframe.KindThumbnail:
 			continue
+		case iframe.KindNone:
 		}
 		reached, known := watermarks[init.Track]
 		if !known {
@@ -1461,10 +1549,13 @@ func (s *Sink) matches(prior api.TimingLock, observed observation) bool {
 		// ever describes it. Reading its own name out of observed.sets finds
 		// nothing, which is a Configuration that changed — so a restart that
 		// changed nothing would mint a namespace and strand the whole window the
-		// previous one spilled.
+		// previous one spilled. A thumbnail track's init carries its parent's
+		// parameter sets too (#477), so it is compared the same way.
 		track := ref.Track
-		if parent, derived := iframe.ParentOf(track); derived {
+		switch parent, kind := iframe.ParentOf(track); kind {
+		case iframe.KindIFrame, iframe.KindThumbnail:
 			track = parent
+		case iframe.KindNone:
 		}
 		stated, known := observed.sets[track]
 		// sameSliceShape as well, because this is also where a Configuration
@@ -1537,13 +1628,18 @@ func (s *Sink) describeTracks(observed observation) ([]packager.TrackSpec, []out
 // unpackageable hostile epoch can be quarantined without becoming a channel
 // failure.
 func (s *Sink) describeTrack(id api.TrackID, sets api.ParamSets, grid timing.Grid) (packager.TrackSpec, output.Init, error) {
-	// A derived track is declared by the packager rather than by the operator, so
+	// An I-frame track is declared by the packager rather than by the operator, so
 	// the declaration it borrows is its parent's: the same timescale, the same
 	// bandwidth and language fields (which the caller then clears), and the same
-	// refusal if the parent is not declared either.
+	// refusal if the parent is not declared either. A thumbnail track has no
+	// sample entry to prove: its init is thumbnailInit's, with no bytes (#481).
 	lookup := id
-	if parent, derived := iframe.ParentOf(id); derived {
+	switch parent, kind := iframe.ParentOf(id); kind {
+	case iframe.KindIFrame:
 		lookup = parent
+	case iframe.KindThumbnail:
+		return packager.TrackSpec{}, output.Init{}, fmt.Errorf("channel: %s is an image track, which has no sample entry", id)
+	case iframe.KindNone:
 	}
 
 	var track trackSpec
@@ -1594,6 +1690,7 @@ func (g *generation) close() (err error) {
 		return nil
 	}
 	defer func() { err = errors.Join(err, g.writer.Close()) }()
+	g.thumbs.close()
 	return g.packager.Close()
 }
 
@@ -1607,6 +1704,7 @@ func (g *generation) closeForReconfigure() (err error) {
 		return nil
 	}
 	defer func() { err = errors.Join(err, g.writer.CloseForReconfigure()) }()
+	g.thumbs.close()
 	return g.packager.Close()
 }
 

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/iframe"
 	"github.com/Eyevinn/fluxpackr/internal/monitor/ui"
 	"github.com/Eyevinn/fluxpackr/internal/preview"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -397,6 +398,13 @@ func describe(event api.TimelineEvent, join bool) eventEntry {
 	case api.SegmentsMissing:
 		entry.Detail = fmt.Sprintf("track %s of configuration %d produced nothing for positions [%d, %d)",
 			e.Track, e.ConfigID, e.From, e.To)
+		if _, kind := iframe.ParentOf(e.Track); kind == iframe.KindThumbnail {
+			// The only span an image track records is a resume's floor: a
+			// sheet below it the volume lacks and the stage will not write (#481).
+			entry.Detail = fmt.Sprintf("image track %s of configuration %d lists no sheet below position %d: "+
+				"when this run resumed, a sheet in [%d, %d) was neither on the volume nor one it would write",
+				e.Track, e.ConfigID, e.To, e.From, e.To)
+		}
 	case api.SegmentConcealed:
 		entry.Detail = fmt.Sprintf("track %s position %d fell %s short and was concealed (%s)",
 			e.Track, e.Position, e.Shortfall, e.Policy)

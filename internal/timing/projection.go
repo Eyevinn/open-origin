@@ -552,6 +552,22 @@ func RetentionFloor(in api.ManifestInput, span ConfigSpan, track api.TrackID) (i
 	return floor, claimed
 }
 
+// HeldFrom is run's first position raised past every api.SegmentsMissing span
+// of this track and Configuration inside it: the floor of a run that is listed
+// unbroken, as a thumbnail track's sheets are, and so can spend a span only by
+// starting above it. A resume states one below the sheets the image track holds
+// (#481, review-995 B2), and nothing else records a span on an image track.
+// Read from the events, for MissingSegments' reason (ARC-3).
+func HeldFrom(in api.ManifestInput, span ConfigSpan, track api.TrackID, run SegmentRun) int64 {
+	first := run.First
+	for _, missing := range missingSpans(in, span.ConfigID, span.Grid, track, run.Last) {
+		if missing[0] <= run.Last && missing[1] > first {
+			first = missing[1]
+		}
+	}
+	return first
+}
+
 // NominalVideoBandwidth is the fallback @bandwidth/BANDWIDTH for an undeclared,
 // unmeasured video track: a rough bits-per-pixel-per-second figure, rounded to
 // the nearest 100 kbit/s. Derived from the paramsets and the grid so it is
@@ -580,4 +596,79 @@ func NominalAudioBandwidth(channels int) int {
 		channels = 2
 	}
 	return channels * 64_000
+}
+
+// ThumbnailCadence is k, the grid positions one thumbnail tile stands for:
+// max(1, round(10 s / d)) (epic #477 O2, decided 2026-09-30). 2 s gives 5,
+// 3.2 s gives 3 and 6 s gives 2. A tile is a position's first picture (PKG-6),
+// so the cadence is a whole number of positions, and rounding keeps it about
+// 10 s on every legal grid.
+func ThumbnailCadence(grid api.GridConfig) int64 {
+	if grid.Timescale <= 0 || grid.SegmentDuration <= 0 {
+		return 1
+	}
+	const target = 10 // seconds
+	return max(1, (target*grid.Timescale+grid.SegmentDuration/2)/grid.SegmentDuration)
+}
+
+// SheetTiles is how many tiles one thumbnail sheet holds, left to right (3x1,
+// epic #477 PRD F1, decided 2026-09-30). internal/preview composes by it.
+const SheetTiles = 3
+
+// SheetSpan is 3k, the grid positions one thumbnail sheet stands for: SheetTiles
+// tiles, one every k (ThumbnailCadence).
+func SheetSpan(grid api.GridConfig) int64 {
+	return SheetTiles * ThumbnailCadence(grid)
+}
+
+// SheetPosition is the grid position sheet s of a thumbnail track is stored
+// under: its last tile's, s·3k + 2k for k positions a tile (ThumbnailCadence).
+// The URL and $Number$ name the sheet; the store, the writer's watermark (O7),
+// its partitions and its retention floor count in grid positions like every
+// other track's (#481, V1). The stage writes by it and the origin reads by it;
+// SheetsIn is the same key read the other way.
+func SheetPosition(grid api.GridConfig, sheet int64) int64 {
+	k := ThumbnailCadence(grid)
+	return (sheet*SheetTiles + SheetTiles - 1) * k
+}
+
+// SheetsIn is the sheets whose SheetPosition is inside run, first to last, and
+// false when there is none: what a renderer lists for a run of grid positions,
+// so the newest sheet it lists is never past the track's watermark.
+func SheetsIn(grid api.GridConfig, run SegmentRun) (first, last int64, ok bool) {
+	span, lastTile := SheetSpan(grid), SheetPosition(grid, 0)
+	if run.Last < lastTile {
+		return 0, 0, false
+	}
+	last = (run.Last - lastTile) / span
+	if run.First > lastTile {
+		first = (run.First - lastTile + span - 1) / span
+	}
+	return first, last, first <= last
+}
+
+// SheetFrom is the first sheet whose SheetPosition is at or past position.
+func SheetFrom(grid api.GridConfig, position int64) int64 {
+	first, _, _ := SheetsIn(grid, SegmentRun{First: position, Last: math.MaxInt64})
+	return first
+}
+
+// ImageBandwidth is the @bandwidth and BANDWIDTH of a thumbnail track whose one
+// object, a width x height sheet, stands for sheet grid positions. Both
+// renderers call it, so DASH and HLS cannot disagree about one track (#483,
+// #484).
+//
+// A measured peak is the writer's: one object's bits over d, because it weighs
+// every track's object as a segment. A sheet lasts sheet·d, so the peak is
+// divided by sheet, rounded up so the figure never sits under the bytes. With
+// nothing measured it is NominalVideoBandwidth's own rule at one picture per
+// sheet·d, which adds no constant: the rule's 200 kbit/s floor is what it gives
+// at any scrub-bar size, which is no ABR choice, since nothing switches on an
+// image track's bitrate. A caller passes a zero peak for a Configuration no
+// longer in force, as bandwidthOf states a declaration alone there.
+func ImageBandwidth(peak int, grid api.GridConfig, sheet int64, width, height int) int {
+	if peak > 0 && sheet > 0 {
+		return int((int64(peak) + sheet - 1) / sheet)
+	}
+	return NominalVideoBandwidth(width, height, api.Rational{Num: grid.Timescale, Den: sheet * grid.SegmentDuration})
 }

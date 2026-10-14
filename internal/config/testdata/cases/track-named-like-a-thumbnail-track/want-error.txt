@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.inputs.hi.tracks[0].name: "v1080-thumbs" ends in "-thumbs", which names the thumbnail track a channel's sink derives from a video rendition (ADR-0010): a track name is a storage-key component, so a declared track spelt this way would be two writers on one key

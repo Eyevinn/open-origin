@@ -195,22 +195,26 @@ func TestSpillSeriesAreANoOpForAnUnknownChannel(t *testing.T) {
 // so a family that took them would double the video side of its cardinality on
 // every ladder. The packager already withholds the derived track from the health
 // rows it owns (fragmenter.reporter); these are withheld for the same reason.
+// The thumbnail track is the second derived kind and is withheld for the same
+// cardinality (#1005): its stage writes sheets through the same store.
 func TestTheStoresPerTrackSeriesWithholdADerivedTrack(t *testing.T) {
 	clock := timing.NewScriptedClock(healthEpoch)
 	health := NewHealth(clock)
 	health.Channel("ch-a")
 
-	derived := api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: iframe.TrackFor("v720")}
-	health.Resident(derived, 2)
-	health.PartitionEvicted(derived, 4, 15)
-	health.SpillResident(derived, 4096)
-	health.PackWritten(derived, 1, 4096)
-	health.PackRefused(derived, 2)
+	for _, kind := range []iframe.Kind{iframe.KindIFrame, iframe.KindThumbnail} {
+		derived := api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: api.TrackID("v720" + kind.Suffix())}
+		health.Resident(derived, 2)
+		health.PartitionEvicted(derived, 4, 15)
+		health.SpillResident(derived, 4096)
+		health.PackWritten(derived, 1, 4096)
+		health.PackRefused(derived, 2)
 
-	exported := scrape(t, health)
-	for _, line := range strings.Split(exported, "\n") {
-		if strings.Contains(line, `-iframe"`) {
-			t.Errorf("a series carries a derived track as a label value: %s", line)
+		exported := scrape(t, health)
+		for _, line := range strings.Split(exported, "\n") {
+			if strings.Contains(line, kind.Suffix()+`"`) {
+				t.Errorf("a series carries the derived track %s as a label value: %s", derived.Track, line)
+			}
 		}
 	}
 
@@ -224,7 +228,7 @@ func TestTheStoresPerTrackSeriesWithholdADerivedTrack(t *testing.T) {
 	health.PackWritten(parent, 1, 4096)
 	health.PackRefused(parent, 2)
 
-	exported = scrape(t, health)
+	exported := scrape(t, health)
 	for _, want := range []string{
 		`fluxpackr_partition_resident_segments{channel="ch-a",track="v720"} 2`,
 		`fluxpackr_partition_evictions_total{channel="ch-a",track="v720"} 15`,

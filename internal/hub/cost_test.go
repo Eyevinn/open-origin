@@ -80,6 +80,13 @@ func TestWeighPricesOneTermAtATime(t *testing.T) {
 			want: weightChannelBase + weightInputUDP,
 		},
 		{
+			// Per channel, not per rendition, and only when the channel opts in:
+			// the false case is the floor case above.
+			name: "thumbnails add their term to the channel",
+			cfg:  config.ChannelConfig{Thumbnails: true},
+			want: weightChannelBase + weightThumbnails,
+		},
+		{
 			name: "audio is small and is not zero",
 			cfg:  channelOf(input("udp", track("a-main", "audio", 128_000))),
 			want: weightChannelBase + weightInputUDP + weightAudio,
@@ -137,6 +144,18 @@ func TestWeighPricesOneTermAtATime(t *testing.T) {
 			want: weightChannelBase + 3*weightInputUDP +
 				weightVideoMedium + 2*weightVideoSmall + weightAudio,
 		},
+		{
+			// The same ladder with thumbnails: one term, not one per rendition,
+			// because the image track is decoded from one video variant.
+			name: "thumbnails on a three-rendition ladder add one term",
+			cfg: thumbnailsOn(channelOf(
+				input("udp", track("v1080", "video", 6_000_000), track("a-main", "audio", 128_000)),
+				input("udp", track("v720", "video", 1_800_000)),
+				input("udp", track("v540", "video", 900_000)),
+			)),
+			want: weightChannelBase + 3*weightInputUDP +
+				weightVideoMedium + 2*weightVideoSmall + weightAudio + weightThumbnails,
+		},
 	}
 
 	for _, c := range cases {
@@ -178,7 +197,8 @@ func TestEveryImplementedTransportHasItsOwnWeight(t *testing.T) {
 // configuration; what a signature cannot stop is it reading a channel field that
 // has nothing to do with cost, which would make a window edit — an edit the
 // channel absorbs without restarting — change what the node thinks it is
-// carrying.
+// carrying. The one channel-level field it does read is thumbnails, which
+// TestWeighPricesOneTermAtATime prices.
 func TestWeighReadsOnlyTheTracksAndInputs(t *testing.T) {
 	cfg := channelOf(input("udp", track("v1080", "video", 3_000_000)))
 	before := Weigh(cfg)
@@ -356,6 +376,7 @@ func weightTable() string {
 		{"Video track at 9 Mbit/s and above", "weightVideoLarge", weightVideoLarge},
 		{"Audio track", "weightAudio", weightAudio},
 		{"Track of any other kind", "weightTrackOther", weightTrackOther},
+		{"Channel with `thumbnails: true` — measured 2026-10-14 (`make calibrate-weights`)", "weightThumbnails", weightThumbnails},
 		{"Input over UDP", "weightInputUDP", weightInputUDP},
 		{"Input over RTP", "weightInputRTP", weightInputRTP},
 		{"Input over SRT — measured 2026-09-16 (`make calibrate-weights`)", "weightInputSRT", weightInputSRT},
@@ -383,6 +404,11 @@ func channelOf(inputs ...config.Input) config.ChannelConfig {
 	for i, in := range inputs {
 		cfg.Inputs[string(rune('a'+i))] = in
 	}
+	return cfg
+}
+
+func thumbnailsOn(cfg config.ChannelConfig) config.ChannelConfig {
+	cfg.Thumbnails = true
 	return cfg
 }
 

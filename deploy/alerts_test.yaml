@@ -877,6 +877,68 @@ tests:
       - {eval_time: 131m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
       - {eval_time: 132m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
 
+  # 5. A tile's panic (#996): the thumbnail counter's panic child exists at zero
+  #    from the channel's open and goes 0 to 1 at 70m, beside the same channel's
+  #    budget child climbing and a second channel that never panics. It fires
+  #    for the channel that did, with its channel label, and clears when the
+  #    hour's window holds no increase.
+  - name: "A22 5 a tile's panic fires for its channel and clears"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x600'
+      - series: 'fluxpackr_thumbnail_failures_total{instance="n1",job="fluxpackr",channel="ch",reason="panic"}'
+        values: '0x280 1x320'
+      - series: 'fluxpackr_thumbnail_failures_total{instance="n1",job="fluxpackr",channel="ch",reason="budget"}'
+        values: '0x280 5x320'
+      - series: 'fluxpackr_thumbnail_failures_total{instance="n1",job="fluxpackr",channel="other",reason="panic"}'
+        values: '0x600'
+    alert_rule_test:
+      - {eval_time: 60m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
+      - {eval_time: 132m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 71m
+        expr: *a22q
+        exp_samples:
+          - labels: 'ALERTS{alertname="FluxpackrPreviewDecoderPanicked",alertstate="firing",channel="ch",instance="n1",job="fluxpackr",reason="panic",severity="ticket"}'
+            value: 1
+      - {eval_time: 132m, expr: *a22q, exp_samples: []}
+
+  # 6. A tile's first panic before the first scrape that would show the child
+  #    at zero: the series starts at 1 at 30m, with no earlier sample for
+  #    increase() to step from. It is the counter's first appearance, which the
+  #    preview's second reading sees and a plain increase() does not.
+  - name: "A22 6 a tile's panic before its first scrape fires"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x600'
+      - series: 'fluxpackr_thumbnail_failures_total{instance="n1",job="fluxpackr",channel="ch",reason="panic"}'
+        values: '_x120 1x480'
+    promql_expr_test:
+      - eval_time: 31m
+        expr: *a22q
+        exp_samples:
+          - labels: 'ALERTS{alertname="FluxpackrPreviewDecoderPanicked",alertstate="firing",channel="ch",instance="n1",job="fluxpackr",reason="panic",severity="ticket"}'
+            value: 1
+      - {eval_time: 45m, expr: *a22q, exp_samples: [{labels: 'ALERTS{alertname="FluxpackrPreviewDecoderPanicked",alertstate="firing",channel="ch",instance="n1",job="fluxpackr",reason="panic",severity="ticket"}', value: 1}]}
+      - {eval_time: 95m, expr: *a22q, exp_samples: []}
+
+  # 7. Tile failures of every other reason alone, the panic child flat at zero:
+  #    nothing fires.
+  - name: "A22 7 tile failures other than panic do not fire"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x600'
+      - series: 'fluxpackr_thumbnail_failures_total{instance="n1",job="fluxpackr",channel="ch",reason="panic"}'
+        values: '0x600'
+      - series: 'fluxpackr_thumbnail_failures_total{instance="n1",job="fluxpackr",channel="ch",reason="decode"}'
+        values: '0x280 4x320'
+    promql_expr_test:
+      - {eval_time: 71m, expr: *a22q, exp_samples: []}
+      - {eval_time: 129m, expr: *a22q, exp_samples: []}
+
   # ------------------------------------------------------------------------ A2
   # FluxpackrRenditionOnFiller (#398), for: 10m. The fill counter already
   # exists (an earlier outage put it there); from 10m15s it climbs one a scrape

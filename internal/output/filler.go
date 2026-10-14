@@ -140,7 +140,11 @@ func (o *Origin) regenerate(ref api.TrackRef, seg int64) ([]byte, bool) {
 	if err != nil || len(units) == 0 {
 		return nil, false
 	}
-	if _, derived := iframe.ParentOf(ref.Track); derived {
+	switch _, kind := iframe.ParentOf(ref.Track); kind {
+	case iframe.KindNone, iframe.KindThumbnail:
+		// A thumbnail track never gets here: filledPosition refused it, since a
+		// sheet is never regenerated (ADR-0010).
+	case iframe.KindIFrame:
 		// One sample, which is what an I-frame track's segment is (AD-3). The
 		// generator was asked for a position and answered with one — every frame
 		// of two seconds of slate — because it generates for a track and knows
@@ -219,10 +223,18 @@ func filledPosition(events []api.TimelineEvent, ref api.TrackRef, seg int64, now
 	}
 
 	// A derived track records no rows of its own and its playlist reads its
-	// parent's, so the parent is what both questions are asked of (#663).
+	// parent's, so the parent is what both questions are asked of (#663). A
+	// thumbnail track is not asked at all: its sheets are stored, never
+	// regenerated (ADR-0010), so an evicted one is a 404 like any position this
+	// node does not hold, and slate under its key would be video where a client
+	// was promised a JPEG.
 	filled := ref.Track
-	if parent, derived := iframe.ParentOf(ref.Track); derived {
+	switch parent, kind := iframe.ParentOf(ref.Track); kind {
+	case iframe.KindNone:
+	case iframe.KindIFrame:
 		filled = parent
+	case iframe.KindThumbnail:
+		return api.SlateTarget{}, api.SlateSpan{}, false
 	}
 	if timing.IsMissing(api.ManifestInput{
 		Grid: grid, Events: events, NowMS: now.UnixMilli(),
@@ -389,8 +401,14 @@ func (o *Origin) repackage(target api.SlateTarget, chunk time.Duration, seg int6
 	// its whole position, so a regenerated filled position weighs the same and
 	// spans the same as a live one. The parameter sets are the derived track's
 	// own, read from its own InitRef in the ConfigurationOpened — which is what
-	// having put the derived init on the timeline buys.
-	spec.DerivedFrom, _ = iframe.ParentOf(target.Track)
+	// having put the derived init on the timeline buys. A thumbnail track never
+	// reaches here (filledPosition refuses it), and its sheets bypass the
+	// packager, so it is never stated as derived to one.
+	switch parent, kind := iframe.ParentOf(target.Track); kind {
+	case iframe.KindIFrame:
+		spec.DerivedFrom = parent
+	case iframe.KindNone, iframe.KindThumbnail:
+	}
 
 	sink := &segmentBuffer{}
 	pack, err := packager.New(packager.Options{

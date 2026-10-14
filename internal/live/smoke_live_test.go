@@ -3,10 +3,13 @@
 package live
 
 import (
+	"bytes"
 	"fmt"
+	"image/jpeg"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"sort"
 	"strings"
 	"testing"
@@ -284,7 +287,55 @@ func TestALiveLadderServesConsistentPlaylists(t *testing.T) {
 			t.Fatalf("%s advertised unmarked 404s: %#v", track, report)
 		}
 	}
+	assertThePreviewIsTheSmallestRendition(t, h)
 	h.Close()
+}
+
+// assertThePreviewIsTheSmallestRendition is O8's rule seen from outside (#487):
+// /preview.jpg shows the declared video track with the smallest picture, which on
+// this ladder is v540, declared last. The size it must have is read off the
+// multivariant playlist's RESOLUTION, which is the Configuration's own reading of
+// the same parameter sets, so the assertion holds whatever sizes the feed is
+// started with — and it refuses to pass when v540 is no smaller than v1080, the
+// one ladder on which "the smallest" and "the first declared" cannot be told
+// apart.
+func assertThePreviewIsTheSmallestRendition(t *testing.T, h *Harness) {
+	t.Helper()
+	master, status, err := h.get(h.public, h.publicBase+"/channels/ladder/hls/index.m3u8")
+	if err != nil || status != 200 {
+		t.Fatalf("reading the multivariant playlist: status=%d err=%v", status, err)
+	}
+	sizes := map[string]string{}
+	lines := strings.Split(string(master), "\n")
+	for i, line := range lines[:len(lines)-1] {
+		if found := resolutionAttribute.FindStringSubmatch(line); found != nil && strings.HasPrefix(line, "#EXT-X-STREAM-INF") {
+			sizes[strings.TrimSuffix(path.Base(strings.TrimSpace(lines[i+1])), ".m3u8")] = found[1]
+		}
+	}
+	want := sizes["v540"]
+	if want == "" || want == sizes["v1080"] {
+		t.Fatalf("v540 advertises %q and v1080 %q; this lane needs v540 the smaller to tell the smallest rendition from the first declared:\n%s",
+			want, sizes["v1080"], master)
+	}
+	var got string
+	h.WaitFor(20*time.Second, "a /preview.jpg picture of the ladder", func() (bool, string, error) {
+		body, status, err := h.get(h.control, h.controlBase+"/preview.jpg?channel=ladder")
+		if err != nil {
+			return false, string(body), err
+		}
+		if status != 200 {
+			return false, fmt.Sprintf("status=%d %s", status, body), nil
+		}
+		picture, err := jpeg.DecodeConfig(bytes.NewReader(body))
+		if err != nil {
+			return false, "", err
+		}
+		got = fmt.Sprintf("%dx%d", picture.Width, picture.Height)
+		return true, got, nil
+	})
+	if got != want {
+		t.Errorf("/preview.jpg is %s; the smallest rendition, v540, is %s (renditions: %v)", got, want, sizes)
+	}
 }
 
 func positionNumbers(positions []Position) []int64 {

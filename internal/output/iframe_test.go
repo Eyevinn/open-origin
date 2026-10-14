@@ -5,10 +5,12 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Eyevinn/mp4ff/mp4"
 
 	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
 // AD-3's payoff is measured here rather than argued: because the I-frame track is
@@ -117,6 +119,68 @@ func TestARegeneratedIFramePositionCarriesOneSample(t *testing.T) {
 		if len(samplesIn(t, parent)) <= 1 {
 			t.Errorf("the parent's regenerated position %d holds %d samples, so this test is "+
 				"asserting nothing about the derived one", seg, len(samplesIn(t, parent)))
+		}
+	}
+}
+
+// TestAThumbnailTrackIsNeverRegenerated. A thumbnail track's sheets are stored
+// and never made on read (ADR-0010), so a filled position of one that this node
+// does not hold is a 404 — while the I-frame track beside it, under the same
+// span, regenerates. Its init carries its parent's parameter sets (#477), so
+// everything regenerate needs is there: what stops it is the kind, and a branch
+// that answered the thumbnail kind as the I-frame one would serve one picture
+// of slate as video under a key a client reads JPEG sheets from.
+func TestAThumbnailTrackIsNeverRegenerated(t *testing.T) {
+	const thumbnails = api.TrackID("v720-thumbs")
+	live := fillLiveAnnouncing(t, spanFrom, Init{
+		Ref:  api.InitRef{Track: thumbnails, Version: 1, ParamSets: slateParamSets},
+		Data: []byte("thumbnail-init-bytes"),
+	})
+	origin := live.viewNode(t)
+
+	for seg := spanFrom; seg < spanTo; seg++ {
+		body, response := get(t, origin, "/channels/ch-a/1/"+string(iframeTrack)+"/"+decimal(seg)+".m4s")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET regenerated I-frame position %d = %d (%s), so this test asserts nothing "+
+				"about the thumbnail track beside it", seg, response.Code, body)
+		}
+		body, response = get(t, origin, "/channels/ch-a/1/"+string(thumbnails)+"/"+decimal(seg)+".m4s")
+		if response.Code != http.StatusNotFound {
+			t.Errorf("GET filled thumbnail position %d = %d (%d bytes), want 404: a sheet is "+
+				"never regenerated", seg, response.Code, len(body))
+		}
+	}
+}
+
+// TestFilledPositionRefusesAThumbnailTrack is #478 criterion 5's guard asserted
+// where it lives (#1006). Over HTTP, stream refuses any .m4s on a thumbnail track
+// before regenerate is reached (#482), so the test above cannot see this
+// refusal: mapping the thumbnail kind onto its parent here stayed green behind
+// that one. filledPosition is asked directly, beside the I-frame track it does
+// fill under the same span, so the refusal is the kind and not a missing init or
+// a position outside the span.
+func TestFilledPositionRefusesAThumbnailTrack(t *testing.T) {
+	const thumbnails = api.TrackID("v720-thumbs")
+	live := fillLiveAnnouncing(t, spanFrom, Init{
+		Ref:  api.InitRef{Track: thumbnails, Version: 1, ParamSets: slateParamSets},
+		Data: []byte("thumbnail-init-bytes"),
+	})
+	events, err := live.events.QueryChannel("ch-a", time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatalf("QueryChannel: %v", err)
+	}
+	now := originEpoch.Add(time.Hour)
+
+	for seg := spanFrom; seg < spanTo; seg++ {
+		if _, _, filled := filledPosition(events,
+			api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: iframeTrack}, seg, now); !filled {
+			t.Fatalf("the I-frame track's position %d is not filled, so this test asserts nothing "+
+				"about the thumbnail track beside it", seg)
+		}
+		if target, _, filled := filledPosition(events,
+			api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: thumbnails}, seg, now); filled {
+			t.Errorf("filledPosition answered the thumbnail track's position %d as filled (target %s): "+
+				"a sheet is never regenerated (ADR-0010)", seg, target.Track)
 		}
 	}
 }

@@ -244,6 +244,9 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 			Logger:   logger,
 			Slates:   slates,
 			Preview:  previews,
+			// The same decoder, and so the same permit: a thumbnail tile and a
+			// /preview.jpg never decode at once (MON-4, #481).
+			Thumbnails: previewer,
 			// A served node reads live sources: it binds the sockets an encoder
 			// is sending to, in real time, on the one SystemClock above. Nothing
 			// below here can derive that — a replay harness binds the same kind

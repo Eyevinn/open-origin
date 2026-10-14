@@ -11,6 +11,13 @@ GEN-9), MON-4, NFR-9/10; refines ADR-0004, amends ADR-0010
 > channel is therefore detected, named and alarmed, and filled by no path. The decision, its
 > reasoning and the probes are in `docs/internal/reuse-risks.md` R-2; the epic that would have
 > carried it is recorded in `docs/internal/archive/m3-codecs-hdr-verification.md`.
+>
+> **Note, 2026-10-14 — thumbnails for AV1, as built.** Gap 2 below and "ADR-0010 is amended" under
+> Consequences describe an avcodec subprocess that was not built. Epic #477 decoded tiles in
+> process, for AVC and HEVC only, and AV1 is neither refused at load nor served: a Configuration
+> with no AVC or HEVC video track opens no image track, says so once, and the channel stays `LIVE`
+> (user, 2026-10-13, on #480). The record is ADR-0010's 2026-10-14 addendum, "Narrower than the
+> decision above".
 
 AV1 already appeared in the requirements as an *ingest* codec (ING-5 eRTMP multitrack) and as an HDR
 correctness path (DEMUX-13), but there was no decision on packaging it, and no AV1 counterpart to the

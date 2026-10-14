@@ -97,6 +97,7 @@ channels: news: {
 	chunkDuration:     "1s"
 	window:            "5m"
 	heartbeatInterval: "5s"
+	thumbnails:        false
 	startPolicy:       "strict"
 	anchorSource:      "arrival-time"
 	carriage:          "out-of-band"

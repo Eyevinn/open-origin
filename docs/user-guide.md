@@ -325,7 +325,8 @@ Five rules worth knowing before they surprise you:
 - **Track names are storage keys.** They appear in every segment URL. Two inputs may not declare the
   same track name — that would be two byte streams competing for one key, and the channel refuses it.
   For the same reason a name ending in `-iframe` is refused outright: that is how the node names the
-  I-frame track it derives from each video rendition, below.
+  I-frame track it derives from each video rendition, below. A name ending in `-thumbs` is refused
+  likewise, for the thumbnail track (ADR-0010).
 - **Bandwidths are floors, not truth.** HLS requires the declared `BANDWIDTH` to be the real peak,
   so manifests state `max(what you declared, what the segments actually weighed)`.
 - **`startPolicy: "strict"`** (the default): at startup, a declared track whose input never arrives
@@ -402,6 +403,7 @@ argument for each default.
 | `heartbeatInterval` | `"5s"` | how often each input reports it is alive, which is the cadence of `heartbeat_age_ms` in `/api/streams` and of `fluxpackr_channel_heartbeat_age_seconds` |
 | `anchorSource` | `"arrival-time"` | how the grid is anchored. `"cmaf-ingest-tfdt"` is the other value this build implements, and its encoder must deliver within about 2·`d` of each fragment's `tfdt` (the CMAF-Ingest door, below); `"temi"`, `"smpte-timecode"` and `"coordinated-external"` pass the schema and are refused at load as not implemented |
 | `carriage` | see `internal/config/schema/` | what the init *says* about the parameter sets. `"out-of-band"` writes `avc1` and keeps the records in the sample entry's `avcC`; `"inband"` writes `avc3` with the sets riding in every sync sample instead, so a decoder is never handed a stale pair. `inband` is the resilient-contribution path; `out-of-band` is the encrypted/FairPlay/Safari one |
+| `thumbnails` | `false` | whether the channel publishes scrub-bar thumbnails: an image track of 3×1 JPEG sheets beside its renditions, in both DASH documents and the HLS ladder ("Scrub-bar thumbnails", below). `true` adds one unit to the channel's weight at admission (section 7), measured by #485 and priced like an input term, which under-prices its memory (`docs/runbook.md` section 9). Editing it restarts the channel |
 | `inputs.<name>.tracks[].pid` | none | which of two streams of one kind on a transport-stream input a track is. Without it, such an input is reported as a mismatch rather than guessed at |
 | `node.role` | `"all-in-one"` | `"all-in-one"` and `"packager"` run channels and behave the same in this build. `"view"` and `"worker"` run none — every channel is refused `role_does_not_run_channels` — and `"worker"` behaves exactly as `"view"` does, because no off-real-time job exists yet |
 | `node.restart` | `base: "1s"`, `factor: 2`, `cap: "60s"`, `stableFor: "5m"`, `maxIn: 5`, `window: "10m"` | how a failed channel comes back: after `base`, multiplied by `factor` per attempt up to `cap`, with the count reset once it has run for `stableFor`. More than `maxIn` restarts inside `window` and it stops retrying and reports `failed` until a SIGHUP re-admits it (runbook A13, A14) |
@@ -573,6 +575,111 @@ player uses it to paint the frames a viewer sees while dragging the scrub bar.
   `EXT-X-GAP` and `EXT-X-DISCONTINUITY` markers its parent's does, from the same rows.
 
 `docs/developer-guide.md` §8.1 argues each of those.
+
+### Scrub-bar thumbnails: `thumbnails: true`
+
+The I-frame playlist scrubs *video*. A scrub bar that shows a small picture under the pointer wants
+images, and `thumbnails: true` on a channel publishes them: a derived image track of JPEG sheets,
+decoded on the node that runs the channel by the same in-process decoder `/preview.jpg` uses
+(ADR-0010). It is off by default because every tile is a decode, which admission prices per channel
+(section 7).
+
+- **One image track, from the smallest rendition.** The tiles come from the AVC or HEVC video track
+  with the fewest luma samples in its sequence parameter set, ties going to the first declared: the
+  rendition `/preview.jpg` shows. The track is named like the I-frame track, with `-thumbs`, so a
+  ladder whose smallest rendition is `v360` gets `v360-thumbs`.
+- **A fixed layout.** A tile is 320 px wide and as tall as the picture's cropped aspect makes it,
+  rounded to an even number of rows: 320×180 from a 16:9 rendition. A rendition no wider than 320 px
+  is not scaled. Three tiles side by side make a sheet (3×1, so 960×180). A tile stands for
+  k = max(1, round(10 s ÷ `segmentDuration`)) grid positions and is the first picture of the first
+  one: k is 5 on a 2 s grid (10 s), 3 at 3.2 s (9.6 s) and 2 at 6 s (12 s). A sheet covers 3k
+  positions, about 30 s. Nothing in the layout is configurable in this build.
+- **URLs number the sheets, not the positions.** Sheet s is `…/{configID}/v360-thumbs/{s}.jpg`,
+  served as `image/jpeg`, and holds the tiles of positions 3k·s, 3k·s + k and 3k·s + 2k. It is
+  written once its last tile is decoded: when the first sample of that tile's position, the picture
+  the tile is taken from, has been handed to the packager and decoded, which is before that position
+  itself is packaged. It is listed once that position has ended and the sheet is written, so a sheet is listed
+  about when the video playlist lists its last tile's position. It is never rewritten.
+- **In the documents.** Both `manifest.mpd` and `timeline.mpd` carry an image AdaptationSet with
+  DASH-IF's `thumbnail_tile` property (`3x1`). The HLS multivariant playlist carries an
+  `EXT-X-IMAGE-STREAM-INF` whose `RESOLUTION` is one tile's size, pointing at `v360-thumbs.m3u8`,
+  an `EXT-X-IMAGES-ONLY` playlist with `EXT-X-TILES` on its sheets. Its `EXT-X-DISCONTINUITY`
+  tags match the video playlists', one per break: a sheet whose span holds two breaks carries two
+  before its one URI. DASH's `@bandwidth` and HLS's
+  `BANDWIDTH` are one number: the heaviest sheet's bits over the span it stands for, and 200 kbit/s
+  before a sheet has been measured, and in DASH for every Period before the current one. No player
+  switches on it.
+- **Not part of the channel's health.** The image track is in no readiness verdict and no channel
+  state (MON-11): a stalled thumbnail never takes a channel out of `LIVE` or fails `/readyz`.
+- **No AVC or HEVC video, no image track.** AV1 has no in-process decoder (ADR-0014), so a channel
+  whose Configuration opens with no AVC or HEVC video track has no image track. The node says so
+  once, in a WARN for that Configuration, and the channel stays `LIVE`. Nothing refuses the field at
+  load, because the loader cannot see a codec.
+
+What a sheet holds when the channel is not simply live:
+
+- **A black tile** is a position with no picture. Black is deliberate and is not the slate's
+  background (SMPTE bars on the default slate): a failed tile cannot be mistaken for a picture of
+  anything, slate included. A position that was never packaged, such as a
+  stretch the channel was down, is black and counted by nothing, since nothing failed; a sheet lying
+  wholly inside such a gap is written all black and listed, so the gap leaves no hole. A
+  tile whose decode failed, that the decoder was too far behind to take, or whose position did not
+  open on an IDR is black too, and counted on `fluxpackr_thumbnail_failures_total{channel,reason}`
+  (runbook section 7). Its sheet is still written, and no media changes.
+- **Filler shows as slate.** A filled position's tile is decoded from that position's own slate
+  IDR, so the default slate's clock moves from tile to tile. Unlike filler segments (6.6), sheets
+  holding slate tiles are stored and spilled to `node.segdir` like any sheet: a JPEG cannot be
+  regenerated on read.
+- **Across a restart with `node.segdir`,** the sheets the previous run wrote stay listed. A sheet
+  whose span falls in the downtime is written black. A stop writes any sheet whose last tile's
+  position had already been delivered, from the tiles decoded so far; the sheet in progress at the stop is
+  not written, and after a restart it is written black. An accepted residual: after a crash that
+  lost the last sheet, the earlier sheets of that Configuration are no longer listed. Nothing the
+  gap and resume rules list answers 404. The exception is a sheet the store failed to keep, which
+  is logged (`a thumbnail sheet was not stored`) and still listed once a later sheet is written, and
+  answers 404.
+- **A restart whose volume lacks a sheet leaves a row in the history.** When a run resumes with
+  media inherited under a sheet the volume does not hold, and the stage will not write it, the image
+  track lists no sheet below the first one it holds. The timeline records this as a
+  `SegmentsMissing` event for the image track, and the channel detail page's "recent events"
+  section (the last 12 hours) words it "image track `v360-thumbs` of configuration N lists no sheet
+  below position P". It is the only span an image track records.
+- **`manifest.mpd` offers sheets by the clock.** In steady state its image set is a flat template,
+  so the sheet numbers it offers follow the clock and not the image track's watermark. A stage that
+  falls behind the clock, by more than about k·`segmentDuration` (the lead at which a sheet is written
+  ahead of its span ending), is
+  offered sheets it has not written yet: each answers 404 until it is written. `timeline.mpd` and the
+  HLS image playlist list by the watermark.
+
+Four player-facing limits to know before you rely on it:
+
+- **dash.js 4.7.4 shows no thumbnails for a whole Period after a reconfiguration**, and none after a
+  load within up to 3k·`segmentDuration` (about 30 s) of a channel's start, until the page is
+  reloaded. The image AdaptationSet is left out of a Period until that Period's first sheet is
+  complete, and dash.js sets up a Period's thumbnails only when it first initialises the Period
+  (#992, an accepted limit). HLS players are not affected.
+- **dash.js 4.7.4 shows no thumbnails for a Period earlier than the one it started playing.** A
+  player that loads when the DVR window holds more than one Period (after a reconfiguration)
+  builds a Period's thumbnails when it activates the Period, which it does when it plays it. For
+  times in an earlier Period `timeline.mpd` lists the image set and the sheets are served, and
+  the player still answers none (#999, an accepted limit). Whether seeking into the earlier Period
+  makes its thumbnails appear is not yet measured: #475's human check records it. HLS players are
+  not affected.
+- **dash.js 4.7.4 shows no thumbnail, and requests a `NaN.jpg` URL, for the newest listed sheet
+  until its span ends.** A sheet is listed once its last tile is complete, up to
+  (k−1)·`segmentDuration` before its span ends (8 s on a 2 s grid, none at k = 1), and dash.js holds
+  a segment unavailable until its span ends. For that long after each listing, a hover on any time
+  in the newest listed sheet (3k·`segmentDuration`, about 30 s), just short of the live edge, shows
+  no thumbnail, and so does a time past that sheet, which no sheet covers yet. The player requests
+  `NaN.jpg`, which the origin answers 400 and counts on
+  `fluxpackr_delivery_requests_total{kind="image",code="400"}`; no alert watches it. Reloading does
+  not help, and the sheet answers once its span ends (#998, an accepted limit; ADR-0010's
+  addendum records why). HLS players are not affected.
+- **The HLS image playlist has nothing to list for a while after a channel starts.** For up to
+  one sheet's span, 3k·`segmentDuration` (about 30 s on the common grids), after a channel starts,
+  each request for it is held for 1.5·`segmentDuration` +
+  0.5 s, the bound section 8 describes, then answers 404 and counts as an `expired` hold (runbook
+  section 7).
 
 ### Colour in the manifests, and what you cannot configure
 
@@ -931,6 +1038,9 @@ outage that went out as bars with a clock may get a flat colour with no clock. C
 the change — by a CDN or a player, for up to the hour that `Cache-Control: public, max-age=3600`
 allows — keep the old bytes, so for that hour two caches can serve different segments under one URL.
 
+One exception: a thumbnail sheet holding slate tiles is stored like any sheet ("Scrub-bar
+thumbnails", section 5), because a JPEG sheet cannot be regenerated on read.
+
 Two consequences worth expecting. `fluxpackr_segments_filled_total` is the archive's expected
 shortfall for that track, not a fault. And eviction stays coarse: the partition holding a filler span
 evicts as a whole, exactly as it would with real content in it — nothing deletes per position.
@@ -1195,7 +1305,7 @@ follows the rules above.
 | Port | Purpose | Endpoints |
 |---|---|---|
 | `:8080` (control) | operators only; `/healthz` and `/readyz`'s status to anyone (the `/readyz` reason needs the token) | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/config`, `POST /api/config/validate`, `PUT /api/config`, `PUT\|DELETE /api/config/channels/{id}`, `PUT\|DELETE /api/config/templates/{id}`, `/` (the UI), `/ui.css`, `/preview.jpg`, `POST /config/channels/{id}`, `POST /config/templates/{id}` (the UI's own forms) |
-| `:8081` (public) | players/CDN only | `/channels/{ch}/hls/index.m3u8`, `/channels/{ch}/hls/{track}.m3u8`, `/channels/{ch}/dash/manifest.mpd`, `/channels/{ch}/dash/timeline.mpd`, `/channels/{ch}/{configID}/{track}/init-{v}.mp4`, `…/{number}.m4s`, `…/time/{time}.m4s` |
+| `:8081` (public) | players/CDN only | `/channels/{ch}/hls/index.m3u8`, `/channels/{ch}/hls/{track}.m3u8`, `/channels/{ch}/dash/manifest.mpd`, `/channels/{ch}/dash/timeline.mpd`, `/channels/{ch}/{configID}/{track}/init-{v}.mp4`, `…/{number}.m4s`, `…/time/{time}.m4s`, `…/{number}.jpg` |
 
 **Compression on the public port is negotiated, and only for the documents.** A player or CDN that
 sends `Accept-Encoding: gzip` gets the MPD, the timeline MPD, the multivariant playlist and every
@@ -1391,7 +1501,8 @@ node: {
 `maxChannels` counts. `maxUnits` prices, because channels are not uniform — a four-rung HDR ladder
 behind three inputs is one channel exactly as a single-track SD channel is. Each channel is weighed
 from its declaration alone: a floor per channel, a term per track bucketed by the bandwidth it
-declares, a term per input bucketed by transport. The weight table is in `docs/runbook.md` section
+declares, a term per input bucketed by transport, and one unit for `thumbnails: true`,
+measured by #485 and priced like an input term. The weight table is in `docs/runbook.md` section
 9 and is generated from the constants, so it cannot drift from them.
 
 A channel that does not fit is **refused, not admitted and left to degrade**, and the refusal says

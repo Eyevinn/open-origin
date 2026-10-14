@@ -98,7 +98,7 @@ func TestARetiredConfigurationListsNoPositionThatAnswers404(t *testing.T) {
 				if !ok || missing.ConfigID != first.ConfigID() {
 					continue
 				}
-				if _, derived := iframe.ParentOf(missing.Track); derived {
+				if _, kind := iframe.ParentOf(missing.Track); kind != iframe.KindNone {
 					t.Errorf("a missing span was recorded on derived track %s: %+v", missing.Track, missing)
 				}
 				for position := missing.From; position < missing.To; position++ {

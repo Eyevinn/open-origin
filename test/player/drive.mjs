@@ -17,11 +17,11 @@
 //     [--expect-verdict measured-not-passed] [--soak-seconds N]
 //
 // Scenarios: abr-settle, forced-switch, kill-rendition, encoder-restart,
-// reconfiguration, dvr-seek. An unknown --scenario fails immediately with
-// this list.
+// reconfiguration, dvr-seek, thumbnails. An unknown --scenario fails
+// immediately with this list.
 //
 // --control protocol (only used by kill-rendition, encoder-restart,
-// reconfiguration; see README.md "Driving an origin mutation" for the full
+// reconfiguration, thumbnails; see README.md "Driving an origin mutation" for the full
 // specification with examples):
 //
 //   POST <control>/actions/cut-rendition        {"rendition": "lo"}
@@ -77,6 +77,11 @@ import {
   combineVerdicts,
   soakCompletion,
   outcomeForRun,
+  imageSheetsOfLastPeriod,
+  tileMidpoints,
+  judgeThumbnail,
+  evaluateThumbnailPoints,
+  thumbnailFraction,
 } from "./assertions.mjs";
 
 // README.md's originally-recorded figure (~2.2 Mbit/s) is tuned to one
@@ -1032,6 +1037,172 @@ async function runReconfiguration(page, control, ctx) {
   });
 }
 
+// --- thumbnails (PKG-12, #485) --------------------------------------------
+//
+// Two claims about dash.js 4.7.4 and the node's image AdaptationSet, judged by
+// assertions.mjs (judgeThumbnail): at three points across the Period the player
+// is playing, provideThumbnail answers the tile the point's presentation time
+// owes, and the sheet it names is served (criterion 5). Then, across a
+// reconfiguration, the share of the new Period's sheets it answers for, before
+// and after a reload (#992). That share before the reload is measured and
+// recorded, not graded; after the reload every sample is owed.
+//
+// Where dash.js 4.7.4 has no answer to give, and why the samples stay out of it
+// (both measured on this lane, 2026-10-14):
+//
+//   - A Period's ThumbnailController is built when the Stream is activated
+//     (Stream.activate -> _initializeMedia -> _initializeMediaForType(IMAGE)),
+//     so a Period the player has not played answers nothing: an earlier Period
+//     in the DVR window of a player that loaded at the live edge, and a new
+//     Period whose image set was withheld when the player activated it (#992).
+//     The earlier Periods' answers are recorded, not graded.
+//   - A SegmentTimeline sheet is available to dash.js once its span has ended,
+//     and the node lists a sheet at its last tile, one cadence earlier; a time in
+//     the newest listed sheet resolves to ".../NaN.jpg". Samples end a sheet
+//     before the newest listed one.
+
+// The ladders the reconfiguration alternates between, attempt by attempt, so
+// every attempt is a Configuration boundary: runReconfiguration's new ladder,
+// then the harness's starting one.
+const THUMBNAIL_LADDERS = [
+  { hi: "534x300", mid: "426x240", lo: "256x144" },
+  { hi: "640x360", mid: "480x270", lo: "320x180" },
+];
+
+async function fetchedFromPage(page, url) {
+  return page.evaluate(async (url) => {
+    try {
+      const res = await fetch(url, { cache: "no-store" });
+      await res.arrayBuffer();
+      return { status: res.status, contentType: res.headers.get("content-type") };
+    } catch (err) {
+      return { status: 0, error: String(err) };
+    }
+  }, url);
+}
+
+async function judgeThumbnailsAt(page, times, geometry) {
+  const judged = [];
+  for (const time of times) {
+    const answer = await page.evaluate((t) => window.fluxpackrHarness.dash.thumbnailAt(t), time);
+    const thumbnail = answer ? answer.thumbnail : null;
+    const fetched = thumbnail ? await fetchedFromPage(page, thumbnail.url) : null;
+    judged.push({ asked: time, ...judgeThumbnail({ time: answer ? answer.time : time, thumbnail, fetched }, geometry) });
+  }
+  return judged;
+}
+
+async function newestImageSheets(ctx) {
+  const url = `${ctx.baseUrl.replace(/\/$/, "")}/channels/${encodeURIComponent(ctx.channel)}/dash/timeline.mpd`;
+  const res = await fetch(url, { cache: "no-store" });
+  return imageSheetsOfLastPeriod(await res.text());
+}
+
+function geometryOf(sheets) {
+  return { tiles: sheets.tiles, cadenceSeconds: sheets.sheetSeconds / sheets.tiles };
+}
+
+async function dashPlaying(page, timeoutMs) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const s = (await snapshotOf(page)).dash;
+    if (s.readyState >= 2 && s.currentTime > 0) return true;
+    await sleep(250);
+  }
+  return false;
+}
+
+async function measureWithheldPeriod(page, control, ctx, loaded) {
+  const sizes = THUMBNAIL_LADDERS[(ctx.attempt - 1) % THUMBNAIL_LADDERS.length];
+  const mutated = await callControl(control, "reconfigure-encoder", { sizes });
+  if (!mutated.ok) return blockedNotFailedVerdict(mutated.reason);
+  // Three sheets of the new Period listed, so the share is over the two before
+  // the newest, and the next attempt loads on a Period long enough for its
+  // three points.
+  let newest = null;
+  const deadline = Date.now() + 180 * 1000;
+  while (Date.now() < deadline) {
+    newest = await newestImageSheets(ctx);
+    if (newest && newest.periodId !== loaded.periodId && newest.sheets && newest.sheets.count >= 3) break;
+    newest = null;
+    await sleep(2000);
+  }
+  if (!newest) return inconclusiveHarnessVerdict("the new Period listed no three sheets within 180s of the reconfiguration");
+  const geometry = geometryOf(newest.sheets);
+  const from = Math.max(newest.periodStart, newest.sheets.firstTime);
+  const to = newest.sheets.firstTime + (newest.sheets.count - 1) * newest.sheets.sheetSeconds;
+  const times = tileMidpoints(from, to, geometry.cadenceSeconds);
+  const withheld = await judgeThumbnailsAt(page, times, geometry);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => Boolean(window.fluxpackrHarness), { timeout: 15000 });
+  if (!(await dashPlaying(page, 20000))) {
+    return inconclusiveHarnessVerdict("dash.js did not play again within 20s of the reload", { withheld: thumbnailFraction(withheld) });
+  }
+  const reloaded = await judgeThumbnailsAt(page, times, geometry);
+  const before = thumbnailFraction(withheld);
+  const after = thumbnailFraction(reloaded);
+  const evidence = { sizes, periodId: newest.periodId, periodStart: newest.periodStart, sheets: newest.sheets, before, after, withheld, reloaded };
+  const measured = `#992: ${before.answered}/${before.total} of the new Period's tiles answered before a reload, ${after.answered}/${after.total} after it`;
+  if (after.answered !== after.total) {
+    return { verdict: "measured-not-passed", status: "failed", reason: `${measured}; a reload owes every one`, evidence };
+  }
+  return { verdict: "passed", status: "settled", reason: measured, evidence };
+}
+
+async function runThumbnails(page, control, ctx) {
+  const results = {};
+  if (ctx.players.includes("hls")) {
+    // hls.js has no thumbnail API and never fetches an image playlist; that it
+    // plays beside one is abr-settle's and forced-switch's to judge.
+    results.hls = blockedNotFailedVerdict("hls.js has no thumbnail API to ask");
+  }
+  if (!ctx.players.includes("dash")) return results;
+  const blocked = startupBlockCheck(perPlayer(ctx.baseline, "dash"), "dash");
+  if (blocked) {
+    results.dash = blocked;
+    return results;
+  }
+  const loaded = await newestImageSheets(ctx);
+  if (!loaded || !loaded.sheets) {
+    results.dash = blockedNotFailedVerdict("the newest Period listed no image set when the player loaded");
+    return results;
+  }
+  const geometry = geometryOf(loaded.sheets);
+  const cadence = geometry.cadenceSeconds;
+  // Inside the Period being played and the DVR window: a point past the
+  // window's first cadence is in a sheet whose last tile the window still holds,
+  // so the sheet is listed, and one a sheet behind the window's end (which is
+  // already the live delay behind now) is in a sheet whose span has ended (see
+  // above).
+  const dvr = await page.evaluate(() => window.fluxpackrHarness.dash.dvr());
+  const lo = Math.max(dvr.start + 1.5 * cadence, loaded.periodStart, loaded.sheets.firstTime);
+  const hi = dvr.end - loaded.sheets.sheetSeconds;
+  // Each point is moved to the middle of its cadence, and back inside [lo, hi]
+  // when that crossed an edge: a Period that opens mid-cadence would otherwise
+  // put its first point in the Period before it.
+  const snap = (p) => {
+    const mid = (Math.floor(p / cadence) + 0.5) * cadence;
+    return mid < lo ? mid + cadence : mid > hi ? mid - cadence : mid;
+  };
+  // Three distinct cadences, or fewer and the verdict says the window was short.
+  const times = hi - lo >= cadence ? [...new Set([lo, (lo + hi) / 2, hi].map(snap))] : [];
+  const points = evaluateThumbnailPoints({ judged: await judgeThumbnailsAt(page, times, geometry) });
+  const earlier = thumbnailFraction(
+    await judgeThumbnailsAt(page, tileMidpoints(dvr.start + 1.5 * cadence, loaded.periodStart - cadence, cadence), geometry),
+  );
+  const reconfiguration = control
+    ? await measureWithheldPeriod(page, control, ctx, loaded)
+    : blockedNotFailedVerdict("no --control endpoint supplied; the reconfiguration cannot be performed");
+  results.dash = {
+    verdict: combineVerdicts([points.verdict, reconfiguration.verdict]),
+    status: points.status,
+    reason: `points: ${points.reason} || earlier Periods: ${earlier.answered}/${earlier.total} answered ` +
+      `|| reconfiguration: ${reconfiguration.reason}`,
+    evidence: { dvr, loaded, points, earlierPeriods: earlier, reconfiguration },
+  };
+  return results;
+}
+
 const SCENARIO_RUNNERS = {
   "abr-settle": runAbrSettle,
   "forced-switch": runForcedSwitch,
@@ -1039,6 +1210,7 @@ const SCENARIO_RUNNERS = {
   "encoder-restart": runEncoderRestart,
   reconfiguration: runReconfiguration,
   "dvr-seek": runDvrSeek,
+  thumbnails: runThumbnails,
 };
 
 // captureBaseline folds waitForPlaybackStarted's per-player blocked verdict
@@ -1088,7 +1260,7 @@ async function runOneAttempt(browser, args, attempt) {
     const baseline = await captureBaseline(page, pageErrors);
     const players = playersToRun(args.player);
     const runner = SCENARIO_RUNNERS[args.scenario];
-    const ctx = { players, baseline, control: args.control };
+    const ctx = { players, baseline, control: args.control, baseUrl: args.baseUrl, channel: args.channel, attempt };
     const outcome = await runner(page, args.control, ctx);
     return { attempt, preNavCapBps, baseline, outcome };
   } finally {

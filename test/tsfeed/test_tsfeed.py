@@ -204,6 +204,111 @@ def ts_stream(kinds):
     return bytes(out)
 
 
+def packetize(pid, pes, cc=0):
+    """One PES split across transport packets, the last one stuffed with an
+    adaptation field, as a muxer writes it."""
+    out = bytearray()
+    first = True
+    while pes:
+        room = tsfeed.PKT - 4
+        if len(pes) >= room:
+            chunk, pes = pes[:room], pes[room:]
+            out += bytes([0x47, (tsfeed.PUSI if first else 0) | (pid >> 8), pid & 0xFF, 0x10 | cc & 0xF])
+        else:
+            chunk, pes = pes, b""
+            stuffing = room - len(chunk) - 1
+            adaptation = bytes([stuffing]) + (b"\x00" + b"\xff" * (stuffing - 1) if stuffing else b"")
+            out += bytes([0x47, (tsfeed.PUSI if first else 0) | (pid >> 8), pid & 0xFF, 0x30 | cc & 0xF])
+            out += adaptation
+        out += chunk
+        first = False
+        cc += 1
+    return bytes(out)
+
+
+def access_unit(pts, slice_type, body, stream_id=0xE0):
+    """An Annex-B access unit in a PES: AUD, then SPS and PPS for an IDR, then
+    one slice NAL of slice_type carrying body."""
+    es = b"\x00\x00\x00\x01\x09\xf0"
+    if slice_type == 5:
+        es += b"\x00\x00\x00\x01\x67\x64\x00\x0c\xac" + b"\x00\x00\x00\x01\x68\xeb\xe3\xcb"
+    es += b"\x00\x00\x01" + bytes([0x60 | slice_type]) + body
+    return b"\x00\x00\x01" + bytes([stream_id]) + b"\x00\x00\x80\x80\x05" + encode_pts(pts) + es
+
+
+def slice_body(seed):
+    """Slice bytes as an encoder writes them: no 00 00 0x in the clear, so a
+    00 00 is always followed by an emulation-prevention 03, and with bytes from
+    0xFC up in it, the ones the rot leaves alone."""
+    rng = random.Random(seed)
+    body = bytearray()
+    while len(body) < 700:
+        b = rng.randrange(1, 256)
+        body.append(b)
+        if rng.random() < 0.02:
+            body += b"\x00\x00\x03"
+    return bytes(body) + b"\xfe\xff\xfc\x80"
+
+
+class DamageIDRTest(unittest.TestCase):
+    def stream(self):
+        aus = [(9000, 5, slice_body(1)), (12600, 1, slice_body(2)), (16200, 5, slice_body(3)),
+               (19800, 5, slice_body(4))]
+        out = bytearray()
+        for n, (pts, kind, body) in enumerate(aus):
+            out += packetize(0x100, access_unit(pts, kind, body), cc=n)
+            out += packetize(0x101, access_unit(pts, 5, slice_body(9), stream_id=0xC0), cc=n)
+        return bytes(out), aus
+
+    @staticmethod
+    def elementary(data):
+        return [b"".join(data[o:o + n] for o, n in chunks) for _, chunks in tsfeed.video_pes(data)]
+
+    def test_one_idr_picture_is_rotted_and_every_boundary_and_header_is_kept(self):
+        data, aus = self.stream()
+        out, damaged = tsfeed.damage_idrs(data, 1, 1)
+        # The second IDR in file order is the third access unit: the P slice
+        # between them is not an IDR and is not counted.
+        self.assertEqual([(1, 16200)], [(i, pts) for i, pts, _ in damaged])
+        self.assertGreater(damaged[0][2], 0)
+        self.assertEqual(len(data), len(out))
+
+        changed = {i // tsfeed.PKT for i in range(len(data)) if data[i] != out[i]}
+        for packet in changed:
+            base = packet * tsfeed.PKT
+            self.assertEqual(data[base:base + 4], out[base:base + 4], "a TS header changed")
+            pid = ((out[base + 1] & 0x1F) << 8) | out[base + 2]
+            self.assertEqual(0x100, pid, "a packet of another PID changed")
+
+        before, after = self.elementary(data), self.elementary(out)
+        self.assertEqual(len(aus), len(before))
+        for n in (0, 1, 3):
+            self.assertEqual(before[n], after[n], f"access unit {n} changed")
+
+        def starts(es):
+            return [i for i in range(len(es) - 2) if es[i:i + 3] == b"\x00\x00\x01"]
+
+        def patterns(es):
+            return [i for i in range(len(es) - 2) if es[i:i + 2] == b"\x00\x00" and es[i + 2] <= 3]
+
+        self.assertEqual(starts(before[2]), starts(after[2]), "a NAL boundary moved")
+        self.assertLessEqual(len(patterns(after[2])), len(patterns(before[2])),
+                             "the rot wrote a start code or an emulation-prevention pattern")
+        header, end = tsfeed.idr_slices(before[2])[0]
+        self.assertEqual(before[2][:header + (end - header) // 2], after[2][:header + (end - header) // 2],
+                         "the slice header or the parameter sets changed")
+        for i in range(header + (end - header) // 2, end):
+            want = before[2][i] if before[2][i] >= 0xFC else before[2][i] ^ 0xFF
+            self.assertEqual(want, after[2][i], f"slice byte {i}")
+
+    def test_a_run_is_consecutive_idrs_and_stops_where_the_file_does(self):
+        data, _ = self.stream()
+        _, damaged = tsfeed.damage_idrs(data, 0, 2)
+        self.assertEqual([0, 1], [i for i, _, _ in damaged])
+        _, damaged = tsfeed.damage_idrs(data, 2, 5)
+        self.assertEqual([2], [i for i, _, _ in damaged])
+
+
 # sample.py is the other half of what `make tsfeed-check` covers, and the fd
 # reader is the part of it with a wrong answer that looks right: a soak asserts
 # the count flat, and a reader that silently returns the same number every

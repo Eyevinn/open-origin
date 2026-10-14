@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/preview"
+	"github.com/Eyevinn/fluxpackr/internal/slate"
 	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/timeline"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -93,28 +94,65 @@ func TestThePreviewTapTakesTheChannelsIDRsFromTheMediaPath(t *testing.T) {
 		image.Bounds(), len(picture.Bytes))
 }
 
-// TestOnlyTheFirstVideoTrackFeedsThePreview pins ADR-0010's "one video variant":
-// the ladder is not previewed leg by leg, and the leg that is previewed is chosen
-// by declaration order so that two nodes showing one channel show one picture.
-func TestOnlyTheFirstVideoTrackFeedsThePreview(t *testing.T) {
-	sink := NewSink(SinkOptions{Tracks: declaredFixtureTracks()})
-
-	chosen := sink.previewTrack()
-	if chosen == "" {
-		t.Fatal("the fixture declares a video track and previewTrack named none")
+// TestTheSmallestVideoTrackFeedsThePreview pins ADR-0010's "one video variant"
+// and O8's choice of it: the ladder is not previewed leg by leg, and the leg that
+// is previewed is the smallest picture the Configuration opened, measured off its
+// parameter sets, with ties going to declaration order — so two nodes showing one
+// channel show one picture.
+func TestTheSmallestVideoTrackFeedsThePreview(t *testing.T) {
+	type rendition struct {
+		id            api.TrackID
+		width, height int
 	}
-	for _, declared := range declaredFixtureTracks() {
-		if declared.id == chosen {
-			break
-		}
-		if declared.kind == "video" {
-			t.Fatalf("previewTrack chose %q over the earlier video track %q", chosen, declared.id)
-		}
-	}
-
-	audioOnly := NewSink(SinkOptions{Tracks: []trackSpec{{id: "a-main", kind: "audio"}}})
-	if got := audioOnly.previewTrack(); got != "" {
-		t.Errorf("an audio-only channel named %q as its preview track; it has no picture to show", got)
+	for _, tc := range []struct {
+		name   string
+		ladder []rendition
+		absent api.TrackID
+		want   api.TrackID
+	}{
+		{
+			name:   "a ladder declared largest first gives its smallest rendition",
+			ladder: []rendition{{"v1080", 1920, 1080}, {"v540", 960, 540}, {"v252", 448, 252}},
+			want:   "v252",
+		},
+		{
+			name:   "two renditions of one size give the earlier-declared one",
+			ladder: []rendition{{"v1080", 1920, 1080}, {"v360a", 640, 360}, {"v360b", 640, 360}},
+			want:   "v360a",
+		},
+		{
+			name:   "a track absent under the degraded start policy is never chosen",
+			ladder: []rendition{{"v1080", 1920, 1080}, {"v540", 960, 540}, {"v252", 448, 252}},
+			absent: "v252",
+			want:   "v540",
+		},
+		{
+			name: "an audio-only channel has no picture to show",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tracks := []trackSpec{{id: "a-main", kind: kindOf("audio")}}
+			for _, r := range tc.ladder {
+				tracks = append(tracks, trackSpec{id: r.id, kind: kindOf("video")})
+			}
+			sink := NewSink(SinkOptions{Tracks: tracks})
+			for _, r := range tc.ladder {
+				// The absent track is described too: its sets are what a late
+				// arrival states before a new Configuration adopts it, and this
+				// one opened without it, so it is still no candidate.
+				if r.id == tc.absent {
+					sink.absent[r.id] = true
+				}
+				sets, err := slate.SynthesiseAVC(r.width, r.height, api.Rational{Num: 25, Den: 1})
+				if err != nil {
+					t.Fatalf("synthesising %dx%d: %v", r.width, r.height, err)
+				}
+				sink.observed.sets[r.id] = sets
+			}
+			if got := sink.previewTrack(); got != tc.want {
+				t.Errorf("previewTrack chose %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

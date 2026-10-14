@@ -78,7 +78,7 @@ func renderMultivariant(in api.ManifestInput) ([]byte, string, error) {
 		return nil, "", err
 	}
 
-	video, audio, iframes := renditions(in)
+	video, audio, iframes, thumbnail := renditions(in)
 
 	// The ladder is served once every rendition a player starts on lists a
 	// segment, and is api.ErrNothingListed until then (#338): a multivariant
@@ -122,6 +122,9 @@ func renderMultivariant(in api.ManifestInput) ([]byte, string, error) {
 	if len(playlist.Variants) == 0 {
 		return nil, "", fmt.Errorf("hls: configuration %d describes no track a variant could be built from",
 			lock.ConfigID)
+	}
+	if err := setImageStreams(playlist, in, thumbnail); err != nil {
+		return nil, "", err
 	}
 
 	// Ascending BANDWIDTH, which is what the HLS Authoring Specification asks a
@@ -475,15 +478,17 @@ func audioGroupOf(in api.ManifestInput, audio []api.InitRef) (audioRenditions, e
 	return group, nil
 }
 
-// renditions splits the input's inits into the video ladder and the audio tracks,
-// each sorted by TrackID.
+// renditions splits the input's inits into the video ladder, the audio tracks
+// and the I-frame tracks, each sorted by TrackID, and the thumbnail track, or nil.
+// A Configuration declares at most one (channel's thumbnailInit); the least
+// TrackID stands for an input naming more, so the bytes stay one function of it.
 //
 // api.ManifestInput.Inits is a map, so a renderer that emitted it in range order
 // would produce different bytes on different runs of one input — exactly what HA-4
 // forbids. The kind split is fixed rather than derived, for the same reason
 // internal/dash fixes its AdaptationSet order: adding a codec must not reorder an
 // existing playlist.
-func renditions(in api.ManifestInput) (video, audio, iframes []api.InitRef) {
+func renditions(in api.ManifestInput) (video, audio, iframes []api.InitRef, thumbnail *api.InitRef) {
 	for _, ref := range in.Inits {
 		if paramsets.KindOf(ref.ParamSets) == paramsets.KindAudio {
 			audio = append(audio, ref)
@@ -495,9 +500,21 @@ func renditions(in api.ManifestInput) (video, audio, iframes []api.InitRef) {
 		// every ABR player would happily select, and one that decodes as a
 		// slideshow. It is a third class here rather than a filter, because the
 		// document does name it, under the tag that says what it is (AD-3).
-		if _, derived := iframe.ParentOf(ref.Track); derived {
+		//
+		// A thumbnail track carries its parent's parameter sets too, and is a
+		// fourth class for the same reason: as a rung it would be pictures no
+		// decoder can play, and as an I-frame variant a sheet. It is named by
+		// EXT-X-IMAGE-STREAM-INF (image.go).
+		switch _, kind := iframe.ParentOf(ref.Track); kind {
+		case iframe.KindIFrame:
 			iframes = append(iframes, ref)
 			continue
+		case iframe.KindThumbnail:
+			if thumbnail == nil || ref.Track < thumbnail.Track {
+				thumbnail = &ref
+			}
+			continue
+		case iframe.KindNone:
 		}
 		video = append(video, ref)
 	}
@@ -505,7 +522,7 @@ func renditions(in api.ManifestInput) (video, audio, iframes []api.InitRef) {
 	slices.SortFunc(video, byTrack)
 	slices.SortFunc(audio, byTrack)
 	slices.SortFunc(iframes, byTrack)
-	return video, audio, iframes
+	return video, audio, iframes, thumbnail
 }
 
 // mediaPlaylistURI is where a rendition's media playlist lives, relative to the

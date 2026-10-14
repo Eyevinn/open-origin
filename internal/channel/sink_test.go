@@ -123,7 +123,7 @@ func TestTheConfigurationIsOpenedFromWhatTheStreamSaid(t *testing.T) {
 	}
 	derived := 0
 	for _, ref := range lock.Inits {
-		if _, is := iframe.ParentOf(ref.Track); is {
+		if _, kind := iframe.ParentOf(ref.Track); kind == iframe.KindIFrame {
 			derived++
 		}
 	}

@@ -79,6 +79,13 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 		return nil, "", err
 	}
 
+	// A thumbnail track's playlist lists sheets, not segments (image.go).
+	switch _, kind := iframe.ParentOf(ref.Track); kind {
+	case iframe.KindThumbnail:
+		return renderImage(in, lock, ref)
+	case iframe.KindNone, iframe.KindIFrame:
+	}
+
 	parent := parentOf(ref.Track)
 	chain := configurations(in, lock, viewInstant(in))
 	runs, seq := mediaRuns(in, listable(chain, ref.Track), ref.Track, parent)
@@ -236,9 +243,14 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 // a position it holds nothing for is one its parent held nothing for, and the
 // two documents disagreeing about which positions exist is a player scrubbing
 // into a gap the video playlist says is fine.
+//
+// A thumbnail track is answered by its own name, which records no exceptions:
+// its image playlist states no gaps (renderImage).
 func parentOf(track api.TrackID) api.TrackID {
-	if declared, derived := iframe.ParentOf(track); derived {
+	switch declared, kind := iframe.ParentOf(track); kind {
+	case iframe.KindIFrame:
 		return declared
+	case iframe.KindNone, iframe.KindThumbnail:
 	}
 	return track
 }

@@ -12,6 +12,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
 // The calibration lane (OPS-1, FR-12): one transport at one channel count,
@@ -136,7 +139,7 @@ func reserveCalibrationReservation(t *testing.T, transport string, channels int)
 
 // startCalibrationRun brings up one arm and returns once the node is serving.
 // Every channel reaching LIVE is the caller's assertion, not this function's.
-func startCalibrationRun(t *testing.T, transport string, channels int) *calibrationRun {
+func startCalibrationRun(t *testing.T, transport string, channels int, thumbnails bool) *calibrationRun {
 	t.Helper()
 	h := &Harness{t: t, tmp: t.TempDir(),
 		control: &http.Client{Timeout: 10 * time.Second},
@@ -162,7 +165,7 @@ func startCalibrationRun(t *testing.T, transport string, channels int) *calibrat
 		h.reservation, h.ports = reservation, reservation.ports
 		run.spec = calibrationNode{Transport: transport,
 			Control: h.ports.Control, Public: h.ports.Public, Door: door,
-			SegDir: h.tmp, UDPPorts: inputs, Channels: channels}
+			SegDir: h.tmp, UDPPorts: inputs, Channels: channels, Thumbnails: thumbnails}
 		h.nodePorts = append([]int{h.ports.Control, h.ports.Public}, inputs...)
 		if door != 0 {
 			h.nodePorts = append(h.nodePorts, door)
@@ -266,11 +269,19 @@ func (r *calibrationRun) calibrationOutputs() []string {
 // transport-stream arms, and one hack/cmafposter per channel for the
 // CMAF-Ingest arm.
 //
-// **`-c copy` from the committed capture and not an encode.** An encoding
-// feeder would put an encoder's cost on the machine beside the node being
-// measured, and at twenty channels it would put twenty of them there. The
-// capture is 720p25 H.264 with AAC — the reference channel's own shape — and
-// `-stream_loop -1` replays it for as long as the arm runs.
+// **One encode, `-c copy` to every channel.** Twenty encoders would put twenty
+// encoders' cost on the machine beside the node being measured, so one ffmpeg
+// encodes 720p25 H.264 with AAC — the reference channel's own shape — at a GOP
+// of exactly d, and a second copies that one stream to every channel's output.
+// The node is measured from outside by its own pid, so the one encoder is
+// contention every arm carries alike, and no arm's figure.
+//
+// It was the committed 6 s capture replayed with `-stream_loop -1` until
+// 2026-10-14, and that feed no longer measures a channel: the capture's audio
+// outlasts its video, so each pass restarts the video 37 ms late and the IDRs
+// walk off the grid's position boundaries. Measured on the 1-channel udp arm
+// (#485): v720 DEGRADED twelve seconds in, its positions missing for minutes at
+// a time, and 13,688 units dropped at the packager edge over the arm.
 //
 // **The CMAF-Ingest arm cannot share that feeder, and the record has to say
 // so.** Interface 1 carries CMAF fragments over chunked POSTs, not a transport
@@ -321,14 +332,37 @@ func (r *calibrationRun) startFeeders() {
 				return strings.Contains(log, fmt.Sprintf("%s=127.0.0.1:%d", name, door)), log, nil
 			})
 	}
-	args := append([]string{"-hide_banner", "-loglevel", "error", "-re", "-stream_loop", "-1",
-		"-i", filepath.Join("..", "channel", "testdata", "capture.ts")}, r.calibrationOutputs()...)
-	args = append(args, "-progress", "pipe:1", "-nostats")
-	r.feed = startProcess(r.t, "ffmpeg calibration fan-out", "ffmpeg", args...)
+	segment, err := time.ParseDuration(scaleSegmentDuration)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	gop := strconv.Itoa(int(segment.Seconds() * 25))
+	encode := []string{"ffmpeg", "-hide_banner", "-loglevel", "error", "-re",
+		"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25",
+		"-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
+		"-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
+		"-g", gop, "-keyint_min", gop, "-sc_threshold", "0",
+		"-b:v", "3000k", "-maxrate", "3000k", "-bufsize", "6000k",
+		"-c:a", "aac", "-b:a", "128k", "-f", "mpegts", "-"}
+	fanout := append([]string{"ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "mpegts", "-i", "-"},
+		r.calibrationOutputs()...)
+	fanout = append(fanout, "-progress", "pipe:1", "-nostats")
+	r.feed = startProcess(r.t, "ffmpeg calibration encode and fan-out", "bash", "-c",
+		shellWords(encode)+" | "+shellWords(fanout))
 	r.WaitFor(60*time.Second, "the feeder's progress", func() (bool, string, error) {
 		log := processText(r.feed)
 		return strings.Contains(log, "frame="), log, nil
 	})
+}
+
+// shellWords quotes each argument for bash, so a URL's & and ? reach ffmpeg as
+// written.
+func shellWords(args []string) string {
+	quoted := make([]string, len(args))
+	for i, arg := range args {
+		quoted[i] = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+	}
+	return strings.Join(quoted, " ")
 }
 
 func (r *calibrationRun) stopFeeders() {
@@ -387,7 +421,12 @@ func TestThePerChannelCostOfOneTransport(t *testing.T) {
 		t.Fatalf("CALIBRATE_CHANNELS must be a positive integer, got %q", os.Getenv("CALIBRATE_CHANNELS"))
 	}
 
-	run := startCalibrationRun(t, transport, channels)
+	// CALIBRATE_THUMBNAILS=1 is the thumbnails arm (#485): the same reference
+	// channel with `thumbnails: true`, so its slope less its transport arm's is
+	// what the image track costs.
+	thumbnails := os.Getenv("CALIBRATE_THUMBNAILS") == "1"
+
+	run := startCalibrationRun(t, transport, channels, thumbnails)
 	offered := time.Now()
 	run.declareTheJoinSpread()
 	run.waitForEveryCalibrationChannel(calibrationStartupWait)
@@ -397,10 +436,14 @@ func TestThePerChannelCostOfOneTransport(t *testing.T) {
 	settled := meter.waitForSettledRSS(calibrationSettleCap)
 	cost := meter.measurePerChannelCost(calibrationCostWindow)
 	cost["transport"] = transport
+	cost["thumbnails"] = thumbnails
 	cost["rssSettle"] = settled
 	cost["context"] = run.calibrationContext()
-	t.Logf("CALIBRATION %s at %d channels: %v", transport, channels, cost)
+	t.Logf("CALIBRATION %s thumbnails=%t at %d channels: %v", transport, thumbnails, channels, cost)
 	run.reportDroppedUnits()
+	if thumbnails {
+		run.requireTilesWereDecoded()
+	}
 	t.Logf("the arm's evidence is under %s", run.persistReport("calibration", cost))
 }
 
@@ -461,6 +504,47 @@ func (r *calibrationRun) reportDroppedUnits() {
 		"(the join spread; see declareTheJoinSpread)", total, channels, r.spec.Channels)
 }
 
+// requireTilesWereDecoded is what makes a thumbnails arm a measurement of the
+// decode: a stage that wrote only blank sheets, because every tile position
+// opened without an IDR or every decode failed, would price a JPEG encode of
+// black and call it the image track. So every channel's failures counter is
+// read back and must be zero, and the first channel's image track must be
+// writing sheets, whose tiles the hermetic tests and the thumbnail lanes hold
+// to being decoded pictures.
+func (r *calibrationRun) requireTilesWereDecoded() {
+	r.t.Helper()
+	body, err := r.metrics()
+	if err != nil {
+		r.t.Fatalf("reading the thumbnail failures at the end of the arm: %v", err)
+	}
+	failed, series := 0.0, 0
+	for name, value := range ParseMetrics(body) {
+		if strings.HasPrefix(name, "fluxpackr_thumbnail_failures_total{") {
+			failed += value
+			series++
+		}
+	}
+	if series == 0 || failed != 0 {
+		r.t.Fatalf("the thumbnails arm's tiles: %.0f failures over %d series; the arm did not measure decoding", failed, series)
+	}
+	video, _ := calibrationTrackNames(r.spec.Transport)
+	playlist := fmt.Sprintf("%s/channels/%s/hls/%s-thumbs.m3u8", r.publicBase, scaleChannelName(0), video)
+	// Two sheets' spans (3k·d is 30 s on this grid): on a 20 s window a sheet
+	// is listed only while its last tile is inside it, so a read can fall
+	// between two.
+	segment, err := time.ParseDuration(scaleSegmentDuration)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	grid := api.GridConfig{Timescale: int64(time.Second), SegmentDuration: int64(segment)}
+	r.WaitFor(2*time.Duration(timing.SheetSpan(grid))*segment, "a sheet listed on "+string(scaleChannelName(0)),
+		func() (bool, string, error) {
+			listed, status, err := r.get(r.public, playlist)
+			return err == nil && status == 200 && strings.Contains(string(listed), ".jpg"), string(listed), nil
+		})
+	r.t.Logf("thumbnail failures over the whole arm: 0 across %d series; %s lists sheets", series, playlist)
+}
+
 // calibrationContext is what a calibration number means nothing without: a
 // per-channel cost is a fact about a machine, a feed and a channel shape rather
 // than about fluxpackr, so the three travel with the numbers in the same
@@ -468,16 +552,17 @@ func (r *calibrationRun) reportDroppedUnits() {
 // an encoder.
 func (r *calibrationRun) calibrationContext() map[string]any {
 	host, _ := os.Hostname()
-	feed := "one ffmpeg replaying internal/channel/testdata/capture.ts with -c copy to one output per channel"
+	feed := "one ffmpeg encoding testsrc2 1280x720p25 (libx264 veryfast, 3 Mbit/s, GOP d) and AAC, piped to " +
+		"one ffmpeg copying it with -c copy to one output per channel"
 	if r.spec.Transport == "cmaf-ingest" {
 		feed = "one hack/cmafposter -wallclock per channel over hack/cmafposter/testdata"
 	}
 	return map[string]any{
-		"host": host, "transport": r.spec.Transport, "channels": r.spec.Channels,
+		"host": host, "transport": r.spec.Transport, "channels": r.spec.Channels, "thumbnails": r.spec.Thumbnails,
 		"ladder": fmt.Sprintf("the reference channel: one %s input, one video track declared at %d bit/s and one audio track at %d bit/s, %s segments on a %s window",
 			r.spec.Transport, scaleVideoBandwidth, scaleAudioBandwidth, scaleSegmentDuration, scaleWindow),
 		"feed":     feed,
-		"encoder":  "none — the feed is a stream copy of a committed 720p25 H.264/AAC capture",
+		"encoder":  "one libx264 encode for every channel, outside the measured pid",
 		"settleAt": calibrationSettleCap.String(), "window": calibrationCostWindow.String(),
 	}
 }

@@ -133,6 +133,42 @@ const (
 	// from the video track's or from the floor.
 	weightAudio = 1
 
+	// weightThumbnails is a channel with thumbnails: true, which decodes its
+	// video IDRs into an image track (PKG-12). It is per channel and not per
+	// rendition, because the thumbnails come from one video variant.
+	//
+	// **Measured by #485**, and the measurement is the provisional unit O6 set
+	// (accepted 2026-09-30). The sitting: 2026-10-14, one machine, nothing else
+	// running (a Mac15,6, 11 cores, 36 GiB; macOS 27.0.1, Go 1.26.7, ffmpeg 9.0.1),
+	// `make calibrate-weights CALIBRATE_TRANSPORT=udp` at one and twenty
+	// channels with and without CALIBRATE_THUMBNAILS=1, three runs of the four
+	// arms, interleaved. The feed is one GOP-d 720p25 libx264 encode copied to
+	// every channel, so each thumbnails channel decodes one 720p IDR into a
+	// 320x180 tile every ten seconds. As slopes between the two channel counts,
+	// and the thumbnails term as (thumbnails slope − udp slope) ÷ udp slope:
+	//
+	//	run   udp cores   +thumbs cores   ÷udp     udp RSS   +thumbs RSS   ÷udp
+	//	1     0.006772     0.008570       0.266   26.04 MB    38.88 MB     0.493
+	//	2     0.006798     0.008816       0.297   25.79 MB    37.26 MB     0.445
+	//	3     0.006680     0.008509       0.274   25.95 MB    37.79 MB     0.456
+	//
+	// Means 0.279 (CPU, sd 0.013) and 0.465 (RSS, sd 0.021). Run 3's
+	// twenty-channel thumbnails arm did not settle its RSS, so its 37.79 MB and
+	// 0.456 are floors. The evidence is in fluxpackr-evidence, under
+	// waves/2026-10-13-epic477/calibration-485.
+	//
+	// The weight follows the input terms' convention (srt measured 2.21 and got
+	// 2): a ratio against the reference transport's arm, the udp channel,
+	// priced like an input term, rounded to nearest with a floor of one. The
+	// larger ratio rounds to 0, and the floor makes it 1 (user decision on #485,
+	// 2026-10-14). That convention under-prices what thumbnails add to a
+	// channel's RSS about 6.5 times over: 0.465 of a reference channel would be
+	// about 6.5 of ReferenceChannelUnits' 14, and the term is 1. The whole
+	// channel is under-priced about 1.37 times: a reference channel with
+	// thumbnails weighs 15 against about 20.5 measured. It is per channel and
+	// codec-blind; the sitting priced AVC only (HEVC tiles are unmeasured).
+	weightThumbnails = 1
+
 	// weightTrackOther is a declared track of a kind this vocabulary has not met
 	// yet. The schema permits video and audio today (#Track), so nothing reaches
 	// it from a validated document; it exists so that a kind added to the schema
@@ -255,6 +291,9 @@ const ReferenceChannelUnits = weightChannelBase + weightVideoMedium + weightAudi
 // anything but the two configurations.
 func Weigh(cfg config.ChannelConfig) int {
 	units := weightChannelBase
+	if cfg.Thumbnails {
+		units += weightThumbnails
+	}
 	for _, name := range cfg.InputNames() {
 		input := cfg.Inputs[name]
 		units += weightForTransport(input.Address.Transport)

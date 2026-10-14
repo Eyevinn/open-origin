@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
+	"image"
 	"image/jpeg"
 	"runtime"
 	"strings"
@@ -42,6 +43,123 @@ import (
 // with a third the walk will ignore, and an HEVC one is the VPS, SPS and PPS
 // hi265 needs to see in the list.
 func FuzzPreviewDecode(f *testing.F) {
+	seedPreviewCorpus(f)
+
+	f.Fuzz(func(t *testing.T, useHEVC bool, first, second, third, payload []byte) {
+		latest := fuzzedIDR(useHEVC, first, second, third, payload)
+
+		// The two pre-parse walks, on their own, outside any recover.
+		if nalus, err := splitNALUs(framedSample(latest.Records, latest.Payload)); err == nil {
+			for _, nalu := range nalus {
+				_ = boundSPS(nalu)
+			}
+		}
+
+		budget := Budget{Deadline: 5 * time.Second, MaxPixels: defaultMaxPixels}
+		cells := NewCells()
+		decoder := New(Options{
+			Cells:   cells,
+			Clock:   timing.NewScriptedClock(epoch),
+			Budget:  budget,
+			Cadence: time.Second,
+		})
+		cells.For("ch").Put(latest.Codec, latest.Records, latest.Payload, epoch)
+		overlap := watch(decoder)
+
+		picture, err := decoder.JPEG(t.Context(), "ch")
+		if err != nil {
+			requireBoundedReason(t, err)
+			if picture.Bytes != nil {
+				t.Fatal("a failed decode still produced an image")
+			}
+		} else {
+			decoded, decodeErr := jpeg.Decode(bytes.NewReader(picture.Bytes))
+			if decodeErr != nil {
+				t.Fatalf("a successful decode produced something that is not a JPEG: %v", decodeErr)
+			}
+			if pixels := decoded.Bounds().Dx() * decoded.Bounds().Dy(); pixels > budget.MaxPixels {
+				t.Fatalf("a %d-sample picture came back under a %d-sample budget",
+					pixels, budget.MaxPixels)
+			}
+		}
+
+		if peak := overlap.Peak(); peak > 1 {
+			t.Fatalf("%d decodes ran at once for one request", peak)
+		}
+	})
+}
+
+// FuzzPreviewImage is FuzzPreviewDecode for the decode-to-image half a
+// thumbnail tile is made from (#479): the same corpus, through Decoder.Image,
+// then Tile and Sheet, so the scaler and the compositor see every picture size
+// the mutator can get past the budget. The boundary asserted is the same — the
+// call returns, it does not panic, a failure carries a bounded reason, a picture
+// is inside the pixel budget — plus the tile's own: never wider than 320 and
+// never wider than the picture.
+func FuzzPreviewImage(f *testing.F) {
+	seedPreviewCorpus(f)
+
+	f.Fuzz(func(t *testing.T, useHEVC bool, first, second, third, payload []byte) {
+		budget := Budget{Deadline: 5 * time.Second, MaxPixels: defaultMaxPixels}
+		decoder := New(Options{Cells: NewCells(), Budget: budget})
+
+		picture, err := decoder.Image(t.Context(), fuzzedIDR(useHEVC, first, second, third, payload))
+		if err != nil {
+			requireBoundedReason(t, err)
+			if picture != nil {
+				t.Fatal("a failed decode still produced a picture")
+			}
+			return
+		}
+		bounds := picture.Bounds()
+		if pixels := bounds.Dx() * bounds.Dy(); pixels > budget.MaxPixels {
+			t.Fatalf("a %d-sample picture came back under a %d-sample budget", pixels, budget.MaxPixels)
+		}
+
+		tile := Tile(picture)
+		if width := tile.Bounds().Dx(); width > tileWidth || width > bounds.Dx() {
+			t.Fatalf("a %v picture gave a %v tile", bounds.Size(), tile.Bounds().Size())
+		}
+		width, height := TileSize(bounds.Dx(), bounds.Dy())
+		if _, err := Sheet(width, height, [SheetTiles]*image.NRGBA{tile, nil, picture}); err != nil {
+			t.Fatalf("composing a sheet of a %v picture: %v", bounds.Size(), err)
+		}
+	})
+}
+
+// fuzzedIDR is the access unit both fuzz targets build from the mutator's
+// arguments.
+func fuzzedIDR(useHEVC bool, first, second, third, payload []byte) *IDR {
+	codec := api.CodecAVC
+	if useHEVC {
+		codec = api.CodecHEVC
+	}
+	return &IDR{
+		Seq:     1,
+		Codec:   codec,
+		Records: [][]byte{first, second, third},
+		Payload: payload,
+	}
+}
+
+// requireBoundedReason is MON-12's half of both fuzz targets: every failure is
+// a Failure, under one of the four reasons.
+func requireBoundedReason(t *testing.T, err error) {
+	t.Helper()
+	var failure *Failure
+	if !errors.As(err, &failure) {
+		t.Fatalf("a failed decode returned %v, which carries no bounded reason", err)
+	}
+	if !bytes.Contains([]byte(reasonList()), []byte(failure.Reason)) {
+		t.Fatalf("a failed decode reported reason %q, outside MON-12's bounded set %v",
+			failure.Reason, reasons())
+	}
+}
+
+// seedPreviewCorpus is both fuzz targets' seeds, described on FuzzPreviewDecode.
+func seedPreviewCorpus(f *testing.F) {
+	f.Helper()
+
 	records, payload := generatedIDR(f, 64, 64)
 	f.Add(false, records[0], records[1], []byte(nil), payload)
 	f.Add(false, records[0], records[1], []byte(nil), payload[:len(payload)/2])
@@ -99,65 +217,6 @@ func FuzzPreviewDecode(f *testing.F) {
 	f.Add(true, captureHEVCVPS, captureHEVCSPS, captureHEVCPPS, []byte(nil))
 	f.Add(true, hdr10HEVCVPS, hdr10HEVCSPS, hdr10HEVCPPS, hevcPayload)
 	f.Add(true, hdr10HEVCVPS, hdr10HEVCSPS, hdr10HEVCPPS, []byte(nil))
-
-	f.Fuzz(func(t *testing.T, useHEVC bool, first, second, third, payload []byte) {
-		codec := api.CodecAVC
-		if useHEVC {
-			codec = api.CodecHEVC
-		}
-		latest := &IDR{
-			Seq:     1,
-			Codec:   codec,
-			Records: [][]byte{first, second, third},
-			Payload: payload,
-		}
-
-		// The two pre-parse walks, on their own, outside any recover.
-		if nalus, err := splitNALUs(framedSample(latest.Records, latest.Payload)); err == nil {
-			for _, nalu := range nalus {
-				_ = boundSPS(nalu)
-			}
-		}
-
-		budget := Budget{Deadline: 5 * time.Second, MaxPixels: defaultMaxPixels}
-		cells := NewCells()
-		decoder := New(Options{
-			Cells:   cells,
-			Clock:   timing.NewScriptedClock(epoch),
-			Budget:  budget,
-			Cadence: time.Second,
-		})
-		cells.For("ch").Put(latest.Codec, latest.Records, latest.Payload, epoch)
-		overlap := watch(decoder)
-
-		picture, err := decoder.JPEG(t.Context(), "ch")
-		if err != nil {
-			var failure *Failure
-			if !errors.As(err, &failure) {
-				t.Fatalf("a failed decode returned %v, which carries no bounded reason", err)
-			}
-			if !bytes.Contains([]byte(reasonList()), []byte(failure.Reason)) {
-				t.Fatalf("a failed decode reported reason %q, outside MON-12's bounded set %v",
-					failure.Reason, reasons())
-			}
-			if picture.Bytes != nil {
-				t.Fatal("a failed decode still produced an image")
-			}
-		} else {
-			image, decodeErr := jpeg.Decode(bytes.NewReader(picture.Bytes))
-			if decodeErr != nil {
-				t.Fatalf("a successful decode produced something that is not a JPEG: %v", decodeErr)
-			}
-			if pixels := image.Bounds().Dx() * image.Bounds().Dy(); pixels > budget.MaxPixels {
-				t.Fatalf("a %d-sample picture came back under a %d-sample budget",
-					pixels, budget.MaxPixels)
-			}
-		}
-
-		if peak := overlap.Peak(); peak > 1 {
-			t.Fatalf("%d decodes ran at once for one request", peak)
-		}
-	})
 }
 
 func reasonList() string {

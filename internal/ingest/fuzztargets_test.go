@@ -39,7 +39,9 @@ import (
 // decoder, which predate this epic; six in this package, one per new parser plus
 // FuzzRTPDepacketize; and one over the mp4ff parameter-set wrap, which #158
 // found was where the allocations mp4ff v0.56.0 bounded are actually reached.
-const fuzzTargetFloor = 20
+// Twenty-one since FuzzPreviewImage, over the decode-to-image half a thumbnail
+// tile is made from (#479).
+const fuzzTargetFloor = 21
 
 // ingestFuzzTargets is every fuzz target in this package, named.
 //

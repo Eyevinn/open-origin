@@ -81,6 +81,12 @@ type calibrationNode struct {
 	UDPPorts []int
 
 	Channels int
+
+	// Thumbnails declares `thumbnails: true` on every channel, which is the
+	// one thing a thumbnails arm differs from its transport's arm in: the
+	// weight it measures is the image track's decode and sheet, on top of the
+	// same reference channel (#485).
+	Thumbnails bool
 }
 
 // calibrationTrackNames is the pair of track names one arm declares.
@@ -179,8 +185,12 @@ func calibrationDocument(n calibrationNode) []byte {
 		}
 		fmt.Fprintf(&b, ", tracks: [{name: %q, kind: \"video\", bandwidth: %d}, {name: %q, kind: \"audio\", bandwidth: %d, language: \"en\"}]}\n",
 			video, scaleVideoBandwidth, audio, scaleAudioBandwidth)
-		fmt.Fprintf(&b, "\t\tsegmentDuration: %q\n\t\tchunkDuration: %q\n\t\twindow: %q\n\t\tstartPolicy: \"strict\"\n\t}\n",
+		fmt.Fprintf(&b, "\t\tsegmentDuration: %q\n\t\tchunkDuration: %q\n\t\twindow: %q\n\t\tstartPolicy: \"strict\"\n",
 			scaleSegmentDuration, scaleChunkDuration, scaleWindow)
+		if n.Thumbnails {
+			b.WriteString("\t\tthumbnails: true\n")
+		}
+		b.WriteString("\t}\n")
 	}
 	b.WriteString("}\n")
 	return []byte(b.String())
@@ -224,6 +234,30 @@ func TestEveryCalibrationDocumentIsAValidConfiguration(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestAThumbnailsArmDiffersFromItsTransportsArmInThumbnailsAlone holds the
+// thumbnails arm (#485) to being the same document as the arm it is compared
+// with, but for the one field: a difference anywhere else would be priced as the
+// image track's.
+func TestAThumbnailsArmDiffersFromItsTransportsArmInThumbnailsAlone(t *testing.T) {
+	node := calibrationNode{Transport: "udp", Control: 18080, Public: 18081,
+		SegDir: t.TempDir(), UDPPorts: scalePorts(15000, calibrationManyChannels), Channels: calibrationManyChannels}
+	plain := calibrationDocument(node)
+	node.Thumbnails = true
+	thumbnails := calibrationDocument(node)
+	cfg, err := config.Load(config.FromBytes("calibration.cue", thumbnails))
+	if err != nil {
+		t.Fatalf("the thumbnails arm's document is invalid: %v\n%s", err, thumbnails)
+	}
+	for index := range calibrationManyChannels {
+		if !cfg.Channels[scaleChannelName(index)].Thumbnails {
+			t.Fatalf("channel %s of the thumbnails arm does not declare thumbnails", scaleChannelName(index))
+		}
+	}
+	if got := strings.ReplaceAll(string(thumbnails), "\t\tthumbnails: true\n", ""); got != string(plain) {
+		t.Fatalf("the thumbnails arm differs from the udp arm in more than thumbnails:\n%s", thumbnails)
 	}
 }
 

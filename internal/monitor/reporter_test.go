@@ -391,6 +391,36 @@ func TestAReanchorMovesTheChannelScopedCounter(t *testing.T) {
 	}
 }
 
+// TestABlankThumbnailTileIsExportedUnderItsReason pins V3 on #481 at the
+// scrape: no series before the thumbnail stage reports, every reason it
+// reports at zero exported as 0, and a failure moving only its own reason.
+func TestABlankThumbnailTileIsExportedUnderItsReason(t *testing.T) {
+	health := NewHealth(timing.NewScriptedClock(healthEpoch))
+	reporter := health.Channel("ch-a")
+	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_thumbnail_failures_total{") {
+		t.Errorf("a channel no thumbnail stage reported on exports a thumbnail series:\n%s", exported)
+	}
+
+	reasons := []string{"budget", "panic", "decode", "unsupported", "queue", "no_idr"}
+	for _, reason := range reasons {
+		reporter.ThumbnailFailed(reason, 0)
+	}
+	reporter.ThumbnailFailed("decode", 1)
+	reporter.ThumbnailFailed("queue", 2)
+
+	exported := scrape(t, health)
+	for _, reason := range reasons {
+		want := map[string]string{"decode": "1", "queue": "2"}[reason]
+		if want == "" {
+			want = "0"
+		}
+		series := `fluxpackr_thumbnail_failures_total{channel="ch-a",reason="` + reason + `"} ` + want
+		if !strings.Contains(exported, series) {
+			t.Errorf("want %s:\n%s", series, exported)
+		}
+	}
+}
+
 // TestAReanchorWithNoCauseIsCountedAsTimeline is D4.5 on #955: the stage stamps
 // a cause on every boundary it opens, so one that arrives with none is that
 // promise broken, and the sink says so as an ERROR naming the channel and the

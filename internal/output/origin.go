@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/Eyevinn/fluxpackr/internal/iframe"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
@@ -49,6 +51,12 @@ import (
 //	GET /channels/{channel}/{configID}/{track}/init-{version}.mp4
 //	GET /channels/{channel}/{configID}/{track}/{number}.m4s
 //	GET /channels/{channel}/{configID}/{track}/time/{time}.m4s
+//	GET /channels/{channel}/{configID}/{track}/{number}.jpg
+//
+// The .jpg route is a thumbnail track's, and only its: a sheet is the one object
+// that is not CMAF, so a thumbnail track has no init and no .m4s address, and a
+// media track has no .jpg one (#482, ADR-0010). Its number is the sheet's and not
+// a grid position, which serveSheet maps.
 //
 // The init and {number} routes are shared by HLS and by dash/manifest.mpd, which is
 // what "one packaging, several protocols" means as a set of URLs rather than as a
@@ -333,6 +341,12 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 			both(media, "/{configID}/{track}/time/{time}.m4s", origin.serveMediaByTime)
 			both(media, "/{configID}/{track}/{number}.m4s", origin.serveMedia)
 		})
+		channel.Group(func(sheets chi.Router) {
+			if o.Metrics != nil {
+				sheets.Use(o.Metrics.Delivery(o.Clock, monitor.KindImage, ""))
+			}
+			both(sheets, "/{configID}/{track}/{number}.jpg", origin.serveSheet)
+		})
 	})
 
 	// An unmatched path and a wrong method are origin errors like any other, so
@@ -507,6 +521,12 @@ const maxHolds = 1024
 // 1.5 s), and none can play a document with nothing in it. Holding the answer
 // is LL-HLS's blocking playlist reload applied to the one moment a document has
 // no segment at all, and it makes the first answer a client gets a playable one.
+//
+// A thumbnail track's image playlist (internal/hls) is the exception to that
+// window: it has nothing to list until its first sheet is complete, up to one
+// sheet's span, 3k·d (about 30–36 s), after a start. Each request for it in that
+// span is held for the bound, counts manifest_holds_total{outcome="expired"},
+// and answers 404. No alert reads that counter.
 //
 // It is bounded by holdBound, measured on the node's clock, and ends early when
 // the client goes away. It returns a rendered document, or else first — the
@@ -839,6 +859,14 @@ func (o *Origin) serveInit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// A thumbnail track is declared in the Configuration's inits so that it is a
+	// track at all, and the writer stores whatever bytes an init carries, empty
+	// ones too (Writer.open). So that it has no init is said here, by kind,
+	// rather than as a 200 with an empty body.
+	if isThumbnail(ref.Track) {
+		writeText(w, http.StatusNotFound, "a thumbnail track has no init segment\n")
+		return
+	}
 	version, err := strconv.Atoi(chi.URLParam(r, "version"))
 	if err != nil {
 		writeText(w, http.StatusBadRequest, "the init version must be an integer\n")
@@ -906,31 +934,12 @@ func (o *Origin) serveMediaByTime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The events come from the same projection every manifest is rendered
-	// from, so a time-addressed request answers against the same log a client
-	// just read the timeline out of.
-	in, _, err := o.projectedInput(ref.Channel, protocolDASHTimeline, "", o.clk.Now().UnixMilli())
-	if err != nil {
+	grid, ok := o.gridOf(ref)
+	if !ok {
 		writeText(w, http.StatusNotFound, "no such segment\n")
 		return
 	}
-	// The d is the one the path's own Configuration recorded, not the one in
-	// force now. A segmentDuration change mints a Configuration on a live node,
-	// and timeline.mpd keeps the retired one's Period for a window with its S@t
-	// on that Configuration's own grid (#533). The path names that
-	// Configuration, so its row is the grid the client's $Time$ was computed
-	// on (#564), and dividing by the live d would turn every address in the
-	// retired Period into a 404 that a re-read MPD only repeats. The
-	// Configuration in force has the same d either way; the projection's grid
-	// is the floor for a row that states none, as in timing.ConfigChain.
-	d := in.Grid.SegmentDuration
-	if grid, _, opened := configurationOf(in.Events, ref); opened && grid.SegmentDuration > 0 {
-		d = grid.SegmentDuration
-	}
-	if d <= 0 {
-		writeText(w, http.StatusNotFound, "no such segment\n")
-		return
-	}
+	d := grid.SegmentDuration
 	if at%d != 0 {
 		// A time that is not a segment boundary names no segment. Rounding it
 		// would serve a client bytes for an instant it did not ask for, which
@@ -939,6 +948,85 @@ func (o *Origin) serveMediaByTime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	o.stream(w, r, ref, at/d)
+}
+
+// gridOf is the grid the path's own Configuration recorded, not the one in
+// force now, and false when there is none to address by.
+//
+// A segmentDuration change mints a Configuration on a live node, and
+// timeline.mpd keeps the retired one's Period for a window with its S@t on that
+// Configuration's own grid (#533). The path names that Configuration, so its row
+// is the grid the client's address was computed on (#564), and dividing by the
+// live d would turn every address in the retired Period into a 404 that a
+// re-read MPD only repeats. The Configuration in force has the same d either
+// way; the projection's grid is the floor for a row that states none, as in
+// timing.ConfigChain. The events come from the same projection every manifest is
+// rendered from, so a request answers against the same log a client just read
+// its document out of.
+func (o *Origin) gridOf(ref api.TrackRef) (api.GridConfig, bool) {
+	in, _, err := o.projectedInput(ref.Channel, protocolDASHTimeline, "", o.clk.Now().UnixMilli())
+	if err != nil {
+		return api.GridConfig{}, false
+	}
+	grid := in.Grid
+	if recorded, _, opened := configurationOf(in.Events, ref); opened && recorded.SegmentDuration > 0 {
+		grid = recorded
+	}
+	return grid, grid.SegmentDuration > 0
+}
+
+// serveSheet serves a thumbnail track's sheet as the JPEG it was stored as.
+//
+// The URL's number is the sheet s, which holds the tiles at positions s·3k,
+// s·3k+k and s·3k+2k, k being timing.ThumbnailCadence. The store keys it under
+// its last tile's position, s·3k+2k (timing.SheetPosition, which the stage
+// writes by and dash lists by), so that the track's watermark, partitions
+// and retention floor stay in grid positions like every other track's (#481).
+// The k is the path's own Configuration's, for the reason gridOf gives.
+//
+// A miss is a 404 and nothing else: a sheet is stored and never made on read
+// (ADR-0010).
+func (o *Origin) serveSheet(w http.ResponseWriter, r *http.Request) {
+	ref, ok := o.trackRef(w, r)
+	if !ok {
+		return
+	}
+	sheet, err := strconv.ParseInt(chi.URLParam(r, "number"), 10, 64)
+	if err != nil || sheet < 0 {
+		writeText(w, http.StatusBadRequest, "a sheet number must be a non-negative integer\n")
+		return
+	}
+	if !isThumbnail(ref.Track) {
+		writeText(w, http.StatusNotFound, "only a thumbnail track has sheets\n")
+		return
+	}
+	grid, ok := o.gridOf(ref)
+	if !ok || grid.Timescale <= 0 {
+		writeText(w, http.StatusNotFound, "no such sheet\n")
+		return
+	}
+	span := timing.SheetSpan(grid)
+	if sheet > (math.MaxInt64-span)/span {
+		// Past any position a grid reaches, and the product would wrap onto
+		// one a real sheet is stored under.
+		writeText(w, http.StatusNotFound, "no such sheet\n")
+		return
+	}
+	reader, _, err := o.store.Read(ref, timing.SheetPosition(grid, sheet))
+	if err != nil {
+		// Evicted, never written and not yet written are one answer, as for a
+		// media segment: 404, fall back (ADR-0012).
+		writeText(w, http.StatusNotFound, "no such sheet\n")
+		return
+	}
+	copyStored(w, r, reader, "image/jpeg")
+}
+
+// isThumbnail is whether a track is a thumbnail track, by the one name rule
+// that makes it one.
+func isThumbnail(track api.TrackID) bool {
+	_, kind := iframe.ParentOf(track)
+	return kind == iframe.KindThumbnail
 }
 
 // trackRef reads the storage address out of the path. The path is the key, so this
@@ -964,6 +1052,14 @@ func (o *Origin) trackRef(w http.ResponseWriter, r *http.Request) (api.TrackRef,
 // stream copies a segment to the client, blocking at the live edge until the
 // writer completes it or abandons it.
 func (o *Origin) stream(w http.ResponseWriter, r *http.Request, ref api.TrackRef, seg int64) {
+	// A thumbnail track stores JPEG sheets under grid positions, so a .m4s
+	// address on a stored one would serve it as video/mp4. Its sheets are
+	// served as .jpg. (A miss is refused already: filledPosition never
+	// regenerates a thumbnail track.)
+	if isThumbnail(ref.Track) {
+		writeText(w, http.StatusNotFound, "a thumbnail track is served as .jpg sheets\n")
+		return
+	}
 	reader, _, err := o.store.Read(ref, seg)
 	if err != nil {
 		// Only a store that never held the position regenerates (#746 (a)). A
@@ -998,8 +1094,13 @@ func (o *Origin) stream(w http.ResponseWriter, r *http.Request, ref api.TrackRef
 		writeText(w, http.StatusNotFound, "no such segment\n")
 		return
 	}
+	copyStored(w, r, reader, "video/mp4")
+}
 
-	w.Header().Set("Content-Type", "video/mp4")
+// copyStored answers with a stored object, streaming it as it grows: a media
+// segment, or a sheet, which caches as one.
+func copyStored(w http.ResponseWriter, r *http.Request, reader io.ReaderAt, contentType string) {
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	w.WriteHeader(http.StatusOK)
 

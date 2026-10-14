@@ -199,13 +199,8 @@ def pts_offset(buf, base):
     """
     if buf[base] != 0x47 or not buf[base + 1] & PUSI:
         return None
-    afc = (buf[base + 3] >> 4) & 0x3
-    if not afc & 0x1:
-        return None
-    off = base + 4
-    if afc & 0x2:
-        off += 1 + buf[base + 4]
-    if off + 14 > base + PKT:
+    off = pes_payload_start(buf, base)
+    if off is None or off + 14 > base + PKT:
         return None
     if buf[off:off + 3] != b"\x00\x00\x01" or not buf[off + 7] & 0x80:
         return None
@@ -231,6 +226,115 @@ def flip_pts_bit(buf, off, bit):
     else:
         byte, shift = 4, bit + 1
     buf[off + byte] ^= 1 << shift
+
+
+# --damage-idr: a picture the decoder cannot read, in bytes nothing else reads.
+#
+# Every plan mode above damages random packets of every PID, so the demux drops
+# and counts what it hits, and no plan can damage *one* picture: what a decoder
+# of IDRs (the thumbnail stage, /preview.jpg) sees fail while every media count
+# stays where it was (#485). This rots the second half of each H.264 IDR slice
+# (nal_unit_type 5) of chosen access units in place. The TS and PES headers, the
+# NAL headers, the slice header and the parameter sets are untouched, and no
+# byte becomes 0x00 to 0x03, so no start code or emulation-prevention pattern
+# appears and every NAL boundary stays where it was: the packager carries the
+# unit as it carries any other, and only a decode of its picture fails. A byte
+# from 0xFC up is left alone, because inverting it would give one of those four.
+H264_IDR_SLICE = 5
+
+
+def pes_payload_start(buf, base):
+    """Offset of a packet's payload, or None when it carries none."""
+    afc = (buf[base + 3] >> 4) & 0x3
+    if not afc & 0x1:
+        return None
+    off = base + 4
+    if afc & 0x2:
+        off += 1 + buf[base + 4]
+    return off if off < base + PKT else None
+
+
+def video_pes(buf):
+    """Each PES of the first video stream, in file order, as (pts, chunks).
+
+    chunks are (file offset, length) runs of elementary-stream bytes, the PES
+    header left out, so a byte of the access unit is found where it sits in the
+    file however many packets it was split across. pts is the 90 kHz PTS the PES
+    header carries, or None.
+    """
+    pid = None
+    current = None
+    for base in range(0, len(buf) - PKT + 1, PKT):
+        if buf[base] != 0x47:
+            continue
+        this = ((buf[base + 1] & 0x1F) << 8) | buf[base + 2]
+        start = pes_payload_start(buf, base)
+        if start is None:
+            continue
+        opens = buf[base + 1] & PUSI and buf[start:start + 3] == b"\x00\x00\x01"
+        if pid is None and opens and 0xE0 <= buf[start + 3] <= 0xEF:
+            pid = this
+        if this != pid:
+            continue
+        if opens:
+            if current is not None:
+                yield current
+            off = pts_offset(buf, base)
+            pts = None
+            if off is not None:
+                b = buf[off:off + 5]
+                pts = (((b[0] >> 1) & 0x7) << 30 | b[1] << 22 | (b[2] >> 1) << 15
+                       | b[3] << 7 | (b[4] >> 1))
+            header = 9 + buf[start + 8]
+            current = (pts, [(start + header, base + PKT - start - header)])
+        elif current is not None:
+            current[1].append((start, base + PKT - start))
+    if current is not None:
+        yield current
+
+
+def idr_slices(es):
+    """(header, end) of each IDR slice NAL in an Annex-B access unit."""
+    starts = []
+    i = es.find(b"\x00\x00\x01")
+    while i >= 0:
+        starts.append(i + 3)
+        i = es.find(b"\x00\x00\x01", i + 3)
+    slices = []
+    for n, header in enumerate(starts):
+        end = starts[n + 1] - 3 if n + 1 < len(starts) else len(es)
+        while end > header and es[end - 1] == 0:
+            end -= 1
+        if end > header and es[header] & 0x1F == H264_IDR_SLICE:
+            slices.append((header, end))
+    return slices
+
+
+def damage_idrs(data, first, count):
+    """data with IDR access units first .. first+count-1 (0-based, in file order)
+    rotted, and a (index, pts, bytes rotted) line per damaged unit."""
+    buf = bytearray(data)
+    damaged = []
+    index = -1
+    for pts, chunks in video_pes(buf):
+        es = b"".join(bytes(buf[o:o + n]) for o, n in chunks)
+        slices = idr_slices(es)
+        if not slices:
+            continue
+        index += 1
+        if index < first:
+            continue
+        if index >= first + count:
+            break
+        where = [o + k for o, n in chunks for k in range(n)]
+        rotted = 0
+        for header, end in slices:
+            for at in range(header + (end - header) // 2, end):
+                if buf[where[at]] < 0xFC:
+                    buf[where[at]] ^= 0xFF
+                    rotted += 1
+        damaged.append((index, pts, rotted))
+    return bytes(buf), damaged
 
 
 def corrupt(mode, data, rng, prob):
@@ -295,6 +399,10 @@ def main():
                     help="in RTP mode, omit every Nth packet")
     ap.add_argument("--rtp-reorder-every", type=int, default=0,
                     help="in RTP mode, swap every Nth packet with its successor")
+    ap.add_argument("--damage-idr", metavar="FIRST:COUNT",
+                    help="rot the picture of COUNT consecutive H.264 IDR access units of "
+                         "--file, from the FIRST-th (0-based), with every header and NAL "
+                         "boundary kept: a decode of them fails and nothing else changes")
     args = ap.parse_args()
 
     if args.rtp_loss_every < 0 or args.rtp_reorder_every < 0:
@@ -311,6 +419,20 @@ def main():
     total = sum(d for _, d in phases)
 
     data = open(args.file, "rb").read()
+    if args.damage_idr:
+        try:
+            first, count = (int(v) for v in args.damage_idr.split(":"))
+        except ValueError:
+            ap.error("--damage-idr takes FIRST:COUNT")
+        if first < 0 or count < 1:
+            ap.error("--damage-idr takes FIRST >= 0 and COUNT >= 1")
+        data, damaged = damage_idrs(data, first, count)
+        if len(damaged) != count:
+            sys.exit(f"--damage-idr {args.damage_idr}: {args.file} holds only "
+                     f"{first + len(damaged)} IDR access units")
+        for index, pts, rotted in damaged:
+            print(f"damaged IDR access unit {index} (PTS {pts}): {rotted} slice bytes rotted",
+                  file=sys.stderr, flush=True)
     # The second encode, read up front so the switch itself costs no I/O: a
     # splice that stalled the pacing loop would look like a feed that stopped.
     spliced_data = open(args.splice, "rb").read() if args.splice else None

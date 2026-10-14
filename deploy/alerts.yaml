@@ -539,10 +539,16 @@ groups:
           fluxpackr_preview_failures_total{reason="panic"} > 0
           and count_over_time(fluxpackr_preview_failures_total{reason="panic"}[1h])
             < on (instance, job) group_left sum_over_time(up[1h])
+          or
+          increase(fluxpackr_thumbnail_failures_total{reason="panic"}[1h]) > 0
+          or
+          fluxpackr_thumbnail_failures_total{reason="panic"} > 0
+          and count_over_time(fluxpackr_thumbnail_failures_total{reason="panic"}[1h])
+            < on (instance, job) group_left sum_over_time(up[1h])
         labels:
           severity: ticket
         annotations:
-          summary: "{{ $labels.instance }}'s thumbnail decoder panicked on a picture off the wire"
+          summary: "{{ $labels.instance }}'s thumbnail decoder panicked on a picture off the wire{{ with $labels.channel }} on channel {{ . }}{{ end }}"
           description: >-
             The panic was contained by design: MON-4 recovers on the decoding
             goroutine, counts the attempt and answers 503, so a malformed picture
@@ -551,7 +557,12 @@ groups:
             stream, and it is not self-clearing — the same defect is reachable
             from the wire until someone fixes it. The panic child is absent
             until the process's first panic, and the rule reads that first one
-            too (#397).
+            too (#397). A tile's decode panics on the same decoder, and the
+            rule reads the thumbnail counter's panic child the same two ways
+            (#996): that child starts at zero at the channel's first
+            Configuration open on a thumbnails channel, yet a first tile
+            can panic before the scrape that would show it at zero. The alert
+            then carries that channel, and nothing logs a tile's panic.
           runbook_url: "docs/runbook.md#a22-thumbnail-decoder-panic"
 
   # --------------------------------------------------------------------- tls

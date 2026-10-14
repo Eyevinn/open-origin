@@ -113,6 +113,20 @@ import "time"
 	// before #662 is refused (timing.MinimumWindow).
 	window: *"60s" | #Duration
 
+	// thumbnails opts the channel into PKG-12's tiled-JPEG image track (ADR-0010):
+	// thumbnails decoded from the channel's video IDRs and published beside its
+	// renditions for scrub-bar preview. It is off by default because the decode is
+	// a per-channel cost the node prices on admission, and a channel nobody scrubs
+	// should not pay it.
+	//
+	// It is not refused on any codec, because the loader cannot see one: codec is
+	// discovered (#Track.codec). What a channel whose video has no in-process
+	// decoder (AV1, ADR-0014) does with it is decided where its Configuration
+	// opens (#481), not here.
+	//
+	// Editing it is a restart, the default for a channel field.
+	thumbnails: *false | bool
+
 	// startPolicy is what to do when a declared track's input never arrives at
 	// channel start. strict rejects the channel naming the track, because the most
 	// common cause at start is a config error — a typo'd group, a wrong port — and

@@ -103,8 +103,8 @@ func TestTheIFrameTracksWatermarkNeverExceedsItsParents(t *testing.T) {
 
 	checked := 0
 	for track, through := range watermarks {
-		parent, derived := iframe.ParentOf(track)
-		if !derived {
+		parent, kind := iframe.ParentOf(track)
+		if kind != iframe.KindIFrame {
 			continue
 		}
 		ahead, known := watermarks[parent]
@@ -137,13 +137,13 @@ func TestTheIFrameTrackIsNotInTheDeclaredTrackSet(t *testing.T) {
 	}
 
 	for _, track := range lock.Tracks {
-		if _, derived := iframe.ParentOf(track); derived {
+		if _, kind := iframe.ParentOf(track); kind != iframe.KindNone {
 			t.Errorf("the Configuration states %s in its track set", track)
 		}
 	}
 	derived := 0
 	for _, ref := range lock.Inits {
-		if _, is := iframe.ParentOf(ref.Track); is {
+		if _, kind := iframe.ParentOf(ref.Track); kind == iframe.KindIFrame {
 			derived++
 		}
 	}
@@ -173,7 +173,7 @@ func TestOnlyATrackThatHasASiblingIsMarkedFilledForOne(t *testing.T) {
 	// list the generation built its map from.
 	video := map[api.TrackID]bool{}
 	for _, ref := range lock.Inits {
-		if parent, is := iframe.ParentOf(ref.Track); is {
+		if parent, kind := iframe.ParentOf(ref.Track); kind == iframe.KindIFrame {
 			video[parent] = true
 		}
 	}

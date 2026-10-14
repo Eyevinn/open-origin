@@ -246,11 +246,12 @@ package schema
 	// store key for this track, so it is operator-chosen and stable and is never
 	// derived from stream contents.
 	//
-	// One spelling is unavailable: a name ending in `-iframe` is refused, because
+	// Two spellings are unavailable: a name ending in `-iframe` is refused, because
 	// that is how the packager names the I-frame track it derives from every video
 	// rendition (PKG-12), and two writers on one storage key is not a diagnosable
-	// failure. The refusal lives in Go rather than here so the message can say
-	// which track and why.
+	// failure; a name ending in `-thumbs`, the thumbnail track's (ADR-0010), is
+	// refused for the same reason. The refusal lives in Go rather than here so the
+	// message can say which track and why.
 	name: string & !=""
 
 	// kind is how demuxed PIDs map onto declared tracks.

@@ -1,0 +1,32 @@
+// The thumbnail lanes' channel (PKG-12, ADR-0010, #485): ladder.cue.tmpl's
+// three legs and track names with `thumbnails: true`, so the image track's tile
+// track is v540, the lowest rung, which the harness's feed encodes at 320x180:
+// one tile is the picture itself and a sheet is 960x180.
+//
+// The window is 120 s because a sheet is 3k positions, 30 s on this 2 s grid
+// (timing.ThumbnailCadence), and is listed only once its last tile is: a 20 s
+// window would list at most one sheet at a time. segdir is set for the restart
+// lane, whose subject is that the sheets outlive the process (OUT-8), and costs
+// the other lanes nothing.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: {
+	role: "all-in-one"
+	segdir: @SEGDIR@
+	segdirQuota: "1GiB"
+}
+channels: ladder: {
+	inputs: {
+		hi: {address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}, tracks: [{name: "v1080", kind: "video", bandwidth: 3000000}, {name: "a-main", kind: "audio", bandwidth: 128000, language: "en"}]}
+		mid: {address: {transport: "udp", host: "127.0.0.1", port: @INPUT_MID_PORT@}, tracks: [{name: "v720", kind: "video", bandwidth: 1800000}]}
+		lo: {address: {transport: "udp", host: "127.0.0.1", port: @INPUT_LO_PORT@}, tracks: [{name: "v540", kind: "video", bandwidth: 900000}]}
+	}
+	segmentDuration: "2s"
+	chunkDuration: "500ms"
+	window: "120s"
+	startPolicy: "strict"
+	thumbnails: true
+}

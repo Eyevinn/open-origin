@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -105,6 +106,18 @@ type Decoder struct {
 	// poison IDR — is a property of the node rather than of a codec, and a seam
 	// per codec would be four places for one of them to be forgotten.
 	work func(*IDR, Budget) ([]byte, error)
+
+	// picture is the same seam for Image, the decode-to-image half a thumbnail
+	// tile is made from (#479). Production is pictureByCodec, which is also what
+	// work's production encodes, so the decoder behind both is one function.
+	//
+	// It is a second seam, and that does not reopen the argument above: the
+	// permit, the deadline and the recover are not per seam but in hardened,
+	// which both entry points run their work through, so there is still one
+	// place each property is kept. It is a second field rather than a generic
+	// one because work's signature is what the tests of `/preview.jpg` drive it
+	// through, and those tests do not change.
+	picture func(*IDR, Budget) (*image.NRGBA, error)
 }
 
 // limits is what SetLimits swaps: the two knobs a document's preview block sets,
@@ -186,11 +199,12 @@ func New(o Options) *Decoder {
 		o.Clock = timing.SystemClock{}
 	}
 	d := &Decoder{
-		cells: o.Cells,
-		clock: o.Clock,
-		token: make(chan struct{}, 1),
-		state: map[api.ChannelID]*attempt{},
-		work:  decodeByCodec,
+		cells:   o.Cells,
+		clock:   o.Clock,
+		token:   make(chan struct{}, 1),
+		state:   map[api.ChannelID]*attempt{},
+		work:    decodeByCodec,
+		picture: pictureByCodec,
 		decodes: prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace: "fluxpackr",
 			Subsystem: "preview",
@@ -358,6 +372,30 @@ func (d *Decoder) Status(channel api.ChannelID) error {
 	return supported(latest.Codec)
 }
 
+// Image decodes one access unit to a picture, for a thumbnail tile (PKG-12,
+// #479), under the whole of MON-4's boundary: the node's one decode permit, the
+// pixel budget read off the sequence parameter set before any slice, the
+// deadline, and the recover. It runs through hardened, the same code JPEG's
+// decode does, so a tile and a preview can never decode at once.
+//
+// What it does not share with JPEG is everything about a channel, and each
+// difference is deliberate:
+//
+//   - The caller hands it the access unit. There is no cell, no cadence window
+//     and no cached answer, because a tile is one grid position's picture and
+//     not the newest one.
+//   - Skip-on-error is the caller's, and it holds by construction: Image never
+//     retries, and the thumbnail stage asks once per position, so a malformed
+//     IDR costs one decode and one blank tile.
+//   - It moves none of the fluxpackr_preview_* series (decided on #479). Those
+//     keep meaning `/preview.jpg`, as their help text says; tile failures are
+//     counted by the thumbnail stage under the same Reason values.
+//
+// The budget is the one SetLimits last stored, read once, as JPEG reads it.
+func (d *Decoder) Image(ctx context.Context, idr *IDR) (*image.NRGBA, error) {
+	return hardened(ctx, d, idr, d.limits.Load().budget, d.picture, false)
+}
+
 // answer records a channel's cached answer. Picture and error are written
 // together with the flag that says one exists, because "there is an answer" and
 // "this is the answer" being separate assignments is exactly how the empty 200
@@ -366,7 +404,16 @@ func (a *attempt) answer(at time.Time, picture Picture, err error) {
 	a.answered, a.picture, a.err, a.have = at, picture, err, true
 }
 
-// decode runs one decode under the whole of MON-4's budget.
+// decode runs one `/preview.jpg` decode under the whole of MON-4's budget, and
+// counts it on the preview series.
+func (d *Decoder) decode(ctx context.Context, latest *IDR, budget Budget) ([]byte, error) {
+	return hardened(ctx, d, latest, budget, d.work, true)
+}
+
+// hardened runs one unit of work under the whole of MON-4's budget, for either
+// entry point: JPEG's work, which produces bytes, and Image's, which produces a
+// picture. counted says whether it moves the fluxpackr_preview_* series, which
+// only `/preview.jpg`'s decodes do (see Image).
 //
 // The deadline is measured with a real timer and not with the injected clock,
 // and the split is deliberate: the cadence is *policy* and a test scripts it, but
@@ -382,12 +429,22 @@ func (a *attempt) answer(at time.Time, picture Picture, err error) {
 // previews stop until the first finishes, with the budget counter saying so, and
 // never that a stuck decode is multiplied by every request behind it. Nothing in
 // the media path is touched either way.
-func (d *Decoder) decode(ctx context.Context, latest *IDR, budget Budget) ([]byte, error) {
+func hardened[T any](ctx context.Context, d *Decoder, latest *IDR, budget Budget,
+	work func(*IDR, Budget) (T, error), counted bool,
+) (T, error) {
+	var none T
+	fail := func(err error) error {
+		if !counted {
+			return err
+		}
+		return d.fail(err)
+	}
+
 	// Before the permit, not behind it. A codec with no in-process decoder is a
 	// standing answer, and standing answers must not queue behind the node's one
 	// decode slot on every cadence tick of every AV1 channel.
 	if err := supported(latest.Codec); err != nil {
-		return nil, d.fail(err)
+		return none, fail(err)
 	}
 
 	deadline := time.NewTimer(budget.Deadline)
@@ -396,13 +453,13 @@ func (d *Decoder) decode(ctx context.Context, latest *IDR, budget Budget) ([]byt
 	select {
 	case d.token <- struct{}{}:
 	case <-ctx.Done():
-		return nil, cancelled("waiting for the node's decode permit")
+		return none, cancelled("waiting for the node's decode permit")
 	case <-deadline.C:
-		return nil, d.fail(failed(ReasonBudget,
+		return none, fail(failed(ReasonBudget,
 			"another decode held the node's single decode permit for the whole %s budget", budget.Deadline))
 	}
 
-	done := make(chan outcome, 1)
+	done := make(chan outcome[T], 1)
 	go func() {
 		// LIFO, so this runs last: the permit is returned only once the
 		// goroutine has genuinely stopped, panic included.
@@ -412,48 +469,53 @@ func (d *Decoder) decode(ctx context.Context, latest *IDR, budget Budget) ([]byt
 		// decode that overran the deadline still ran, and a counter that only
 		// saw the ones somebody waited for would under-report exactly the case
 		// this budget exists for.
-		d.decodes.Inc()
+		if counted {
+			d.decodes.Inc()
+		}
 
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				// The panic ends here and nowhere else. It does not reach the
 				// HTTP handler, it does not reach the channel, and it does not
 				// take the node down; it becomes a counted, skipped decode.
-				done <- outcome{err: failed(ReasonPanic, "the decoder panicked: %v", recovered)}
+				done <- outcome[T]{err: failed(ReasonPanic, "the decoder panicked: %v", recovered)}
 			}
 		}()
 
 		started := time.Now()
-		image, err := d.work(latest, budget)
-		d.duration.Observe(float64(time.Since(started)) / float64(time.Millisecond))
+		result, err := work(latest, budget)
+		if counted {
+			d.duration.Observe(float64(time.Since(started)) / float64(time.Millisecond))
+		}
 		// Buffered, so this send cannot block even when the caller gave up on
 		// the deadline and stopped listening. An unbuffered channel here would
 		// leak the goroutine and the permit with it.
-		done <- outcome{image: image, err: err}
+		done <- outcome[T]{result: result, err: err}
 	}()
 
 	select {
 	case result := <-done:
 		if result.err != nil {
-			return nil, d.fail(result.err)
+			return none, fail(result.err)
 		}
-		return result.image, nil
+		return result.result, nil
 	case <-ctx.Done():
-		return nil, cancelled("while the decode ran")
+		return none, cancelled("while the decode ran")
 	case <-deadline.C:
-		return nil, d.fail(failed(ReasonBudget,
+		return none, fail(failed(ReasonBudget,
 			"the decode did not finish inside the %s budget", budget.Deadline))
 	}
 }
 
-type outcome struct {
-	image []byte
-	err   error
+type outcome[T any] struct {
+	result T
+	err    error
 }
 
-// fail counts a failure under its bounded reason and returns the error unchanged.
-// Anything that is not one of this package's Failures is counted as a decode
-// error rather than given a label of its own, because the label set is closed.
+// fail counts a `/preview.jpg` failure under its bounded reason and returns the
+// error unchanged. Anything that is not one of this package's Failures is
+// counted as a decode error rather than given a label of its own, because the
+// label set is closed.
 func (d *Decoder) fail(err error) error {
 	reason := ReasonDecode
 	var failure *Failure
@@ -466,43 +528,58 @@ func (d *Decoder) fail(err error) error {
 
 // decoderFor is the codec selection, and it is the single list this package keeps
 // of which codecs it can decode. supported reads it to answer before the permit
-// is taken; decodeByCodec reads it to do the work behind the permit. A codec with
-// no entry has no in-process decoder, which is a standing answer rather than a
-// failure of these bytes.
+// is taken; pictureByCodec reads it to do the work behind the permit. A codec
+// with no entry has no in-process decoder, which is a standing answer rather than
+// a failure of these bytes.
 //
 // Returning the function rather than a bool is what keeps the two readers
 // honest: there is no way to be in the gate's list and absent from the work's.
-func decoderFor(codec api.CodecID) func(*IDR, Budget) ([]byte, error) {
+func decoderFor(codec api.CodecID) func(*IDR, Budget) (*image.NRGBA, error) {
 	switch codec {
 	case api.CodecAVC:
-		return decodeAVC
+		return pictureAVC
 	case api.CodecHEVC:
-		return decodeHEVC
+		return pictureHEVC
 	default:
 		return nil
 	}
 }
 
-// decodeByCodec is what the work seam holds in production: the decoder for the
-// access unit's own codec.
+// decodeByCodec is what the work seam holds in production: the picture for the
+// access unit's own codec, encoded as `/preview.jpg`'s JPEG.
+func decodeByCodec(latest *IDR, budget Budget) ([]byte, error) {
+	return encoded(pictureByCodec(latest, budget))
+}
+
+// pictureByCodec is what the picture seam holds in production, and what
+// decodeByCodec encodes: the decoder for the access unit's own codec.
 //
 // The selection is made here, inside the goroutine that carries the deadline and
 // the recover, rather than where the permit is taken. That is deliberate — every
 // hardened property has to hold for whichever decoder runs, and a selection made
 // outside the boundary would be a line of code the boundary does not cover.
-func decodeByCodec(latest *IDR, budget Budget) ([]byte, error) {
+func pictureByCodec(latest *IDR, budget Budget) (*image.NRGBA, error) {
 	decode := decoderFor(latest.Codec)
 	if decode == nil {
-		// Unreachable through JPEG, which asks supported before the permit, and
-		// reachable through a direct call: the fuzz target drives this seam, and
-		// so does anything that constructs an IDR by hand.
+		// Unreachable through JPEG and Image, which ask supported before the
+		// permit, and reachable through a direct call: the fuzz target drives
+		// this seam, and so does anything that constructs an IDR by hand.
 		return nil, noDecoderFor(latest.Codec)
 	}
 	return decode(latest, budget)
 }
 
-// decodeAVC is the work for an AVC channel: admit the bytes under the budget,
-// reconstruct one frame, encode it.
+// encoded is the second step of `/preview.jpg`'s work: the picture the first
+// step decoded, as JPEG, or the first step's failure unchanged.
+func encoded(picture *image.NRGBA, err error) ([]byte, error) {
+	if err != nil {
+		return nil, err
+	}
+	return writeJPEG(picture)
+}
+
+// pictureAVC is the work for an AVC channel: admit the bytes under the budget,
+// reconstruct one frame, render it.
 //
 // A fresh hi264 decoder per call, deliberately. It carries parameter-set maps and
 // a reference frame, and reusing one across channels would let a crafted stream on
@@ -513,7 +590,7 @@ func decodeByCodec(latest *IDR, budget Budget) ([]byte, error) {
 // appends a frame for each, so a crafted access unit carrying a thousand slices
 // would allocate a thousand pictures inside a budget that only measured one. The
 // first returns after the first IDR, which is the only one a preview wants anyway.
-func decodeAVC(latest *IDR, budget Budget) ([]byte, error) {
+func pictureAVC(latest *IDR, budget Budget) (*image.NRGBA, error) {
 	sample, _, err := budget.admit(latest)
 	if err != nil {
 		return nil, err
@@ -526,16 +603,16 @@ func decodeAVC(latest *IDR, budget Budget) ([]byte, error) {
 	if picture == nil {
 		return nil, failed(ReasonDecode, "the decoder returned no picture and no error")
 	}
-	return encodeJPEG(picture, colourOf(latest))
+	return pictureOf(picture, colourOf(latest)), nil
 }
 
-// decodeHEVC is the same work for an HEVC channel, under the same four
+// pictureHEVC is the same work for an HEVC channel, under the same four
 // properties and in the same order: the permit is already held, the budget is
 // read off the sequence parameter set before any slice is touched, the deadline
 // and the recover are on the goroutine this runs on, and these bytes are already
 // marked tried.
 //
-// A fresh hi265 decoder per call, for decodeAVC's stated reason and one more of
+// A fresh hi265 decoder per call, for pictureAVC's stated reason and one more of
 // its own. It carries VPS, SPS and PPS maps keyed by id and a reference frame,
 // so reusing one across channels would let a crafted stream on one channel decide
 // how another's picture is reconstructed; and a parameter set that arrived on a
@@ -551,7 +628,7 @@ func decodeAVC(latest *IDR, budget Budget) ([]byte, error) {
 //
 // One frame comes back because admit refused anything declaring more than one
 // picture; frames[0] is therefore the picture, not the first of several.
-func decodeHEVC(latest *IDR, budget Budget) ([]byte, error) {
+func pictureHEVC(latest *IDR, budget Budget) (*image.NRGBA, error) {
 	_, nalus, err := budget.admit(latest)
 	if err != nil {
 		return nil, err
@@ -564,7 +641,7 @@ func decodeHEVC(latest *IDR, budget Budget) ([]byte, error) {
 	if len(frames) == 0 || frames[0] == nil {
 		return nil, failed(ReasonDecode, "the decoder returned no picture and no error")
 	}
-	return encodeHEVCJPEG(frames[0], colourOf(latest))
+	return hevcPictureOf(frames[0], colourOf(latest)), nil
 }
 
 // UnsupportedCodec reports whether an error is a picture no decoder here can

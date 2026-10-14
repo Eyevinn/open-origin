@@ -164,6 +164,7 @@ type healthCollector struct {
 	unanchorable  *prometheus.Desc
 	missed        *prometheus.Desc
 	reanchors     *prometheus.Desc
+	thumbnails    *prometheus.Desc
 	stateTime     *prometheus.Desc
 	clockSkew     *prometheus.Desc
 	avDrift       *prometheus.Desc
@@ -264,6 +265,11 @@ func newHealthCollector(health *Health) *healthCollector {
 			"fluxpackr_reanchors_total",
 			"Intervals the channel opened under a broken anchor (TIME-8), by the cause the anchoring stage decided it on (#759): rebind a session that followed a lost one and came back on its old timeline (#471); timeline every other corroborated break — an encoder restart whichever way its timestamps begin again, over a torn session or not, a PTS wrap, a PCR break, a switch to another encoder, a parameter-set epoch, a frame rate that settled anew. Every cause is exported from 0. Sum over cause for the channel's re-anchors.",
 			[]string{"channel", "cause"}, nil,
+		),
+		thumbnails: prometheus.NewDesc(
+			"fluxpackr_thumbnail_failures_total",
+			"Blank tiles in a channel's thumbnail sheets, by reason. budget, panic, decode and unsupported are preview's own reasons for a tile's decode, which takes the same decoder and permit as /preview.jpg (fluxpackr_preview_failures_total counts no tile); queue is a tile the thumbnail stage had no room to queue because the decoder was behind; no_idr is a tile position whose first packaged unit was not a random access point, which a healthy feed and the slate never produce. Every reason is exported from 0 on a channel that declares thumbnails. A blank tile discards no media and its sheet is still written, so it is not fluxpackr_dropped_units_total; a position that was never packaged is blank and counted nowhere (#481).",
+			[]string{"channel", "reason"}, nil,
 		),
 		stateTime: prometheus.NewDesc(
 			"fluxpackr_channel_state_time_seconds",
@@ -496,6 +502,10 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 		for cause, count := range channel.reanchors {
 			out <- prometheus.MustNewConstMetric(
 				c.reanchors, prometheus.CounterValue, float64(count), name, string(cause))
+		}
+		for reason, count := range channel.thumbnailFailures {
+			out <- prometheus.MustNewConstMetric(
+				c.thumbnails, prometheus.CounterValue, float64(count), name, reason)
 		}
 		for track, skew := range channel.clockSkew {
 			out <- prometheus.MustNewConstMetric(c.clockSkew, prometheus.GaugeValue, skew.Seconds(), name, string(track))

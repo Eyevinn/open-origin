@@ -109,6 +109,7 @@ channels: news: {
 	segmentDuration:   "2s"
 	chunkDuration:     "500ms"
 	window:            "60s"
+	thumbnails:        false
 	startPolicy:       "strict"
 	anchorSource:      "arrival-time"
 	carriage:          "out-of-band"

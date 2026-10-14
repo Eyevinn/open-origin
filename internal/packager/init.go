@@ -102,7 +102,9 @@ type TrackSpec struct {
 	// the missing-span rows are all withheld for one — see fragmenter.reporter
 	// and fragmenter.recorder. The name is the parent's plus iframe.Suffix, and
 	// internal/config refuses a declared track spelt that way, but nothing here
-	// reads the name: the relationship is stated, not parsed.
+	// reads the name: the relationship is stated, not parsed. The thumbnail
+	// track iframe.ThumbnailSuffix names is the other derived kind, and is
+	// never stated here: its sheets bypass the packager (ADR-0010).
 	DerivedFrom api.TrackID
 }
 

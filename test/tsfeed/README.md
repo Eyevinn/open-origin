@@ -254,3 +254,27 @@ so a file muxed above it would arrive at less than real time and read as a slow 
 than as a format change. Both encodes are also generated rather than committed — a transport stream
 long enough for the lane is tens of megabytes, and `silence-check`'s own rationale is that "a
 committed asset nothing re-derives is a blob again within a release".
+
+## Damaging one picture and nothing else
+
+`--damage-idr FIRST:COUNT` rots the picture of COUNT consecutive H.264 IDR access units of `--file`,
+from the FIRST-th (0-based, in file order), before anything is sent. It exists because no plan mode
+can damage *one* picture: every mode rots random packets of every PID, so the demux drops and counts
+what it hits, and a lane asserting that a bad IDR costs one blank thumbnail tile while every media
+count stays where it was (#485) cannot be fed by any of them.
+
+The rot is the second half of each IDR slice NAL, each byte inverted. Everything a demux or a
+packager reads is kept: the TS and PES headers, every NAL header, the slice header, the parameter
+sets, and every NAL boundary — a byte from 0xFC up is left alone, so no `00 00 0x` pattern can
+appear. The packager carries the unit as it carries any other; a decoder of its picture fails
+(measured on a 320x180 libx264 encode: the same 750 frames before and after, and ffmpeg's h264
+decoder reporting CABAC errors in each damaged picture).
+
+```bash
+./hack/tsfeed/tsfeed.py --file feed.ts --damage-idr 15:5 --plan clean:120 --port 5000
+```
+
+The damaged units are named on stderr with their PTS. On a feed whose GOP is the segment duration,
+COUNT consecutive IDRs are the heads of COUNT consecutive grid positions, which is how
+`internal/live/thumbnail_live_test.go` damages exactly one tile position: k of them, one cadence.
+With `--loop` every pass of the file carries the same damage.

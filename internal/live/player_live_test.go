@@ -659,6 +659,60 @@ func TestPlayersStayContinuousAcrossAFillerSpan(t *testing.T) {
 	h.Close()
 }
 
+// TestPlayersAnswerThumbnailsBesideTheLadder is PKG-12's player half (#485): on
+// a ladder whose multivariant playlist carries an EXT-X-IMAGE-STREAM-INF and
+// whose MPD carries an image AdaptationSet, the existing hls.js and dash.js
+// scenarios still pass (#484 criterion 4), and dash.js answers thumbnails with
+// the right tile at three points of the window and across a reconfiguration
+// (criterion 5, #992's measurement; drive.mjs's thumbnails scenario).
+//
+// The players load after the first sheet exists (#992): a Period whose image
+// set dash.js has not seen when it first reads the Period gets no thumbnails
+// until a reload, which is the accepted limit the reconfiguration half
+// measures rather than the precondition the points half is about. The two
+// player-only scenarios run first, which also fills the 120 s window the three
+// points are spread across.
+func TestPlayersAnswerThumbnailsBesideTheLadder(t *testing.T) {
+	t.Parallel()
+	requirePlayerDriver(t)
+	h := newHarness(t, "thumbnails")
+	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
+	waitForPlayableWindow(t, h, "v1080", "v720", "v540", "a-main")
+	waitForSheets(t, h, 1)
+	// The thumbnails scenario reconfigures the encoder three times through
+	// --control (a stop and a start at other sizes), and each is a new session
+	// the channel re-anchors on.
+	h.expectsReanchorDiscards(boundedByEvents, "each reconfigure-encoder restarts the encoder, which is re-anchored "+
+		"on, and the units of the new session that no Interval can place are discarded")
+	pc := startPlayerControl(t, h)
+	proxyBase, proxy := startPlayerProxy(t, h)
+
+	evidence := map[string]driverRun{}
+	for _, scenario := range []string{"abr-settle", "forced-switch"} {
+		run := runDriver(t, 6*time.Minute, driveArgs(proxyBase, scenario))
+		evidence[scenario] = run
+		if run.Overall != "passed" {
+			dir := h.persistReport("player-thumbnails-"+scenario, map[string]any{"driver": run, "proxyLog": processText(proxy)})
+			t.Fatalf("%s beside an image stream: overall verdict %q, want passed; evidence in %s\nstderr:\n%s",
+				scenario, run.Overall, dir, run.Stderr)
+		}
+	}
+	run := runDriver(t, 15*time.Minute, driveArgs(proxyBase, "thumbnails", "--control", pc.base, "--player", "dash"))
+	evidence["thumbnails"] = run
+	// #994: whether either player reads the image playlist at all, which is
+	// what would make its discontinuity count matter to it.
+	imagePlaylistRequests := strings.Count(processText(proxy), thumbnailTrack+".m3u8")
+	dir := h.persistReport("player-thumbnails", map[string]any{
+		"scenarios": evidence, "proxyLog": processText(proxy), "imagePlaylistRequests": imagePlaylistRequests,
+	})
+	if run.Overall != "passed" {
+		t.Fatalf("thumbnails: overall verdict %q, want passed; evidence in %s\nstderr:\n%s", run.Overall, dir, run.Stderr)
+	}
+	t.Logf("abr-settle, forced-switch and thumbnails passed x3 beside an image stream; %s.m3u8 requested %d times "+
+		"through the proxy; evidence in %s", thumbnailTrack, imagePlaylistRequests, dir)
+	h.Close()
+}
+
 // TestPlayersKillRenditionAgainstTheKnownFinding is a diagnostic, not a
 // committed pass/fail gate: 23-manual-verification-players-phase-6.md
 // records FAIL for kill-rendition on both players (the ladder's lo leg

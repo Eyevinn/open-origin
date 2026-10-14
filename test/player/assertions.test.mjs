@@ -40,6 +40,12 @@ import {
   outcomeForExpectation,
   soakCompletion,
   outcomeForRun,
+  parseXsDuration,
+  imageSheetsOfLastPeriod,
+  tileMidpoints,
+  judgeThumbnail,
+  evaluateThumbnailPoints,
+  thumbnailFraction,
 } from "./assertions.mjs";
 
 function snap(overrides = {}) {
@@ -68,7 +74,7 @@ function snap(overrides = {}) {
   };
 }
 
-test("SCENARIOS lists exactly the six committed scenarios", () => {
+test("SCENARIOS lists exactly the seven committed scenarios", () => {
   assert.deepEqual(
     [...SCENARIOS].sort(),
     [
@@ -78,6 +84,7 @@ test("SCENARIOS lists exactly the six committed scenarios", () => {
       "forced-switch",
       "kill-rendition",
       "reconfiguration",
+      "thumbnails",
     ].sort(),
   );
 });
@@ -100,13 +107,14 @@ test("validateExpectedVerdict accepts only the shared verdict vocabulary", () =>
   assert.throws(() => validateExpectedVerdict("failed"), /--expect-verdict.*passed.*blocked-not-failed/);
 });
 
-test("only the three origin-mutating scenarios need --control", () => {
+test("only the four origin-mutating scenarios need --control", () => {
   for (const s of SCENARIOS) {
     assert.equal(needsControl(s), CONTROL_SCENARIOS.includes(s), s);
   }
   assert.equal(needsControl("kill-rendition"), true);
   assert.equal(needsControl("encoder-restart"), true);
   assert.equal(needsControl("reconfiguration"), true);
+  assert.equal(needsControl("thumbnails"), true);
   assert.equal(needsControl("abr-settle"), false);
   assert.equal(needsControl("forced-switch"), false);
   assert.equal(needsControl("dvr-seek"), false);
@@ -1149,4 +1157,107 @@ test("killRenditionOutcome preserves a recovery failure when the pin escaped", (
   });
   assert.equal(outcome.verdict, "measured-not-passed");
   assert.match(outcome.reason, /fatal error/);
+});
+
+// --- thumbnails (#485) ----------------------------------------------------
+
+// A timeline.mpd as internal/dash writes it: a Period handed over at 1000s,
+// whose image set's S run begins with the sheet holding that instant, ten
+// seconds before the Period does, and Go's encoding/xml closing every element.
+const TWO_PERIOD_MPD = `<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z">
+  <Period id="P1" start="PT0S">
+    <AdaptationSet contentType="image"><Representation id="v540-thumbs"><EssentialProperty schemeIdUri="http://dashif.org/thumbnail_tile" value="3x1"></EssentialProperty>
+      <SegmentTemplate media="../1/v540-thumbs/$Number$.jpg" timescale="240000" startNumber="1"><SegmentTimeline><S t="0" d="7200000" r="4"></S></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet>
+  </Period>
+  <Period id="P7" start="PT16M40S">
+    <AdaptationSet contentType="video" mimeType="video/mp4"></AdaptationSet>
+    <AdaptationSet contentType="image" mimeType="image/jpeg">
+      <Representation id="v540-thumbs" bandwidth="20000" width="768" height="144" mimeType="image/jpeg">
+        <EssentialProperty value="3x1" schemeIdUri="http://dashif.org/thumbnail_tile"></EssentialProperty>
+        <SegmentTemplate media="../7/v540-thumbs/$Number$.jpg" timescale="240000" presentationTimeOffset="240000000" startNumber="33">
+          <SegmentTimeline><S t="237600000" d="7200000" r="1"></S></SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>`;
+
+test("parseXsDuration reads the durations an MPD states, and nothing else", () => {
+  assert.equal(parseXsDuration("PT0S"), 0);
+  assert.equal(parseXsDuration("PT1H2M3.5S"), 3723.5);
+  assert.equal(parseXsDuration("P1DT1S"), 86401);
+  assert.equal(parseXsDuration("PT"), null);
+  assert.equal(parseXsDuration("1000"), null);
+  assert.equal(parseXsDuration(null), null);
+});
+
+test("imageSheetsOfLastPeriod reads the newest Period's listed sheets on the presentation timeline", () => {
+  assert.deepEqual(imageSheetsOfLastPeriod(TWO_PERIOD_MPD), {
+    periodId: "P7",
+    periodStart: 1000,
+    // S@t is 990s on the grid's timescale and the offset restates the Period's
+    // start, so the first listed sheet begins ten seconds before the Period.
+    sheets: { tiles: 3, sheetSeconds: 30, firstSheet: 33, firstTime: 990, count: 2 },
+  });
+});
+
+test("imageSheetsOfLastPeriod says when the newest Period has no image set to list", () => {
+  const withheld = TWO_PERIOD_MPD.replace(/<AdaptationSet contentType="image" mimeType[\s\S]*?<\/AdaptationSet>/, "");
+  assert.deepEqual(imageSheetsOfLastPeriod(withheld), { periodId: "P7", periodStart: 1000, sheets: null });
+  assert.equal(imageSheetsOfLastPeriod("<MPD></MPD>"), null);
+});
+
+test("tileMidpoints names each cadence whose middle is in the span, once", () => {
+  assert.deepEqual(tileMidpoints(990, 1050, 10), [995, 1005, 1015, 1025, 1035, 1045]);
+  assert.deepEqual(tileMidpoints(997, 1020, 10), [1005, 1015]);
+  assert.deepEqual(tileMidpoints(1000, 1000, 10), []);
+});
+
+const GEOMETRY = { tiles: 3, cadenceSeconds: 10 };
+const SERVED = { status: 200, contentType: "image/jpeg" };
+
+function answer(sheet, tile, overrides = {}) {
+  return { url: `http://127.0.0.1:8000/channels/ladder/7/v540-thumbs/${sheet}.jpg`, x: tile * 256, y: 0, width: 256, height: 144, ...overrides };
+}
+
+test("judgeThumbnail takes the tile a time owes, across sheets, within one cadence", () => {
+  // 1015s is tile 101: sheet 33 holds tiles 99, 100 and 101.
+  const exact = judgeThumbnail({ time: 1015, thumbnail: answer(33, 2), fetched: SERVED }, GEOMETRY);
+  assert.equal(exact.ok, true, exact.reason);
+  assert.equal(exact.exact, true);
+  const neighbour = judgeThumbnail({ time: 1015, thumbnail: answer(33, 1), fetched: SERVED }, GEOMETRY);
+  assert.equal(neighbour.ok, true, neighbour.reason);
+  assert.equal(neighbour.exact, false);
+  const nextSheet = judgeThumbnail({ time: 1015, thumbnail: answer(34, 0), fetched: SERVED }, GEOMETRY);
+  assert.equal(nextSheet.ok, true, nextSheet.reason);
+});
+
+test("judgeThumbnail refuses a tile two cadences off, the wrong row, and a sheet that is not served", () => {
+  const far = judgeThumbnail({ time: 1015, thumbnail: answer(32, 2), fetched: SERVED }, GEOMETRY);
+  assert.equal(far.ok, false);
+  assert.match(far.reason, /tile 98 is -3 cadences from tile 101/);
+  assert.equal(judgeThumbnail({ time: 1015, thumbnail: answer(33, 2, { y: 144 }), fetched: SERVED }, GEOMETRY).ok, false);
+  const missing = judgeThumbnail({ time: 1015, thumbnail: answer(33, 2), fetched: { status: 404 } }, GEOMETRY);
+  assert.match(missing.reason, /answered 404/);
+  const html = judgeThumbnail({ time: 1015, thumbnail: answer(33, 2), fetched: { status: 200, contentType: "text/html" } }, GEOMETRY);
+  assert.match(html.reason, /served as text\/html/);
+  const none = judgeThumbnail({ time: 1015, thumbnail: null, fetched: null }, GEOMETRY);
+  assert.match(none.reason, /no thumbnail/);
+  const nameless = judgeThumbnail({ time: 1015, thumbnail: answer(33, 2, { url: "blob:x" }), fetched: SERVED }, GEOMETRY);
+  assert.match(nameless.reason, /names no sheet number/);
+});
+
+test("evaluateThumbnailPoints passes three right points, fails one wrong one, and is blocked short of three", () => {
+  const right = [1005, 1015, 1025].map((time) =>
+    judgeThumbnail({ time, thumbnail: answer(33 + Math.floor((time - 990) / 30), Math.floor(((time - 990) % 30) / 10)), fetched: SERVED }, GEOMETRY));
+  assert.equal(evaluateThumbnailPoints({ judged: right }).verdict, "passed");
+  const wrong = [...right.slice(0, 2), judgeThumbnail({ time: 1025, thumbnail: null, fetched: null }, GEOMETRY)];
+  assert.equal(evaluateThumbnailPoints({ judged: wrong }).verdict, "measured-not-passed");
+  assert.equal(evaluateThumbnailPoints({ judged: right.slice(0, 2) }).verdict, "blocked-not-failed");
+});
+
+test("thumbnailFraction is the answered share, and none of nothing is not a share", () => {
+  assert.deepEqual(thumbnailFraction([{ ok: true }, { ok: false }, { ok: false }, { ok: true }]), { answered: 2, total: 4, fraction: 0.5 });
+  assert.deepEqual(thumbnailFraction([]), { answered: 0, total: 0, fraction: null });
 });

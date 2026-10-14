@@ -2124,7 +2124,8 @@ func checkTrackNames(channel ChannelConfig, prefix string) []FieldError {
 	return out
 }
 
-// derivedName is the I-frame refusal, lifted out so both passes state it once.
+// derivedName is the derived-track refusal, lifted out so both passes state it
+// once.
 //
 // PKG-12's I-frame track is the second writer that can arrive on one key, and it
 // arrives without an operator having typed it: the packager writes a sibling of
@@ -2133,17 +2134,25 @@ func checkTrackNames(channel ChannelConfig, prefix string) []FieldError {
 // rather than discovered later as the same silent per-segment refusal. It is
 // refused on every track and not only on video ones, because a declaration is
 // judged by the name it claims and not by what the stream turns out to carry.
+// ADR-0010's thumbnail track is a second such sibling, under
+// iframe.ThumbnailSuffix, and is refused for the same reason.
 func derivedName(track Track, prefix, input string, i int) (FieldError, bool) {
-	if !iframe.IsDerived(api.TrackID(track.Name)) {
+	var names string
+	kind := iframe.KindOf(api.TrackID(track.Name))
+	switch kind {
+	case iframe.KindNone:
 		return FieldError{}, false
+	case iframe.KindIFrame:
+		names = "the I-frame track this packager derives from every video rendition (PKG-12)"
+	case iframe.KindThumbnail:
+		names = "the thumbnail track a channel's sink derives from a video rendition (ADR-0010)"
 	}
 	return FieldError{
 		Path: fmt.Sprintf("%sinputs.%s.tracks[%d].name", prefix, input, i),
 		Msg: fmt.Sprintf(
-			"%q ends in %q, which names the I-frame track this packager derives from every "+
-				"video rendition (PKG-12): a track name is a storage-key component, so a "+
+			"%q ends in %q, which names %s: a track name is a storage-key component, so a "+
 				"declared track spelt this way would be two writers on one key",
-			track.Name, iframe.Suffix),
+			track.Name, kind.Suffix(), names),
 	}, true
 }
 

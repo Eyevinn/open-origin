@@ -81,7 +81,13 @@ func adaptationSets(inits map[api.TrackID]api.InitRef) []adaptationSet {
 
 	byGroup := map[group][]api.InitRef{}
 	for _, ref := range inits {
-		if _, derived := iframe.ParentOf(ref.Track); derived {
+		switch _, kind := iframe.ParentOf(ref.Track); kind {
+		case iframe.KindThumbnail:
+			// Its parent's parameter sets too, so the same split would make it a
+			// video Representation of sheets. Its own image AdaptationSet is
+			// renderThumbnailSet's (thumbnail.go).
+			continue
+		case iframe.KindIFrame:
 			// PKG-12's I-frame track carries its parent's parameter sets, so the
 			// kind split below would put it in the video AdaptationSet as a
 			// Representation — a rung well under the real bitrate that decodes
@@ -92,6 +98,7 @@ func adaptationSets(inits map[api.TrackID]api.InitRef) []adaptationSet {
 			// the honest DASH rendering of an I-frame track is silence rather than
 			// a rung that is simply wrong.
 			continue
+		case iframe.KindNone:
 		}
 		key := group{kind: paramsets.KindOf(ref.ParamSets), language: ref.Language}
 		byGroup[key] = append(byGroup[key], ref)

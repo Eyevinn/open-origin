@@ -93,6 +93,12 @@ type Options struct {
 	// the feature switched off runs as; the composition root hands over the same
 	// table internal/monitor reads /preview.jpg out of.
 	Preview *preview.Cells
+
+	// Thumbnails is the decoder a channel declaring thumbnails: true makes its
+	// tiles with: the composition root hands over the same preview.Decoder
+	// /preview.jpg is served by, since MON-4's permit is one per node. Nil
+	// opens no image track on any channel.
+	Thumbnails TileDecoder
 }
 
 // Slates is the node's table of channel slate generators: the one place a
@@ -290,6 +296,11 @@ func Stages(o Options) hub.Stages {
 		// listed in docs/runbook.md section 8.
 		anchorSource := stage.Config.AnchorSource
 
+		var thumbnails TileDecoder
+		if stage.Config.Thumbnails {
+			thumbnails = o.Thumbnails
+		}
+
 		sink := NewSink(SinkOptions{
 			Channel:           stage.ID,
 			Store:             o.Store,
@@ -312,6 +323,7 @@ func Stages(o Options) hub.Stages {
 			FrameRate:         declaredRate(stage.Config),
 			Slate:             slates.For(stage.ID, stage.Config),
 			Preview:           o.Preview.For(stage.ID),
+			Thumbnails:        thumbnails,
 			Report:            announceRefusals(report, o.Logger, stage.ID, stage.Clock),
 			Logger:            o.Logger,
 			Resumed:           resumptions.Resumed,

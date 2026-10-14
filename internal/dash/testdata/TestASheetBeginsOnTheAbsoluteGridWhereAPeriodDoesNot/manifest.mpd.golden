@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" id="cfg-2" profiles="urn:mpeg:dash:profile:isoff-live:2011" type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z" publishTime="2026-08-14T11:02:00Z" minimumUpdatePeriod="PT2S" minBufferTime="PT2S" timeShiftBufferDepth="PT2M" suggestedPresentationDelay="PT4S">
+  <Period id="cfg-1" start="PT0S">
+    <AdaptationSet contentType="video" segmentAlignment="true" startWithSAP="1">
+      <Representation id="v1080" bandwidth="6000000" width="1920" height="1080" frameRate="25" mimeType="video/mp4" codecs="avc1.640028">
+        <SegmentTemplate media="../1/v1080/$Number$.m4s" initialization="../1/v1080/init-1.mp4" duration="480000" startNumber="0" timescale="240000"></SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet contentType="audio" segmentAlignment="true" startWithSAP="1">
+      <Representation id="a-main" bandwidth="128000" audioSamplingRate="48000" mimeType="audio/mp4" codecs="mp4a.40.2">
+        <SegmentTemplate media="../1/a-main/$Number$.m4s" initialization="../1/a-main/init-1.mp4" duration="96000" startNumber="0" timescale="48000"></SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet contentType="image">
+      <Representation id="v1080-thumbs" bandwidth="200000" width="960" height="180" mimeType="image/jpeg">
+        <EssentialProperty schemeIdUri="http://dashif.org/thumbnail_tile" value="3x1"></EssentialProperty>
+        <SegmentTemplate media="../1/v1080-thumbs/$Number$.jpg" duration="7200000" startNumber="0" timescale="240000"></SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+  <Period id="cfg-2" start="PT496307H0M20S">
+    <AdaptationSet contentType="video" segmentAlignment="true" startWithSAP="1">
+      <Representation id="v1080" bandwidth="6000000" width="1920" height="1080" frameRate="25" mimeType="video/mp4" codecs="avc1.640028">
+        <SegmentTemplate media="../2/v1080/$Number$.m4s" initialization="../2/v1080/init-1.mp4" duration="480000" startNumber="893352610" timescale="240000" presentationTimeOffset="428809252800000"></SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet contentType="audio" segmentAlignment="true" startWithSAP="1">
+      <Representation id="a-main" bandwidth="128000" audioSamplingRate="48000" mimeType="audio/mp4" codecs="mp4a.40.2">
+        <SegmentTemplate media="../2/a-main/$Number$.m4s" initialization="../2/a-main/init-1.mp4" duration="96000" startNumber="893352610" timescale="48000" presentationTimeOffset="85761850560000"></SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet contentType="image">
+      <Representation id="v1080-thumbs" bandwidth="200000" width="960" height="180" mimeType="image/jpeg">
+        <EssentialProperty schemeIdUri="http://dashif.org/thumbnail_tile" value="3x1"></EssentialProperty>
+        <SegmentTemplate media="../2/v1080-thumbs/$Number$.jpg" startNumber="59556840" timescale="240000" presentationTimeOffset="428809252800000">
+          <SegmentTimeline>
+            <S t="428809248000000" d="7200000" r="3"></S>
+          </SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+  <UTCTiming schemeIdUri="urn:mpeg:dash:utc:http-iso:2014" value="https://time.akamai.com/?iso"></UTCTiming>
+</MPD>

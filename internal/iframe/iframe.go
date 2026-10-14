@@ -26,8 +26,16 @@
 // that ends in it. A second, differently-derived answer to "is this a derived
 // track" beside the name that already answers it is the kind of pair that drifts.
 //
+// It knows a second derived kind for the same reason: the thumbnail track, a
+// sibling holding sprite sheets of the parent's pictures (ADR-0010), is named
+// by the parent's name plus its own suffix, and ParentOf answers which of the
+// two a name is. Each caller then answers per kind rather than reading
+// "derived" as "I-frame": a thumbnail track is never regenerated, because
+// sheets are stored and not made on read (ADR-0010), and it raises no
+// per-track series, as the I-frame track raises none.
+//
 // Governed by: PKG-12 (mechanism 2), OUT-10, ARC-3, ARC-1 (a track name is a
-// storage-key component), HA-4.
+// storage-key component), HA-4, ADR-0010.
 package iframe
 
 import (
@@ -36,7 +44,25 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
-// Suffix is what a derived track's name is its parent's plus.
+// Kind is which derived track a name is spelt as.
+//
+// A caller switches on it and names every kind, rather than asking "is it
+// derived" and treating the answer as the I-frame track: the two kinds share a
+// parent and a naming rule and little else, and a branch written for one that
+// the other fell into would be a wrong answer nothing reports.
+type Kind int
+
+const (
+	// KindNone is a name no derivation produced: one an operator declared.
+	KindNone Kind = iota
+	// KindIFrame is PKG-12's I-frame track, named with Suffix.
+	KindIFrame
+	// KindThumbnail is ADR-0010's sprite-sheet track, named with
+	// ThumbnailSuffix.
+	KindThumbnail
+)
+
+// Suffix is what an I-frame track's name is its parent's plus.
 //
 // It is a suffix rather than a prefix so that a channel's tracks still sort
 // beside their parents — "v1080", "v1080-iframe", "v540" — and the character is
@@ -46,15 +72,39 @@ import (
 // storage key is not a diagnosable failure.
 const Suffix = "-iframe"
 
+// ThumbnailSuffix is Suffix's counterpart for the thumbnail track, and a
+// declared name ending in it is refused for the same reason (#477, O1).
+const ThumbnailSuffix = "-thumbs"
+
+// Suffix is the one a name of this kind ends in, and empty for KindNone.
+func (k Kind) Suffix() string {
+	switch k {
+	case KindIFrame:
+		return Suffix
+	case KindThumbnail:
+		return ThumbnailSuffix
+	case KindNone:
+	}
+	return ""
+}
+
 // TrackFor is the derived track that scrubs the given one.
 func TrackFor(parent api.TrackID) api.TrackID { return parent + Suffix }
 
-// IsDerived reports whether a track is one of these rather than one an operator
-// declared.
-func IsDerived(track api.TrackID) bool { return strings.HasSuffix(string(track), Suffix) }
+// KindOf is the derived kind a name is spelt as, read off its suffix alone, so
+// a name that is nothing but a suffix is one too: it answers "may an operator
+// declare this", which is what internal/config refuses a name by.
+func KindOf(track api.TrackID) Kind {
+	for _, kind := range []Kind{KindIFrame, KindThumbnail} {
+		if strings.HasSuffix(string(track), kind.Suffix()) {
+			return kind
+		}
+	}
+	return KindNone
+}
 
-// ParentOf is the track a derived one carries the first sample of, and whether
-// the name was a derived one at all.
+// ParentOf is the track a derived one is derived from and which kind it is, or
+// KindNone for a name that is not a derived one at all.
 //
 // The parent is where every fact about the derived track that is not its own
 // bytes comes from: its EXTINF, its EXT-X-GAP and EXT-X-DISCONTINUITY, and the
@@ -62,10 +112,11 @@ func IsDerived(track api.TrackID) bool { return strings.HasSuffix(string(track),
 // rather than recomputing them is what keeps the two playlists from disagreeing
 // about a position — a second opinion here would show up as a client scrubbing
 // into a gap the video playlist says is fine.
-func ParentOf(track api.TrackID) (api.TrackID, bool) {
-	name, derived := strings.CutSuffix(string(track), Suffix)
-	if !derived || name == "" {
-		return "", false
+func ParentOf(track api.TrackID) (api.TrackID, Kind) {
+	kind := KindOf(track)
+	name := strings.TrimSuffix(string(track), kind.Suffix())
+	if kind == KindNone || name == "" {
+		return "", KindNone
 	}
-	return api.TrackID(name), true
+	return api.TrackID(name), kind
 }
