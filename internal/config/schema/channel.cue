@@ -98,11 +98,12 @@ import "time"
 	// knob even before low-latency manifests exist.
 	chunkDuration: *"500ms" | #Duration
 
-	// window is the live window the manifests advertise: DASH's
-	// timeShiftBufferDepth and the HLS sliding-window length are this same value.
-	// It also sizes the RAM ring, so an operator sizes nothing else — ring size and
-	// spill retention are derivable, and three numbers to keep mutually consistent
-	// by hand is two too many.
+	// window is the depth the node keeps (the RAM ring alone, or the segdir with a
+	// hot tail), and the most any manifest may advertise: DASH's
+	// timeShiftBufferDepth is this value, and the HLS media and I-frame playlists
+	// list hlsWindow of it (#1018). It sizes the RAM ring, so an operator sizes
+	// nothing else — ring size and spill retention are derivable, and three
+	// numbers to keep mutually consistent by hand is two too many.
 	//
 	// It spans three target durations (T, segmentDuration rounded to the second)
 	// in whole segments plus two, and the loader refuses less (#514, #523, #607,
@@ -112,6 +113,20 @@ import "time"
 	// "2s" needs "10s", "2.002s" needs "10.01s", and a window below it that loaded
 	// before #662 is refused (timing.MinimumWindow).
 	window: *"60s" | #Duration
+
+	// hlsWindow is how much of window the HLS media and I-frame playlists list,
+	// and the multivariant playlist's view of them (#1018): the segments in the
+	// playlist, where window is the segments kept. A segment older than it but
+	// inside window is still served by its URL. The image playlist is not capped
+	// and lists the whole window, since a thumbnail sheet spans about 30 s and a
+	// shorter list would hold one sheet or none.
+	//
+	// Unset, it is 15 × segmentDuration, clamped to window: "30s" at "2s",
+	// "48s" at "3.2s". It is optional with no default here because that figure
+	// is computed from two other fields; /api/config shows it only when it is
+	// written. An explicit value is refused below window's own bound, (ceil(3T/d)
+	// + 2)·d, and above window.
+	hlsWindow?: #Duration
 
 	// thumbnails opts the channel into PKG-12's tiled-JPEG image track (ADR-0010):
 	// thumbnails decoded from the channel's video IDRs and published beside its

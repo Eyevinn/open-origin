@@ -1,6 +1,6 @@
 # Discontinuity detection & classification: conceal / re-anchor / reconfigure
 
-**Status:** accepted — feeds ADR-0004; refines DEMUX-10, TIME-3/5/8, GEN-8
+**Status:** accepted — feeds ADR-0004; refines DEMUX-10, TIME-3/5/8, GEN-8 — amended by #959 (2026-10-12): a source clock's drift is not corrected, and TIME-5's re-anchor clause is refused
 
 > **Note, 2026-10-02.** This ADR is appended to, not rewritten. Its "drift is absorbed (drop/pad,
 > TIME-5)" under *Frame-rate specifics* names a mechanism the tree no longer has; the addendum at the

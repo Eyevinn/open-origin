@@ -7,8 +7,10 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -394,9 +396,11 @@ func digestWindow(t *testing.T, h *Harness, track string) map[int64][32]byte {
 // configured minute — the node has been up longer than its window, and a clamp
 // that cost a running node its DVR would be a worse defect than the one #39
 // reported. After it, the depth must still reach the position digested below,
-// the playlist beside it must list that position and not as a gap, every
-// position it lists that was listed before the restart must serve the identical
-// bytes, and the two documents must describe one window.
+// which must serve its identical bytes by URL; the playlist beside it must begin
+// at a position the previous run listed, not a gap, and must list the digested
+// position too while it is inside hlsWindow (#1018); every position it lists
+// that was listed before the restart must serve the identical bytes, and the
+// two documents must describe one window.
 //
 // The kept-packs log line is required too. Without it the digest could match
 // because the eviction had not actually happened, or because some future
@@ -535,6 +539,32 @@ func TestASpilledWindowSurvivesANodeRestart(t *testing.T) {
 	// stop, so a playlist that lists it is listing media only the volume can
 	// serve — which is the whole of the claim: the window is advertised, not
 	// merely reachable by a URL somebody kept.
+	//
+	// Since #1018 the playlist lists hlsWindow of the window, and the position
+	// above is 6 to 10 behind the edge at the stop, so whether it is still
+	// inside the cap afterwards depends on how long the restart took. The claim
+	// is therefore carried by the playlist's oldest position: every position the
+	// previous run listed is served off the volume after a restart, because the
+	// new process's ring holds none of them, so a resumed playlist whose oldest
+	// entry is one the previous run listed, not a gap, is the window advertised
+	// off the volume (its bytes are held identical by the loop below). The
+	// position above is required in the playlist only while it is inside the
+	// cap by more than the two positions of slack requireOneAdvertisedWindow
+	// allows; past it, the by-URL byte check above is the decision's "older
+	// than the cap but inside window is still served by URL".
+	if oldest := listedAfter[0]; oldest.Gap {
+		t.Errorf("the post-restart playlist begins with a gap at position %d; the oldest position "+
+			"it lists is one the previous run listed, and the volume holds it (#119)\n%s",
+			oldest.Number, playlistAfter)
+	} else if _, held := digestsBefore[oldest.Number]; !held {
+		t.Errorf("the post-restart playlist begins at position %d, which the previous run never "+
+			"listed (it listed %v); a resumed run that begins past the previous window leaves "+
+			"it listed by nobody (#119)\n%s", oldest.Number, slices.Sorted(maps.Keys(digestsBefore)),
+			playlistAfter)
+	}
+	capAfter := min(advertisedDepth(t, afterMPD), scenarioHLSWindow(t, h))
+	capReach := listedAfter[len(listedAfter)-1].Number + 1 -
+		int64((capAfter+ladderSegmentDuration-1)/ladderSegmentDuration)
 	var adopted Position
 	for _, position := range listedAfter {
 		if position.Number == selected.Number {
@@ -542,6 +572,9 @@ func TestASpilledWindowSurvivesANodeRestart(t *testing.T) {
 		}
 	}
 	switch {
+	case selected.Number < capReach+2:
+		t.Logf("position %d is past the post-restart playlist's hlsWindow (it reaches back to %d), "+
+			"so only its by-URL bytes are held", selected.Number, capReach)
 	case adopted.URI == "":
 		t.Errorf("the post-restart playlist lists %v and not position %d, which the volume holds "+
 			"in a committed pack and which served byte-identical a moment ago; a resumed run that "+

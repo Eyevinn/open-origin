@@ -142,8 +142,14 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 	// its first segment. An init is immutable *within* a Configuration, which is
 	// what the configID in its path guarantees (ADR-0004) — so a boundary is a new
 	// path, and EXT-X-MAP is the tag that says an init changes mid-playlist: it
-	// applies to the segments following it until the next one.
-	playlist.SetDefaultMap(initURI(runs[0].span.ConfigID, runs[0].init), 0, 0)
+	// applies to the segments following it until the next one. An I-frames-only
+	// playlist takes one more rule from RFC 8216 §4.3.2.5: there the tag is also
+	// supplied on the first segment after each EXT-X-DISCONTINUITY, because none
+	// of those segments begins with its init (internal/iframe) — so a re-anchor,
+	// which keeps the Configuration and its init, restates it (#1025).
+	inForce := initURI(runs[0].span.ConfigID, runs[0].init)
+	playlist.SetDefaultMap(inForce, 0, 0)
+	iframesOnly := parent != ref.Track
 
 	breaks := discontinuities(in, chain)
 	playlist.DiscontinuitySeq = discontinuitySeq(breaks, seq)
@@ -151,6 +157,7 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 	dated := false
 	for _, run := range runs {
 		nominal := float64(run.span.Grid.SegmentDuration) / float64(run.span.Grid.Timescale)
+		initPath := initURI(run.span.ConfigID, run.init)
 		for seg := run.listed.First; seg <= run.listed.Last; seg++ {
 			// EXTINF is the segment's duration (RFC 8216 §4.3.2.1), and for a
 			// position the packager completed short under GEN-8's short policy
@@ -201,11 +208,24 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 				// from the one in force, so restating the first Configuration's
 				// on its own first segment costs no tag and the boundary
 				// produces exactly one.
-				if err := playlist.SetMap(initURI(run.span.ConfigID, run.init), 0, 0); err != nil {
+				if err := playlist.SetMap(initPath, 0, 0); err != nil {
 					return nil, "", fmt.Errorf("hls: naming the init for segment %d of %s: %w",
 						seg, ref.Track, err)
 				}
 			}
+			if iframesOnly && breaks[seg] && initPath == inForce {
+				// The I-frames-only restatement after a discontinuity. The
+				// library drops a MAP equal to the one in force, so it goes in
+				// as the tag's own text. A Configuration's first segment past
+				// the document's first needs none: its init is a new path, which
+				// the library writes itself.
+				if err := playlist.SetCustomSegmentTag(rawTag{name: "#EXT-X-MAP:",
+					text: `#EXT-X-MAP:URI="` + initPath + `"`}); err != nil {
+					return nil, "", fmt.Errorf("hls: restating the init for segment %d of %s: %w",
+						seg, ref.Track, err)
+				}
+			}
+			inForce = initPath
 
 			if dated {
 				continue
@@ -221,7 +241,7 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 		}
 	}
 
-	if parent != ref.Track {
+	if iframesOnly {
 		// EXT-X-I-FRAMES-ONLY: every segment this playlist lists holds one
 		// sample, and that sample is an IDR (PKG-6), so a client may fetch any
 		// one of them on its own and decode a picture — which is the whole of

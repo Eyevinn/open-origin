@@ -2,7 +2,7 @@
 
 The rules an agent in a worktree must know that no gate enforces and no other document states.
 `CLAUDE.md` imports this file. A rule the tree already holds is pointed at, not restated. Each rule
-cites its row in `docs/internal/archive/audit/context-harvest-2026-09-28.md`, which carries the evidence and
+cites its row in `docs/internal/archive/audit/context-harvest-2026-10-13.md`, which carries the evidence and
 the trip that put it here.
 
 ## Before you start
@@ -24,35 +24,42 @@ Other agents and sessions often share this clone and this machine. Most of these
 4. A gate red on a file you do not own is not yours: re-run it, do not fix it, say so. (harvest 4)
 5. golangci-lint's and Go's caches are per user and shared by every tree. A finding on a path
    outside your tree, or a snippet that does not match its line, is cache poison: re-run with fresh
-   `GOLANGCI_LINT_CACHE` and `GOCACHE` directories. (harvest 5; `Makefile:891`)
+   `GOLANGCI_LINT_CACHE` and `GOCACHE` directories. (harvest 5; `Makefile:907`)
 6. Kill only PIDs you started and recorded; never `pkill -f` or `kill $(pgrep -f …)`. Ask what runs
    with `ps -Ao pid,comm`, never `pgrep -f`, which matches its own shell. (harvest 6)
 7. Before binding a manual rig, find each port's owner with `lsof -nP -iTCP:<port> -sTCP:LISTEN`;
    a bare `lsof -i:<port>` also matches client sockets. (harvest 7)
 8. One live suite per machine. A lane run beside another measures contention. (harvest 8;
-   `Makefile:129-133`)
+   `Makefile:123-129`)
 9. A lone red timing lane in a parallel run is contention until `LIVE_PARALLEL=1` says otherwise. A
-   property drawn from fewer than three runs is a sample. (harvest 9; #253)
+   property drawn from fewer than three runs is a sample, so a new or tightened bound, or a review
+   nit that moves a lane's timing, is gated three times before merge. (harvest 9, 20; #253, #890, #891)
 10. Take a baseline on the base commit and record its SHA with `git rev-parse`. `git checkout main`
     fails in a linked worktree; detach at an explicit SHA. (harvest 10; #253)
 11. In `RUN=`, write every `$` as `$$`: make eats a single one, so `RUN='^A$|^B$'` runs `^A^B`.
-    (harvest 11; `Makefile:196-197`)
+    (harvest 11; `Makefile:187`)
 12. A new or changed test is seen failing: break the fix or gate the mutation as a throwaway commit,
-    show red, restore, show green, and put both runs in the PR body. (harvest 12; #383, #362)
-13. An issue's stated cause, fact or measurement is a premise. Check it with one read or one sum
-    before writing the fix, and make "did it hold" your first report. (harvest 13;
-    `docs/internal/archive/retrospective-wrong-premise-2026-09-28.md`)
+    show red, restore, show green, and put both runs in the PR body. A change that only adds or loosens
+    a lane's declaration is proved by the head with the declaration removed. (harvest 12, 19; #383, #884)
+13. An issue's, a reviewer's or a lead's stated cause, fact or measurement is a premise. Check it
+    with one read or one sum before acting, and make "did it hold" your first report. (harvest 13, 24; #360, #848)
 14. Before blaming the node, read the rig's own output: the sender's pacing, the fixture's feed
     order, the player's buffer. (harvest 14; #351)
 15. Before trusting a red SRT row, check `ffmpeg -protocols | grep -w srt`. (harvest 15;
-    `Makefile:545` checks only that an ffmpeg exists)
+    `Makefile:580` checks only that an ffmpeg exists)
 16. `make golden` refuses a `git archive` copy, since it guards with `git diff`. Run
     `git init -q && git add -A && git commit -qm base` in the copy first. (harvest 16;
-    `Makefile:219-220`)
+    `Makefile:208-210`)
 17. Before parallel agents, list the files each fix touches and pair by disjoint files. One agent owns
     a shared prerequisite (`go.mod`, a harness struct, a metric) and lands it first. (harvest 17)
 18. An upstream PR is pushed to `Eyevinn/fluxpackr` and opened there: the fork is not a GitHub fork,
     and upstream takes rebase and squash merges only. (harvest 18; `CLAUDE.md` names the remotes)
+19. After `git switch -c`, check `git branch --show-current`, and push only as `git push -u origin
+    HEAD:refs/heads/<branch>`: a bare push once published a branch holding only `main`. (harvest 21)
+20. A value no source decides that someone outside would see (a default, a threshold, a metric or log
+    line) is the user's: derive a threshold from the feed or the grid and say from what, never tune a
+    constant on one rig. Read a decision's side effect before merging, and never widen it to a new
+    kind by precedent: ask. (harvest 22, 23; #554, #646, #654)
 
 ## Where the other rules live
 

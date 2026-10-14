@@ -54,8 +54,8 @@ _Avoid_: "takeover" (in prose), "switchover" (that is the live-to-slate fill, GE
 **Retired Configuration**:
 A Configuration a later one has handed over from, still within the window: its segments and init
 remain in the store and may still be listed, bounded at the handover restated on its *own* grid.
-DASH keeps it as a Period for one window; HLS keeps it one window only when its `d` equals its
-successor's and drops it at the handover otherwise, because an HLS media sequence number is a grid
+DASH keeps it as a Period for one window; the HLS media playlists keep it for one `hlsWindow` (at most
+the window) only when its `d` equals its successor's and drop it at the handover otherwise, because an HLS media sequence number is a grid
 position and one playlist cannot list two grids. It leaves the store one window after the handover.
 _Avoid_: "old" / "previous" / "expired" configuration, "stale" (the store's word for a namespace it
 sweeps)
@@ -84,8 +84,11 @@ _Avoid_: "interval", "configuration", "programme" (reserve for EPG entries)
 
 **Timing anchor**:
 The map from an interval's inbound media PTS onto the wall-clock grid, established when the interval
-starts and re-established after each outage — never moving `availabilityStartTime`. It is what turns a
-drifting, relative encoder feed into an absolute grid position. Its cross-node determinism is in
+starts and re-established only when it breaks (a corroborated timestamp discontinuity, or a late
+return) — never moving `availabilityStartTime`; an outage the encoder's timestamps run through keeps
+it. It is what turns a relative encoder feed into an absolute grid position. It does not follow a
+drifting encoder clock: the drift accumulates against the grid until the encoder's clock is fixed and
+the channel re-anchored (ADR-0008, 2026-10-12 addendum). Its cross-node determinism is in
 ADR-0002/0003.
 _Avoid_: "sync point", "start offset"
 

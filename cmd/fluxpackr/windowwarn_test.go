@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// These are #576. window is the one field a running channel takes live, so a
+// These are #576. window is the one sizing field a running channel takes live, so a
 // reapply that grows it past what segdirQuota can hold is an update with no
 // restart. The quota warning used to run only at startup, so the node that
 // needed it most — one an operator had just retuned — never printed it.

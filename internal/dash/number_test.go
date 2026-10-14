@@ -136,8 +136,9 @@ func TestA441kHzTrackIsDeclaredInThePackagersTimescale(t *testing.T) {
 	}
 }
 
-// TestTheAdvertisedDepthIsTheWindowTheCallerAsked: DASH's timeShiftBufferDepth and
-// the HLS sliding-window length are the same one operator knob.
+// TestTheAdvertisedDepthIsTheWindowTheCallerAsked: DASH's timeShiftBufferDepth is
+// the window the caller asked for, which is the channel's window, the depth the
+// node keeps; the HLS media playlists list hlsWindow of it (#1018).
 func TestTheAdvertisedDepthIsTheWindowTheCallerAsked(t *testing.T) {
 	at := renderEpoch.Add(10 * time.Minute)
 

@@ -15,7 +15,7 @@ DRAWN_AT origin/main and moves DRAWN_AT.
 import argparse, itertools, os, re, subprocess, sys
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "domain-diagrams.html")
-DRAWN_AT = "8a114dd"
+DRAWN_AT = "d9905c2"
 # CONTEXT.md entries, by the bolded name that opens each.
 TERMS = ("Wall-clock grid", "Configuration", "ChannelConfig", "Timing anchor", "Timing lock",
          "Interval", "Handover", "Retired Configuration", "Filler span", "Event", "Programme", "Door")
@@ -621,8 +621,10 @@ def main():
                   'derived at runtime from the stream.</p>'
                 + avoid("profile", "format", "version", "configuration (meaning ChannelConfig)")),
         section("anchor", "Timing anchor", "ADR-0002 · ADR-0003",
-                '<p>The map from an interval\'s inbound PTS to a grid position. It turns a relative, drifting '
-                'encoder clock into an absolute position, and it is set again after every outage.</p>'
+                '<p>The map from an interval\'s inbound PTS to a grid position. It turns a relative encoder clock '
+                'into an absolute position. It is set again only when it breaks: an outage the encoder\'s '
+                'timestamps run through keeps it. It does not follow a drifting clock: the drift accumulates '
+                'against the grid until the encoder\'s clock is fixed and the channel re-anchored.</p>'
                 + figure(fig_anchor(), 'The restarted encoder\'s PTS fell back to 900 000. '
                          'That break cannot be carried by the old anchor, so the second run gets its own. The grid '
                          'underneath does not move. Together with the configuration\'s grid parameters, the '

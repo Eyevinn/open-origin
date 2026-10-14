@@ -1178,8 +1178,9 @@ type sheetChannel struct {
 // sheetFixture writes sheets·3k grid positions of v720 on a grid of d, with a
 // sheet every 3k of them. Its k is timing.ThumbnailCadence's, the one #481's
 // stage writes by, so the origin is asserted to read by the same k and not by
-// a copy of O2. A non-zero window bounds the store's ring.
-func sheetFixture(t *testing.T, d time.Duration, sheets int64, window time.Duration) sheetChannel {
+// a copy of O2. A non-zero window bounds the store's ring. Each of extra is a
+// track beside v720, on v720's init, written at every position as v720 is.
+func sheetFixture(t *testing.T, d time.Duration, sheets int64, window time.Duration, extra ...api.TrackID) sheetChannel {
 	t.Helper()
 
 	options := store.Options{}
@@ -1206,11 +1207,11 @@ func sheetFixture(t *testing.T, d time.Duration, sheets int64, window time.Durat
 		Checkpoints: events,
 		Clock:       timing.NewScriptedClock(originEpoch),
 		Grid:        grid,
-		Tracks:      []api.TrackID{"v720", thumbsTrack},
-		Inits: []Init{
+		Tracks:      append([]api.TrackID{"v720", thumbsTrack}, extra...),
+		Inits: append([]Init{
 			{Ref: api.InitRef{Track: "v720", Version: 1, ParamSets: videoParamSets}, Data: []byte("video-init-bytes")},
 			{Ref: api.InitRef{Track: thumbsTrack, Version: 1, ParamSets: videoParamSets}},
-		},
+		}, extraInits(extra)...),
 		Classification: api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
 		Anchor:         api.TimingAnchor{PTS: 0, At: originEpoch},
 		Window:         max(window, 60*time.Second),
@@ -1236,7 +1237,9 @@ func sheetFixture(t *testing.T, d time.Duration, sheets int64, window time.Durat
 	channel := sheetChannel{segments: segments, events: events, span: preview.SheetTiles * k, k: k}
 	first := timing.SegmentAt(grid, originEpoch)
 	for seg := first; seg < first+sheets*channel.span; seg++ {
-		write("v720", seg, []byte(fmt.Sprintf("segment-%d-bytes", seg)))
+		for _, track := range append([]api.TrackID{"v720"}, extra...) {
+			write(track, seg, []byte(fmt.Sprintf("segment-%d-bytes", seg)))
+		}
 		if sheet := seg / channel.span; seg == timing.SheetPosition(grid, sheet) {
 			write(thumbsTrack, seg, sheetBytes(sheet))
 			channel.sheets = append(channel.sheets, sheet)
@@ -1259,6 +1262,18 @@ func sheetFixture(t *testing.T, d time.Duration, sheets int64, window time.Durat
 		t.Fatalf("NewOrigin: %v", err)
 	}
 	return channel
+}
+
+// extraInits is an init on v720's parameter sets for each track.
+func extraInits(tracks []api.TrackID) []Init {
+	inits := make([]Init, 0, len(tracks))
+	for _, track := range tracks {
+		inits = append(inits, Init{
+			Ref:  api.InitRef{Track: track, Version: 1, ParamSets: videoParamSets},
+			Data: []byte(string(track) + "-init-bytes"),
+		})
+	}
+	return inits
 }
 
 // sheetBytes is what the fixture stores as sheet s: a JPEG's SOI marker and
@@ -1596,4 +1611,95 @@ func TestASheetIsCountedUnderItsOwnKind(t *testing.T) {
 	if want := map[string]float64{"image 200": 1, "init 404": 1}; !maps.Equal(counted, want) {
 		t.Errorf("fluxpackr_delivery_requests_total by kind and code = %v, want %v", counted, want)
 	}
+}
+
+// TestTheHLSWindowCapsTheMediaAndIFramePlaylistsOnly is #1018: hlsWindow is how
+// much of the window the HLS media and I-frame playlists list, while DASH's
+// timeShiftBufferDepth and the image playlist keep the whole window, and a
+// segment older than the cap but inside the window is still served by its URL.
+// The fixture writes four sheets' worth of positions, all inside the window, so
+// an uncapped playlist lists four times what the cap allows.
+func TestTheHLSWindowCapsTheMediaAndIFramePlaylistsOnly(t *testing.T) {
+	const d = 2 * time.Second
+	iframes := api.TrackID("v720" + iframe.Suffix)
+	channel := sheetFixture(t, d, 4, 0, iframes)
+	first := channel.through - int64(len(channel.sheets))*channel.span
+	window := time.Duration(channel.through-first) * d
+	capped := window / 4
+
+	origin, err := NewOrigin(OriginOptions{
+		Store:     channel.segments,
+		Timeline:  channel.events,
+		Clock:     timing.NewScriptedClock(originEpoch.Add(window)),
+		Window:    func(api.ChannelID) time.Duration { return window },
+		HLSWindow: func(api.ChannelID) time.Duration { return capped },
+	})
+	if err != nil {
+		t.Fatalf("NewOrigin: %v", err)
+	}
+
+	// The cap is whole segments between the view instant less hlsWindow and
+	// the watermark, so it lists at most hlsWindow/d of them, and the oldest
+	// position the window holds is not among them.
+	most := int(capped / d)
+	for _, track := range []api.TrackID{"v720", iframes} {
+		listed := listedHLSSegments(t, origin, "/channels/ch-a/hls/"+string(track)+".m3u8")
+		if len(listed) == 0 || len(listed) > most {
+			t.Errorf("%s.m3u8 lists %d segments, want 1 to %d: hlsWindow %s of %s on a %s grid",
+				track, len(listed), most, capped, window, d)
+		}
+		if slices.Contains(listed, first) {
+			t.Errorf("%s.m3u8 lists position %d, %s before the view instant, past hlsWindow %s",
+				track, first, window, capped)
+		}
+	}
+	if body, response := get(t, origin, "/channels/ch-a/hls/index.m3u8"); response.Code != http.StatusOK ||
+		!strings.Contains(string(body), "v720.m3u8") {
+		t.Errorf("GET index.m3u8 = %d, want 200 naming v720.m3u8:\n%s", response.Code, body)
+	}
+
+	// The image playlist is not capped: a sheet spans 3k positions, as long as
+	// the cap here, so a capped one would hold one sheet or none.
+	thumbs := "/channels/ch-a/hls/" + string(thumbsTrack) + ".m3u8"
+	if sheets := listedHLSSheets(t, origin, thumbs); !slices.Equal(sheets, channel.sheets) {
+		t.Errorf("the image playlist lists sheets %v, want every one the window holds, %v", sheets, channel.sheets)
+	}
+
+	mpd, response := get(t, origin, "/channels/ch-a/dash/manifest.mpd")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET manifest.mpd = %d: %s", response.Code, mpd)
+	}
+	if depth := advertisedDepth(t, string(mpd)); depth != window {
+		t.Errorf("timeShiftBufferDepth = %s, want the window %s: hlsWindow is HLS's alone", depth, window)
+	}
+
+	// Past the cap but inside the window: the node keeps it, and a segment is
+	// served by URL with no window consulted.
+	oldest := "/channels/ch-a/1/v720/" + decimal(first) + ".m4s"
+	if body, response := get(t, origin, oldest); response.Code != http.StatusOK ||
+		string(body) != fmt.Sprintf("segment-%d-bytes", first) {
+		t.Errorf("GET %s = %d %q, want 200 with the stored bytes", oldest, response.Code, body)
+	}
+}
+
+// listedHLSSegments is the positions a media playlist names, oldest first.
+func listedHLSSegments(t *testing.T, origin *Origin, path string) []int64 {
+	t.Helper()
+	body, response := get(t, origin, path)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s = %d: %s", path, response.Code, body)
+	}
+	var positions []int64
+	for line := range strings.Lines(string(body)) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "#") || !strings.HasSuffix(line, ".m4s") {
+			continue
+		}
+		var position int64
+		if _, err := fmt.Sscan(line[strings.LastIndex(line, "/")+1:len(line)-len(".m4s")], &position); err != nil {
+			t.Fatalf("%s lists %q, which names no position", path, line)
+		}
+		positions = append(positions, position)
+	}
+	return positions
 }

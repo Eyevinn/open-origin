@@ -858,8 +858,8 @@ func controlReconcile(
 // "channels reconciled" line however the generation arrived.
 //
 // It is also where a generation is checked against the window it has to hold,
-// for the same reason: window is the one field a running channel takes live
-// (config.LiveFields), so a reapply that grows it, or adds a channel to a node
+// for the same reason: window is the one sizing field a running channel takes
+// live (config.LiveFields), so a reapply that grows it, or adds a channel to a node
 // whose quota is node-wide, is an update with no restart, and the startup check
 // alone would never see it (#576). The warning carries generation, which is the
 // one the caller just swapped in, so an operator can tell which edit caused it.
@@ -2901,13 +2901,14 @@ func newOrigin(segments api.SegmentStore, events output.ChannelTimeline, clock t
 	logger *slog.Logger) (*output.Origin, error) {
 
 	return output.NewOrigin(output.OriginOptions{
-		Store:    segments,
-		Timeline: events,
-		Clock:    clock,
-		Window:   channelWindow(configs),
-		Slate:    channelSlate(configs, slates),
-		Metrics:  metrics,
-		Logger:   logger,
+		Store:     segments,
+		Timeline:  events,
+		Clock:     clock,
+		Window:    channelWindow(configs),
+		HLSWindow: channelHLSWindow(configs),
+		Slate:     channelSlate(configs, slates),
+		Metrics:   metrics,
+		Logger:    logger,
 	})
 }
 
@@ -2951,6 +2952,16 @@ func channelWindow(configs *config.Store) func(api.ChannelID) time.Duration {
 	return func(id api.ChannelID) time.Duration {
 		cfg, _ := configs.Current()
 		return cfg.Channels[id].Window.Duration()
+	}
+}
+
+// channelHLSWindow resolves how much of a channel's window its HLS media
+// playlists list (#1018), from the live snapshot per request for
+// channelWindow's reason: hlsWindow is a live field too (config.LiveFields).
+func channelHLSWindow(configs *config.Store) func(api.ChannelID) time.Duration {
+	return func(id api.ChannelID) time.Duration {
+		cfg, _ := configs.Current()
+		return cfg.Channels[id].EffectiveHLSWindow()
 	}
 }
 

@@ -22,7 +22,9 @@ import (
 // happily serves.
 //
 // HLS has the tag for it. EXT-X-MAP applies to the segments that follow it until
-// the next one, so two Configurations in one document is what that tag is for;
+// the next one, so two Configurations in one document is what that tag is for
+// (an I-frames-only playlist also restates it after every discontinuity, a
+// re-anchor's included: RFC 8216 §4.3.2.5, media.go);
 // EXT-X-DISCONTINUITY says the media-time bookkeeping resets at the boundary; and
 // EXT-X-DISCONTINUITY-SEQUENCE keeps a client's discontinuity count stable as the
 // window slides past one.

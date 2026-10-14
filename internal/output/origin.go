@@ -186,6 +186,14 @@ type OriginOptions struct {
 	// declare, and its manifests answer 404 (#665).
 	Window func(api.ChannelID) time.Duration
 
+	// HLSWindow resolves how much of the window a channel's HLS media and
+	// I-frame playlists list, and the multivariant playlist's view of them
+	// (#1018). Nil, or an answer of zero, means the whole window. The origin
+	// takes the shorter of the two, so it never lists past what the node keeps.
+	// DASH's documents and a thumbnail track's image playlist keep the window: a
+	// sheet spans about 30 s, so a shorter image playlist would hold one or none.
+	HLSWindow func(api.ChannelID) time.Duration
+
 	// Slate resolves a channel's filler source: the generator a past filler
 	// span is regenerated with, and the chunk cadence it was packaged at
 	// (filler.go). Nil, or a nil generator, means this node regenerates
@@ -221,6 +229,7 @@ type Origin struct {
 	timeline ChannelTimeline
 	clk      timing.Scheduler
 	window   func(api.ChannelID) time.Duration
+	hls      func(api.ChannelID) time.Duration
 	slate    func(api.ChannelID) SlateSource
 	logger   *slog.Logger
 	metrics  *monitor.Metrics
@@ -280,6 +289,7 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 		timeline:   o.Timeline,
 		clk:        o.Clock,
 		window:     o.Window,
+		hls:        o.HLSWindow,
 		slate:      o.Slate,
 		logger:     logger,
 		metrics:    o.Metrics,
@@ -728,7 +738,7 @@ func (o *Origin) projectedInput(
 	if window <= 0 {
 		return api.ManifestInput{}, api.TimingLock{}, fmt.Errorf("output: %s: %w", channel, errNotDeclared)
 	}
-	from := now.Add(-window)
+	from := now.Add(-o.listedFor(channel, protocol, track, window))
 
 	// The query runs from the window's start rather than from the epoch, but with
 	// no upper bound: an event that opened the Configuration in force may predate
@@ -831,6 +841,31 @@ func (o *Origin) windowFor(channel api.ChannelID) time.Duration {
 		return defaultWindow
 	}
 	return o.window(channel)
+}
+
+// listedFor is how far back from the view instant the document for protocol
+// and track lists: the channel's HLS window for the HLS media and I-frame
+// playlists and the multivariant playlist that names them, and the whole
+// window for everything else (#1018). The multivariant playlist takes the
+// media playlists' span because it advertises a rendition only while that
+// rendition's playlist lists a segment (internal/hls's lists), and a ladder
+// judged on a longer span than the playlists it names would disagree with
+// them. The cap is the origin choosing Window.From per document, so
+// api.ManifestInput carries no second window and every renderer stays a pure
+// function of its input (ARC-4). Segments are served by URL with no window
+// check, so one older than the cap but inside the window is still a 200.
+func (o *Origin) listedFor(
+	channel api.ChannelID, protocol api.Protocol, track api.TrackID, window time.Duration,
+) time.Duration {
+	_, kind := iframe.ParentOf(track)
+	capped := protocol == api.ProtocolHLS || protocol == protocolHLSMedia && kind != iframe.KindThumbnail
+	if !capped || o.hls == nil {
+		return window
+	}
+	if hls := o.hls(channel); hls > 0 {
+		return min(hls, window)
+	}
+	return window
 }
 
 // serveInit serves a track's init segment.

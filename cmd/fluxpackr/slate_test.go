@@ -121,7 +121,9 @@ func TestTheOriginRegeneratesWithTheChannelsOwnGenerator(t *testing.T) {
 // Ten minutes into the span, so neither clamp binds: the Configuration's
 // handover is eight minutes behind the window's back edge, and a store with no
 // retention claims no floor. What is left is the window alone — a depth of
-// PT2M, and sixty two-second positions in the media playlist.
+// PT2M — and the media playlist's own share of it (#1018): the file writes no
+// hlsWindow, so config.DefaultHLSWindowSegments two-second positions, read
+// through the same live snapshot as the window.
 func TestTheAdvertisedWindowIsTheChannelsOwn(t *testing.T) {
 	now := spanEpoch.Add(10 * time.Minute)
 	origin, err := newOrigin(store.NewMemory(store.Options{}), fillerSpanOn(t),
@@ -136,8 +138,9 @@ func TestTheAdvertisedWindowIsTheChannelsOwn(t *testing.T) {
 		t.Errorf("the MPD does not advertise the file's window as %s:\n%s", want, mpd)
 	}
 	playlist, _ := get(t, origin, "/channels/"+string(slateChannel)+"/hls/v720.m3u8"+nowMS)
-	if got := bytes.Count(playlist, []byte("#EXTINF")); got != 60 {
-		t.Errorf("the media playlist lists %d positions, want the 60 a 2m window holds:\n%s", got, playlist)
+	if got := bytes.Count(playlist, []byte("#EXTINF")); got != config.DefaultHLSWindowSegments {
+		t.Errorf("the media playlist lists %d positions, want the default hlsWindow's %d of the 2m window:\n%s",
+			got, config.DefaultHLSWindowSegments, playlist)
 	}
 }
 

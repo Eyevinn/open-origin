@@ -124,6 +124,7 @@ channels: {
 		segmentDuration: "4s"
 		chunkDuration:   "1s"
 		window:          "5m"
+		hlsWindow:       "1m"
 		startPolicy:     "degraded"
 		anchorSource:    "arrival-time"
 		filler: {

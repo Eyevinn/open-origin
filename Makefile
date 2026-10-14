@@ -187,12 +187,12 @@ PKG ?= ./...
 RUN ?=
 GO_TEST_RUN = $(if $(RUN),-run '$(RUN)',)
 
-.PHONY: check build test golden race cover vet-tags conventions doc-refs prbody-check conformance-verdict-check tsfeed-check alerts-test handover-facts lint vulncheck api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
+.PHONY: check build test golden race cover vet-tags conventions doc-refs prbody-check conformance-verdict-check tsfeed-check fieldtrial-check alerts-test handover-facts lint vulncheck api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
 
 ## check: build, test, lint, the tagged-file type check, the two pkg/api gates,
 ## the convention greps, the doc-reference check, the PR-body and
 ## conformance-verdict tests and the alert-rule tests — the one command CI runs
-check: build test lint vet-tags api-deps api-freeze silence-check conventions doc-refs prbody-check conformance-verdict-check tsfeed-check alerts-test
+check: build test lint vet-tags api-deps api-freeze silence-check conventions doc-refs prbody-check conformance-verdict-check tsfeed-check fieldtrial-check alerts-test
 
 ## build: the single static pure-Go binary. Version identity comes from
 ## runtime/debug.ReadBuildInfo inside the binary, so nothing is stamped here.
@@ -520,6 +520,10 @@ conformance-verdict-check:
 ## tsfeed-check: duration scaling and RTP framing/loss/reorder state, stdlib only.
 tsfeed-check:
 	python3 -m unittest discover -s hack/tsfeed -p 'test_*.py'
+
+## fieldtrial-check: the #475 field-trial rig (relay loop, sampler, portal server and freeze), stdlib only.
+fieldtrial-check:
+	python3 -m unittest discover -s hack/fieldtrial -p 'test_*.py'
 
 ## alerts-test: evaluate deploy/alerts.yaml against the cases in
 ## deploy/alerts_test.yaml with promtool (#394). internal/monitor/alerts_test.go

@@ -191,7 +191,7 @@ func Load(sources ...Source) (*Config, error) {
 		return nil, fmt.Errorf("config: decoding a validated document: %w", err)
 	}
 
-	if err := checkDurations(cfg); err != nil {
+	if err := checkDurations(cfg, unified); err != nil {
 		return nil, err
 	}
 	if err := checkListeners(cfg); err != nil {
@@ -862,7 +862,7 @@ func trimRoot(p []string) []string {
 // connection deadlines, not net/http's (#285). The SRT door's idleTimeout is
 // here, because gosrt arms it as a timer with no check and a zero drops every
 // connection at once; the rest are bounded in checkIngestDoors.
-func checkDurations(cfg *Config) error {
+func checkDurations(cfg *Config, document cue.Value) error {
 	type bound struct {
 		path string
 		d    Duration
@@ -895,13 +895,20 @@ func checkDurations(cfg *Config) error {
 	if door := cfg.Listeners.CMAFIngest; door != nil {
 		bounds = append(bounds, bound{"listeners.cmafIngest.readHeaderTimeout", door.ReadHeaderTimeout})
 	}
-	perChannel := func(prefix string, channel ChannelConfig) {
+	perChannel := func(prefix string, at cue.Path, channel ChannelConfig) {
 		bounds = append(bounds,
 			bound{prefix + "heartbeatInterval", channel.HeartbeatInterval},
 			bound{prefix + "segmentDuration", channel.SegmentDuration},
 			bound{prefix + "chunkDuration", channel.ChunkDuration},
 			bound{prefix + "window", channel.Window},
 		)
+		// hlsWindow is optional (#1018): absent, it is derived, and a value
+		// written is bounded like window. The decoded field cannot tell a
+		// written "0s" from an absent one, so presence is read off the unified
+		// document, as checkListenerLatencies reads it.
+		if channel.HLSWindow != 0 || document.LookupPath(cue.MakePath(append(at.Selectors(), cue.Str("hlsWindow"))...)).Exists() {
+			bounds = append(bounds, bound{prefix + "hlsWindow", channel.HLSWindow})
+		}
 		// filler.lossTimeout is bounded here too, but only once the field it is
 		// derived from is sound: its default is twice segmentDuration, so a zero
 		// grid makes it zero as well, and reporting both would tell an operator
@@ -921,14 +928,14 @@ func checkDurations(cfg *Config) error {
 		}
 	}
 	for _, id := range cfg.ChannelIDs() {
-		perChannel("channels."+string(id)+".", cfg.Channels[id])
+		perChannel("channels."+string(id)+".", cue.MakePath(cue.Str("channels"), cue.Str(string(id))), cfg.Channels[id])
 	}
 	// Templates are bounded too, used or not: a template is a document an
 	// operator will build a channel from later, and it validated as a
 	// #ChannelTemplate — accepting a zero in it now would move this failure to
 	// the day the first channel names it.
 	for _, name := range slices.Sorted(maps.Keys(cfg.Templates)) {
-		perChannel("templates."+name+".", cfg.Templates[name])
+		perChannel("templates."+name+".", cue.MakePath(cue.Str("templates"), cue.Str(name)), cfg.Templates[name])
 	}
 
 	out := &Error{}
@@ -1583,23 +1590,43 @@ func checkChannels(cfg *Config) error {
 		}
 		// RFC 8216 §6.2.2: a server MUST NOT remove a segment from a live
 		// playlist if that leaves it shorter than three target durations, and
-		// the window is what the HLS sliding window drops segments at (#514).
+		// the window is what an HLS playlist with no shorter hlsWindow drops segments at (#514).
 		// See timing.MinimumWindow for the bound (#523, #607, #662). A d below the floor
 		// above is refused already, and one mistake earns one message.
+		//
+		// hlsWindow is what the HLS media playlist lists when it is written
+		// (#1018), so it takes the same bound, and it lists no more than the
+		// node keeps, so it is refused above window too. Unset, it is derived
+		// (ChannelConfig.EffectiveHLSWindow) and clears the bound by itself.
 		if d := time.Duration(channel.SegmentDuration); d >= minSegmentDuration {
-			if least := timing.MinimumWindow(d); time.Duration(channel.Window) < least {
+			least := timing.MinimumWindow(d)
+			short := func(field, noun string, got Duration) {
 				out.Fields = append(out.Fields, FieldError{
-					Path: prefix + "window",
+					Path: prefix + field,
 					Msg: fmt.Sprintf("must be at least %s, got %s: a live HLS playlist must not be left "+
 						"shorter than three target durations (RFC 8216 §6.2.2), here 3 × %s, and it "+
-						"lists whole segments, so at every instant the window must hold the %d "+
+						"lists whole segments, so at every instant %s must hold the %d "+
 						"segments of %s that span them, plus the %d the newest listed segment may "+
 						"trail the clock by while the packager waits for it; the target duration is "+
 						"segmentDuration rounded to the nearest second, as EXT-X-TARGETDURATION states it",
-						least, channel.Window, timing.TargetDuration(d), int64(least/d)-timing.DeadlineGraceSegments,
+						least, got, timing.TargetDuration(d), noun, int64(least/d)-timing.DeadlineGraceSegments,
 						channel.SegmentDuration, timing.DeadlineGraceSegments),
 				})
 			}
+			if time.Duration(channel.Window) < least {
+				short("window", "the window", channel.Window)
+			}
+			if hls := time.Duration(channel.HLSWindow); hls > 0 && hls < least {
+				short("hlsWindow", "hlsWindow", channel.HLSWindow)
+			}
+		}
+		if channel.HLSWindow > channel.Window {
+			out.Fields = append(out.Fields, FieldError{
+				Path: prefix + "hlsWindow",
+				Msg: fmt.Sprintf("must not be longer than window, got %s against %s: window is "+
+					"the depth the node keeps, and a playlist must not list a segment it no longer holds",
+					channel.HLSWindow, channel.Window),
+			})
 		}
 		out.Fields = append(out.Fields, checkGrid(channel, prefix)...)
 		out.Fields = append(out.Fields, checkFiller(channel.Filler, prefix)...)

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"cuelang.org/go/cue/ast"
 	"cuelang.org/go/cue/literal"
@@ -58,9 +59,13 @@ type ChannelConfig struct {
 	// ChunkDuration is the CMAF chunk target, delivery-only (PKG-2).
 	ChunkDuration Duration `json:"chunkDuration"`
 
-	// Window is the live window the manifests advertise, and the number that
-	// sizes the ring behind it.
+	// Window is the depth the node keeps and the most any manifest advertises:
+	// DASH's timeShiftBufferDepth, and the number that sizes the ring behind it.
 	Window Duration `json:"window"`
+
+	// HLSWindow is how much of Window the HLS media and I-frame playlists list,
+	// or zero for the default EffectiveHLSWindow derives (#1018).
+	HLSWindow Duration `json:"hlsWindow,omitempty"`
 
 	// Thumbnails opts the channel into PKG-12's tiled-JPEG image track
 	// (ADR-0010). False is the default and the ordinary case.
@@ -534,11 +539,12 @@ func (c ChannelConfig) Hash() string {
 // is the update case: nothing is torn down, and the channel's own record picks
 // up the new snapshot.
 //
-// LiveFields is the whole difference and it is one field today — window. A field
-// belongs there only if every consumer resolves it from config.Store per use;
-// window qualifies because both of its consumers do (internal/output's
-// channelWindow per request, internal/store's Retention per sweep) and it is
-// the knob Phase 5 exists to make turnable.
+// LiveFields is the whole difference and it is two fields today — window and
+// hlsWindow. A field belongs there only if every consumer resolves it from
+// config.Store per use; window qualifies because both of its consumers do
+// (internal/output's channelWindow per request, internal/store's Retention per
+// sweep) and it is the knob Phase 5 exists to make turnable, and hlsWindow
+// because its one consumer, internal/output's HLS window lookup, does too.
 //
 // **The name is not MediaHash**, which is what the structure outline asked for,
 // and the rename is the point rather than a preference. The question this
@@ -556,11 +562,29 @@ func (c ChannelConfig) RestartHash() string {
 	return c.hash(false)
 }
 
+// DefaultHLSWindowSegments is the number of segments an HLS media playlist lists
+// when hlsWindow is unset: the user's decision on #1018 (2026-10-14), in the
+// shape of MediaLive's "Num segments" beside "Keep segments".
+const DefaultHLSWindowSegments = 15
+
+// EffectiveHLSWindow is the span the HLS media and I-frame playlists list:
+// HLSWindow when set, otherwise DefaultHLSWindowSegments × SegmentDuration,
+// clamped to Window either way, since no manifest lists more than the node
+// keeps. The loader refuses an explicit value above Window, so the clamp only
+// ever shortens the default.
+func (c ChannelConfig) EffectiveHLSWindow() time.Duration {
+	hls := time.Duration(c.HLSWindow)
+	if hls <= 0 {
+		hls = DefaultHLSWindowSegments * time.Duration(c.SegmentDuration)
+	}
+	return min(hls, time.Duration(c.Window))
+}
+
 // LiveFields names the ChannelConfig fields a running channel re-reads from the
 // live snapshot, in the JSON spelling an operator sees. It is exported so the
 // test that pins RestartHash against Hash can state the difference as data
 // rather than as a second copy of the list.
-func LiveFields() []string { return []string{"window"} }
+func LiveFields() []string { return []string{"window", "hlsWindow"} }
 
 func (c ChannelConfig) hash(includeLive bool) string {
 	digest := sha256.New()
@@ -573,6 +597,11 @@ func (c ChannelConfig) hash(includeLive bool) string {
 	_, _ = fmt.Fprintf(digest, "frameRate=%s\n", c.FrameRate)
 	if includeLive {
 		_, _ = fmt.Fprintf(digest, "window=%s\n", c.Window)
+		// Folded only when set, as thumbnails is below, so a channel that does
+		// not write it keeps the hash it had before the field existed.
+		if c.HLSWindow != 0 {
+			_, _ = fmt.Fprintf(digest, "hlsWindow=%s\n", c.HLSWindow)
+		}
 	}
 	_, _ = fmt.Fprintf(digest, "startPolicy=%s\n", c.StartPolicy)
 	_, _ = fmt.Fprintf(digest, "anchorSource=%s\n", c.AnchorSource)

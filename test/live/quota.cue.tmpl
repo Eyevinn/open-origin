@@ -16,4 +16,7 @@ channels: ladder: {
 	segmentDuration: "2s"
 	chunkDuration: "500ms"
 	window: "60s"
+	// The lane reads the depth the node keeps off the HLS playlist, so the
+	// playlist lists the whole window rather than the default fifteen segments.
+	hlsWindow: window
 }

@@ -160,8 +160,8 @@ type Channel struct {
 	pipelineEnded bool
 
 	// inputs is outside the mutex because it never changes: an edit to a
-	// channel's inputs is restart-affecting (config.LiveFields is window
-	// alone), so it arrives as a channel rebuilt through installChannel and
+	// channel's inputs is restart-affecting (config.LiveFields is window and
+	// hlsWindow), so it arrives as a channel rebuilt through installChannel and
 	// never through Update.
 	inputs []InputDescription
 

@@ -257,3 +257,81 @@ func TestAnIFramePlaylistNamesItsOwnInit(t *testing.T) {
 			"need and which the origin does not honour:\n%s", body)
 	}
 }
+
+// TestAnIFramePlaylistRestatesItsInitAfterADiscontinuity. EXT-X-MAP holds until
+// the next one in an ordinary media playlist, but RFC 8216 §4.3.2.5 asks an
+// I-frames-only playlist to supply it again on the first segment after each
+// EXT-X-DISCONTINUITY whose resource does not begin with the init — and these
+// segments never do (internal/iframe). mediastreamvalidator holds it as a MUST
+// (#1025). A re-anchor keeps the Configuration, so the init restated is the same
+// one, and the parent's playlist still states it once: there a MAP is a
+// Configuration. A break whose first segment is a gap is still that segment, and
+// so is a break the window has slid onto.
+func TestAnIFramePlaylistRestatesItsInitAfterADiscontinuity(t *testing.T) {
+	reanchoredAt := func(in api.ManifestInput, at time.Time) api.ManifestInput {
+		in.Events = append(in.Events, api.IntervalOpened{
+			ConfigID:   7,
+			IntervalID: 2,
+			Anchor:     api.TimingAnchor{PTS: 0, At: at},
+			Opened:     at,
+		})
+		return in
+	}
+	const iframeMap = `#EXT-X-MAP:URI="../7/v720-iframe/init-1.mp4"`
+
+	for name, build := range map[string]func(track api.TrackID) api.ManifestInput{
+		"re-anchor": func(track api.TrackID) api.ManifestInput {
+			return reanchoredAt(oneTrack(viewInstant6s, track), renderEpoch.Add(4*time.Second))
+		},
+		"re-anchor onto a gap": func(track api.TrackID) api.ManifestInput {
+			in := reanchoredAt(oneTrack(viewInstant6s, track), renderEpoch.Add(4*time.Second))
+			in.Events = append(in.Events, api.SegmentsMissing{
+				ConfigID: 7, Track: "v720",
+				From: firstSegment + 2, To: firstSegment + 3,
+				Detected: renderEpoch.Add(6 * time.Second),
+			})
+			return in
+		},
+		"a window that starts on the break": func(track api.TrackID) api.ManifestInput {
+			at := renderEpoch.Add(10 * time.Second)
+			in := oneTrack(at, track)
+			in.Window = api.Window{From: at.Add(-4 * time.Second)}
+			return reanchoredAt(in, at.Add(-4*time.Second))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := mustRender(t, build("v720-iframe"))
+
+			if got, want := strings.Count(body, "#EXT-X-DISCONTINUITY\n"), 1; got != want {
+				t.Fatalf("the I-frame playlist carries %d discontinuity tags, want %d:\n%s",
+					got, want, body)
+			}
+			if got, want := strings.Count(body, iframeMap+"\n"), 2; got != want {
+				t.Errorf("the I-frame playlist states its init %d times, want %d "+
+					"(at its head and after the discontinuity):\n%s", got, want, body)
+			}
+			lines := strings.Split(body, "\n")
+			for i, line := range lines {
+				if line != "#EXT-X-DISCONTINUITY" {
+					continue
+				}
+				restated := false
+				for _, tag := range lines[i+1:] {
+					if strings.HasPrefix(tag, "#EXTINF:") {
+						break
+					}
+					restated = restated || tag == iframeMap
+				}
+				if !restated {
+					t.Errorf("the segment after the discontinuity carries no EXT-X-MAP:\n%s", body)
+				}
+			}
+
+			parent := mustRender(t, build("v720"))
+			if got, want := strings.Count(parent, "#EXT-X-MAP:"), 1; got != want {
+				t.Errorf("the parent's playlist states %d inits for one Configuration, want %d:\n%s",
+					got, want, parent)
+			}
+		})
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 )
 
@@ -109,6 +110,27 @@ func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 		observation := fmt.Sprintf("status=%d discontinuities=%d\n%s", status, strings.Count(string(body), "#EXT-X-DISCONTINUITY\n"), body)
 		return err == nil && status == 200 && strings.Count(string(body), "#EXT-X-DISCONTINUITY\n") == 1, observation, err
 	})
+	// RFC 8216 section 4.3.2.5: an I-frames-only playlist states EXT-X-MAP on the
+	// first segment after each discontinuity (#1028). A WaitFor, as the sibling
+	// above, because the I-frame track may close a position after its rendition.
+	h.WaitFor(20*time.Second, "I-frame playlist restating EXT-X-MAP after the discontinuity", func() (bool, string, error) {
+		body, status, err := h.get(h.public, h.publicBase+"/channels/ladder/hls/v1080-iframe.m3u8")
+		lines := strings.Split(string(body), "\n")
+		restated := false
+		for i, line := range lines {
+			if line != "#EXT-X-DISCONTINUITY" {
+				continue
+			}
+			for _, next := range lines[i+1:] {
+				if strings.HasPrefix(next, "#EXTINF:") {
+					break
+				}
+				restated = restated || strings.HasPrefix(next, "#EXT-X-MAP:")
+			}
+		}
+		observation := fmt.Sprintf("status=%d restated=%t\n%s", status, restated, body)
+		return err == nil && status == 200 && strings.Count(string(body), "#EXT-X-DISCONTINUITY\n") == 1 && restated, observation, err
+	})
 	h.WaitFor(20*time.Second, "DASH projection remains addressable after re-anchor", func() (bool, string, error) {
 		body, status, err := h.get(h.public, h.publicBase+"/channels/ladder/dash/manifest.mpd")
 		return err == nil && status == 200 && strings.Contains(string(body), "<Period"), fmt.Sprintf("status=%d\n%s", status, body), err
@@ -201,12 +223,15 @@ func advertisedDepth(t *testing.T, document []byte) time.Duration {
 
 var advertisedDepthAttribute = regexp.MustCompile(`timeShiftBufferDepth="PT(?:(\d+)M)?(?:([0-9]+(?:\.[0-9]+)?)S)?"`)
 
-// requireOneAdvertisedWindow is #39's claim, measured: the MPD's depth and the
-// media playlist's oldest position have to describe the same window, from the
-// same segment set, at the same moment. Before the clamp they differed by a
-// whole configured window after a restart — the MPD went on offering a minute
-// the playlist had never listed — so the tolerance below has thirty positions of
-// room to be wrong in and needs two.
+// requireOneAdvertisedWindow is #39's claim, measured, as #1018 restates it:
+// the MPD's depth and the media playlist's oldest position describe one
+// segment set at one moment, and the playlist lists the shorter of that depth
+// and the channel's hlsWindow. DASH lists the window the node keeps and HLS
+// lists hlsWindow of it, so where the two differ the playlist starts later by
+// exactly the difference. Before the clamp they differed by a whole configured
+// window after a restart — the MPD went on offering a minute the playlist had
+// never listed — so the tolerance below has many positions of room to be wrong
+// in and needs two.
 //
 // Two positions of slack, because the two documents are two requests: the depth
 // is a duration measured at the MPD's publishTime and the playlist's oldest is
@@ -222,15 +247,37 @@ func requireOneAdvertisedWindow(t *testing.T, h *Harness, label string) {
 	}
 
 	depth := advertisedDepth(t, document)
-	positions := int64((depth + ladderSegmentDuration - 1) / ladderSegmentDuration)
+	hls := scenarioHLSWindow(t, h)
+	positions := int64((min(depth, hls) + ladderSegmentDuration - 1) / ladderSegmentDuration)
 	edge := listed[len(listed)-1].Number
 	reach := edge + 1 - positions
 	if drift := listed[0].Number - reach; drift < -2 || drift > 2 {
-		t.Errorf("%s: the MPD advertises %v of depth, which reaches back to position %d, and the "+
-			"media playlist starts at %d — %d positions apart. The two documents describe one "+
-			"segment set and must not disagree about how far back a client may seek (#39)\n%s\n%s",
-			label, depth, reach, listed[0].Number, drift, document, playlist)
+		t.Errorf("%s: the MPD advertises %v of depth and the channel's hlsWindow is %v, so the media "+
+			"playlist reaches back to position %d, and it starts at %d — %d positions apart. The two "+
+			"documents describe one segment set, and the playlist lists the shorter of the two "+
+			"(#39, #1018)\n%s\n%s",
+			label, depth, hls, reach, listed[0].Number, drift, document, playlist)
 	}
+}
+
+// scenarioHLSWindow is how much of the window the scenario's HLS media playlist
+// lists, read off the document the node was started with and worked out here
+// from #1018's decision rather than by the product's own function, so the
+// assertion is a statement about the published numbers: hlsWindow when the
+// scenario writes it, otherwise config.DefaultHLSWindowSegments segments, and
+// never more than the window.
+func scenarioHLSWindow(t *testing.T, h *Harness) time.Duration {
+	t.Helper()
+	cfg, err := config.Load(config.FromFile(h.configPath))
+	if err != nil {
+		t.Fatalf("loading the scenario's own document %s: %v", h.configPath, err)
+	}
+	ladder := cfg.Channels["ladder"]
+	hls := ladder.HLSWindow.Duration()
+	if hls == 0 {
+		hls = config.DefaultHLSWindowSegments * ladder.SegmentDuration.Duration()
+	}
+	return min(hls, ladder.Window.Duration())
 }
 
 // gridPositionAt is TIME-1's arithmetic and nothing else: the grid counts from

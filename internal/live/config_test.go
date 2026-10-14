@@ -172,6 +172,20 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 		if ladder.Window.String() != "1m0s" || int64(cfg.Node.SegDirQuota)*8 >= int64(ladder.Inputs["hi"].Tracks[0].Bandwidth)*60 {
 			t.Fatalf("quota must be deliberately below the 60-second video window: quota=%d window=%s", cfg.Node.SegDirQuota, ladder.Window)
 		}
+		// The quota lane reads the depth the node keeps off the HLS playlist,
+		// so the playlist has to list the whole window (#1018).
+		if ladder.EffectiveHLSWindow() != ladder.Window.Duration() {
+			t.Fatalf("quota hlsWindow lists %s of the %s window; the lane measures the kept depth "+
+				"through the playlist, so it has to list all of it", ladder.EffectiveHLSWindow(), ladder.Window)
+		}
+	case "thumbnails.cue.tmpl", "thumbnails-damaged.cue.tmpl":
+		// The lanes rebuild a sheet from the tile positions the tile track's
+		// playlist lists, and a sheet spans as long as the default hlsWindow,
+		// so the playlist has to list the whole window (#1018).
+		if ladder.EffectiveHLSWindow() != ladder.Window.Duration() {
+			t.Fatalf("%s hlsWindow lists %s of the %s window; the lanes read a whole sheet's "+
+				"tiles off the playlist", name, ladder.EffectiveHLSWindow(), ladder.Window)
+		}
 	case "reconfigure.cue.tmpl":
 		if len(ladder.Inputs) != 3 {
 			t.Fatalf("reconfigure inputs = %d, want three-rendition ladder", len(ladder.Inputs))

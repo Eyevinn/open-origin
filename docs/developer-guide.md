@@ -243,12 +243,12 @@ Four things the HEVC backend hit, worth knowing before the next one is written:
 is hermetic but for one target and one first run: build, `go test ./...`, `go vet` + pinned
 `golangci-lint`, the two `pkg/api` gates, `internal/slate`'s silence-frame check (`silence-check`),
 the convention greps (`conventions`, which include a row in `docs/architecture.md`'s build-unit
-table for every package under `internal/`), the Python PR-body, verdict-parser and tsfeed tests,
-and the alert-rule evaluation (`alerts-test`: promtool, built once per user from the Prometheus
-module the Makefile pins, which that first build downloads). The exception is `doc-refs`, which
-fetches both remotes' refs to prove that every commit, branch and tag a Markdown file cites is still
-served by one; from a `git archive` copy and under GitHub Actions it says it skipped. Everything
-else is an explicit lane. The decision table:
+table for every package under `internal/`), the Python PR-body, verdict-parser, tsfeed and
+field-trial rig tests, and the alert-rule evaluation (`alerts-test`: promtool, built once per user
+from the Prometheus module the Makefile pins, which that first build downloads). The exception is
+`doc-refs`, which fetches both remotes' refs to prove that every commit, branch and tag a Markdown
+file cites is still served by one; from a `git archive` copy and under GitHub Actions it says it
+skipped. Everything else is an explicit lane. The decision table:
 
 | You touched… | Run before pushing | What catches you if you don't |
 |---|---|---|
@@ -307,7 +307,7 @@ states both numbers. The rest are recorded here because nothing in the build fai
 | Google Chrome | 141, and 151 for the last two sessions | Playwright-driven player runs |
 | Playwright | 1.61.0 (node) | player automation |
 | hls.js | 1.5.20 | pinned in `hack/player/index.html` |
-| dash.js | 4.7.4 | pinned in `hack/player/index.html` |
+| dash.js | 4.7.4 | pinned in `hack/player/index.html`, and in `hack/fieldtrial/portal.html`, which loads it from jsDelivr with the SRI hash of the npm-locked file |
 | `mp4ff` | v0.59.0 | writes the boxes **and** reads them back in the manual probes, and derives the `ftyp`/`styp` brands; NFR-10's floor |
 | `hi264` | v0.11.0 | the AVC slate: an IDR coded against the live SPS/PPS, P_Skip runs, the burnt-in text overlay (`internal/slate/avc.go`, `repeat.go`) |
 | `hi265` | v0.6.0 | the HEVC slate. Pinned before a backend imports it, so the surface it is planned against is asserted at compile time in `internal/slate/hi265floor_test.go`; it codes a P-skip against a weighted-prediction PPS (#111), and it has no text overlay of its own (GEN-5 composes one from `hi264/pkg/yuv`) |

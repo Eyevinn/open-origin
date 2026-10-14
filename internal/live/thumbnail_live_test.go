@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -23,6 +24,7 @@ import (
 	"github.com/Eyevinn/dash-mpd/mpd"
 	"github.com/Eyevinn/mp4ff/mp4"
 
+	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/preview"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -349,8 +351,57 @@ func TestThumbnailSheetsAreServedWhereBothManifestsNameThem(t *testing.T) {
 	if whole == 0 {
 		t.Errorf("no listed sheet (%v) has every tile a picture", positionNumbers(sheets))
 	}
+	requireImagePlaylistOutlivesHLSWindow(t, h, g)
 	h.persistReport("thumbnail-sheets", map[string]any{"sheets": positionNumbers(sheets), "k": g.k})
 	h.Close()
+}
+
+// requireImagePlaylistOutlivesHLSWindow is #1018's exemption on a running node:
+// hlsWindow caps the media playlists but not the image playlist. The template
+// pins hlsWindow to the whole window to keep the lane's other assertions whole,
+// so the lane ends by dropping it with a reload (a live field: no rebuild), which
+// leaves the default of config.DefaultHLSWindowSegments segments. Then the tile
+// track's playlist lists at most that many while the image playlist still lists
+// a sheet that ends before the oldest of them (a capped listing would still
+// hold one that straddles the cap's edge). One sheet span is the wait, the
+// time a new sheet takes to push an older one beyond the cap.
+func requireImagePlaylistOutlivesHLSWindow(t *testing.T, h *Harness, g sheetGeometry) {
+	t.Helper()
+	before, err := os.ReadFile(h.configPath)
+	if err != nil {
+		t.Fatalf("reading the scenario document: %v", err)
+	}
+	pinned := []byte("hlsWindow: window\n")
+	if !bytes.Contains(before, pinned) {
+		t.Fatalf("the thumbnails scenario no longer pins hlsWindow; this lane drops it:\n%s", before)
+	}
+	if err := os.WriteFile(h.configPath, bytes.Replace(before, pinned, nil, 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.node.cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatalf("signalling the node: %v", err)
+	}
+	h.WaitFor(10*time.Second, "a reapply that applies hlsWindow in place", func() (bool, string, error) {
+		log := processText(h.node)
+		return strings.Contains(log, "rebuilt=0 updated=1"), tail(log), nil
+	})
+
+	capped := config.DefaultHLSWindowSegments
+	h.WaitFor(sheetSpan(), fmt.Sprintf("%s.m3u8 listing at most %d segments while %s.m3u8 lists a sheet older than them",
+		thumbnailTileTrack, capped, thumbnailTrack), func() (bool, string, error) {
+		tiles, tileBody, err := mediaPositions(h, thumbnailTileTrack)
+		if err != nil || len(tiles) == 0 {
+			return false, tileBody, nil
+		}
+		sheets, _, imageBody, err := imageSheets(h)
+		if err != nil || len(sheets) == 0 {
+			return false, imageBody, nil
+		}
+		oldest := tiles[0].Number
+		report := fmt.Sprintf("%s lists %d positions from %d, %s lists sheets %v (a sheet is %d positions)",
+			thumbnailTileTrack, len(tiles), oldest, thumbnailTrack, positionNumbers(sheets), preview.SheetTiles*g.k)
+		return len(tiles) <= capped && (sheets[0].Number+1)*preview.SheetTiles*g.k <= oldest, report, nil
+	})
 }
 
 // dashSheetURLs is every sheet number one DASH document addresses in its newest

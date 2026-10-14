@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fieldErrors loads document and returns its field errors by path, failing the
@@ -82,6 +83,85 @@ channels: c: {template: "t", window: "20s"}`, ""},
 			}
 			if !refused && len(errs) != 0 {
 				t.Errorf("an accepted window came with other errors: %v", errs)
+			}
+		})
+	}
+}
+
+// hlsWindow is what the HLS media playlist lists when it is written (#1018),
+// so it takes window's RFC 8216 §6.2.2 bound, and it lists no more than the
+// node keeps, so it is refused above window. Either bound itself loads, and an
+// unset hlsWindow is never refused: its default is derived (EffectiveHLSWindow).
+func TestAnHLSWindowOutsideItsBoundsIsRefused(t *testing.T) {
+	for _, each := range []struct {
+		name     string
+		document string
+		want     string // a fragment of the refusal, or empty when it loads
+	}{
+		{"unset", `channels: c: {segmentDuration: "2s", window: "10s"}`, ""},
+		{"at window's bound", `channels: c: {segmentDuration: "2s", hlsWindow: "10s"}`, ""},
+		{"just below window's bound", `channels: c: {segmentDuration: "2s", hlsWindow: "9.9s"}`,
+			"must be at least 10s, got 9.9s: a live HLS playlist"},
+		{"the refusal names hlsWindow", `channels: c: {segmentDuration: "2s", hlsWindow: "6s"}`,
+			"so at every instant hlsWindow must hold the 3 segments"},
+		{"written as zero", `channels: c: {segmentDuration: "2s", hlsWindow: "0s"}`,
+			"must be a positive duration, got 0s"},
+		{"written as zero in a template", `templates: t: {segmentDuration: "2s", hlsWindow: "0s"}
+channels: c: {template: "t"}`, "must be a positive duration, got 0s"},
+		{"below the bound at 2.002s", `channels: c: {segmentDuration: "2.002s", hlsWindow: "10.009s"}`,
+			"must be at least 10.01s, got 10.009s"},
+		{"equal to window", `channels: c: {segmentDuration: "2s", window: "60s", hlsWindow: "60s"}`, ""},
+		{"above window", `channels: c: {segmentDuration: "2s", window: "60s", hlsWindow: "61s"}`,
+			"must not be longer than window, got 1m1s against 1m0s"},
+		{"above the default window", `channels: c: {segmentDuration: "2s", hlsWindow: "2m"}`,
+			"must not be longer than window, got 2m0s against 1m0s"},
+		{"negative", `channels: c: {segmentDuration: "2s", hlsWindow: "-30s"}`,
+			"must be a positive duration"},
+		{"above a template's window", `templates: t: {segmentDuration: "2s", window: "20s"}
+channels: c: {template: "t", hlsWindow: "30s"}`, "must not be longer than window"},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			errs := fieldErrors(t, each.document)
+			msg, refused := errs["channels.c.hlsWindow"]
+			if want := each.want != ""; refused != want {
+				t.Fatalf("refused = %v, want %v: %v", refused, want, errs)
+			}
+			if refused && !strings.Contains(msg, each.want) {
+				t.Errorf("the refusal = %q, want it to contain %q", msg, each.want)
+			}
+			if !refused && len(errs) != 0 {
+				t.Errorf("an accepted hlsWindow came with other errors: %v", errs)
+			}
+		})
+	}
+}
+
+// An unset hlsWindow lists DefaultHLSWindowSegments segments, clamped to
+// window, and a written one is what it says (#1018). /api/config is the CUE
+// rendering, and the default is computed in Go, so it shows hlsWindow only when
+// it is written.
+func TestTheHLSWindowDefaultsToFifteenSegmentsClampedToTheWindow(t *testing.T) {
+	for _, each := range []struct {
+		name     string
+		document string
+		want     time.Duration
+	}{
+		{"2s and the default window", `channels: c: {segmentDuration: "2s"}`, 30 * time.Second},
+		{"3.2s and a long window", `channels: c: {segmentDuration: "3.2s", window: "12h"}`, 48 * time.Second},
+		{"a window shorter than fifteen segments", `channels: c: {segmentDuration: "2s", window: "20s"}`, 20 * time.Second},
+		{"written", `channels: c: {segmentDuration: "2s", hlsWindow: "40s"}`, 40 * time.Second},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			cfg, err := Load(FromBytes("config.cue", []byte(each.document+"\n")))
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got := cfg.Channels["c"].EffectiveHLSWindow(); got != each.want {
+				t.Errorf("EffectiveHLSWindow = %s, want %s", got, each.want)
+			}
+			written := strings.Contains(each.document, "hlsWindow")
+			if shown := strings.Contains(string(cfg.EffectiveJSON()), `"hlsWindow"`); shown != written {
+				t.Errorf("/api/config shows hlsWindow = %v, want %v (written = %v)", shown, written, written)
 			}
 		})
 	}
