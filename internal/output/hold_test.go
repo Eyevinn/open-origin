@@ -76,6 +76,12 @@ func awaitHold(t *testing.T, clock *timing.ScriptedClock, path string) {
 // stepUntilAnswered advances the clock one poll at a time until the held
 // request answers, and returns the answer and how much scripted time it was
 // held for. It gives up well past any bound a hold may have.
+//
+// A settled hold whose ticker is gone has ended, and its answer is on its way:
+// the hold stops its ticker before it returns, and the response reaches done
+// only after the handler does. So the clock stays put until that answer
+// arrives; stepping on, with no ticker left to settle, would run scripted time
+// past the instant it was answered at (#1050).
 func stepUntilAnswered(t *testing.T, clock *timing.ScriptedClock, path string,
 	done <-chan *httptest.ResponseRecorder,
 ) (*httptest.ResponseRecorder, time.Duration) {
@@ -87,10 +93,14 @@ func stepUntilAnswered(t *testing.T, clock *timing.ScriptedClock, path string,
 		if !clock.SettleTicks(5 * time.Second) {
 			t.Fatalf("GET %s: the hold did not take its tick at %s", path, clock.Now().Sub(started))
 		}
+		if clock.Tickers() > 0 {
+			continue
+		}
 		select {
 		case response := <-done:
 			return response, clock.Now().Sub(started)
-		default:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("GET %s ended its hold at %s and never answered", path, clock.Now().Sub(started))
 		}
 	}
 	t.Fatalf("GET %s was still held %s after it began", path, clock.Now().Sub(started))

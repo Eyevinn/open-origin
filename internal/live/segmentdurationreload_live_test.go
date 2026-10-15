@@ -245,12 +245,14 @@ func reloadSegmentDuration(t *testing.T, h *Harness, from, to time.Duration, n i
 	template := fmt.Sprintf(`media="../%d/v720/$Number$.m4s"`, configID)
 	duration := fmt.Sprintf(`duration="%d"`, ticks)
 	var fetched string
+	var document []byte
 	h.WaitFor(6*to, "the MPD's newest Period on the reloaded grid, served at the wall clock",
 		func() (bool, string, error) {
 			body, status, err := h.get(h.public, mpdURL)
 			if err != nil || status != 200 {
 				return false, fmt.Sprintf("status=%d\n%s", status, body), err
 			}
+			document = body
 			period := newestPeriod(body)
 			if !strings.Contains(period, fmt.Sprintf(`id="cfg-%d"`, configID)) ||
 				!strings.Contains(period, template) || !strings.Contains(period, duration) {
@@ -262,6 +264,12 @@ func reloadSegmentDuration(t *testing.T, h *Harness, from, to time.Duration, n i
 			_, status, err = h.get(h.public, fetched)
 			return err == nil && status == 200, fmt.Sprintf("GET %s = %d\n%s", fetched, status, period), err
 		})
+	// TIME-1: a new d is a new grid on the same origin, so the document whose
+	// newest Period is on it still counts from the epoch (#980 row 1).
+	if attribute := availabilityStartTimeAttribute.FindString(string(document)); attribute != epochGridAvailabilityStartTime {
+		t.Fatalf("the MPD describing Configuration %d on d=%s states %s, want the epoch literal %s\n%s",
+			configID, to, attribute, epochGridAvailabilityStartTime, document)
+	}
 
 	return reloadOutcome{
 		ReloadedAt: reloadedAt, ConfigID: configID, AnchoredAt: anchored,

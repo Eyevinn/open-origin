@@ -31,20 +31,75 @@ import (
 // the event is on the timeline, the edge must have moved, and a run with the
 // event nowhere on it fails the requirement (D9 on #955).
 
-// discardEdges are fluxpackr_dropped_units_total's edges that count one stage's
-// deliberate discard: a re-anchor's (#645), and the anchoring stage's own, the
-// sink's, the packager's, the CMAF-Ingest door's (#658), and the eRTMP and
-// transport-stream doors' (#827). Each is held at zero, swept on its own and
-// declared on its own, because a lane that drops units at the demux on purpose
-// says nothing about whether it re-anchors, returns from filler or stops, and a
-// family-wide declaration would let one stand in for another.
+// discardEdges are fluxpackr_dropped_units_total's edges a lane may declare:
+// the ones that count one stage's deliberate discard, a re-anchor's (#645), and
+// the anchoring stage's own, the sink's, the packager's, the CMAF-Ingest door's
+// (#658), and the eRTMP and transport-stream doors' (#827); and one transport
+// edge, ingest-demux, the demux's own loss, what a cut leaves of a PES packet or
+// the reorder window gives up (ING-11, #1034), normal on a lossy network and
+// counted under track="" alone, so never bounded (boundable). Each is held at
+// zero, swept on its own and declared on its own, because a lane that drops
+// units at the demux on purpose says nothing about whether it re-anchors,
+// returns from filler or stops, and a family-wide declaration would let one
+// stand in for another. The family's one other edge, demux-trunk, is the merge
+// below the demux, where a drop is a bug (NFR-3): nothing declares it.
 var discardEdges = []string{
-	"timing-reanchor", "timing", "sink", "packager", "cmaf-ingest", "ertmp-ingest", "ts-ingest",
+	"timing-reanchor", "timing", "sink", "packager", "cmaf-ingest", "ertmp-ingest", "ts-ingest", "ingest-demux",
 }
 
 // discards is the sweep's name for one of discardEdges.
 func discards(edge string) string {
 	return `fluxpackr_dropped_units_total{edge="` + edge + `"}`
+}
+
+// sweptAs is the name the sweep holds a scraped series under, and so the name a
+// declaration must carry to permit it: a series on one of discardEdges is that
+// edge's, and any other is its family's. demux-trunk's is the family's, a name
+// expectsCounterToMove refuses to declare (#1034).
+func sweptAs(series string) string {
+	for _, edge := range discardEdges {
+		if strings.Contains(series, `edge="`+edge+`"`) {
+			return discards(edge)
+		}
+	}
+	family, _, _ := strings.Cut(series, "{")
+	return family
+}
+
+// boundable says whether a declaration can bound or require an edge. A bound is
+// positions of each track's media, read off the edge's per-track series
+// (discardSeries, droppedOn), and ingest-demux has none: its one series is
+// track="", so a bound there would hold nothing and a requirement would never
+// find the edge.
+func boundable(edge string) bool {
+	return edge != "ingest-demux"
+}
+
+// trackless is the discard edge a fluxpackr_dropped_units_total series under
+// track="" is on, or "" for any other series. Every stage's discard edge is
+// counted per track, and has no track="" series (#768). ts-ingest's track=""
+// series is the datagrams an input's allowSources refused (#826), and
+// ingest-demux has only that series, a transport's loss that belongs to no
+// track; both are swept as their edge's, declared or not.
+func trackless(name string) string {
+	if !strings.HasPrefix(name, "fluxpackr_dropped_units_total{") || !strings.Contains(name, `track=""`) {
+		return ""
+	}
+	for _, edge := range discardEdges {
+		if edge != "ts-ingest" && edge != "ingest-demux" && strings.Contains(name, `edge="`+edge+`"`) {
+			return edge
+		}
+	}
+	return ""
+}
+
+func declarationFor(declarations []quietDeclaration, name string) (quietDeclaration, bool) {
+	for _, declaration := range declarations {
+		if declaration.match == name {
+			return declaration, true
+		}
+	}
+	return quietDeclaration{}, false
 }
 
 // droppedOn is one channel's count on one discard edge, summed over the

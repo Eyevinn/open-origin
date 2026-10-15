@@ -105,7 +105,7 @@ func (p *pendingReconfigure) hold(placed timing.GridUnit) {
 // single-video channel where that video track is the only entry
 // expectedVideo could ever hold — commits on the unit that opened it, exactly
 // as before this file coalesced anything: there is no sibling leg to wait for,
-// so waiting would only add latency ADR-0008 never asked for.
+// so waiting would only add latency.
 func (p *pendingReconfigure) ready(placed timing.GridUnit, isVideo func(api.TrackID) bool) bool {
 	touchesVideo := false
 	for track := range p.sets {

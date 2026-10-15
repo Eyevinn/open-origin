@@ -70,12 +70,14 @@ import "time"
 	// ratio: "25", "50", "30000/1001". It is optional, and declaring it is what
 	// lets a channel be on air before its first ingest (GEN-5).
 	//
-	// A channel that is receiving media never reads it. Codec, resolution and
-	// frame rate are discovered — a Configuration is what the stream said it was
-	// — and that is unchanged: this is what a channel synthesises a Configuration
-	// from while there is no stream to ask, and the first real media either
-	// matches what was synthesised, and is adopted with no boundary at all, or
-	// does not, and opens a new Configuration through the ordinary path.
+	// A channel that is receiving media reads it too: the grid is built with the
+	// declared rate, so the channel locks its rate on its first frame, and a
+	// stream whose own frame steps contradict it is logged once and the
+	// declaration is kept. Codec and resolution are discovered — a Configuration
+	// is what the stream said it was — and this is what a channel synthesises a
+	// Configuration from while there is no stream to ask: the first real media
+	// either matches what was synthesised, and is adopted with no boundary at
+	// all, or does not, and opens a new Configuration through the ordinary path.
 	//
 	// It belongs to the channel rather than to a track because the grid does: one
 	// Configuration has one frame rate, and a per-rendition spelling would be N

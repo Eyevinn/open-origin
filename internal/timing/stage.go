@@ -1839,8 +1839,9 @@ func (s *stage) followClock(unit api.MediaUnit) {
 // is when the datagrams arrive and not what the timestamps say — so the two
 // halves together never both fire for it and its drift merely grows. That is
 // accepted and not corrected (ADR-0008's 2026-10-12 addendum): a fast clock's
-// lead grows until the pacer refuses every unit at MaxLead, and a slow clock's
-// lateness until positions pass the packager's deadline grace.
+// lead grows until the pacer refuses units at MaxLead and, after half a segment
+// of refusals, the stage re-anchors and skips the ~30 s it held (#1045), and a
+// slow clock's lateness until positions pass the packager's deadline grace.
 //
 // And a track with *nothing placed* has no step to read, which is the second case
 // where the anchor half stands alone (#184). The absence of a step is not

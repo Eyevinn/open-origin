@@ -1,6 +1,6 @@
 # Discontinuity detection & classification: conceal / re-anchor / reconfigure
 
-**Status:** accepted — feeds ADR-0004; refines DEMUX-10, TIME-3/5/8, GEN-8 — amended by #959 (2026-10-12): a source clock's drift is not corrected, and TIME-5's re-anchor clause is refused
+**Status:** accepted — feeds ADR-0004; refines DEMUX-10, TIME-3/5/8, GEN-8 — amended by #959 (2026-10-12): a source clock's drift is not corrected, and TIME-5's re-anchor clause is refused — corrected by #1031 (2026-10-14): a fast clock is re-anchored at the lead cap, not stopped
 
 > **Note, 2026-10-02.** This ADR is appended to, not rewritten. Its "drift is absorbed (drop/pad,
 > TIME-5)" under *Frame-rate specifics* names a mechanism the tree no longer has; the addendum at the
@@ -166,3 +166,18 @@ What it bought was a smaller anchoring stage. The bound and its estimator were m
 changes and about 800 lines of `internal/timing/stage.go`, entangled with the late return removed
 in the same pass, and each of their edges (arrival jitter, stalls, per-fragment stamping, a lost
 anchoring leg) had been a defect of its own.
+
+### Corrected (2026-10-14, #1031): a fast clock is re-anchored at the lead cap, not stopped
+
+The paragraph above says that past the 30 s `MaxLead` "every unit is refused and the channel's
+output stops". That is not what the stage does, and the decision above is not changed by saying so.
+The pacer refuses the units past the cap, and their gap in the track's timestamps is a step past the
+drift tolerance (half a segment) from the last unit placed, which this ADR's tree classifies as a
+re-anchor: after half a segment of refused media the stage re-anchors (`cause="timeline"`),
+discarding the ~30 s of media the pacer held ahead of the clock, and the lead starts again from
+about zero. A fast clock therefore skips about 30 s of the programme once every 30 s of lead (about
+8 h at +1000 ppm, 50 minutes at +1 %) rather than stopping it. Measured at unit level at +1 % and
++1000 ppm (#1031; the +1 % case is `internal/timing`'s
+`TestAFastClockIsRefusedAtTheLeadBoundAndThenReanchored`). The skip is
+filed as a defect, #1045; runbook A16 pages on the behind side only, because the skew gauge cannot
+read much past 30 s ahead.

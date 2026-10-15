@@ -313,7 +313,29 @@ func adoptionLane(t *testing.T, template string, want adoptionExpectation) {
 
 	assertAdoptionReading(t, h, template, want, evidence)
 	assertSampleEntry(t, h, template, want, evidence)
+	if want.newConfigurations > 0 {
+		assertEpochAcrossTheAdoption(t, template, evidence)
+	}
 	h.Close()
+}
+
+// assertEpochAcrossTheAdoption is TIME-1 on the lane that opens a
+// Configuration (#980 row 1): every MPD sampled before and after the handover
+// counts its grid from the epoch, so the new Configuration's Period@start and
+// segment numbers place its media at the instants the old one's did.
+func assertEpochAcrossTheAdoption(t *testing.T, template string, evidence adoptionEvidence) {
+	t.Helper()
+
+	for _, sample := range evidence.Samples {
+		if sample.Periods == 0 {
+			continue
+		}
+		if sample.AvailabilityStartTime != epochGridAvailabilityStartTime {
+			t.Fatalf("%s: the MPD sampled at %s (Configurations %v) states %s, want the epoch literal %s",
+				template, sample.At.Format(time.RFC3339Nano), observed(sample.Configurations),
+				sample.AvailabilityStartTime, epochGridAvailabilityStartTime)
+		}
+	}
 }
 
 func assertAdoptionReading(
@@ -757,6 +779,10 @@ type adoptionSample struct {
 	// something under, which is where a client observes one.
 	Configurations map[string]bool `json:"configurations"`
 
+	// AvailabilityStartTime is the MPD's attribute as served, quotes and all
+	// (restart_live_test.go's availabilityStartTimeAttribute).
+	AvailabilityStartTime string `json:"availabilityStartTime"`
+
 	MPD      string `json:"mpd,omitempty"`
 	Playlist string `json:"playlist,omitempty"`
 }
@@ -824,6 +850,7 @@ func (m *adoptionMonitor) sample() {
 	if match := minimumUpdatePeriodAttribute.FindStringSubmatch(sample.MPD); len(match) == 2 {
 		sample.UpdatePeriod = match[1]
 	}
+	sample.AvailabilityStartTime = availabilityStartTimeAttribute.FindString(sample.MPD)
 	if start, ok := newestPeriodStart(sample.MPD); ok {
 		// Every MPD this tree writes states the grid origin as its
 		// @availabilityStartTime, and a Period@start is an offset from it.

@@ -1039,13 +1039,14 @@ func TestAFilledChannelReportsFillerPerTrackAndPerChannel(t *testing.T) {
 // TestAnUnfillableLadderStillReachesTheDeadlineBackstop is the other half of what
 // MON-11's missed-deadline counter means since GEN-4. The fill runs before the
 // packager's backstop on the same tick, so an outage the generator can cover is
-// written before the backstop can give up on any of it, and the counter stays
-// flat through it. What is left in the counter is the positions the fill could
-// not cover, and this is the reachable one: a Configuration whose tracks the
-// generator refuses when it opens — which is what fill.go's fillable map is for,
-// and which since GEN-2's HEVC backend is a narrower set than "a codec with no
-// arm in the switch". The sibling below states the other outcome on a codec that
-// used to be only this one.
+// written before the backstop can give up on any of it but the position the
+// loss landed in, and the counter moves by at most that one per track
+// (TestAFillableOutageMissesAtMostOnePositionPerTrack). What is left in the
+// counter is the positions the fill could not cover, and this is the reachable
+// one: a Configuration whose tracks the generator refuses when it opens — which
+// is what fill.go's fillable map is for, and which since GEN-2's HEVC backend is
+// a narrower set than "a codec with no arm in the switch". The sibling below
+// states the other outcome on a codec that used to be only this one.
 //
 // Four claims, and the last of them used to be a finding. The counter moves, so
 // a channel slate cannot answer for still has a series; nothing was filled and
@@ -1064,8 +1065,8 @@ func TestAFilledChannelReportsFillerPerTrackAndPerChannel(t *testing.T) {
 // segments_missed_deadline_total is what separates an unfillable channel from a
 // filled one, because the state alone no longer distinguishes DEGRADED-with-
 // audio-filled from DEGRADED-with-nothing-filled. It is the series MON-11 sends
-// an operator to for this case, and it is flat on every outage the generator can
-// cover.
+// an operator to for this case, and on an outage the generator can cover it
+// moves by at most one per track, the landed position.
 func TestAnUnfillableLadderStillReachesTheDeadlineBackstop(t *testing.T) {
 	refusing := &unfillableSlate{}
 	run := startLadderWith(t, func(o *SinkOptions) {

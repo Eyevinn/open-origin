@@ -34,13 +34,17 @@ func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 	h.expectsTruncationDiscards(anyAmount, "a corrupted packet is a hole inside a position: 43 units in the run that first counted it")
 	// This lane is the one place the zero-tolerance counters are meant to move:
 	// the assertion below is that they *did*, because a plan that corrupted
-	// nothing and passed would prove nothing. Declaring all three rather than the
-	// ones a given seed happens to reach — the report-only pass moved only
-	// dropped units — keeps the declaration a statement about the plan rather
-	// than about one run of it.
-	for _, counter := range quietCounters {
-		h.expectsCounterToMove(counter, "the committed corruption plan replays a deliberately malformed stream, and this lane asserts the accounting moved")
+	// nothing and passed would prove nothing. Declaring every one the plan's
+	// damage can reach rather than the ones a given seed happens to reach — the
+	// report-only pass moved only dropped units — keeps the declaration a
+	// statement about the plan rather than about one run of it. The plan damages
+	// the stream, so its drops are the demux's (never the merge's below it), and
+	// the disk tier's refusals are not among them (#1034).
+	const damage = "the committed corruption plan replays a deliberately malformed stream, and this lane asserts the accounting moved"
+	for _, counter := range []string{"fluxpackr_segments_refused_total", "fluxpackr_pts_implausible_total", "fluxpackr_units_unanchorable_total"} {
+		h.expectsCounterToMove(counter, damage)
 	}
+	h.expectsDiscards("ingest-demux", damage)
 	h.expectsReanchorDiscards(boundedByEvents, "a corrupted timestamp the plan corroborates is re-anchored on, and the units no Interval "+
 		"can place are discarded: 3 units in the run that first counted it (#645)")
 	h.expectsWarning("a datagram on this input is not a transport stream",

@@ -40,12 +40,13 @@ position is written before the backstop can give up on it.
 
 The consequence is stark, and it is the single most important sentence in this document:
 
-> **A rule that alerts on `fluxpackr_segments_missed_deadline_total` alone sees the first position
-> of an outage on an AVC/AAC channel and nothing after it.** The counter moves by one per track when
-> the input goes — the position the loss landed in holds real media, and the deadline backstop
-> completes it short — and then stays flat for as long as the loss lasts, because every later
-> position the input did not deliver is filled with slate. A ten-second outage and a ten-hour one
-> read the same.
+> **A rule that alerts on `fluxpackr_segments_missed_deadline_total` alone sees at most the first
+> position of an outage on an AVC/AAC channel and nothing after it.** The counter moves by at most one
+> per track when the input goes, and often by none — the position the loss landed in holds real
+> media, and when the deadline backstop is what completes it short, it counts it (#1033 measured one
+> live outage in six counting it, and none of 104 unit-level outage shapes) — and then stays flat for
+> as long as the loss lasts, because every later position the input did not deliver is filled with
+> slate. A ten-second outage and a ten-hour one read the same.
 
 The ordinary outage is watched on three series together:
 
@@ -408,8 +409,9 @@ or
 have not. Every unit of this counter but one per outage is a position the fill could not cover,
 which means a position advertised `EXT-X-GAP` in HLS and absent from the DASH timeline, answering
 404 to any player that asks for it anyway. The exception is the position an outage lands in: it
-holds real media, the backstop completes it short and counts it, and nothing marks it. It comes once
-per track per outage, whole or partial, within a segment of the fill's first position on that track.
+holds real media, and when the backstop completes it short it counts it and nothing marks it. It
+comes at most once per track per outage, and often not at all (#1033: one live outage in six counted
+it), whole or partial, within a segment of the fill's first position on that track.
 
 So the rule forgives exactly that: one miss on a track whose fill *began* inside the same ten
 minutes. `increase(fluxpackr_segments_filled_total[10m]) > 0` says the generator wrote for the track
@@ -613,26 +615,6 @@ and as a gap in that rendition's playlist.
 
 ## 5. Edges, storage and supervision
 
-### A9 units dropped below the merge
-
-```promql
-increase(fluxpackr_dropped_units_total{edge="demux-trunk"}[15m]) > 0
-```
-
-No `for:`, **page**.
-
-**Why zero tolerance.** NFR-3 gives the two pipeline edges opposite policies, and this one's policy
-is that dropping is forbidden: the demux-to-packager edge must block or switch to filler, never
-discard. The series exists to make that assertion checkable. **A non-zero reading is a defect in
-this node**, not a network fault and not an upstream problem, and the threshold is zero because the
-promise is absolute. The same series' other edges are not this rule's: `ingest-demux` is ingest
-loss ([A10](#a10-sustained-ingest-loss)), and `timing-reanchor`, `timing`, `sink`, `packager`,
-`cmaf-ingest`, `ertmp-ingest` and `ts-ingest` are each one stage's deliberate discard ([section 7](#7-watched-but-not-alarmed)),
-counted per track, with a ticket only when one never stops ([A28](#a28-media-discarded-continuously)).
-
-**What to do.** File it, with the channel and the window. Then look at whether the consumer below
-the merge is wedged — the drop is the symptom of something downstream not taking units.
-
 ### A10 sustained ingest loss
 
 ```promql
@@ -641,9 +623,12 @@ rate(fluxpackr_dropped_units_total{edge="ingest-demux"}[5m]) > 3
 
 `for: 15m`, **ticket**.
 
-**Why not zero, unlike A9.** This is the other edge, and its policy is the opposite one: a bounded
-reorder window drops with gap accounting (ING-11), so a non-zero count on a lossy network is normal
-operation. A zero-tolerance rule here would fire on every deployment with a real network under it.
+**Why not zero.** NFR-3 gives the two transport edges opposite policies. Below the merge,
+`fluxpackr_dropped_units_total{edge="demux-trunk"}`, dropping is forbidden, and the merge keeps that
+by blocking: nothing in this build counts a unit there, so the series reads 0 and no rule reads it.
+This edge's policy is the opposite one: a bounded reorder window drops with gap accounting (ING-11),
+so a non-zero count on a lossy network is normal operation. A zero-tolerance rule here would fire on
+every deployment with a real network under it.
 
 **Why 3 a second, and three caveats that matter more than the number.** This is the weakest
 threshold in the document and the first one a deployment should retune. It is not derived from a
@@ -905,7 +890,7 @@ that channel's stability directly, which is worth knowing before concluding the 
 
 ```promql
 abs(fluxpackr_ingest_clock_skew_seconds) > 5     # for: 10m, ticket
-abs(fluxpackr_ingest_clock_skew_seconds) > 30    # for: 2m,  page
+fluxpackr_ingest_clock_skew_seconds < -30        # for: 2m,  page
 ```
 
 **Where both numbers come from.** The timing stage's plausibility clamp refuses a unit whose PTS
@@ -920,23 +905,35 @@ are derived from that one number rather than invented beside it.
   drifting source clock (ADR-0008's 2026-10-12 addendum), so a clock's drift alone reaches 5 s in
   time: about 28 h at 50 ppm, 1.5 h at 900 ppm, 8 minutes at 1 %
   ([Reading the clock series](#reading-the-clock-series)). This ticket is the early warning both for
-  an offset that is not drift and for a clock walking towards the page below.
-- **30 s** is half the clamp, and on a channel anchored on arrival it is not a point before
-  refusal: the pacer refuses a unit whose position leads the clock by more than 30 s
-  (`defaultMaxLead`, counted as [A8](#a8-implausible-timestamps)), so units are already being refused
-  when the gauge crosses 30 s, two minutes before this page fires. A fast encoder clock gets here on
-  its own, and then **every unit is refused and the channel's output stops** until the clock is
-  fixed and the channel re-anchored: about 8 h after the anchor at +1000 ppm, 50 minutes at +1 %.
-  Other offsets that get here: an encoder that started its timeline in the wrong place, or a feed
-  being replayed. `for: 2m`, because at half the clamp the remaining margin is measured in
-  minutes.
+  an offset that is not drift and for a clock walking either way: towards the page below when it is
+  slow, and towards the pacer's bound when it is fast, which has no page.
+- **−30 s** is half the clamp, on the behind side. A slow encoder clock gets here on its own, and
+  walks on to −60 s, where the clamp refuses its units and the stage re-anchors. Other offsets that
+  get here: an encoder that started its timeline in the wrong place, or a feed being replayed.
+  `for: 2m`, because at half the clamp the remaining margin is measured in minutes.
+- **Ahead, nothing pages, because the gauge stops at about 30 s.** The gauge is the last unit the
+  track *placed*, and on a channel anchored on arrival the pacer refuses a unit whose position leads
+  the clock by more than 30 s (`defaultMaxLead`, counted as [A8](#a8-implausible-timestamps)) before
+  it is reported. The clock is the channel's newest arrival on any track, so a fast encoder clock
+  walks the gauge up to 30 s plus however far that track's own arrivals trail the newest one (on a
+  transport stream, up to the mux's audio/video interleave), and no further. The output does
+  not then stop: the refusals open a gap in the track's timestamps, and once it is half a segment
+  wide (the drift tolerance, ADR-0008) the stage re-anchors on its own —
+  `fluxpackr_reanchors_total{cause="timeline"}` moves, and the ~30 s of media the pacer was holding
+  ahead of the clock is discarded on `fluxpackr_dropped_units_total{edge="timing-reanchor"}`. The
+  gauge restarts near zero and the cycle repeats every 30 s of lead: about 8 h at +1000 ppm,
+  50 minutes at +1 %. Each cycle skips about 30 s of the programme, which is a defect (#1045). A
+  rule on the gauge beside the refusals would be true for half a segment of media per cycle and
+  could meet no `for:`; the ticket above fires for most of each cycle, from 5 s on, and is the
+  ahead side's alarm.
 
 **What to do.** Check NTP on this node and on the encoder — and read
 `fluxpackr_node_clock_slew_ppm` before you decide which, because it is the series that says which of
-the two is moving ([Reading the clock series](#reading-the-clock-series) in section 7). If the skew
-is already climbing past 30 s, expect [A8](#a8-implausible-timestamps) next, and expect the affected
-track to go missing when it fires. A reading that climbs steadily is a drifting clock, and nothing
-in the node pulls it back: fix the encoder's clock, then restart the channel to re-anchor it.
+the two is moving ([Reading the clock series](#reading-the-clock-series) in section 7). A reading
+near 30 s ahead is a burst on [A8](#a8-implausible-timestamps)'s counter and a timeline re-anchor
+away, after which the gauge reads near zero again and starts the next climb; one past −30 s does the
+same at −60 s. A reading that climbs steadily is a drifting clock, and nothing in the node pulls it
+back for good: fix the encoder's clock, then restart the channel to re-anchor it.
 
 **What it means on a channel whose anchor is the encoder's own timeline.** The 60 s clamp does not
 apply to a channel running on `anchorSource: cmaf-ingest-tfdt` — its grid position is the
@@ -1071,6 +1068,10 @@ counter is a genuine change. Some of them can be absorbed inband; the ones that 
 **Configuration**, which is a new grid, a new storage namespace, and a new `configID` in every URL.
 Four an hour means the rendition's identity is not stable, and an unstable identity fragments the
 archive.
+
+**Which inputs it sees: the transport-stream doors only.** The counter is the TS demuxer's, so it
+moves for UDP, RTP and SRT inputs alone. A CMAF-Ingest or Enhanced RTMP input whose format changes
+moves nothing here, and on those channels this rule is silent however often that happens.
 
 **What to do.** Pin the encoder's output format. This is nearly always a configuration problem at the
 source rather than a fault.
@@ -1267,9 +1268,9 @@ other three are statements about the *input or the configuration*:
 
 | reason | What it is | Why it is not a rule |
 |---|---|---|
-| `unsupported` | a picture no decoder on this build can reconstruct: no decoder for the codec (AV1 — hiav1 is generator-only and this build runs no avcodec subprocess, ADR-0014) or none at that depth or chroma format (HEVC above eight bits or off 4:2:0; hi265 reconstructs 8-bit 4:2:0 only, ADR-0010). The body of the 501 says which | a **standing, correct** answer per channel; a rule on it would fire forever on a healthy node. The UI says so per channel (`Decoder.Status`), from the first refused decode on |
+| `unsupported` | a picture no decoder on this build can reconstruct: no decoder for the codec (AV1 — hiav1 is generator-only and this build runs no avcodec subprocess, ADR-0014) or none at that depth or chroma format (HEVC above eight bits or off 4:2:0; hi265 reconstructs 8-bit 4:2:0 only, ADR-0010). The body of the 422 says which | a **standing, correct** answer per channel; a rule on it would fire forever on a healthy node. The UI says so per channel (`Decoder.Status`), from the first refused decode on |
 | `budget` | the decode deadline and the structural ceilings read off the parameter sets before any slice is touched: the pixel ceiling, an access unit declaring more than one picture, an HEVC picture parameter set declaring more tile columns or rows than Annex A allows | refusals rather than faults — a configuration mismatch that is permanent and per channel, or the budget doing its job under load. None is a node-level condition |
-| `decode` | a bitstream the decoder rejected | rises with corruption on the feed, which [A9](#a9-units-dropped-below-the-merge) and [A10](#a10-sustained-ingest-loss) already alarm at the edge where it can be acted on |
+| `decode` | a bitstream the decoder rejected | rises with corruption on the feed, which [A10](#a10-sustained-ingest-loss) already alarms at the edge where it can be acted on |
 
 **What to do.** An alert carrying a `channel` label is a tile's: nothing logs it, and the bytes and
 what to capture are in the `fluxpackr_thumbnail_failures_total` row of
@@ -1536,7 +1537,7 @@ else here.
 | seconds gauge | What it is |
 |---|---|
 | climbing tens of ms an hour | a free-running encoder clock — or this node's own NTP slew. Not corrected, and harmless for hours (below) |
-| climbing seconds an hour | an encoder clock hundreds of ppm out or worse. Fix it now: a fast one stops the output at 30 s, a slow one loses positions' tails past `2·d` |
+| climbing seconds an hour | an encoder clock hundreds of ppm out or worse. Fix it now: a fast one skips about 30 s of the programme at a re-anchor each time its lead reaches 30 s (#1045), a slow one loses positions' tails past `2·d` |
 | large, flat | a one-off offset, not drift: an encoder that started its timeline in the wrong place, or a feed being replayed |
 | moving very fast | not a clock at all — a capture replayed faster than real time, or a post-stall burst |
 
@@ -1551,12 +1552,14 @@ were removed with the estimator they read (ADR-0008's addendum of that date). Wh
 moves is the distance between its timestamps and this node's clock, at its own rate — 50 ppm is
 0.18 s an hour — and left alone it ends in lost content either way:
 
-- **A fast clock stops the output.** Its media waits longer in the pacer every hour, so the channel's
-  latency grows by the clock's lead, until the lead passes 30 s (`defaultMaxLead`). From then on
-  **every unit is refused** ([A8](#a8-implausible-timestamps)) and the channel publishes nothing new:
-  about 8 h after the anchor at +1000 ppm, 9 h at +900 ppm, and 50 minutes at +1 %. Until then only
-  the seconds gauge shows it: [A16](#a16-ingest-clock-skew)'s 5 s ticket, then its 30 s page as the
-  output stops.
+- **A fast clock skips the programme.** Its media waits longer in the pacer every hour, so the
+  channel's latency grows by the clock's lead, until the lead passes 30 s (`defaultMaxLead`): about
+  8 h after the anchor at +1000 ppm, 9 h at +900 ppm, and 50 minutes at +1 %. Then the pacer refuses
+  half a segment of media ([A8](#a8-implausible-timestamps)), the stage re-anchors on the gap that
+  leaves (`cause="timeline"`), and the ~30 s it was holding ahead of the clock is discarded on the
+  `timing-reanchor` edge: the programme jumps about 30 s, and the cycle starts again (#1045). Only
+  the seconds gauge shows it coming: [A16](#a16-ingest-clock-skew)'s 5 s ticket, which has no page
+  on this side.
 - **A slow clock loses positions' tails.** Its positions complete later every hour until the snap
   residual plus the lag passes the packager's deadline grace of `2·d`. From then on positions are
   completed at their deadline and their late tails refused (the [A7](#a7-spans-the-archive-refused)
@@ -2256,9 +2259,10 @@ latency.
 promtool check rules deploy/alerts.yaml     # syntax and PromQL, offline
 ```
 
-`make check` runs two gates over this file. The name-check tests in
-`internal/monitor/alerts_test.go` are about names: every series a rule reads is exported, and every
-rule reaches its section here. `make alerts-test` is about arithmetic: it runs
+`make check` runs two gates over this file. The tests in `internal/monitor/alerts_test.go` are
+about names and quotes: every series a rule reads is exported, every rule reaches its section here,
+and that section quotes the rule's expression, `for:` and severity as written (#800; the format is
+in the preamble). `make alerts-test` is about arithmetic: it runs
 `promtool test rules deploy/alerts_test.yaml`, which evaluates the rules over synthetic series and
 fails when a rule fires where a case says it must not, or stays silent where a case says it must
 fire. A change to a rule's expression, threshold or `for:` owes a case there that goes red without

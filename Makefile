@@ -461,6 +461,14 @@ conventions:
 		echo "$$digesteq"; fail=1; }; \
 	printf '%s\n' "$$authcode" | awk '/^func \(a \*Auth\) Verify\(/,/^}/' | grep -q 'subtle\.ConstantTimeCompare' || { \
 		echo "$$authguard: Auth.Verify does not call subtle.ConstantTimeCompare (#65)"; fail=1; }; \
+	clockcode=$$(sed 's|//.*||' internal/timing/clock.go); \
+	for want in 'func (SystemClock) Now() time.Time { return time.Now() }' \
+		'func (SystemClock) Since(t time.Time) time.Duration { return time.Since(t) }'; do \
+		printf '%s\n' "$$clockcode" | grep -qxF "$$want" || { \
+			echo "internal/timing/clock.go no longer reads '$$want'."; \
+			echo "TIME-10: durations and timeouts are measured on the monotonic reading time.Now carries and time.Since uses;"; \
+			echo "a test cannot step the wall clock under a reading, so this rule is what holds it (#980)"; fail=1; }; \
+	done; \
 	declared=$$(grep -ohE '^(\| *[A-Z][A-Z0-9]{1,7}-[0-9]{1,4} *\| *P[0-9]|- \*\*[A-Z][A-Z0-9]{1,7}-[0-9]{1,4})' REQUIREMENTS.md \
 		| grep -oE '[A-Z][A-Z0-9]{1,7}-[0-9]{1,4}' | sort -u); \
 	anchored=$$(grep -rhoE '\b[A-Z][A-Z0-9]{1,7}-[0-9]{1,4}\b' --include='*.go' --include='*.cue' \

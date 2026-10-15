@@ -41,7 +41,7 @@ import (
 // by design, and that is the point of stating it: an operator watching this
 // scenario on a real node would page, and the runbook's answer is the switch
 // count beside it. h.expectsCounterToMove is the harness's way of saying so,
-// and it cannot be used here: it accepts only the three zero-tolerance counters
+// and it cannot be used here: it accepts only the zero-tolerance counters
 // the teardown sweep holds at zero (quiet_live_test.go's quietCounters), and
 // fluxpackr_reanchors_total is not one of them — deliberately, since half a
 // dozen existing lanes re-anchor on purpose. Adding it to that list would

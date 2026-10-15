@@ -274,10 +274,11 @@ func TestAnOversizeFragmentIsRefusedAndTheChannelKeepsProducing(t *testing.T) {
 
 // aimMidPost sleeps until half a fragment past the chunked poster's next post
 // and returns the post after it, which a stop aimed there has to finish
-// before. The poster posts a fragment and then sleeps its duration, so post i
-// goes out at about began + i·fragment on every track. Half a fragment past a
-// post, a stop is not caught while a fragment's batch is on its way to the
-// trunk (#766). Each caller judges the stop's end on its own evidence.
+// before. The poster posts fragment i at its session's start plus i fragments
+// (#1035), so post i goes out at about began + i·fragment on every track.
+// Half a fragment past a post, a stop is not caught while a fragment's batch
+// is on its way to the trunk (#766). Each caller judges the stop's end on its
+// own evidence.
 func aimMidPost(began time.Time, fragment time.Duration) time.Time {
 	next := int64(time.Since(began)/fragment) + 1
 	time.Sleep(time.Until(began.Add(time.Duration(next)*fragment + fragment/2)))

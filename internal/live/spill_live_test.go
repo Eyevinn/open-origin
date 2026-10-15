@@ -219,6 +219,8 @@ func TestQuotaBelowWindowReportsReducedDepth(t *testing.T) {
 	h := newHarness(t, "quota")
 	h.expectsWarning("the spill quota is smaller than the window it has to hold",
 		"the quota template configures exactly that, and the reduced depth it warns about is this lane's subject")
+	h.expectsCounterToMove("fluxpackr_spill_packs_refused_total",
+		"a 1 MiB quota cannot hold the window, so the disk tier refuses packs, and this lane requires that it did")
 	waitForLive(t, h, "v1080", "a-main")
 	key := `fluxpackr_spill_packs_refused_total{channel="ladder",track="v1080"}`
 	var beforePositions []Position

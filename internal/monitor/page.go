@@ -119,7 +119,7 @@ type pageData struct {
 // It carries the status code because that is the vocabulary the operator's other
 // tools use: a 503 they can see on the page is a 503 they can curl. And it
 // carries a sentence because the code alone is the thing this type exists to
-// avoid — /preview.jpg answers 503 before a channel's first IDR and 501 for a
+// avoid — /preview.jpg answers 503 before a channel's first IDR and 422 for a
 // codec with no in-process decoder, both of them ordinary answers on a healthy
 // node, and an <img> that renders a broken-image icon for either one teaches an
 // operator to stop looking at this page.
@@ -248,7 +248,7 @@ func (h *controlHandler) stylesheet(w http.ResponseWriter, _ *http.Request) {
 // operator to curl an endpoint that disagreed with it.
 func (h *controlHandler) previewStatus(channel api.ChannelID) previewState {
 	if h.preview == nil {
-		return previewState{Code: http.StatusNotImplemented,
+		return previewState{Code: http.StatusNotFound,
 			Detail: "This node runs no preview decoder, so no channel on it has a picture."}
 	}
 	switch err := h.preview.Status(channel); {
@@ -260,7 +260,7 @@ func (h *controlHandler) previewStatus(channel api.ChannelID) previewState {
 				"A channel that started seconds ago has not; one that has been running " +
 				"for minutes has an input that is not carrying video."}
 	case preview.UnsupportedCodec(err):
-		return previewState{Code: http.StatusNotImplemented,
+		return previewState{Code: http.StatusUnprocessableEntity,
 			Detail: err.Error() + ". This will not change on a retry — the channel is " +
 				"unaffected and is packaging normally; only the picture is unavailable."}
 	default:

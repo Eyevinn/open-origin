@@ -18,6 +18,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
 func TestHealthzIsProcessLiveness(t *testing.T) {
@@ -232,6 +233,40 @@ func TestMetricsAreServedAndCountRequests(t *testing.T) {
 	} {
 		if !strings.Contains(body, series) {
 			t.Errorf("/metrics does not carry %q", series)
+		}
+	}
+}
+
+// TestAServerErrorMovesItsOwnStatusSeriesOnBothListeners pins what A20 and the
+// control-plane alerts read: a 5xx the handler wrote is counted under its own code
+// on the control counter and on the delivery counter, not folded into another.
+func TestAServerErrorMovesItsOwnStatusSeriesOnBothListeners(t *testing.T) {
+	clock := timing.NewScriptedClock(time.Date(2026, 8, 14, 11, 0, 0, 0, time.UTC))
+	metrics := NewMetrics()
+
+	answer := func(code int) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) })
+	}
+	for _, code := range []int{http.StatusInternalServerError, http.StatusNotImplemented} {
+		for _, wrap := range []func(http.Handler) http.Handler{
+			metrics.middleware(clock),
+			metrics.Delivery(clock, KindMedia, api.ProtocolHLS),
+		} {
+			wrap(answer(code)).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
+		}
+	}
+
+	export := httptest.NewRecorder()
+	promhttp.HandlerFor(metrics.Registry(), promhttp.HandlerOpts{}).
+		ServeHTTP(export, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	for _, series := range []string{
+		`fluxpackr_control_requests_total{code="500"} 1`,
+		`fluxpackr_control_requests_total{code="501"} 1`,
+		`fluxpackr_delivery_requests_total{code="500",kind="media",protocol="hls"} 1`,
+		`fluxpackr_delivery_requests_total{code="501",kind="media",protocol="hls"} 1`,
+	} {
+		if !strings.Contains(export.Body.String(), series) {
+			t.Errorf("%q is missing from:\n%s", series, export.Body)
 		}
 	}
 }

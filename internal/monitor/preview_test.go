@@ -30,7 +30,7 @@ import (
 //
 //	404 — you named a channel this node does not run: fix the name
 //	503 — the channel is here and has no picture right now: ask again
-//	501 — this codec will never decode here: stop asking
+//	422 — this codec will never decode here: stop asking
 //
 // The 401 is not asserted in this file. auth_test.go walks the router's own route
 // tree and requires every route but the two probes to answer 401 unauthenticated, so
@@ -105,11 +105,11 @@ func TestThePreviewRouteAnswersEachRefusalWithItsOwnInstruction(t *testing.T) {
 	}
 }
 
-// TestACodecWithNoInProcessDecoderIsNotImplemented is 501 and not 503, which is
-// the whole point of separating them: 503 means ask again and 501 means never.
+// TestACodecWithNoInProcessDecoderIsUnprocessable is 422 and not 503, which is
+// the whole point of separating them: 503 means ask again and 422 means never.
 // AV1 has no in-process path at all and is not getting one — hiav1 is
 // generator-only (ADR-0014). HEVC was in this list until hi265 landed.
-func TestACodecWithNoInProcessDecoderIsNotImplemented(t *testing.T) {
+func TestACodecWithNoInProcessDecoderIsUnprocessable(t *testing.T) {
 	const codec = api.CodecAV1
 
 	cells := preview.NewCells()
@@ -117,11 +117,26 @@ func TestACodecWithNoInProcessDecoderIsNotImplemented(t *testing.T) {
 	cells.For(previewChannel).Put(codec, nil, []byte{1, 2, 3}, time.Now())
 
 	response := do(t, handler, http.MethodGet, "/preview.jpg?channel=ch-a", nil)
-	if response.Code != http.StatusNotImplemented {
-		t.Errorf("%s = %d, want %d (%s)", codec, response.Code, http.StatusNotImplemented, response.Body.String())
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Errorf("%s = %d, want %d (%s)", codec, response.Code, http.StatusUnprocessableEntity, response.Body.String())
 	}
 	if !bytes.Contains(response.Body.Bytes(), []byte(codec)) {
 		t.Errorf("%s's refusal does not name the codec: %s", codec, response.Body.String())
+	}
+}
+
+// TestANodeWithNoPreviewDecoderAnswersNotFoundAndSaysWhy is the 404 a node with
+// no decoder gives for a channel it does run: the resource does not exist here,
+// and the body names the reason rather than "no such channel".
+func TestANodeWithNoPreviewDecoderAnswersNotFoundAndSaysWhy(t *testing.T) {
+	handler, _ := control(t, config.Load, scripted{{ID: previewChannel, Lifecycle: hub.LifecycleRunning}})
+
+	response := do(t, handler, http.MethodGet, "/preview.jpg?channel=ch-a", nil)
+	if response.Code != http.StatusNotFound {
+		t.Errorf("no decoder = %d, want %d (%s)", response.Code, http.StatusNotFound, response.Body.String())
+	}
+	if !bytes.Contains(response.Body.Bytes(), []byte("no preview decoder")) {
+		t.Errorf("the refusal does not say why: %s", response.Body.String())
 	}
 }
 
@@ -138,8 +153,8 @@ var tenBitHEVCSPS = []byte{
 	0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03, 0x21,
 }
 
-// TestATenBitHEVCChannelIsNotImplementedRatherThanUnavailable is the second shape
-// of 501, and it is worth a test of its own now that HEVC decodes here.
+// TestATenBitHEVCChannelIsUnprocessableRatherThanUnavailable is the second shape
+// of 422, and it is worth a test of its own now that HEVC decodes here.
 //
 // A supported codec is not the same thing as a decodable picture. hi265
 // reconstructs 8-bit 4:2:0, so a Main 10 channel is as permanent an answer as
@@ -147,15 +162,15 @@ var tenBitHEVCSPS = []byte{
 // going to happen, about a channel that is packaging perfectly. The body names
 // the depth rather than the codec, because "hevc has no in-process decoder"
 // would be false on this node.
-func TestATenBitHEVCChannelIsNotImplementedRatherThanUnavailable(t *testing.T) {
+func TestATenBitHEVCChannelIsUnprocessableRatherThanUnavailable(t *testing.T) {
 	cells := preview.NewCells()
 	handler, clock := previewControl(t, cells)
 	cells.For(previewChannel).Put(api.CodecHEVC, [][]byte{tenBitHEVCSPS}, nil, clock.Now())
 
 	response := do(t, handler, http.MethodGet, "/preview.jpg?channel=ch-a", nil)
-	if response.Code != http.StatusNotImplemented {
+	if response.Code != http.StatusUnprocessableEntity {
 		t.Errorf("a 10-bit HEVC channel = %d, want %d (%s)",
-			response.Code, http.StatusNotImplemented, response.Body.String())
+			response.Code, http.StatusUnprocessableEntity, response.Body.String())
 	}
 	if !bytes.Contains(response.Body.Bytes(), []byte("10-bit")) {
 		t.Errorf("the refusal does not name the depth: %s", response.Body.String())

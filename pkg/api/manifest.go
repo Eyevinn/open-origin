@@ -76,7 +76,7 @@ type Window struct {
 // view service, and in a golden test.
 //
 // NowMS is view time and is an ordinary parameter, which is the whole of NFR-5's
-// separation. Production time — the grid anchoring, prft and heartbeat cadence
+// separation. Production time — the grid anchoring and heartbeat cadence
 // a channel runs on — is constructor-injected into the pipeline as a
 // timing.Clock and never appears here. A request can therefore say what a
 // manifest should look like at an instant without being able to move the

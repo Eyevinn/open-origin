@@ -16,10 +16,11 @@ import (
 //
 // It exists because of #79. `fluxpackr_segments_refused_total` is the counter
 // runbook A7 tickets on; it was non-zero in every filler scenario for five days
-// and no lane read it. The corruption lane asserts refusals *rise*, which is a
-// different claim and the only one anything made, and the node logs the harness
-// retains carried the WARN line throughout with nothing sweeping them. A counter
-// nobody reads is a counter that is allowed to move.
+// and no lane read it. The corruption lane permits refusals and requires only
+// its drops and implausible timestamps to rise, so nothing held refusals to
+// anything, and the node logs the harness retains carried the WARN line
+// throughout with nothing sweeping them. A counter nobody reads is a counter
+// that is allowed to move.
 //
 // The sweep runs from Harness.Close rather than from a call each scenario makes,
 // and the reason is the defect itself: newHarness registers Close as a
@@ -30,37 +31,24 @@ import (
 // A scenario that means to move a counter or log a warning declares it by name
 // with a reason (expectsCounterToMove, expectsWarning), and a declaration with
 // no reason is refused. A counter's declaration permits, it does not require:
-// the corruption lane asserts its own refusals rise, so a permission that went
-// stale there is red in that lane rather than silent here. A discard edge's
+// the corruption lane asserts its own drops and implausible timestamps rise, so
+// a permission that went stale there is red in that lane rather than silent
+// here. A discard edge's
 // declaration can say more: that the edge moves by at most its event's size, or
 // that it must move once the event has happened (#769, discardbounds_test.go).
 
-// quietCounters are the four the sweep holds at zero. They are the ones whose
+// quietCounters are the five the sweep holds at zero. They are the ones whose
 // non-zero value is a ticket rather than a reading: bytes the archive would not
-// take, units the demux threw away, timestamps no anchor could explain, and
-// media this node could not anchor although the timestamps were sound (#233).
+// take, units dropped anywhere (each edge on its own, sweptAs), timestamps no
+// anchor could explain, media this node could not anchor although the
+// timestamps were sound (#233), and packs the disk tier would not write, which
+// is seekable depth lost (#1034).
 var quietCounters = []string{
 	"fluxpackr_segments_refused_total",
 	"fluxpackr_pts_implausible_total",
 	"fluxpackr_units_unanchorable_total",
 	"fluxpackr_dropped_units_total",
-}
-
-// trackless is the discard edge a fluxpackr_dropped_units_total series under
-// track="" is on, or "" for any other series. Every discard edge is counted per
-// track, and has no track="" series (#768), but ts-ingest: its track="" series
-// is the datagrams an input's allowSources refused (#826), which belong to no
-// track and are swept as that edge's, declared or not.
-func trackless(name string) string {
-	if !strings.HasPrefix(name, "fluxpackr_dropped_units_total{") || !strings.Contains(name, `track=""`) {
-		return ""
-	}
-	for _, edge := range discardEdges {
-		if edge != "ts-ingest" && strings.Contains(name, `edge="`+edge+`"`) {
-			return edge
-		}
-	}
-	return ""
+	"fluxpackr_spill_packs_refused_total",
 }
 
 // discardBound is how a discard declaration holds its edge's size.
@@ -101,6 +89,9 @@ func (h *Harness) declareDiscards(edge string, per discardEvent, bound discardBo
 	}
 	if reason == "" {
 		h.t.Fatalf("the expectation for %s carries no reason", discards(edge))
+	}
+	if bound != anyAmount && !boundable(edge) {
+		h.t.Fatalf("%s has no per-track series to bound or require, so it is declared with any amount", discards(edge))
 	}
 	declaration := quietDeclaration{match: discards(edge), reason: reason}
 	if bound != anyAmount {
@@ -263,6 +254,12 @@ func (h *Harness) expectsCounterToMove(name, reason string) {
 	if !slices.Contains(quietCounters, name) {
 		h.t.Fatalf("%s is not one of the zero-tolerance counters %v", name, quietCounters)
 	}
+	if name == "fluxpackr_dropped_units_total" {
+		// The family is swept one edge at a time (sweptAs), and what its name
+		// alone still matches is demux-trunk, which no lane may move (#1034).
+		h.t.Fatalf("%s is declared one edge at a time, with expectsDiscards: by its family name it would permit "+
+			"demux-trunk, where a drop is a bug", name)
+	}
 	h.movingCounters = append(h.movingCounters, quietDeclaration{match: name, reason: reason})
 }
 
@@ -339,11 +336,7 @@ func (h *Harness) unquietCounters() []string {
 		if !slices.Contains(quietCounters, family) || value == 0 {
 			continue
 		}
-		for _, edge := range discardEdges {
-			if strings.Contains(name, `edge="`+edge+`"`) {
-				family = discards(edge)
-			}
-		}
+		family = sweptAs(name)
 		if declaration, declared := declarationFor(h.movingCounters, family); declared {
 			h.t.Logf("teardown sweep: %s = %v, declared by this scenario: %s", name, value, declaration.reason)
 			continue
@@ -423,15 +416,6 @@ func (h *Harness) nodeProcesses() []*Process {
 		processes = append(processes, h.node)
 	}
 	return processes
-}
-
-func declarationFor(declarations []quietDeclaration, name string) (quietDeclaration, bool) {
-	for _, declaration := range declarations {
-		if declaration.match == name {
-			return declaration, true
-		}
-	}
-	return quietDeclaration{}, false
 }
 
 func matchingDeclaration(declarations []quietDeclaration, line string) (quietDeclaration, bool) {

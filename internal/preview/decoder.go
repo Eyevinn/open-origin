@@ -341,7 +341,7 @@ func (d *Decoder) JPEG(ctx context.Context, channel api.ChannelID) (Picture, err
 // would have returned.
 //
 // It exists because a page that renders every channel's preview as a bare
-// <img> teaches an operator to ignore a broken-image icon, and 501 and 503 are
+// <img> teaches an operator to ignore a broken-image icon, and 422 and 503 are
 // both *normal* answers on a healthy node — a channel that started two seconds
 // ago has no IDR, and an HEVC channel never will (ADR-0010, ADR-0014). Each
 // needs its own sentence on the page, and a page cannot write one from a status
@@ -646,7 +646,7 @@ func pictureHEVC(latest *IDR, budget Budget) (*image.NRGBA, error) {
 
 // UnsupportedCodec reports whether an error is a picture no decoder here can
 // reconstruct, which is the one failure the HTTP surface answers differently:
-// 501, naming what is unsupported, because no retry and no restart will change
+// 422, naming what is unsupported, because no retry and no restart will change
 // the answer (ADR-0010, ADR-0014).
 func UnsupportedCodec(err error) bool {
 	var failure *Failure

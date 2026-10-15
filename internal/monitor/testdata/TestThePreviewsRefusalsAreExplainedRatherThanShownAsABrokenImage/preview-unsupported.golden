@@ -37,7 +37,7 @@
 
 <section class="preview">
   <h2>picture</h2>
-    <p class="explain"><b>No picture: 501.</b> preview: av1 has no in-process decoder on this node. This will not change on a retry — the channel is unaffected and is packaging normally; only the picture is unavailable.</p>
+    <p class="explain"><b>No picture: 422.</b> preview: av1 has no in-process decoder on this node. This will not change on a retry — the channel is unaffected and is packaging normally; only the picture is unavailable.</p>
 </section>
 
 <section class="inputs">

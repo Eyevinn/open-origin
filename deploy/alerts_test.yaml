@@ -1,6 +1,7 @@
 # promtool rule tests for deploy/alerts.yaml, run by `make alerts-test` in
 # `make check` (#394). internal/monitor/alerts_test.go checks that the rules
-# name real series and real runbook sections; this file checks what they
+# name real series and real runbook sections, and that each section quotes its
+# rule's expr, `for:` and severity as written (#800); this file checks what they
 # compute, which is the half a name check cannot see.
 #
 # Written against the rules file's own assumptions: a 15 s scrape and a 1 m
@@ -1110,17 +1111,17 @@ tests:
         values: '1x200'
       - series: 'up{instance="n2",job="fluxpackr"}'
         values: '1x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",protocol="hls",code="200"}'
+      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",code="200"}'
         values: '0+97x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",protocol="hls",code="500"}'
+      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",code="500"}'
         values: '0+3x200'
       - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="manifest",protocol="hls",code="200"}'
         values: '0+95x200'
       - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="manifest",protocol="hls",code="500"}'
         values: '0+5x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="media",protocol="hls",code="200"}'
+      - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="media",code="200"}'
         values: '0+800x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="media",protocol="hls",code="404"}'
+      - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="media",code="404"}'
         values: '0+100x200'
     alert_rule_test:
       - {eval_time: 10m, alertname: FluxpackrDeliveryServerErrors, exp_alerts: []}
@@ -1143,13 +1144,13 @@ tests:
         values: '1x200'
       - series: 'up{instance="n2",job="fluxpackr"}'
         values: '1x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",protocol="dash",code="200"}'
+      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",code="200"}'
         values: '0+98x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="init",protocol="dash",code="503"}'
+      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="init",code="503"}'
         values: '0+2x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="media",protocol="hls",code="200"}'
+      - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="media",code="200"}'
         values: '0+991x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="media",protocol="hls",code="502"}'
+      - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="media",code="502"}'
         values: '0+9x200'
     alert_rule_test:
       - {eval_time: 10m, alertname: FluxpackrDeliveryServerErrors, exp_alerts: []}
@@ -1175,9 +1176,9 @@ tests:
     input_series:
       - series: 'up{instance="n1",job="fluxpackr"}'
         values: '1x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",protocol="hls",code="200"}'
+      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",code="200"}'
         values: '0+97x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",protocol="hls",code="500"}'
+      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",code="500"}'
         values: '0+3x80 240x119'
     alert_rule_test:
       - {eval_time: 24m, alertname: FluxpackrDeliveryServerErrors, exp_alerts: []}
@@ -1195,9 +1196,9 @@ tests:
     input_series:
       - series: 'up{instance="n1",job="fluxpackr"}'
         values: '1x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",protocol="hls",code="200"}'
+      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",code="200"}'
         values: '0+97x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",protocol="hls",code="500"}'
+      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",code="500"}'
         values: '0x7 60x15 120x15 180x15 240x15 300x15 360x15 420x15 480x15 540x15 600x15 660x15 720x15'
     alert_rule_test:
       - {eval_time: 11m, alertname: FluxpackrDeliveryServerErrors, exp_alerts: []}
@@ -1377,8 +1378,8 @@ tests:
       - {eval_time: 16m, expr: *sliq, exp_samples: *sliup}
 
   # ===================================================================== #512
-  # The fifteen rules that had no case (#512): A0, A1, A3, A5, A9, A10, A12,
-  # A13, A14, both A16 rules, A17, A23, A24 and A25. Each has one case that
+  # The rules that had no case (#512), less one since retired (#1031): A0, A1,
+  # A3, A5, A10, A12, A13, A14, both A16 rules, A17, A23, A24 and A25. Each has one case that
   # fires and one that stays quiet just inside its threshold. The firing ones
   # are alert_rule_test and not a read of ALERTS, because what they pin is the
   # page an operator receives: every label the rule carries through, its
@@ -1551,50 +1552,6 @@ tests:
       - {eval_time: 11m, alertname: FluxpackrTrackNotProducing, exp_alerts: []}
       - {eval_time: 29m, alertname: FluxpackrTrackNotProducing, exp_alerts: []}
 
-  # ------------------------------------------------------------------------ A9
-  # FluxpackrTrunkDroppedUnits, increase over 15m > 0, no for:, page. The node
-  # exports every edge from 0 (collectors.go, "Every declared edge, always"),
-  # so this rule needs no first-increment arm.
-
-  # 1. One unit dropped below the merge at 10m: paging at 10m, still at 24m,
-  #    and resolved at 25m, when the step has left the fifteen-minute window.
-  - name: "A9 1 one unit dropped below the merge pages for fifteen minutes"
-    interval: 15s
-    input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
-        values: '1x120'
-      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch",edge="demux-trunk"}'
-        values: '0x39 1x80'
-    alert_rule_test:
-      - {eval_time: 9m, alertname: FluxpackrTrunkDroppedUnits, exp_alerts: []}
-      - eval_time: 10m
-        alertname: FluxpackrTrunkDroppedUnits
-        exp_alerts: &a9page
-          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, edge: demux-trunk, severity: page}
-            exp_annotations:
-              summary: "ch dropped units below the demux merge"
-              description: >-
-                NFR-3 forbids dropping on this edge. Any non-zero reading is a defect
-                in this node, not a network fault, and belongs in an issue.
-              runbook_url: "docs/runbook.md#a9-units-dropped-below-the-merge"
-      - {eval_time: 24m, alertname: FluxpackrTrunkDroppedUnits, exp_alerts: *a9page}
-      - {eval_time: 25m, alertname: FluxpackrTrunkDroppedUnits, exp_alerts: []}
-
-  # 2. The trunk edge stays at 0 while the ingest edge, which drops by design,
-  #    loses a unit a second.
-  - name: "A9 2 a flat trunk beside a lossy ingest edge stays quiet"
-    interval: 15s
-    input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
-        values: '1x120'
-      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch",edge="demux-trunk"}'
-        values: '0x120'
-      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch",edge="ingest-demux"}'
-        values: '0+15x120'
-    alert_rule_test:
-      - {eval_time: 10m, alertname: FluxpackrTrunkDroppedUnits, exp_alerts: []}
-      - {eval_time: 29m, alertname: FluxpackrTrunkDroppedUnits, exp_alerts: []}
-
   # ----------------------------------------------------------------------- A10
   # FluxpackrIngestLossSustained, rate over 5m > 3 for: 15m, ticket. The
   # counter has been counting since before the case opens, and the loss starts
@@ -1627,7 +1584,7 @@ tests:
               runbook_url: "docs/runbook.md#a10-sustained-ingest-loss"
 
   # 2. 44 units a scrape, 2.93 a second, for forty minutes on the ingest edge;
-  #    and a trunk edge losing four a second, which is A9's and not this rule's.
+  #    and a trunk edge losing four a second, which is not this rule's edge.
   - name: "A10 2 just under three a second, and the trunk edge, stay quiet"
     interval: 15s
     input_series:
@@ -1773,9 +1730,9 @@ tests:
       - {eval_time: 29m, alertname: FluxpackrChannelFailed, exp_alerts: []}
 
   # ----------------------------------------------------------------------- A16
-  # FluxpackrIngestClockSkew (> 5 for: 10m, ticket) and
-  # FluxpackrIngestClockSkewNearClamp (> 30 for: 2m, page), both over the
-  # absolute value, and both answering to the one runbook section.
+  # FluxpackrIngestClockSkew (abs > 5 for: 10m, ticket) and
+  # FluxpackrIngestClockSkewNearClamp (< -30 for: 2m, page), both answering to
+  # the one runbook section.
 
   # 1. v runs 6 s behind wall clock from the start: ticketing from 10m, and
   #    no page. Negative on purpose, because the rule is over abs().
@@ -1804,8 +1761,11 @@ tests:
               runbook_url: "docs/runbook.md#a16-ingest-clock-skew"
       - {eval_time: 10m, alertname: FluxpackrIngestClockSkewNearClamp, exp_alerts: []}
 
-  # 2. v runs 31 s ahead from the start and a 31 s behind: both page from 2m.
-  - name: "A16 2 thirty-one seconds either way for two minutes pages"
+  # 2. a runs 31 s behind from the start and pages from 2m. v runs 31 s ahead
+  #    and does not: the ahead side is the ticket's alone, because the gauge
+  #    stops at about the pacer's 30 s bound there (internal/timing's
+  #    TestAFastClockIsRefusedAtTheLeadBoundAndThenReanchored).
+  - name: "A16 2 thirty-one seconds behind for two minutes pages, and ahead does not"
     interval: 15s
     input_series:
       - series: 'up{instance="n1",job="fluxpackr"}'
@@ -1818,35 +1778,28 @@ tests:
       - {eval_time: 1m, alertname: FluxpackrIngestClockSkewNearClamp, exp_alerts: []}
       - eval_time: 2m
         alertname: FluxpackrIngestClockSkewNearClamp
-        exp_alerts:
-          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, track: v, severity: page}
-            exp_annotations:
-              summary: "ch/v is halfway to having its units refused"
-              description: >-
-                A reading past 30 s either way: on a channel anchored on arrival the
-                pacer refuses a unit whose position leads the clock by more than 30 s,
-                so on the ahead side units may already be refused, and the plausibility
-                clamp refuses a unit 60 s off either way. Nothing corrects a drifting
-                source clock, so a fast encoder clock gets here on its own and then
-                stops the output: every unit is refused at the 30 s lead cap. Fix the
-                encoder's clock (NTP); restarting the channel re-anchors it.
-              runbook_url: "docs/runbook.md#a16-ingest-clock-skew"
+        exp_alerts: &a16page
           - exp_labels: {instance: n1, job: fluxpackr, channel: ch, track: a, severity: page}
             exp_annotations:
-              summary: "ch/a is halfway to having its units refused"
+              summary: "ch/a is more than 30 s behind wall clock, halfway to the clamp"
               description: >-
-                A reading past 30 s either way: on a channel anchored on arrival the
-                pacer refuses a unit whose position leads the clock by more than 30 s,
-                so on the ahead side units may already be refused, and the plausibility
-                clamp refuses a unit 60 s off either way. Nothing corrects a drifting
-                source clock, so a fast encoder clock gets here on its own and then
-                stops the output: every unit is refused at the 30 s lead cap. Fix the
-                encoder's clock (NTP); restarting the channel re-anchors it.
+                A reading past 30 s behind: the plausibility clamp refuses a unit 60 s
+                off, and nothing corrects a drifting source clock, so a slow encoder
+                clock walks on to it and the channel re-anchors there. Only the
+                behind side pages: ahead, the gauge stops at about 30 s, the pacer's
+                lead bound, because a unit past it is refused before it is reported
+                (the bound is from the channel's newest arrival, so a track whose
+                arrivals trail it reads past 30 s by that spread); the
+                stage then re-anchors after half a segment of refusals and skips the
+                ~30 s of media it held ahead of the clock (#1045), and the ticket above
+                has been firing long before. Fix the encoder's clock (NTP); restarting
+                the channel re-anchors it.
               runbook_url: "docs/runbook.md#a16-ingest-clock-skew"
+      - {eval_time: 29m, alertname: FluxpackrIngestClockSkewNearClamp, exp_alerts: *a16page}
 
   # 3. Exactly 5 s either way holds the ticket off on ch, and exactly 30 s
-  #    either way holds the page off on ch2. ch2 does ticket, being 30 s off;
-  #    the ALERTS read is of ch alone.
+  #    behind holds the page off on ch2 (30 s ahead is not the page's either).
+  #    ch2 does ticket, being 30 s off; the ALERTS read is of ch alone.
   - name: "A16 3 exactly 5 s and exactly 30 s, either way, stay quiet"
     interval: 15s
     input_series:
@@ -1958,23 +1911,23 @@ tests:
   # 604800 + s is a certificate that reaches seven days at s. One-minute
   # samples, because the fuse is an hour.
 
-  # 1. The delivery certificate reaches seven days at 30m: pending from 31m,
+  # 1. The public listener's certificate reaches seven days at 30m: pending from 31m,
   #    paging from 91m.
   - name: "A24 1 a certificate under seven days for an hour pages"
     interval: 1m
     input_series:
       - series: 'up{instance="n1",job="fluxpackr"}'
         values: '1x150'
-      - series: 'fluxpackr_tls_certificate_expiry_seconds{instance="n1",job="fluxpackr",listener="delivery"}'
+      - series: 'fluxpackr_tls_certificate_expiry_seconds{instance="n1",job="fluxpackr",listener="public"}'
         values: '606600x150'
     alert_rule_test:
       - {eval_time: 90m, alertname: FluxpackrCertificateCloseToExpiry, exp_alerts: []}
       - eval_time: 91m
         alertname: FluxpackrCertificateCloseToExpiry
         exp_alerts:
-          - exp_labels: {instance: n1, job: fluxpackr, listener: delivery, severity: page}
+          - exp_labels: {instance: n1, job: fluxpackr, listener: public, severity: page}
             exp_annotations:
-              summary: "n1's delivery certificate expires in under seven days"
+              summary: "n1's public certificate expires in under seven days"
               description: >-
                 certmagic renews at a third of the lifetime remaining, so a 90-day
                 certificate this close to expiry is one whose renewal has been
@@ -1984,7 +1937,7 @@ tests:
                 threshold for certificates shorter than about three weeks.
               runbook_url: "docs/runbook.md#a24-certificate-close-to-expiry"
 
-  # 2. The delivery certificate reaches exactly seven days at 150m, the end of
+  # 2. The public listener's certificate reaches exactly seven days at 150m, the end of
   #    the case. The control certificate reaches seven days at 30m and is
   #    renewed at 90m, having been under the line for less than the hour.
   - name: "A24 2 seven days exactly, and a renewal inside the hour, stay quiet"
@@ -1992,7 +1945,7 @@ tests:
     input_series:
       - series: 'up{instance="n1",job="fluxpackr"}'
         values: '1x150'
-      - series: 'fluxpackr_tls_certificate_expiry_seconds{instance="n1",job="fluxpackr",listener="delivery"}'
+      - series: 'fluxpackr_tls_certificate_expiry_seconds{instance="n1",job="fluxpackr",listener="public"}'
         values: '613800x150'
       - series: 'fluxpackr_tls_certificate_expiry_seconds{instance="n1",job="fluxpackr",listener="control"}'
         values: '606600x89 8382600x60'
@@ -2062,8 +2015,11 @@ tests:
   # ----------------------------------------------------------------------- A28
   # FluxpackrMediaDiscardedContinuously (#768). The stage edges of
   #   fluxpackr_dropped_units_total{channel, edge, track}
-  # exist from a Configuration's opening, at zero for every declared track, so
-  # the rule needs no new-series arm. A 25 fps video track v and a 48 kHz AAC
+  # exist from a Configuration's opening, at zero for every declared track, but
+  # for one: ts-ingest's track="" series, the datagrams allowSources refused
+  # (#826), appears with its first increment. The rule needs no new-series arm
+  # all the same: it fires on a discard that lasts half an hour, and the first
+  # increment increase() cannot see is one sample of that. A 25 fps video track v and a 48 kHz AAC
   # track a; a stuck AAC track climbs at 47 units a second, 705 a sample.
 
   # 1. One return from filler (two seconds on sink at 10m15s: 50 video and 94

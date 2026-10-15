@@ -722,6 +722,12 @@ type recordingStates struct {
 	stamps      []time.Time
 	firstMissed time.Time
 
+	// missed is every position the deadline backstop gave up on, per track and
+	// in order: segments_missed_deadline_total as a test sees it. Per track and
+	// not a count, because runbook A6 forgives one miss per track per outage and
+	// a total cannot say which track a second one was on.
+	missed map[api.TrackID][]int64
+
 	// exceeded is the max-filler alarm's last reported value and alarms is how
 	// many times it moved. The count is what proves the gauge is written on a
 	// change rather than on every tick the detector is evaluated on.
@@ -841,10 +847,14 @@ func (r *recordingStates) ServiceObserved(uint16, string, string, time.Time) {}
 
 func (r *recordingStates) ProgrammeObserved(bool, string, time.Time, time.Duration, time.Time) {}
 
-func (r *recordingStates) SegmentMissed(api.TrackID, int64) {
+func (r *recordingStates) SegmentMissed(track api.TrackID, seg int64) {
 	if r.clk != nil && r.firstMissed.IsZero() {
 		r.firstMissed = r.clk.Now()
 	}
+	if r.missed == nil {
+		r.missed = map[api.TrackID][]int64{}
+	}
+	r.missed[track] = append(r.missed[track], seg)
 }
 
 func (r *recordingStates) State(s api.ChannelState) {

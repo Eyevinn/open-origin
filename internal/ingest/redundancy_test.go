@@ -443,9 +443,10 @@ func TestAStandbyThatIsAlreadyDownIsNotSwitchedTo(t *testing.T) {
 
 // TestAStandbysDiscardedUnitsAreNeverCountedOnTheTrunk is NFR-3's assertion
 // held across a failover, and it is the one this task could most easily have
-// broken: A9 (FluxpackrTrunkDroppedUnits) pages on the first increment of
-// fluxpackr_dropped_units_total{edge="demux-trunk"}, so counting a standby's
-// discarded units there would page an operator for the redundancy working.
+// broken: NFR-3 forbids dropping on the trunk edge, so a non-zero
+// fluxpackr_dropped_units_total{edge="demux-trunk"} is a defect by definition,
+// and counting a standby's discarded units there would report the redundancy
+// working as one.
 //
 // It runs the real merge over two legs whose channels this test owns, because
 // the claim is about merge and not about the arbiter: the discard happens in
@@ -547,8 +548,8 @@ func TestAStandbysDiscardedUnitsAreNeverCountedOnTheTrunk(t *testing.T) {
 	reporter.mu.Lock()
 	defer reporter.mu.Unlock()
 	if dropped := reporter.drops[options.TrunkEdge]; dropped != 0 {
-		t.Fatalf("fluxpackr_dropped_units_total{edge=%q} = %d after a failover; A9 pages on the "+
-			"first increment, and a healthy switch may not move it", options.TrunkEdge, dropped)
+		t.Fatalf("fluxpackr_dropped_units_total{edge=%q} = %d after a failover; NFR-3 forbids "+
+			"dropping on this edge, and a healthy switch may not move it", options.TrunkEdge, dropped)
 	}
 	if dropped := reporter.drops[options.Edge]; dropped != 0 {
 		t.Errorf("the branch edge reports %d drops, and nothing on this path drops there either",

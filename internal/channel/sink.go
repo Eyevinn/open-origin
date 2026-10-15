@@ -626,10 +626,17 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit, events <-
 				continue
 			}
 			s.presence.checkStarvation(now, s.starvationThreshold())
-			// Before the backstop, not after: a position the generator is about
-			// to fill must not first be given up on. The two are the same
-			// cadence and this is the only ordering between them that lets a
-			// filled channel keep a timeline with no hole in it (GEN-4).
+			// Before the backstop, not after (GEN-4). A silent loss is decided
+			// the loss timeout after a track's last arrival, and the position
+			// that arrival landed in falls due its grace after its end, so the
+			// two can come due on one tick. The fill running first delivers
+			// into the next position, which closes the landed one the ordinary
+			// way; the backstop running first gives it up, and the
+			// missed-deadline count moves by one on that track for media that
+			// arrived in time. It is a count, not a hole: the landed position
+			// holds media, and the fill's reach-back (fillBacklog) keeps every
+			// position it writes ahead of the backstop in either order
+			// (tickorder_test.go).
 			if err := s.fillLost(now); err != nil {
 				return err
 			}

@@ -384,7 +384,7 @@ func (b Budget) admitHEVCSPS(nalu []byte) (*hevc.SPS, error) {
 	// checkSupported), so these are permanent facts about the channel rather than
 	// a bad access unit, and no cadence tick will change either of them. hi265
 	// refuses them itself as well; the refusal is taken here so it carries the
-	// reason that makes /preview.jpg answer 501 and the operator page say why.
+	// reason that makes /preview.jpg answer 422 and the operator page say why.
 	if depth := 8 + int(sps.BitDepthLumaMinus8); depth != 8 {
 		return nil, failed(ReasonUnsupported,
 			"the sequence parameter set declares %d-bit luma; this node's HEVC decoder reconstructs 8-bit only",

@@ -44,8 +44,12 @@
 //
 //   - A resolution or framerate change arrives as api.MediaUnit.ParamSets, not as
 //     this flag. It is a *description* rather than a break: out-of-band parameter
-//     sets (PKG-1) make the new epoch definitive the instant it is seen, which is
-//     why ADR-0008 never debounces it.
+//     sets (PKG-1) make the new epoch definitive the instant it is seen, and the
+//     product makes it a boundary at once (internal/timing/classify.go). That is
+//     a departure, not ADR-0008's reading: its Debounce section asks for a
+//     reconfiguration to be corroborated (a PMT-version bump and an actual
+//     parameter-set or track change) and sustained for N frames before it is a
+//     boundary. That debounce is owed work for a later epic (#982).
 //   - A PTS step that is not a wrap belongs to internal/timing, and cannot be
 //     detected here at all. The reason is the one that keeps classification out of
 //     this package too: a step is only a break relative to an anchor, and this

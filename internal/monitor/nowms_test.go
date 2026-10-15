@@ -19,7 +19,7 @@ import (
 
 // There are two notions of "now" in this service and keeping them apart is a
 // correctness requirement, not a style preference. The pipeline's clock drives
-// grid anchoring, prft and heartbeat cadence; a request's ?nowMS says what a
+// grid anchoring and heartbeat cadence; a request's ?nowMS says what a
 // manifest should look like at an instant (OUT-6). If a request could supply the
 // pipeline's clock, a caller could move a channel's grid.
 //

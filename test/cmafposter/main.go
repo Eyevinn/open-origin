@@ -823,6 +823,13 @@ func (f feeder) each(from int, post func([]byte) error) (int, error) {
 	}
 
 	count := len(f.track.Fragments)
+	// The default pace is a schedule, not a sleep per fragment: each fragment's
+	// wait runs to a deadline its own duration moves forward, so a post's cost
+	// and a sleep's overshoot are absorbed rather than added to every fragment
+	// after it. A sleep per fragment fell behind the fixture's own clock at a
+	// different rate per track, and fluxpackr_av_drift_seconds ramped past A17's
+	// threshold on a healthy channel (#1035).
+	deadline := time.Now()
 	for index := from; f.loops == 0 || index < f.loops*count; index++ {
 		original := f.track.Fragments[index%count]
 		body, err := shiftDecodeTime(original, f.from+uint64(index/count)*f.track.Duration)
@@ -866,7 +873,8 @@ func (f feeder) each(from int, post func([]byte) error) (int, error) {
 			if err != nil {
 				return index, err
 			}
-			time.Sleep(time.Duration(span) * time.Second / time.Duration(f.track.Timescale))
+			deadline = deadline.Add(time.Duration(span) * time.Second / time.Duration(f.track.Timescale))
+			time.Sleep(time.Until(deadline))
 		}
 	}
 	return count * f.loops, nil

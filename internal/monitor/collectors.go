@@ -213,7 +213,7 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		refused: prometheus.NewDesc(
 			"fluxpackr_segments_refused_total",
-			"Spans the archive would not take for the track, because the unit that opened them contradicted what the key already held. Non-zero means the input is producing timestamps the grid cannot honour — corruption upstream, not a fault here. The channel drops the span and keeps running (ING-12), so this counter is the only evidence it happened.",
+			"Spans the archive would not take for the track, because the unit that opened them contradicted what the key already held. Non-zero means the input is producing timestamps the grid cannot honour — corruption upstream, not a fault here. The channel drops the span and keeps running (ING-12), so this counter is the only evidence it happened. Absent until the track's first refused span.",
 			[]string{"channel", "track"}, nil,
 		),
 		missing: prometheus.NewDesc(
@@ -248,7 +248,7 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		implausible: prometheus.NewDesc(
 			"fluxpackr_pts_implausible_total",
-			"Units the anchoring stage refused to place because their own timestamps are corrupt: a PTS implying a grid position too far from its wall-clock arrival to be jitter, a PTS a whole segment or more from its DTS either way, or a lone unit whose timestamp left the timeline its neighbours agree on by more than the drift tolerance (#727). Non-zero means the track is receiving corrupt timestamps upstream; the unit is dropped and the channel keeps running (ING-12).",
+			"Units the anchoring stage refused to place because their own timestamps are corrupt: a PTS implying a grid position too far from its wall-clock arrival to be jitter, a PTS a whole segment or more from its DTS either way, or a lone unit whose timestamp left the timeline its neighbours agree on by more than the drift tolerance (#727). Non-zero means the track is receiving corrupt timestamps upstream; the unit is dropped and the channel keeps running (ING-12). Absent until the track's first refusal.",
 			[]string{"channel", "track"}, nil,
 		),
 		unanchorable: prometheus.NewDesc(
@@ -258,7 +258,7 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		missed: prometheus.NewDesc(
 			"fluxpackr_segments_missed_deadline_total",
-			"Positions the deadline backstop gave up on: segments the packager completed short because nothing closed them the ordinary way — a timer that actually fired, not a statistic derived after the fact (PKG-5). Since GEN-4 that is only the set the filler could not cover — an unfillable codec, a refused generator, a position older than the fill's backfill bound — so on a fillable channel at the derived loss timeout it counts one position per track per outage — the one the cut landed in, which holds real media the fill may not overwrite — and nothing after it, because the fill writes every later position before the backstop can reach it. A lossTimeout raised above the backstop's grace of two positions hands it the band in between as well, so it counts roughly (lossTimeout / d - 2) more per track; measured at lossTimeout 10s on a 2s grid, three to four per track per outage. It is flat only in the sense that it does not track the length of the outage. The ordinary case is fluxpackr_segments_filled_total climbing per track, beside fluxpackr_channel_state and fluxpackr_filler_max_duration_exceeded (MON-11).",
+			"Positions the deadline backstop gave up on: segments the packager completed short because nothing closed them the ordinary way — a timer that actually fired, not a statistic derived after the fact (PKG-5). Since GEN-4 that is only the set the filler could not cover — an unfillable codec, a refused generator, a position older than the fill's backfill bound — so on a fillable channel at the derived loss timeout it counts at most one position per track per outage, and often none (#1033) — the one the cut landed in, which holds real media the fill may not overwrite, when the backstop is what completes it — and nothing after it, because the fill writes every later position before the backstop can reach it. A lossTimeout raised above the backstop's grace of two positions hands it the band in between as well, so it counts roughly (lossTimeout / d - 2) more per track; measured at lossTimeout 10s on a 2s grid, three to four per track per outage. It is flat only in the sense that it does not track the length of the outage. The ordinary case is fluxpackr_segments_filled_total climbing per track, beside fluxpackr_channel_state and fluxpackr_filler_max_duration_exceeded (MON-11). Absent until the track's first missed position.",
 			[]string{"channel", "track"}, nil,
 		),
 		reanchors: prometheus.NewDesc(
@@ -278,7 +278,7 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		clockSkew: prometheus.NewDesc(
 			"fluxpackr_ingest_clock_skew_seconds",
-			"Signed difference between the track's PTS-derived grid time and wall-clock arrival time, measured by the timing stage. An instantaneous distance and not an average: the value is the last unit this track placed, unsmoothed, so it carries that one unit's arrival stamp — and an access unit is not a fixed number of datagrams, so on a 1.5 Mbit/s transport an IDR's stamp lands behind an inter picture's, measured at 58 ms peak to peak across one feed. Two scrapes of this gauge divided by the time between them are therefore not a rate, which is worth saying because the result reads like one: that 58 ms is 16 ppm over an hour and 39 ppm over twenty-five minutes, on a feed whose clock has not moved at all. A source clock that is merely fast or slow walks it steadily away from zero, and nothing in the node corrects that: once it is 30 s ahead the pacer refuses every unit (ADR-0008's 2026-10-12 addendum).",
+			"Signed difference between the track's PTS-derived grid time and wall-clock arrival time, measured by the timing stage. An instantaneous distance and not an average: the value is the last unit this track placed, unsmoothed, so it carries that one unit's arrival stamp — and an access unit is not a fixed number of datagrams, so on a 1.5 Mbit/s transport an IDR's stamp lands behind an inter picture's, measured at 58 ms peak to peak across one feed. Two scrapes of this gauge divided by the time between them are therefore not a rate, which is worth saying because the result reads like one: that 58 ms is 16 ppm over an hour and 39 ppm over twenty-five minutes, on a feed whose clock has not moved at all. A source clock that is merely fast or slow walks it steadily away from zero, and nothing in the node corrects that (ADR-0008's 2026-10-12 addendum). Ahead it stops at about 30 s: the pacer refuses a unit leading the channel's newest arrival by more than that before it is reported here, so a track reads past 30 s only by how far its own arrivals trail that one, and once the refusals span half a segment the stage re-anchors, skipping the media it held, and the gauge restarts near zero (#1045).",
 			[]string{"channel", "track"}, nil,
 		),
 		adoptions: prometheus.NewDesc(

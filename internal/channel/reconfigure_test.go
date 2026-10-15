@@ -14,9 +14,11 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
-// A paramset change is the one boundary ADR-0008 never debounces: M1 carries
-// parameter sets out of band only (PKG-1), so a track that states a new SPS/PPS
-// or AudioSpecificConfig is stating a fact rather than evidence to corroborate.
+// A paramset change is a boundary at once: M1 carries parameter sets out of
+// band only (PKG-1), so a track that states a new SPS/PPS or
+// AudioSpecificConfig is stating a fact rather than evidence to corroborate.
+// That departs from ADR-0008's Debounce, which asks for a reconfiguration to be
+// corroborated before it is a boundary; the debounce is owed work (#982).
 // These tests drive that fact straight through the real Sink, with a
 // hand-built unit stream rather than the committed capture — the capture
 // carries one Configuration by construction, and a resolution change needs a

@@ -991,7 +991,7 @@ func (h *Harness) startFeed() {
 	if h.rtp {
 		// The RTP feed drops a packet every 503 and reorders every 11 on purpose,
 		// which is the lane's subject; a dropped unit is that loss arriving.
-		h.expectsCounterToMove("fluxpackr_dropped_units_total",
+		h.expectsDiscards("ingest-demux",
 			"the RTP feed is started with --rtp-loss-every 503, so the loss it injects is what this lane measures")
 		h.feed = startProcess(h.t, "tsfeed RTP", "python3", filepath.Join("..", "..", "hack", "tsfeed", "tsfeed.py"),
 			"--file", filepath.Join("..", "channel", "testdata", "capture.ts"), "--host", "127.0.0.1", "--port", fmt.Sprint(h.ports.Hi),
@@ -1502,7 +1502,7 @@ const srtLanePassphrase = "fluxpackr-srt-lane-passphrase"
 func (h *Harness) cutSRTFeed() time.Time {
 	h.t.Helper()
 
-	h.expectsCounterToMove("fluxpackr_dropped_units_total",
+	h.expectsDiscards("ingest-demux",
 		"killing the SRT feeder can leave the demux half a PES packet: an SRT message boundary is not a PES one")
 	h.expectsTruncationDiscards(anyAmount, "the feeder is killed wherever the stream is, so a position can be left with a hole")
 	h.expectsWarning("a transport packet on this input could not be demuxed",
@@ -1737,7 +1737,7 @@ func (h *Harness) cutLeg(leg string) {
 	// the hysteresis lane on the report-only pass and nothing in the four other
 	// lanes that cut. The two counters #79 was about are untouched by this and
 	// stay at zero here.
-	h.expectsCounterToMove("fluxpackr_dropped_units_total",
+	h.expectsDiscards("ingest-demux",
 		"cutting a leg can leave the demux half a PES packet, which it drops")
 	// The packager edge on the same reasoning: whether the cut leaves a hole
 	// inside an open position, which GEN-8 cuts short there, depends on where it

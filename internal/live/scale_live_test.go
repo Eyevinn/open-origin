@@ -227,7 +227,7 @@ func (r *scaleRun) cutChannelInput(index int) {
 	// mid-packet. The demux drops that unit and says so once per branch. The two
 	// counters this lane is actually about -- refusals and implausible PTS --
 	// are untouched by it and stay at zero.
-	r.expectsCounterToMove("fluxpackr_dropped_units_total",
+	r.expectsDiscards("ingest-demux",
 		"cutting a channel's relay can leave the demux half a PES packet, which it drops")
 	r.expectsWarning("a transport packet on this input could not be demuxed",
 		"the same half a PES packet, announced once per branch")

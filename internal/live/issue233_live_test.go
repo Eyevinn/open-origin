@@ -336,16 +336,16 @@ func TestIssue233ATrackThatReconnectsAloneKeepsItsMedia(t *testing.T) {
 			"that did not happen rather than the repair")
 	}
 
-	// **Alignment is read off the grid and not off fluxpackr_av_drift_seconds,
-	// and the reason is this lane's second finding.** That gauge is grid time
-	// minus arrival, differenced between the reference tracks — and a receiver
-	// that delivers whole CMAF fragments stamps every sample of one with the
-	// instant that fragment was read, so the reading sawtooths across a whole
-	// fragment and two scrapes taken at different phases differ by up to a
-	// segment. Measured on this rig: 2.042 s with the repair working perfectly,
-	// against a no-step baseline of the same 2 s. Where the tracks actually
-	// sit is a question about the positions they published, and the playlists
-	// answer it without any arrival stamp in the arithmetic.
+	// **Alignment is read off the grid and not off fluxpackr_av_drift_seconds.**
+	// That gauge is grid time minus arrival, differenced between the reference
+	// tracks: it says when the two tracks arrived, which moves with the feeder's
+	// pacing, not where they were published. On a healthy channel fed by this
+	// poster with -wallclock it read about 0.02 s, flat across 12 minutes. The
+	// 0.07–0.18 s this lane once persisted came from the poster sleeping a
+	// fragment's duration after each post, which let the tracks fall behind
+	// their own decode times at different rates (#1035). Where the tracks actually sit is a question about
+	// the positions they published, and the playlists answer it without any
+	// arrival stamp in the arithmetic.
 	videoEdge, audioEdge := assertEdgesAligned(t, r, "the reconnect")
 
 	dir := r.persistReport("issue233-single-track-reconnect", map[string]any{
@@ -358,7 +358,7 @@ func TestIssue233ATrackThatReconnectsAloneKeepsItsMedia(t *testing.T) {
 		"reanchors":    reanchorsOf(after, "ladder") - reanchorsOf(before, "ladder"),
 	})
 	t.Logf("the audio track reconnected alone and kept its media; the two edges are %d positions "+
-		"apart and the A/V gauge (a sawtooth on this door) reads %.4fs; evidence in %s",
+		"apart and the A/V gauge reads %.4fs; evidence in %s",
 		videoEdge-audioEdge, after[`fluxpackr_av_drift_seconds{channel="ladder"}`], dir)
 	r.Close()
 }
@@ -395,16 +395,12 @@ func seamLoss(after, before map[string]float64, name string, tracks []string) ma
 // assertEdgesAligned reads where the two tracks actually are, off the positions
 // they published, and reports the pair.
 //
-// **Alignment is read off the grid and not off fluxpackr_av_drift_seconds, and
-// the reason is a finding of these lanes.** That gauge is grid time minus
-// arrival, differenced between the reference tracks — and a receiver that
-// delivers whole CMAF fragments stamps every sample of one with the instant
-// that fragment was read, so the reading sawtooths across a whole fragment and
-// two scrapes taken at different phases differ by up to a segment. Measured on
-// this rig: 2.042 s on a run whose no-step baseline was the same 2 s and whose
-// tracks were aligned to the position. Where the tracks sit is a question about
-// what they published, and the playlists answer it with no arrival stamp in the
-// arithmetic at all.
+// **Alignment is read off the grid and not off fluxpackr_av_drift_seconds.**
+// That gauge is grid time minus arrival, differenced between the reference
+// tracks: it says when the two tracks arrived, which moves with the feeder's
+// pacing, not where they were published (#1035; about 0.02 s on a healthy
+// channel). Where the tracks sit is a question about what they published, and
+// the playlists answer it with no arrival stamp in the arithmetic at all.
 func assertEdgesAligned(t *testing.T, r *matrixRun, what string) (video, audio int64) {
 	t.Helper()
 	videoAt, _, err := mediaPositions(r.Harness, r.video)

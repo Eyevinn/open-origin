@@ -37,7 +37,7 @@
 
 <section class="preview">
   <h2>picture</h2>
-    <p class="explain"><b>No picture: 501.</b> This node runs no preview decoder, so no channel on it has a picture.</p>
+    <p class="explain"><b>No picture: 404.</b> This node runs no preview decoder, so no channel on it has a picture.</p>
 </section>
 
 <section class="inputs">

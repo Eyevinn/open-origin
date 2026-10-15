@@ -1,9 +1,10 @@
 // Package packager owns the production of Conditioned CMAF: init segments with
 // their codec descriptors, chunked media segments as one moof plus mdat per
-// chunk, per-sample durations and sizes and composition offsets, emsg, sidx and
-// prft boxes, the grouping of pre-encoded renditions into one multi-track
-// fragment, and the colour and HDR boxes a stream's metadata requires (PKG-1,
-// PKG-2, PKG-7, PKG-9, PKG-11, PKG-13).
+// chunk, per-sample durations and sizes and composition offsets, the grouping of
+// pre-encoded renditions into one multi-track fragment, and the colour and HDR
+// boxes a stream's metadata requires (PKG-1, PKG-2, PKG-7, PKG-9, PKG-11,
+// PKG-13). It writes no emsg, sidx or prft box yet: PKG-11 is not built, nor is
+// PKG-9's prft, which is owed work for a later epic (#982).
 //
 // This is where mp4ff's mux half lives. It is pinned and wrapped: a parsed mp4ff
 // type never crosses into pkg/api, which is why an upstream rename cannot become

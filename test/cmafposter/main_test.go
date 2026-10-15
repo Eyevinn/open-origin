@@ -382,6 +382,58 @@ func TestAWallclockFeedPostsEachFragmentWhenItsLastSampleEnds(t *testing.T) {
 	}
 }
 
+// The default pace keeps the fixture's own clock however long each post takes.
+// A sleep of one fragment's duration after every post added that post's cost and
+// the sleep's overshoot to every fragment after it, so a track fell further
+// behind its own decode times each second, and two tracks with different costs
+// drifted apart: fluxpackr_av_drift_seconds ramped past A17's 0.1 s on a healthy
+// channel, and stayed flat at about 0.02 s with -wallclock's absolute schedule
+// (#1035).
+func TestTheDefaultPaceDoesNotAccumulateEachPostsCost(t *testing.T) {
+	tracks, err := readFixture("testdata")
+	if err != nil {
+		t.Fatalf("reading the fixture: %v", err)
+	}
+	// The same fragments read in ticks a hundred times shorter, so a 2 s
+	// fragment paces as 20 ms and the test runs in under a second.
+	track := tracks[0]
+	track.Timescale *= 100
+	const loops = 15
+	const cost = 10 * time.Millisecond // each post's cost: half a fragment
+	f := feeder{track: track, pace: true, loops: loops}
+
+	var posted []time.Time
+	if _, err := f.each(0, func([]byte) error {
+		posted = append(posted, time.Now())
+		time.Sleep(cost)
+		return nil
+	}); err != nil {
+		t.Fatalf("each: %v", err)
+	}
+	fragments := posted[1:] // after the CMAF header
+	if want := loops * len(track.Fragments); len(fragments) != want {
+		t.Fatalf("%d fragments were posted, want %d", len(fragments), want)
+	}
+
+	// Fragment i is due when the fragments before it have played out.
+	var media time.Duration
+	for index := range len(fragments) - 1 {
+		span, err := fragmentDuration(track.Fragments[index%len(track.Fragments)])
+		if err != nil {
+			t.Fatalf("fragmentDuration: %v", err)
+		}
+		media += time.Duration(span) * time.Second / time.Duration(track.Timescale)
+	}
+	lag := fragments[len(fragments)-1].Sub(fragments[0]) - media
+	// A sleep per fragment lags by every post's cost at least, one per fragment
+	// before the last; a schedule lags by one sleep's overshoot. The bound is a
+	// third of the floor the sleep per fragment cannot get under.
+	if bound := cost * time.Duration(len(fragments)-1) / 3; lag > bound {
+		t.Errorf("the last of %d fragments was posted %v behind the fixture's own clock (%v of media); "+
+			"each post's cost is accumulating", len(fragments), lag, media)
+	}
+}
+
 // A retimed video track is the same stream counted in other ticks (#551's lane):
 // the header's mdhd, every tfdt and every duration scale exactly, and a track
 // whose values do not convert exactly is refused rather than rounded.

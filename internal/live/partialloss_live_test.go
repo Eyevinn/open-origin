@@ -62,7 +62,7 @@ func TestOneOfTwoSRTInputsGoingAwayDegradesTheChannelAndFillsOnlyItsTracks(t *te
 	// cutSRTFeed's three declarations, for its reasons: a killed SRT peer can
 	// leave the demux half a PES packet, and the closed connection is the
 	// SourceLost this lane is about.
-	h.expectsCounterToMove("fluxpackr_dropped_units_total",
+	h.expectsDiscards("ingest-demux",
 		"killing the SRT audio feeder can leave the demux half a PES packet: an SRT message boundary is not a PES one")
 	h.expectsWarning("a transport packet on this input could not be demuxed",
 		"the same half a PES packet, announced once per branch")

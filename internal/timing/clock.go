@@ -8,8 +8,9 @@ import "time"
 //
 // The two methods are deliberately different notions of time:
 //
-//   - Now reports wall clock (NTP-assumed). Grid anchoring and prft are written
-//     against it, so it may step when the host's clock is corrected (TIME-8).
+//   - Now reports wall clock (NTP-assumed). Grid anchoring is written against
+//     it, so it may step when the host's clock is corrected (TIME-8). No prft is
+//     written yet; when one is, it is stamped from Now (#982).
 //   - Since reports elapsed time. Durations, timeouts, and restart backoff are
 //     written against it, so they survive a clock step (TIME-10).
 //

@@ -144,7 +144,7 @@ type Options struct {
 	// would be a second answer to the same question (AD-2).
 	Health *Health
 
-	// Preview is MON-4's hardened decoder, behind /preview.jpg. Nil answers 501
+	// Preview is MON-4's hardened decoder, behind /preview.jpg. Nil answers 404
 	// on that route and changes nothing else: a node may run without an
 	// in-process decoder, and every other control route is unaffected.
 	Preview *preview.Decoder

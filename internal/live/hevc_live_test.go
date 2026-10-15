@@ -459,6 +459,11 @@ func TestPlayersStayContinuousAcrossAnHEVCFillerSpan(t *testing.T) {
 	t.Parallel()
 	requirePlayerDriver(t)
 	h := newHarnessWith(t, "filler", feedChoice{videoEncoder: encoderX265})
+	h.expectsFillerReturnDiscards(boundedByEvents, "each of the three restarts returns into positions the fill wrote: 100 "+
+		"units of v720 and 188 to 198 of a-main in the three runs that first counted it (#1003)")
+	h.expectsReanchorDiscards(boundedByEvents, "each restarted encoder is re-anchored on, and the units of the new "+
+		"session that no Interval can place are discarded: 2 to 3 units of a-main in the three runs that first "+
+		"counted it (#645, #1003)")
 	waitForLive(t, h, "v720", "a-main")
 	waitForPlayableWindow(t, h, "v720", "a-main")
 	assertVideoIsHEVCOnTheWire(t, h)

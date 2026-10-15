@@ -1037,7 +1037,8 @@ func (b *branch) emit(event api.SourceEvent) {
 // first that does not (continuity, #763). That instant's media is on the trunk
 // already, from the other leg, so nothing downstream is short of it and the
 // timeline has no hole for it. It is counted on no series — on this one it would
-// page A9 for the redundancy working, for the reason the next section gives.
+// read as a forbidden drop for the redundancy working, for the reason the next
+// section gives.
 //
 // # Claimed, which is the word ING-13 made load-bearing
 //
@@ -1053,11 +1054,11 @@ func (b *branch) emit(event api.SourceEvent) {
 //
 // The consequence is a rule and not a preference: a discarded standby unit is
 // counted on a series of its own or on none, and **never** on
-// fluxpackr_dropped_units_total{edge="demux-trunk"}. A9
-// (FluxpackrTrunkDroppedUnits) pages on the first increment of that series, so
-// counting a healthy failover there would page an operator for the redundancy
-// working. It is counted on none: the fact worth reporting is which leg is live,
-// and fluxpackr_input_active says that in one series per input with nothing per
+// fluxpackr_dropped_units_total{edge="demux-trunk"}. NFR-3 forbids dropping on
+// that edge, so a non-zero reading there is a defect by definition, and
+// counting a healthy failover there would report the redundancy working as one.
+// It is counted on none: the fact worth reporting is which leg is live, and
+// fluxpackr_input_active says that in one series per input with nothing per
 // unit and nothing per switch (MON-12). The trunk's zero is asserted after a
 // switch by TestAStandbysDiscardedUnitsAreNeverCountedOnTheTrunk. The one
 // exception is media and not the redundancy working: what a leg held that the

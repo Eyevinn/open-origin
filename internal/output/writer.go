@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/bits"
 	"slices"
 	"sync"
 	"time"
@@ -206,7 +207,9 @@ type Writer struct {
 // The mean is kept as a sum and a count rather than as a running average because
 // a running average accumulates rounding once per segment, which at the default d
 // is 43,200 roundings a day. The sum is bits, so a track would have to deliver
-// about 36 million years at 8 Gbit/s to overflow it.
+// about 36 years at 8 Gbit/s to overflow it. The sum times time.Second is
+// another matter: it passes int64 at 9.22 Gbit, 26 minutes of a 5.9 Mb/s track,
+// which is why perSecond takes the product in 128 bits (#1058).
 type trackBitrate struct {
 	peak     int
 	bits     int64
@@ -226,7 +229,7 @@ func (b *trackBitrate) observe(bytes int64, d time.Duration) {
 		return
 	}
 	bits := bytes * 8
-	rate := int(bits * int64(time.Second) / int64(d))
+	rate := perSecond(bits, 1, d)
 	if rate > b.peak {
 		b.peak = rate
 	}
@@ -243,7 +246,20 @@ func (b *trackBitrate) average(d time.Duration) int {
 	if b.segments <= 0 || d <= 0 {
 		return 0
 	}
-	return int(b.bits * int64(time.Second) / (b.segments * int64(d)))
+	return perSecond(b.bits, b.segments, d)
+}
+
+// perSecond is sum bits over n cells of d, in bits per second, rounded down
+// exactly as the int64 expression sum × time.Second / (n × d) would be if the
+// product could not wrap. It is rounded down rather than computed in float64 so
+// that the mean of equal segments is the peak to the bit, and never one above
+// it: AVERAGE-BANDWIDTH must not exceed BANDWIDTH. Div64 cannot panic here: its
+// quotient is a rate, and with d at least the one second a grid takes, no int64
+// of bits reaches 2^64 bits per second.
+func perSecond(sum, n int64, d time.Duration) int {
+	hi, lo := bits.Mul64(uint64(sum), uint64(time.Second))
+	rate, _ := bits.Div64(hi, lo, uint64(n)*uint64(d))
+	return int(rate)
 }
 
 var _ api.OutputWriter = (*Writer)(nil)

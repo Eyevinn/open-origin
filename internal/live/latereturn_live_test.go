@@ -59,7 +59,7 @@ func TestASourceThatReturnsLateOnItsOwnTimelineReanchors(t *testing.T) {
 	r.expectsReanchorDiscards(boundedByEvents, "the late return is re-anchored, which is the lane's subject, and the units no Interval "+
 		"can place, below the new boundary or the closed Interval's tail, are discarded: 9 units "+
 		"in the run that first counted it (#645)")
-	r.expectsCounterToMove("fluxpackr_dropped_units_total",
+	r.expectsDiscards("ingest-demux",
 		"the cut lands wherever the stream is, and the new session's demuxer starts inside a "+
 			"PES packet the old one had begun")
 	r.expectsWarning("a transport packet on this input could not be demuxed",

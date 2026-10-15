@@ -6,7 +6,7 @@
 # lives in one place and the prose that justifies it lives in another, joined by
 # an anchor a test resolves.
 #
-# Three things this file is checked for on every `make check`, the first two by
+# Four things this file is checked for on every `make check`, the first three by
 # internal/monitor/alerts_test.go:
 #
 #   - every fluxpackr_* identifier in every expression exists in a freshly built
@@ -14,6 +14,9 @@
 #     disarming an alarm;
 #   - every rule carries a runbook_url whose fragment is a real heading in
 #     docs/runbook.md;
+#   - that section quotes the rule as written: its expr, its `for:` and its
+#     severity, each compared with this file (#800), so a threshold changed on
+#     one side alone fails;
 #   - the rules compute what their cases in deploy/alerts_test.yaml say, which
 #     `make alerts-test` evaluates with promtool.
 #
@@ -181,9 +184,9 @@ groups:
           summary: "{{ $labels.channel }}/{{ $labels.track }} has positions the filler could not cover"
           description: >-
             Since GEN-4 this counter is the set the fill could not reach, plus
-            one position per track per outage: the one the loss landed in, which
-            holds real media, is completed short and is not marked. The rule
-            forgives that one miss on a track whose fill began inside the same
+            at most one position per track per outage, often none (#1033): the
+            one the loss landed in, which holds real media, when the backstop
+            completes it short, unmarked. The rule forgives that one miss on a track whose fill began inside the same
             ten minutes, and nothing else, so a firing is a position the fill did
             not cover (ordinarily advertised EXT-X-GAP and answering 404) or a
             miss with no outage beside it. Both counters are also read from
@@ -257,17 +260,6 @@ groups:
   # ------------------------------------------------------------------- edges
   - name: fluxpackr-edges
     rules:
-      - alert: FluxpackrTrunkDroppedUnits
-        expr: increase(fluxpackr_dropped_units_total{edge="demux-trunk"}[15m]) > 0
-        labels:
-          severity: page
-        annotations:
-          summary: "{{ $labels.channel }} dropped units below the demux merge"
-          description: >-
-            NFR-3 forbids dropping on this edge. Any non-zero reading is a defect
-            in this node, not a network fault, and belongs in an issue.
-          runbook_url: "docs/runbook.md#a9-units-dropped-below-the-merge"
-
       - alert: FluxpackrIngestLossSustained
         expr: rate(fluxpackr_dropped_units_total{edge="ingest-demux"}[5m]) > 3
         for: 15m
@@ -418,20 +410,24 @@ groups:
           runbook_url: "docs/runbook.md#a16-ingest-clock-skew"
 
       - alert: FluxpackrIngestClockSkewNearClamp
-        expr: abs(fluxpackr_ingest_clock_skew_seconds) > 30
+        expr: fluxpackr_ingest_clock_skew_seconds < -30
         for: 2m
         labels:
           severity: page
         annotations:
-          summary: "{{ $labels.channel }}/{{ $labels.track }} is halfway to having its units refused"
+          summary: "{{ $labels.channel }}/{{ $labels.track }} is more than 30 s behind wall clock, halfway to the clamp"
           description: >-
-            A reading past 30 s either way: on a channel anchored on arrival the
-            pacer refuses a unit whose position leads the clock by more than 30 s,
-            so on the ahead side units may already be refused, and the plausibility
-            clamp refuses a unit 60 s off either way. Nothing corrects a drifting
-            source clock, so a fast encoder clock gets here on its own and then
-            stops the output: every unit is refused at the 30 s lead cap. Fix the
-            encoder's clock (NTP); restarting the channel re-anchors it.
+            A reading past 30 s behind: the plausibility clamp refuses a unit 60 s
+            off, and nothing corrects a drifting source clock, so a slow encoder
+            clock walks on to it and the channel re-anchors there. Only the
+            behind side pages: ahead, the gauge stops at about 30 s, the pacer's
+            lead bound, because a unit past it is refused before it is reported
+            (the bound is from the channel's newest arrival, so a track whose
+            arrivals trail it reads past 30 s by that spread); the
+            stage then re-anchors after half a segment of refusals and skips the
+            ~30 s of media it held ahead of the clock (#1045), and the ticket above
+            has been firing long before. Fix the encoder's clock (NTP); restarting
+            the channel re-anchors it.
           runbook_url: "docs/runbook.md#a16-ingest-clock-skew"
 
       - alert: FluxpackrAVDriftHigh

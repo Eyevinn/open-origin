@@ -302,3 +302,55 @@ func TestADiscardDeclaredPerSwitchIsBoundedByTheSwitchesTheNodeLogged(t *testing
 		t.Fatalf("the same unit per return from filler, with none on the timeline: findings %v, want #964's bound of 0", findings)
 	}
 }
+
+// A lane that loses units at the demux declares that edge, and the declaration
+// permits nothing else in the family: the merge below the demux, demux-trunk,
+// is swept under the family's own name, which expectsCounterToMove refuses, so
+// a drop there is red in every lane (#1034).
+func TestADemuxDeclarationPermitsItsEdgeAndNeverTheMergeBelowIt(t *testing.T) {
+	demux := `fluxpackr_dropped_units_total{channel="ladder",edge="ingest-demux",track=""}`
+	trunk := `fluxpackr_dropped_units_total{channel="ladder",edge="demux-trunk",track=""}`
+	declared := []quietDeclaration{{match: discards("ingest-demux"), reason: "a cut leaves the demux half a PES packet"}}
+	if _, permitted := declarationFor(declared, sweptAs(demux)); !permitted {
+		t.Errorf("%s is swept as %s, which the lane's ingest-demux declaration does not permit", demux, sweptAs(demux))
+	}
+	if _, permitted := declarationFor(declared, sweptAs(trunk)); permitted {
+		t.Errorf("%s is permitted by the lane's ingest-demux declaration", trunk)
+	}
+	if got := sweptAs(trunk); got != "fluxpackr_dropped_units_total" {
+		t.Errorf("%s is swept as %s, want the family's own name, which no lane may declare", trunk, got)
+	}
+}
+
+// A bound or a requirement reads an edge's per-track series, and ingest-demux
+// has only its track="" one, so a bounded declaration there would hold nothing:
+// declareDiscards refuses it (boundable), and lets every edge with tracks be
+// bounded.
+func TestADemuxDeclarationIsNeverBoundedSinceItsOneSeriesIsNoTracks(t *testing.T) {
+	moved := map[string]float64{`fluxpackr_dropped_units_total{channel="ladder",edge="ingest-demux",track=""}`: 7}
+	if _, present := droppedOn(moved, "ladder", "ingest-demux"); present {
+		t.Fatalf("droppedOn reads ingest-demux's track=\"\" series, so a bound there could hold something")
+	}
+	for _, edge := range discardEdges {
+		if want := edge != "ingest-demux"; boundable(edge) != want {
+			t.Errorf("boundable(%q) = %t, want %t", edge, boundable(edge), want)
+		}
+	}
+}
+
+// Only a stage's discard edge has no track="" series (#768): ingest-demux's one
+// series and ts-ingest's allowlist series are track="", and the sweep holds
+// them as their edges' rather than as a drop that lost its track.
+func TestATracklessSeriesIsAFindingOnlyOnAStageEdge(t *testing.T) {
+	for series, want := range map[string]string{
+		`fluxpackr_dropped_units_total{channel="ladder",edge="ingest-demux",track=""}`: "",
+		`fluxpackr_dropped_units_total{channel="ladder",edge="ts-ingest",track=""}`:    "",
+		`fluxpackr_dropped_units_total{channel="ladder",edge="demux-trunk",track=""}`:  "",
+		`fluxpackr_dropped_units_total{channel="ladder",edge="sink",track=""}`:         "sink",
+		`fluxpackr_dropped_units_total{channel="ladder",edge="sink",track="v1080"}`:    "",
+	} {
+		if got := trackless(series); got != want {
+			t.Errorf("trackless(%s) = %q, want %q", series, got, want)
+		}
+	}
+}

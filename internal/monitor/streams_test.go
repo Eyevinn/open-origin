@@ -303,6 +303,7 @@ func TestPerChannelSeriesAreExported(t *testing.T) {
 			Since: stateEpoch, LastHeartbeat: stateEpoch, HeartbeatAge: 1500 * time.Millisecond,
 		},
 		{ID: "ch-z", Lifecycle: hub.LifecycleRejected, Since: stateEpoch},
+		{ID: "ch-y", Lifecycle: hub.LifecycleFailed, Since: stateEpoch},
 	})
 
 	body := do(t, handler, http.MethodGet, "/metrics", nil).Body.String()
@@ -310,6 +311,8 @@ func TestPerChannelSeriesAreExported(t *testing.T) {
 		`fluxpackr_channel_lifecycle{channel="ch-a",lifecycle="running"} 1`,
 		`fluxpackr_channel_lifecycle{channel="ch-a",lifecycle="failed"} 0`,
 		`fluxpackr_channel_lifecycle{channel="ch-z",lifecycle="rejected"} 1`,
+		`fluxpackr_channel_lifecycle{channel="ch-y",lifecycle="failed"} 1`,
+		`fluxpackr_channel_lifecycle{channel="ch-y",lifecycle="running"} 0`,
 		`fluxpackr_channel_heartbeat_age_seconds{channel="ch-a"} 1.5`,
 		`fluxpackr_channel_restarts_total{channel="ch-a"} 4`,
 		`fluxpackr_channel_restarts_total{channel="ch-z"} 0`,

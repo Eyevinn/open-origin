@@ -13,6 +13,7 @@ import (
 	"github.com/Eyevinn/mp4ff/avc"
 	"github.com/Eyevinn/mp4ff/bits"
 	"github.com/Eyevinn/mp4ff/hevc"
+	dto "github.com/prometheus/client_model/go"
 
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -393,7 +394,7 @@ func TestAnHEVCPictureIsRenderedThroughTheColourItsSPSDeclares(t *testing.T) {
 // decoder at this depth" are two different answers, and only the second one
 // exists on a build that decodes HEVC.
 //
-// Both are ReasonUnsupported, so /preview.jpg answers 501 and the operator page
+// Both are ReasonUnsupported, so /preview.jpg answers 422 and the operator page
 // says a retry will not help. What separates them is the sentence, and the
 // sentence has to name the depth or the format — an operator told "hevc has no
 // in-process decoder" about a node that previews HEVC channels all day would
@@ -666,6 +667,10 @@ func TestACraftedParameterSetPanicsInsideHi265AndIsCountedNotEscaped(t *testing.
 		t.Errorf("the failure counter recorded %v, want one sample under %q", labels, ReasonPanic)
 	}
 
+	if got := panicCount(t, d); got != 1 {
+		t.Errorf("the panic child reads %v, want 1: the contained panic was not counted", got)
+	}
+
 	// The permit came back. A second channel with ordinary bytes proves it,
 	// because a leaked permit is indistinguishable from a slow decode until
 	// something else asks for one.
@@ -674,6 +679,16 @@ func TestACraftedParameterSetPanicsInsideHi265AndIsCountedNotEscaped(t *testing.
 	if _, err := d.JPEG(t.Context(), "ch-b"); err != nil {
 		t.Fatalf("the decode after a panic failed: %v — the panicking goroutine kept the decode permit", err)
 	}
+}
+
+// panicCount reads the panic child's value from the counter /metrics serves.
+func panicCount(t *testing.T, d *Decoder) float64 {
+	t.Helper()
+	var m dto.Metric
+	if err := d.failures.WithLabelValues(string(ReasonPanic)).Write(&m); err != nil {
+		t.Fatalf("reading the panic child: %v", err)
+	}
+	return m.GetCounter().GetValue()
 }
 
 // truncatedHEVCPayload keeps the first eighth of an access unit's first NAL unit

@@ -106,7 +106,7 @@ section.summary dd, section.service dd { margin: 0; }
    because something is wrong. */
 section.preview img { max-width: 32rem; width: 100%; border: 1px solid var(--rule); display: block; }
 
-/* The preview's own refusals get a sentence, never a broken-image icon: 501 and
+/* The preview's own refusals get a sentence, never a broken-image icon: 404, 422 and
    503 are both normal answers on a healthy node (MON-4). */
 p.explain { margin: 0; max-width: 46rem; }
 p.explain b { color: var(--warn); }

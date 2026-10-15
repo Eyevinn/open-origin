@@ -28,15 +28,17 @@ const previewChannelParameter = "channel"
 // written differently. What lives here is only the mapping from a refusal onto a
 // status code, and the three refusals are genuinely different questions:
 //
-//   - 404 is a channel this node does not run. An operator's typo, and a different
-//     fact from a channel that is running and has not produced a picture yet.
+//   - 404 is a channel this node does not run (an operator's typo, and a different
+//     fact from a channel that is running and has not produced a picture yet), or
+//     a node that runs no preview decoder at all, where there is no such resource.
+//     The body says which.
 //   - 503 is a channel that is running and has no picture, or one whose decode was
 //     refused or failed. Try again; the next cadence tick may answer.
-//   - 501 is a picture this build will not decode however long an operator waits.
+//   - 422 is a picture this build will not decode however long an operator waits.
 //     Two different reasons reach it, and the body says which: AV1, which gets no
 //     in-process decoder at all (ADR-0014, hiav1 is generator-only), and an HEVC
 //     stream above 8-bit 4:2:0, which hi265's intra decoder reconstructs no other
-//     way. HEVC itself stopped being a 501 in M3. A retry changes nothing in
+//     way. HEVC itself stopped being refused here in M3. A retry changes nothing in
 //     either case, which is what separates this from the 503 above.
 //
 // There is no placeholder image on any of those paths. A grey rectangle captioned
@@ -50,7 +52,7 @@ func (h *controlHandler) previewJPEG(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.preview == nil {
-		writeText(w, http.StatusNotImplemented, "preview: this node runs no preview decoder\n")
+		writeText(w, http.StatusNotFound, "preview: this node runs no preview decoder\n")
 		return
 	}
 	if !h.runs(channel) {
@@ -62,7 +64,7 @@ func (h *controlHandler) previewJPEG(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 	case preview.UnsupportedCodec(err):
-		writeText(w, http.StatusNotImplemented, err.Error()+"\n")
+		writeText(w, http.StatusUnprocessableEntity, err.Error()+"\n")
 		return
 	default:
 		writeText(w, http.StatusServiceUnavailable, err.Error()+"\n")

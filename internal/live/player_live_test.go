@@ -595,6 +595,24 @@ func TestPlayersSurviveEncoderRestartAndReconfiguration(t *testing.T) {
 	for _, scenario := range []string{"encoder-restart", "reconfiguration"} {
 		t.Run(scenario, func(t *testing.T) {
 			h := newHarness(t, "ladder")
+			// Both scenarios stop the encoder three times and start it again, and
+			// each start is a new session the channel re-anchors on. The ladder
+			// template leaves filler at its defaults, so encoder-restart's six-second
+			// pause outlasts the loss timeout and each restart returns into filled
+			// positions; reconfigure-encoder starts at once, so its new IDR can land
+			// inside the position the old run left open instead.
+			if scenario == "encoder-restart" {
+				h.expectsFillerReturnDiscards(boundedByEvents, "each of the three restarts goes to filler, and the restarted "+
+					"encoder's media for the filled positions is dropped: 150 units of each video track and 282 of "+
+					"a-main in each of the three runs that first counted it (#1003)")
+			} else {
+				h.expectsTruncationDiscards(boundedByEvents, "each reconfigure-encoder's first IDR can land inside the position "+
+					"the old run left open: 100 units of each video track and 31 to 42 of a-main in the three runs "+
+					"that first counted it (#1003)")
+			}
+			h.expectsReanchorDiscards(boundedByEvents, "each of the three encoder starts is re-anchored on, and the units of "+
+				"the new session that no Interval can place are discarded: 3 units of a-main in each of the three "+
+				"runs that first counted it (#645, #1003)")
 			waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 			waitForPlayableWindow(t, h, "v1080", "v720", "v540", "a-main")
 			pc := startPlayerControl(t, h)
@@ -615,9 +633,10 @@ func TestPlayersSurviveEncoderRestartAndReconfiguration(t *testing.T) {
 // reuses encoder-restart rather than adding a scenario because encoder-restart
 // already *is* this outage on a channel with filler configured: the driver stops
 // the encoder, waits six seconds, and restarts it, and the filler template's
-// loss timeout is 2·d = 4 s. What the ladder template makes of that outage is a
-// six-second hole; what this one makes of it is a filler span, and the player is
-// asked the same question either way — did playback continue, without a
+// loss timeout is 2·d = 4 s. Since GEN-4 the ladder template fills that outage
+// too; this one carries video and audio on inputs of their own, the always-on
+// channel's shape, and the player is asked the same question of either channel's
+// filler span — did playback continue, without a
 // re-initialisation, an error event, or a manual seek.
 //
 // The channel reaching FILLER is asserted afterwards and not assumed. Six
@@ -631,6 +650,11 @@ func TestPlayersStayContinuousAcrossAFillerSpan(t *testing.T) {
 	t.Parallel()
 	requirePlayerDriver(t)
 	h := newHarness(t, "filler")
+	h.expectsFillerReturnDiscards(boundedByEvents, "each of the three restarts returns into positions the fill wrote: 150 "+
+		"units of v720 and 282 of a-main in each of the three runs that first counted it (#1003)")
+	h.expectsReanchorDiscards(boundedByEvents, "each restarted encoder is re-anchored on, and the units of the new "+
+		"session that no Interval can place are discarded: 3 units of a-main in each of the three runs that "+
+		"first counted it (#645, #1003)")
 	waitForLive(t, h, "v720", "a-main")
 	waitForPlayableWindow(t, h, "v720", "a-main")
 	pc := startPlayerControlFor(t, h, "v720", "a-main")

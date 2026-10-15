@@ -286,7 +286,7 @@ func (r *matrixRun) reported() bool { return r.transport != "udp" }
 // is made on — which is the event the outage scenarios are about, so an arm
 // that suppressed it would be hiding its own subject.
 func (r *matrixRun) declareOutageNoise() {
-	r.expectsCounterToMove("fluxpackr_dropped_units_total",
+	r.expectsDiscards("ingest-demux",
 		"a cut lands wherever the stream is, and a message boundary is not a PES one")
 	// The packager's cut is each lane's own declaration, bounded where one
 	// position a re-anchor holds (#769): one unbounded declaration here
@@ -769,7 +769,7 @@ func TestAWedgedSourceIsEndedByWhicheverClockIsShortest(t *testing.T) {
 			// Permissions rather than predictions: the freeze stops the source
 			// mid-stream and the session ends with whatever the demuxer had of
 			// the last PES packet.
-			r.expectsCounterToMove("fluxpackr_dropped_units_total",
+			r.expectsDiscards("ingest-demux",
 				"the freeze stops the source mid-stream and the session ends where it stands")
 			r.expectsWarning("a transport packet on this input could not be demuxed",
 				"the same half a PES packet, announced once per branch")
@@ -1594,7 +1594,8 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 				// (internal/ingest/limits.go), and the first is the matrix
 				// sender's connect at t0. SRT's relay dials once to bring the
 				// channel back, so the budget admits six flap cycles; eRTMP's
-				// and CMAF-Ingest's encoder was the first, so it admits seven.
+				// and CMAF-Ingest's encoder was the first, so it admits seven
+				// (CMAF-Ingest sometimes eight, below).
 				// An admitted cycle is 3 s on SRT and CMAF-Ingest and 5 s on
 				// eRTMP (500 ms cut, the bind, flapHeld) and a refused one is
 				// 2.5 s, so the budget is spent 20–40 s into the flap and its
@@ -1610,7 +1611,10 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 				//
 				// CMAF-Ingest counts a request, and a chunked poster's
 				// reconnect is one POST per track, two here — so eight
-				// reconnects is sixteen attempts.
+				// reconnects is at most sixteen attempts. A reconnect costs
+				// one or two: the second track's POST of a session already
+				// up is charged nothing (internal/ingest/limits.go), so the
+				// door admits seven or eight and the re-anchors run 7 to 9.
 				attempts = 8
 				if arm.transport == "cmaf-ingest" {
 					attempts = 16
@@ -1619,6 +1623,11 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 			r := startMatrix(t, scenarioSpec{Transport: arm.transport, Framing: arm.framing, LossTimeout: "10s",
 				AttemptsPerMinute: attempts}, sender)
 			r.declareFlapNoise(arm.survives)
+			if arm.transport == "cmaf-ingest" {
+				r.expectsDiscards("timing-reanchor", "a re-anchor on the chunked CMAF-Ingest arm costs about one audio fragment, "+
+					"94 frames and a straddling one, against a position of 95 units: 667 against a bound of 665 "+
+					"at 7 re-anchors, 95.3 a re-anchor, when the door's count left one fewer re-anchor (#889, #1056)")
+			}
 			if r.reported() {
 				// Unbounded: the reconnects return into one open span, which
 				// closes once on the timeline (#769).
@@ -1793,7 +1802,7 @@ func (r *matrixRun) declareFlapNoise(survives bool) {
 	r.expectsTruncationDiscards(anyAmount, "each flap takes the encoder away wherever the stream is, and each reconnect can "+
 		"open on an IDR inside a position the last session left open")
 	if survives {
-		r.expectsCounterToMove("fluxpackr_dropped_units_total",
+		r.expectsDiscards("ingest-demux",
 			"a cut lands wherever the stream is, and a message boundary is not a PES one")
 		r.expectsWarning("a transport packet on this input could not be demuxed",
 			"the same half a PES packet, announced once per branch")
@@ -1817,7 +1826,7 @@ func (r *matrixRun) declareFlapNoise(survives bool) {
 				"which the rebind window (#232) can refuse too")
 	}
 	if r.transport != "udp" {
-		r.expectsCounterToMove("fluxpackr_dropped_units_total",
+		r.expectsDiscards("ingest-demux",
 			"the encoder is taken away, by the flap or before it, and the session ends "+
 				"wherever the stream was")
 		r.expectsReanchorDiscards(boundedByEvents, "each reconnect is a session the channel re-anchors on, and the units of the new session "+

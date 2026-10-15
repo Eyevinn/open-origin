@@ -476,7 +476,7 @@ func (r *calibrationRun) declareTheJoinSpread() {
 		// receives from the instant the feeder starts.
 		return
 	}
-	r.expectsCounterToMove("fluxpackr_dropped_units_total",
+	r.expectsDiscards("ingest-demux",
 		"one feeder and N connections that cannot complete their handshakes at the same instant: "+
 			"a channel that joins the already-running feed mid-PES drops that one partial packet")
 }
