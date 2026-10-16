@@ -297,7 +297,7 @@ states both numbers. The rest are recorded here because nothing in the build fai
 
 | Tool | Version | Used for |
 |---|---|---|
-| Go | floor `go1.26.6`, `go1.26.7` in fact | the toolchain; `go.mod` states a floor, not a pin — see below |
+| Go | floor `go1.26.9` (the patch that fixes the stdlib CVEs `make vulncheck` reached under `go1.26.6`), `go1.27.2` in fact | the toolchain; `go.mod` states a floor, not a pin — see below |
 | `mediastreamvalidator` | **1.24.5 (686.23b-241115)** | the HLS gate, `make conformance` |
 | GPAC MP4Box | `26.08-DEV-rev42-g2fd5a06ab-master`, image `gpac/ubuntu@sha256:1788b73c…0151a07` | the CMAF oracle, digest-pinned; the build string is what the container reports and what a bug report needs, since the digest says nothing to a person |
 | Shaka Packager | v3.9.3 (`0a8ba4f`), image `google/shaka-packager@sha256:3cc287d8…de897e9` | init/decoder-config oracle, digest-pinned |

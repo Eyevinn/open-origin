@@ -6,19 +6,25 @@
 // ambient property of that machine unless GOTOOLCHAIN names one.
 //
 // This comment said the opposite until the #100 dependency bump measured it:
-// `make check` and both oracle lanes ran under go1.26.7 against this go1.26.6
-// line, and every lane was green. Recorded rather than fixed, because pinning
+// `make check` and both oracle lanes ran under go1.26.7 against this line, then
+// go1.26.6, and every lane was green. Recorded rather than fixed, because pinning
 // the environment (GOTOOLCHAIN=go1.26.6 in the Makefile, or a checked-in
 // go env -w) changes what every developer and every CI job downloads, and that
 // is a decision of its own rather than a side effect of a dependency bump. What
 // remains true is the part that matters for review: bumps to either line are
 // deliberate changes to a floor, and a clean clone can never build with
 // anything *older* than the toolchain named here.
+//
+// The line moved from go1.26.6 to go1.26.9 on 2026-10-16 because `make vulncheck`
+// under go1.26.6 reached eleven standard-library CVEs — net/http, net/textproto,
+// crypto/tls, html/template — all fixed in go1.26.9: CI builds with GOTOOLCHAIN=local
+// at exactly this line, so the floor is what the scanner sees and what a release
+// built there carries.
 module github.com/Eyevinn/fluxpackr
 
 go 1.26.0
 
-toolchain go1.26.6
+toolchain go1.26.9
 
 tool (
 	cuelang.org/go/cmd/cue
