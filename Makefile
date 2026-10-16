@@ -2,9 +2,10 @@
 # a developer does not have, so a release build is reproducible locally by
 # definition.
 #
-# A clean clone needs the Go toolchain and Python 3 stdlib: golangci-lint and cue
-# are pinned as tool dependencies in go.mod and run through `go tool`, while the
-# conformance verdict unit tests deliberately have no Python package dependencies.
+# A clean clone needs the Go toolchain and Python 3 stdlib: golangci-lint, cue
+# and govulncheck are pinned as tool dependencies in go.mod and run through
+# `go tool`, while the conformance verdict unit tests deliberately have no
+# Python package dependencies.
 #
 # The reasons behind the less obvious defaults below live in
 # docs/internal/archive/m1-verification.md, "Makefile defaults, and why".
@@ -186,7 +187,7 @@ PKG ?= ./...
 RUN ?=
 GO_TEST_RUN = $(if $(RUN),-run '$(RUN)',)
 
-.PHONY: check build test golden race cover vet-tags conventions doc-refs prbody-check conformance-verdict-check tsfeed-check alerts-test handover-facts lint api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
+.PHONY: check build test golden race cover vet-tags conventions doc-refs prbody-check conformance-verdict-check tsfeed-check alerts-test handover-facts lint vulncheck api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
 
 ## check: build, test, lint, the tagged-file type check, the two pkg/api gates,
 ## the convention greps, the doc-reference check, the PR-body and
@@ -896,6 +897,16 @@ macos-soak: build
 lint:
 	go vet ./...
 	go tool golangci-lint run --allow-serial-runners
+
+## vulncheck: govulncheck over the module, from the x/vuln go.mod pins as a
+## tool. Reachability-based: it fails only on a vulnerability this module's
+## own code calls, in a dependency or in the Go standard library, and reports
+## the rest. It reads the vulnerability database at run time, so unchanged code
+## goes red on a CVE disclosed overnight — which is why it is not in `check`
+## and runs in its own workflow, on every push and pull request and on weekday
+## mornings (.github/workflows/govulncheck.yml). The govulncheck half of OPS-4.
+vulncheck:
+	go tool govulncheck ./...
 
 ## vet-tags: type-check the files `check` would otherwise never compile.
 ##

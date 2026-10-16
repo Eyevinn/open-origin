@@ -398,13 +398,15 @@ Two edges are worth stating because they look backwards:
 Third-party direct dependencies (`go.mod`): `cuelang.org/go` (schema), `Comcast/gots` (transport
 stream), `Eyevinn/mp4ff`, `hi264`, `hi265` (fMP4 and slate encoding), `Eyevinn/dash-mpd`,
 `hls-m3u8` (manifests), `go-chi/chi` (routing), `prometheus/client_golang` (metrics),
-`caddyserver/certmagic` (ACME, `go.mod:38`), `datarhei/gosrt` (SRT).
+`caddyserver/certmagic` (ACME, `go.mod:39`), `datarhei/gosrt` (SRT).
 
 Build and verification: `make build` produces one static binary with `CGO_ENABLED=0` (`Makefile`);
 `make check` is the per-commit gate — `Makefile` `check:` is the list, and
 `docs/developer-guide.md` § 4 says what each target guards; CI runs only `make check`
 (`.github/workflows/ci.yml:38`); nightly adds race, fuzz, external box oracles and DASH-IF
-validation (`.github/workflows/nightly.yml`).
+validation (`.github/workflows/nightly.yml`); `make vulncheck` runs govulncheck over the module in
+its own workflow, on every push and pull request and on weekday mornings, because the database it
+reads moves without a commit (`.github/workflows/govulncheck.yml`).
 
 ### Runtime behaviour
 

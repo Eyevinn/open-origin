@@ -254,6 +254,7 @@ else is an explicit lane. The decision table:
 |---|---|---|
 | anything at all | `make check` | CI, identically |
 | `pkg/api` | `make generate` then `make check` | `api-freeze` (stale table), `api-deps` (imports) |
+| `go.mod` — a dependency bump, or a new import | `make vulncheck`: govulncheck over the module, from the `x/vuln` the tool block pins, against the live vulnerability database; it fails only on a vulnerability the module's own code reaches and reports the rest | the `govulncheck` workflow, on the push and the pull request — and on weekday mornings for the CVE disclosed after the bump, which is why it is not in `make check` |
 | added or removed a package under `internal/` | a row in `docs/architecture.md`'s build-unit table, then `make check` | `conventions` |
 | a doc that cites a commit, branch or tag | `make doc-refs`; a record's dead reference gets a row in `docs/internal/README.md`'s dead-reference table, never an edit to the record | `doc-refs`, in `make check`, in a checkout and not in CI |
 | a pull request's body | `python3 hack/prbody/prbody.py body.md` before `gh pr create --body-file body.md` | nothing yet: a PR does not exist when `make check` runs, and CI is off until the Actions quota resets |

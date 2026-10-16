@@ -1,0 +1,42 @@
+# The one lane that goes red without a commit: govulncheck reads the Go
+# vulnerability database at run time, so unchanged code fails tomorrow on a CVE
+# disclosed tonight. That keeps it out of `make check`, which stays hermetic but
+# for doc-refs and one first build, and puts it here: on every push and pull
+# request, and on weekday mornings against the latest database. The scan itself
+# is `make vulncheck`, so this file holds no build knowledge a developer does not
+# have — the rule ci.yml opens with.
+name: govulncheck
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekdays 08:17 UTC. Off the hour for the reason nightly.yml gives: the top
+    # of the hour is when every scheduled workflow on the platform starts.
+    - cron: "17 8 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# As ci.yml: a second push supersedes the first, and main is never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  vulncheck:
+    runs-on: ubuntu-latest
+    # govulncheck compiles from the x/vuln go.mod pins (seconds warm, a minute
+    # or two cold), fetches the database, and scans the module.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - run: make vulncheck
