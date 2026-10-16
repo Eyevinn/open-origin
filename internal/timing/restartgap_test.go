@@ -291,21 +291,32 @@ func TestAnEncoderRestartedAFewFramesBehindItsRunIsReanchored(t *testing.T) {
 // TestAnEncoderRestartedOnTheWallClockContinuesOnItsAnchor is the third way a
 // restart can move a timeline: forward, by the outage, as an encoder whose
 // timestamps follow the wall clock begins again where the clock now is. Its
-// step is the outage: inside the tolerance it is a continuation on the step
-// alone, and past it the anchor in force still places each unit where its
-// arrival says, so nothing is held either way. The run continues on the same
-// anchor, opens no Interval, and the outage's positions are any input loss's
-// (developer-guide §8.16).
+// step is the outage: inside the tolerance the step arm conceals it, and past
+// it the anchor in force still places each unit where its arrival says, so
+// nothing is held either way and the outage's positions are any input loss's
+// (developer-guide §8.16). The restart's cadence begins on its first IDR, so
+// unless the outage ends on a whole number of GOPs, its IDRs miss their
+// positions' boundaries, and the channel re-anchors at the first IDR of the
+// first position that opened off a sync unit (#1073, #1077): one Interval.
+// Before those decisions it continued on the old anchor, and every later video
+// position opened on the previous GOP's last frames and was lost at the
+// packager. Every unit is placed either way.
 func TestAnEncoderRestartedOnTheWallClockContinuesOnItsAnchor(t *testing.T) {
-	for _, gap := range []time.Duration{
-		100 * time.Millisecond, 3 * time.Second, 10 * time.Second, 60 * time.Second,
+	for _, c := range []struct {
+		before, gap time.Duration
+		boundaries  int
+	}{
+		{20 * time.Second, 100 * time.Millisecond, 1},
+		{20520 * time.Millisecond, 120 * time.Millisecond, 1}, // mid-GOP
+		{20 * time.Second, 3 * time.Second, 1},
+		{20 * time.Second, 10 * time.Second, 0},
+		{20 * time.Second, 60 * time.Second, 0},
 	} {
-		const before = 20 * time.Second
+		before, gap := c.before, c.gap
 		got := restartFixture{before: before, gap: gap, after: 10 * time.Second,
 			videoReturns: true, resumeAt: before + gap}.run(t)
-		if got.boundaries != 0 {
-			t.Errorf("a %s outage on the wall clock opened %d Intervals, want 0 — a timeline that "+
-				"ran on with the clock has not moved the anchor", gap, got.boundaries)
+		if got.boundaries != c.boundaries {
+			t.Errorf("a %s outage on the wall clock opened %d Intervals, want %d", gap, got.boundaries, c.boundaries)
 		}
 		if got.refusedVideo != 0 || got.refusedAudio != 0 || got.placed != got.sent {
 			t.Errorf("a %s outage on the wall clock: %d/%d units refused and %d of %d audio placed, "+

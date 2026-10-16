@@ -37,7 +37,9 @@ map) and a single at-rest encryption key. A new interval begins when the anchor 
 discontinuity such as an encoder restart, DEMUX-10, even with the Configuration unchanged), when the
 Configuration changes, or when the at-rest key is deliberately rotated (contiguously — no gap). Each
 interval has a monotonically increasing `intervalID`, a start-time, and, once ended, a stop-time; it
-carries the anchor and KID and is timeline metadata, *not* part of the storage key. An interval may
+carries the anchor and KID and is timeline metadata, *not* part of the storage key. A channel
+restarted in process resumes its Configuration on a new interval, numbered past the ones before it,
+and the renderers mark it as a re-anchor only when its anchor moved the map. An interval may
 contain filler spans if the encoder stays alive through a brief input gap.
 _Avoid_: "period" (a DASH rendering of a configuration), "session", "segment"
 

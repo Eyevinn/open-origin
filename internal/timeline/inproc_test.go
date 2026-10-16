@@ -362,6 +362,53 @@ func TestClosingTheTimelineReleasesEverything(t *testing.T) {
 	}
 }
 
+// TestAnIntervalRowIsFlooredAtItsConfiguration is #1093: the sink, not only the
+// writer, keeps an Interval row from sorting ahead of its Configuration, which
+// api.TimingLockAt refuses. A filler row keeps its stamp, a row whose
+// Configuration is unseen passes through, and the latest Configuration is the floor.
+func TestAnIntervalRowIsFlooredAtItsConfiguration(t *testing.T) {
+	log := New()
+	appender := openAppender(t, log, 1)
+	early := epoch.Add(-10 * time.Second)
+
+	mustAppend(t, appender,
+		api.IntervalOpened{ConfigID: 9, IntervalID: 1, Opened: early},
+		api.ConfigurationOpened{ConfigID: 1, Opened: epoch},
+		api.IntervalClosed{ConfigID: 1, IntervalID: 1, Closed: early},
+		api.IntervalOpened{ConfigID: 1, IntervalID: 2, Opened: early},
+		api.FillerOpened{From: early},
+		api.ConfigurationOpened{ConfigID: 1, Opened: epoch.Add(time.Minute)},
+		api.IntervalOpened{ConfigID: 1, IntervalID: 3, Opened: epoch},
+	)
+
+	var got []time.Time
+	for _, record := range allRecords(log) {
+		got = append(got, record.Event.At())
+	}
+	want := []time.Time{early, epoch, epoch, epoch, early, epoch.Add(time.Minute), epoch.Add(time.Minute)}
+	if !slices.Equal(got, want) {
+		t.Errorf("stamps = %v, want %v", got, want)
+	}
+
+	// The projection reads the queried log, minus the unseen-configuration row
+	// that passes through by design (and TimingLockAt rightly refuses).
+	events, err := log.QueryChannel(channelA, time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatalf("QueryChannel: %v", err)
+	}
+	events = slices.DeleteFunc(events, func(e api.TimelineEvent) bool {
+		opened, ok := e.(api.IntervalOpened)
+		return ok && opened.ConfigID == 9
+	})
+	lock, err := api.TimingLockAt(events, epoch.Add(2*time.Minute))
+	if err != nil {
+		t.Fatalf("TimingLockAt over the floored log: %v", err)
+	}
+	if lock.ConfigID != 1 || lock.IntervalID != 3 {
+		t.Errorf("TimingLockAt = configuration %d interval %d, want 1 and 3", lock.ConfigID, lock.IntervalID)
+	}
+}
+
 // allRecords is the whole log with each event's scope, in append order.
 //
 // It lives here because that read is a test's question and no longer a type's

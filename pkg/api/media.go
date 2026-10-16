@@ -136,7 +136,9 @@ type ParamSets struct {
 // (arrival time carried separately from media decode times), ING-8 (every
 // transport normalizes into this), DEMUX-3 (parameter-set epochs), TIME-8 (the
 // timing anchor is a map from PTS onto the grid, so PTS stays the source's own),
-// ADR-0004 (Configuration boundaries are decided from these fields).
+// ADR-0004 (Configuration boundaries are decided from these fields), DEMUX-1 and
+// DEMUX-10 (the encoder's signalled discontinuity carried apart from the
+// transport's detected ones).
 type MediaUnit struct {
 	// TrackID names the track this unit belongs to.
 	TrackID TrackID
@@ -169,6 +171,17 @@ type MediaUnit struct {
 	// detected. Classification into conceal / re-anchor / reconfigure is
 	// ADR-0008's job downstream, not this flag's.
 	Discontinuity bool
+
+	// SignalledDiscontinuity marks a unit whose source said its timeline
+	// breaks here: a transport stream's discontinuity_indicator on the packet
+	// that opened it, and nothing the demuxer only detected (a lost packet, a
+	// silence). Discontinuity is set too, so it stays every break; this is the
+	// one an encoder vouches for, which the stage can act on at a step loss
+	// alone would be concealed at.
+	//
+	// Designed against: DEMUX-1 (the discontinuity_indicator is read), DEMUX-10
+	// (the encoder's signal kept apart from the transport's detected breaks).
+	SignalledDiscontinuity bool
 
 	// ParamSets is non-nil exactly on the unit that opens a new parameter-set
 	// epoch, and nil on every other unit.

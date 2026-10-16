@@ -525,6 +525,50 @@ func driveArgs(baseURL, scenario string, extra ...string) []string {
 	return append(args, extra...)
 }
 
+// newIntervalHarness is newHarness on the committed template with periodPolicy
+// "interval" written on its channel, which every template the player lanes run
+// on names ladder. The dash.js lanes run with a Period per Interval because
+// Period transitions are dash.js's recorded weak spot (#316, #788/#745, #992),
+// so a re-anchor has to be a Period boundary somewhere a player crosses it
+// (#1063). Every other lane on these templates keeps the default.
+func newIntervalHarness(t *testing.T, template string) *Harness {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join("..", "..", "hack", "live", template+".cue.tmpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = append(body, "\nchannels: ladder: periodPolicy: \"interval\"\n"...)
+	return newHarnessFromBody(t, template, body, feedChoice{})
+}
+
+// requireAPeriodPerReanchor is what keeps encoder-restart's pass from being
+// vacuous under periodPolicy "interval": every re-anchor's Interval recorded
+// the policy, and the MPD the players were last handed lists the live
+// Interval's own Period, cfg-<C>-i<I>.
+func requireAPeriodPerReanchor(t *testing.T, h *Harness, restarts int) {
+	t.Helper()
+	var reanchors int
+	for _, record := range recordsOfType(timelineRecords(t, h), "interval.opened") {
+		if id, _ := record.Payload["intervalID"].(float64); id < 2 {
+			continue
+		}
+		reanchors++
+		if policy := record.Payload["periodPolicy"]; policy != "interval" {
+			t.Errorf("a re-anchor's Interval recorded periodPolicy %v, want \"interval\": %v", policy, record.Payload)
+		}
+	}
+	if reanchors < restarts {
+		t.Errorf("%d encoder restarts opened %d re-anchored Intervals, want at least one each", restarts, reanchors)
+	}
+	body, status, err := h.get(h.public, h.publicBase+"/channels/ladder/dash/manifest.mpd")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("GET manifest.mpd = %d, %v", status, err)
+	}
+	if !regexp.MustCompile(`<Period id="cfg-\d+-i\d+"`).Match(body) {
+		t.Errorf("after %d re-anchors the MPD lists no Interval's Period:\n%s", reanchors, body)
+	}
+}
+
 // --- the two committed scenarios ------------------------------------------
 
 // TestPlayersSettleAndSwitchWithoutNewStalls drives real Chrome (hls.js and
@@ -537,7 +581,7 @@ func driveArgs(baseURL, scenario string, extra ...string) []string {
 func TestPlayersSettleAndSwitchWithoutNewStalls(t *testing.T) {
 	t.Parallel()
 	requirePlayerDriver(t)
-	h := newHarness(t, "ladder")
+	h := newIntervalHarness(t, "ladder")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 	waitForPlayableWindow(t, h, "v1080", "v720", "v540", "a-main")
 	proxyBase, proxy := startPlayerProxy(t, h)
@@ -566,7 +610,7 @@ func TestPlayersSettleAndSwitchWithoutNewStalls(t *testing.T) {
 func TestPlayersDvrSeekRetiresInconclusiveHarness(t *testing.T) {
 	t.Parallel()
 	requirePlayerDriver(t)
-	h := newHarness(t, "ladder")
+	h := newIntervalHarness(t, "ladder")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 	waitForPlayableWindow(t, h, "v1080", "v720", "v540", "a-main")
 	proxyBase, proxy := startPlayerProxy(t, h)
@@ -594,7 +638,7 @@ func TestPlayersSurviveEncoderRestartAndReconfiguration(t *testing.T) {
 	requirePlayerDriver(t)
 	for _, scenario := range []string{"encoder-restart", "reconfiguration"} {
 		t.Run(scenario, func(t *testing.T) {
-			h := newHarness(t, "ladder")
+			h := newIntervalHarness(t, "ladder")
 			// Both scenarios stop the encoder three times and start it again, and
 			// each start is a new session the channel re-anchors on. The ladder
 			// template leaves filler at its defaults, so encoder-restart's six-second
@@ -623,6 +667,9 @@ func TestPlayersSurviveEncoderRestartAndReconfiguration(t *testing.T) {
 			if run.Overall != "passed" {
 				t.Fatalf("%s: overall verdict %q, want passed; evidence in %s\nstderr:\n%s", scenario, run.Overall, dir, run.Stderr)
 			}
+			if scenario == "encoder-restart" {
+				requireAPeriodPerReanchor(t, h, 3)
+			}
 			t.Logf("%s: overall passed x3; evidence in %s", scenario, dir)
 			h.Close()
 		})
@@ -649,7 +696,7 @@ func TestPlayersSurviveEncoderRestartAndReconfiguration(t *testing.T) {
 func TestPlayersStayContinuousAcrossAFillerSpan(t *testing.T) {
 	t.Parallel()
 	requirePlayerDriver(t)
-	h := newHarness(t, "filler")
+	h := newIntervalHarness(t, "filler")
 	h.expectsFillerReturnDiscards(boundedByEvents, "each of the three restarts returns into positions the fill wrote: 150 "+
 		"units of v720 and 282 of a-main in each of the three runs that first counted it (#1003)")
 	h.expectsReanchorDiscards(boundedByEvents, "each restarted encoder is re-anchored on, and the units of the new "+
@@ -699,7 +746,7 @@ func TestPlayersStayContinuousAcrossAFillerSpan(t *testing.T) {
 func TestPlayersAnswerThumbnailsBesideTheLadder(t *testing.T) {
 	t.Parallel()
 	requirePlayerDriver(t)
-	h := newHarness(t, "thumbnails")
+	h := newIntervalHarness(t, "thumbnails")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 	waitForPlayableWindow(t, h, "v1080", "v720", "v540", "a-main")
 	waitForSheets(t, h, 1)
@@ -755,7 +802,7 @@ func TestPlayersKillRenditionAgainstTheKnownFinding(t *testing.T) {
 		t.Skip("known-finding diagnostic runs only through make live-player-diagnose")
 	}
 	requirePlayerDriver(t)
-	h := newHarness(t, "ladder")
+	h := newIntervalHarness(t, "ladder")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 	waitForPlayableWindow(t, h, "v1080", "v720", "v540", "a-main")
 	pc := startPlayerControl(t, h)

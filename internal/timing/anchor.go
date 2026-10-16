@@ -199,8 +199,10 @@ func InheritedSegment(tfdt, d int64) (int64, error) {
 //
 // It is the anchor's whole purpose: the offset from the anchored timestamp is the
 // encoder's own, rescaled into the track's units and added to the grid position
-// the anchor pinned. The source's PTS is never rewritten — TIME-8 — the map is
-// applied where a grid position is needed and nowhere else.
+// the anchor pinned. The source's PTS is never rewritten to grid time — TIME-8 —
+// the map is applied where a grid position is needed and nowhere else. It is
+// unwound across a 33-bit wrap before it gets here (the stage's unwrap), which
+// moves it by whole multiples of 2^33 and is no grid position.
 func (a Anchor) GridTime(g Grid, pts int64, trackTimescale int64) int64 {
 	base := g.TicksSince(a.At, trackTimescale)
 	return base + Rescale(pts-a.PTS, a.Timescale, trackTimescale)
@@ -290,4 +292,63 @@ func PullBackTo(anchor api.TimingAnchor, grid api.GridConfig, position int64) ap
 		PTS: anchor.PTS - ticks,
 		At:  anchor.At.Add(-time.Duration(ticksToNanos(ticks, grid.Timescale))),
 	}
+}
+
+// SameMap reports whether two published anchors state the identical PTS→grid
+// function: b's timestamp lands on b's instant under a's map, so every media
+// timestamp lands where it did, which is b.At − a.At == (b.PTS − a.PTS) /
+// timescale exactly. timescale is the Configuration's, the one
+// api.TimingAnchor.PTS is stated in.
+//
+// It is how a renderer tells a later Interval that moved the map, a re-anchor
+// a client has to be told about, from one that did not. The second kind is an
+// in-process resume whose feed ran on through the restart (#1076): it opens a
+// new Interval, because IntervalIDs are monotonic within a Configuration, on
+// the timeline the one before it already published. PushPast and PullBackTo
+// restate an anchor without moving its map, and this answers true across them.
+//
+// A 33-bit MPEG-2 TS rollover between the two is a continuation, not a move
+// (#1061): the 90 kHz clock wrapped, and the map is the one it was, modulo
+// 2^33 ticks. A resumed stage counts its wraps from zero (#1076's review), so
+// the resumed Interval's anchor states the raw wrapped PTS where the one
+// before it stated the PTS from before the wrap. The anchor does not carry its
+// source timescale, so the same exact comparison is made again on the 90 kHz
+// timestamps the two anchors were rescaled from (sourceTicks), modulo 2^33. A
+// source on another clock is read the same way. Its map can be judged the same
+// only if it moved by a whole non-zero multiple of 2^33 90 kHz ticks (26.5 h),
+// exact to the nanosecond.
+//
+// It reads the two rows alone, so two nodes replaying one log agree (HA-4).
+func SameMap(a, b api.TimingAnchor, timescale int64) bool {
+	if timescale <= 0 {
+		return false
+	}
+	span := b.At.Sub(a.At).Nanoseconds()
+	if exactly(span, b.PTS-a.PTS, timescale) {
+		return true
+	}
+	if timescale < MPEG2TSTimescale {
+		// The 90 kHz value an anchor was rescaled from is recoverable only from
+		// a timescale at least as fine as 90 kHz.
+		return false
+	}
+	expected := nanosToTicks(span, MPEG2TSTimescale)
+	moved := expected - (sourceTicks(b.PTS, timescale) - sourceTicks(a.PTS, timescale))
+	return exactly(span, expected, MPEG2TSTimescale) && moved != 0 && moved%ptsWrap == 0
+}
+
+// exactly reports whether span nanoseconds are exactly ticks at timescale.
+// Both conversions floor, so each bounds the product from one side and together
+// they hold only when span·timescale == ticks·1e9 exactly, with no product that
+// can overflow an int64.
+func exactly(span, ticks, timescale int64) bool {
+	return nanosToTicks(span, timescale) == ticks && ticksToNanos(ticks, timescale) == span
+}
+
+// sourceTicks is the 90 kHz timestamp a published PTS was rescaled from
+// (Published floors it into timescale). The floor is one-to-one when timescale
+// is at least 90 kHz, so the timestamp is the least one that rescales to pts,
+// ceil(pts·90000/timescale).
+func sourceTicks(pts, timescale int64) int64 {
+	return -Rescale(-pts, timescale, MPEG2TSTimescale)
 }

@@ -153,6 +153,11 @@ type slateState struct {
 	open    bool
 	through int64
 
+	// closedIn is the Configuration whose span last closed, at through: a
+	// span of the same Configuration opened later is dated no lower
+	// (openFillerSpan).
+	closedIn api.ConfigID
+
 	// from is the position the open span began at, which every track's
 	// overlay clock counts from (#563): the same instant FillerOpened names
 	// and a read regenerates the span from, so a late-starting track's live
@@ -160,6 +165,17 @@ type slateState struct {
 	// open span's rows have put on the generator (#566).
 	from  int64
 	named map[api.TrackID]bool
+
+	// leaving is the named tracks whose ingest took them back while the
+	// boundary their row names is still ahead of the clock (#1082). The row is
+	// owed, not written: the log is ordered by instant, so a row dated ahead of
+	// the clock sorts behind every row appended at the clock until the clock
+	// gets there, and a loss inside that cell would put the opening it writes
+	// ahead of the closing it follows. The value is whether the track is owed
+	// a row of its own (true) or is the fill emptying, which the span's own
+	// close covers (false). A track lost again before its row is written stays
+	// in the span, as it would have inside the hysteresis window.
+	leaving map[api.TrackID]bool
 }
 
 // slateFill is one track's open fill.
@@ -176,6 +192,7 @@ func newSlateState() slateState {
 		fillable:  map[api.TrackID]bool{},
 		covered:   map[api.TrackID]bool{},
 		named:     map[api.TrackID]bool{},
+		leaving:   map[api.TrackID]bool{},
 	}
 }
 
@@ -344,6 +361,15 @@ func (s *Sink) fillTracks(verdict fill, now time.Time) error {
 		return nil
 	}
 
+	// The rows the clock has reached are written before this pass can fill
+	// above them (review r2 B2): the pass moves generated, and with it the
+	// boundary leaveFillerSpan's check reads. An evaluation a cell or more
+	// past the owed row, a loss taken before a stale tick, otherwise resumed
+	// the track over the ingest's position at that boundary.
+	if err := s.leaveFillerSpan(nil, now); err != nil {
+		return err
+	}
+
 	grid := s.current.grid.Config()
 	edge := timing.SegmentAt(grid, now)
 
@@ -400,10 +426,7 @@ func (s *Sink) fillTracks(verdict fill, now time.Time) error {
 		return err
 	}
 
-	if s.slate.open && len(s.slate.fills) == 0 {
-		return s.closeFillerSpan()
-	}
-	return s.leaveFillerSpan(back)
+	return s.leaveFillerSpan(back, now)
 }
 
 // fillTrack generates and delivers one track's missing positions, one at a time.
@@ -643,7 +666,27 @@ func (s *Sink) fillFrom(track api.TrackID, edge int64) int64 {
 	if s.slate.open && from < s.slate.from {
 		from = s.slate.from
 	}
+	// And never at or below a position the generator already wrote for the
+	// track in this Configuration (#1082): in the open span, or in the span
+	// that last closed. The ingest can come back behind the fill, its media for
+	// those positions live-wins drops, and a loss before it climbs past them
+	// reached back into them, so the generator wrote the position a second
+	// time. The row a new span opens by is kept off the closed span's end by
+	// openFillerSpan.
+	if at, wrote := s.slate.generated[track]; wrote && from <= at && s.spanHolds(at) {
+		from = at + 1
+	}
 	return from
+}
+
+// spanHolds is whether a position is inside the open span or, with none open,
+// below the end of the span this Configuration last closed: a position the
+// generated mark can name for this Configuration, and not another one's.
+func (s *Sink) spanHolds(at int64) bool {
+	if s.slate.open {
+		return at >= s.slate.from
+	}
+	return s.slate.closedIn == s.current.configID && at < s.slate.through
 }
 
 // fillBacklog is how far back a fill reaches, in whole grid positions: the
@@ -813,6 +856,17 @@ func (s *Sink) openFillerSpan(segment int64, tracks []api.TrackID) error {
 	if s.slate.open && len(joined) == 0 {
 		return nil
 	}
+	// A new span opens no lower than the end of the one this Configuration
+	// last closed (#1082). The log is ordered by instant, so a row dated
+	// below that end sorts ahead of the row closing it, and every reader of
+	// the log in order (output.FilledRuns, the monitor page) takes it as a
+	// join of the closed span, ended there, and reads the new fill as the
+	// ingest's. A track whose own part ended below it, its ingest lagging, has
+	// those positions filled all the same, so none is a gap; a read cannot
+	// regenerate them, the one thing a row there would have bought.
+	if !s.slate.open && s.slate.closedIn == s.current.configID && segment < s.slate.through {
+		segment = s.slate.through
+	}
 	err := s.current.writer.PublishFiller(true, timing.InstantOfSegment(s.current.grid.Config(), segment), joined...)
 	if err != nil {
 		return err
@@ -842,26 +896,73 @@ func (s *Sink) openFillerSpan(segment int64, tracks []api.TrackID) error {
 // inside the same span rejoins it by a row of its own (openFillerSpan), and a
 // read starts its part again there.
 //
-// Only while the span stays open: a track whose return empties the fill is the
-// span closing, which closeFillerSpan records for every track at once.
-func (s *Sink) leaveFillerSpan(tracks []api.TrackID) error {
+// A track whose return empties the fill is the span closing, which
+// closeFillerSpan records for every track at once.
+//
+// Each row is written on the first tick the clock has reached the boundary it
+// names, and not before (#1082): the fill writes the position the clock is in,
+// so that boundary is up to a position ahead of the clock, and a row stamped
+// there sorts behind everything appended at the clock until the clock gets
+// there. A loss inside that cell would open a span, or rejoin one, at or below
+// the clock, ahead of the row it follows, and every reader of the log in order
+// (output.FilledRuns, the monitor page) would read the new fill's positions as
+// the ingest's. Until its row is written the track is still in the span
+// (leaving), so a loss in that window resumes its part, and so does a loss
+// before the span's own close: no row has said otherwise. The boundary each
+// row names is the same one it named when written at once.
+func (s *Sink) leaveFillerSpan(back []api.TrackID, now time.Time) error {
 	if !s.slate.open || s.current == nil {
 		return nil
 	}
-	for _, track := range tracks {
-		if !s.slate.named[track] {
+	emptied := len(s.slate.fills) == 0
+	for _, track := range back {
+		if s.slate.named[track] {
+			s.slate.leaving[track] = !emptied
+		}
+	}
+	for track, owed := range s.slate.leaving {
+		if _, filling := s.slate.fills[track]; filling {
+			// Lost again before its row: its part of the span goes on, unless
+			// the ingest already wrote at or above the row's boundary, where
+			// the part must end for that media to read as the ingest's. It
+			// then leaves on its own row, which the clock reaching the
+			// boundary writes before the resumed fill delivers above it.
+			if at, produced := s.slate.produced[track]; !produced || at < s.leftAt(track) {
+				delete(s.slate.leaving, track)
+			} else {
+				s.slate.leaving[track] = true
+			}
+		} else if !owed && !emptied {
+			// The close the fill emptying owed is called off by another track
+			// lost again, so the tracks it covered leave on rows of their own.
+			s.slate.leaving[track] = true
+		}
+	}
+	grid := s.current.grid.Config()
+	if err := s.writeLeaving(timing.SegmentAt(grid, now)); err != nil {
+		return err
+	}
+	if emptied && !timing.InstantOfSegment(grid, s.slate.through).After(now) {
+		return s.closeFillerSpan()
+	}
+	return nil
+}
+
+// writeLeaving writes the leaving rows owed at or below a boundary, in the
+// declaration's order, which is the order the tick would have written them in.
+func (s *Sink) writeLeaving(upTo int64) error {
+	for _, track := range s.options.Tracks {
+		if !s.slate.leaving[track.id] {
 			continue
 		}
-		// The position after the last the generator wrote for it in this
-		// span, or the span's start when it wrote none: generated outlives the
-		// fill, so a position below the start is another span's.
-		to := s.slate.from
-		if at, generated := s.slate.generated[track]; generated && at+1 > to {
-			to = at + 1
+		to := s.leftAt(track.id)
+		if to > upTo {
+			continue
 		}
-		delete(s.slate.named, track)
+		delete(s.slate.leaving, track.id)
+		delete(s.slate.named, track.id)
 		err := s.current.writer.PublishFiller(false,
-			timing.InstantOfSegment(s.current.grid.Config(), to), track)
+			timing.InstantOfSegment(s.current.grid.Config(), to), track.id)
 		if err != nil {
 			return err
 		}
@@ -869,20 +970,39 @@ func (s *Sink) leaveFillerSpan(tracks []api.TrackID) error {
 	return nil
 }
 
+// leftAt is the boundary a track's leaving row names: the position after the
+// last the generator wrote for it in this span, or the span's start when it
+// wrote none. generated outlives the fill, so a position below the start is
+// another span's.
+func (s *Sink) leftAt(track api.TrackID) int64 {
+	to := s.slate.from
+	if at, generated := s.slate.generated[track]; generated && at+1 > to {
+		to = at + 1
+	}
+	return to
+}
+
 // closeFillerSpan records the span ending, at the boundary after the last
-// position it filled.
+// position it filled, after any leaving row still owed.
+//
+// From a stop or a reconfiguration the rows are written at once, so they can
+// be dated up to a position ahead of the clock: the one exception to the rule
+// that a row is dated at or behind it (#1078, #1082).
 //
 // It is called from three places and they are one fact: the ingest took every
-// track back, a reconfiguration is about to mint a Configuration this span
-// cannot belong to, or the channel is stopping. A span left open by any of them
-// would be a span a replay reads as still running.
+// track back (once the clock reaches that boundary, leaveFillerSpan), a
+// reconfiguration is about to mint a Configuration this span cannot belong to,
+// or the channel is stopping. A span left open by any of them would be a span a
+// replay reads as still running.
 func (s *Sink) closeFillerSpan() error {
 	if !s.slate.open || s.current == nil {
 		return nil
 	}
-	s.slate.open = false
-	return s.current.writer.PublishFiller(false,
-		timing.InstantOfSegment(s.current.grid.Config(), s.slate.through))
+	err := s.writeLeaving(math.MaxInt64)
+	clear(s.slate.leaving)
+	s.slate.open, s.slate.closedIn = false, s.current.configID
+	return errors.Join(err, s.current.writer.PublishFiller(false,
+		timing.InstantOfSegment(s.current.grid.Config(), s.slate.through)))
 }
 
 // # GEN-8's remainder comes from here too, and that is the whole of AD-7

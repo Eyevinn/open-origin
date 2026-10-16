@@ -115,8 +115,8 @@ Now follow one *filled* position, the second producer:
    `filler.opened`, dated at the grid boundary rather than the poll instant.
 5. A read of that position after it has left the ring reaches `internal/output/filler.go`, which
    rebuilds the same `SlateTarget` and `SlateSpan` from the timeline's `ConfigurationOpened` and
-   `FillerOpened` rows and asks the same generator instance. The bytes match the live fill except the
-   `mfhd` sequence number (#16).
+   `FillerOpened` rows and asks the same generator instance. The bytes match the live fill, the
+   `mfhd` sequence number included (#16).
 6. Recovery belongs to the anchoring path, not to `fill.go`: real media returns on the encoder's own
    clock, the classifier calls the jump a break, and `sink.go`'s `reanchor` opens the next Interval
    through the same TIME-8 path an encoder restart takes. `closeFillerSpan` writes `filler.closed`
@@ -506,9 +506,9 @@ mid-publish `VideoExSequenceStart` and putting a parameter set in **no** access 
   backstop's grace, both renderers' frontiers and the fill's backfill bound must be one number, and
   that number is `timing.DeadlineGraceSegments`; a fifth reader with its own copy is how it recurs.
   `internal/channel/gap_test.go` asserts all three faces at three loss timeouts.
-- **A regenerated filler position differs from the live one.** Only the `mfhd` sequence number is
-  excused (#16, a running counter). Any other byte is either a determinism bug in `internal/slate`
-  — start with `TestSlateIsAPureFunctionOfItsArguments`'s golden — or a `SlateSpan` rebuilt wrongly
+- **A regenerated filler position differs from the live one.** No byte is excused (the `mfhd`
+  sequence number is a function of the grid position, #16). Any byte that differs is either a
+  determinism bug in `internal/slate` — start with `TestSlateIsAPureFunctionOfItsArguments`'s golden — or a `SlateSpan` rebuilt wrongly
   from the timeline in `internal/output/filler.go`.
 - **A filler span 404s after it left the ring.** The origin regenerates only through the
   `SlateSource` the composition root hands it, and only with the generator instance the channel
@@ -629,6 +629,12 @@ the packager accepted it — so the clause asks both: nothing accepted for this 
 previous poll, *and* the last accepted unit older than the threshold. Two polls is `d`, which is
 `starvationThreshold`'s promise; the lead is also why `segment_freshness_seconds` settles at a small
 non-zero value on a live channel.
+
+"Within one segment duration of a dead input" is measured from the last media the channel
+*accepted*, which on a paced channel is the last arrival plus the feed's lead and the stage's own
+`lostAfter`, and not from the input's last arrival. Presence's timing is unchanged. The restart lane
+derives its wait from those terms (`timing.LostAfter`, `internal/timing/lostafter.go`; #1081, #1083)
+instead of a constant.
 
 **`SourceLost` is authoritative where a transport can see one.** GEN-7 and MEDIA-2 specify that it
 drives the switchover directly, since a closed socket is a fact rather than an inference: an
@@ -917,12 +923,10 @@ under. With a database configured the log outlives the process, the floor raises
 changed configuration across a restart lands where one in flight already lands: a new ConfigID, a
 new Interval, a new storage namespace.
 
-**Byte-identity between two nodes is not yet a gate this build could pass**, and the blocker is
-known: issue **#16**, the `mfhd` sequence number, is a running counter per track rather than a
-function of the grid position, so two nodes packaging the same segment write different bytes in that
-one field. It is out of scope for the restart contract — a single node restarting recomputes the
-same counter start the same way — and it is the first thing Milestone HA's two-node byte-identity
-gate will have to fix.
+**Byte-identity between two nodes is not yet a gate this build runs.** The `mfhd` sequence number is
+a function of the grid position and the fragment index (#16), so two nodes packaging the same
+segment write the same bytes in that field; the two-node gate itself is Milestone HA's, and out of
+scope for the restart contract.
 
 ### 8.12 The tail of a retired encode, and which side of the new anchor it lands on
 
@@ -1155,9 +1159,13 @@ gives three answers. A held unit re-anchors once `Debounce` units corroborate it
   original timeline carrying on after it, does not meet that and opens nothing
   (`TestARepeatedIDRIsNotARestart`).
 - **Ahead, with timestamps that follow the wall clock.** The step is the outage, but the anchor in
-  force still places every unit where its arrival says, so nothing is held. The run continues on the
-  same anchor with no Interval, and the outage's positions are any input loss's (§8.4)
-  (`TestAnEncoderRestartedOnTheWallClockContinuesOnItsAnchor`).
+  force still places every unit where its arrival says, so nothing is held, and the outage's
+  positions are any input loss's (§8.4). The run continues on the same anchor with no Interval only
+  when the outage ends on a whole number of GOPs. Otherwise its IDRs land off their positions'
+  boundaries, and the channel re-anchors at the first IDR that does, as it does for any run placed
+  that way: a hidden step the stage conceals, or a backward step of under a frame (#1073, #1077,
+  #1079, #1097; `TestAnEncoderRestartedOnTheWallClockContinuesOnItsAnchor`). It is one Interval, no
+  hold, and one position lost; ADR-0008's 2026-10-16 note has what was decided against and the cost.
 
 **The limitation.** `holdingRestart` asks each unit to be the next frame. A restart two or three
 frames behind that loses its second frame breaks that chain before the verdict, so it is placed on
@@ -1172,3 +1180,16 @@ original anchor placed the IDR on, and every original unit keeps its position. A
 position moves by one `d`. This cost is documented, not fixed (#971). Telling a retry from a restart belongs at a door that knows it retried,
 such as an arrival-anchored CMAF-Ingest door taking an encoder's fragment retry (DASH-IF Interface 1
 §6.2 item 5), not in the timing stage.
+
+**Known limits and open items of the timing epic (#1060).** Each is decided; the numbers are in
+ADR-0008's and ADR-0012's 2026-10-16 notes and the user guide's "Known rough edges".
+
+- `timing.SameMap`, which both renderers use to mark an in-process resume only when its timing map
+  moved, is exact. It assumes a segment duration that is a whole number of nanoseconds, and after a
+  33-bit wrap a whole number of 90 kHz ticks (`d` at 240 kHz divisible by 8). `"1.042708334s"` at
+  23.976 fps fails the first, and after a wrap `"1.25125s"` (75 frames at 59.94 fps) fails the second.
+  Such a `d` can mark a resume that moved nothing or miss one that moved. The common ones (`"2s"`,
+  `"2.002s"`, `"1.001s"`, `"6s"`) are not affected; refusing the others at load would close it and is
+  a separate change (#1084).
+- The issues the user deferred on 2026-10-16 (#1102, #1103, #1104, #1106, #1109) are listed in the
+  user guide's "Known rough edges"; #1107 is closed (ADR-0012's 2026-10-16 note).

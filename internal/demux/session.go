@@ -287,8 +287,12 @@ func (s *Session) Feed(pkt []byte, arrival time.Time, out *[]api.MediaUnit) erro
 		return nil
 	}
 
-	discontinuity := packet.ContainsAdaptationField(&tsPacket) && adaptationfield.IsDiscontinuous(&tsPacket)
-	if broken := s.continuityBroken(pid, &tsPacket, discontinuity); broken {
+	// signalled is the encoder's own word that its timeline breaks here, and it
+	// travels apart from the breaks this demuxer only detects, which join it in
+	// discontinuity (api.MediaUnit.SignalledDiscontinuity, #1062).
+	signalled := packet.ContainsAdaptationField(&tsPacket) && adaptationfield.IsDiscontinuous(&tsPacket)
+	discontinuity := signalled
+	if broken := s.continuityBroken(pid, &tsPacket, signalled); broken {
 		discontinuity = true
 	}
 
@@ -315,7 +319,7 @@ func (s *Session) Feed(pkt []byte, arrival time.Time, out *[]api.MediaUnit) erro
 	case psi.EITPID:
 		return s.feedEIT(payload, start, arrival)
 	default:
-		return s.feedElementary(pid, payload, start, arrival, discontinuity, &tsPacket, out)
+		return s.feedElementary(pid, payload, start, arrival, discontinuity, signalled, &tsPacket, out)
 	}
 }
 
@@ -760,7 +764,7 @@ func (s *Session) describe(pmt psi.PMT) {
 }
 
 func (s *Session) feedElementary(
-	pid int, payload []byte, start bool, arrival time.Time, discontinuity bool,
+	pid int, payload []byte, start bool, arrival time.Time, discontinuity, signalled bool,
 	pkt *packet.Packet, out *[]api.MediaUnit,
 ) error {
 	st, announced := s.streams[pid]
@@ -785,6 +789,7 @@ func (s *Session) feedElementary(
 		Payload:       payload,
 		Start:         start,
 		Discontinuity: discontinuity,
+		Signalled:     signalled,
 	})
 	if !complete {
 		return err
@@ -807,6 +812,7 @@ func (s *Session) emit(st *stream, frame pes.Frame, arrival time.Time, out *[]ap
 		(*out)[i].ArrivalTS = arrival
 		if i == first {
 			(*out)[i].Discontinuity = broken || frame.Discontinuity
+			(*out)[i].SignalledDiscontinuity = frame.Signalled
 		}
 		if (*out)[i].ParamSets != nil {
 			s.formatSeen[st.track]++

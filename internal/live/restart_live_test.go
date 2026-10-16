@@ -13,6 +13,7 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
 // This file's one scenario stops and restarts the shared feed process — the
@@ -22,8 +23,44 @@ import (
 
 // ladderSegmentDuration must match hack/live/ladder.cue.tmpl's d. The outage
 // SLI is useful to operators only if it changes before one more segment can be
-// expected, so this duration is the test's deadline rather than loose margin.
+// expected after the last media the channel accepted (#1081), so this duration
+// is the core of the test's deadline rather than loose margin: see
+// outageEvidenceBound for the terms between that instant and the feed's stop.
 const ladderSegmentDuration = 2 * time.Second
+
+// outageEvidenceBound is how long after the feed's stop the outage evidence may
+// take to be seen, as the sum of the terms between the two instants (#1081):
+//
+//   - presence's own bound, d after the last unit the packager accepted: the
+//     sink polls every d/2 (Sink.deadlineCheckInterval) and a poll skips a track
+//     delivered to since the previous one, so the verdict lands at most two
+//     polls after the last delivery;
+//   - the paced stage's release of what it still holds once arrivals stop,
+//     within lostAfter plus one ticker cadence, which is lostAfter again, of
+//     each unit's own instant (timing.LostAfter, the stage's own value at the
+//     feed's rate; #889);
+//   - the feed's lead, how far its last placed units' grid instants were ahead
+//     of their arrivals, which the pacer holds them by; and
+//   - WaitFor's poll, by which a scrape can see the evidence late.
+func outageEvidenceBound(feedLead time.Duration) time.Duration {
+	presence := 2 * (ladderSegmentDuration / 2)
+	lostAfter := timing.LostAfter(ladderSegmentDuration, api.Rational{Num: feedVideoFrameRate, Den: 1})
+	return presence + 2*lostAfter + feedLead + waitForPoll
+}
+
+// feedLeadIn is the largest lead fluxpackr_ingest_clock_skew_seconds reports on
+// the ladder's tracks in one scrape: the signed PTS-grid-minus-arrival distance
+// of the last unit each track placed, where only a grid instant ahead of its
+// arrival is held by the pacer.
+func feedLeadIn(body []byte) time.Duration {
+	metrics := ParseMetrics(body)
+	lead := time.Duration(0)
+	for _, track := range []string{"v1080", "v720", "v540", "a-main"} {
+		skew := metrics[`fluxpackr_ingest_clock_skew_seconds{channel="ladder",track="`+track+`"}`]
+		lead = max(lead, time.Duration(skew*float64(time.Second)))
+	}
+	return lead
+}
 
 // TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity requires the
 // re-anchor counter to move exactly once (not zero, not more than once), the
@@ -48,18 +85,32 @@ func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 	}
 	h.stopFeed()
 	outageStarted := time.Now()
+	// WaitFor's loop, with a deadline that grows with the feed's lead: the units
+	// the feed sent last can be placed after the first scrape, so every scrape
+	// reads the lead again and the largest one seen sets the bound.
 	var outageEvidence string
-	h.WaitFor(ladderSegmentDuration, "missing or degraded outage evidence within one segment duration", func() (bool, string, error) {
+	var feedLead time.Duration
+	var scrapeErr error
+	for {
+		if elapsed := time.Since(outageStarted); elapsed > outageEvidenceBound(feedLead) {
+			t.Fatalf("no missing or degraded outage evidence %s after the stop, past the %s one segment after the "+
+				"last accepted media allows at a feed lead of %s\n%s",
+				elapsed, outageEvidenceBound(feedLead), feedLead, h.diagnostics(outageEvidence, scrapeErr))
+		}
 		body, err := h.metrics()
 		text := string(body)
-		outageEvidence = text
+		outageEvidence, scrapeErr = text, err
+		feedLead = max(feedLead, feedLeadIn(body))
 		missing := strings.Contains(text, `fluxpackr_track_missing{channel="ladder",track="v1080"} 1`) ||
 			strings.Contains(text, `fluxpackr_track_missing{channel="ladder",track="v720"} 1`) ||
 			strings.Contains(text, `fluxpackr_track_missing{channel="ladder",track="v540"} 1`) ||
 			strings.Contains(text, `fluxpackr_track_missing{channel="ladder",track="a-main"} 1`)
 		degraded := strings.Contains(text, `fluxpackr_channel_state{channel="ladder",state="DEGRADED"} 1`)
-		return missing || degraded, text, err
-	})
+		if err == nil && (missing || degraded) {
+			break
+		}
+		time.Sleep(waitForPoll)
+	}
 	outageSLILatency := time.Since(outageStarted)
 	// The step that stood here waited for fluxpackr_segments_missed_deadline_total
 	// to move on v1080, inside a bound derived from the packager's deadline
@@ -145,6 +196,8 @@ func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 	h.persistReport("encoder-restart", map[string]any{
 		"outageEvidence":   outageEvidence,
 		"outageSLILatency": outageSLILatency,
+		"outageSLIBound":   outageEvidenceBound(feedLead),
+		"feedLead":         feedLead,
 		"fillerSLILatency": fillerAt.Sub(outageStarted),
 		"fillerOpenedAt":   fillerOpened.At,
 		"segmentDuration":  ladderSegmentDuration,
@@ -172,8 +225,7 @@ var availabilityStartTimeAttribute = regexp.MustCompile(`availabilityStartTime="
 // before/after comparison move together, so a build whose grid counted from some
 // other instant would publish two identical wrong documents and pass. The literal
 // is what catches that, and it is what a second node's document will be held
-// against when Milestone HA's byte-identity gate exists (blocked on #16, the mfhd
-// running counter, which is out of scope here).
+// against when Milestone HA's byte-identity gate exists.
 const epochGridAvailabilityStartTime = `availabilityStartTime="1970-01-01T00:00:00Z"`
 
 // publishedGrid fetches the MPD and returns the availabilityStartTime attribute

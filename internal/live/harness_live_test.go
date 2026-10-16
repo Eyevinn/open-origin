@@ -1836,6 +1836,10 @@ func (h *Harness) metric(name string) (float64, bool, string, error) {
 	return value, ok, string(body), nil
 }
 
+// waitForPoll is how long WaitFor sleeps between two observations, so a
+// condition that became true just after one is seen up to this much later.
+const waitForPoll = 100 * time.Millisecond
+
 func (h *Harness) WaitFor(timeout time.Duration, description string, observe func() (bool, string, error)) {
 	h.t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -1848,7 +1852,7 @@ func (h *Harness) WaitFor(timeout time.Duration, description string, observe fun
 			return
 		}
 		select {
-		case <-time.After(100 * time.Millisecond):
+		case <-time.After(waitForPoll):
 		case <-h.t.Context().Done():
 			h.t.Fatalf("%s\n%s", description, h.diagnostics(last, lastErr))
 		}

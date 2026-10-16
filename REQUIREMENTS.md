@@ -182,6 +182,58 @@ either. Decided in the `anchorSource` default
 | DEMUX-13 | P2 | **HDR / colour signaling carriage**: parse VUI colour primaries/transfer/matrix and HDR static metadata — **SEI** for AVC/HEVC (mastering-display `mdcv`, content-light `clli`), **`MetadataTypeHDRMDCV`/`HDRCLL` metadata OBUs** for AV1 (AV1 has no SEI; ADR-0014); produce CMAF `colr`/`mdcv`/`clli` boxes and feed manifest signaling (PKG-13). Mandatory correctness path for HEVC/AV1 channels. | mp4ff colr/mdcv/clli, `av1.MetadataOBU`; new SEI parse |
 | DEMUX-14 | P2 | **Loudness & AFD passthrough** (EBU R128 / ITU-R BS.1770 metadata passthrough or measurement; Active-Format-Description / aspect-ratio) for broadcast correctness. | new |
 
+#### Where the build departs from a DEMUX row
+
+The same rule as the ING and TIME notes: a note says what the row says, what is
+built, and where that is decided, and the row is left as written.
+
+**DEMUX-10 (confirm before you boundary).** The row asks for a boundary to be
+corroborated and sustained for N frames, and ADR-0008's Debounce section asks the
+same of a reconfiguration. The build does so for a timestamp break and not for a
+parameter-set change. Under out-of-band carriage the sets are in the init, so a
+parameter-set epoch is definitive the instant it is seen and is a boundary at
+once, whatever the debounce (`classify`, `internal/timing/classify.go:54-57`;
+`TestAParamsetEpochShortCircuitsDebounce`, `internal/timing/classify_test.go:231`).
+The cost is that a corrupted SPS costs two boundaries when the damaged set still
+builds an init: the damaged set, then the intact one returning
+(`docs/user-guide.md` section 3, "Trying the awkward moments by hand", the
+"Corrupted input" row). A set that cannot be used costs none. An SPS that does not
+parse is refused by the demuxer before the stage sees it (`errMalformedSPS`,
+`internal/demux/es/sps.go:61`). A set that parses but cannot be packaged is refused by the
+sink: the Configuration in force stays and the track is quarantined until an epoch that
+can be packaged arrives; the test's set is an AAC configuration
+(`TestAnUnpackageableFormatEpochDoesNotRestartOrReplaceTheConfiguration`,
+`internal/channel/reconfigure_test.go:271`). `internal/demux/doc.go` states the
+departure. Accepted by decision on 2026-10-15 in #1065, and dated in ADR-0008.
+
+**DEMUX-10 (the classification policy).** ADR-0008 says the thresholds are
+published in the Timing lock "so followers match". They are published, as
+`ConfigurationOpened.Classification` (`pkg/api/timeline.go:489`), and no follower
+adopts them: each node builds its policy from its own channel config
+(`classificationPolicy`, `internal/channel/stages.go:781`). Two nodes with
+different thresholds classify the same input differently. Left until HA, recorded
+in #982.
+
+**DEMUX-10 (a frame-rate change with no step).** The row asks for a frame-rate
+change to be detected. The build detects one that arrives as a jump past the drift
+tolerance whose resumed run steps at another broadcast rate (`VerdictRerated`,
+`internal/timing/classify.go`; `TestARunThatSettledAtANewRateOpensAConfiguration`,
+`internal/timing/rate_test.go:130`), and one that arrives as a parameter-set epoch. A
+change with neither is not detected: the declared rate wins. Deferred by decision on
+2026-10-16 in epic #1060 (row 14); add it when a feed is seen changing rate that way.
+
+**DEMUX-10 (a track-set change).** The row makes a track-set change a new
+Configuration. The track set is the declared set. A declared track that was absent
+at a degraded start and arrives later is adopted as one new Configuration
+(`reconfigureIfChanged`, `internal/channel/sink.go:1586-1630`;
+`TestADeclaredTrackThatArrivesAfterADegradedStartOpensOneConfiguration`,
+`internal/channel/timingpins_test.go:114`). A declared rendition that stops
+mid-stream leaves the set alone and the channel DEGRADED
+(`TestARenditionLostMidStreamDegradesAndRecovers`,
+`internal/channel/ladder_test.go:531`). Structural slot-filling is ADR-0006's, and
+missing data is ADR-0012's, and both stand. Accepted by decision on 2026-10-15 in
+#1065.
+
 ### Internal Media Model (MEDIA)
 
 | ID | Pri | Requirement | Maps to |
@@ -222,7 +274,7 @@ its `media_time` at the door, on this anchor too (#828).
 An encoder whose IDR has a positive offset and no edit list is shown that much
 earlier against its audio, with one WARN per track. Decided on 2026-09-24 in
 `docs/internal/archive/bframe-grid-2026-09-24.md` (decisions 2 and 3), and stated for an
-operator in `docs/user-guide.md` section 2.
+operator in `docs/user-guide.md` section 5.
 
 The row also has RTMP timestamps regenerated exactly from the locked rate. They
 are not regenerated: the eRTMP door keeps the publisher's milliseconds
@@ -234,15 +286,56 @@ timescale that works for both tracks"). Recorded here, not changed, by decision
 on 2026-10-14 in #982, from
 `docs/internal/archive/audit/requirements-time-demux10-2026-10-13.md` §4.
 
+**TIME-4.** The row has a constant edit-list displacement absorb the sub-frame
+offset, so the stored audio `tfdt` is a deterministic function of the grid. No
+edit list is written (`InitSegment`, `internal/packager/init.go:117`). Audio
+segment N starts at the first frame at or after the video segment start, as the
+row says, and its `tfdt` is that frame's own decode time, up to one AAC frame
+(1023 ticks, 21 ms at 48 kHz) after `d·N`. It is still a function of the grid and
+the locked audio sample clock, so two nodes write the same bytes. A constant edit
+list cannot absorb it: the offset is different in every segment (94, 94, 94 and 93
+frames over four), and declaring `d·N` flat would break the identity DASH-IF
+cross-checks, `tfdt(N+1)` equal to `tfdt(N)` plus the durations between them
+(`openSegment`, `internal/packager/fragment.go:1609-1623`;
+`TestTheAudioTfdtIsTheFirstSamplesDecodeTime`,
+`internal/packager/fragment_test.go:449`; the live identity lane asserts `d·N` on
+video only, `internal/live/anchor_live_test.go:51-53`). This reverses nothing: the
+2026-09-24 "no `elst`" stands (`docs/internal/archive/bframe-grid-2026-09-24.md`,
+decision 2). Trigger: add one when a validator or a player needs the audio `tfdt`
+on `d·N`. Decided on 2026-10-15 and recorded here in #1065.
+
+**TIME-5.** The row asks for a fast or slow clock to be detected from the
+inter-frame timestamp step. The detection is the skew gauge:
+`fluxpackr_ingest_clock_skew_seconds`, the grid time of each placed unit minus its
+arrival (`internal/timing/stage.go:3429-3450`), alarmed by runbook A16. No
+estimator returns; the bound and its estimator were removed on 2026-10-12 in #955
+(ADR-0008's 2026-10-12 addendum), and `internal/timing/clockskew_test.go` holds the
+behaviour as it is. Decided on 2026-10-15 in #1065.
+
+The row's re-anchor is also not built for a fast clock, and what happens in its
+place is known and accepted for now: past the pacer's 30 s lead cap the refused
+media opens a gap, the stage re-anchors on it (`cause="timeline"`) and skips about
+30 s of the programme, every 30 s of lead (`TestAFastClockIsRefusedAtTheLeadBoundAndThenReanchored`,
+`internal/timing/skewahead_test.go:65`; `TestTheDefaultLeadBoundRefusesAUnitPastThirtySecondsAndHoldsOneInsideIt`,
+`internal/timing/defaultlead_test.go:19`; ADR-0008's 2026-10-14 correction). It is
+not a defect to fix now and it is noted as to be solved later (#1045, decided on
+2026-10-15). Trigger: A16's ticket, `fluxpackr_ingest_clock_skew_seconds` past +5 s,
+fires on the ahead side for a real source.
+
+**TIME-6.** The row, and DEMUX-10's "track-set change", start a new Configuration
+for a track add or remove. The track set is the declared set, so only a declared
+track that was absent at a degraded start does, when it arrives; a rendition lost
+mid-stream is DEGRADED and the set stays. See the DEMUX-10 note on a track-set
+change. Decided on 2026-10-15 and recorded here in #1065.
+
 **TIME-8.** The row lists a PTS wrap among the causes that re-anchor, while
 DEMUX-10 asks for a PTS discontinuity told apart from a 33-bit wrap. The build
-does what this row says: the demuxer reads PTS and DTS on their 33-bit modulus
-and unwinds no wrap (`internal/demux/doc.go`), and the timing stage classifies
-the wrap as the break it is, so a TS input takes one partial GOP and one
-Interval boundary every 26.5 hours (the rollover note on `sourceStep`,
-`internal/timing/stage.go`). Decided on 2026-10-14 in #982: the wrap is owed as
-an unwrap without a re-anchor, as DEMUX-10 asks; until that is built, a wrap
-re-anchors.
+does what DEMUX-10 asks: the demuxer reads PTS and DTS on their 33-bit modulus
+(`internal/demux/doc.go`), and the timing stage keeps a wrap counter per track,
+the one that puts each unit within half a wrap of the newest unit any track
+placed: a step that continues the timeline modulo 2^33 is a continuation and
+the Interval goes on; a step that does not is still a discontinuity and
+re-anchors (`unwrap`, `internal/timing/stage.go`). Decided on 2026-10-14 in #982 and built in #1061.
 
 **TIME-9.** The row asks for a defined behaviour when a GOP does not divide the
 segment duration, and names split, pad or re-anchor. The build does none of the
@@ -252,6 +345,15 @@ permanent defect, and the channel fails with both numbers in its reason ("GOP
 defect. Decided in `GOPDividesSegment` (`internal/timing/align.go`) and
 `internal/channel/defect.go`, stated for an operator in `docs/user-guide.md`
 section 1, and recorded here by decision on 2026-10-14 in #982.
+
+**TIME-10.** The row puts grid anchoring and `prft` on the wall clock. The build stamps
+`prft` from the grid: each segment's `prft` pairs the NTP form of `availabilityStartTime`
+plus the segment's `tfdt` with that `tfdt` (`producerReference` in
+`internal/packager/fragment.go`), never `Clock.Now`, so two nodes that publish
+the same segment write the same bytes however far their clocks differ. Grid
+anchoring still reads the wall clock (TIME-8), and durations and timeouts
+still use monotonic time. Decided on 2026-10-15 in #1064 and recorded here in
+#1066.
 
 ### Packaging — CMAF/fMP4, DASH, HLS (PKG)
 
@@ -272,6 +374,21 @@ section 1, and recorded here by decision on 2026-10-14 in #982.
 | PKG-13 | P1 | **HDR/colour manifest signaling**: emit DASH SupplementalProperty for colour and HLS `VIDEO-RANGE=SDR|HLG|PQ` from DEMUX-13; carry `colr`/`mdcv`/`clli` in init/segments (and, for AV1, the HDR metadata OBUs inband). | dash-mpd / hls-m3u8 |
 | PKG-14 | P0 | **Single-period vs multi-period policy** (reconciles TIME-1 with AD-3/AD-10): **default = continuous single-period `$Number$` grid + EventStream/`emsg` + SGAI** for ad breaks (no period split on the main timeline). **Multi-period DASH is used only as the SSAI-stitch fallback** (AD-10) for players lacking Alternative-MPD/Interstitials, and for genuine program boundaries (AD-12). When SGAI replacement is active you do NOT also split the main timeline into periods for the same break. | new (resolves AD-3/AD-10 contradiction) |
 | PKG-15 | P0 | **Conformance for a live origin**: diff **init+media fMP4 boxes** (not whole live manifests) against Shaka/GPAC oracles with **frozen `?nowMS`**; validate manifests with DASH-IF conformance + Apple `mediastreamvalidator`. Manifest equivalence is **semantic, not byte-exact** (time-dependent fields differ); media-box equivalence is byte-exact with time frozen. | external oracle |
+
+#### Where the build departs from a PKG row
+
+The same rule as the TIME and DEMUX notes above: a note says what the row says, what is
+built, and where that is decided, and the row is left as written.
+
+**PKG-4.** The row has `Profiles` include cmaf and offers `SegmentTimeline` by
+`$Time$` or `$Number$`. The MPD declares one profile,
+`urn:mpeg:dash:profile:isoff-live:2011` (`liveProfile`, `internal/dash/number.go:31`),
+and not the CMAF one; no decision stands behind that departure, and it is recorded here from the #1060 coverage audit. The `SegmentTimeline` document addresses by `$Time$` only: dash.js
+4.7.4 reads no `S@n`, so `$Number$` under a timeline made it ask for segment 28 where the
+real numbers were around 893788121, and a `$Time$` URL is addressed by the `S@t` every
+client reads (`segmentTimelineTemplate`, `internal/dash/timeline.go:259-277`). The
+`$Number$`-template MPD is unaffected, and is the default. Stated for an operator in
+`docs/user-guide.md` section 2.
 
 ### Subtitles & Captions (SUB)
 
@@ -561,7 +678,7 @@ pkg/api/                 stable types: MediaUnit, OutputWriter, OCREngine, KeyPr
 - **Per-channel pipeline**: a supervised set of goroutines (ingest → demux → [transcode] → packager → store), context-cancelled together; each `chan MediaUnit` has a single owner that closes it; a `recover()` boundary per channel turns a stage panic into a supervised restart, not a process crash (NFR-4).
 - **Backpressure per edge** (NFR-3/ING-11/GEN-8): ingest→demux may drop with gap accounting; demux→packager must not drop (block/filler); packager→reader may drop/disconnect.
 - **Segment store** (OUT-7): single-writer/many-reader per segment, partial-readable with a length-broadcast cond for LL long-poll; **configID-keyed, monotonic per `{configID,track}`, coalesce-on-complete**; designed in M1 even though LL manifest features ship later.
-- **Timing anchor** (TIME-8/TIME-10): a GOP-start IDR's NTP-wall-clock arrival snapped to the grid; re-anchored on discontinuity/encoder-restart (opening a new Interval) without moving `availabilityStartTime`; wall clock (NTP) for the grid/prft, monotonic for durations.
+- **Timing anchor** (TIME-8/TIME-10): a GOP-start IDR's NTP-wall-clock arrival snapped to the grid; re-anchored on discontinuity/encoder-restart (opening a new Interval) without moving `availabilityStartTime`; wall clock (NTP) for the grid anchor, the grid itself (`availabilityStartTime` + `tfdt`) for prft, monotonic for durations.
 - **Configurations, intervals & HA** (ADR-0003/0004/0005): a channel is a sequence of Configurations (per-config grid; `configID` storage namespace) and Intervals (one timing anchor + at-rest key). In an HA cluster the leader opens and publishes these to the Postgres timeline and followers adopt them → byte-identical output; the store enforces monotonic per-`{configID,track}` numbering (no overlap).
 
 ### Key pluggable interfaces

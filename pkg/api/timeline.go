@@ -86,7 +86,7 @@ type IntervalReason string
 // The reasons an Interval ends.
 const (
 	// IntervalAnchorBroken is a timestamp discontinuity the anchor could not
-	// absorb — an encoder restart, a PTS wrap, a PCR break.
+	// absorb — an encoder restart, a PCR break.
 	IntervalAnchorBroken IntervalReason = "anchor-broken"
 
 	// IntervalReconfigured is a Configuration change: the grid and the storage
@@ -516,7 +516,8 @@ func (e ConfigurationOpened) isTimelineEvent() {}
 // Designed against: MEDIA-4 (the Interval model), TIME-8 (the anchor this
 // records is established by snapping an IDR's arrival to the grid), ARC-3 (an
 // Interval is the span a manifest is regenerated over), HA-4 (the per-Interval
-// half of the adopted Timing lock).
+// half of the adopted Timing lock), DEMUX-10 (the DASH Period a re-anchor opens
+// under PeriodPolicy).
 type IntervalOpened struct {
 	// ConfigID is the Configuration this Interval runs under.
 	ConfigID ConfigID `json:"configID"`
@@ -529,7 +530,25 @@ type IntervalOpened struct {
 
 	// Opened is when the Interval began.
 	Opened time.Time `json:"opened"`
+
+	// PeriodPolicy is the channel's periodPolicy in force when the Interval
+	// opened, and the DASH renderer reads it here rather than from the live
+	// configuration (ARC-3): "interval" makes the Interval a Period of its own,
+	// and empty, or "configuration", leaves it in the Period it opened inside.
+	// An Interval keeps the policy it opened under, so an edit applies from the
+	// next Interval and a published Period is never re-split.
+	PeriodPolicy string `json:"periodPolicy,omitempty"`
 }
+
+// The values IntervalOpened.PeriodPolicy records: a channel's periodPolicy.
+const (
+	// PeriodPerConfiguration leaves an Interval in the Period it opened
+	// inside, so a Configuration is one Period (PKG-14). It is the default.
+	PeriodPerConfiguration = "configuration"
+
+	// PeriodPerInterval makes an Interval a Period of its own.
+	PeriodPerInterval = "interval"
+)
 
 // Type implements TimelineEvent.
 func (e IntervalOpened) Type() EventType { return EventIntervalOpened }

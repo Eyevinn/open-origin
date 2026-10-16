@@ -18,7 +18,8 @@ import (
 // band only (PKG-1), so a track that states a new SPS/PPS or
 // AudioSpecificConfig is stating a fact rather than evidence to corroborate.
 // That departs from ADR-0008's Debounce, which asks for a reconfiguration to be
-// corroborated before it is a boundary; the debounce is owed work (#982).
+// corroborated before it is a boundary. The departure is accepted, not owed
+// work (REQUIREMENTS.md's DEMUX-10 note, ADR-0008's 2026-10-16 note; #1065).
 // These tests drive that fact straight through the real Sink, with a
 // hand-built unit stream rather than the committed capture — the capture
 // carries one Configuration by construction, and a resolution change needs a

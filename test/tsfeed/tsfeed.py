@@ -207,6 +207,91 @@ def pts_offset(buf, base):
     return off + 9
 
 
+# --pts-start: a feed that crosses the 33-bit PTS wrap in seconds rather than in
+# 26.5 hours (#1061). Every PES timestamp moves by one shift, modulo 2**33, so the
+# file's own steps and its PTS - DTS are kept and only where it sits on the clock
+# changes; the PCR is left alone, because the node reads only its discontinuity
+# bit (internal/demux/doc.go).
+PTS_WRAP = 1 << 33
+
+
+def read_pts(buf, off):
+    """The 33-bit timestamp whose five PES header bytes start at `off`."""
+    b = buf[off:off + 5]
+    return (((b[0] >> 1) & 0x7) << 30 | b[1] << 22 | (b[2] >> 1) << 15
+            | b[3] << 7 | (b[4] >> 1))
+
+
+def write_pts(buf, off, value):
+    """Store `value` modulo 2**33 at `off`, keeping the field's prefix nibble and markers."""
+    value %= PTS_WRAP
+    buf[off:off + 5] = bytes([(buf[off] & 0xF0) | ((value >> 29) & 0x0E) | 1,
+                              (value >> 22) & 0xFF, ((value >> 14) & 0xFE) | 1,
+                              (value >> 7) & 0xFF, ((value << 1) & 0xFE) | 1])
+
+
+def pes_stamps(buf):
+    """Each PES timestamp field in the file, PTS and DTS alike, as offsets, in file order."""
+    for base in range(0, len(buf) - PKT + 1, PKT):
+        off = pts_offset(buf, base)
+        if off is None:
+            continue
+        yield off
+        if buf[off - 2] & 0x40 and off + 10 <= base + PKT:
+            yield off + 5
+
+
+def rebase_pts(data, start, shift=None):
+    """`data` with every PES PTS and DTS moved by one shift, modulo 2**33, and the shift.
+
+    The shift puts the file's first PTS at `start` ticks unless one is given, which is
+    how a --splice file keeps the timeline of the file it takes over from.
+    """
+    buf = bytearray(data)
+    for off in pes_stamps(buf):
+        if shift is None:
+            shift = start - read_pts(buf, off)
+        write_pts(buf, off, read_pts(buf, off) + shift)
+    return bytes(buf), shift
+
+
+# --signal-at: an encoder's signalled splice (#1062). The discontinuity_indicator
+# goes on one video PES-start packet, the encoder's word that its timeline breaks
+# there, and every PES timestamp from that packet on moves by one step, which
+# reuses --pts-start's rewrite. A step inside the drift tolerance is concealed
+# when only loss flags it; signalled and not one frame, it re-anchors.
+def signal_at(data, seconds, ticks, signalled=True):
+    """`data` with a signalled splice SECONDS into its first video stream, and where.
+
+    The indicator is set on the first PES-start packet of the first video stream
+    whose PTS is SECONDS or more past that stream's first PTS and which carries
+    an adaptation field with a flags byte: setting the bit then moves no byte of
+    the payload. Every PES PTS and DTS in the file from that packet on, every
+    stream's, moves by TICKS modulo 2**33. Unsignalled, the step is made at the
+    same packet and the indicator is left alone. Returns (data, byte offset,
+    PTS), or (data, None, None) when no packet qualifies.
+    """
+    buf = bytearray(data)
+    pid = first = None
+    for base in range(0, len(buf) - PKT + 1, PKT):
+        off = pts_offset(buf, base)
+        if off is None or not 0xE0 <= buf[off - 6] <= 0xEF:
+            continue
+        this = ((buf[base + 1] & 0x1F) << 8) | buf[base + 2]
+        pid = this if pid is None else pid
+        pts = read_pts(buf, off)
+        first = pts if first is None else first
+        if this != pid or (pts - first) % PTS_WRAP < seconds * 90000:
+            continue
+        if not buf[base + 3] & 0x20 or buf[base + 4] == 0:
+            continue
+        if signalled:
+            buf[base + 5] |= 0x80
+        tail, _ = rebase_pts(bytes(buf[base:]), 0, ticks)
+        return bytes(buf[:base]) + tail, base, pts
+    return data, None, None
+
+
 def flip_pts_bit(buf, off, bit):
     """XOR one bit of the 33-bit PTS whose five bytes start at `off`.
 
@@ -280,11 +365,7 @@ def video_pes(buf):
             if current is not None:
                 yield current
             off = pts_offset(buf, base)
-            pts = None
-            if off is not None:
-                b = buf[off:off + 5]
-                pts = (((b[0] >> 1) & 0x7) << 30 | b[1] << 22 | (b[2] >> 1) << 15
-                       | b[3] << 7 | (b[4] >> 1))
+            pts = read_pts(buf, off) if off is not None else None
             header = 9 + buf[start + 8]
             current = (pts, [(start + header, base + PKT - start - header)])
         elif current is not None:
@@ -403,6 +484,18 @@ def main():
                     help="rot the picture of COUNT consecutive H.264 IDR access units of "
                          "--file, from the FIRST-th (0-based), with every header and NAL "
                          "boundary kept: a decode of them fails and nothing else changes")
+    ap.add_argument("--pts-start", type=float, metavar="SECONDS",
+                    help="rewrite every PES PTS and DTS modulo 2**33 so the feed's first "
+                         "PTS is SECONDS on the 90 kHz clock; 2**33 ticks is 95443.7 s, so "
+                         "95420 crosses the wrap about 24 s in")
+    ap.add_argument("--signal-at", metavar="SECONDS:TICKS",
+                    help="set the discontinuity_indicator on the first video PES-start "
+                         "packet SECONDS into the file that carries an adaptation field, "
+                         "and move every PES PTS and DTS from it on by TICKS of 90 kHz: "
+                         "an encoder's signalled splice (9000 is a 100 ms step)")
+    ap.add_argument("--unsignalled", action="store_true",
+                    help="with --signal-at, make the same step and leave the "
+                         "discontinuity_indicator unset: nothing on the wire says so")
     args = ap.parse_args()
 
     if args.rtp_loss_every < 0 or args.rtp_reorder_every < 0:
@@ -436,6 +529,28 @@ def main():
     # The second encode, read up front so the switch itself costs no I/O: a
     # splice that stalled the pacing loop would look like a feed that stopped.
     spliced_data = open(args.splice, "rb").read() if args.splice else None
+    if args.pts_start is not None:
+        data, shift = rebase_pts(data, round(args.pts_start * 90000))
+        if shift is None:
+            sys.exit(f"--pts-start: {args.file} carries no PES timestamp")
+        if spliced_data is not None:
+            spliced_data, _ = rebase_pts(spliced_data, 0, shift)
+        print(f"pts shifted by {shift} ticks", file=sys.stderr, flush=True)
+    if args.unsignalled and not args.signal_at:
+        ap.error("--unsignalled requires --signal-at")
+    if args.signal_at:
+        try:
+            seconds, ticks = args.signal_at.split(":")
+            seconds, ticks = float(seconds), int(ticks)
+        except ValueError:
+            ap.error("--signal-at takes SECONDS:TICKS")
+        data, at, pts = signal_at(data, seconds, ticks, not args.unsignalled)
+        if at is None:
+            sys.exit(f"--signal-at {args.signal_at}: {args.file} has no video PES start with an "
+                     f"adaptation field {seconds} s in")
+        what = "stepped, unsignalled," if args.unsignalled else "signalled a discontinuity"
+        print(f"{what} on the video PES at byte {at} (PTS {pts}); every PES timestamp from "
+              f"it on moved by {ticks} ticks", file=sys.stderr, flush=True)
     rng = random.Random(args.seed)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)

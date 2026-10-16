@@ -165,10 +165,11 @@ func TestAChannelThatReanchoredInsideItsFirstCellStillServesManifests(t *testing
 
 // TestAManifestThatCannotBeProjectedIsNamedOnceAMinutePerChannel is the other
 // half of #222: the 500 that used to be written with its reason appearing
-// nowhere. The log here is the one the walkthrough's channel had — appended
-// by hand, in the writer's order, with the boundary rows stamped where the old
-// writer stamped them — so the test is about the origin and not about a writer
-// that no longer produces it.
+// nowhere. The log here is one the origin cannot project and no writer
+// produces: an IntervalOpened naming a configuration that never opens, which
+// the timeline sink passes through unchanged (it floors only rows whose
+// Configuration it has seen, #1093). The test is about the origin's 500 and its
+// once-a-minute line, not about how such a log comes to be.
 func TestAManifestThatCannotBeProjectedIsNamedOnceAMinutePerChannel(t *testing.T) {
 	events := timeline.New()
 	t.Cleanup(func() { _ = events.Close() })
@@ -185,7 +186,7 @@ func TestAManifestThatCannotBeProjectedIsNamedOnceAMinutePerChannel(t *testing.T
 			Inits: []api.InitRef{{Track: "v720", Version: 1, ParamSets: videoParamSets}}, Opened: openedAt},
 		api.IntervalOpened{ConfigID: 1, IntervalID: 1, Anchor: api.TimingAnchor{At: cellStart.Add(-2 * time.Second)}, Opened: openedAt},
 		api.IntervalClosed{ConfigID: 1, IntervalID: 1, Reason: api.IntervalAnchorBroken, Closed: cellStart},
-		api.IntervalOpened{ConfigID: 1, IntervalID: 2, Anchor: api.TimingAnchor{At: cellStart}, Opened: cellStart},
+		api.IntervalOpened{ConfigID: 2, IntervalID: 2, Anchor: api.TimingAnchor{At: cellStart}, Opened: cellStart},
 	} {
 		if err := appender.Append(event); err != nil {
 			t.Fatalf("Append: %v", err)
@@ -218,7 +219,7 @@ func TestAManifestThatCannotBeProjectedIsNamedOnceAMinutePerChannel(t *testing.T
 		t.Fatalf("three requests for an unprojectable manifest inside one minute produced %d log lines, want 1:\n%s",
 			lines, logged.String())
 	}
-	for _, want := range []string{`channel=ch-a`, `protocol=hls`, `interval 2 opens under configuration 1`} {
+	for _, want := range []string{`channel=ch-a`, `protocol=hls`, `interval 2 opens under configuration 2`} {
 		if !strings.Contains(logged.String(), want) {
 			t.Errorf("the line names no %s:\n%s", want, logged.String())
 		}

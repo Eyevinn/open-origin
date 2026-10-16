@@ -2,6 +2,7 @@ package config
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -459,5 +460,41 @@ templates: {
 `)))
 	if err == nil {
 		t.Fatal("a template naming a template was accepted")
+	}
+}
+
+// TestPeriodPolicyIsAVocabularyTheEffectiveDocumentShows is #1063's criterion 4:
+// periodPolicy is "configuration" unless written, "interval" when written, and
+// any other value is refused by the schema. The effective document /api/config
+// serves states the value in force either way, and the field is live.
+func TestPeriodPolicyIsAVocabularyTheEffectiveDocumentShows(t *testing.T) {
+	for _, tc := range []struct{ name, doc, want string }{
+		{"unwritten", `channels: c: {}`, api.PeriodPerConfiguration},
+		{"interval", `channels: c: periodPolicy: "interval"`, api.PeriodPerInterval},
+		{"from a template", "templates: t: periodPolicy: \"interval\"\nchannels: c: template: \"t\"\n",
+			api.PeriodPerInterval},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Load(FromBytes("config.cue", []byte(tc.doc)))
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got := cfg.Channels["c"].PeriodPolicy; got != tc.want {
+				t.Errorf("PeriodPolicy = %q, want %q", got, tc.want)
+			}
+			shown := `"periodPolicy":"` + tc.want + `"`
+			if !strings.Contains(string(cfg.EffectiveJSON()), shown) {
+				t.Errorf("the effective document does not show %s:\n%s", shown, cfg.EffectiveJSON())
+			}
+		})
+	}
+
+	_, err := Load(FromBytes("config.cue", []byte(`channels: c: periodPolicy: "programme"`)))
+	if err == nil || !strings.Contains(err.Error(), "periodPolicy") {
+		t.Errorf("periodPolicy \"programme\" loaded (err %v); the schema must refuse it by name", err)
+	}
+
+	if !slices.Contains(LiveFields(), "periodPolicy") {
+		t.Errorf("LiveFields() = %v: periodPolicy applies from the next Interval with no restart", LiveFields())
 	}
 }

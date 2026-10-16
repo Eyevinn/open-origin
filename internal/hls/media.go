@@ -413,9 +413,14 @@ func mediaRuns(
 // are one set, because a client counts them without caring which it is looking
 // at:
 //
-//   - Every Interval beyond a Configuration's first, each of which is a
-//     re-anchor (TIME-8). A Configuration's opening Interval is not one of
-//     these, and nothing else ends an Interval — a key rotation is contiguous.
+//   - Every Interval beyond a Configuration's first whose anchor moved the map
+//     of the Interval before it, which is a re-anchor (TIME-8). A
+//     Configuration's opening Interval is not one of these, and nothing else
+//     ends an Interval — a key rotation is contiguous. An in-process resume
+//     opens a new Interval (#1076), and is one of these only when the feed did
+//     not run on through the restart on the same map (timing.SameMap): a resume
+//     that kept the map is no break in the timeline, as a mid-run return on its
+//     old anchor is none.
 //   - Every Configuration in the chain but the oldest, at the position its
 //     numbering takes over. A new Configuration means a new init and a fresh
 //     media timeline, which is exactly what EXT-X-DISCONTINUITY announces.
@@ -444,12 +449,18 @@ func discontinuities(in api.ManifestInput, chain []timing.ConfigSpan) map[int64]
 			out[timing.BoundOn(in.Grid, config.Grid, config.Handover)] = true
 		}
 	}
+	previous := map[api.ConfigID]api.TimingAnchor{}
 	for _, event := range in.Events {
 		opened, ok := event.(api.IntervalOpened)
-		if !ok || opened.IntervalID <= 1 {
+		if !ok {
 			continue
 		}
+		before, later := previous[opened.ConfigID]
+		previous[opened.ConfigID] = opened.Anchor
 		grid, described := grids[opened.ConfigID]
+		if opened.IntervalID <= 1 || (later && described && timing.SameMap(before, opened.Anchor, grid.Timescale)) {
+			continue
+		}
 		if !described {
 			// A Configuration the chain does not carry is one that has not
 			// opened at the view instant, or one above the projection's lock. It

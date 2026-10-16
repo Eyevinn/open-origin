@@ -1,6 +1,6 @@
 # Discontinuity detection & classification: conceal / re-anchor / reconfigure
 
-**Status:** accepted — feeds ADR-0004; refines DEMUX-10, TIME-3/5/8, GEN-8 — amended by #959 (2026-10-12): a source clock's drift is not corrected, and TIME-5's re-anchor clause is refused — corrected by #1031 (2026-10-14): a fast clock is re-anchored at the lead cap, not stopped
+**Status:** accepted — feeds ADR-0004; refines DEMUX-10, TIME-3/5/8, GEN-8 — amended by #959 (2026-10-12): a source clock's drift is not corrected, and TIME-5's re-anchor clause is refused — corrected by #1031 (2026-10-14): a fast clock is re-anchored at the lead cap, not stopped — noted by #1065 (2026-10-16): the debounce and the skip at the lead cap are accepted departures, and the costs of the timing epic (#1060) — corrected by the #1060 coverage audit (2026-10-16): the two-boundary cost of a corrupted SPS, the PMT's part in classification, and followers' adoption of the policy
 
 > **Note, 2026-10-02.** This ADR is appended to, not rewritten. Its "drift is absorbed (drop/pad,
 > TIME-5)" under *Frame-rate specifics* names a mechanism the tree no longer has; the addendum at the
@@ -181,3 +181,99 @@ about zero. A fast clock therefore skips about 30 s of the programme once every 
 `TestAFastClockIsRefusedAtTheLeadBoundAndThenReanchored`). The skip is
 filed as a defect, #1045; runbook A16 pages on the behind side only, because the skew gauge cannot
 read much past 30 s ahead.
+
+## Note (2026-10-16, #1065): accepted departures, and what the timing epic (#1060) cost
+
+Appended, nothing above is rewritten. Each item says what was decided, against what, and what it
+costs. The decisions are the user's, 2026-10-15 and 2026-10-16.
+
+**Debounce.** The Debounce section asks for a reconfiguration to be corroborated and sustained for
+N frames before it is a boundary. Under out-of-band carriage that is not built for a parameter-set
+epoch: the sets are in the init, so the epoch is definitive when it is seen and is a boundary at once
+(`classify`, `internal/timing/classify.go:54-57`; `TestAParamsetEpochShortCircuitsDebounce`,
+`internal/timing/classify_test.go:231`). The debounce still judges a timestamp break. A single
+corrupted SPS costs two boundaries, the damaged set and the intact one returning (user guide section
+3, "Corrupted input"). Accepted, so `internal/demux/doc.go` no longer calls it owed work (#982).
+
+**The skip at the lead cap (#1045).** The 2026-10-14 correction above files the ~30 s skip of a fast
+clock as a defect. It is accepted for now and noted as to be solved later. The skew gauge is TIME-5's
+detection (REQUIREMENTS.md's TIME-5 note). Trigger to revisit: runbook A16's ticket,
+`fluxpackr_ingest_clock_skew_seconds` past +5 s, fires on the ahead side for a real source.
+
+**A run whose IDRs land off their boundaries (#1073, #1077; #1079).** An unflagged step the stage
+conceals, or an off-phase restart after an outage past d/2, leaves every later IDR off its position's
+boundary, and the packager drops each such position whole (`loseHead`, #70). The stage now
+re-anchors at the next IDR that lands off its boundary: one `EXT-X-DISCONTINUITY` per event, no
+hold, the channel stays LIVE. Chosen over holding video until a corrected IDR (a narrow hold was
+prototyped and measured, and no-hold kept), over re-aligning without an Interval, and over accepting
+the loss as a limit. The cost is one segment (of d) per event, the one the misplaced key frame lands
+in, listed as `EXT-X-GAP`; ordinary packet loss is identical to base (28 shapes measured). A step of
+a whole number of GOPs still heals with no re-anchor. Residual: a loss burst of k >= 2 frames across a
+boundary that takes its head IDR, plus a scene cut at exactly boundary + k frames, costs 2 segments. A backward
+step under one frame re-anchors the same way (#1097, #1101). That trade is accepted: on a
+millisecond clock the head re-anchors more than base (10,629 against 6,820 over 11,270 jittered
+rows), but only on positions base already loses, and the lost positions fall from 314,214 to 229,414.
+
+**Markers.** `periodPolicy` (#1063, #1078) adds an opt-in DASH Period per Interval and leaves the
+default one per Configuration. A re-anchor out of filler is pushed past the positions the fill
+already wrote, so HLS's `EXT-X-DISCONTINUITY` and the DASH Period start at the first position the fill
+did not write and never before a published segment (#1080). An in-process resume numbers its
+Intervals on past the log's, and both renderers mark a resume only when its timing map moved (#1076,
+#1084), so a config-edit restart on an unmoved map stays unmarked. Its known limits (a d that is not a
+whole number of nanoseconds, or after a wrap not a whole number of 90 kHz ticks) are in developer
+guide section 8.16.
+
+**A dead input.** "Within one segment duration of a dead input" is measured from the last media the
+channel accepted, not from the input's last arrival, and presence's timing is unchanged (#1081,
+#1083).
+
+**Open, deferred by the user on 2026-10-16** and moved out of epic #1060: #1102 (a torn return's
+re-anchor discards a position of audio, draft PR #1108), #1103 (an IDR one tick early loses its
+position; ±1 ms jitter on a millisecond clock loses 30 to 60 % of positions), #1104 (a 50 fps leg
+stepping alone by under one 25 fps frame, judged first, still re-anchors the channel), #1106 (a
+re-anchor moving the grid by under half a frame is vetoed by a sibling) and #1109 (audio arriving
+1.25 to 2 s ahead of its video at start gets its own map and plays about 2 s off).
+
+## Correction (2026-10-16, #1060 coverage audit): three statements above hold less than they say
+
+Appended, nothing above is rewritten. The epic's coverage audit read each of these against the
+tree at `de3cc90f`; the decisions the notes above record stand.
+
+**One corrupted SPS costs two boundaries: only when the damaged set still builds an init.** The
+#1065 note's sentence is true of a damaged set that still builds an init: the damaged set opens a
+Configuration and the intact one returning opens another. A set that cannot be packaged (a flipped
+ADTS frequency index states an AAC 88.2 kHz configuration, which the `mp4a` sample entry cannot
+carry) costs no boundary: the epoch is refused, the Configuration in force stays, and the track is
+quarantined, each of its units counted as dropped on the sink edge, until an epoch that can be
+packaged arrives
+(`TestAnUnpackageableFormatEpochDoesNotRestartOrReplaceTheConfiguration`,
+`internal/channel/reconfigure_test.go:271`). An SPS that does not parse costs none either: the demuxer refuses it before the stage sees it
+(`errMalformedSPS`, `internal/demux/es/sps.go:61`). The test behind the two-boundary case uses a
+well-formed alternate SPS, not a damaged one.
+
+**A PMT version change feeds no classification, and a PMT-level track change opens no
+Configuration.** The classification tree's "PMT **track-set change** (PID add/remove)" under *New
+Configuration*, and the Debounce section's "a PMT-version bump *and* an actual paramset/track
+change", describe a detector the build does not have. The demuxer logs a PMT version change and
+adopts the new PMT, and nothing reaches the flag or `internal/timing`
+(`internal/demux/doc.go:66-72`, `internal/demux/session.go:545-554`). The track set is the declared
+set, not the PMT's: a declared track that arrives late opens one Configuration, a declared track
+that stops leaves the set alone and the channel DEGRADED
+(ADR-0006, ADR-0012; REQUIREMENTS.md's DEMUX-10 note on a track-set change).
+
+**The thresholds are published, and followers do not match.** The Consequences section's "published
+in the Timing lock (ADR-0002/0003) so followers match" is half built. The policy is published as
+`ConfigurationOpened.Classification` (`pkg/api/timeline.go:489`), and no follower adopts it: each
+node builds its policy from its own channel config (`classificationPolicy`,
+`internal/channel/stages.go:781`), so two nodes configured differently classify the same input
+differently. It is left until HA is built (#982), and REQUIREMENTS.md's DEMUX-10 note says so.
+
+### Corrected (2026-10-16, #1114): a whole-GOP step heals only within the drift tolerance
+
+The note's "A step of a whole number of GOPs still heals with no re-anchor" holds only for a step
+within the drift tolerance, half a segment as the channel derives it. #1079 measured it at GOP 1 s
+and 0.4 s, both inside. A longer step is a jump: it is held as evidence and re-anchors at its next
+IDR, as any timestamp break does. So at GOP = d, where one GOP is a whole segment, no whole-GOP step
+heals. A one-GOP step opens one Interval on its next IDR and loses no position; landed mid-GOP, the
+frames before that IDR are discarded (`TestAOneGOPStepAtGOPEqualToDIsAJump`,
+`internal/timing/stepboundary_test.go`).

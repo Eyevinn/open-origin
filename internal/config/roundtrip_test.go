@@ -126,6 +126,7 @@ channels: {
 		window:          "5m"
 		hlsWindow:       "1m"
 		startPolicy:     "degraded"
+		periodPolicy:    "interval"
 		anchorSource:    "arrival-time"
 		filler: {
 			lossTimeout: "9s"

@@ -15,7 +15,9 @@ import (
 // A channel whose inputs *all* die is the case the leading-edge comparison cannot
 // see, and success criterion #4 is about exactly it: kill a live channel's input
 // and both segment_freshness_seconds and channel_state move within one segment
-// duration. One rendition dying moves both (10-manual-verification-phase-3.md);
+// duration of the last media the channel accepted (#1081): not of the last
+// arrival, which a paced stage's held media can trail by its lead. One rendition
+// dying moves both (10-manual-verification-phase-3.md);
 // the whole ladder dying used to move only the first.
 //
 // These run the sink live rather than draining a fixture to completion, because
@@ -64,11 +66,19 @@ func startLadder(t *testing.T) *starvedRun {
 // that need a channel whose filler policy is not the zero one.
 func startLadderWith(t *testing.T, adjust func(*SinkOptions)) *starvedRun {
 	t.Helper()
+	return startLadderPhased(t, 0, adjust)
+}
+
+// startLadderPhased is startLadderWith with the clock, and so every poll,
+// started phase after the grid's epoch: a node's ticker starts when Drain does,
+// not on a boundary.
+func startLadderPhased(t *testing.T, phase time.Duration, adjust func(*SinkOptions)) *starvedRun {
+	t.Helper()
 
 	events := timeline.New()
 	t.Cleanup(func() { _ = events.Close() })
 
-	clock := timing.NewScriptedClock(sinkEpoch)
+	clock := timing.NewScriptedClock(sinkEpoch.Add(phase))
 	states := &recordingStates{clk: clock}
 	segments := store.NewMemory(store.Options{})
 

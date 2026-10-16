@@ -60,10 +60,12 @@ func TestASecondRebindDuringAHeldRunLeavesTheFirstRunJudgedOnTheAnchor(t *testin
 		add(firstSpan+i, seamB+time.Duration(i)*frameDur, i == 0, i == 0)
 	}
 	// C: the timeline ran on through its 0.52 s outage, so it steps inside the
-	// tolerance and agrees with an anchor made at B.
+	// tolerance and agrees with an anchor made at B. Its encoder's cadence ran
+	// on too, with an IDR at the reconnect: a cadence restarted there would
+	// miss its boundaries and re-anchor again (#1077), which is not this case.
 	fromC := firstSpan + returnSpan + flapFrames
 	for i := range 250 {
-		add(fromC+i, seamB+time.Duration(returnSpan+flapFrames+i)*frameDur, i%ladderGOP == 0, i == 0)
+		add(fromC+i, seamB+time.Duration(returnSpan+flapFrames+i)*frameDur, i == 0 || (fromC+i)%ladderGOP == 0, i == 0)
 	}
 
 	// ingest is internal/ingest's Resumptions as the declined design needed

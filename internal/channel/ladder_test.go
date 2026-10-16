@@ -865,7 +865,8 @@ func (r *recordingStates) State(s api.ChannelState) {
 }
 
 // enteredAt is the instant the channel first entered a state, which is what the
-// starvation tests measure the criterion's "within one segment duration" against.
+// starvation tests measure the criterion's "within one segment duration of the
+// last media the channel accepted" (#1081) against.
 func (r *recordingStates) enteredAt(want api.ChannelState) (time.Time, bool) {
 	return r.enteredAtAfter(want, time.Time{})
 }

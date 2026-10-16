@@ -702,8 +702,11 @@ func fixtureUnits() []timing.GridUnit {
 	if err != nil {
 		panic("packager: the fixture's grid: " + err.Error())
 	}
+	return fixtureUnitsOn(grid, timing.Anchor{PTS: 0, Timescale: timing.MPEG2TSTimescale, At: packagerEpoch})
+}
 
-	anchor := timing.Anchor{PTS: 0, Timescale: timing.MPEG2TSTimescale, At: packagerEpoch}
+// fixtureUnitsOn is fixtureUnits placed on another grid by another anchor.
+func fixtureUnitsOn(grid timing.Grid, anchor timing.Anchor) []timing.GridUnit {
 	video, _ := grid.Track(timing.VideoTimescale)
 	audio, _ := grid.Track(timing.AudioTimescale)
 
@@ -716,7 +719,7 @@ func fixtureUnits() []timing.GridUnit {
 				Payload:      payload(0x21, 64+frame),
 				PTS:          pts,
 				DTS:          pts,
-				ArrivalTS:    packagerEpoch.Add(time.Duration(pts) * time.Second / time.Duration(timing.MPEG2TSTimescale)),
+				ArrivalTS:    anchor.At.Add(time.Duration(pts) * time.Second / time.Duration(timing.MPEG2TSTimescale)),
 				RandomAccess: frame%50 == 0,
 			},
 			Grid:    grid,
@@ -732,7 +735,7 @@ func fixtureUnits() []timing.GridUnit {
 				Payload:      payload(0x01, 96+frame%8),
 				PTS:          pts,
 				DTS:          pts,
-				ArrivalTS:    packagerEpoch.Add(time.Duration(pts) * time.Second / time.Duration(timing.MPEG2TSTimescale)),
+				ArrivalTS:    anchor.At.Add(time.Duration(pts) * time.Second / time.Duration(timing.MPEG2TSTimescale)),
 				RandomAccess: true,
 			},
 			Grid:    grid,

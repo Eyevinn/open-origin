@@ -357,7 +357,9 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		Anchor:         announced,
 		Resumed:        resumed,
 		Window:         s.options.Window,
+		PeriodPolicy:   s.options.PeriodPolicy,
 		State:          presence.State(),
+		Interval:       next.interval,
 	})
 	if err != nil {
 		return nil, err
@@ -439,7 +441,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		grid:     observed.grid,
 		writer:   writer,
 		packager: media,
-		interval: firstInterval,
+		interval: max(firstInterval, next.interval),
 		anchor:   stated,
 		handover: live,
 		wrote:    make(map[api.TrackID]bool, len(specs)),
@@ -582,8 +584,15 @@ func (s *Sink) nextConfigID(observed observation) (opening, error) {
 		// they are the only account of what the run before this one left unruled
 		// and this is the one branch that has to settle it — see unsettled
 		// (#123, #124).
+		//
+		// And its Interval is a new one, numbered past every Interval the log
+		// already holds for this Configuration (#1076): an IntervalID is
+		// monotonic within a Configuration (CONTEXT.md, "Interval"), and the run
+		// before this one used them. Whether a client sees a boundary there is the
+		// renderers' question, answered by whether the anchor moved the map
+		// (timing.SameMap), not by the number.
 		return opening{configID: prior.ConfigID, occupied: s.settledThrough(prior.ConfigID),
-			continuing: events}, nil
+			continuing: events, interval: lastInterval(events, prior.ConfigID) + 1}, nil
 	}
 	minted, floorErr := s.aboveSpilled(prior.ConfigID + 1)
 	if floorErr != nil {
@@ -604,6 +613,11 @@ func (s *Sink) nextConfigID(observed observation) (opening, error) {
 // and that is the case the rebuild is for.
 type opening struct {
 	configID api.ConfigID
+
+	// interval is the Interval this run opens the Configuration with, and it is
+	// set on the same one branch as continuing. Zero everywhere else, which
+	// opens the Configuration's first.
+	interval api.IntervalID
 
 	// occupied is the handover the Configuration about to open has to clear: the
 	// position the Configuration in force took its own numbering over at, or
@@ -1715,6 +1729,18 @@ const firstInitVersion = 1
 
 // firstInterval is the Interval a Configuration opens with; 0 means "none open".
 const firstInterval api.IntervalID = 1
+
+// lastInterval is the highest IntervalID the log holds for a Configuration, or
+// 0 when it holds none.
+func lastInterval(events []api.TimelineEvent, configID api.ConfigID) api.IntervalID {
+	var last api.IntervalID
+	for _, event := range events {
+		if opened, ok := event.(api.IntervalOpened); ok && opened.ConfigID == configID {
+			last = max(last, opened.IntervalID)
+		}
+	}
+	return last
+}
 
 // sameParamSets compares two epochs by codec and raw records.
 //

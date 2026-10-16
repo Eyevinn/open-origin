@@ -100,6 +100,19 @@ type WriterOptions struct {
 	// Window is the live window the manifests advertise.
 	Window time.Duration
 
+	// PeriodPolicy resolves the channel's periodPolicy as each Interval opens,
+	// and the writer records the answer on that Interval's api.IntervalOpened:
+	// the DASH renderer reads the policy off the log (ARC-3), so an Interval
+	// keeps the policy it opened under and an edit applies from the next one.
+	// A resolver rather than a value because the field is live
+	// (config.LiveFields). Nil records none, which renders as the default.
+	PeriodPolicy func(api.ChannelID) string
+
+	// Interval is the Interval this run opens the Configuration with. Zero
+	// opens its first. An in-process resume over a surviving log passes one past
+	// the highest the log holds for the Configuration (#1076).
+	Interval api.IntervalID
+
 	// Resumed is what the volume already held under this Configuration when a
 	// restart resumed it rather than minting it. The zero value is a mint, and
 	// is what every Configuration that opened before #119 was.
@@ -174,6 +187,7 @@ type Writer struct {
 	clk      timing.Clock
 	grid     api.GridConfig
 	window   time.Duration
+	policy   func(api.ChannelID) string
 
 	segments    api.SegmentWriteSession
 	events      api.TimelineAppender
@@ -305,11 +319,12 @@ func NewWriter(ctx context.Context, o WriterOptions) (*Writer, error) {
 		clk:         o.Clock,
 		grid:        o.Grid,
 		window:      o.Window,
+		policy:      o.PeriodPolicy,
 		segments:    segments,
 		events:      events,
 		checkpoints: o.Checkpoints,
 		scope:       scope,
-		interval:    firstInterval,
+		interval:    max(firstInterval, o.Interval),
 		inits:       make(map[api.TrackID]api.InitRef, len(o.Inits)),
 		measured:    make(map[api.TrackID]*trackBitrate, len(o.Inits)),
 	}
@@ -375,10 +390,11 @@ func (w *Writer) open(o WriterOptions) error {
 	opening := []api.TimelineEvent{
 		w.configuration,
 		api.IntervalOpened{
-			ConfigID:   w.configID,
-			IntervalID: w.interval,
-			Anchor:     o.Anchor,
-			Opened:     at,
+			ConfigID:     w.configID,
+			IntervalID:   w.interval,
+			Anchor:       o.Anchor,
+			Opened:       at,
+			PeriodPolicy: w.periodPolicy(),
 		},
 		api.StateChange{
 			ChannelID: w.channel,
@@ -778,10 +794,11 @@ func (w *Writer) StartInterval(boundary api.IntervalBoundary) error {
 			Closed:     at,
 		},
 		api.IntervalOpened{
-			ConfigID:   w.configID,
-			IntervalID: boundary.IntervalID,
-			Anchor:     boundary.Anchor,
-			Opened:     at,
+			ConfigID:     w.configID,
+			IntervalID:   boundary.IntervalID,
+			Anchor:       boundary.Anchor,
+			Opened:       at,
+			PeriodPolicy: w.periodPolicy(),
 		},
 	)
 	if err != nil {
@@ -790,6 +807,19 @@ func (w *Writer) StartInterval(boundary api.IntervalBoundary) error {
 
 	w.interval = boundary.IntervalID
 	return nil
+}
+
+// periodPolicy is the policy the Interval opening now records. The default is
+// recorded as empty, which every reader takes as api.PeriodPerConfiguration,
+// so a channel on the default writes the rows it wrote before the field
+// existed, byte for byte.
+func (w *Writer) periodPolicy() string {
+	if w.policy != nil {
+		if policy := w.policy(w.channel); policy != api.PeriodPerConfiguration {
+			return policy
+		}
+	}
+	return ""
 }
 
 // RemoveSegment drops a segment from the store. The $Number$ manifest lists no

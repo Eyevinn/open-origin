@@ -1,6 +1,7 @@
 package dash
 
 import (
+	"slices"
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/timing"
@@ -31,11 +32,22 @@ import (
 // that must never move between updates, a Period kept only while it has an
 // AdaptationSet to carry, and a Period dropped once the window has passed its
 // handover.
+//
+// A channel whose periodPolicy is "interval" splits a Configuration's Period
+// further, at each Interval that opened under that policy (intervalPeriods).
+// The policy is read off the Interval's own api.IntervalOpened row, never off
+// the configuration, so an Interval keeps the policy it opened under and an
+// edit to it cannot re-split a Period a client already has.
 
-// periodSpan is one Configuration's Period: the shared projection plus the one
-// fact only an MPD needs.
+// periodSpan is one Period: the shared projection plus the facts only an MPD
+// needs.
 type periodSpan struct {
 	timing.ConfigSpan
+
+	// interval is the Interval a periodPolicy "interval" Period begins at, or
+	// zero for a Configuration's first Period. It names the Period: cfg-<C>
+	// for the first, cfg-<C>-i<I> for each later one.
+	interval api.IntervalID
 
 	// start is the grid position Period@start, @startNumber and
 	// @presentationTimeOffset are all derived from, and nothing else — which is
@@ -48,7 +60,9 @@ type periodSpan struct {
 	start int64
 
 	// takeover reports whether this Period's start is a handover *from* an
-	// earlier Configuration rather than the grid origin. It is the one fact
+	// earlier Configuration, or from the Period before it in its own
+	// Configuration under periodPolicy "interval", rather than the grid
+	// origin. It is the one fact
 	// only the whole chain can state and the document cannot: the Periods kept
 	// are a suffix of the chain, so once the oldest has left the window the
 	// document's own first Period looks exactly like a channel's first one.
@@ -87,7 +101,12 @@ func periods(in api.ManifestInput, lock api.TimingLock, now time.Time) []periodS
 	listed := timing.Listed(in, lock, now)
 	spans := make([]periodSpan, 0, len(listed))
 	for _, span := range listed {
-		spans = append(spans, periodSpan{ConfigSpan: span.ConfigSpan, start: span.Start, takeover: span.Takeover})
+		first := periodSpan{ConfigSpan: span.ConfigSpan, start: span.Start, takeover: span.Takeover}
+		spans = append(spans, first)
+		spans = append(spans, intervalPeriods(in, first, now)...)
+	}
+	if len(spans) > len(listed) {
+		spans = boundIntervals(in, spans)
 	}
 	if len(spans) > 0 {
 		held := heldFrom(in, spans)
@@ -111,4 +130,71 @@ func periods(in api.ManifestInput, lock api.TimingLock, now time.Time) []periodS
 		Bound:    timing.OpenBound,
 		Current:  true,
 	}}}
+}
+
+// intervalPeriods is the Periods a Configuration's later Intervals open under
+// periodPolicy "interval", oldest first, each starting at the grid position its
+// anchor snapped to. With tfdt = d·N that one position states @start,
+// @startNumber and @presentationTimeOffset as it does for a Configuration's.
+//
+// Every rule reads the log alone, so the answer for an Interval never changes
+// once it has opened:
+//
+//   - The Configuration's first Interval is its first Period, whatever its
+//     policy, as timing.AnchoredAt reads it.
+//   - An Interval whose (ConfigID, IntervalID) the log has already shown opens
+//     nothing. Before #1076 an in-process resume opened its ConfigID again at
+//     Interval 1, so a log written then holds an IntervalID twice. The first
+//     row wins, as it does in timing.ConfigChain, and a Period id never repeats.
+//   - An Interval whose anchor is the same map as the Interval before it opens
+//     nothing (timing.SameMap). An in-process resume whose feed ran on through
+//     the restart opens one (#1076), and its media continues the Period in
+//     front of it on the timeline that Period already states.
+//   - An Interval that starts at or before the Period in front of it opens
+//     nothing. timing.FillBounds would otherwise drop that Period, which a
+//     client may already have, for a new one at the same start.
+func intervalPeriods(in api.ManifestInput, first periodSpan, now time.Time) []periodSpan {
+	var (
+		spans  []periodSpan
+		seen   = map[api.IntervalID]bool{}
+		before = first.start
+		mapped api.TimingAnchor
+	)
+	for _, event := range in.Events {
+		opened, ok := event.(api.IntervalOpened)
+		if !ok || opened.ConfigID != first.ConfigID || opened.Opened.After(now) {
+			continue
+		}
+		previous, later := mapped, len(seen) > 0
+		mapped = opened.Anchor
+		if !later || seen[opened.IntervalID] {
+			seen[opened.IntervalID] = true
+			continue
+		}
+		seen[opened.IntervalID] = true
+		if timing.SameMap(previous, opened.Anchor, first.Grid.Timescale) {
+			continue
+		}
+		start := timing.SegmentAt(first.Grid, opened.Anchor.At)
+		if opened.PeriodPolicy != api.PeriodPerInterval || start <= before {
+			continue
+		}
+		span := first
+		span.Handover, span.start, span.takeover, span.interval = start, start, true, opened.IntervalID
+		spans = append(spans, span)
+		before = start
+	}
+	return spans
+}
+
+// boundIntervals bounds every Period by the start of the one after it, by the
+// rule timing.Listed bounds Configurations by, and drops each the window has
+// wholly passed, as timing.Listed does: an Interval's Period is dropped once it
+// has left the window, like a Configuration's.
+func boundIntervals(in api.ManifestInput, spans []periodSpan) []periodSpan {
+	spans = timing.FillBounds(spans,
+		func(s periodSpan) int64 { return s.start },
+		func(s periodSpan) api.GridConfig { return s.Grid },
+		func(s periodSpan, bound int64) periodSpan { s.Bound = bound; return s })
+	return slices.DeleteFunc(spans, func(s periodSpan) bool { return s.PassedBy(in.Window.From) })
 }

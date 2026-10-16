@@ -99,6 +99,11 @@ type Options struct {
 	// /preview.jpg is served by, since MON-4's permit is one per node. Nil
 	// opens no image track on any channel.
 	Thumbnails TileDecoder
+
+	// PeriodPolicy resolves a channel's periodPolicy from the live
+	// configuration, read by the writer as each Interval opens
+	// (output.WriterOptions.PeriodPolicy). Nil records none.
+	PeriodPolicy func(api.ChannelID) string
 }
 
 // Slates is the node's table of channel slate generators: the one place a
@@ -313,6 +318,7 @@ func Stages(o Options) hub.Stages {
 			SegmentGranular:   segmentGranular(specs),
 			SourceTimescale:   sourceTimescale(specs),
 			Window:            stage.Config.Window.Duration(),
+			PeriodPolicy:      o.PeriodPolicy,
 			Classification:    classificationPolicy(stage.Config),
 			StartPolicy:       stage.Config.StartPolicy,
 			StartGrace:        defaultStartGrace(stage.Config.SegmentDuration.Duration()),

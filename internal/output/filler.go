@@ -57,16 +57,10 @@ import (
 // their timestamps and their durations are the generator's — but in a different
 // number of moof/mdat pairs than the live segment was.
 //
-// The moof sequence number is a running counter inside internal/packager's
-// fragmenter, not a function of the grid position, so a segment regenerated
-// here numbers its fragments from one while the live segment numbered them from
-// wherever that Configuration's fragmenter had reached. Everything else in the
-// segment — styp, tfdt, trun, the sample bytes themselves — is identical, which
-// filler_test.go asserts field by field rather than in prose. The difference is
-// inert to a player (nothing addresses a fragment by that number, and both
-// streams increase monotonically within themselves) and it is the same
-// difference two HA nodes filling one position already produce between
-// themselves, so closing it belongs with that gate rather than here.
+// The moof sequence number is a function of where the segment sits on the grid
+// and of which fragment of it this is (internal/packager's sequenceNumber, since
+// #16), not a running counter, so a segment regenerated here carries the same
+// numbers the live segment did, and filler_test.go compares every byte.
 //
 // # Why the origin regenerates rather than the store
 //

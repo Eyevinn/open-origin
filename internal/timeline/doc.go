@@ -5,16 +5,17 @@
 //
 // M0 implements the in-process sink. The Postgres backend ADR-0001 budgets as a
 // real second implementation is a future owner of this package, not a future
-// package: it satisfies the same api.Timeline, stores three columns, and needs
-// no knowledge of the event taxonomy because pkg/api owns the codec.
+// package: it satisfies the same api.Timeline and stores three columns, and
+// needs no knowledge of the event taxonomy because pkg/api owns the codec, with
+// one exception: the Interval-row floor below.
 //
 // It does not own segments or bytes — those belong to internal/store, and
 // nothing here has a key or a chunk. It does not own the decision that a
 // boundary happened either: internal/output's writer knows a period broke and
-// appends the event; this package stores what it is told and never infers a
-// span. And it never holds delivery keys, only KIDs and ranges (DRM-13).
+// appends the event; this package stores what it is told, bar the one stamp the
+// floor below raises, and never infers a span. And it never holds delivery keys, only KIDs and ranges (DRM-13).
 //
-// Two properties are load-bearing and easy to lose:
+// Three properties are load-bearing and easy to lose:
 //
 //   - The log is append-only. A span is closed by appending its close event, not
 //     by mutating the row that opened it, which is what makes a follower's
@@ -22,6 +23,15 @@
 //   - Appends are fenced. A session carries a term and every append re-checks
 //     it, so a demoted leader cannot interleave events with its successor's
 //     (HA-3).
+//   - An Interval row's stamp is floored (#1093). An IntervalOpened or
+//     IntervalClosed appended after its Configuration's ConfigurationOpened is
+//     stamped no earlier than the latest one for its {channel, configID}, so no
+//     appender can write one, after its Configuration, that sorts ahead of it and
+//     fails api.TimingLockAt. The stamp only orders the log; the Anchor is
+//     untouched, and every other row keeps its stamp, which is its content. A row
+//     whose Configuration is unseen passes through. A backend must read the latest
+//     ConfigurationOpened in the same transaction as the append, not from a
+//     process-local cache.
 //
 // The produced-through watermark (produced.go) is the one thing here that is not
 // a row, and it is stated plainly rather than left to be discovered: it is a

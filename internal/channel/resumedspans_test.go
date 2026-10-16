@@ -41,7 +41,9 @@ import (
 // startTrunkOn is startLadderWith over a store and timeline the caller keeps, at
 // a stated instant, with the fixture's own two tracks and no filler policy — the
 // ordinary trunk declaration (sinkOptions) run live so the clock can be moved.
-func startTrunkOn(t *testing.T, at time.Time, segments *store.Memory, events *timeline.InProcess) *starvedRun {
+// adjust changes the declaration before the sink is built.
+func startTrunkOn(t *testing.T, at time.Time, segments *store.Memory, events *timeline.InProcess,
+	adjust ...func(*SinkOptions)) *starvedRun {
 	t.Helper()
 
 	clock := timing.NewScriptedClock(at)
@@ -50,6 +52,9 @@ func startTrunkOn(t *testing.T, at time.Time, segments *store.Memory, events *ti
 	options := sinkOptions(segments, events, at)
 	options.Clock = clock
 	options.Report = states
+	for _, change := range adjust {
+		change(&options)
+	}
 
 	run := &starvedRun{
 		states:   states,

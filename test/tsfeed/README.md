@@ -67,6 +67,24 @@ bounded reorder window; `hack/live/rtp.cue.tmpl` is the committed live topology 
   --rtp-loss-every 503 --rtp-reorder-every 11
 ```
 
+`--pts-start SECONDS` moves every PES PTS and DTS by one shift, modulo 2³³, so the feed's first
+PTS is `SECONDS` on the 90 kHz clock: a feed that crosses the 33-bit wrap without running 26.5
+hours (#1061). 2³³ ticks is 95443.7 s, so `--pts-start 95420` wraps about 24 s in. The steps
+between timestamps and every PTS − DTS are kept, a `--splice` file takes the same shift, and the
+PCR is not touched — the node reads only its discontinuity bit. A `--loop` starts the file's
+timeline again at `SECONDS`, which is a restart and not a wrap.
+
+`--signal-at SECONDS:TICKS` is an encoder's signalled splice (#1062): it sets the
+`discontinuity_indicator` on the first video PES-start packet `SECONDS` into the file (by its PTS)
+that carries an adaptation field, so setting the bit moves no payload byte. It also moves every PES
+PTS and DTS from that packet on, every stream's, by `TICKS` with `--pts-start`'s rewrite. Only the
+file's first video PID is flagged: a file carrying several video PIDs (a ladder) gets one flagged
+leg whose siblings step unflagged, and the node conceals that splice with them. `9000` is a
+100 ms step, inside the drift tolerance at d = 2 s: the node re-anchors on it because the encoder
+said so, where the same step flagged only by loss is concealed. `--unsignalled` makes the same step
+at the same packet and leaves the bit unset. The rewrite is of the file, so a `--loop` makes the
+splice again on every pass.
+
 | Mode | What it damages |
 |---|---|
 | `clean` | nothing — the phase that proves recovery |

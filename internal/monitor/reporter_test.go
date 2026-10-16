@@ -356,6 +356,23 @@ func TestASegmentMissedByDeadlineIsCountedPerTrack(t *testing.T) {
 	}
 }
 
+// TestTheReanchorHelpNamesNoPTSWrap: a 33-bit PTS wrap continues the Interval
+// (#1061), so the cause list on /metrics must not offer it as a break (#1067).
+func TestTheReanchorHelpNamesNoPTSWrap(t *testing.T) {
+	health := NewHealth(timing.NewScriptedClock(healthEpoch))
+	health.Channel("ch-a")
+	exported := scrape(t, health)
+	for _, line := range strings.Split(exported, "\n") {
+		if strings.HasPrefix(line, "# HELP fluxpackr_reanchors_total") {
+			if strings.Contains(line, "PTS wrap") {
+				t.Errorf("the re-anchor HELP lists a PTS wrap as a cause: %s", line)
+			}
+			return
+		}
+	}
+	t.Fatalf("no HELP line for fluxpackr_reanchors_total:\n%s", exported)
+}
+
 // TestAReanchorMovesTheChannelScopedCounter: a re-anchor is the channel's
 // Interval boundary rather than a fact about one rendition, so the counter it
 // moves carries no track label. It carries the cause (#759), every cause is

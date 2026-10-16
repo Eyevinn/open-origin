@@ -37,7 +37,11 @@ import (
 // It is here because the relative clause is blind in exactly the case the
 // milestone's success criterion #4 describes — kill a live channel's input and
 // both segment_freshness_seconds and channel_state move within one segment
-// duration. When *one* rendition's input dies both move. When *every* input dies
+// duration of the last media the channel accepted (#1081). Accepted, not
+// arrived: a paced stage still releases what it held after the input stops, and
+// a track publishing that media is not missing yet, so the clock starts at the
+// last unit delivered (see delivered and starvationThreshold). When *one*
+// rendition's input dies both move. When *every* input dies
 // the leading edge stops moving too, so no track falls behind, so nothing
 // reported: a live run watched the channel read LIVE for eighteen seconds with
 // freshness climbing to twenty (10-manual-verification-phase-3.md). This comment

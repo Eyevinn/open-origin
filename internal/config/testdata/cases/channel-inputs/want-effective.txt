@@ -99,6 +99,7 @@ channels: news: {
 	heartbeatInterval: "5s"
 	thumbnails:        false
 	startPolicy:       "strict"
+	periodPolicy:      "configuration"
 	anchorSource:      "arrival-time"
 	carriage:          "out-of-band"
 	filler: {

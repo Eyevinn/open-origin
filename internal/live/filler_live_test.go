@@ -1647,6 +1647,20 @@ func TestAGapIsNeverTakenBackAtAnyLossTimeout(t *testing.T) {
 			h := newHarness(t, arm.template)
 			h.expectsFillerReturnDiscards(anyAmount, "the cut leg returns into positions the fill wrote: 9 to 213 units in the run that first "+
 				"counted it")
+			// The encoder keeps running through the cut, so the return is a torn
+			// session on the timeline the anchor was taken on. A feed that
+			// started behind the clock and caught up during the cut comes back
+			// mapped more than the drift tolerance ahead of where its Interval
+			// placed it, and the return is re-anchored on (#471, #198): its
+			// units ahead of the first IDR, and what the pacer held for the old
+			// anchor, have no Interval. Whether it re-anchors turns on how late
+			// the feed started, which is load (#1088). The bound also admits the
+			// position of audio stranded() discards at such a return until #1102
+			// lands.
+			h.expectsReanchorDiscards(boundedByEvents, "a return the feed's catch-up moved off its anchor is "+
+				"re-anchored on, and its units ahead of the first IDR and those the pacer held for the old anchor "+
+				"are discarded: 7 units of a-main in the run that first counted it (#1088; #1102 is the "+
+				"stranded audio this bound also admits)")
 			waitForLive(t, h, "v720", "a-main")
 			waitForPublishedHLSPlaylists(t, h)
 			h.cutLeg("hi")

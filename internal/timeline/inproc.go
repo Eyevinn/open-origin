@@ -24,6 +24,14 @@ import (
 // with a log it believes is complete. Closing the channel is the honest third
 // option — the consumer sees the end, and recovers with Query plus a fresh
 // Watch, which is the same path it takes after a reconnect.
+//
+// The sink also floors an Interval row's stamp at its Configuration's (#1093), so
+// no appender can write one, after its Configuration, that sorts ahead of it and
+// fails api.TimingLockAt. A row appended before its ConfigurationOpened passes
+// through unseen. A Postgres adapter's append must apply the same floor: the
+// latest ConfigurationOpened for the {channel, configID}, silently, Interval rows
+// only, read inside the same transaction as the append, not from a process-local
+// cache.
 
 // ErrClosed reports an append to a timeline that has been closed.
 var ErrClosed = errors.New("timeline: the timeline is closed")
@@ -65,6 +73,10 @@ type InProcess struct {
 	// keeps, for the same reason (HA-3).
 	terms map[api.ChannelID]api.Term
 
+	// configOpened is the latest ConfigurationOpened instant per {channel,
+	// Configuration}: the floor an Interval row's stamp is raised to.
+	configOpened map[configKey]time.Time
+
 	// produced is the packaged-through watermark per {channel, Configuration,
 	// track} — the log's checkpoint companion, and the one piece of state here
 	// that is updated in place rather than appended. See packaged.go for why a
@@ -85,10 +97,11 @@ type InProcess struct {
 // New builds an empty timeline.
 func New() *InProcess {
 	return &InProcess{
-		terms:    make(map[api.ChannelID]api.Term),
-		produced: make(map[packagedKey]int64),
-		bitrates: make(map[packagedKey]trackBitrate),
-		watchers: make(map[int]chan Record),
+		terms:        make(map[api.ChannelID]api.Term),
+		configOpened: make(map[configKey]time.Time),
+		produced:     make(map[packagedKey]int64),
+		bitrates:     make(map[packagedKey]trackBitrate),
+		watchers:     make(map[int]chan Record),
 	}
 }
 
@@ -225,6 +238,7 @@ func (t *InProcess) append(scope api.WriteScope, event api.TimelineEvent) error 
 			scope.Channel, highest, scope.Term, api.ErrStaleTerm)
 	}
 
+	event = t.floored(scope.Channel, event)
 	record := Record{Scope: scope, Event: event}
 	t.records = append(t.records, record)
 
@@ -239,6 +253,34 @@ func (t *InProcess) append(scope api.WriteScope, event api.TimelineEvent) error 
 		}
 	}
 	return nil
+}
+
+type configKey struct {
+	channel api.ChannelID
+	config  api.ConfigID
+}
+
+// floored raises an Interval row's stamp to its Configuration's opening, as
+// output.Writer.StartInterval does (#222): the stamp only orders the log, and a row
+// sorted ahead of its Configuration fails api.TimingLockAt. Other rows keep their
+// stamps, which are their content, and so does a row whose Configuration is unseen.
+// It also records each ConfigurationOpened. The caller holds t.mu.
+func (t *InProcess) floored(channel api.ChannelID, event api.TimelineEvent) api.TimelineEvent {
+	switch e := event.(type) {
+	case api.ConfigurationOpened:
+		t.configOpened[configKey{channel, e.ConfigID}] = e.Opened
+	case api.IntervalOpened:
+		if floor, ok := t.configOpened[configKey{channel, e.ConfigID}]; ok && e.Opened.Before(floor) {
+			e.Opened = floor
+			return e
+		}
+	case api.IntervalClosed:
+		if floor, ok := t.configOpened[configKey{channel, e.ConfigID}]; ok && e.Closed.Before(floor) {
+			e.Closed = floor
+			return e
+		}
+	}
+	return event
 }
 
 func (t *InProcess) disconnect(id int) {

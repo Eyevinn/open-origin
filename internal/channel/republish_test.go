@@ -69,9 +69,10 @@ import (
 //     manifest renderer treats them differently". They are renderer
 //     behaviours, not causes. A renderer does nothing different for a
 //     republish than for a restart — both are a discontinuity within one grid.
-//  2. IntervalAnchorBroken already covers three causes under one reason — its
-//     doc enumerates "an encoder restart, a PTS wrap, a PCR break". A republish
-//     is the fourth instance of that cause, not a fifth reason. (That
+//  2. IntervalAnchorBroken already covers more than one cause under one reason —
+//     its doc enumerates "an encoder restart, a PCR break" (a PTS wrap was a
+//     third until #1061 made it a continuation). A republish is another
+//     instance of that cause, not a new reason. (That
 //     enumeration would read better with a republish in it; pkg/api is frozen
 //     and out of this task's scope, so it is left for #164's docs sweep.)
 //  3. A new reason would have to be *told* to the sink, because the media alone

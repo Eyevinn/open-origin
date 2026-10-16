@@ -254,6 +254,8 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 			// is what keeps a channel's grid from running ahead of the wall clock
 			// when a feed arrives faster than it plays (ADR-0002, TIME-8).
 			Live: true,
+			// Read as each Interval opens, so an edit applies from the next one.
+			PeriodPolicy: channelPeriodPolicy(configs),
 		}),
 		// Beside the stages and from the same package, so what /api/streams
 		// says a channel is ingesting is what that channel's own sources say
@@ -2962,6 +2964,17 @@ func channelHLSWindow(configs *config.Store) func(api.ChannelID) time.Duration {
 	return func(id api.ChannelID) time.Duration {
 		cfg, _ := configs.Current()
 		return cfg.Channels[id].EffectiveHLSWindow()
+	}
+}
+
+// channelPeriodPolicy resolves a channel's periodPolicy from the live snapshot,
+// read by its writer as each Interval opens and recorded on that Interval
+// (output.WriterOptions.PeriodPolicy): periodPolicy is a live field too
+// (config.LiveFields), and the renderer reads the recorded value, not this one.
+func channelPeriodPolicy(configs *config.Store) func(api.ChannelID) string {
+	return func(id api.ChannelID) string {
+		cfg, _ := configs.Current()
+		return cfg.Channels[id].PeriodPolicy
 	}
 }
 

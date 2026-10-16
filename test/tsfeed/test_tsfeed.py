@@ -58,6 +58,63 @@ class TSFeedTest(unittest.TestCase):
             self.assertIsNone(tsfeed.pts_offset(bytearray(packet), 0))
             self.assertEqual(packet, tsfeed.corrupt("pts", packet, random.Random(1), 1.0))
 
+    def test_pts_start_moves_every_pts_and_dts_by_one_shift_across_the_wrap(self):
+        # Two PES packets carrying a PTS alone, one carrying PTS and DTS, and a
+        # packet that opens no PES; the second PTS lands past 2**33 once moved.
+        with_dts = bytearray(pes_packet(4000))
+        off = tsfeed.pts_offset(with_dts, 0)
+        with_dts[off - 2], with_dts[off - 1] = 0xC0, 10
+        with_dts[off:off + 10] = (bytes([0x31]) + encode_pts(5000)[1:]
+                                  + bytes([0x11]) + encode_pts(1000)[1:])
+        no_pes = pes_packet(0, pusi=False)
+        data = pes_packet(1000) + pes_packet(10000) + bytes(with_dts) + no_pes
+
+        start = (1 << 33) - 3000
+        moved, shift = tsfeed.rebase_pts(data, start)
+        self.assertEqual(shift, start - 1000)
+
+        stamps = [tsfeed.read_pts(moved, at) for at in tsfeed.pes_stamps(moved)]
+        self.assertEqual(stamps, [start, (10000 + shift) % (1 << 33),
+                                  (5000 + shift) % (1 << 33), (1000 + shift) % (1 << 33)])
+        self.assertLess(stamps[1], stamps[0], "the second PTS did not wrap")
+        self.assertEqual(len(moved), len(data))
+        self.assertEqual(moved[-tsfeed.PKT:], no_pes)
+        for at in tsfeed.pes_stamps(moved):
+            # The prefix nibble and the three marker bits are the original's.
+            self.assertEqual(moved[at] & 0xF1, data[at] & 0xF1)
+            self.assertEqual(moved[at + 2] & 1, 1)
+            self.assertEqual(moved[at + 4] & 1, 1)
+
+    def test_signal_at_flags_one_video_pes_and_moves_every_timestamp_from_it_on(self):
+        # Video PES at 0, 1, 2, 3 and 4 s, the 2 s and 4 s ones with no
+        # adaptation field: 1 s is too early and 2 s has no flags byte, so the
+        # 3 s one is flagged. An audio PES (stream 0xC0) before it is not moved.
+        flags = b"\x00"
+        audio = bytearray(pes_packet(150000))
+        audio[tsfeed.pts_offset(audio, 0) - 6] = 0xC0
+        packets = [pes_packet(0, adaptation=flags), pes_packet(90000, adaptation=flags),
+                   pes_packet(180000), bytes(audio), pes_packet(270000, adaptation=flags),
+                   pes_packet(360000)]
+        data = b"".join(packets)
+
+        moved, at, pts = tsfeed.signal_at(data, 1.5, 9000)
+        self.assertEqual((at, pts), (4 * tsfeed.PKT, 270000))
+        self.assertEqual(len(moved), len(data))
+        for i in range(len(packets)):
+            base = i * tsfeed.PKT
+            flagged = bool(moved[base + 3] & 0x20 and moved[base + 5] & 0x80)
+            self.assertEqual(flagged, i == 4, f"packet {i}'s discontinuity_indicator")
+        stamps = [tsfeed.read_pts(moved, off) for off in tsfeed.pes_stamps(moved)]
+        self.assertEqual(stamps, [0, 90000, 180000, 150000, 279000, 369000])
+
+        self.assertEqual(tsfeed.signal_at(data, 10, 9000), (data, None, None))
+
+        # Unsignalled: the same step at the same packet, and no indicator.
+        quiet, at, _ = tsfeed.signal_at(data, 1.5, 9000, signalled=False)
+        self.assertEqual(at, 4 * tsfeed.PKT)
+        self.assertEqual(quiet[at + 5] & 0x80, 0)
+        self.assertEqual([tsfeed.read_pts(quiet, off) for off in tsfeed.pes_stamps(quiet)], stamps)
+
     def test_pts_is_a_plan_mode(self):
         self.assertIn("pts", tsfeed.MODES)
         self.assertEqual([("bitflip", 4), ("pts", 4)], tsfeed.parse_plan("bitflip:4,pts:4"))

@@ -64,6 +64,13 @@ type ConfigSpan struct {
 // Bounded reports whether a later Configuration takes over from this one.
 func (c ConfigSpan) Bounded() bool { return c.Bound != OpenBound }
 
+// PassedBy reports whether the window starting at from has wholly passed this
+// span: a bounded span whose bound is at or before from's segment. A zero from
+// passes nothing. It is the one place the window-drop rule is written.
+func (c ConfigSpan) PassedBy(from time.Time) bool {
+	return !from.IsZero() && c.Bounded() && c.Bound <= SegmentAt(c.Grid, from)
+}
+
 // ConfigChain projects the chain of Configurations from the events, oldest
 // first, ending on the one in force at the view instant. Bounds are not filled
 // in (FillHandovers does that) and there is no fallback: an empty chain means
@@ -217,17 +224,7 @@ func Listed(in api.ManifestInput, lock api.TimingLock, now time.Time) []ListedSp
 		func(s ListedSpan) int64 { return s.Start },
 		func(s ListedSpan) api.GridConfig { return s.Grid },
 		func(s ListedSpan, bound int64) ListedSpan { s.Bound = bound; return s })
-	if in.Window.From.IsZero() {
-		return listed
-	}
-	kept := listed[:0]
-	for _, span := range listed {
-		if span.Bounded() && span.Bound <= SegmentAt(span.Grid, in.Window.From) {
-			continue
-		}
-		kept = append(kept, span)
-	}
-	return kept
+	return slices.DeleteFunc(listed, func(s ListedSpan) bool { return s.PassedBy(in.Window.From) })
 }
 
 // BoundOn is a successor's takeover, a position on the successor's grid,

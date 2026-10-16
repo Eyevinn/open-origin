@@ -428,6 +428,288 @@ func TestATransportFlagWithIntactTimingIsConcealed(t *testing.T) {
 	}
 }
 
+// splice is a 25 fps video track whose timestamps step jump ticks more than a
+// frame at frame at, with that unit flagged as the demuxer flags it: a
+// signalled one carries both flags, a detected one Discontinuity alone.
+func splice(frames, at int, jump int64, signalled bool, offsets ...int64) []api.MediaUnit {
+	units := jumpStream(frames, at, jump, offsets...)
+	units[at].Discontinuity, units[at].SignalledDiscontinuity = true, signalled
+	return units
+}
+
+// TestASignalledStepInsideTheToleranceReanchors is #1062's criterion 2: an
+// encoder that signals its discontinuity and steps its timestamps 100 ms, well
+// inside d/2, opens a new Interval. Before #1062 the step arm and the anchor's
+// margin both absorbed it, so the splice was placed 100 ms off the grid and
+// never boundaried. On a mid-GOP splice the boundary waits for the next IDR,
+// and the frames before it are the old Interval's partial GOP; every frame from
+// the IDR on is placed, none of them taken for the closed Interval's tail.
+// A step of 1.6 frames re-anchors too: one frame is a step within half of the
+// track's previous one (#1062), and TestASignalledNextFrameIsConcealedAndADetectedStepIsJudgedByItsIDRs
+// holds the 1.4-frame step on the other side of that half.
+func TestASignalledStepInsideTheToleranceReanchors(t *testing.T) {
+	const (
+		frames = 300
+		jump   = MPEG2TSTimescale / 10 // 100 ms, inside d/2 = 1 s
+	)
+	for _, tc := range []struct {
+		name    string
+		at      int
+		jump    int64
+		offsets []int64
+	}{
+		{"at an IDR", 2 * ladderGOP, jump, nil},
+		{"mid-GOP", 2*ladderGOP + 13, jump, nil},
+		{"reordered", 2 * ladderGOP, jump, []int64{2, 4, 1, 3}},
+		{"a step of 1.6 frames, at an IDR", 2 * ladderGOP, videoStep * 3 / 5, nil},
+		{"a step of 1.6 frames, mid-GOP", 2*ladderGOP + 13, videoStep * 3 / 5, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options := videoOnly()
+			options.Classification = ladderPolicy()
+			units := splice(frames, tc.at, tc.jump, true, tc.offsets...)
+
+			placed := runStage(t, units, options)
+
+			boundaries := boundaryUnits(placed)
+			if len(boundaries) != 1 {
+				t.Fatalf("a signalled step of %d ticks opened %d boundaries, want exactly 1: %v",
+					videoStep+tc.jump, len(boundaries), describe(boundaries))
+			}
+			idr := (tc.at + ladderGOP - 1) / ladderGOP * ladderGOP
+			if got, want := boundaries[0].Unit.DTS, units[idr].DTS; got != want {
+				t.Errorf("the boundary is at dts %d, want %d: the first IDR from the splice on", got, want)
+			}
+			if got, want := placedOn(placed, "v720"), frames-(idr-tc.at); got != want {
+				t.Errorf("v720 placed %d of %d units, want %d: all but the partial GOP before the IDR",
+					got, frames, want)
+			}
+		})
+	}
+}
+
+// TestASignalledNextFrameIsConcealedAndADetectedStepIsJudgedByItsIDRs is
+// #1062's criterion 3: a signalled unit that is its track's next frame is
+// concealed, at a frame rate whose steps are a whole frame, at one whose
+// steps alternate by a tick, and at a step of 1.4 frames, within half of the
+// previous step of one frame (#1062's "one frame"); and the 100 ms step that re-anchors on its flag
+// when signalled does not re-anchor on its flag when only the demuxer's loss
+// detection raised it (the case TestATransportFlagWithIntactTimingIsConcealed
+// pins at no step). Since #1077's decision it re-anchors on its IDRs instead:
+// the step leaves them 100 ms off their boundaries, so the Interval opens at
+// the first IDR of the position after it, not at the step.
+func TestASignalledNextFrameIsConcealedAndADetectedStepIsJudgedByItsIDRs(t *testing.T) {
+	const frames = 300
+	// 59.94 fps on the 90 kHz clock, steps of 1501 and 1502 ticks, on the
+	// 2.002 s segment that is a whole number of its frames.
+	fractional := videoOnly()
+	fractional.FrameRate = api.Rational{Num: 60000, Den: 1001}
+	fractional.SegmentDuration = 2002 * VideoTimescale / 1000
+	var fractionalUnits []api.MediaUnit
+	for n := range int64(frames) {
+		dts := (n*2*MPEG2TSTimescale*1001/60000 + 1) / 2
+		fractionalUnits = append(fractionalUnits, api.MediaUnit{
+			TrackID: "v720", PTS: dts, DTS: dts,
+			ArrivalTS:    stageEpoch.Add(time.Duration(n) * 1001 * time.Second / 60000),
+			RandomAccess: n%60 == 0,
+		})
+	}
+	fractionalUnits[133].Discontinuity, fractionalUnits[133].SignalledDiscontinuity = true, true
+
+	detected := splice(frames, 2*ladderGOP+13, MPEG2TSTimescale/10, false)
+	for _, tc := range []struct {
+		name    string
+		options StageOptions
+		units   []api.MediaUnit
+		opensAt int // the unit the one Interval opens on, or -1 for none
+	}{
+		{"signalled, the next frame", videoOnly(), splice(frames, 2*ladderGOP+13, 0, true), -1},
+		{"signalled, the next frame at a fractional rate", fractional, fractionalUnits, -1},
+		{"signalled, a step of 1.4 frames", videoOnly(), splice(frames, 2*ladderGOP+13, videoStep*2/5, true), -1},
+		{"detected, 100 ms", videoOnly(), detected, 3 * ladderGOP},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options := tc.options
+			options.Classification = ladderPolicy()
+
+			placed := runStage(t, tc.units, options)
+
+			boundaries := boundaryUnits(placed)
+			if want := min(tc.opensAt+1, 1); len(boundaries) != want {
+				t.Fatalf("%s opened %d boundaries, want %d: %v", tc.name, len(boundaries), want, describe(boundaries))
+			}
+			if tc.opensAt >= 0 && boundaries[0].Unit.DTS != tc.units[tc.opensAt].DTS {
+				t.Errorf("the Interval opens at dts %d, want %d: the first IDR off its boundary, not the step",
+					boundaries[0].Unit.DTS, tc.units[tc.opensAt].DTS)
+			}
+			if got := placedOn(placed, "v720"); got != frames {
+				t.Errorf("v720 placed %d of %d units; a concealed unit is content", got, frames)
+			}
+		})
+	}
+}
+
+// spliceLadder is the ladder's three video legs and audio, every track's
+// timestamps stepped by jump at frame at and arriving at their cadence
+// throughout. Each leg named in flagged carries the signal on its first unit
+// from flagged[leg] on, which lets one leg's splice land a few frames late.
+func spliceLadder(frames, at int, jump int64, flagged map[api.TrackID]int) []api.MediaUnit {
+	var units []api.MediaUnit
+	for frame := range frames {
+		arrival := stageEpoch.Add(time.Duration(int64(frame)*videoStep) * time.Second / time.Duration(MPEG2TSTimescale))
+		for _, track := range []api.TrackID{legLo, legMid, legHi} {
+			splice, signalled := flagged[track]
+			if !signalled {
+				splice = at
+			}
+			dts := int64(frame) * videoStep
+			if frame >= splice {
+				dts += jump
+			}
+			unit := api.MediaUnit{TrackID: track, PTS: dts, DTS: dts, ArrivalTS: arrival, RandomAccess: frame%ladderGOP == 0}
+			unit.Discontinuity = signalled && frame == splice
+			unit.SignalledDiscontinuity = unit.Discontinuity
+			units = append(units, unit)
+		}
+		for _, pts := range audioBetween(frame) {
+			dts := pts
+			if frame >= at {
+				dts += jump
+			}
+			units = append(units, api.MediaUnit{TrackID: legAud, PTS: dts, DTS: dts, RandomAccess: true,
+				ArrivalTS: stageEpoch.Add(time.Duration(pts) * time.Second / time.Duration(MPEG2TSTimescale))})
+		}
+	}
+	return units
+}
+
+// TestASignalledSpliceOnALadder is #1062 on one transport stream carrying a
+// ladder, where every leg steps 100 ms at one splice. Flagged on every video
+// leg, it opens one Interval: also when one leg's flag lands later than
+// Debounce frames after the others' but before their IDR, since a signalled
+// run is concealed only once it holds an IDR (lead's decision, 2026-10-15).
+// Flagged on one leg alone, the PCR PID's, as ISO/IEC 13818-1 gives the
+// indicator its time-base meaning, or on two legs and not the third, it opens
+// one Interval too: the unflagged legs' step moves their IDRs off their
+// boundaries, which re-anchors since #1073, and a flagged leg that cannot break
+// the anchor waits for the leg that can rather than being concealed under it.
+// Before #1073 those two were concealed, and the splice cost every later video
+// position at the output. Refused instead, the flagged leg lost its whole
+// evidence buffer, 256 units of one rendition (#1072's review).
+func TestASignalledSpliceOnALadder(t *testing.T) {
+	const (
+		frames = 900
+		at     = 2*ladderGOP + 13
+		jump   = MPEG2TSTimescale / 10
+	)
+	every := map[api.TrackID]int{legLo: at, legMid: at, legHi: at}
+	for _, tc := range []struct {
+		name    string
+		flagged map[api.TrackID]int
+		// signalled: the Interval opens on the signal, so each leg drops the
+		// partial GOP from its flag to the first IDR, as one track's signalled
+		// step does (TestASignalledStepInsideTheToleranceReanchors). A leg
+		// concealed before its run held that IDR places those frames instead,
+		// 100 ms off, and only its misplaced IDR re-anchors (#1073).
+		signalled bool
+	}{
+		{"every video leg", every, true},
+		{"every video leg, one a frame late", map[api.TrackID]int{legLo: at, legMid: at, legHi: at + 1}, true},
+		{"every video leg, one 7 frames late", map[api.TrackID]int{legLo: at, legMid: at, legHi: at + 7}, true},
+		{"every video leg, one 20 frames late", map[api.TrackID]int{legLo: at, legMid: at, legHi: at + 20}, true},
+		{"one leg", map[api.TrackID]int{legMid: at}, false},
+		{"two legs, the third unflagged", map[api.TrackID]int{legLo: at, legHi: at + 3}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := &recordingReporter{}
+			options := ladderTracks()
+			options.Report = report
+
+			placed := runStage(t, spliceLadder(frames, at, jump, tc.flagged), options)
+
+			if boundaries := boundaryUnits(placed); len(boundaries) != 1 {
+				t.Fatalf("the splice opened %d boundaries, want 1: %v", len(boundaries), describe(boundaries))
+			}
+			for leg, flag := range tc.flagged {
+				idr := (flag + ladderGOP - 1) / ladderGOP * ladderGOP
+				if got, want := placedOn(placed, leg), frames-(idr-flag); tc.signalled && got != want {
+					t.Errorf("%s placed %d of %d units, want %d: all but the partial GOP from its flag to the IDR",
+						leg, got, frames, want)
+				}
+			}
+			if len(report.unanchorable) != 0 {
+				t.Errorf("%d units were refused as unanchorable, want none", len(report.unanchorable))
+			}
+		})
+	}
+}
+
+// TestASignalledSpliceOnOneLegAloneIsConcealed is #1062's concealment of a
+// splice one ladder leg cannot break the anchor for: that leg alone steps
+// 100 ms and signals it, while the other legs and the audio stay on the
+// anchor's timeline. The flagged leg may not move the grid under the legs that
+// agree with it (ADR-0012), and no other video leg holds a signalled run that
+// could, so once its run holds an IDR it is concealed as before #1062: no
+// Interval opens and every unit of the leg is placed. Refused instead, the leg
+// lost its whole evidence buffer, 256 units (probe A5 of epic #1060's coverage
+// audit, #1113).
+func TestASignalledSpliceOnOneLegAloneIsConcealed(t *testing.T) {
+	const (
+		frames = 900
+		at     = 2*ladderGOP + 13
+	)
+	continuous := spliceLadder(frames, at, 0, nil)
+	stepped := spliceLadder(frames, at, MPEG2TSTimescale/10, map[api.TrackID]int{legMid: at})
+	units := continuous
+	for i := range units {
+		if units[i].TrackID == legMid {
+			units[i] = stepped[i]
+		}
+	}
+	report := &recordingReporter{}
+	options := ladderTracks()
+	options.Report = report
+
+	placed := runStage(t, units, options)
+
+	if boundaries := boundaryUnits(placed); len(boundaries) != 0 {
+		t.Fatalf("one leg's splice opened %d boundaries, want 0: %v", len(boundaries), describe(boundaries))
+	}
+	if got := placedOn(placed, legMid); got != frames {
+		t.Errorf("%s placed %d of %d units; a concealed splice is content", legMid, got, frames)
+	}
+	if len(report.unanchorable) != 0 {
+		t.Errorf("%d units were refused as unanchorable, want none", len(report.unanchorable))
+	}
+}
+
+// TestASignalledRestartKeepsTheRetiredTailOut is #186's retired audio tail
+// with the restart signalled on every video leg. The restart's timeline goes
+// back, not a step inside the tolerance, so breakAnchor still sets the
+// abandoned timeline aside and the tail is dropped, not placed through the new
+// anchor: the continues() half of holdingSplice.
+func TestASignalledRestartKeepsTheRetiredTailOut(t *testing.T) {
+	const restartAt, delay, tail = 100, 12, 6
+	units := strandingLadder(restartAt, 200, delay, tail)
+	for i := range units {
+		if units[i].TrackID != legAud && units[i].DTS == 0 && units[i].ArrivalTS.After(stageEpoch) {
+			units[i].Discontinuity, units[i].SignalledDiscontinuity = true, true
+		}
+	}
+
+	placed := runStage(t, units, ladderTracks())
+
+	stale := 0
+	for _, unit := range placed {
+		if unit.Unit.TrackID == legAud && unit.Unit.PTS >= int64(restartAt)*videoStep {
+			stale++
+		}
+	}
+	if stale != 0 {
+		t.Errorf("%d units of the retired audio tail were placed through the new anchor, want 0", stale)
+	}
+}
+
 // TestARestartRestatingItsParameterSetsIsAReconfigureBoundary: which of ADR-0008's
 // two boundaries a corroborated run is depends on whether a parameter set rode in
 // with it — and whether that epoch is *new* is a question only the open
@@ -458,77 +740,322 @@ func TestARestartRestatingItsParameterSetsIsAReconfigureBoundary(t *testing.T) {
 	}
 }
 
-// TestAThirtyThreeBitWrapReanchorsRatherThanGoingSilent is the case
-// internal/demux/doc.go's "a PTS step that is not a wrap" invites the wrong
-// answer to. A rollover looks like a break because the anchor's own arithmetic
-// makes it one: an Anchor holds its anchored PTS absolutely and GridTime
-// subtracts it, so past the rollover every unit is 26.5 hours off and unplaceable.
-// So it re-anchors — one Interval and at most one partial GOP every 26.5 hours —
-// rather than being concealed into a channel that has gone quiet.
-//
-// The wrap deliberately lands mid-GOP, which is where a real one lands: the run
-// therefore has no random access point to anchor on when it first corroborates,
-// and it has to keep holding for the next IDR. That path has no other test.
-func TestAThirtyThreeBitWrapReanchorsRatherThanGoingSilent(t *testing.T) {
-	const (
-		frames  = 200
-		wrapAt  = 113 // mid-GOP: the nearest IDR is at frame 150
-		ptsWrap = int64(1) << 33
-	)
+// wrapped puts units ahead of the 33-bit rollover by base ticks and folds them
+// onto the modulus, as a transport stream carries them: a unit whose timeline
+// would read t reads (t + base) mod 2^33 on the wire.
+func wrapped(units []api.MediaUnit, base int64) []api.MediaUnit {
+	for i := range units {
+		units[i].PTS = (units[i].PTS + base) % ptsWrap
+		units[i].DTS = (units[i].DTS + base) % ptsWrap
+	}
+	return units
+}
 
-	report := &recordingReporter{}
-	options := videoOnly()
-	options.Classification = ladderPolicy()
-	options.Report = report
+// wrapStream is a 25 fps video track crossing the rollover at frame wrapAt,
+// mid-GOP, which is where a real wrap lands. jump is added to every unit from
+// wrapAt on, and offsets, cycled, put each PTS that many frames ahead of its DTS.
+func wrapStream(frames, wrapAt int, jump int64, offsets ...int64) []api.MediaUnit {
+	return wrapped(jumpStream(frames, wrapAt, jump, offsets...), ptsWrap-int64(wrapAt)*videoStep)
+}
 
-	// The stream starts just short of the rollover, so it crosses it at wrapAt.
-	base := ptsWrap - int64(wrapAt)*videoStep
+// jumpStream is wrapStream before the fold: a 25 fps video track whose
+// timestamps step by jump more than a frame at frame at, arriving at its frame
+// cadence throughout, as a splice's do.
+func jumpStream(frames, at int, jump int64, offsets ...int64) []api.MediaUnit {
+	if len(offsets) == 0 {
+		offsets = []int64{0}
+	}
 	var units []api.MediaUnit
 	for frame := range frames {
-		pts := (base + int64(frame)*videoStep) % ptsWrap
+		dts := int64(frame) * videoStep
+		if frame >= at {
+			dts += jump
+		}
 		units = append(units, api.MediaUnit{
-			TrackID:      "v720",
-			PTS:          pts,
-			DTS:          pts,
-			ArrivalTS:    stageEpoch.Add(time.Duration(int64(frame)*videoStep) * time.Second / time.Duration(MPEG2TSTimescale)),
+			TrackID: "v720",
+			PTS:     dts + offsets[frame%len(offsets)]*videoStep,
+			DTS:     dts,
+			ArrivalTS: stageEpoch.Add(time.Duration(int64(frame)*videoStep) * time.Second /
+				time.Duration(MPEG2TSTimescale)),
 			RandomAccess: frame%ladderGOP == 0,
 		})
 	}
-	if units[wrapAt].PTS != 0 {
-		t.Fatalf("the fixture wraps to pts %d, want 0", units[wrapAt].PTS)
-	}
-	if units[wrapAt].RandomAccess {
-		t.Fatal("the fixture wraps on an IDR; it must wrap mid-GOP to exercise the wait for one")
+	return units
+}
+
+// TestAThirtyThreeBitWrapContinuesTheInterval is TIME-8's wrap made a
+// continuation (#1061): a track whose PTS and DTS cross 2^33 mid-GOP places every
+// unit, opens no boundary, and hands the packager timestamps that keep counting
+// past 2^33, since it maps each unit through the anchor again from its own.
+//
+// It was TestAThirtyThreeBitWrapReanchorsRatherThanGoingSilent: the wrap
+// re-anchored, at the cost of one Interval and the partial GOP up to the next
+// IDR every 26.5 hours.
+func TestAThirtyThreeBitWrapContinuesTheInterval(t *testing.T) {
+	const (
+		frames = 200
+		wrapAt = 113 // mid-GOP: the nearest IDR is at frame 150
+	)
+
+	options := videoOnly()
+	options.Classification = ladderPolicy()
+
+	units := wrapStream(frames, wrapAt, 0)
+	if units[wrapAt].PTS != 0 || units[wrapAt].RandomAccess {
+		t.Fatalf("the fixture wraps to pts %d (IDR %t), want 0 mid-GOP",
+			units[wrapAt].PTS, units[wrapAt].RandomAccess)
 	}
 
 	placed := runStage(t, units, options)
 
+	if boundaries := boundaryUnits(placed); len(boundaries) != 0 {
+		t.Fatalf("a wrap opened %d boundaries, want 0: %v", len(boundaries), describe(boundaries))
+	}
+	if got := placedOn(placed, "v720"); got != frames {
+		t.Errorf("v720 placed %d of %d units across the wrap", got, frames)
+	}
+	assertUnwrapped(t, placed)
+	if last := placed[len(placed)-1].Unit; last.DTS <= ptsWrap {
+		t.Errorf("the last unit left the stage at dts %d, want it past 2^33", last.DTS)
+	}
+}
+
+// TestAReorderedThirtyThreeBitWrapContinuesTheInterval is the wrap on a stream
+// with B-frames, where PTS leads DTS and so crosses 2^33 a few units before DTS
+// does: PTS is unwound against the unwrapped DTS, not on DTS's counter alone.
+func TestAReorderedThirtyThreeBitWrapContinuesTheInterval(t *testing.T) {
+	const (
+		frames = 200
+		wrapAt = 113
+	)
+
+	options := videoOnly()
+	options.Classification = ladderPolicy()
+
+	units := wrapStream(frames, wrapAt, 0, 2, 4, 1, 3)
+	if units[wrapAt-1].PTS >= units[wrapAt-1].DTS {
+		t.Fatalf("the fixture's PTS does not wrap ahead of its DTS: pts %d, dts %d",
+			units[wrapAt-1].PTS, units[wrapAt-1].DTS)
+	}
+
+	placed := runStage(t, units, options)
+
+	if boundaries := boundaryUnits(placed); len(boundaries) != 0 {
+		t.Fatalf("a reordered wrap opened %d boundaries, want 0: %v", len(boundaries), describe(boundaries))
+	}
+	if got := placedOn(placed, "v720"); got != frames {
+		t.Errorf("v720 placed %d of %d units across the wrap", got, frames)
+	}
+	assertUnwrapped(t, placed)
+}
+
+// TestAWrapPlusAJumpStillReanchors is the other half of the rule: a step that is
+// not one frame modulo 2^33, here the wrap plus five seconds, is the
+// discontinuity it would be without the wrap, and re-anchors.
+func TestAWrapPlusAJumpStillReanchors(t *testing.T) {
+	const (
+		frames = 300
+		wrapAt = 113
+	)
+
+	options := videoOnly()
+	options.Classification = ladderPolicy()
+
+	placed := runStage(t, wrapStream(frames, wrapAt, 5*MPEG2TSTimescale), options)
+
 	boundaries := boundaryUnits(placed)
 	if len(boundaries) != 1 {
-		t.Fatalf("a wrap opened %d boundaries, want exactly 1: %v", len(boundaries), describe(boundaries))
+		t.Fatalf("a wrap plus 5 s opened %d boundaries, want exactly 1: %v",
+			len(boundaries), describe(boundaries))
 	}
 	if !boundaries[0].Unit.RandomAccess {
-		t.Error("the wrap's boundary landed on a non-IDR, so no segment can start there")
+		t.Error("the boundary landed on a non-IDR, so no segment can start there")
 	}
+}
 
-	// The stream keeps producing past the wrap. That is the claim: a channel that
-	// concealed the wrap instead would place nothing at all after it.
-	after := 0
-	for _, unit := range placed {
-		if unit.Unit.ArrivalTS.Compare(units[wrapAt].ArrivalTS) >= 0 {
-			after++
+// TestALadderWrappingAtDifferentUnitsKeepsOneInterval crosses the rollover on a
+// ladder whose tracks reach it at different units: the audio first, then two
+// legs, then a frame later the leg whose mux phase puts it behind. Each track's
+// counter is its own, so none of them reads its neighbour's wrap as a break.
+func TestALadderWrappingAtDifferentUnitsKeepsOneInterval(t *testing.T) {
+	const (
+		frames = 200
+		wrapAt = 113
+	)
+
+	skew := map[api.TrackID]int64{legHi: 1500, legLo: -3000}
+	units := wrapped(skewedLadder(frames, skew), ptsWrap-int64(wrapAt)*videoStep+audioStep)
+
+	// The first unit of each track past the wrap, in arrival order.
+	first := map[api.TrackID]int{}
+	for i, unit := range units {
+		if _, seen := first[unit.TrackID]; !seen && unit.DTS < ptsWrap/2 {
+			first[unit.TrackID] = i
 		}
 	}
-	if after == 0 {
-		t.Fatal("nothing was placed after the wrap, so the channel went silent rather than re-anchoring")
+	inOrder := first[legAud] < first[legMid] && first[legMid] < first[legLo] &&
+		units[first[legAud]].ArrivalTS.Before(units[first[legMid]].ArrivalTS) &&
+		units[first[legMid]].ArrivalTS.Before(units[first[legLo]].ArrivalTS)
+	if !inOrder {
+		t.Fatalf("the fixture's tracks do not wrap audio first, then a leg a frame ahead of another: %v", first)
 	}
 
-	// The cost is bounded and is the partial GOP between the wrap and the IDR that
-	// could anchor it — units with no segment they could open, which is the same
-	// rule replay applies to a leading partial GOP.
-	if got, want := len(placed), frames-(ladderGOP*3-wrapAt); got != want {
-		t.Errorf("the wrap cost %d units, want the %d between it and the next IDR",
-			frames-got, frames-want)
+	placed := runStage(t, units, ladderTracks())
+
+	if boundaries := boundaryUnits(placed); len(boundaries) != 0 {
+		t.Fatalf("a ladder wrap opened %d boundaries, want 0: %v", len(boundaries), describe(boundaries))
+	}
+	for _, track := range []api.TrackID{legLo, legMid, legHi, legAud} {
+		want := 0
+		for _, unit := range units {
+			if unit.TrackID == track {
+				want++
+			}
+		}
+		if got := placedOn(placed, track); got != want {
+			t.Errorf("%s placed %d of %d units across the wrap", track, got, want)
+		}
+	}
+	assertUnwrapped(t, placed)
+}
+
+// wrapLadder is TestALadderWrappingAtDifferentUnitsKeepsOneInterval's fixture
+// with v540's units kept only where keep says so, by arrival since the start,
+// and the number kept.
+func wrapLadder(keep func(arrival time.Duration) bool) ([]api.MediaUnit, int) {
+	const (
+		frames = 500
+		wrapAt = 113 // 4.52 s in
+	)
+	skew := map[api.TrackID]int64{legHi: 1500, legLo: -3000}
+	var units []api.MediaUnit
+	kept := 0
+	for _, unit := range wrapped(skewedLadder(frames, skew), ptsWrap-int64(wrapAt)*videoStep+audioStep) {
+		if unit.TrackID == legLo {
+			if !keep(unit.ArrivalTS.Sub(stageEpoch)) {
+				continue
+			}
+			kept++
+		}
+		units = append(units, unit)
+	}
+	return units, kept
+}
+
+// TestALegWhoseInputDropsAcrossTheWrapComesBack is a leg whose input is lost
+// from 4.0 s to 5.6 s, across the wrap at 4.52 s, longer than the step
+// tolerance: its first unit back continues its own last one by neither a frame
+// nor a frame modulo 2^33. It comes back on its siblings' counter, and the
+// outage is the hole it is rather than a leg refused for good.
+func TestALegWhoseInputDropsAcrossTheWrapComesBack(t *testing.T) {
+	units, kept := wrapLadder(func(arrival time.Duration) bool {
+		return arrival < 4*time.Second || arrival >= 5600*time.Millisecond
+	})
+
+	placed := runStage(t, units, ladderTracks())
+
+	if boundaries := boundaryUnits(placed); len(boundaries) != 0 {
+		t.Errorf("a leg back across the wrap opened %d boundaries, want 0: %v", len(boundaries), describe(boundaries))
+	}
+	if got := placedOn(placed, legLo); got != kept {
+		t.Errorf("%s placed %d of the %d units it was sent", legLo, got, kept)
+	}
+	assertUnwrapped(t, placed)
+}
+
+// TestALegThatJoinsAfterTheWrapIsPlaced is a leg whose first unit arrives 2 s
+// after its siblings crossed the wrap: it has placed nothing to measure a step
+// from, so it takes the counter the newest placed unit is on.
+func TestALegThatJoinsAfterTheWrapIsPlaced(t *testing.T) {
+	units, kept := wrapLadder(func(arrival time.Duration) bool { return arrival >= 6520*time.Millisecond })
+
+	placed := runStage(t, units, ladderTracks())
+
+	if boundaries := boundaryUnits(placed); len(boundaries) != 0 {
+		t.Errorf("a leg joining after the wrap opened %d boundaries, want 0: %v", len(boundaries), describe(boundaries))
+	}
+	if got := placedOn(placed, legLo); got != kept {
+		t.Errorf("%s placed %d of the %d units it was sent", legLo, got, kept)
+	}
+	assertUnwrapped(t, placed)
+}
+
+// TestALegAwayForMoreThanHalfAWrapComesBack is a leg whose input is lost for
+// 14 hours, more than half a wrap, with no wrap at all, while its sibling keeps
+// placing: its first unit back is more than 2^32 ahead of its own last one, and
+// it must come back on its sibling's counter rather than a wrap behind it.
+//
+// Fourteen hours of frames are generated as the stage takes them, not built
+// up front.
+func TestALegAwayForMoreThanHalfAWrapComesBack(t *testing.T) {
+	const (
+		away  = 14 * time.Hour
+		frame = 40 * time.Millisecond
+		after = 500 // frames after the leg is back
+	)
+	lostAt := 10 * time.Second
+	backAt := lostAt + away
+	frames := int(backAt/frame) + after
+
+	options := ladderTracks()
+	delete(options.Tracks, legHi)
+	delete(options.Tracks, legAud)
+	in := make(chan api.MediaUnit, 1024)
+	out, err := Stage(t.Context(), in, options)
+	if err != nil {
+		t.Fatalf("Stage: %v", err)
+	}
+	go func() {
+		defer close(in)
+		for f := range frames {
+			at := time.Duration(f) * frame
+			for _, track := range []api.TrackID{legLo, legMid} {
+				if track == legLo && at >= lostAt && at < backAt {
+					continue
+				}
+				pts := int64(f)*videoStep + MPEG2TSTimescale
+				if track == legLo {
+					pts -= 3000 // its own mux phase
+				}
+				in <- api.MediaUnit{TrackID: track, PTS: pts, DTS: pts, ArrivalTS: stageEpoch.Add(at),
+					RandomAccess: f%ladderGOP == 0}
+			}
+		}
+	}()
+
+	back, boundaries := 0, 0
+	for unit := range out {
+		if unit.Boundary {
+			boundaries++
+		}
+		if unit.Unit.TrackID == legLo && !unit.Unit.ArrivalTS.Before(stageEpoch.Add(backAt)) {
+			back++
+		}
+	}
+	if boundaries != 0 {
+		t.Errorf("a leg back after %s opened %d boundaries, want 0", away, boundaries)
+	}
+	if back != after {
+		t.Errorf("%s placed %d of the %d units it sent after %s away", legLo, back, after, away)
+	}
+}
+
+// assertUnwrapped checks what the packager reads off GridUnit.Unit: per track,
+// decode times that only move forward, and a presentation time within a GOP of
+// its decode time, so neither is left 2^33 behind.
+func assertUnwrapped(t *testing.T, placed []GridUnit) {
+	t.Helper()
+	last := map[api.TrackID]int64{}
+	for _, unit := range placed {
+		u := unit.Unit
+		if previous, ok := last[u.TrackID]; ok && u.DTS <= previous {
+			t.Fatalf("%s left the stage at dts %d after %d, want it unwrapped", u.TrackID, u.DTS, previous)
+		}
+		last[u.TrackID] = u.DTS
+		if gap := u.PTS - u.DTS; gap < 0 || gap > ladderGOP*videoStep {
+			t.Fatalf("%s left the stage at pts %d, dts %d, want the pts unwrapped against the dts",
+				u.TrackID, u.PTS, u.DTS)
+		}
 	}
 }
 

@@ -198,7 +198,7 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		freshness: prometheus.NewDesc(
 			"fluxpackr_segment_freshness_seconds",
-			"Time since the track last completed a segment. This is the primary liveness SLI: it moves within one segment duration of an input going away, which a request histogram does not. Absent until the track's first segment.",
+			"Time since the track last completed a segment. This is the primary liveness SLI: when an input goes away it moves within one segment duration of the last media the channel accepted, which a request histogram does not. Absent until the track's first segment.",
 			[]string{"channel", "track"}, nil,
 		),
 		state: prometheus.NewDesc(
@@ -263,7 +263,7 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		reanchors: prometheus.NewDesc(
 			"fluxpackr_reanchors_total",
-			"Intervals the channel opened under a broken anchor (TIME-8), by the cause the anchoring stage decided it on (#759): rebind a session that followed a lost one and came back on its old timeline (#471); timeline every other corroborated break — an encoder restart whichever way its timestamps begin again, over a torn session or not, a PTS wrap, a PCR break, a switch to another encoder, a parameter-set epoch, a frame rate that settled anew. Every cause is exported from 0. Sum over cause for the channel's re-anchors.",
+			"Intervals the channel opened under a broken anchor (TIME-8), by the cause the anchoring stage decided it on (#759): rebind a session that followed a lost one and came back on its old timeline (#471); timeline every other corroborated break — an encoder restart whichever way its timestamps begin again, over a torn session or not, a PCR break, a switch to another encoder, a parameter-set epoch, a frame rate that settled anew. Every cause is exported from 0. Sum over cause for the channel's re-anchors.",
 			[]string{"channel", "cause"}, nil,
 		),
 		thumbnails: prometheus.NewDesc(

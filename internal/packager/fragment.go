@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	mathbits "math/bits"
 	"slices"
 	"time"
 
@@ -462,6 +463,9 @@ type fragmenter struct {
 	writer     api.SegmentWriter
 	wroteStyp  bool
 	tfdt       uint64
+	// prft is the open segment's producer reference, written once between its
+	// styp and its first moof. See producerReference.
+	prft *mp4.PrftBox
 
 	// lead is how much later than the source says the open position's samples
 	// are decoded: the span its opening sync sample decodes before d·N, so that
@@ -1676,6 +1680,7 @@ func (f *fragmenter) openSegment(gu timing.GridUnit, firstDTS int64) error {
 	f.segTicks = trackGrid.SegmentDuration
 	f.frag = 0
 	f.tfdt = uint64(firstDTS)
+	f.prft = producerReference(gu.Grid.Config().AvailabilityStart, f.tfdt, uint64(trackGrid.Timescale))
 	f.resetChunk()
 	f.segEnd, f.segStart, f.segSamples, f.lastPayload, f.latestPayload, f.concealed = 0, 0, 0, nil, nil, nil
 	f.damagedSeg = noSegment
@@ -1824,13 +1829,16 @@ func (f *fragmenter) flushChunk() error {
 	// the same buffer serves every chunk of the track.
 	size := fragment.Size()
 	if styp != nil {
-		size += styp.Size()
+		size += styp.Size() + f.prft.Size()
 	}
 	f.encoded = slices.Grow(f.encoded[:0], int(size))[:size]
 	sw := bits.NewFixedSliceWriterFromSlice(f.encoded)
 	if styp != nil {
 		if err := styp.EncodeSW(sw); err != nil {
 			return fmt.Errorf("packager: encoding styp for %s: %w", f.spec.ID, err)
+		}
+		if err := f.prft.EncodeSW(sw); err != nil {
+			return fmt.Errorf("packager: encoding prft for %s: %w", f.spec.ID, err)
 		}
 		f.wroteStyp = true
 	}
@@ -1850,6 +1858,28 @@ func (f *fragmenter) flushChunk() error {
 	f.frag++
 	f.resetChunk()
 	return nil
+}
+
+// producerReference is the prft a segment opening at tfdt carries: version 1 (a
+// 64-bit media_time, as tfdt is), flags 0, the fragment's own track, media_time
+// tfdt, and NTP availabilityStartTime + tfdt. Both halves are the grid's, so two
+// nodes cutting the same position write the same box, and nothing here reads a
+// clock: a prft stamped from Now would differ between them by however far their
+// clocks and schedules do.
+//
+// The NTP timestamp is summed in integers rather than through mp4.NewNTP64's
+// float64, which at today's epoch resolves about a quarter of a microsecond: the
+// whole seconds add exactly, and the two sub-second parts, availabilityStartTime's
+// nanoseconds and tfdt's remainder of a second, are put over their common
+// denominator before the one floor to 2^-32 s.
+func producerReference(ast time.Time, tfdt, timescale uint64) *mp4.PrftBox {
+	const nanosPerSecond = uint64(time.Second)
+	seconds := uint64(ast.Unix()) + mp4.NTPEpochOffset + tfdt/timescale
+	sub := uint64(ast.Nanosecond())*timescale + tfdt%timescale*nanosPerSecond
+	hi, lo := mathbits.Mul64(sub, 1<<32)
+	fraction, _ := mathbits.Div64(hi, lo, nanosPerSecond*timescale)
+	ntp := mp4.NTP64((seconds+fraction>>32)<<32 | fraction&math.MaxUint32)
+	return mp4.CreatePrftBox(1, 0, defaultTrackID, ntp, tfdt)
 }
 
 // resetChunk empties the open chunk and keeps its storage for the next one. The

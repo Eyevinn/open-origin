@@ -187,6 +187,10 @@ type SinkOptions struct {
 	// Window is the live window the manifests advertise.
 	Window time.Duration
 
+	// PeriodPolicy is output.WriterOptions.PeriodPolicy, handed to every
+	// writer this sink builds. Nil records no policy.
+	PeriodPolicy func(api.ChannelID) string
+
 	// Classification is ADR-0008's threshold set, published on
 	// ConfigurationOpened so a follower classifies identically (HA-4).
 	Classification api.ClassificationPolicy
@@ -1748,19 +1752,45 @@ func (s *Sink) reanchor(placed timing.GridUnit) error {
 		return nil
 	}
 
+	// The Interval takes its numbering over after every position the fill has
+	// already written, as a new Configuration's handover does (handoverFloor,
+	// timing.PushPast, ADR-0004). The fill ran up to meet this unit just before
+	// (fillToMeet), so on a recovery the snapped anchor usually lands on a
+	// position the fill wrote, or one before it. Those positions stay the
+	// earlier Interval's: their media from the returning feed is dropped
+	// (live-wins), and a document has already listed them. Left at the snapped
+	// anchor, the Interval's boundary landed in the past. HLS inserted an
+	// EXT-X-DISCONTINUITY before a segment it had already listed without one
+	// (#1080), and under periodPolicy "interval" DASH cut the end off a Period
+	// it had published (#1063). PushPast moves both halves of the map by whole
+	// cells, so every unit lands on the position it did before. Only where the
+	// Interval begins moves: to the first position the fill did not write,
+	// which is where the content breaks. The stage's own anchor stays in
+	// s.current.anchor, because that is what the next unit is compared with.
+	published := timing.PushPast(anchor, placed.Grid.Config(), s.handoverFloor(unoccupied))
+
 	next := s.current.interval + 1
 	err := s.current.writer.StartInterval(api.IntervalBoundary{
 		IntervalID: next,
-		Anchor:     anchor,
+		Anchor:     published,
 		Reason:     api.IntervalAnchorBroken,
-		// The boundary instant is the grid boundary the new anchor snapped to,
-		// not the clock reading at which the verdict was reached. They differ by
-		// however long the evidence took to corroborate, and the log has to name
-		// where the content actually changed — a follower replaying these rows
-		// derives its own timing lock from them. The writer floors the *stamp*
-		// on the rows at the instant its Configuration opened (a re-anchor in
-		// the first cell snaps to before it, #222); the Anchor carried here is
-		// what says where the content changed, and it is passed through as is.
+		// The boundary instant is the grid boundary the anchor snapped to,
+		// not the clock reading at which the verdict was reached. They differ
+		// by however long the evidence took to corroborate, and the log has to
+		// name where the content actually changed — a follower replaying these
+		// rows derives its own timing lock from them. The writer floors the
+		// *stamp* on the rows at the instant its Configuration opened (a
+		// re-anchor in the first cell snaps to before it, #222); the Anchor
+		// carried here is what says where the content changed.
+		//
+		// The snapped anchor, not the pushed one. ADR-0002 snaps down, so the
+		// snapped instant is never ahead of the clock, and the push can put
+		// the pushed one up to a cell ahead of it. Stamped there, the rows
+		// sorted after every row the channel appended at the clock inside
+		// that cell: a reconfiguration's Configuration opened ahead of the
+		// Interval in front of it, the projection read an Interval opening
+		// under a Configuration no longer in force, and every manifest
+		// answered 500 for good (#1063's B2, #222 from the other side).
 		At: anchor.At,
 	})
 	if err != nil {

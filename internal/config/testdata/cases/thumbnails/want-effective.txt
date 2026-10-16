@@ -53,6 +53,7 @@ templates: scrubbable: {
 	thumbnails:      true
 	window:          "60s"
 	startPolicy:     "strict"
+	periodPolicy:    "configuration"
 	anchorSource:    "arrival-time"
 	carriage:        "out-of-band"
 	filler: {
@@ -77,6 +78,7 @@ channels: {
 		chunkDuration:   "500ms"
 		window:          "60s"
 		startPolicy:     "strict"
+		periodPolicy:    "configuration"
 		anchorSource:    "arrival-time"
 		carriage:        "out-of-band"
 		filler: {
@@ -101,6 +103,7 @@ channels: {
 		chunkDuration:   "500ms"
 		window:          "60s"
 		startPolicy:     "strict"
+		periodPolicy:    "configuration"
 		anchorSource:    "arrival-time"
 		carriage:        "out-of-band"
 		filler: {
@@ -125,6 +128,7 @@ channels: {
 		chunkDuration:   "500ms"
 		window:          "60s"
 		startPolicy:     "strict"
+		periodPolicy:    "configuration"
 		anchorSource:    "arrival-time"
 		carriage:        "out-of-band"
 		filler: {

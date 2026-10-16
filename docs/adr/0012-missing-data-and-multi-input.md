@@ -59,3 +59,23 @@ share a clock, as they must share GOP and timestamp alignment. Such a track drif
 arrival: its late media is completed at the deadline, its media past MaxLead is refused, and both are counted
 (`docs/runbook.md`, the clock section's edges). The per-track anchor (#233) stays what it is: the
 repair for a track whose *timeline* restarted, not for a clock.
+
+## Note (2026-10-16, #1065): a leg that steps alone, and the per-rendition map
+
+Appended, nothing above is rewritten. A ladder leg whose timestamps step while its siblings' do not
+no longer re-anchors the channel when its IDR is judged first (#1100, #1105): the sibling veto counts
+a sibling that placed a unit after the leg's position opener arrived, whatever the order. A ladder
+that steps together still re-anchors. So the leg that stepped alone pays its own loss, as this ADR's
+one-clock rule has it, and its unstepped siblings do not (their lost positions fell from 1430 to 462
+on the probe, and a lone +100 ms step costs 495 positions in total against 867 on base). The user
+accepted the cost, which falls on ladders whose legs are stamped independently on a millisecond clock
+(one RTMP publish per rung): 83,016 positions lost against 72,267 on the W probe, because a leg's
+IDR stamped 1 ms early is now vetoed rather than re-anchored through the order bug (#1106, open).
+
+A per-rendition map for a video leg that steps alone (#1107, the #233 per-track anchor that only
+audio gets) is not built. It would cut a lone step's loss from 495 to 9 positions, but could not
+refuse a rung whose pictures and timestamps move together while arrival does not, and would serve it
+40 to 480 ms off its siblings. Lip-sync comes first: the 2026-10-04 amendment above stands, and a map
+may never leave a rendition more than 20 ms off the audio. Closed by decision D (user, 2026-10-16);
+the prototype is parked at commit 43c83340 (cited in #1107's decision comment, https://github.com/Wkkkkk/fluxpackr/issues/1107#issuecomment-6209997618). Still open: #1104, a 50 fps leg stepping alone by
+under one 25 fps frame, judged first.

@@ -8,6 +8,8 @@
 <BrandEntry AlternateBrand="cmfr"/>
 <BrandEntry AlternateBrand="msdh"/>
 </SegmentTypeBox>
+<ProducerReferenceTimeBox Size="32" Type="prft" Version="1" Flags="0" Specification="p12" Container="file" referenceTrackID="1" timestamp="85761849600000" NTP="17161375054823424000" UTC="2026-08-14T11:00:00.000Z">
+</ProducerReferenceTimeBox>
 <MovieFragmentBox Size="456" Type="moof" Specification="p12" Container="file" TrackFragments="1">
 <MovieFragmentHeaderBox Size="16" Type="mfhd" Version="0" Flags="0" Specification="p12" Container="moof" FragmentSequenceNumber="171795706">
 </MovieFragmentHeaderBox>

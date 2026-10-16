@@ -11,11 +11,12 @@ import (
 // at ±1500 ppm for two hours drifts 10.8 s from its arrivals, far past the margin
 // the drift half of `anomalous` judges by, and the stage opens no Interval for it.
 //
-// This is the behaviour as it is, and the deviation #982 records (its row 2, owed
-// to the timing epic): TIME-5 asks for a fast or slow clock to be detected, and
-// the stage instead lets a fast clock lead until the pacer refuses it at MaxLead
-// and a slow one lag until its positions pass the packager's grace. When the
-// epic builds the detection, this test changes with it.
+// This is the behaviour as it is, and an accepted departure from TIME-5 (its
+// REQUIREMENTS.md note, #1065): the row asks for a fast or slow clock to be
+// detected, and the stage instead lets a fast clock lead until the pacer refuses
+// it at MaxLead and a slow one lag until its positions pass the packager's
+// grace. The skew gauge (runbook A16) is the detection, and no estimator returns
+// (removed in #955). Were one ever built, this test would change with it.
 //
 // What holds it is the step arm, which returns before the drift is read whenever
 // a unit continues its track by about one frame. No test held that arm against

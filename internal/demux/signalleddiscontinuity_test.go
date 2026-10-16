@@ -3,6 +3,7 @@ package demux
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/Comcast/gots/v3/packet"
 
@@ -88,5 +89,77 @@ func TestASignalledDiscontinuityMarksTheUnitItOpens(t *testing.T) {
 		t.Errorf("the discontinuous unit is index %d, want %d: the first video unit after packet "+
 			"%d, whose adaptation field signalled the discontinuity (-1 is none)",
 			marked, opened, flagged)
+	}
+	// The encoder's word is carried apart from every break the demuxer detects
+	// (#1062), on the same unit and on no other.
+	for i, unit := range units {
+		if unit.SignalledDiscontinuity != (i == opened) {
+			t.Errorf("access unit %d on %s has SignalledDiscontinuity %t, want it on unit %d alone",
+				i, unit.TrackID, unit.SignalledDiscontinuity, opened)
+		}
+	}
+}
+
+// TestADetectedBreakIsNotASignalledOne is #1062's other half: a continuity
+// break and a silence on the wire both raise MediaUnit.Discontinuity, and
+// neither raises SignalledDiscontinuity, which is the encoder's word alone and
+// what the timing stage re-anchors a small step on. Read off loss, every lost
+// datagram would re-anchor.
+func TestADetectedBreakIsNotASignalledOne(t *testing.T) {
+	packets := readCaptureAt(t, capturePath)
+	dropped := -1
+	for i := 2000; i < len(packets); i++ {
+		if pid, payload, _ := inspect(packets[i]); pid == captureVideoPID && payload {
+			dropped = i
+			break
+		}
+	}
+	if dropped < 0 {
+		t.Fatalf("the capture has no PID %d payload past packet 2000", captureVideoPID)
+	}
+
+	for _, tc := range []struct {
+		name string
+		skip func(i int) bool
+		at   func(i int) time.Time
+	}{
+		// One video payload packet lost: the counter steps by two.
+		{"a continuity break", func(i int) bool { return i == dropped }, arrivalAt},
+		// Nothing lost, and the input silent for longer than a healthy one can be
+		// from that packet on.
+		{"an arrival gap", func(int) bool { return false }, func(i int) time.Time {
+			if i >= dropped {
+				return arrivalAt(i).Add(2 * maxArrivalSilence)
+			}
+			return arrivalAt(i)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := newCaptureSession(t)
+			var units []api.MediaUnit
+			for i, pkt := range packets {
+				if tc.skip(i) {
+					continue
+				}
+				// The frame the break truncates may fail to parse; that is the
+				// damage, and the flag outlives it to the next unit.
+				_ = session.Feed(pkt, tc.at(i), &units)
+			}
+			_ = session.Flush(&units)
+
+			detected := 0
+			for i, unit := range units {
+				if unit.Discontinuity {
+					detected++
+				}
+				if unit.SignalledDiscontinuity {
+					t.Errorf("access unit %d on %s carries SignalledDiscontinuity after %s, "+
+						"which no encoder signalled", i, unit.TrackID, tc.name)
+				}
+			}
+			if detected == 0 {
+				t.Fatalf("%s marked no unit discontinuous, so nothing here was tested", tc.name)
+			}
+		})
 	}
 }

@@ -74,6 +74,9 @@ func TestARestartedChannelAdmitsItsReconnectingEncoderOnEveryTransport(t *testin
 					r.declareDiscards("cmaf-ingest", eachPipelineEnd, boundedByEvents, "the reload closes "+
 						"the session under ffmpeg's streamed segment, and whether a chunk is in its buffer "+
 						"at the stop is the stop's phase (#658, #766)")
+					r.expectsWarning("transport=cmaf-ingest reason=no-init", "a reload that lands between "+
+						"two of ffmpeg's uploads lets its next reach the successor, which asks for the header "+
+						"(412); the lane holds every such refusal to before the let-go (encoderReturn, #1087)")
 				}
 			}
 
@@ -187,18 +190,24 @@ func TestARestartedChannelAdmitsItsReconnectingEncoderOnEveryTransport(t *testin
 			// eRTMP the door logs the bind after Reader.Initialize's two-second
 			// analyzePeriod (newERTMPProducer), so the return read here is about two
 			// seconds after the reconnect and the Interval opens at once after it.
-			returned, ok := firstNodeLineAfter(t, r.Harness, "bound the input", t0)
+			// On CMAF-Ingest the return is the first header the successor accepted,
+			// and a no-init refusal before the let-go was the let-go encoder's next
+			// upload, not the return (encoderReturn, #1087).
+			returned, strays, ok := encoderReturn(processText(r.node), arm.transport, t0, letGo)
 			if !ok {
-				t.Fatalf("%s: the successor never bound the encoder's return\n%s", arm.name,
+				t.Fatalf("%s: the successor never took the encoder's return\n%s", arm.name,
 					tail(processText(r.node)))
 			}
 			if r.reported() && returned.Before(letGo.Truncate(time.Millisecond)) {
-				t.Errorf("%s: the successor bound an input at %s, before the encoder was let go at %s: "+
-					"it bound the session the stop ended, not the return", arm.name,
+				t.Errorf("%s: the successor took an input at %s, before the encoder was let go at %s: "+
+					"it took the session the stop ended, not the return", arm.name,
 					returned.Format(time.RFC3339Nano), letGo.Format(time.RFC3339Nano))
 			}
 			scrape := string(mustScrape(t, r.Harness))
 			for name, value := range ParseMetrics([]byte(scrape)) {
+				if strings.Contains(name, `reason="no-init"`) && strings.Contains(name, `transport="cmaf-ingest"`) {
+					value -= float64(strays)
+				}
 				if strings.HasPrefix(name, "fluxpackr_ingest_refusals_total{") && value > 0 {
 					t.Errorf("%s: the door refused across the restart: %v", arm.name, refusalSeries(scrape))
 					break
@@ -232,6 +241,7 @@ func TestARestartedChannelAdmitsItsReconnectingEncoderOnEveryTransport(t *testin
 				"letGoAfter": durationSince(letGo, t0), "relaunched": rig.relaunched,
 				"returnedAfter": returned.Sub(t0).String(), "intervalAfter": opened.Logged.Sub(t0).String(),
 				"intervalAfterReturn": outage.String(), "gaps": len(gaps), "firstExit": fmt.Sprint(rig.first.exitStatus()),
+				"refusedBeforeLetGo": strays,
 			})
 			t.Logf("%s/%s: let go after %s, returned after %s, new Interval %s after the return, %d gap "+
 				"positions; evidence in %s", arm.name, sender, durationSince(letGo, t0),

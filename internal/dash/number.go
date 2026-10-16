@@ -30,8 +30,9 @@ const contentType = "application/dash+xml"
 // liveProfile is the DASH-IF live profile every dynamic $Number$ MPD claims.
 const liveProfile = "urn:mpeg:dash:profile:isoff-live:2011"
 
-// announcedUpdateDivisor is what d is shortened to around a Configuration
-// handover: a quarter of it, so a client reloads four times inside the segment
+// announcedUpdateDivisor is what d is shortened to around a takeover, a
+// Configuration's handover or, under periodPolicy "interval", a re-anchor's
+// Period: a quarter of it, so a client reloads four times inside the segment
 // the boundary lands in.
 //
 // A quarter and not a half, because the document a client has to have before it
@@ -120,7 +121,8 @@ func newDocument(in api.ManifestInput, id string, now time.Time, spans []periodS
 }
 
 // updatePeriod is the cadence the document tells a client to re-fetch at: d,
-// shortened around a Configuration handover so a client discovers the Period it
+// shortened around a takeover (a Configuration's handover, or a re-anchor's
+// Period under periodPolicy "interval") so a client discovers the Period it
 // is about to have to switch to inside the segment the boundary lands in rather
 // than a segment later.
 //
@@ -169,6 +171,9 @@ func renderPeriods(
 	for _, span := range spans {
 		period := mpd.NewPeriod()
 		period.Id = fmt.Sprintf("cfg-%d", span.ConfigID)
+		if span.interval != 0 {
+			period.Id = fmt.Sprintf("cfg-%d-i%d", span.ConfigID, span.interval)
+		}
 		period.Start = mpd.Ptr(mpd.Duration(timing.InstantOfSegment(span.Grid, span.start).Sub(span.Grid.AvailabilityStart)))
 
 		for _, group := range adaptationSets(span.Inits) {

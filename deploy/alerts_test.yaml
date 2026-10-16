@@ -1747,7 +1747,7 @@ tests:
       - {eval_time: 9m, alertname: FluxpackrIngestClockSkew, exp_alerts: []}
       - eval_time: 10m
         alertname: FluxpackrIngestClockSkew
-        exp_alerts:
+        exp_alerts: &a16ticket
           - exp_labels: {instance: n1, job: fluxpackr, channel: ch, track: v, severity: ticket}
             exp_annotations:
               summary: "ch/v is more than five seconds off wall clock"
@@ -1820,6 +1820,23 @@ tests:
       - eval_time: 29m
         expr: 'ALERTS{alertname="FluxpackrIngestClockSkew",channel="ch"}'
         exp_samples: []
+
+  # 4. v runs 6 s ahead of wall clock from the start: ticketing from 10m, and
+  #    no page. The ahead side is the ticket's alone, and it is #1045's trigger
+  #    (ADR-0008): a fast clock reaches the pacer's lead bound and is skipped.
+  - name: "A16 4 six seconds ahead for ten minutes tickets"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_ingest_clock_skew_seconds{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '6x120'
+    alert_rule_test:
+      - {eval_time: 9m, alertname: FluxpackrIngestClockSkew, exp_alerts: []}
+      - eval_time: 10m
+        alertname: FluxpackrIngestClockSkew
+        exp_alerts: *a16ticket
+      - {eval_time: 10m, alertname: FluxpackrIngestClockSkewNearClamp, exp_alerts: []}
 
   # ----------------------------------------------------------------------- A17
   # FluxpackrAVDriftHigh, > 0.1 for: 10m, ticket.

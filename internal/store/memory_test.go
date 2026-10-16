@@ -283,6 +283,57 @@ func TestCompletingCoalescesAndWritesThrough(t *testing.T) {
 	}
 }
 
+// TestAReplayUnderADifferentChunkSplitIsTheSameWrite: a retried writer need not
+// cut the segment where the first attempt did. pkg/api/store.go accepts an
+// identical rewrite, and identical means the bytes, not the chunk boundaries.
+func TestAReplayUnderADifferentChunkSplitIsTheSameWrite(t *testing.T) {
+	appendAll := func(t *testing.T, session api.SegmentWriteSession, chunks ...string) {
+		t.Helper()
+		for _, chunk := range chunks {
+			if err := session.AppendChunk(trackV0, 5, []byte(chunk)); err != nil {
+				t.Fatalf("AppendChunk(%q): %v", chunk, err)
+			}
+		}
+	}
+
+	t.Run("same bytes", func(t *testing.T) {
+		through := &recordingTier{}
+		store := NewMemory(Options{WriteThrough: through})
+		session := openSession(t, store, 0)
+
+		appendAll(t, session, "one", "two", "three")
+		if err := session.CompleteSegment(trackV0, 5); err != nil {
+			t.Fatalf("CompleteSegment: %v", err)
+		}
+
+		appendAll(t, session, "on", "etwot", "hree")
+		if err := session.CompleteSegment(trackV0, 5); err != nil {
+			t.Fatalf("replaying CompleteSegment: %v", err)
+		}
+		if got, want := string(readWhole(t, store, 5)), "onetwothree"; got != want {
+			t.Errorf("stored %q, want %q", got, want)
+		}
+		if got, want := through.calls(), 1; got != want {
+			t.Errorf("write-through calls = %d, want %d", got, want)
+		}
+	})
+
+	t.Run("one byte changed", func(t *testing.T) {
+		store := NewMemory(Options{})
+		session := openSession(t, store, 0)
+
+		appendAll(t, session, "one", "two", "three")
+		if err := session.CompleteSegment(trackV0, 5); err != nil {
+			t.Fatalf("CompleteSegment: %v", err)
+		}
+
+		appendAll(t, session, "on")
+		if err := session.AppendChunk(trackV0, 5, []byte("etwoX")); !errors.Is(err, ErrConflict) {
+			t.Errorf("AppendChunk over a changed byte = %v, want ErrConflict", err)
+		}
+	})
+}
+
 // TestCompletingIsIdempotent: the frozen contract promises that "a retry after a
 // partial failure must not need a repair path", and a caller retrying a call it
 // is not sure landed is the ordinary shape of that. Completing twice used to be

@@ -153,6 +153,15 @@ import "time"
 	// continues degraded on the rest (ADR-0012).
 	startPolicy: *"strict" | "degraded"
 
+	// periodPolicy is where a DASH MPD starts a Period. configuration is one
+	// Period per Configuration (PKG-14's single-period default); interval is one
+	// per Interval, so a re-anchor opens a Period of its own (DEMUX-10's "DASH
+	// new Period"). It is live: the writer records the policy in force on each
+	// Interval as it opens, so an edit applies from the next Interval and never
+	// re-splits a published Period. HLS is unaffected. A policy rather than a
+	// switch, so later Period rules can be added as values.
+	periodPolicy: *"configuration" | "interval"
+
 	// anchorSource is how the channel establishes its PTS-to-grid map (ADR-0002).
 	// The full hierarchy ships as vocabulary so a later source needs no schema
 	// change, but M1 implements arrival-time only and declaring another is a

@@ -65,6 +65,7 @@ type MediaUnit struct
 	ArrivalTS time.Time
 	RandomAccess bool
 	Discontinuity bool
+	SignalledDiscontinuity bool
 	ParamSets *ParamSets
 
 type Protocol string
@@ -184,6 +185,7 @@ type IntervalOpened struct
 	IntervalID IntervalID `json:"intervalID"`
 	Anchor TimingAnchor `json:"anchor"`
 	Opened time.Time `json:"opened"`
+	PeriodPolicy string `json:"periodPolicy,omitempty"`
 	func (IntervalOpened) At() time.Time
 	func (IntervalOpened) Type() EventType
 	func (IntervalOpened) isTimelineEvent()

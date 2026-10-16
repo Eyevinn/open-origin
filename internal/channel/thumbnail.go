@@ -248,7 +248,9 @@ func (t *thumbnails) raiseToWindow(position int64) {
 // run assembles sheets from the queued positions in order. A sheet is written
 // once the tile track has delivered its last tile's position or any later one,
 // so a position never packaged, or whose message the queue dropped, leaves a
-// blank tile and holds nothing up (#481, V5).
+// blank tile and holds nothing up (#481, V5). A select with a stop and a queued
+// position both ready picks either, so a stopped stage handles nothing more:
+// close owns the rest, and decodes none of it (#1074).
 func (t *thumbnails) run(ctx context.Context) {
 	defer close(t.done)
 	for {
@@ -256,6 +258,9 @@ func (t *thumbnails) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case job := <-t.queue:
+			if ctx.Err() != nil {
+				return
+			}
 			t.handle(ctx, job)
 		}
 	}

@@ -922,7 +922,8 @@ are derived from that one number rather than invented beside it.
   `fluxpackr_reanchors_total{cause="timeline"}` moves, and the ~30 s of media the pacer was holding
   ahead of the clock is discarded on `fluxpackr_dropped_units_total{edge="timing-reanchor"}`. The
   gauge restarts near zero and the cycle repeats every 30 s of lead: about 8 h at +1000 ppm,
-  50 minutes at +1 %. Each cycle skips about 30 s of the programme, which is a defect (#1045). A
+  50 minutes at +1 %. Each cycle skips about 30 s of the programme, which is accepted for now and to be
+  solved later (#1045); the trigger to revisit it is this ticket firing on the ahead side for a real source. A
   rule on the gauge beside the refusals would be true for half a segment of media per cycle and
   could meet no `for:`; the ticket above fires for most of each cycle, from 5 s on, and is the
   ahead side's alarm.
@@ -1002,8 +1003,9 @@ Summed over `cause` (#759), so it counts every re-anchor of the channel as befor
 query or dashboard that reads the counter should sum it the same way, or read one cause on its
 own: `rebind` (a session that followed a lost one, back on the
 timeline the lost one was on, #471), `timeline` (every other break: an encoder restart, over a new
-session or not, a PTS wrap, a PCR break, a switch to another encoder, a parameter-set epoch, a frame
-rate that settled anew). A cause is the verdict that opened the boundary, so an SRT, UDP or
+session or not, a PCR break, a switch to another encoder, a parameter-set epoch, a frame
+rate that settled anew). A 33-bit PTS wrap is none of them: the stage carries a track's timeline
+across it and the counter does not move (#1061). A cause is the verdict that opened the boundary, so an SRT, UDP or
 RTP encoder killed and restarted is `timeline` although its new session followed a lost one.
 A re-anchor that reaches the counter with no cause, which the stage never sends, is counted as
 `timeline` and logged as an ERROR naming the channel and the track, "the anchoring stage opened an
@@ -1018,20 +1020,30 @@ is a path that is restarting, and the audience is paying for each one. "More tha
 `>= 7` for the reason [A8](#a8-implausible-timestamps) gives. The counter is exported from 0 for
 every channel, so it needs no first-increment arm.
 
-**The six things that are one.** `IntervalAnchorBroken` is the closing reason for all of them: an
-**encoder restart**, a **PTS wrap**, a **PCR break** absorbed as a re-anchor rather than as a
+**The five things that are one.** `IntervalAnchorBroken` is the closing reason for all of them: an
+**encoder restart**, a **PCR break** absorbed as a re-anchor rather than as a
 reconfiguration, an **eRTMP republish** under `republish: "replace"` — the second publisher's
 timestamps start where they like while its arrival stamps carry on — a **redundancy switch**
 between two legs of a hot/standby pair fed by two encoders, since two encoders are two clocks
 (section 6.9 of `docs/user-guide.md`), and a **late return**: a source back with the timeline it
 left off on but later than those timestamps say, typically a relay replaying from a buffer, when
 its SRT, UDP or RTP session was lost and bound again (#471). A drifting clock is not one of them:
-nothing re-anchors it ([Reading the clock series](#reading-the-clock-series)). They are one
+nothing re-anchors it ([Reading the clock series](#reading-the-clock-series)), and nor is a 33-bit
+PTS wrap, which the timing stage unwinds into the Interval in force (#1061). They are one
 condition because from the grid's point of view they are one event: a timeline the anchor in force
-no longer places. In five of them that is a new clock; in the late return it is the same clock,
-arriving late. Two of the six are ordinary operator actions rather than
+no longer places. In four of them that is a new clock; in the late return it is the same clock,
+arriving late. Two of the five are ordinary operator actions rather than
 faults, which is what to hold in mind when this rule fires — a channel that failed over twice and
 had its encoder swapped once has spent three of its six an hour, and none of them is a defect.
+
+**More of them than before, on feeds the packager was already losing.** A re-anchor is also what the
+stage does at the first key frame that lands off its position's boundary, after a hidden timestamp
+step or an off-phase restart (#1079), and after a backward step of under a frame (#1101): `timeline`
+cause, one `EXT-X-DISCONTINUITY`, one position (of d) lost as `EXT-X-GAP`, where the packager used to drop
+every later video position. On a millisecond-clock feed with jitter the counter moves more often than
+it did (10,629 against 6,820 in the measured set), on positions that were being lost anyway. A ladder
+leg that steps alone is no longer a re-anchor of the channel (#1105, ADR-0012). The user guide's
+"Known rough edges" lists what is still open and deferred (#1102, #1103, #1104, #1106, #1109).
 
 **A redundancy switch is not always a fault, and what it cost is not in this ticket.** What you see
 is a `SourceSwitched` row, an Interval only when the two legs' timestamps never met, and, for some

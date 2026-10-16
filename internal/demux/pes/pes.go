@@ -38,10 +38,14 @@ type Packet struct {
 	// PES packet.
 	Start bool
 
-	// Discontinuity is the adaptation field's discontinuity_indicator — the one
-	// spec bit that covers both a continuity-counter break and a PCR clock
-	// discontinuity (DEMUX-1).
+	// Discontinuity is a break on this packet: the adaptation field's
+	// discontinuity_indicator, or one the caller detected (a continuity-counter
+	// break) (DEMUX-1).
 	Discontinuity bool
+
+	// Signalled is the discontinuity_indicator alone: the encoder's own word
+	// that its timeline breaks here, which no lost packet raises (DEMUX-10).
+	Signalled bool
 }
 
 // Frame is one reassembled PES packet.
@@ -59,8 +63,8 @@ type Frame struct {
 	// StreamID is the PES stream_id.
 	StreamID uint8
 
-	// Discontinuity is the indicator from the packet that opened this frame.
-	Discontinuity bool
+	// Discontinuity and Signalled are the packet's that opened this frame.
+	Discontinuity, Signalled bool
 
 	// Payload is the PES packet's data — the header and its optional fields
 	// removed. It is the assembler's buffer, not a copy, and it is valid until
@@ -84,10 +88,11 @@ type Frame struct {
 type Assembler struct {
 	max int
 
-	buf     []byte
-	spare   []byte
-	open    bool
-	discont bool
+	buf       []byte
+	spare     []byte
+	open      bool
+	discont   bool
+	signalled bool
 }
 
 // NewAssembler returns an assembler bounded by maxFrame bytes. Zero or less means
@@ -123,7 +128,7 @@ func (a *Assembler) Add(p Packet) (Frame, bool, error) {
 	frame, complete, err := a.close()
 
 	a.buf, a.open = a.buf[:0], true
-	a.discont = p.Discontinuity
+	a.discont, a.signalled = p.Discontinuity, p.Signalled
 	if appendErr := a.append(p.Payload); appendErr != nil {
 		// The new frame is already over its bound. The closed one is still good
 		// and is handed over with the error beside it, because dropping a valid
@@ -145,7 +150,7 @@ func (a *Assembler) Flush() (Frame, bool, error) {
 // packaging them as one would put a corrupt frame on the grid rather than a
 // missing one.
 func (a *Assembler) Reset() {
-	a.buf, a.open, a.discont = a.buf[:0], false, false
+	a.buf, a.open, a.discont, a.signalled = a.buf[:0], false, false, false
 }
 
 // Buffered is how many bytes the frame in progress holds. It is the queue depth
@@ -196,6 +201,7 @@ func (a *Assembler) close() (Frame, bool, error) {
 	frame := Frame{
 		StreamID:      header.StreamId(),
 		Discontinuity: a.discont,
+		Signalled:     a.signalled,
 		HasPTS:        header.HasPTS(),
 		Payload:       header.Data(),
 	}

@@ -53,6 +53,7 @@ templates: fast: {
 	window:          "60s"
 	thumbnails:      false
 	startPolicy:     "strict"
+	periodPolicy:    "configuration"
 	anchorSource:    "arrival-time"
 	carriage:        "out-of-band"
 	filler: {
@@ -78,6 +79,7 @@ channels: {
 		window:          "60s"
 		thumbnails:      false
 		startPolicy:     "strict"
+		periodPolicy:    "configuration"
 		anchorSource:    "arrival-time"
 		carriage:        "out-of-band"
 		filler: {
@@ -102,6 +104,7 @@ channels: {
 		window:          "60s"
 		thumbnails:      false
 		startPolicy:     "strict"
+		periodPolicy:    "configuration"
 		anchorSource:    "arrival-time"
 		carriage:        "out-of-band"
 		filler: {
@@ -125,6 +128,7 @@ channels: {
 		window:          "60s"
 		thumbnails:      false
 		startPolicy:     "strict"
+		periodPolicy:    "configuration"
 		anchorSource:    "arrival-time"
 		carriage:        "out-of-band"
 		filler: {

@@ -75,6 +75,11 @@ type ChannelConfig struct {
 	// channel at start.
 	StartPolicy string `json:"startPolicy"`
 
+	// PeriodPolicy is where a DASH MPD starts a Period: api.PeriodPerConfiguration
+	// (the default) or api.PeriodPerInterval. It is live, and the writer records
+	// the value in force on each Interval as it opens (api.IntervalOpened).
+	PeriodPolicy string `json:"periodPolicy"`
+
 	// AnchorSource is how the channel establishes its PTS-to-grid map
 	// (ADR-0002).
 	AnchorSource string `json:"anchorSource"`
@@ -539,12 +544,14 @@ func (c ChannelConfig) Hash() string {
 // is the update case: nothing is torn down, and the channel's own record picks
 // up the new snapshot.
 //
-// LiveFields is the whole difference and it is two fields today — window and
-// hlsWindow. A field belongs there only if every consumer resolves it from
-// config.Store per use; window qualifies because both of its consumers do
-// (internal/output's channelWindow per request, internal/store's Retention per
-// sweep) and it is the knob Phase 5 exists to make turnable, and hlsWindow
-// because its one consumer, internal/output's HLS window lookup, does too.
+// LiveFields is the whole difference and it is three fields today — window,
+// hlsWindow and periodPolicy. A field belongs there only if every consumer
+// resolves it from config.Store per use; window qualifies because both of its
+// consumers do (internal/output's channelWindow per request, internal/store's
+// Retention per sweep) and it is the knob Phase 5 exists to make turnable,
+// hlsWindow because its one consumer, internal/output's HLS window lookup, does
+// too, and periodPolicy because its one consumer, the writer, reads it as each
+// Interval opens.
 //
 // **The name is not MediaHash**, which is what the structure outline asked for,
 // and the rename is the point rather than a preference. The question this
@@ -584,7 +591,7 @@ func (c ChannelConfig) EffectiveHLSWindow() time.Duration {
 // live snapshot, in the JSON spelling an operator sees. It is exported so the
 // test that pins RestartHash against Hash can state the difference as data
 // rather than as a second copy of the list.
-func LiveFields() []string { return []string{"window", "hlsWindow"} }
+func LiveFields() []string { return []string{"window", "hlsWindow", "periodPolicy"} }
 
 func (c ChannelConfig) hash(includeLive bool) string {
 	digest := sha256.New()
@@ -601,6 +608,10 @@ func (c ChannelConfig) hash(includeLive bool) string {
 		// not write it keeps the hash it had before the field existed.
 		if c.HLSWindow != 0 {
 			_, _ = fmt.Fprintf(digest, "hlsWindow=%s\n", c.HLSWindow)
+		}
+		// The same, for a value other than the default.
+		if c.PeriodPolicy != "" && c.PeriodPolicy != api.PeriodPerConfiguration {
+			_, _ = fmt.Fprintf(digest, "periodPolicy=%s\n", c.PeriodPolicy)
 		}
 	}
 	_, _ = fmt.Fprintf(digest, "startPolicy=%s\n", c.StartPolicy)

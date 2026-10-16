@@ -4,10 +4,10 @@
 // 33-bit modulus, audio frame parsing, and the routing of everything that is
 // not video or audio — SCTE-35 sections, SDT and EIT, teletext and DVB-sub
 // PES, CTA-608/708 payloads, SMPTE-2038 VANC (DEMUX-1..14). A timestamp wrap
-// is deliberately not unwound anywhere: internal/timing classifies it as the
-// break it is (see stage.go's rollover note), and the PCR's value is not kept
-// at all — the grid anchors on arrival time, so only its discontinuity bit is
-// read.
+// is not unwound here: internal/timing unwinds it per track and continues the
+// Interval across it (see stage.go's unwrap), the one consumer that needs
+// unwrapped timestamps. The PCR's value is not kept at all — the grid anchors
+// on arrival time, so only its discontinuity bit is read.
 //
 // Of that last group it reads two rather than merely routing them. The SDT and
 // the EIT present/following table are the only tables outside the PAT/PMT pair
@@ -22,7 +22,11 @@
 // three of the five sources reach api.MediaUnit.Discontinuity from here: a
 // signalled PCR discontinuity indicator, a continuity-counter break, and a gap in
 // the input's own arrivals. All three are reported on the next unit the affected
-// PID completes.
+// PID completes. The first is also reported alone, on
+// api.MediaUnit.SignalledDiscontinuity: it is the encoder's word that its
+// timeline broke, where the other two are evidence of loss, so the stage can
+// re-anchor a small step on it without re-anchoring on every lost datagram
+// (#1062).
 //
 // The third is not a refinement of the second, it is there because the second
 // cannot stand alone. The continuity counter is four bits wide, so a cut losing
@@ -49,7 +53,11 @@
 //     a departure, not ADR-0008's reading: its Debounce section asks for a
 //     reconfiguration to be corroborated (a PMT-version bump and an actual
 //     parameter-set or track change) and sustained for N frames before it is a
-//     boundary. That debounce is owed work for a later epic (#982).
+//     boundary. The departure is accepted, not owed work: a parameter-set change
+//     is a boundary at once, and a corrupted SPS that still builds an init
+//     costs two (the damaged set, then the intact one); one that does not parse
+//     is refused here and costs none, as REQUIREMENTS.md's DEMUX-10 note and
+//     ADR-0008's 2026-10-16 note and correction say (#1065).
 //   - A PTS step that is not a wrap belongs to internal/timing, and cannot be
 //     detected here at all. The reason is the one that keeps classification out of
 //     this package too: a step is only a break relative to an anchor, and this
