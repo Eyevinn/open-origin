@@ -314,7 +314,7 @@ states both numbers. The rest are recorded here because nothing in the build fai
 | `dash-mpd` | v0.17.0 | MPD rendering |
 | `hls-m3u8` | v0.6.5 | playlist rendering |
 | `gots` | v3.0.1 | TS demux |
-| fluxpackr workflow plugin | 1.1.0 | the `/fluxpackr:*` Claude Code skills that plan, build and review work here; private repository `Wkkkkk/fluxpackr-workflow`, installed as its README says |
+| fluxpackr workflow plugin | 1.1.0 | the `/fluxpackr:*` Claude Code skills that plan, build and review work here; a private repository, installed as its README says |
 
 **The Go row is a floor and an observation, not a pin.** Under the default `GOTOOLCHAIN=auto` Go
 runs a newer *installed* toolchain as-is, so the toolchain a `make check` ran under is a property of
@@ -867,8 +867,8 @@ it was filling, so a rolling deploy loses nothing but the seconds the process wa
 
 **And the manifests say so.** A restart that changed nothing reads the committed packs' own indexes
 of segment numbers, hands its Configuration's numbering over where that media begins, states each
-track's produced-through at its highest committed position, and records the seconds it was down as
-a missing span. The media playlist lists from the oldest surviving position with `EXT-X-GAP` over
+track's packaged-through watermark at its highest committed position, and records the seconds it
+was down as a missing span. The media playlist lists from the oldest surviving position with `EXT-X-GAP` over
 the outage; `/dash/timeline.mpd` reaches the same distance back with its `S` run broken either side
 of the same hole; `/dash/manifest.mpd` is the `$Number$` template with nothing to hang a gap on, so
 a client using it gets a `404` at those positions and moves on, which is `$Number$`'s own mechanism

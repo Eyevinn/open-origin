@@ -154,8 +154,8 @@ const (
 	//
 	// Means 0.279 (CPU, sd 0.013) and 0.465 (RSS, sd 0.021). Run 3's
 	// twenty-channel thumbnails arm did not settle its RSS, so its 37.79 MB and
-	// 0.456 are floors. The evidence is in fluxpackr-evidence, under
-	// waves/2026-10-13-epic477/calibration-485.
+	// 0.456 are floors. The evidence is on #485, the issue the
+	// calibration was run for.
 	//
 	// The weight follows the input terms' convention (srt measured 2.21 and got
 	// 2): a ratio against the reference transport's arm, the udp channel,

@@ -77,5 +77,5 @@ audio gets) is not built. It would cut a lone step's loss from 495 to 9 position
 refuse a rung whose pictures and timestamps move together while arrival does not, and would serve it
 40 to 480 ms off its siblings. Lip-sync comes first: the 2026-10-04 amendment above stands, and a map
 may never leave a rendition more than 20 ms off the audio. Closed by decision D (user, 2026-10-16);
-the prototype is parked at commit 43c83340 (cited in #1107's decision comment, https://github.com/Wkkkkk/fluxpackr/issues/1107#issuecomment-6209997618). Still open: #1104, a 50 fps leg stepping alone by
+#1107's decision comment of that day says where the prototype is parked. Still open: #1104, a 50 fps leg stepping alone by
 under one 25 fps frame, judged first.
