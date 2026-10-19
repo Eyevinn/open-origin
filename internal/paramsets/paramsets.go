@@ -192,6 +192,52 @@ func VideoDimensions(sets api.ParamSets) (width, height int, err error) {
 	}
 }
 
+// SampleAspectRatio is the shape of one sample the SPS's VUI declares, as
+// width:height: aspect_ratio_idc looked up in Table E-1 of either codec, or the
+// Extended_SAR pair beside it. A picture of VideoDimensions' width x height is
+// displayed width·sarWidth/sarHeight wide, which is what a thumbnail tile
+// follows (ADR-0010 O4, #1160).
+//
+// An SPS that states no aspect ratio, an aspect_ratio_idc of 0, or an
+// Extended_SAR with a zero in it is "unspecified" (ISO 14496-10 E.2.1, ISO
+// 23008-2 E.3.1), and reads as 1:1, so both numbers are always at least 1.
+//
+// The AVC arm passes parseVUIBeyondAspectRatio false, and here that is exact
+// rather than the trap VideoSampling's comment names: the aspect ratio is the
+// one VUI field mp4ff reads before it stops, and asking for more would reach the
+// HRD loop VideoColour has to bound (#171).
+func SampleAspectRatio(sets api.ParamSets) (sarWidth, sarHeight int, err error) {
+	var w, h uint
+	switch sets.Codec {
+	case api.CodecHEVC:
+		parsed, err := parsedHEVCSPS(sets)
+		if err != nil {
+			return 0, 0, err
+		}
+		if parsed.VUI != nil {
+			w, h = parsed.VUI.SampleAspectRatioWidth, parsed.VUI.SampleAspectRatioHeight
+		}
+	case api.CodecAVC:
+		sps, _, err := SplitAVC(sets.Records)
+		if err != nil {
+			return 0, 0, err
+		}
+		parsed, err := avc.ParseSPSNALUnit(sps[0], false)
+		if err != nil {
+			return 0, 0, fmt.Errorf("paramsets: parsing the SPS: %w", err)
+		}
+		if parsed.VUI != nil {
+			w, h = parsed.VUI.SampleAspectRatioWidth, parsed.VUI.SampleAspectRatioHeight
+		}
+	default:
+		return 0, 0, fmt.Errorf("paramsets: codec %q has no sample aspect ratio reader", sets.Codec)
+	}
+	if w == 0 || h == 0 {
+		return 1, 1, nil
+	}
+	return int(w), int(h), nil
+}
+
 // maxCodedDimension bounds one side of the coded picture, and it is deliberately
 // far above every level either codec defines. ISO 14496-10 A.3.1 and ISO 23008-2
 // A.4.1 both cap a picture side at Sqrt(MaxLumaPs * 8), which at level 6.2 is

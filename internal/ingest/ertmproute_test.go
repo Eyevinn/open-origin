@@ -222,7 +222,7 @@ func TestAPublishWhoseStartPanicsReleasesItsConnectionAndRoute(t *testing.T) {
 		t.Error("the publish whose start panicked is still the route's publisher")
 	}
 	next := &ertmpPublisher{conn: &closeSignalConn{closed: make(chan struct{})}}
-	if err := rig.router.deliver(rig.route.id, next); err != nil {
+	if err := rig.router.deliver(rig.route.id, next, func() bool { return true }); err != nil {
 		t.Errorf("the next publish after a start that panicked was refused: %v", err)
 	}
 }

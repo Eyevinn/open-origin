@@ -104,6 +104,11 @@ type Options struct {
 	// configuration, read by the writer as each Interval opens
 	// (output.WriterOptions.PeriodPolicy). Nil records none.
 	PeriodPolicy func(api.ChannelID) string
+
+	// LiveWindow resolves a channel's window from the live configuration,
+	// read by its thumbnail stage each time it floors a jump
+	// (SinkOptions.LiveWindow). Nil floors at the window it was built with.
+	LiveWindow func(api.ChannelID) time.Duration
 }
 
 // Slates is the node's table of channel slate generators: the one place a
@@ -230,12 +235,13 @@ func Stages(o Options) hub.Stages {
 		if o.Health != nil {
 			// Opened on this Configuration's tracks and inputs, so a restart
 			// that dropped a rendition or an input forgets its series and a
-			// supervised rebuild of the same one keeps them all (#572).
+			// supervised rebuild of the same one keeps them all (#572); one that
+			// turned thumbnails off forgets their failure counts (#1140).
 			var tracks []api.TrackID
 			for _, track := range declaredTracks(stage.Config) {
 				tracks = append(tracks, track.id)
 			}
-			report = o.Health.Open(stage.ID, tracks, stage.Config.InputNames())
+			report = o.Health.Open(stage.ID, tracks, stage.Config.InputNames(), stage.Config.Thumbnails)
 			// The node-level half, and it is deliberately not the per-channel
 			// reporter above: a door's refusals are the node's series
 			// (monitor.Health.DoorRefused says why), and a transport-stream
@@ -319,6 +325,7 @@ func Stages(o Options) hub.Stages {
 			SourceTimescale:   sourceTimescale(specs),
 			Window:            stage.Config.Window.Duration(),
 			PeriodPolicy:      o.PeriodPolicy,
+			LiveWindow:        o.LiveWindow,
 			Classification:    classificationPolicy(stage.Config),
 			StartPolicy:       stage.Config.StartPolicy,
 			StartGrace:        defaultStartGrace(stage.Config.SegmentDuration.Duration()),

@@ -62,13 +62,22 @@ func TestAPacedStageReleasesALostSessionsQueueByTheWallClock(t *testing.T) {
 		mu  sync.Mutex
 		got []released
 	)
-	collected := make(chan struct{})
+	// stamped is taken by the collector only between two units, so a send on it
+	// returns once every unit already received carries its stamp (#1191).
+	collected, stamped := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(collected)
-		for unit := range out {
-			mu.Lock()
-			got = append(got, released{unit, clock.Now()})
-			mu.Unlock()
+		for {
+			select {
+			case unit, open := <-out:
+				if !open {
+					return
+				}
+				mu.Lock()
+				got = append(got, released{unit, clock.Now()})
+				mu.Unlock()
+			case <-stamped:
+			}
 		}
 	}()
 	for _, unit := range units {
@@ -77,7 +86,9 @@ func TestAPacedStageReleasesALostSessionsQueueByTheWallClock(t *testing.T) {
 
 	// Nothing arrives from here on; only the wall clock moves, one cadence a
 	// step, settled each time so every unit a tick released has been received
-	// at that tick's instant.
+	// at that tick's instant, and stamped there before the clock moves again:
+	// the collector reads the clock after its receive, and a step taken in
+	// between stamps the unit one cadence late (#1191).
 	shape, err := newStage(options)
 	if err != nil {
 		t.Fatalf("newStage: %v", err)
@@ -88,6 +99,7 @@ func TestAPacedStageReleasesALostSessionsQueueByTheWallClock(t *testing.T) {
 		if !clock.SettleTicks(5 * time.Second) {
 			t.Fatal("the stage did not take its tick")
 		}
+		stamped <- struct{}{}
 	}
 	close(in)
 	<-collected

@@ -42,7 +42,6 @@ func TestAFillerPositionIsRegeneratedAtTheCadenceItWasServedAtAfterAChunkChange(
 			{Ref: api.InitRef{Track: iframeTrack, Version: 1, ParamSets: slateParamSets}, Data: []byte("iframe-init-bytes")},
 		},
 		Anchor: api.TimingAnchor{PTS: 0, At: resumed},
-		Window: 60 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("NewWriter (the resumed run): %v", err)

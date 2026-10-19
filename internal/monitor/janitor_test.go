@@ -251,8 +251,8 @@ func TestTheStoresPerTrackSeriesWithholdADerivedTrack(t *testing.T) {
 // (#786).
 func TestAReleasedNamespaceTakesItsStoreSeriesWithItUnlessTheTrackIsStillDeclared(t *testing.T) {
 	health := NewHealth(timing.NewScriptedClock(healthEpoch))
-	health.Open("ch-a", []api.TrackID{"v720", "v1080"}, nil)
-	health.Open("ch-a", []api.TrackID{"v720"}, nil)
+	health.Open("ch-a", []api.TrackID{"v720", "v1080"}, nil, false)
+	health.Open("ch-a", []api.TrackID{"v720"}, nil, false)
 	live := api.TrackRef{Channel: "ch-a", ConfigID: 2, Track: "v720"}
 	health.Resident(live, 4)
 	health.SpillResident(live, 200)
@@ -295,13 +295,13 @@ func TestAReleasedNamespaceTakesItsStoreSeriesWithItUnlessTheTrackIsStillDeclare
 // ConfigID's share of them, at Open.
 func TestOpenCutsEveryNamespaceOfADroppedTracksResidentGauges(t *testing.T) {
 	health := NewHealth(timing.NewScriptedClock(healthEpoch))
-	health.Open("ch-a", []api.TrackID{"v720", "v1080"}, nil)
+	health.Open("ch-a", []api.TrackID{"v720", "v1080"}, nil, false)
 	for _, configID := range []api.ConfigID{1, 2} {
 		ref := api.TrackRef{Channel: "ch-a", ConfigID: configID, Track: "v1080"}
 		health.Resident(ref, 3)
 		health.SpillResident(ref, 100)
 	}
-	health.Open("ch-a", []api.TrackID{"v720"}, nil)
+	health.Open("ch-a", []api.TrackID{"v720"}, nil, false)
 
 	if exported := scrape(t, health); strings.Contains(exported, `track="v1080"`) {
 		t.Errorf("a rendition the opened Configuration dropped keeps a resident gauge:\n%s", exported)

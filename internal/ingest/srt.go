@@ -949,7 +949,8 @@ type SRTDoorOptions struct {
 	// that only cares about the decision wants.
 	Report DoorReporter
 
-	// Logger is where refusals are named once each. Nil discards.
+	// Logger is where refusals are named, under refusalLog's rule. Nil
+	// discards.
 	Logger *slog.Logger
 
 	// Declares is what the node's *document* says about a route the door has no
@@ -1019,13 +1020,16 @@ type SRTDoor struct {
 	// never set to anything else in this build.
 	parse func(string) (SRTRoute, error)
 
+	// handover, if set, runs in admit between Accept and the locked handover,
+	// so a test can install a rotated key inside that gap (#1149). It is never
+	// set in this build.
+	handover func()
+
 	mu     sync.Mutex
 	routes map[SRTRoute]*srtRegistration
 
-	// said names each refusal reason once, for branch.once's reason: a scan
-	// produces the same line as fast as the door can write it, and the line
-	// that matters is the first one.
-	said map[string]bool
+	// said is the door's refusal lines under refusalLog's rule (#1153).
+	said *refusalLog
 }
 
 // srtRegistration is one listener-mode input's claim on a route: who holds it,
@@ -1116,7 +1120,7 @@ func NewSRTDoor(options SRTDoorOptions) (*SRTDoor, error) {
 		parse:    parseStreamID,
 		log:      log.With("door", TransportSRT, "address", listener.Addr().String()),
 		routes:   map[SRTRoute]*srtRegistration{},
-		said:     map[string]bool{},
+		said:     newRefusalLog(options.Clock),
 	}, nil
 }
 
@@ -1272,11 +1276,21 @@ func (d *SRTDoor) admit(request srt.ConnRequest, answered *bool) {
 	// made under the lock that deregistration takes before it drains: either the
 	// send is first and the drain closes it, or the route is gone and this does.
 	// The send never blocks, so holding the lock across it costs nothing.
+	//
+	// The key is read again under the same lock, because CloseRotated sweeps
+	// under it and cuts only sessions already registered: a key installed
+	// between the read above and here would else leave this one on the old key
+	// until the encoder next disconnects (#1149, #750 item 2). Under the lock,
+	// either this read sees the new key or the sweep comes after and cuts it.
+	if d.handover != nil {
+		d.handover()
+	}
 	d.mu.Lock()
 	current := d.routes[route] == registration
+	rotated := current && !credentialMatches(CredentialDigest(passphrase), CredentialDigest(d.keyFor(route)))
 	routed := false
 	var cause error
-	if current {
+	if current && !rotated {
 		registration.live, registration.session = held, conn
 		registration.admittedWith = CredentialDigest(passphrase)
 		select {
@@ -1286,7 +1300,7 @@ func (d *SRTDoor) admit(request srt.ConnRequest, answered *bool) {
 			handedOver = true
 		default:
 		}
-	} else {
+	} else if !current {
 		// The straddle (#730 D7, accepted): an Accept that spans a takeover
 		// lands here, closed under `stopped` although a successor already
 		// waits. The window is about 2 ms, the length of Accept, and the cost
@@ -1308,8 +1322,18 @@ func (d *SRTDoor) admit(request srt.ConnRequest, answered *bool) {
 		_ = conn.Close()
 		held.Close()
 		d.count(reason)
-		d.once(reason, "an srt connection was refused: its route went away while it was being admitted",
+		d.said.warn(d.log, reason, d.declaredRoute(route, reason),
+			"an srt connection was refused: its route went away while it was being admitted",
 			"peer", peer, "route", route.String(), "reason", reason, "error", cause)
+	case rotated:
+		// Refused as the same peer's next dial on the old key would be, and
+		// closed for the same reason as the arm above.
+		_ = conn.Close()
+		held.Close()
+		d.count(RefusedEncryption)
+		d.said.warn(d.log, RefusedEncryption, route.String(),
+			"an srt connection was refused: its input's key was rotated while it "+
+				"was being admitted", "peer", peer, "route", route.String(), "reason", RefusedEncryption)
 	default:
 		// A connection already queued for this input. lookup refuses while
 		// the queued one holds the route, so this is the non-blocking send's
@@ -1318,8 +1342,9 @@ func (d *SRTDoor) admit(request srt.ConnRequest, answered *bool) {
 		_ = conn.Close()
 		held.Close()
 		d.count(RefusedRepublish)
-		d.once(RefusedRepublish, "an srt connection was refused: a connection for this input is "+
-			"already waiting", "peer", peer, "route", route.String(), "error", errAlreadyBound)
+		d.said.warn(d.log, RefusedRepublish, route.String(),
+			"an srt connection was refused: a connection for this input is "+
+				"already waiting", "peer", peer, "route", route.String(), "error", errAlreadyBound)
 	}
 }
 
@@ -1579,7 +1604,7 @@ func (d *SRTDoor) refuse(
 ) {
 	*answered = true
 	request.Reject(rejection)
-	d.once("limit", "an srt connection was refused by this door's limits",
+	d.said.warn(d.log, limiterReason(cause), undeclaredRoute, "an srt connection was refused by this door's limits",
 		"peer", peer, "route", route, "error", cause)
 }
 
@@ -1592,26 +1617,17 @@ func (d *SRTDoor) refuseCounted(
 	d.count(reason)
 	*answered = true
 	request.Reject(rejection)
-	d.once(reason, "an srt connection was refused",
+	declared := route
+	if declared == "" {
+		declared = undeclaredRoute
+	}
+	d.said.warn(d.log, reason, declared, "an srt connection was refused",
 		"peer", peer, "route", route, "reason", reason, "error", cause)
 }
 
 func (d *SRTDoor) count(reason string) {
 	if d.options.Report != nil {
 		d.options.Report.DoorRefused(TransportSRT, reason)
-	}
-}
-
-// once names a refusal reason the first time this door sees it. A scan produces
-// the same line thousands of times a minute and the one that matters is the
-// first; the counter beside it is what carries the rest (MON-12).
-func (d *SRTDoor) once(reason, message string, args ...any) {
-	d.mu.Lock()
-	said := d.said[reason]
-	d.said[reason] = true
-	d.mu.Unlock()
-	if !said {
-		d.log.Warn(message, args...)
 	}
 }
 

@@ -26,3 +26,21 @@ func TestTheMinimumWindowIsThreeTargetDurationsOfWholeSegmentsAndTheGrace(t *tes
 		}
 	}
 }
+
+// TestTheMinimumThumbnailWindowIsThreeTargetDurationsOfWholeSheetsAndTheGrace
+// is the same arithmetic on the sheet grid (#1162): ceil(3T/S) sheets of S =
+// SheetSpan·d, T = TargetDuration(S), plus DeadlineGraceSegments·d. internal/hls's
+// image phase sweep shows the bound holds in a playlist.
+func TestTheMinimumThumbnailWindowIsThreeTargetDurationsOfWholeSheetsAndTheGrace(t *testing.T) {
+	for _, each := range []struct {
+		d, want time.Duration
+	}{
+		{2 * time.Second, 94 * time.Second},                  // k 5, S 30s, T 30s: 3 sheets
+		{3200 * time.Millisecond, 121600 * time.Millisecond}, // k 3, S 28.8s, T 29s: 4 sheets
+		{6 * time.Second, 120 * time.Second},                 // k 2, S 36s, T 36s: 3 sheets
+	} {
+		if got := MinimumThumbnailWindow(each.d); got != each.want {
+			t.Errorf("MinimumThumbnailWindow(%s) = %s, want %s", each.d, got, each.want)
+		}
+	}
+}

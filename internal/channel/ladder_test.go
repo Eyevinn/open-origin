@@ -375,6 +375,68 @@ func TestOneRenditionWithItsOwnCadenceFailsTheChannel(t *testing.T) {
 	}
 }
 
+// TestAMidRunCadenceThatNoLongerDividesDFailsTheChannel is the -g 48 leg again,
+// arriving on a channel that is already running: v540's encoder restarts at -g 48
+// one pass into the feed (#1168). It is refused exactly as at startup — the same
+// permanent defect naming the same three things — because the decision was that a
+// cadence the grid cannot use is the same defect whenever it is measured.
+//
+// Fixture claim: cadence-changes-mid-run.
+func TestAMidRunCadenceThatNoLongerDividesDFailsTheChannel(t *testing.T) {
+	options := sinkOptions(store.NewMemory(store.Options{}), newTimeline(t), sinkEpoch)
+	options.Tracks = ladderTracks()
+
+	units := withCadenceChange(repeated(ladderFixture(readFixture(t)), 3), "v540", 150, 48)
+
+	err := drainFixture(t, options, units)
+	if err == nil {
+		t.Fatal("v540's cadence changed mid-run to 1.92s against a 2s grid and the channel ran on")
+	}
+	if !errors.Is(err, hub.ErrPermanentDefect) {
+		t.Errorf("Drain returned %v, want it to carry hub.ErrPermanentDefect", err)
+	}
+	for _, want := range []string{"v540", "1.92s", "segmentDuration 2s"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the reason %q does not name %q", err.Error(), want)
+		}
+	}
+}
+
+// TestAMidRunCadenceThatStillDividesDRuns is the other side of the one above: v540
+// restarts at -g 25, a 1 s cadence whose IDRs still land on every 2 s boundary. A
+// changed cadence is not the defect; one d cannot use is.
+func TestAMidRunCadenceThatStillDividesDRuns(t *testing.T) {
+	options := sinkOptions(store.NewMemory(store.Options{}), newTimeline(t), sinkEpoch)
+	options.Tracks = ladderTracks()
+
+	units := withCadenceChange(repeated(ladderFixture(readFixture(t)), 3), "v540", 150, 25)
+
+	if err := drainFixture(t, options, units); err != nil {
+		t.Fatalf("v540's cadence changed mid-run from 2s to 1s, which still divides d = 2s; Drain: %v", err)
+	}
+}
+
+// withCadenceChange keeps one track's capture cadence (every 50th unit) for its
+// first at units and re-marks it to every nth from there, which is that rendition's
+// encoder restarted mid-run with another -g. at is a multiple of 50, so the change
+// starts on a grid boundary and the new cadence is the only thing that moved.
+func withCadenceChange(units []fixtureUnit, track api.TrackID, at, every int) []fixtureUnit {
+	out := make([]fixtureUnit, 0, len(units))
+	seen := 0
+	for _, unit := range units {
+		if unit.track == track {
+			if seen < at {
+				unit.randomAccess = seen%50 == 0
+			} else {
+				unit.randomAccess = (seen-at)%every == 0
+			}
+			seen++
+		}
+		out = append(out, unit)
+	}
+	return out
+}
+
 // TestARenditionWhoseIDRsMissTheGridFailsTheChannel is the phase-offset case, and
 // it is the one neither of the other two alignment checks can see.
 //

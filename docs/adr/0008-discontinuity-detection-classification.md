@@ -1,6 +1,6 @@
 # Discontinuity detection & classification: conceal / re-anchor / reconfigure
 
-**Status:** accepted — feeds ADR-0004; refines DEMUX-10, TIME-3/5/8, GEN-8 — amended by #959 (2026-10-12): a source clock's drift is not corrected, and TIME-5's re-anchor clause is refused — corrected by #1031 (2026-10-14): a fast clock is re-anchored at the lead cap, not stopped — noted by #1065 (2026-10-16): the debounce and the skip at the lead cap are accepted departures, and the costs of the timing epic (#1060) — corrected by the #1060 coverage audit (2026-10-16): the two-boundary cost of a corrupted SPS, the PMT's part in classification, and followers' adoption of the policy
+**Status:** accepted — feeds ADR-0004; refines DEMUX-10, TIME-3/5/8, GEN-8 — amended by #959 (2026-10-12): a source clock's drift is not corrected, and TIME-5's re-anchor clause is refused — corrected by #1031 (2026-10-14): a fast clock is re-anchored at the lead cap, not stopped — noted by #1065 (2026-10-16): the debounce and the skip at the lead cap are accepted departures, and the costs of the timing epic (#1060) — corrected by the #1060 coverage audit (2026-10-16): the two-boundary cost of a corrupted SPS, the PMT's part in classification, and followers' adoption of the policy — corrected by #1156 (2026-10-19): a hidden step can cost more than one segment
 
 > **Note, 2026-10-02.** This ADR is appended to, not rewritten. Its "drift is absorbed (drop/pad,
 > TIME-5)" under *Frame-rate specifics* names a mechanism the tree no longer has; the addendum at the
@@ -277,3 +277,16 @@ IDR, as any timestamp break does. So at GOP = d, where one GOP is a whole segmen
 heals. A one-GOP step opens one Interval on its next IDR and loses no position; landed mid-GOP, the
 frames before that IDR are discarded (`TestAOneGOPStepAtGOPEqualToDIsAJump`,
 `internal/timing/stepboundary_test.go`).
+
+## Correction (2026-10-19, #1156): a hidden step can cost more than one segment
+
+The note above (#1065) says the cost of a re-anchor on a hidden step is one segment (of d) per event.
+That holds for a step under one frame, which costs the one misplaced position. A step of one frame or
+more can also cost the rest of the position it lands in, when it stays inside the open position: the
+packager truncates the open position at a forward decode step of two frames or more (`lostFrames`,
+`gop.go`) and at a unit decoding behind the held one (`fragment.go`), so video can lose up to two
+segments, and audio up to one on a forward step. A backward step loses a step's worth of audio. A
+step that lands in the previous position costs the misplaced position only. Measured: a +100 ms step
+one frame after a position's start lost up to two segments of video and one of audio, and -100 ms at
+12.04 s lost the misplaced position only (some rows one run). The decision stands, since GEN-8 forbids
+emitting the corrupt segment. Appended, nothing above is rewritten.

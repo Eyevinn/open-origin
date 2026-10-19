@@ -641,7 +641,6 @@ func TestAConfigurationThatHasProducedNothingAdvertisesNoneOfItsOwnPositions(t *
 		},
 		Classification: api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
 		Anchor:         api.TimingAnchor{PTS: 0, At: originEpoch.Add(6 * time.Second)},
-		Window:         60 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("NewWriter for the second Configuration: %v", err)
@@ -723,7 +722,6 @@ func TestARefusalDoesNotCarryTheWatermarkPastItself(t *testing.T) {
 		}},
 		Classification: api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
 		Anchor:         api.TimingAnchor{PTS: 0, At: originEpoch},
-		Window:         60 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)
@@ -979,7 +977,6 @@ func fixture(t *testing.T) (*Origin, writtenChannel) {
 		},
 		Classification: api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
 		Anchor:         api.TimingAnchor{PTS: 0, At: originEpoch},
-		Window:         60 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)
@@ -1214,7 +1211,6 @@ func sheetFixture(t *testing.T, d time.Duration, sheets int64, window time.Durat
 		}, extraInits(extra)...),
 		Classification: api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
 		Anchor:         api.TimingAnchor{PTS: 0, At: originEpoch},
-		Window:         max(window, 60*time.Second),
 	})
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)

@@ -41,7 +41,7 @@ func TestEveryEdgeIsReadInTheRunbookAndInTheHelp(t *testing.T) {
 // tracks cuts the one it dropped, as every per-track series is cut (#572).
 func TestAStageDropLandsOnItsTrack(t *testing.T) {
 	health := NewHealth(timing.NewScriptedClock(healthEpoch))
-	report := health.Open("ch", []api.TrackID{"v", "a"}, []string{"in"})
+	report := health.Open("ch", []api.TrackID{"v", "a"}, []string{"in"}, false)
 	report.DroppedOn(EdgeSink, "a", 3)
 	report.Dropped(EdgeIngestDemux, 2)
 
@@ -68,7 +68,7 @@ func TestAStageDropLandsOnItsTrack(t *testing.T) {
 	has(EdgeIngestDemux, "", 2)
 	has(EdgeDemuxTrunk, "", 0)
 
-	health.Open("ch", []api.TrackID{"v"}, []string{"in"})
+	health.Open("ch", []api.TrackID{"v"}, []string{"in"}, false)
 	if strings.Contains(scrape(t, health), `track="a"`) {
 		t.Error("a track the reopened Configuration no longer declares kept its dropped-units series")
 	}
@@ -82,9 +82,9 @@ func TestAStageDropLandsOnItsTrack(t *testing.T) {
 // supervised rebuild keeps every series it does not cut.
 func TestAnAllowlistDropIsCountedOnTheDoorEdgeAndSurvivesAReopen(t *testing.T) {
 	health := NewHealth(timing.NewScriptedClock(healthEpoch))
-	report := health.Open("ch", []api.TrackID{"v", "a"}, []string{"in"})
+	report := health.Open("ch", []api.TrackID{"v", "a"}, []string{"in"}, false)
 	report.Dropped(EdgeTSIngest, 2)
-	health.Open("ch", []api.TrackID{"v", "a"}, []string{"in"})
+	health.Open("ch", []api.TrackID{"v", "a"}, []string{"in"}, false)
 
 	exported := scrape(t, health)
 	for _, series := range []string{

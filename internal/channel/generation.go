@@ -356,7 +356,6 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		Classification: s.options.Classification,
 		Anchor:         announced,
 		Resumed:        resumed,
-		Window:         s.options.Window,
 		PeriodPolicy:   s.options.PeriodPolicy,
 		State:          presence.State(),
 		Interval:       next.interval,

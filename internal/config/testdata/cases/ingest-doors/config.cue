@@ -7,9 +7,9 @@
 // keeps that honest is that the refusals are counted, so an operator can see what
 // a bound would have refused before they set it.
 //
-// Each door carries its own host and port, which is SEC-1 expressed structurally:
-// there is no way to write a configuration that gives a contribution door the
-// delivery port or the control port.
+// Each door carries its own host and port. Giving a contribution door the
+// delivery port is not structurally impossible: the loader refuses it
+// (checkListenerPorts, SEC-1).
 listeners: {
 	srt: {port: 6000, passphraseRef: {env: "SRT_PASSPHRASE"}}
 	rtmp: {

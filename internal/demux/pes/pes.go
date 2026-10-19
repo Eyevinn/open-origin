@@ -23,12 +23,13 @@ const ptsWrap = int64(1) << 33
 // reading" rather than "fail the input".
 var ErrFrameTooLarge = errors.New("pes: the frame exceeded its bound")
 
-// Packet is one transport packet's contribution: the payload bytes, and the two
-// header bits that describe them.
+// Packet is one transport packet's contribution: the payload bytes, and the
+// start and discontinuity flags that describe them.
 //
-// The random-access and discontinuity indicators ride along rather than being
-// looked up later because they are properties of the packet that opened the
-// frame, and by the time the frame is complete that packet is gone.
+// The flags ride along rather than being looked up later because they are
+// properties of the packet that opened the frame, and by the time the frame is
+// complete that packet is gone. The random_access_indicator is not carried: the
+// demuxer deliberately does not read it (internal/demux/session.go).
 type Packet struct {
 	// Payload is the transport packet's payload — the adaptation field already
 	// removed.

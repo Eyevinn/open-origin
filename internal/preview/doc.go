@@ -44,10 +44,11 @@
 // in-process through hi264 and HEVC through hi265, while AV1 never gets an
 // in-process path at all — hiav1 is generator-only — so an AV1 channel's preview
 // is a named refusal and the channel is unaffected either way (OPS-2's
-// graceful-degradation rule: the thumbnail degrades, the channel does not). HEVC
-// is covered as far as its decoder reaches and no further: hi265 reconstructs
-// 8-bit 4:2:0, so a 10-bit or a 4:2:2 HEVC channel is the same named refusal,
-// naming the depth or the chroma format rather than the codec.
+// graceful-degradation rule: the thumbnail degrades, the channel does not). AVC
+// and HEVC are covered as far as their decoders reach and no further: hi264 and
+// hi265 reconstruct 8-bit 4:2:0, so a 10-bit or a 4:2:2 channel of either codec,
+// and an MBAFF-coded AVC channel, is the same named refusal, naming the depth,
+// the chroma format or MBAFF rather than the codec.
 //
 // Governed by: MON-4, MON-10, MON-12, PKG-12, OPS-2; ADR-0010, ADR-0014.
 //

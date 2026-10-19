@@ -560,14 +560,10 @@ type stage struct {
 	anchorIndex int
 	anchored    bool
 
-	// anchorTrack is the video track that IDR belongs to. It is the one stream the
-	// Configuration's timing is read off: ADR-0002 already takes the grid's origin
-	// from it, and observeRate takes the grid's frame rate from it for the reason
-	// stated there.
-	//
-	// It follows the leg that is placing (#655): every re-anchor moves it to the
-	// track whose IDR the new anchor was taken from, and a track that has placed
-	// nothing for the deadline grace hands it on (followClock).
+	// anchorTrack is the video track whose IDR anchored the first Interval, read
+	// by observeRate before the grid exists: ADR-0002 takes the grid's origin from
+	// that IDR, and observeRate takes the grid's frame rate from its track for the
+	// reason stated there. Nothing reads it once the grid is built.
 	anchorTrack api.TrackID
 
 	// rates is the frame-rate detection, one per video track: a step between two
@@ -1441,8 +1437,9 @@ type cadence struct {
 
 	// torn is set when the step to the next random-access point spans frames
 	// that never arrived, so it measures the outage rather than the encoder
-	// (#73). Two things set it: the demux reporting a transport break, and a
-	// gap in this track's own arrivals — see lastArrival.
+	// (#73). Three things set it: the demux reporting a transport break, a gap
+	// in this track's own arrivals — see lastArrival — and a step longer than
+	// the frames that arrived inside it — see since.
 	torn bool
 
 	// lastArrival is when this track last delivered anything, and it is the
@@ -1471,6 +1468,17 @@ type cadence struct {
 	// exactly the evidence the timestamps cannot carry, and it is available on
 	// every transport rather than only on the ones with a continuity counter.
 	lastArrival time.Time
+
+	// since is how many of this track's units have arrived since its last
+	// random-access point, that point included, and it is the third signal. A
+	// cut shorter than d leaves no arrival gap lastArrival can see, and over TS
+	// its break may go unflagged too; if such cuts land on alternate IDRs, the
+	// survivors sit twice the cadence apart, twice, and that re-locked a running
+	// channel's 2 s GOP as 4 s, which checkGOP then refuses for good (#1168).
+	// What those steps cannot hide is that they span more frames than arrived:
+	// an IDR-to-IDR step is since frames, so one longer than that by half a
+	// frame or more measures the loss and not the encoder.
+	since int64
 
 	// gop is the locked cadence in the grid's timescale, or 0.
 	gop int64
@@ -1520,8 +1528,18 @@ func (s *stage) observeGOP(unit api.MediaUnit) {
 		c.lastArrival = unit.ArrivalTS
 	}
 	if !unit.RandomAccess {
+		c.since++
 		return
 	}
+	// The frames the step that ends here spans that never arrived — see
+	// cadence.since. Read off this track's own frame duration on the same clock
+	// as the step (unitStep); unknown before anything is placed, when the gate
+	// stays open as it always was.
+	if frame := s.unitStep[unit.TrackID]; c.haveIDR && frame > 0 &&
+		unit.PTS-c.lastIDRPTS > c.since*frame+frame/2 {
+		c.torn = true
+	}
+	c.since = 1
 
 	if c.gop == 0 && c.steps >= maxGOPSteps {
 		// Nothing was ever established and the search is over: the check that
@@ -1632,7 +1650,6 @@ func (s *stage) send(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 	if !s.releaseConcealed(ctx, unit.TrackID, &unit, out) {
 		return false
 	}
-	s.followClock(unit)
 	if s.misplaced(unit, trackGrid) {
 		return s.realign(ctx, unit, out)
 	}
@@ -1999,46 +2016,6 @@ func (s *stage) duplicates(track api.TrackID, unit api.MediaUnit, last int64) bo
 func (s *stage) implausible(unit api.MediaUnit, trackGrid TrackGrid) {
 	anchor := s.anchorFor(unit.TrackID)
 	s.refusePaced(unit, trackGrid.Segment(anchor.GridTime(s.grid, s.placedBy(unit), trackGrid.Timescale)))
-}
-
-// followClock hands the channel's anchoring track (anchorTrack) to this
-// unit's track when the track it names has placed nothing for the deadline
-// grace (#655), so frame-rate detection (observeRate) is not left reading a
-// lost leg for the rest of the channel's life. The track it goes to is the
-// first video track in name order that is placing itself, so which of two
-// legs takes it is not a coin flip.
-//
-// Lost means silent for the deadline grace, DeadlineGraceSegments segments:
-// the horizon at which the packager stops waiting for a position, so a leg
-// silent that long is one whose positions are already being given up on. Not
-// one segment (maxArrivalGap): a receiver that stamps whole fragments leaves
-// a delivering leg silent for up to a fragment between them, a fragment can
-// be as long as a segment, and with a little jitter on top two co-clocked
-// legs, both delivering, traded the track 145 times an hour.
-func (s *stage) followClock(unit api.MediaUnit) {
-	if unit.TrackID == s.anchorTrack || !s.options.Tracks[unit.TrackID].Video || unit.ArrivalTS.IsZero() {
-		return
-	}
-	placing := func(track api.TrackID) bool {
-		last, agreed := s.lastAgreed[track]
-		return agreed && unit.ArrivalTS.Sub(last) <= time.Duration(DeadlineGraceSegments)*s.maxArrivalGap()
-	}
-	if placing(s.anchorTrack) {
-		return
-	}
-	legs := make([]api.TrackID, 0, len(s.options.Tracks))
-	for id, declared := range s.options.Tracks {
-		if declared.Video && id != s.anchorTrack {
-			legs = append(legs, id)
-		}
-	}
-	slices.Sort(legs)
-	for _, id := range legs {
-		if placing(id) {
-			s.anchorTrack = id
-			return
-		}
-	}
 }
 
 // anomalous reports whether a unit is evidence of a break this channel has to do
@@ -2814,10 +2791,9 @@ func (s *stage) lockedRate() lockedRate {
 // the timeline, and DEGRADED on the channel — ADR-0012's blast radius, rather
 // than a boundary the renditions that are still correct never needed.
 //
-// The SLI is the plausibility clamp's, and for the same reading rather than for
-// convenience: this track is receiving timestamps that do not agree with when
-// they arrived, which is exactly what a leg whose encoder restarted alone is
-// doing.
+// The SLI is UnitsUnanchorable, not the plausibility clamp's PTSImplausible: the
+// units agree with each other (ADR-0008 corroborated them), so this is a fact
+// about the node, not a corrupt feed (#233).
 //
 // Every unit goes through drop, Reporter or not, because a refusal is one of
 // the places the stage declines a unit and drop is where a declined unit's
@@ -2849,8 +2825,8 @@ func (s *stage) refuse(run []api.MediaUnit) {
 // began. An anchor is one per Interval and it maps the whole Configuration, so
 // breaking it is a channel-level act: for a pre-encoded ladder from N inputs, one
 // leg restarting on its own must not move the grid under two renditions that are
-// still numbering correctly against it. That leg's units are refused by the
-// plausibility clamp instead, the channel reports DEGRADED, and the rendition
+// still numbering correctly against it. That leg's units are refused
+// instead (refuse, counted by UnitsUnanchorable), the channel reports DEGRADED, and the rendition
 // recovers when its own timestamps come back — which is ADR-0012's blast radius
 // rather than a channel-wide boundary. A leg producing nothing at all cannot
 // block anything, because a dead input has no agreement to offer.
@@ -3238,9 +3214,6 @@ func (s *stage) breakAnchor(
 	}
 	replaced := s.anchor
 	s.grid, s.tracks, s.anchor = grid, tracks, anchor
-	// The frame rate is read off the track this anchor was taken from from now
-	// on (anchorTrack, #655).
-	s.anchorTrack = track
 
 	// The old timeline is gone, so every track's memory of it goes with it.
 	// lastPlaced names a timeline this channel has abandoned — kept, it makes a
@@ -3801,9 +3774,8 @@ func (s *stage) pacedFull(track api.TrackID) bool {
 
 // refusePaced drops one unit the pacer will not carry and counts it.
 //
-// The SLI is the plausibility clamp's, for the reason refuse gives for reusing
-// it: what is being reported is a unit whose timestamp does not agree with when
-// it arrived, which is exactly what a position more than MaxLead ahead of the
+// The SLI is the plausibility clamp's: what is being reported is a unit whose
+// timestamp does not agree with when it arrived, which is exactly what a position more than MaxLead ahead of the
 // clock is — the same fact the clamp judges at 60 s, judged here at the tighter
 // bound a paced stage can afford because it has the stage's clock and not only
 // the unit's own arrival.

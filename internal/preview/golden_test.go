@@ -79,7 +79,8 @@ func TestThePreviewAndASheetKeepTheirBytes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("decoding IDR %d of %s: %v", i, avcCapturePath, err)
 		}
-		tiles[i] = Tile(picture)
+		width, height := TileSize(picture.Bounds().Dx(), picture.Bounds().Dy(), 1, 1)
+		tiles[i] = Tile(picture, width, height)
 	}
 	width, height := tiles[0].Bounds().Dx(), tiles[0].Bounds().Dy()
 	sheet, err := Sheet(width, height, tiles)

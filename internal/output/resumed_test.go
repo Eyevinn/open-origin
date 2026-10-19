@@ -12,7 +12,7 @@ import (
 
 // A writer opened for a Configuration a restart *resumed* states what the
 // volume already holds under it (#119), and the two statements it makes are the
-// two a renderer reads: a produced-through watermark, so the adopted positions
+// two a renderer reads: a packaged-through watermark, so the adopted positions
 // are listed rather than predicted away, and a closed missing span per hole, so
 // the ones no bytes cover are marked instead of 404ing.
 //
@@ -51,7 +51,6 @@ func resumedWriter(t *testing.T, resumed Resumption) (*timeline.InProcess, int64
 		},
 		Classification: api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
 		Anchor:         api.TimingAnchor{PTS: 0, At: originEpoch},
-		Window:         time.Minute,
 		Resumed:        resumed,
 	})
 	if err != nil {

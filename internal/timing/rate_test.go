@@ -371,6 +371,41 @@ func TestAPeriodicOutageIsNotACadenceChange(t *testing.T) {
 	}
 }
 
+// TestShortCutsOnAlternateIDRsDoNotRelockTheCadence is #73's shape below the
+// arrival-gap gate (#1168): an encoder that never leaves -g 50 locks a 2 s
+// cadence, and then 0.8 s cuts — shorter than d, so no arrival gap, and no
+// transport-break flag — take out every other IDR. The survivors are 4 s apart,
+// twice. Re-locking that as the cadence fails a running channel for good once the
+// sink judges it against d, for an encoder that did nothing wrong.
+func TestShortCutsOnAlternateIDRsDoNotRelockTheCadence(t *testing.T) {
+	logged := &strings.Builder{}
+	options := videoOnly()
+	options.Logger = slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	// IDRs every 50 frames; from frame 200 on, ten frames either side of every
+	// other IDR (200, 300, 400, 500) never arrive.
+	var units []api.MediaUnit
+	for frame := range 560 {
+		if (frame >= 190 && frame%100 >= 90) || (frame >= 200 && frame%100 <= 10) {
+			continue
+		}
+		units = append(units, videoUnit(frame, frame%50 == 0))
+	}
+
+	placed := runStage(t, units, options)
+
+	twoSeconds := Rescale(50*videoStep, MPEG2TSTimescale, VideoTimescale)
+	for _, unit := range placed {
+		if unit.GOP != 0 && unit.GOP != twoSeconds {
+			t.Fatalf("a unit carries %s as the encoder's cadence; the cuts' spacing was locked:\n%s",
+				renderTicks(unit.GOP, VideoTimescale), logged.String())
+		}
+	}
+	if len(placed) == 0 || placed[len(placed)-1].GOP != twoSeconds {
+		t.Fatalf("the stage did not hold the encoder's 2 s cadence through the cuts (%d units placed)", len(placed))
+	}
+}
+
 // ntscStep is 29.97 fps on the 90 kHz clock the fixtures in this package use:
 // 90000·1001/30000 = 3003 ticks, exactly. Two agreeing steps of it name
 // 30000/1001, which is in the broadcast set, so the exact-step path locks it —

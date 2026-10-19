@@ -6,33 +6,54 @@ import "image"
 // 2026-09-30): a common scrub-bar size.
 const tileWidth = 320
 
-// TileSize is the tile a width x height picture becomes (O4, PRD F10): 320 px
-// wide, and as tall as the picture's aspect ratio makes it, rounded to the
-// nearest even number of rows. A picture no wider than 320 px is never upscaled;
-// its tile is the picture's own size.
+// TileSize is the tile a width x height picture of sarWidth:sarHeight samples
+// becomes (O4, PRD F10): 320 px wide, and as tall as the picture's display
+// aspect ratio makes it, rounded to the nearest even number of rows. The display
+// width is width·sarWidth/sarHeight, so an anamorphic source's tile is drawn
+// unsquashed: 720x576 at 16:11 and 720x480 at 40:33 are 320x176, and 1440x1080
+// at 4:3 is 320x180 (#1160).
 //
-// It takes the picture's display size, which is what both decoders hand back:
-// hi264 builds its frame from the cropped size mp4ff reads off the sequence
-// parameter set, and hi265 crops to the conformance window. So a 1080p channel's
-// tile is 320x180, and a renderer that derives the tile height from the same
-// sequence parameter set gets the same number. A coded picture with no crop, such
-// as 1920x1088, is a different aspect and a different tile (320x182).
+// A tile is never upscaled (F10): its width is the least of 320, the picture's
+// width and its display width, and its height follows the display aspect at that
+// width (decision on #1160, 2026-10-19). So below 320 px wide samples shorten
+// the tile rather than widen it (240x180 at 4:3 is 240x135), tall ones narrow it
+// to the display width, and both round to the nearest pixel. A square-sampled
+// picture no wider than 320 px is its own size.
 //
-// The height is never below two rows, the smallest even height there is, so a
-// sliver of a picture still has a tile.
-func TileSize(width, height int) (int, int) {
-	if width <= tileWidth {
-		return width, height
+// It takes the cropped size, which is what both decoders hand back: hi264 builds
+// its frame from the cropped size mp4ff reads off the sequence parameter set, and
+// hi265 crops to the conformance window. So a 1080p channel's tile is 320x180,
+// and a renderer that derives the tile from the same sequence parameter set
+// (paramsets.VideoDimensions and paramsets.SampleAspectRatio) gets the same
+// number. A coded picture with no crop, such as 1920x1088, is a different aspect
+// and a different tile (320x182).
+//
+// The sample aspect ratio is positive, 1:1 for square samples, as
+// paramsets.SampleAspectRatio reports it. A 320-wide tile is never below two
+// rows, the smallest even height there is, so a sliver of a picture still has a
+// tile.
+func TileSize(width, height, sarWidth, sarHeight int) (int, int) {
+	switch {
+	case width >= tileWidth && width*sarWidth > tileWidth*sarHeight:
+		// height*tileWidth/displayWidth to the nearest multiple of two, halves
+		// rounding up, kept as one fraction so nothing rounds before the last step.
+		rows := 2 * ((height*tileWidth*sarHeight + width*sarWidth) / (2 * width * sarWidth))
+		return tileWidth, max(rows, 2)
+	case sarWidth >= sarHeight:
+		// The display is at least as wide as the picture: the picture's width,
+		// and height·sarHeight/sarWidth rows to the nearest one.
+		return width, max((2*height*sarHeight+sarWidth)/(2*sarWidth), 1)
+	default:
+		// The display is narrower: the display width to the nearest pixel.
+		return max((2*width*sarWidth+sarHeight)/(2*sarHeight), 1), height
 	}
-	// height*tileWidth/width to the nearest multiple of two, halves rounding up.
-	rows := 2 * ((height*tileWidth + width) / (2 * width))
-	return tileWidth, max(rows, 2)
 }
 
-// Tile scales a decoded picture down to its TileSize.
-func Tile(picture *image.NRGBA) *image.NRGBA {
+// Tile scales a decoded picture to a width x height tile, the TileSize of its
+// track. The size is the caller's because the picture alone does not carry its
+// sample aspect ratio.
+func Tile(picture *image.NRGBA, width, height int) *image.NRGBA {
 	bounds := picture.Bounds()
-	width, height := TileSize(bounds.Dx(), bounds.Dy())
 	if width == bounds.Dx() && height == bounds.Dy() {
 		return picture
 	}

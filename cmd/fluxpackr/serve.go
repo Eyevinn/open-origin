@@ -256,6 +256,9 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 			Live: true,
 			// Read as each Interval opens, so an edit applies from the next one.
 			PeriodPolicy: channelPeriodPolicy(configs),
+			// The origin's own lookup, so a thumbnail stage floors a jump at
+			// the window the image playlists list across (#1142).
+			LiveWindow: channelWindow(configs),
 		}),
 		// Beside the stages and from the same package, so what /api/streams
 		// says a channel is ingesting is what that channel's own sources say
@@ -1662,7 +1665,7 @@ func windowFit(running config.NodeConfig) func(*config.Config) []config.FieldErr
 // not stop the channel — Decision 14 makes sure of that. What it does is refuse
 // packs, so the positions in them stop being reachable once the hot tail passes
 // them *while the manifest still advertises them*: bare 404s inside the window,
-// which is exactly the defect the produced-through watermark exists to prevent,
+// which is exactly the defect the packaged-through watermark exists to prevent,
 // arriving by a different road. Measured on a live channel with a quota at 20%
 // of the projected window: 30 of 59 advertised positions 404, in steady state,
 // with every signal green and fluxpackr_spill_packs_refused_total the only
@@ -1818,21 +1821,29 @@ func cmafIngestHandler(
 		return nil, nil
 	}
 
-	auth := ingest.CMAFIngestAuth{Mode: door.Auth.Mode}
 	credential, err := cmafIngestCredential(listeners)
 	if err != nil {
 		return nil, err
 	}
-	auth.Credential = credential
+	return ingest.NewCMAFIngestDoor(cmafIngestOptions(door, credential, burst, clock, health, logger))
+}
 
-	return ingest.NewCMAFIngestDoor(ingest.CMAFIngestOptions{
-		Auth:              auth,
+// cmafIngestOptions is what cmafIngestHandler builds its door with: the
+// document's half of it copied off door, beside the node's. It does nothing but
+// copy, so a test can read what a document reaches the door as, which the door
+// itself does not say (#1166).
+func cmafIngestOptions(
+	door *config.CMAFIngestListenerConfig, credential []byte, burst *ingest.Burst, clock timing.Clock,
+	health *monitor.Health, logger *slog.Logger,
+) ingest.CMAFIngestOptions {
+	return ingest.CMAFIngestOptions{
+		Auth:              ingest.CMAFIngestAuth{Mode: door.Auth.Mode, Credential: credential},
 		Limits:            doorLimits(door.Limits, burst),
 		Clock:             clock,
 		Report:            health,
 		Logger:            logger,
 		SourceIdleTimeout: door.SourceIdleTimeout.Duration(),
-	})
+	}
 }
 
 // cmafIngestCredential resolves the CMAF-Ingest door's credential, or returns
@@ -1903,7 +1914,24 @@ func srtDoor(
 		return nil, nil, err
 	}
 
-	door, err := ingest.NewSRTDoor(ingest.SRTDoorOptions{
+	door, err := ingest.NewSRTDoor(srtDoorOptions(configs, declared, passphrase, clock, health, logger))
+	if err != nil {
+		return nil, nil, err
+	}
+	keyring := &srtKeyring{door: door, bound: &declared.ListenerConfig}
+	keyring.install(passphrases)
+	return door, keyring, nil
+}
+
+// srtDoorOptions is what srtDoor binds its door with: the document's half of
+// it copied off declared, beside the node's. It does nothing but copy, so a test
+// can read what a document reaches the door as, which the door itself says only
+// for Latency (#1166).
+func srtDoorOptions(
+	configs *config.Store, declared *config.SRTListenerConfig, passphrase []byte, clock timing.Clock,
+	health *monitor.Health, logger *slog.Logger,
+) ingest.SRTDoorOptions {
+	return ingest.SRTDoorOptions{
 		Host:       declared.Host,
 		Port:       declared.Port,
 		Limits:     doorLimits(declared.Limits, nil),
@@ -1928,13 +1956,7 @@ func srtDoor(
 		// start was given, so a SIGHUP that adds a channel stops this door
 		// refusing its encoder as an unknown channel.
 		Declares: srtRouteDeclaration(configs),
-	})
-	if err != nil {
-		return nil, nil, err
 	}
-	keyring := &srtKeyring{door: door, bound: &declared.ListenerConfig}
-	keyring.install(passphrases)
-	return door, keyring, nil
 }
 
 // srtPassphrases resolves every SRT input's own pre-shared key, keyed by the
@@ -2556,31 +2578,42 @@ func ertmpAccept(
 	keyring := &ertmpKeyring{}
 	keyring.install(keys)
 
-	accept, err := ingest.NewERTMPDoor(ingest.ERTMPDoorOptions{
+	accept, err := ingest.NewERTMPDoor(ertmpDoorOptions(cfg.Listeners.RTMP, keyring, clock, health, logger))
+	if err != nil {
+		return nil, nil, err
+	}
+	return accept, keyring, nil
+}
+
+// ertmpDoorOptions is what ertmpAccept binds its door with: the document's half
+// of it copied off declared, beside the node's. It does nothing but copy, so a
+// test can read what a document reaches the door as, which a bare
+// output.AcceptLoop cannot say (#1166).
+func ertmpDoorOptions(
+	declared *config.RTMPListenerConfig, keyring *ertmpKeyring, clock timing.Clock, health *monitor.Health,
+	logger *slog.Logger,
+) ingest.ERTMPDoorOptions {
+	return ingest.ERTMPDoorOptions{
 		Keys:   keyring.current,
-		Limits: doorLimits(cfg.Listeners.RTMP.Limits, nil),
+		Limits: doorLimits(declared.Limits, nil),
 		// The door's patience with an admitted publisher that has stopped
 		// sending (#236). It is read at bind and not per publish, like the
 		// bounds beside it: a deadline already armed on a live connection is
 		// not something a SIGHUP can move, so re-reading it would leave the
 		// document and the connections disagreeing.
-		IdleTimeout: cfg.Listeners.RTMP.IdleTimeout.Duration(),
+		IdleTimeout: declared.IdleTimeout.Duration(),
 		// The door's other two connection deadlines, read at bind for the same
 		// reason (#285). readTimeout is not here: idleTimeout is this door's read
 		// deadline, so the loader refuses a second one.
-		ReadHeaderTimeout: cfg.Listeners.RTMP.ReadHeaderTimeout.Duration(),
-		WriteTimeout:      cfg.Listeners.RTMP.WriteTimeout.Duration(),
+		ReadHeaderTimeout: declared.ReadHeaderTimeout.Duration(),
+		WriteTimeout:      declared.WriteTimeout.Duration(),
 		Clock:             clock,
 		// *monitor.Health satisfies ingest.DoorReporter directly, which is the
 		// same satisfaction srtDoor takes and is asserted the same way at the
 		// foot of this file.
 		Report: health,
 		Logger: logger,
-	})
-	if err != nil {
-		return nil, nil, err
 	}
-	return accept, keyring, nil
 }
 
 // ertmpKeyring is the eRTMP door's routing pairs for the generation this node

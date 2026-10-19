@@ -56,7 +56,7 @@ func TestEveryHTTPListenerServesWithTheDocumentsFourTimeouts(t *testing.T) {
 listeners: {
 	public: {readHeaderTimeout: "1s", readTimeout: "2s", writeTimeout: "3s", idleTimeout: "4s"}
 	control: {readHeaderTimeout: "5s", readTimeout: "6s", writeTimeout: "7s", idleTimeout: "8s"}
-	cmafIngest: {host: "127.0.0.1", port: 8090, readHeaderTimeout: "9s", readTimeout: "10s", writeTimeout: "11s", idleTimeout: "12s"}
+	cmafIngest: {host: "127.0.0.1", port: 8090, readHeaderTimeout: "9s", readTimeout: "10s", writeTimeout: "11s", idleTimeout: "12s", sourceIdleTimeout: "0s"}
 }
 `)))
 	if err != nil {

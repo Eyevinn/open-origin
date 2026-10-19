@@ -178,7 +178,10 @@ func (d *tileDecoder) position(ctx context.Context, position Position) (decodedT
 	picture, decodeErr := d.decoder.Image(ctx, &preview.IDR{Codec: api.CodecAVC, Records: records, Payload: samples[0].Data})
 	result := decodedTile{err: decodeErr, samples: count}
 	if decodeErr == nil {
-		result.tile = preview.Tile(picture)
+		// The lane's feed is square-sampled, so the picture alone sizes its tile.
+		bounds := picture.Bounds()
+		width, height := preview.TileSize(bounds.Dx(), bounds.Dy(), 1, 1)
+		result.tile = preview.Tile(picture, width, height)
 	}
 	d.tiles[position.Number] = result
 	return result, nil

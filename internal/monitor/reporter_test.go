@@ -530,6 +530,25 @@ func TestChannelStateTimeUsesTheInjectedClockAndResetsOnTransition(t *testing.T)
 	}
 }
 
+// TestChannelStateTimeKeepsClimbingWhenTheSameStateIsReportedAgain is A4's
+// clock under a re-announce (#1167 C3): presence.announce() re-reports the
+// current state at every generation open (internal/channel/generation.go), so a
+// Configuration opened during a filler span reports FILLER again. Only a change
+// may restart channel_state_time_seconds, or A4 never reaches its hour.
+func TestChannelStateTimeKeepsClimbingWhenTheSameStateIsReportedAgain(t *testing.T) {
+	clock := timing.NewScriptedClock(healthEpoch)
+	health := NewHealth(clock)
+	reporter := health.Channel("ch-a")
+
+	reporter.State(ChannelFiller)
+	clock.Advance(2 * time.Second)
+	reporter.State(ChannelFiller)
+	clock.Advance(3 * time.Second)
+	if got := labelledGauge(t, health, "fluxpackr_channel_state_time_seconds", `state="FILLER"`); got != 5 {
+		t.Fatalf("FILLER time after a re-announce = %v, want 5: the repeat restarted the clock", got)
+	}
+}
+
 func labelledGauge(t *testing.T, health *Health, name, label string) float64 {
 	t.Helper()
 	for line := range strings.SplitSeq(scrape(t, health), "\n") {

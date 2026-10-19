@@ -122,6 +122,17 @@ type packError struct {
 func (e *packError) Error() string { return fmt.Sprintf("store: pack %s: %v", e.path, e.err) }
 func (e *packError) Unwrap() error { return e.err }
 
+// dirError is a read of a track's directory that failed, carrying the directory
+// so the one WARN Memory.Read writes for it names the directory and not a pack
+// that may not exist. Its text is the wrapped error's, unchanged.
+type dirError struct {
+	dir string
+	err error
+}
+
+func (e *dirError) Error() string { return e.err.Error() }
+func (e *dirError) Unwrap() error { return e.err }
+
 // SpillOptions are the disk tier's dependencies.
 type SpillOptions struct {
 	// Dir is the node's segdir: the root every pack path is built under. It is
@@ -465,6 +476,13 @@ func segmentFromPack(path string, seg int64) ([]byte, bool, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, false, nil
 		}
+		// A name that does not even stat is not this pack's failure: a file's
+		// own mode never stops a stat, its directory's search permission does
+		// (#1190).
+		if _, statErr := os.Lstat(path); statErr != nil {
+			dir := filepath.Dir(path)
+			return nil, false, &dirError{dir: dir, err: fmt.Errorf("store: searching %s for %s: %w", dir, filepath.Base(path), err)}
+		}
 		return nil, false, &packError{path: path, err: fmt.Errorf("opening: %w", err)}
 	}
 	defer file.Close() //nolint:errcheck // a read-only handle has nothing to report on close
@@ -730,7 +748,7 @@ func (s *Spill) release(track api.TrackRef) {
 // the thing it describes is: a partition this tier has stopped being able to
 // serve does not come back, and a floor that regressed would re-advertise
 // positions a client has already been told are gone — the same argument the
-// produced-through watermark makes for never regressing, at the other end of
+// packaged-through watermark makes for never regressing, at the other end of
 // the window.
 func (s *Spill) raiseContiguousLocked(key trackKey, partition int64) {
 	if partition > s.contiguous[key] {
@@ -1140,7 +1158,7 @@ func besidePacks(dir string, partition int64) ([]string, error) {
 	case errors.Is(err, os.ErrNotExist):
 		return nil, nil
 	case err != nil:
-		return nil, fmt.Errorf("store: reading %s for the packs of partition %d: %w", dir, partition, err)
+		return nil, &dirError{dir: dir, err: fmt.Errorf("store: reading %s for the packs of partition %d: %w", dir, partition, err)}
 	}
 
 	var beside []string

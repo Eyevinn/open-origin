@@ -192,9 +192,10 @@ var burstWiring = []struct {
 }{
 	{"serve", "cmafIngestHandler", 1, boundByServe},
 	{"serve", "resolveGeneration", 2, boundByServe},
-	{"cmafIngestHandler", "doorLimits", 1, burstParameter},
-	{"srtDoor", "doorLimits", 1, oneSecond},
-	{"ertmpAccept", "doorLimits", 1, oneSecond},
+	{"cmafIngestHandler", "cmafIngestOptions", 2, burstParameter},
+	{"cmafIngestOptions", "doorLimits", 1, burstParameter},
+	{"srtDoorOptions", "doorLimits", 1, oneSecond},
+	{"ertmpDoorOptions", "doorLimits", 1, oneSecond},
 }
 
 // burstBinding is what a wire's argument must be.
@@ -353,16 +354,17 @@ import "github.com/Eyevinn/fluxpackr/internal/ingest"
 
 func serve() {
 	burst := ingest.NewBurst(ingestBurst())
-	srtDoor()
-	ertmpAccept()
+	srtDoorOptions()
+	ertmpDoorOptions()
 	resolve := resolveGeneration(nil, nil, burst)
 	_ = resolve
 	cmafIngestHandler(nil, burst)
 }
 
-func cmafIngestHandler(listeners any, burst *ingest.Burst) { doorLimits(listeners, burst) }
-func srtDoor() { doorLimits(nil, nil) }
-func ertmpAccept() { doorLimits(nil, nil) }
+func cmafIngestHandler(listeners any, burst *ingest.Burst) { cmafIngestOptions(listeners, nil, burst) }
+func cmafIngestOptions(door, credential any, burst *ingest.Burst) { doorLimits(door, burst) }
+func srtDoorOptions() { doorLimits(nil, nil) }
+func ertmpDoorOptions() { doorLimits(nil, nil) }
 func doorLimits(limits any, burst *ingest.Burst) {}
 func resolveGeneration(srt, rtmp any, burst *ingest.Burst) func() { return nil }
 func ingestBurst() int { return 0 }
@@ -396,9 +398,9 @@ func TestTheBurstWiringCheckNamesTheCallItFailsOn(t *testing.T) {
 		},
 		{
 			name: "a streaming door handed a burst",
-			from: "func srtDoor() { doorLimits(nil, nil) }",
-			to:   "func srtDoor() { var burst *ingest.Burst; doorLimits(nil, burst) }",
-			want: "srtDoor calls doorLimits with burst as argument 2, want nil",
+			from: "func srtDoorOptions() { doorLimits(nil, nil) }",
+			to:   "func srtDoorOptions() { var burst *ingest.Burst; doorLimits(nil, burst) }",
+			want: "srtDoorOptions calls doorLimits with burst as argument 2, want nil",
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -1,8 +1,7 @@
 // Package packager owns the production of Conditioned CMAF: init segments with
 // their codec descriptors, chunked media segments as one moof plus mdat per
-// chunk, per-sample durations and sizes and composition offsets, the grouping of
-// pre-encoded renditions into one multi-track fragment, and the colour and HDR
-// boxes a stream's metadata requires (PKG-1, PKG-2, PKG-7, PKG-9, PKG-11,
+// chunk, per-sample durations and sizes and composition offsets, and the colour and HDR boxes a
+// stream's metadata requires (PKG-1, PKG-2, PKG-7, PKG-9, PKG-11,
 // PKG-13). It writes no emsg or sidx box: PKG-11 is not built. Each media
 // segment opens with one prft, after its styp and before its first moof, pairing
 // media_time = tfdt with NTP = availabilityStartTime + tfdt: a function of the

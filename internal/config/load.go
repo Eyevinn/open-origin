@@ -178,7 +178,7 @@ func Load(sources ...Source) (*Config, error) {
 		return nil, err
 	}
 
-	unified := schema.Unify(document)
+	unified := schema.Unify(thumbnailWindows(schema, document))
 	if err := unified.Validate(cue.Concrete(true)); err != nil {
 		return nil, validationError(selectBranches(schema, document, err))
 	}
@@ -1278,6 +1278,18 @@ func checkIngestDoors(l ListenersConfig, unkeyedSRT []string) []FieldError {
 			})
 		}
 
+		// A request has one read deadline and sourceIdleTimeout re-arms it on
+		// every read (#1152), so a second value on it would be replaced on the
+		// first byte, and the request would not end where readTimeout says.
+		if door.ReadTimeout != 0 && door.SourceIdleTimeout > 0 {
+			out = append(out, FieldError{
+				Path: "listeners.cmafIngest.readTimeout",
+				Msg: fmt.Sprintf(`is %s, but while sourceIdleTimeout is set this door's read `+
+					`deadline is sourceIdleTimeout: set that, and leave this at "0s"`,
+					door.ReadTimeout),
+			})
+		}
+
 		// A source's tracks are one request each, and those whose first
 		// requests arrive together are each charged an attempt, so a bound of 1
 		// admits the first track of every source and refuses the rest (#514).
@@ -1613,8 +1625,24 @@ func checkChannels(cfg *Config) error {
 						channel.SegmentDuration, timing.DeadlineGraceSegments),
 				})
 			}
+			// A thumbnails channel's image playlist lists whole sheets of the
+			// window (#1018), so its window takes the same bound on the sheet
+			// grid (#1162); unset, thumbnailWindows wrote that minimum already.
+			sheets := timing.MinimumThumbnailWindow(d)
 			if time.Duration(channel.Window) < least {
 				short("window", "the window", channel.Window)
+			} else if channel.Thumbnails && time.Duration(channel.Window) < sheets {
+				out.Fields = append(out.Fields, FieldError{
+					Path: prefix + "window",
+					Msg: fmt.Sprintf("must be at least %s with thumbnails on, got %s: the image playlist "+
+						"must not be left shorter than three target durations (RFC 8216 §6.2.2), its "+
+						"target being a thumbnail sheet's span rounded to the second, and it lists whole "+
+						"sheets of the window, so at every instant the window must hold the %s of whole "+
+						"sheets that span them, plus the %d segments the newest sheet may trail the "+
+						"clock by while the packager waits for it; unset, window is this minimum",
+						sheets, channel.Window, sheets-time.Duration(timing.DeadlineGraceSegments)*d,
+						timing.DeadlineGraceSegments),
+				})
 			}
 			if hls := time.Duration(channel.HLSWindow); hls > 0 && hls < least {
 				short("hlsWindow", "hlsWindow", channel.HLSWindow)
@@ -2470,6 +2498,40 @@ func checkTransportsDeclared(document cue.Value) error {
 		return nil
 	}
 	return out
+}
+
+// thumbnailWindows writes window on every channel and template that turns
+// thumbnails on and leaves window unwritten: timing.MinimumThumbnailWindow of its
+// segmentDuration, the least window whose image playlist lists three target
+// durations, in place of the schema's "60s", which checkChannels would refuse
+// (#1162, decided 2026-10-19). A written window is kept, and refused there when
+// it is below the minimum.
+//
+// It reads the document before the schema is unified with it, for the reason
+// checkListenerLatencies reads presence: once unified, the default and a written
+// "60s" are the same value. thumbnails and segmentDuration are read unified, so
+// their own defaults count; one that does not decode leaves window alone, for
+// validation to report.
+func thumbnailWindows(schema, document cue.Value) cue.Value {
+	defaulted := schema.Unify(document)
+	for _, kind := range []string{"templates", "channels"} {
+		entries, _ := document.LookupPath(cue.ParsePath(kind)).Fields()
+		for entries.Next() {
+			at := cue.MakePath(cue.Str(kind), cue.Str(entries.Selector().Unquoted()))
+			window := cue.MakePath(append(at.Selectors(), cue.Str("window"))...)
+			if document.LookupPath(window).Exists() {
+				continue
+			}
+			on, _ := defaulted.LookupPath(at).LookupPath(cue.ParsePath("thumbnails")).Bool()
+			written, _ := defaulted.LookupPath(at).LookupPath(cue.ParsePath("segmentDuration")).String()
+			d, err := time.ParseDuration(written)
+			if !on || err != nil || d <= 0 {
+				continue
+			}
+			document = document.FillPath(window, timing.MinimumThumbnailWindow(d).String())
+		}
+	}
+	return document
 }
 
 // checkListenerLatencies refuses a latency written on a listener-mode SRT input

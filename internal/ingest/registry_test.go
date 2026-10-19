@@ -20,7 +20,7 @@ import (
 //
 // One name per landed reader, and that one line is the only shared thing a
 // transport's arrival touches: udp.go and rtp.go registered the first two,
-// srt.go the third, ertmp.go the fourth. CMAF-Ingest is the one still to come.
+// srt.go the third, ertmp.go the fourth, cmafingest.go the fifth.
 func TestThisBuildImplementsTheTransportsWhoseReadersHaveLanded(t *testing.T) {
 	want := []string{TransportCMAFIngest, TransportERTMP, TransportRTP, TransportSRT, TransportUDP}
 	if got := ImplementedTransports(); !slices.Equal(got, want) {

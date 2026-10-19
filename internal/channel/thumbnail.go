@@ -42,10 +42,12 @@ import (
 // (generation.derived) does not reach it.
 
 // TileDecoder decodes one access unit to a picture under MON-4's boundary:
-// *preview.Decoder's Image. It is an interface so that a test can hold the
-// permit, as a decoder stuck on a hostile IDR would.
+// *preview.Decoder's Image, and Admits, its budget's refusal of a picture size.
+// It is an interface so that a test can hold the permit, as a decoder stuck on
+// a hostile IDR would.
 type TileDecoder interface {
 	Image(ctx context.Context, idr *preview.IDR) (*image.NRGBA, error)
+	Admits(width, height int) error
 }
 
 // sheetWriter is the half of output.Writer a sheet is written through.
@@ -81,7 +83,9 @@ var thumbnailFailureReasons = []string{
 //
 // A channel whose tile track is not one the decoder reads (AV1 has no
 // in-process decoder, ADR-0014) opens with no image track and stays LIVE; that
-// is said once per Configuration, here (#480, #481).
+// is said once per Configuration, here (#480, #481). So does one whose tile
+// track's picture the decode budget refuses, since every tile would be blank
+// and the sheet is sized by that picture alone (#1158).
 func (s *Sink) thumbnailInit(observed observation) (output.Init, *thumbnails) {
 	if s.options.Thumbnails == nil {
 		return output.Init{}, nil
@@ -96,6 +100,10 @@ func (s *Sink) thumbnailInit(observed observation) (output.Init, *thumbnails) {
 	tile := s.smallestVideo(observed.sets)
 	sets := observed.sets[tile]
 	width, height, err := paramsets.VideoDimensions(sets)
+	var sarWidth, sarHeight int
+	if err == nil {
+		sarWidth, sarHeight, err = paramsets.SampleAspectRatio(sets)
+	}
 	if tile == "" || err != nil {
 		if log := s.channelLog(); log != nil {
 			log.Warn("thumbnails are declared, but no AVC or HEVC video track opened to take tiles from, " +
@@ -103,15 +111,35 @@ func (s *Sink) thumbnailInit(observed observation) (output.Init, *thumbnails) {
 		}
 		return output.Init{}, nil
 	}
-	t := newThumbnails(tile, observed.grid.Config(), width, height, s.options.Thumbnails, s.options.Report,
-		s.channelLog())
+	if err := s.options.Thumbnails.Admits(width, height); err != nil {
+		if log := s.channelLog(); log != nil {
+			log.Warn("thumbnails are declared, but the decode budget refuses the tile track's picture, "+
+				"so this Configuration has no image track", "track", tile, "width", width, "height", height,
+				"error", err)
+		}
+		return output.Init{}, nil
+	}
+	tileWidth, tileHeight := preview.TileSize(width, height, sarWidth, sarHeight)
+	t := newThumbnails(tile, observed.grid.Config(), tileWidth, tileHeight, s.options.Thumbnails,
+		s.options.Report, s.channelLog())
 	d := timing.SegmentDuration(t.grid)
-	t.window = int64((s.options.Window + d - 1) / d)
+	built, live, channel := s.options.Window, s.options.LiveWindow, s.options.Channel
+	t.window = func() int64 {
+		window := built
+		if live != nil {
+			// A channel the snapshot no longer holds reads 0: it is being
+			// removed, lists nothing, and keeps the window it was built with.
+			if w := live(channel); w > 0 {
+				window = w
+			}
+		}
+		return int64((window + d - 1) / d)
+	}
 	return output.Init{Ref: api.InitRef{Track: t.track, Version: firstInitVersion, ParamSets: sets}}, t
 }
 
 // newThumbnails is the stage for tile's image track, not yet started; its tiles
-// are TileSize of a width x height picture.
+// are width x height, the TileSize of the tile track's picture.
 func newThumbnails(tile api.TrackID, grid api.GridConfig, width, height int, decoder TileDecoder,
 	report monitor.Reporter, log *slog.Logger) *thumbnails {
 
@@ -124,8 +152,8 @@ func newThumbnails(tile api.TrackID, grid api.GridConfig, width, height int, dec
 		queue: make(chan tileJob, timing.SheetSpan(grid)),
 		last:  -1,
 		done:  make(chan struct{}),
+		width: width, height: height,
 	}
-	t.width, t.height = preview.TileSize(width, height)
 	return t
 }
 
@@ -136,8 +164,9 @@ type thumbnails struct {
 	width, height int
 
 	// window is the live window in grid positions, below which no sheet is
-	// written, or 0 for none declared.
-	window int64
+	// written, or 0 for none declared. It is read per use, since window is a
+	// live field the renderers read per request (#1142); nil declares none.
+	window func() int64
 
 	decoder TileDecoder
 	writer  sheetWriter
@@ -240,7 +269,11 @@ func (t *thumbnails) close() {
 // window still holds at position, dropping its tiles, when the window has
 // passed it: no document lists a sheet below the window (review-995 N4).
 func (t *thumbnails) raiseToWindow(position int64) {
-	if floor := timing.SheetFrom(t.grid, position-t.window); t.window > 0 && floor > t.next {
+	if t.window == nil {
+		return
+	}
+	window := t.window()
+	if floor := timing.SheetFrom(t.grid, position-window); window > 0 && floor > t.next {
 		t.next, t.tiles = floor, [preview.SheetTiles]*image.NRGBA{}
 	}
 }
@@ -284,7 +317,7 @@ func (t *thumbnails) handle(ctx context.Context, job tileJob) {
 		t.flush()
 	}
 	if job.idr != nil && job.position/span == t.next {
-		t.tiles[job.position%span/k] = t.decode(ctx, job.idr)
+		t.tiles[job.position%span/k] = t.decode(ctx, job)
 	}
 	if t.key(t.next) == job.position && ctx.Err() == nil {
 		t.flush()
@@ -296,18 +329,23 @@ func (t *thumbnails) key(sheet int64) int64 {
 	return timing.SheetPosition(t.grid, sheet)
 }
 
-// decode is one tile, or nil for a blank one, counted by the failure's reason.
-// A stop is not a failure.
-func (t *thumbnails) decode(ctx context.Context, idr *preview.IDR) *image.NRGBA {
-	picture, err := t.decoder.Image(ctx, idr)
+// decode is job's tile, or nil for a blank one, counted by the failure's reason.
+// A recovered panic is also logged, once: the stage asks once per position and
+// Image caches nothing (#1139). A stop is not a failure.
+func (t *thumbnails) decode(ctx context.Context, job tileJob) *image.NRGBA {
+	picture, err := t.decoder.Image(ctx, job.idr)
 	if err == nil {
-		return preview.Tile(picture)
+		return preview.Tile(picture, t.width, t.height)
 	}
 	if ctx.Err() == nil {
 		reason := preview.ReasonDecode
 		var failure *preview.Failure
 		if errors.As(err, &failure) {
 			reason = failure.Reason
+		}
+		if reason == preview.ReasonPanic && t.log != nil {
+			t.log.Error("the thumbnail decoder panicked", "codec", string(job.idr.Codec),
+				"position", job.position, "error", failure.Detail)
 		}
 		t.failed(string(reason))
 	}

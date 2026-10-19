@@ -97,9 +97,6 @@ type WriterOptions struct {
 	// Anchor is the opening Interval's PTS-to-grid map.
 	Anchor api.TimingAnchor
 
-	// Window is the live window the manifests advertise.
-	Window time.Duration
-
 	// PeriodPolicy resolves the channel's periodPolicy as each Interval opens,
 	// and the writer records the answer on that Interval's api.IntervalOpened:
 	// the DASH renderer reads the policy off the log (ARC-3), so an Interval
@@ -186,7 +183,6 @@ type Writer struct {
 	configID api.ConfigID
 	clk      timing.Clock
 	grid     api.GridConfig
-	window   time.Duration
 	policy   func(api.ChannelID) string
 
 	segments    api.SegmentWriteSession
@@ -318,7 +314,6 @@ func NewWriter(ctx context.Context, o WriterOptions) (*Writer, error) {
 		configID:    o.ConfigID,
 		clk:         o.Clock,
 		grid:        o.Grid,
-		window:      o.Window,
 		policy:      o.PeriodPolicy,
 		segments:    segments,
 		events:      events,

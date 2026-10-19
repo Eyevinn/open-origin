@@ -139,7 +139,7 @@ Every `for:` duration and every absolute threshold in this document is written a
 | Segment duration `d` | 2 s | `channel.segmentDuration`, schema default |
 | Loss timeout | 4 s = 2·`d` | `filler.lossTimeout`, derived from the grid |
 | Hysteresis | 5 s | `filler.hysteresis`, schema default |
-| Live window | 60 s | `channel.window`, schema default |
+| Live window | 60 s; 94 s with `thumbnails: true` | `channel.window`, schema default; on a thumbnails channel, the image playlist's minimum on the grid (121.6 s at `d` = 3.2 s; #1162) |
 | Restart storm limit | 5 restarts in 10 m | `node.restart.maxIn` / `node.restart.window` |
 
 Three thresholds are written in seconds and are functions of `d`: A5's 12 s is 6·`d`, and the
@@ -215,8 +215,9 @@ design, and that is the price of not flapping the audience between two sources a
 fault.
 
 **On slate since a reload or a switch-back restart.** A channel restart (a reload or API edit of any
-field but `window`, a `DELETE` then `PUT`, a supervisor restart, or the restart that puts a
-`switchBack: "manual"` channel back on its active) disconnects the encoder on the eRTMP, SRT
+field but the live ones (`window`, `hlsWindow`, `periodPolicy`), a `DELETE` then `PUT`, a
+supervisor restart, or the restart that puts a `switchBack: "manual"` channel back on its active)
+disconnects the encoder on the eRTMP, SRT
 (listener mode) and CMAF-Ingest doors, and the encoder has to reconnect (`docs/user-guide.md` 7, "A
 restart disconnects a door's encoder"). ffmpeg, `gst-launch-1.0` and `tsp` do not reconnect by
 themselves. Nothing in the node's output names the restart as the cause: line the reapply's
@@ -561,9 +562,9 @@ cannot see: section [1](#the-first-increment-trap) argues it.
 **Why 10 and not 0**, when A7 next to it is zero-tolerance. The plausibility clamp is a hostile-input
 guard and it is *supposed* to fire on corrupt packets — refusing one unit and letting the channel
 run is the clamp working, not the channel failing. What is not ordinary is a *run* of them, and a
-run is what the counter shows: when the timing stage refuses a corroborated run it counts every unit
-in it, so a real event — one ladder leg whose encoder restarted alone, its units mapping onto grid
-positions this Configuration has already written — is tens of units, not one. Ten in fifteen minutes
+run is what the counter shows: it counts each unit the clamp, or the pacer's `MaxLead`, refuses, so a
+real event — a burst of corrupt timestamps, tens of units in a row — is tens of units, not one. (A ladder leg whose encoder restarted alone is not this shape: its units are honest, and
+[A26](#a26-media-this-node-could-not-anchor) counts them.) Ten in fifteen minutes
 sits above the single-packet noise floor and below anything that could be called a run, and the rule
 fires on more than ten: on the eleventh.
 
@@ -607,9 +608,11 @@ A track whose own timeline moved is not here either: that has its own counter,
 [A26](#a26-media-this-node-could-not-anchor), and an audio track whose timeline steps is repaired
 rather than counted at all.
 
-**What to do.** Identify the track. A single leg is the common shape, and it means that leg's encoder
-restarted without the others; the leg produces nothing until it re-anchors, which shows as `DEGRADED`
-and as a gap in that rendition's playlist.
+**What to do.** Identify the track. A run here means that track's timestamps are corrupt upstream:
+look at the encoder or the feed's mux, or, on a channel anchored on arrival, for an encoder clock
+running fast enough that the pacer's `MaxLead` refuses its units. A ladder leg whose encoder restarted alone is not counted
+here; its units agree with each other and go to [A26](#a26-media-this-node-could-not-anchor), which
+is where `DEGRADED` and a gap in that rendition's playlist are read.
 
 ---
 
@@ -750,19 +753,29 @@ fluxpackr_time_shift_depth_seconds < 60
 
 `for: 15m`, **ticket**.
 
+**Read the name as the policy, not the servable depth.** The gauge is the retention arithmetic below,
+not a measurement of what can be served; lost servable depth is
+[A11](#a11-spill-tier-refusing-packs)'s. And it has a blind band: the depth is
+`(ceil(W/S)+1)·S` for window `W` and partition size `S` = K·d, so at d = 2 s (S = 10 s) a window of
+41–50 s reads 60 s and one of 51–59 s reads 70 s, and `< 60` never fires for them; at d ≥ 6 s it can
+never fire. A window shorter than a minute is caught only where the arithmetic lands under 60.
+
 **What this series is.** The janitor's own retention arithmetic, per channel: resident partitions
 times the effective partition size, derived from `channel.window` and the grid's segment duration.
 It is **at least** the configured window by construction — the rounding margin `residentPartitions`
 banks, never less — so it states the depth the node is keeping *to*, not the depth it has managed to
 keep.
 
-**Why 60, and what a firing means.** 60 is `channel.window`'s schema default, and this rule is a
-comparison against it. Since the series cannot read below the configured window, the only way it
-goes under 60 is that the window itself is under 60: a reapply that shortened it, or a deployment
-whose window was never a minute. **A deployment that changed `window` must change this number with
-it** — the same limitation as A5's, and for the same reason: there is no series carrying a channel's
-configured window. Read a firing as *the retention policy in force is shorter than the minute this
-document assumes*, not as a measurement of history that went missing.
+**Why 60, and what a firing means.** 60 is `channel.window`'s schema default for a channel without
+`thumbnails: true`, and this rule is a comparison against it. A thumbnails channel's default, and
+its least window, is the image playlist's minimum (94 s at `d` = 2 s, above 60 on every grid;
+#1162), so a firing is never a thumbnails channel's default. Since the series cannot read below the
+configured window, the only way it goes under 60 is that the window itself is under 60: a reapply
+that shortened it, or a deployment whose window was never a minute. **A deployment that changed
+`window` must change this number with it** — the same limitation as A5's, and for the same reason:
+there is no series carrying a channel's configured window. Read a firing as *the retention policy in
+force is shorter than the minute this document assumes*, not as a measurement of history that went
+missing.
 
 **What it does not watch.** Not the bytes: a tier that stops holding what the policy promises does
 not move this gauge at all, because resident partitions go on being computed from `window` whether
@@ -910,7 +923,10 @@ are derived from that one number rather than invented beside it.
 - **−30 s** is half the clamp, on the behind side. A slow encoder clock gets here on its own, and
   walks on to −60 s, where the clamp refuses its units and the stage re-anchors. Other offsets that
   get here: an encoder that started its timeline in the wrong place, or a feed being replayed.
-  `for: 2m`, because at half the clamp the remaining margin is measured in minutes.
+  `for: 2m`, because at half the clamp the remaining margin is measured in minutes. That is the margin
+  to the clamp, not to loss: a slow clock starts losing positions' tails at the packager's `2·d`
+  grace, long before −30 s (11–22 h at 50 ppm; [section 7](#reading-the-clock-series)'s "A slow
+  clock loses positions' tails"), and even the 5 s ticket arrives after that.
 - **Ahead, nothing pages, because the gauge stops at about 30 s.** The gauge is the last unit the
   track *placed*, and on a channel anchored on arrival the pacer refuses a unit whose position leads
   the clock by more than 30 s (`defaultMaxLead`, counted as [A8](#a8-implausible-timestamps)) before
@@ -1156,16 +1172,18 @@ seconds of audio, or ten seconds of video at 25 fps. There is no noise floor to 
 is the event, and five minutes is short enough that the second buffer has not yet been lost by the
 time the ticket is written.
 
-**One shape reaches it, and it is a video track every time: one leg of a pre-encoded ladder whose
-encoder restarted while its siblings did not.** ADR-0012 will not let one leg move the grid under
+**The usual shape is a video track: one leg of a pre-encoded ladder whose encoder restarted while
+its siblings did not.** ADR-0012 will not let one leg move the grid under
 renditions that are still numbering correctly against it, so that leg produces nothing until it
 re-anchors — `DEGRADED` on the channel, a gap in that rendition's playlist, and the filler covering
 it. That is the design working, and the fix is upstream. A track with no random-access point of its
 own — audio, always — does not reach this counter: it is given a map of its own onto the same grid
 whenever its own timeline moves and the channel's does not, with no boundary and no other track
-disturbed. An **audio** track on this series is therefore a finding rather than a diagnosis: the
-two remaining ways to reach it are a unit that carries no arrival stamp and a residue no integer
-rescale between two timescales could clear, and neither should happen on a running channel.
+disturbed. An **audio** track on this series is therefore a finding rather than a diagnosis. It
+is refused only when the per-track map cannot be built: a unit with no arrival stamp, or a channel
+whose timeline is inherited (CMAF-Ingest, where arrival says nothing about position); a track with
+no settled offset of its own or from any video track; a zero shift; or a residue no integer rescale
+between two timescales could clear. None of these should happen on a running channel.
 
 **What to do.** Identify the track from the label. A video track is one ladder leg restarting alone:
 look upstream at that encoder, and expect it to clear when the leg re-anchors. An audio track is a
@@ -1280,15 +1298,23 @@ other three are statements about the *input or the configuration*:
 
 | reason | What it is | Why it is not a rule |
 |---|---|---|
-| `unsupported` | a picture no decoder on this build can reconstruct: no decoder for the codec (AV1 — hiav1 is generator-only and this build runs no avcodec subprocess, ADR-0014) or none at that depth or chroma format (HEVC above eight bits or off 4:2:0; hi265 reconstructs 8-bit 4:2:0 only, ADR-0010). The body of the 422 says which | a **standing, correct** answer per channel; a rule on it would fire forever on a healthy node. The UI says so per channel (`Decoder.Status`), from the first refused decode on |
+| `unsupported` | a picture no decoder on this build can reconstruct: no decoder for the codec (AV1 — hiav1 is generator-only and this build runs no avcodec subprocess, ADR-0014) or none at that depth, chroma format or coding (AVC or HEVC above eight bits or off 4:2:0, or AVC coded MBAFF; hi264 and hi265 reconstruct 8-bit 4:2:0 only, ADR-0010, and hi264 no MBAFF, #1157). The body of the 422 says which | a **standing, correct** answer per channel; a rule on it would fire forever on a healthy node. The UI says so per channel (`Decoder.Status`), from the first refused decode on |
 | `budget` | the decode deadline and the structural ceilings read off the parameter sets before any slice is touched: the pixel ceiling, an access unit declaring more than one picture, an HEVC picture parameter set declaring more tile columns or rows than Annex A allows | refusals rather than faults — a configuration mismatch that is permanent and per channel, or the budget doing its job under load. None is a node-level condition |
-| `decode` | a bitstream the decoder rejected | rises with corruption on the feed, which [A10](#a10-sustained-ingest-loss) already alarms at the edge where it can be acted on |
+| `decode` | a bitstream the decoder rejected | rises with corruption on the feed, which [A10](#a10-sustained-ingest-loss) already alarms at the edge where it can be acted on. It can also rise on every IDR of a clean feed whose coding the parameter sets do not refuse and the decoder still cannot reconstruct; a field-coded (PAFF) AVC picture is the candidate no test has measured (#1157). That is a standing property of the channel, like `unsupported`, not a fault |
 
-**What to do.** An alert carrying a `channel` label is a tile's: nothing logs it, and the bytes and
-what to capture are in the `fluxpackr_thumbnail_failures_total` row of
-[section 7](#7-watched-but-not-alarmed); what follows is the preview's. The panic is in the log at the moment it was recovered, with the reason label and
-the channel. Take the bytes: the access unit that panicked is the newest IDR in that channel's
-preview cell at that instant, and `internal/preview`'s fuzz corpus is where a reduced case belongs
+**What to do.** Find the panic's line in the log: one ERROR line per recovered panic, with the
+`channel`, the `codec` and the recovered value as `error`. A `/preview.jpg` panic is
+`the preview decoder panicked`, written once by the request that ran the decode and not by the
+requests that read its cached answer. A tile's is `the thumbnail decoder panicked`, which adds the
+tile's grid `position`. A decode that panics only after `preview.deadline` has fired was already
+answered and counted as `budget`, so its panic reaches neither this counter nor the log. The same
+holds for a decode that panics after its `/preview.jpg` request was cancelled: its panic is neither
+counted as a failure nor logged, and the tried-mark keeps those bytes from being decoded again. An alert
+carrying a `channel` label is a tile's: the bytes and what to capture are in the
+`fluxpackr_thumbnail_failures_total` row of [section 7](#7-watched-but-not-alarmed); what follows
+is the preview's. Take the bytes: the access unit that panicked is the newest IDR in that channel's
+preview cell just before the line's timestamp (the line is written up to one `preview.deadline`
+after the cell was read), and `internal/preview`'s fuzz corpus is where a reduced case belongs
 once you have one. The preview stays broken for that channel only while those bytes are the newest —
 the tried-mark means they cost exactly one decode, so a recovery needs no intervention and is not
 evidence the defect is gone.
@@ -1305,7 +1331,7 @@ Series that belong on a dashboard and not in a rule, with the reason.
 | `fluxpackr_partition_resident_segments` | A memory graph. With a spill tier it is the hot tail and does not follow `window`, so it has no fixed healthy value. |
 | `fluxpackr_spill_packs_total` | One per partition roll, so it is a cadence, not a condition. Its *absence* of growth is what A11 catches. |
 | `fluxpackr_spill_resident_bytes` | A capacity graph. The condition worth alarming on is the refusal, not the level. |
-| `fluxpackr_spill_read_failures_total{channel,track}` | Reads of a committed spill pack that failed for a reason other than a miss: the pack does not read back, or the volume would not open it. The viewer gets the same 404 as for an evicted position, so this is the only series that tells a failing disk from eviction. It counts a read that errors: a damaged index, a file shorter than its index, a file the volume will not open. It does not see a damaged footer or a lost tail, which answer as an uncounted miss, nor a flipped media byte, which is served as a 200 with wrong bytes. It counts reads, not packs, so its rate follows traffic. Any increase is worth a look and no rate is a threshold yet: none has been measured. The node logs one WARN per such pack, `a spill pack does not read back`, with its `pack` path; check that volume (`dmesg`, SMART) before you tune `window` or `segdirQuota`. |
+| `fluxpackr_spill_read_failures_total{channel,track}` | Reads of a committed spill pack that failed for a reason other than a miss: the pack does not read back, or the volume would not open it. The viewer gets the same 404 as for an evicted position, so this is the only series that tells a failing disk from eviction. It counts a read that errors: a damaged index, a file shorter than its index, a file the volume will not open. It does not see a damaged footer or a lost tail, which answer as an uncounted miss, nor a flipped media byte, which is served as a 200 with wrong bytes. It counts reads, not packs, so its rate follows traffic. Any increase is worth a look and no rate is a threshold yet: none has been measured. The node logs one WARN per such pack, `a spill pack does not read back`, with its `pack` path, or, when the track's directory will not list or search, one WARN per directory, `a spill directory does not read`, with its `dir` path; check that volume (`dmesg`, SMART) before you tune `window` or `segdirQuota`. |
 | `fluxpackr_queue_depth` | Non-zero depth is the buffer doing its job. There is no bound to compare against that is not already expressed as a drop on the same edge. |
 | `fluxpackr_channel_heartbeat_age_seconds` | The source's heartbeat carries no content signal; freshness (A5) is the liveness question, and this would be a second answer to it. |
 | `fluxpackr_segments_produced_total` | A rate, useful beside `segments_filled_total` for "what share of today was slate". The liveness question it could answer is A5's, expressed better. |
@@ -1315,16 +1341,16 @@ Series that belong on a dashboard and not in a rule, with the reason.
 | `fluxpackr_ingest_refusals_total{transport,reason}` | A door reachable from the internet refuses things as its ordinary work, so the count is a dashboard fact and the *reason* is the diagnosis (ING-12). A refusal that takes a channel off air arrives as [A5](#a5-a-track-stopped-producing) or [A2](#a2-one-rendition-on-filler), and the memory and CPU the bounds protect as [A23](#a23-node-nearly-out-of-units). Read the reasons instead — see below. |
 | `fluxpackr_ingest_dial_rejections_total{channel,input,reason}` | An SRT caller's dials that the peer rejected: the other direction from `ingest_refusals_total`, so never sum the two. A peer that keeps rejecting takes the input off air, which arrives as [A5](#a5-a-track-stopped-producing) or [A2](#a2-one-rendition-on-filler); the reason says which side to fix. See [below](#reading-an-srt-callers-rejected-dials). |
 | `fluxpackr_ingest_srt_latency_seconds{channel,input}` | The TSBPD delay an SRT input's latest connection negotiated, in either mode. SRT uses the larger of the two ends' values, so it can be higher than the `latency` you configured; it is a setting, not a health reading. `/api/streams` shows it as the input's `srt_latency_ms`. |
-| `fluxpackr_input_active` | Which leg of a redundant group is carrying the channel (ING-13). A healthy failover is the feature working; the loss that caused it is [A2](#a2-one-rendition-on-filler)'s and [A5](#a5-a-track-stopped-producing)'s, and a switch also moves `fluxpackr_reanchors_total`, which [A18](#a18-re-anchor-churn) bounds. Present only for a channel that declared a standby. Under `switchBack: "manual"`, the default, a channel left on its standby stays there: once the active's encoder is delivering again, restart the channel (`DELETE` then `PUT` it, edit any field but `window`, or restart the node) to put it back on the active. At a channel's start the active gets one `lossTimeout`: a channel started while its active is down comes up on its standby once the standby has delivered for one `lossTimeout` with the active silent, never sooner, and never on a standby that has delivered nothing (#554, #599). |
+| `fluxpackr_input_active` | Which leg of a redundant group is carrying the channel (ING-13). A healthy failover is the feature working; the loss that caused it is [A2](#a2-one-rendition-on-filler)'s and [A5](#a5-a-track-stopped-producing)'s, and a switch also moves `fluxpackr_reanchors_total`, which [A18](#a18-re-anchor-churn) bounds. Present only for a channel that declared a standby. Under `switchBack: "manual"`, the default, a channel left on its standby stays there: once the active's encoder is delivering again, restart the channel (`DELETE` then `PUT` it, edit any field but the live ones (`window`, `hlsWindow`, `periodPolicy`), or restart the node) to put it back on the active. At a channel's start the active gets one `lossTimeout`: a channel started while its active is down comes up on its standby once the standby has delivered for one `lossTimeout` with the active silent, never sooner, and never on a standby that has delivered nothing (#554, #599). |
 | `fluxpackr_preview_decodes_total` | A cadence, not a condition: bounded above by one decode per channel per cadence period by construction, so its value says how many channels have a viewer. Its *absence* of growth is not a fault either. |
 | `fluxpackr_preview_decode_duration_milliseconds` | A capacity graph for the decode budget. The condition worth alarming on is the refusal — `reason="budget"` — not the distribution beneath it. Useful for choosing `preview.deadline`. |
-| `fluxpackr_thumbnail_failures_total{channel,reason}` | Blank tiles in a channel's thumbnail sheets (#481), every reason from zero on a channel with `thumbnails: true`. `budget`, `panic`, `decode` and `unsupported` mean what they mean in [A22](#a22-thumbnail-decoder-panic)'s table, for a tile's decode on the same decoder and permit; `fluxpackr_preview_failures_total` does not count tiles. `budget` is also what contention for the one permit gives a tile: a tile decode waits for the permit inside the same `preview.deadline` that bounds the decode, and one still waiting at the deadline fails as `budget`. `queue` is a tile the stage dropped because its positions arrived faster than it took them, a burst faster than real time or a `preview.deadline` longer than k·d; permit contention does not fill it, since the stage spends at most one deadline on a tile and a tile comes every k·d. `no_idr` is a tile position whose first packaged unit was not a random access point: its head was lost, or the encoder's GOP does not divide the segment, which [A10](#a10-sustained-ingest-loss) and the channel's own refusals already say. A blank tile costs one picture in a scrub bar: its sheet is still written, no media is discarded, and nothing a viewer plays changes, so no rate of it is a condition. A position never packaged, such as a restart's downtime, is blank and counted by nothing (user guide section 5, "Scrub-bar thumbnails"). **What to do when it moves:** `panic` is the fault A22 is about, on a tile's bytes, and A22's rule reads this counter's `panic` child too (#996), so a tile's panic raises A22's ticket for that channel. Nothing logs a tile's panic today: the stage counts it and the decoder recovers it without a log line, so A22's "the panic is in the log" does not hold for a tile. What you can capture is the channel, from the label, and the scrape interval the counter moved in. The bytes are the first sample of a tile position on the tile track: a position that is a multiple of k inside that interval, which the tile track's I-frame track serves on its own as `…/{configID}/{tile}-iframe/{n}.m4s`, with its init `…/{configID}/{tile}-iframe/init-{version}.mp4`, which holds the parameter sets under out-of-band carriage, while the position is in the window. `internal/preview`'s fuzz corpus is where a reduced case belongs. `unsupported` on every tile is a standing answer, a tile track this build cannot decode (A22's table): every sheet is black, and `thumbnails: false` stops the channel paying for it. `budget` climbing on many channels at once is a node with more thumbnail channels than its one decode permit serves, the demand [section 9](#what-a-channel-weighs) prices per channel; on one channel it follows `/preview.jpg` traffic or a slow decode, which `fluxpackr_preview_decode_duration_milliseconds` shows. `queue` is a feed delivering faster than real time, or a `preview.deadline` to shorten below k·d. `no_idr` is the encoder's to fix. |
+| `fluxpackr_thumbnail_failures_total{channel,reason}` | Blank tiles in a channel's thumbnail sheets (#481), every reason from zero on a channel with `thumbnails: true`. A restart that keeps thumbnails keeps the counts, and the family leaves at the restart that turns them off (#1140). `budget`, `panic`, `decode` and `unsupported` mean what they mean in [A22](#a22-thumbnail-decoder-panic)'s table, for a tile's decode on the same decoder and permit; `fluxpackr_preview_failures_total` does not count tiles. `budget` is also what contention for the one permit gives a tile: a tile decode waits for the permit inside the same `preview.deadline` that bounds the decode, and one still waiting at the deadline fails as `budget`. `queue` is a tile the stage dropped because its positions arrived faster than it took them, a burst faster than real time or a `preview.deadline` longer than k·d; permit contention does not fill it, since the stage spends at most one deadline on a tile and a tile comes every k·d. `no_idr` is a tile position whose first packaged unit was not a random access point: its head was lost, or the encoder's GOP does not divide the segment, which [A10](#a10-sustained-ingest-loss) and the channel's own refusals already say. A blank tile costs one picture in a scrub bar: its sheet is still written, no media is discarded, and nothing a viewer plays changes, so no rate of it is a condition. A position never packaged, such as a restart's downtime, is blank and counted by nothing (user guide section 5, "Scrub-bar thumbnails"). **What to do when it moves:** `panic` is the fault A22 is about, on a tile's bytes, and A22's rule reads this counter's `panic` child too (#996), so a tile's panic raises A22's ticket for that channel. The node logs one ERROR line per such tile, `the thumbnail decoder panicked`, with the `channel`, the `codec`, the tile's grid `position` and the recovered value as `error` (A22). The bytes are the first sample of that position on the tile track, which the tile track's I-frame track serves on its own as `…/{configID}/{tile}-iframe/{n}.m4s`, with its init `…/{configID}/{tile}-iframe/init-{version}.mp4`, which holds the parameter sets under out-of-band carriage, while the position is in the window. `internal/preview`'s fuzz corpus is where a reduced case belongs. `unsupported` on every tile is a standing answer, a tile track this build cannot decode (AV1, ten bits, 4:2:2, or MBAFF AVC: A22's table): every sheet is black, and `thumbnails: false` stops the channel paying for it. `budget` climbing on many channels at once is a node with more thumbnail channels than its one decode permit serves, the demand [section 9](#what-a-channel-weighs) prices per channel; on one channel it follows `/preview.jpg` traffic or a slow decode, which `fluxpackr_preview_decode_duration_milliseconds` shows. `queue` is a feed delivering faster than real time, or a `preview.deadline` to shorten below k·d. `no_idr` is the encoder's to fix. |
 | `fluxpackr_tls_renewal_failures_total` | A diagnostic for [A24](#a24-certificate-close-to-expiry), not a condition. certmagic retries, so one failure is a CA that was busy; a sustained one arrives as a certificate nobody replaced, which A24 already pages on. |
 | `fluxpackr_dropped_units_total{edge="timing-reanchor"}` | The cost of a re-anchor that already happened, not a condition of its own (#645): media the anchoring stage discarded because no Interval could place it — what the pacer held ahead of the clock for the anchor it abandoned, units of the anchoring run ahead of its IDR, a closed Interval's tail arriving late, and audio mapping below the new anchor. It moves with `fluxpackr_reanchors_total`, by up to about one GOP of media plus the mux's audio lead each time, one segment on a feed whose GOP is the segment (#918; 0.26 s to 1.19 s of audio at an encoder restart, measured under #176), or with an audio track's own re-map (#233), which that counter does not count. One path measured past one position at a re-anchor, [below](#reading-a-stage-edge-per-track) (#889). A re-anchor that discarded nothing is the ordinary case on a feed delivered at its own pace; a climb without re-anchors to explain it is worth a ticket, and one that never stops is [A28](#a28-media-discarded-continuously)'s. The rule for re-anchors is [A18](#a18-re-anchor-churn). |
 | `fluxpackr_dropped_units_total{edge="timing"}` | What the anchoring stage discarded outside a re-anchor (#658). Three things move it. When a channel's pipeline ends, whether its input closed or a stop, a reload that rebuilds the channel, or the node's shutdown cancelled it, it counts what the stage still held and could not emit: the pacer's media ahead of the clock, any held evidence run, and units waiting for a first anchor that never came. At the first anchor it counts the partial GOP ahead of that IDR. And until the channel's first re-anchor it counts any unit that maps below the first anchor, which is mostly audio the mux delivered ahead of the first IDR at a channel's start, but can be a late unit at any time before that re-anchor. After a re-anchor that last case counts on `timing-reanchor` instead. So it moves at a channel's start, at a stop or reload, and rarely otherwise; a climb while the channel runs with none of these is worth a ticket, which [A28](#a28-media-discarded-continuously) raises when the climb does not stop. |
-| `fluxpackr_dropped_units_total{edge="sink"}` | What the channel's sink discarded (#658): a returning feed's media for a position the fill already wrote — the live-wins rule, at most two positions of media per return from filler, with one path measured past that [below](#reading-a-stage-edge-per-track) (#889) — media below a Configuration's handover, at a boundary whose handover was pushed, or at a channel restart (a reapply of any field but `window`) whose returning feed lands in a position the stopped run already completed, which costs the positions it had completed, one or two (#923), units that arrived past a graceful stop's boundary, units still sent to the sink after its pipeline ended (a stop, a restart, a reload) that it never took (#885), which is less than one position of each track's media because the trunk is paced at the clock, a track's units from a format epoch no init can state until one that can arrives, what the channel held while it waited for every declared track to state its parameter sets when it is refused (`strict`) or its pipeline ends before the first Configuration opens, and, after a `degraded` start, every unit of the track it opened without, until that track's sets arrive (#764). Each moves with the event that explains it: a filler span closing, a `ConfigurationOpened` row, an `IntervalOpened` row, a stop, a corrupt parameter set on the input, a start refusal, or `fluxpackr_track_missing = 1` on the track a degraded start left out, beside which the count climbs at that track's unit rate. A climb with none of them is worth a ticket, which [A28](#a28-media-discarded-continuously) raises when the climb does not stop. |
+| `fluxpackr_dropped_units_total{edge="sink"}` | What the channel's sink discarded (#658): a returning feed's media for a position the fill already wrote — the live-wins rule, at most two positions of media per return from filler, with one path measured past that [below](#reading-a-stage-edge-per-track) (#889) — media below a Configuration's handover, at a boundary whose handover was pushed, or at a channel restart (a reapply of any field but the live ones, `window`, `hlsWindow` and `periodPolicy`) whose returning feed lands in a position the stopped run already completed, which costs the positions it had completed, one or two (#923), units that arrived past a graceful stop's boundary, units still sent to the sink after its pipeline ended (a stop, a restart, a reload) that it never took (#885), which is less than one position of each track's media because the trunk is paced at the clock, a track's units from a format epoch no init can state until one that can arrives, what the channel held while it waited for every declared track to state its parameter sets when it is refused (`strict`) or its pipeline ends before the first Configuration opens, and, after a `degraded` start, every unit of the track it opened without, until that track's sets arrive (#764). Each moves with the event that explains it: a filler span closing, a `ConfigurationOpened` row, an `IntervalOpened` row, a stop, a corrupt parameter set on the input, a start refusal, or `fluxpackr_track_missing = 1` on the track a degraded start left out, beside which the count climbs at that track's unit rate. A climb with none of them is worth a ticket, which [A28](#a28-media-discarded-continuously) raises when the climb does not stop. |
 | `fluxpackr_dropped_units_total{edge="packager"}` | What the packager discarded (#658): the rest of a position cut short at a hole in the input or at a re-anchored IDR (GEN-8), a position whose head was lost, and a unit for a position the deadline backstop had already concluded, which a paced feed returning from a silence can still deliver: the stage held it ahead of a clock the silence stopped (#818). Each is beside a `segment.concealed` row or a missing span on the timeline, and the count is the media that decision cost. At a re-anchor it also counts the new run's media for the position the closed Interval still holds, video and audio: the audio is what decodes behind the old run's last frame there (#264), which at a quick encoder restart is the restarted encoder's first 0.2 to 0.7 s of audio, never presented (#765). It also counts a unit for a position the track has already settled while a later one is open, which the node logs once per position as `packager: refusing a unit for a position already settled` (#869). Two paths measured past one position at a re-anchor, [below](#reading-a-stage-edge-per-track) (#889). It moves with input loss and with re-anchors, so read it beside [A10](#a10-sustained-ingest-loss) and [A18](#a18-re-anchor-churn). |
-| `fluxpackr_dropped_units_total{edge="cmaf-ingest"}` | What a CMAF-Ingest session had taken from the encoder and not handed to the channel when it closed (#658): the units in its buffer, which holds at most 1024; the rest of a batch the branch had already taken out of that buffer and not yet forwarded (#766); and the rest of any fragment a POST was delivering into it. So one stop can count more than 1024: up to a full buffer, plus a batch's unforwarded tail of up to about a buffer more, plus a fragment's remainder. That is the ceiling; at a pipeline end with the node up (a stop, a restart, a reload) what the live lanes hold this edge to is one position of each track's media, because a POST still open on the closed session delivers the encoder's next fragment into it, counted whole (#830), and a fragment is at most a segment. A session closes when its channel stops or restarts, when a restarted channel takes its route over (#556), or when its input is reported lost; the encoder's next POST reaches the successor, which asks for the header (412). On a redundant input it also counts the unit a leg's forwarder held at the cancel, and any the source still delivered before it closed (#887). On a redundant input it also counts, at a switch, what the leg taking over held and does not forward where the channel carried nothing for it: the media from the active's last unit to the switch when the legs' timestamps do not match or their sets differ, a cold start's pre-switch standby media, and a switch-back's video before the returning IDR (#920). It moves with one of those and never on its own. |
+| `fluxpackr_dropped_units_total{edge="cmaf-ingest"}` | What a CMAF-Ingest session had taken from the encoder and not handed to the channel when it closed (#658): the units in its buffer, which holds at most 1024; the rest of a batch the branch had already taken out of that buffer and not yet forwarded (#766); the rest of any fragment a POST was delivering into it; and, with no session close at all, a fragment read after the node began draining, discarded whole (#1147). So one stop can count more than 1024: up to a full buffer, plus a batch's unforwarded tail of up to about a buffer more, plus a fragment's remainder. That is the ceiling; at a pipeline end with the node up (a stop, a restart, a reload) what the live lanes hold this edge to is one position of each track's media, because a POST still open on the closed session delivers the encoder's next fragment into it, counted whole (#830), and a fragment is at most a segment. A session closes when its channel stops or restarts, when a restarted channel takes its route over (#556), or when its input is reported lost; the encoder's next POST reaches the successor, which asks for the header (412). On a redundant input it also counts the unit a leg's forwarder held at the cancel, and any the source still delivered before it closed (#887). On a redundant input it also counts, at a switch, what the leg taking over held and does not forward where the channel carried nothing for it: the media from the active's last unit to the switch when the legs' timestamps do not match or their sets differ, a cold start's pre-switch standby media, and a switch-back's video before the returning IDR (#920). It moves with one of those and never on its own. |
 | `fluxpackr_dropped_units_total{edge="ertmp-ingest"}` | What an Enhanced RTMP publish had handed its branch and the branch had not yet forwarded when the channel stopped, restarted or was rebuilt by a reload (#827): the rest of a batch the cancelled forward abandoned, which is non-empty only when the channel's trunk was not reading at that instant. A read off the publish delivers one access unit, so a stop counts at most one. Counted per track. Not `ingest-demux`, which [A10](#a10-sustained-ingest-loss) pages on, because a stop is not ingest loss. On a redundant input it also counts the unit a leg's forwarder held at the cancel, and any the source still delivered before it closed (#887). On a redundant input it also counts, at a switch, what the leg taking over held and does not forward where the channel carried nothing for it: the media from the active's last unit to the switch when the legs' timestamps do not match or their sets differ, a cold start's pre-switch standby media, and a switch-back's video before the returning IDR (#920). It moves with one of those events and never on its own. |
 | `fluxpackr_dropped_units_total{edge="ts-ingest"}` | The same on the transport-stream doors, UDP, RTP and SRT, which share one demux path (#827): the access units one datagram had demuxed into and the branch had not yet forwarded when the channel stopped, restarted or was rebuilt by a reload, which is non-empty only when the channel's trunk was not reading at that instant. A datagram of seven transport packets completes a unit or two, so a stop counts a few units at most. Counted per track. Not `ingest-demux`, which [A10](#a10-sustained-ingest-loss) pages on, because a stop is not ingest loss. On a redundant input it also counts the unit a leg's forwarder held at the cancel, and any the source still delivered before it closed (#887). On a redundant input it also counts, at a switch, what the leg taking over held and does not forward where the channel carried nothing for it: the media from the active's last unit to the switch when the legs' timestamps do not match or their sets differ, a cold start's pre-switch standby media, and a switch-back's video before the returning IDR (#920). Those per-track series move with one of those events and never on its own. Under `track=""` it also counts, one per datagram, each datagram a UDP or RTP input with `allowSources` receives from an address its list does not name (#826): the door's refusal, which belongs to no track and is not ingest loss, so it is not `ingest-demux` either (#827). That series moves on its own, at the rate a stranger sends to the port. |
 | `fluxpackr_node_clock_slew_ppm` | This host's own clock discipline, and a time daemon doing its job is not a fault: a healthy machine sits in the tens of ppm and steps when it is corrected. It earns its place beside `fluxpackr_ingest_clock_skew_seconds` — the gauge's rate and this one together say whether an encoder is drifting or this node is ([Reading the clock series](#reading-the-clock-series)). |
@@ -1376,6 +1402,18 @@ as a bound:
 
 `fluxpackr_ingest_refusals_total` is labelled by `transport` and `reason`, and the reasons fall into
 three groups that want three different responses.
+
+**The counter counts every refusal; the WARN beside it does not.** The SRT, Enhanced RTMP and
+CMAF-Ingest doors log their refusals, the limiter's included, under one rule (#1153, decision
+ING-Q2): the first refusal of each reason on each declared route is logged, so a second
+misconfigured encoder is named even after a first. A route nothing declares is keyed by the most the
+document does declare of it: one key per declared SRT channel, CMAF-Ingest publishing point or eRTMP
+app, and one for everything else. After that a reason logs at most once a minute, carrying
+`sinceLast` (its refusals since its last line) and `total`, and any line it logs, a first one on a
+new route included, starts its minute again. A port scan is one line a minute, and the counter
+carries the rest. The eRTMP door's `an rtmp
+handshake did not complete` and `an rtmp connection was not accepted` lines follow the same rule
+with no counter behind them, so their `total` is their count.
 
 **The limiter's three bounds** — `connections`, `attempts`, `bytes` — are what an operator set, so a
 count here is the bound doing its job. Every one of them is off until it is configured, so a
@@ -1540,6 +1578,19 @@ deriv(fluxpackr_ingest_clock_skew_seconds[1h]) * 1e6 + on() group_left() fluxpac
   meanwhile (below).
 - **Both are large** → both clocks are moving. This node's is the one you can fix in a minute, and
   fixing it makes the other reading mean something.
+
+**What a wrong or stepped node clock does.** The node assumes this host is NTP-synced (TIME-10).
+Its clock is the grid: a channel's anchor is the wall-clock arrival of a GOP-start IDR snapped to a
+segment boundary (`internal/timing/anchor.go`), and segment N covers wall-clock `[d·N, d·(N+1))`
+(user guide section 1). A host whose clock is wrong therefore publishes segments numbered for the
+wrong time, while a DASH client takes its live edge from the MPD's `UTCTiming`
+(`urn:mpeg:dash:utc:http-iso:2014`, `time.akamai.com`, `internal/dash/number.go`), so the two
+disagree by the host's error: the client asks for numbers this node has not made, or has already
+dropped. A clock stepped after the anchor was set moves arrival time against the anchor by the
+step, which reads as a jump of that size in `fluxpackr_ingest_clock_skew_seconds` with
+`fluxpackr_node_clock_slew_ppm` jumping beside it. Durations, timeouts and restart backoff run on
+the monotonic clock (`internal/timing/clock.go`), so a step fires none of them. Beyond that no
+test pins what a step does to a running channel (TIME-10 is unit-tested only for the split).
 
 The two readings are over different windows that are not aligned, so read them as two lines on a
 graph rather than as one instant's arithmetic; if `fluxpackr_node_clock_slew_ppm` is itself jumping
@@ -2357,6 +2408,12 @@ one segment. A change of the rounded figure, in either direction, also changes
 handover; DASH carries on in a new Period, and `manifest.mpd` implies the gap before the handover
 by `$Number$` and answers it 404, on which dash.js 4.7.4 can stall (a player limit, #788): give
 dash.js `timeline.mpd`. What each document does, and why, is the user guide's section 5 (#538).
+
+**Raise `hlsWindow` in a maintenance window.** A reload applies it with no restart, but a raise makes
+the HLS media and I-frame playlists list up to (new − old) ÷ `segmentDuration` older segments at
+once, as many as the store still holds (the new value counts as at most `window`), and
+`EXT-X-MEDIA-SEQUENCE` moves back by as many. RFC 8216 §6.2.2 does not allow that, and a player may
+stall or reload (#1161). Lowering it is safe. What the row says is the user guide's `hlsWindow` row.
 
 **Size `drainTimeout` for the seal, not only for the exit.** Phase 2 is only longer than a segment
 duration when a channel cannot reach a boundary: a track whose input has died is concluded by the

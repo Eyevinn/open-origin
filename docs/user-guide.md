@@ -28,7 +28,10 @@ That single rule has consequences you will notice as a user:
 There is one demand in exchange: **the encoder must cooperate with the grid.** Every rendition must
 put an IDR frame (a point where a decoder can start) exactly on every segment boundary. In ffmpeg
 terms, at 25 fps with 2-second segments that means `-g 50 -keyint_min 50 -sc_threshold 0`. A feed
-that breaks this contract is refused by name at startup, not silently packaged wrong.
+that breaks this contract is refused by name at startup, not silently packaged wrong. The same
+holds mid-run: an encoder restarted with an IDR cadence that no longer divides the segment duration
+fails the whole channel with the same reason, for good, until the encoder is fixed and the channel
+restarted.
 
 The full vocabulary (Configuration, Interval, filler span, timing anchor…) lives in `CONTEXT.md` at
 the repository root. You do not need it for the quickstart; you will want it before reading logs.
@@ -107,6 +110,11 @@ the repository root. You do not need it for the quickstart; you will want it bef
 
 **Known rough edges you may hit:**
 
+- **A frame-rate change nothing else marks is not noticed.** A source that changes its frame rate
+  is detected when it arrives as a timestamp jump whose resumed run steps at another broadcast rate,
+  or as a parameter-set change. One with neither (the timestamps run on unbroken and no new
+  parameter set arrives) is not detected, and the channel keeps the rate the input declared
+  (DEMUX-10; deferred until a feed is seen doing it).
 - **Give dash.js `timeline.mpd`.** `manifest.mpd` implies every number by its `$Number$` template,
   including a position no track has. Every slow source clock's re-anchor leaves one (about every
   11 h at 50 ppm with 2 s segments). dash.js 4.7.4 asks for that number as soon as the clock makes
@@ -133,12 +141,16 @@ the repository root. You do not need it for the quickstart; you will want it bef
 - A cold-started channel that has only ever served slate advertises its declared `BANDWIDTH`
   beside a measured `AVERAGE-BANDWIDTH` three orders of magnitude lower, because slate is a run of
   skipped frames. It is honest, and it is also the number an ABR player picks its first rendition with.
-- **A hidden timestamp step costs one segment.** A step in the encoder's timestamps that nothing on the
-  wire flags, or an encoder that restarts after an outage longer than half a segment on a different
+- **A hidden timestamp step costs one segment or more.** A step in the encoder's timestamps that
+  nothing on the wire flags, or an encoder that restarts after an outage longer than half a segment on a different
   phase of the grid, leaves every later key frame off its position's boundary. The channel re-anchors
   at the next key frame that lands off its boundary: one `EXT-X-DISCONTINUITY` and one Period if
-  `periodPolicy` is `"interval"`, no hold, and the channel stays `LIVE`. The cost is one segment per
-  event, the one the misplaced key frame lands in, listed as `EXT-X-GAP`. A step of a whole number of
+  `periodPolicy` is `"interval"`, no hold, and the channel stays `LIVE`. The cost is the
+  misplaced key frame's position, listed as `EXT-X-GAP`. A step of one frame or more that stays inside
+  the open position also costs the rest of that position: up to two segments of video, and up to one of
+  audio on a forward step (a backward step loses a step's worth of audio). A step that lands in the
+  previous position, or a step under one frame, costs the one position (measured: +100 ms one frame
+  after a position's start loses two segments of video and one of audio; -100 ms at 12.04 s loses one). A step of a whole number of
   GOPs within the drift tolerance (half a segment) heals with no re-anchor; a longer one, such as one
   GOP when the GOP is a whole segment, is a jump and re-anchors at its next key frame. A loss burst of k >= 2 frames across a boundary that takes its head key frame, plus a scene cut exactly k
   frames after the boundary, costs two segments. On a millisecond clock (Enhanced RTMP) more re-anchors happen
@@ -253,7 +265,7 @@ each with its own by-hand line.
 | Scenario | Do this | You should see |
 |---|---|---|
 | **ABR ladder** | Run the three-leg ffmpeg command from `examples/abr-ladder.cue`'s header and force switches with the player page's rendition buttons. | Three transport streams come out as one DASH manifest and one HLS multivariant playlist, and forced switches play without a stall. fluxpackr does not transcode: it verifies the legs are genuinely aligned rather than trusting it. |
-| **Encoder restart** | Kill ffmpeg mid-play and start it again with the same command. | `fluxpackr_reanchors_total` increments; the new timestamps are mapped onto the same unmoved grid, exactly one discontinuity is published to both protocols, and the stream's advertised start time never moves. An encoder whose timestamps follow the wall clock comes back ahead by the outage instead: it continues on the same anchor with no discontinuity only when the outage ends on a whole number of GOPs, and the outage's positions are treated as any input loss. Otherwise its key frames land off their positions' boundaries and the channel re-anchors at the first one that does: one `EXT-X-DISCONTINUITY`, `fluxpackr_reanchors_total{cause="timeline"}` moves, and one segment is lost, listed as `EXT-X-GAP` (see "Known rough edges" in section 2). `docs/developer-guide.md` §8.16 has the rules. |
+| **Encoder restart** | Kill ffmpeg mid-play and start it again with the same command. | `fluxpackr_reanchors_total` increments; the new timestamps are mapped onto the same unmoved grid, exactly one discontinuity is published to both protocols, and the stream's advertised start time never moves. An encoder whose timestamps follow the wall clock comes back ahead by the outage instead: it continues on the same anchor with no discontinuity only when the outage ends on a whole number of GOPs, and the outage's positions are treated as any input loss. Otherwise its key frames land off their positions' boundaries and the channel re-anchors at the first one that does: one `EXT-X-DISCONTINUITY`, `fluxpackr_reanchors_total{cause="timeline"}` moves, and at least one segment is lost, listed as `EXT-X-GAP` (see "Known rough edges" in section 2 for the full cost). `docs/developer-guide.md` §8.16 has the rules. |
 | **Packager restart** | Ctrl-C the node while ffmpeg keeps running, then start it again. | The same grid and `availabilityStartTime` come back, because they were never stored. The DVR window comes back empty unless `node.segdir` gave it somewhere to live — section 8, before a rolling deploy. |
 | **Resolution change** | Restart the feed with a different `-s:v`. | A new Configuration: new init segments, a new DASH Period, and an HLS playlist that bridges the boundary with `EXT-X-DISCONTINUITY` and a second `EXT-X-MAP`. The audio position the boundary falls in can be short — a `segment.concealed` row with a `pad` policy on the audio track — because the retired encode's last frames are dropped rather than published (`docs/developer-guide.md` §8.12). The multivariant playlist's `RESOLUTION`/`CODECS` describe only the current Configuration. |
 | **Time-shift and DVR seek** | Set `window: "10m"` and drag the player's scrubber back — or add `?nowMS=<unix-millis>` to any manifest URL to see the document exactly as it was at that instant. | Recent segments live in RAM, older ones spill into packs on disk and read back byte-identical. After a `SIGKILL` mid-write, fully written packs survive the restart and half-written ones are cleaned up. |
@@ -318,7 +330,7 @@ channels: demo: {
       {name: "a-main", kind: "audio", bandwidth: 128_000},
     ]
   }
-  segmentDuration: "2s"      // the grid's step — a whole number of frames, and the IDR cadence must divide it
+  segmentDuration: "2s"      // the grid's step — a whole number of frames, and the IDR cadence must divide it, mid-run too
   chunkDuration:   "500ms"   // sub-segment chunks readable at the live edge
   window:          "60s"     // the depth the node keeps and DASH advertises; sizes the RAM ring
 }
@@ -415,7 +427,7 @@ inputs in the same edit. `logging.level` applies on reload, and so do
 `node.role`, `node.maxChannels` and `node.maxUnits`, against which every reload re-admits the
 channels.
 `preview.cadence`, `preview.deadline` and `preview.maxPixels` apply on reload too, from the next
-`/preview.jpg` decode; one already running finishes under the bounds it started with.
+`/preview.jpg` decode or thumbnail tile; one already running finishes under the bounds it started with.
 `node.restart` reaches each channel a reload starts or restarts, and not one it leaves running
 unchanged. You can also pre-flight a document without applying it. The dry run loads it the way a
 `SIGHUP` would: the node's own chain, its other files and flag overrides included, with your document
@@ -442,21 +454,22 @@ argument for each default.
 | Field | Default | What it decides |
 |---|---|---|
 | `chunkDuration` | `"500ms"` | the CMAF chunk target; each chunk is readable at the live edge as soon as it is appended. It may not exceed `segmentDuration` |
-| `window` | `"60s"` | the depth the node keeps (the RAM ring alone, or the segdir with a hot tail), and the most any manifest may advertise: how far back a DASH player can seek, as `timeShiftBufferDepth`. The HLS media playlists list `hlsWindow` of it (next row). It must be at least three target durations plus two segments: RFC 8216 §6.2.2 forbids a live playlist shorter than three target durations, and the loader refuses a shorter window. The target duration is `EXT-X-TARGETDURATION`, `segmentDuration` rounded to the nearest second. The playlist lists whole segments, and its newest is the last one packaged, which trails the clock by up to two segments while the packager waits for it, so the window must hold ⌈3 × target ÷ `segmentDuration`⌉ + 2 whole segments: `"2s"` needs `"10s"`, `"1.6s"` needs `"9.6s"`, `"2.002s"` needs `"10.01s"` and `"6.006s"` needs `"30.03s"`. **A window below that loaded before #662 and is refused now**, `"6s"` at `"2s"` for one; the refusal names the figure |
-| `hlsWindow` | 15 × `segmentDuration`, at most `window` | how much of `window` the HLS media and I-frame playlists list, and so how far back an HLS player can seek: `"30s"` at `"2s"`, `"48s"` at `"3.2s"`, `"20s"` under a 20 s window. It is the segments in the playlist where `window` is the segments kept, so a segment older than it but inside `window` still serves by its URL. A thumbnail track's image playlist is not capped and lists the whole `window`, since one sheet spans about 30 s. Unset, it is absent from `/api/config`, which shows only what was written. A written value is refused below `window`'s own floor, ⌈3 × target ÷ `segmentDuration`⌉ + 2 segments, and above `window`. It takes effect on reload with no restart, as `window` does |
+| `window` | `"60s"` | the depth the node keeps (the RAM ring alone, or the segdir with a hot tail), and the most any manifest may advertise: how far back a DASH player can seek, as `timeShiftBufferDepth`. The HLS media playlists list `hlsWindow` of it (next row). It must be at least three target durations plus two segments: RFC 8216 §6.2.2 forbids a live playlist shorter than three target durations, and the loader refuses a shorter window. The target duration is `EXT-X-TARGETDURATION`, `segmentDuration` rounded to the nearest second. The playlist lists whole segments, and its newest is the last one packaged, which trails the clock by up to two segments while the packager waits for it, so the window must hold ⌈3 × target ÷ `segmentDuration`⌉ + 2 whole segments: `"2s"` needs `"10s"`, `"1.6s"` needs `"9.6s"`, `"2.002s"` needs `"10.01s"` and `"6.006s"` needs `"30.03s"`. **A window below that loaded before #662 and is refused now**, `"6s"` at `"2s"` for one; the refusal names the figure. **With `thumbnails: true` the floor is higher and so is the default** (#1162): the image playlist lists whole sheets of the whole `window`, and its target duration is a sheet's span (3k × `segmentDuration`) rounded to the second, so the window must hold ⌈3 × target ÷ span⌉ whole sheets plus two segments: `"94s"` at `"2s"` (three 30 s sheets) and `"121.6s"` at `"3.2s"` (four 28.8 s sheets against 3 × 29 s). Unset on such a channel, `window` is that minimum and `/api/config` shows it; a written smaller one is refused, naming the figure |
+| `hlsWindow` | 15 × `segmentDuration`, at most `window` | how much of `window` the HLS media and I-frame playlists list, and so how far back an HLS player can seek: `"30s"` at `"2s"`, `"48s"` at `"3.2s"`, `"20s"` under a 20 s window. It is the segments in the playlist where `window` is the segments kept, so a segment older than it but inside `window` still serves by its URL. A thumbnail track's image playlist is not capped and lists the whole `window`, since one sheet spans about 30 s. Unset, it is absent from `/api/config`, which shows only what was written. A written value is refused below `window`'s own floor, ⌈3 × target ÷ `segmentDuration`⌉ + 2 segments, and above `window`. It takes effect on reload with no restart, as `window` does. **Raise it in a maintenance window** (#1161): the playlist then lists up to (new − old) ÷ `segmentDuration` older segments at once, those still in the store (the new value counts as at most `window`), and `EXT-X-MEDIA-SEQUENCE` moves back by as many, which RFC 8216 §6.2.2 does not allow, so a player may stall or reload. Lowering it is safe: the sequence only advances. With `hlsWindow` unset the listed span is the smaller of 15 × `segmentDuration` and `window`, so raising `window` while it is below that has the same effect. A Configuration that hands over to another of the same `d` keeps the sequence continuous and stays in the HLS playlist for one `hlsWindow`, where DASH keeps it as a Period for one `window`; a different `d` drops it at the handover (the `segmentDuration` bullet above) |
 | `heartbeatInterval` | `"5s"` | how often each input reports it is alive, which is the cadence of `heartbeat_age_ms` in `/api/streams` and of `fluxpackr_channel_heartbeat_age_seconds` |
 | `anchorSource` | `"arrival-time"` | how the grid is anchored. `"cmaf-ingest-tfdt"` is the other value this build implements, and its encoder must deliver within about 2·`d` of each fragment's `tfdt` (the CMAF-Ingest door, below); `"temi"`, `"smpte-timecode"` and `"coordinated-external"` pass the schema and are refused at load as not implemented |
 | `carriage` | see `internal/config/schema/` | what the init *says* about the parameter sets. `"out-of-band"` writes `avc1` and keeps the records in the sample entry's `avcC`; `"inband"` writes `avc3` with the sets riding in every sync sample instead, so a decoder is never handed a stale pair. `inband` is the resilient-contribution path; `out-of-band` is the encrypted/FairPlay/Safari one |
-| `thumbnails` | `false` | whether the channel publishes scrub-bar thumbnails: an image track of 3×1 JPEG sheets beside its renditions, in both DASH documents and the HLS ladder ("Scrub-bar thumbnails", below). `true` adds one unit to the channel's weight at admission (section 7), measured by #485 and priced like an input term, which under-prices its memory (`docs/runbook.md` section 9). Editing it restarts the channel |
+| `thumbnails` | `false` | whether the channel publishes scrub-bar thumbnails: an image track of 3×1 JPEG sheets beside its renditions, in both DASH documents and the HLS ladder ("Scrub-bar thumbnails", below). `true` adds one unit to the channel's weight at admission (section 7), measured by #485 and priced like an input term, which under-prices its memory (`docs/runbook.md` section 9). It also raises the channel's least and default `window` (row above), and with it the RAM ring, which holds declared bandwidth × `window`: for one 3 Mbit/s video and one 128 kbit/s audio track (391 kB/s), 36.8 MB at 94 s rather than 23.5 MB at 60 s on a 2 s grid, and 47.3 MB at 121.6 s on a 3.2 s grid. Editing it restarts the channel |
 | `periodPolicy` | `"configuration"` | where a DASH MPD starts a Period. `"configuration"` gives one Period per Configuration, so a re-anchor stays inside it. `"interval"` also starts a Period at each later Interval that moved the timing map: every re-anchor (an encoder restart, a source returning on a new session, a channel restart whose feed came back off the map it left), and an at-rest key rotation, which begins an Interval too (this build has no at-rest encryption yet). Such a Period is `cfg-<C>-i<I>`, after the Configuration's own `cfg-<C>`. Its `Period@start`, `@startNumber` and `@presentationTimeOffset` all name its first segment. HLS is the same under both values: a re-anchor is one `EXT-X-DISCONTINUITY`. Any other value is refused at load. The node records the policy on each Interval as it opens, so an edit takes effect on reload with no restart, from the next Interval, and a Period already published is never split or merged. A restarted node starts with an empty timeline, so no earlier Period survives a restart under either value (the existing limit, the same one that drops earlier Configurations' Periods) |
+| `inputs.<name>.tracks[].language` | none | the track's language, an RFC 5646 tag such as `"sv"` or `"en-US"`; a value that is provably not a tag is refused, and one the build cannot check against the registry (`"zz"`) is passed on. Left out, the audio `EXT-X-MEDIA` is written without `LANGUAGE` rather than with `und`, and `hlsreport` grades that missing attribute Must Fix: declare it on every audio track of a ladder you send to Apple's tools |
 | `inputs.<name>.tracks[].pid` | none | which of two streams of one kind on a transport-stream input a track is. Without it, such an input is reported as a mismatch rather than guessed at |
 | `node.role` | `"all-in-one"` | `"all-in-one"` and `"packager"` run channels and behave the same in this build. `"view"` and `"worker"` run none — every channel is refused `role_does_not_run_channels` — and `"worker"` behaves exactly as `"view"` does, because no off-real-time job exists yet |
 | `node.restart` | `base: "1s"`, `factor: 2`, `cap: "60s"`, `stableFor: "5m"`, `maxIn: 5`, `window: "10m"` | how a failed channel comes back: after `base`, multiplied by `factor` per attempt up to `cap`, with the count reset once it has run for `stableFor`. More than `maxIn` restarts inside `window` and it stops retrying and reports `failed` until a SIGHUP re-admits it (runbook A13, A14) |
 | `readiness.policy` | `"node"` | what `/readyz` answers. `"node"`: some channel is `LIVE` and fresh. `"strict"`: every admitted channel is. `"freshness"`: every admitted channel is publishing segments, slate included |
 | `readiness.freshnessBound` | `"10s"` | how long a track may go without completing a segment before readiness stops counting its channel. It must be longer than every channel's `segmentDuration` |
 | `preview.cadence` | `"10s"` | at most one `/preview.jpg` decode per channel in this long; a request inside it gets the cached picture. A reload applies it |
-| `preview.deadline` | `"2s"` | the bound on one preview decode, end to end. An overrun is counted under `reason="budget"`. A reload applies it |
-| `preview.maxPixels` | `8912896` (4096×2176) | the largest coded picture a preview decodes, in luma samples, from 64² to 16384². A reload applies it |
+| `preview.deadline` | `"2s"` | the bound on one preview decode, end to end, the wait for the node's one decode permit included; it bounds each thumbnail tile's decode the same way (`thumbnails`, below). An overrun is counted under `reason="budget"`. A reload applies it |
+| `preview.maxPixels` | `8912896` (4096×2176) | the largest coded picture a preview decodes, in luma samples, from 64² to 16384². It also bounds every thumbnail tile: a tile track above it gets no image track. A reload applies it |
 | `logging.handler` | `"text"` | `"json"` is for a log shipper. Takes effect on restart |
 | `logging.level` | `"info"` | `"debug"`, `"info"`, `"warn"` or `"error"`. `-log-level` on `fluxpackr serve` overrides it. A reload applies it |
 | `logging.utc` | `true` | `false` puts timestamps in local time, which is for a local run: two nodes' logs can no longer be lined up. Takes effect on restart |
@@ -490,7 +503,9 @@ channel, and `(not a declared route)` otherwise. The refusal's reason says which
 
 **Enhanced RTMP v2.** Routes by (`app`, stream key) and counts in **milliseconds**, which is the
 one thing to know before pointing a 29.97 fps encoder at it: a 30000/1001 source steps 33 and 34
-ms alternately, so the grid rate is fitted over a window rather than read off two steps.
+ms alternately, so the grid rate is fitted over a window rather than read off two steps. Nothing
+rewrites those steps: the door keeps the publisher's milliseconds, so the same publish reaches the
+`trun` as sample durations of 7920 and 8160 ticks at 240000, not an even 8008.
 
 **One routing pair reaches one input.** The door sends a publish to the first input that holds its
 (`app`, stream key), so two inputs that share an app and a key value cannot both be fed. Such a
@@ -633,9 +648,14 @@ decoded on the node that runs the channel by the same in-process decoder `/previ
   with the fewest luma samples in its sequence parameter set, ties going to the first declared: the
   rendition `/preview.jpg` shows. The track is named like the I-frame track, with `-thumbs`, so a
   ladder whose smallest rendition is `v360` gets `v360-thumbs`.
-- **A fixed layout.** A tile is 320 px wide and as tall as the picture's cropped aspect makes it,
-  rounded to an even number of rows: 320×180 from a 16:9 rendition. A rendition no wider than 320 px
-  is not scaled. Three tiles side by side make a sheet (3×1, so 960×180). A tile stands for
+- **A fixed layout.** A tile is 320 px wide and as tall as the picture's display aspect makes it,
+  rounded to an even number of rows: 320×180 from a 16:9 rendition. The display aspect is the
+  cropped picture's, with the sample aspect ratio its SPS declares applied, so an anamorphic source
+  is not squashed: 1440×1080 at 4:3 gives 320×180, and PAL 720×576 at 16:11 or NTSC 720×480 at
+  40:33 gives 320×176. A tile is never wider than the rendition: below 320 px its width is the
+  rendition's (or the display width, if that is narrower) and its height follows the display aspect,
+  so 240×180 at 4:3 gives 240×135. A change of SAR alone keeps the first SAR's tiles until the
+  channel's next Configuration. Three tiles side by side make a sheet (3×1, so 960×180). A tile stands for
   k = max(1, round(10 s ÷ `segmentDuration`)) grid positions and is the first picture of the first
   one: k is 5 on a 2 s grid (10 s), 3 at 3.2 s (9.6 s) and 2 at 6 s (12 s). A sheet covers 3k
   positions, about 30 s. Nothing in the layout is configurable in this build.
@@ -654,12 +674,24 @@ decoded on the node that runs the channel by the same in-process decoder `/previ
   `BANDWIDTH` are one number: the heaviest sheet's bits over the span it stands for, and 200 kbit/s
   before a sheet has been measured, and in DASH for every Period before the current one. No player
   switches on it.
+- **A longer window.** The image playlist lists the whole `window`, not `hlsWindow`, in whole
+  sheets, and its `EXT-X-TARGETDURATION` is a sheet's span, so three target durations (RFC 8216
+  §6.2.2) need a longer window than video does: at least ⌈3 × target ÷ span⌉ sheets plus two
+  segments, `"94s"` at `"2s"` and `"121.6s"` at `"3.2s"` (#1162). Unset, `window` is that minimum on
+  a thumbnails channel; a smaller written one is refused at load. The RAM ring grows with it
+  (the `window` and `thumbnails` rows above).
 - **Not part of the channel's health.** The image track is in no readiness verdict and no channel
   state (MON-11): a stalled thumbnail never takes a channel out of `LIVE` or fails `/readyz`.
 - **No AVC or HEVC video, no image track.** AV1 has no in-process decoder (ADR-0014), so a channel
   whose Configuration opens with no AVC or HEVC video track has no image track. The node says so
   once, in a WARN for that Configuration, and the channel stays `LIVE`. Nothing refuses the field at
   load, because the loader cannot see a codec.
+- **A tile track the decode budget refuses, no image track.** The tile track's picture is held to
+  the same `preview.maxPixels` ceiling as `/preview.jpg`. A track above it, or past 16384 in one
+  dimension, gets no image track for that Configuration: one WARN, and the channel stays `LIVE`.
+  A raised `preview.maxPixels` reaches it only at the channel's next Configuration. Each tile
+  decode that does run is bound by `preview.deadline`, the wait for the node's decode permit
+  included, and an overrun is a black tile counted on `fluxpackr_thumbnail_failures_total` under `reason="budget"`.
 
 What a sheet holds when the channel is not simply live:
 
@@ -870,7 +902,10 @@ channels with a long written-down timeout that get something out of it.
 **Three of that door's timeouts sound alike and none of them is the other.** `readTimeout` bounds
 one request, measured from the instant it starts; it defaults to `"0s"` because a healthy chunked
 POST lasts as long as the programme, and a request it ends is answered 408 under
-`reason="request-deadline"` and reports no loss. `idleTimeout` bounds the gap between two requests
+`reason="request-deadline"` and reports no loss. While `sourceIdleTimeout` is set (its default
+is `8s`) the door's read deadline is that one, re-armed on every read, so a non-zero `readTimeout`
+beside it is refused and must stay `"0s"`; it bounds a request only with `sourceIdleTimeout: "0s"`.
+`idleTimeout` bounds the gap between two requests
 on a kept-alive connection and says nothing about whether the input is delivering.
 `sourceIdleTimeout` bounds the gap between two *fragments* of one track, wherever that gap falls,
 and it is the only one of the three that reports an input gone, under `reason="idle"`.
@@ -1311,8 +1346,8 @@ once that leg has delivered for the filler hysteresis window; under `"manual"`, 
 stays on the standby until an operator restarts the channel. No endpoint or field moves a running
 channel back. A restart builds the group again and starts it on the active, and any of three things
 restarts a channel: `DELETE` then `PUT` of it through the API, an edit to any of its fields other
-than `window` (the one field a reload applies in place), or a node restart. Restart it once the
-active's encoder is delivering again. On the eRTMP, SRT and CMAF-Ingest doors the restart also
+than the live ones, `window`, `hlsWindow` and `periodPolicy` (which a reload applies in place), or a
+node restart. Restart it once the active's encoder is delivering again. On the eRTMP, SRT and CMAF-Ingest doors the restart also
 disconnects the encoders, which have to reconnect (section 7, "A restart disconnects a door's
 encoder"). A standby that itself dies returns the channel to a healthy
 active under either policy.

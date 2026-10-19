@@ -658,13 +658,6 @@ func gzipped(body []byte) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// manifestInput is the sole request-to-ManifestInput bridge on the delivery side,
-// and it takes no request: the one field a request may set is nowMS, which arrives
-// as an int64 from monitor.ViewTime.
-//
-// The projection is api.TimingLockAt over the channel's events, which is the same
-// projection a follower runs to adopt a leader's grid. Same events plus same
-// instant give the same lock, so a manifest is reproducible from the log alone.
 // manifestFailed names a manifest this origin answered 500 for: the channel,
 // the document asked for, and the projection's or the renderer's own error.
 // The renderer's half is #660's: a document that could not be rendered was
@@ -695,6 +688,13 @@ func (o *Origin) manifestFailed(
 	o.logger.Warn(message, "channel", channel, "protocol", protocol, "track", track, "error", err)
 }
 
+// manifestInput is the sole request-to-ManifestInput bridge on the delivery side,
+// and it takes no request: the one field a request may set is nowMS, which arrives
+// as an int64 from monitor.ViewTime.
+//
+// The projection is api.TimingLockAt over the channel's events, which is the same
+// projection a follower runs to adopt a leader's grid. Same events plus same
+// instant give the same lock, so a manifest is reproducible from the log alone.
 func (o *Origin) manifestInput(
 	channel api.ChannelID, protocol api.Protocol, track api.TrackID, nowMS int64,
 ) (api.ManifestInput, error) {

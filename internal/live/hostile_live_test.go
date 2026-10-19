@@ -147,8 +147,8 @@ type hostileLane struct {
 
 	// canary, when set, makes the lane's first hostile connects: ones that carry
 	// hostileCanary in the fields a peer controls, one per refusal reason the
-	// door names once (SRTDoor.once), so the line node.log keeps for each reason
-	// is a canary's. They are refused like any other and counted with the rest.
+	// door names first on its route (ingest's refusalLog), so the first line
+	// node.log keeps for each reason is a canary's. They are refused like any other and counted with the rest.
 	canary func(t *testing.T, h *Harness) []hostileOutcome
 }
 
@@ -176,9 +176,9 @@ func TestTenThousandMalformedStreamIDsNeverReachTheSRTChannel(t *testing.T) {
 			}
 		},
 		reasons: []string{"streamid", "channel", "input", "transport", "stopped"},
-		// The door names a refusal reason once and lets the counter carry the
-		// rest (SRTDoor.once), so these are at most one line each however many
-		// connects arrive — which is itself the property MON-12 is about.
+		// The door logs a reason's first refusal on each route and then at
+		// most a line a minute (ingest's refusalLog, #1153), and the counter
+		// carries the rest, so ten thousand connects are a handful of lines.
 		warnings: []string{
 			"an srt connection was refused",
 			"an srt connection this door admitted could not be established",
@@ -291,7 +291,8 @@ func runHostileLane(t *testing.T, lane hostileLane) {
 	h := newHarness(t, lane.template)
 	for _, warning := range lane.warnings {
 		h.expectsWarning(warning, "this lane drives "+strconv.Itoa(connects)+
-			" refused connections at the door on purpose, and each one is named once")
+			" refused connections at the door on purpose, and the door names them under its "+
+			"refusal-logging rule")
 	}
 	// The legitimate feeder, before the channel can be live: these three
 	// templates leave it to the scenario (see hostileLane.feed).
@@ -741,7 +742,8 @@ func postOversizeFragment(t *testing.T, h *Harness) hostileOutcome {
 	// track it declares: a path that routed nowhere would be refused by the
 	// routing gate before the budget was ever consulted, which would make this
 	// a lane about paths. The object name and the query are the peer's, and
-	// carry the canary on every POST: this door names every refusal (#734).
+	// carry the canary on every POST: whichever refusal this door logs must not
+	// quote it (#734).
 	url := fmt.Sprintf("http://127.0.0.1:%d/live/ladder/stream0/%s%s.cmfv?token=%s",
 		h.ports.CMAFIngest, hostileCanary, randomToken(8), hostileCanary)
 	request, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))

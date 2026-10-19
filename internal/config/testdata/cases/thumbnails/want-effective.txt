@@ -51,7 +51,7 @@ templates: scrubbable: {
 	inputs: {}
 	segmentDuration: "2s"
 	thumbnails:      true
-	window:          "60s"
+	window:          "1m34s"
 	startPolicy:     "strict"
 	periodPolicy:    "configuration"
 	anchorSource:    "arrival-time"
@@ -76,7 +76,7 @@ channels: {
 		inputs: {}
 		segmentDuration: "2s"
 		chunkDuration:   "500ms"
-		window:          "60s"
+		window:          "1m34s"
 		startPolicy:     "strict"
 		periodPolicy:    "configuration"
 		anchorSource:    "arrival-time"
@@ -101,7 +101,7 @@ channels: {
 		inputs: {}
 		segmentDuration: "2s"
 		chunkDuration:   "500ms"
-		window:          "60s"
+		window:          "1m34s"
 		startPolicy:     "strict"
 		periodPolicy:    "configuration"
 		anchorSource:    "arrival-time"

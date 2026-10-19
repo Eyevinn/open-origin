@@ -101,8 +101,8 @@ func TestARestartedChannelAdmitsItsReconnectingEncoderOnEveryTransport(t *testin
 				t.Fatalf("%s: the document no longer states %s, which the reload edits:\n%s",
 					arm.name, stated, document)
 			}
-			// lossTimeout is not window, the one field a reapply applies in place
-			// (config.LiveFields), so the reapply restarts the channel.
+			// lossTimeout is not one of config.LiveFields, so the reapply restarts
+			// the channel.
 			edited := bytes.Replace(document, []byte(stated),
 				fmt.Appendf(nil, "lossTimeout: %q", matrixLossTimeout+time.Second), 1)
 			if err := os.WriteFile(r.configPath, edited, 0o600); err != nil {

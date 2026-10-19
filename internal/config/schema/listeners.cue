@@ -514,7 +514,8 @@ package schema
 //	readTimeout        one request, measured from the instant it starts. On
 //	                   this door a healthy chunked POST lasts as long as the
 //	                   programme, so a positive value cuts a healthy encoder on
-//	                   a timer (#237). It defaults to "0s"; leave it there.
+//	                   a timer (#237). It defaults to "0s"; a positive value
+//	                   beside sourceIdleTimeout is refused (#1152).
 //	idleTimeout        the gap between two requests on a kept-alive connection,
 //	                   which is what a per-fragment encoder has between its
 //	                   objects. It closes a connection nobody is using; it says

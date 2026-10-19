@@ -139,7 +139,7 @@ func reserveCalibrationReservation(t *testing.T, transport string, channels int)
 
 // startCalibrationRun brings up one arm and returns once the node is serving.
 // Every channel reaching LIVE is the caller's assertion, not this function's.
-func startCalibrationRun(t *testing.T, transport string, channels int, thumbnails bool) *calibrationRun {
+func startCalibrationRun(t *testing.T, transport string, channels int, thumbnails bool, window string) *calibrationRun {
 	t.Helper()
 	h := &Harness{t: t, tmp: t.TempDir(),
 		control: &http.Client{Timeout: 10 * time.Second},
@@ -165,7 +165,7 @@ func startCalibrationRun(t *testing.T, transport string, channels int, thumbnail
 		h.reservation, h.ports = reservation, reservation.ports
 		run.spec = calibrationNode{Transport: transport,
 			Control: h.ports.Control, Public: h.ports.Public, Door: door,
-			SegDir: h.tmp, UDPPorts: inputs, Channels: channels, Thumbnails: thumbnails}
+			SegDir: h.tmp, UDPPorts: inputs, Channels: channels, Thumbnails: thumbnails, Window: window}
 		h.nodePorts = append([]int{h.ports.Control, h.ports.Public}, inputs...)
 		if door != 0 {
 			h.nodePorts = append(h.nodePorts, door)
@@ -426,7 +426,17 @@ func TestThePerChannelCostOfOneTransport(t *testing.T) {
 	// what the image track costs.
 	thumbnails := os.Getenv("CALIBRATE_THUMBNAILS") == "1"
 
-	run := startCalibrationRun(t, transport, channels, thumbnails)
+	// CALIBRATE_WINDOW is the window every channel writes, unset for the arm's
+	// own (calibrationNode.window): scaleWindow, or the image playlist's minimum
+	// on a thumbnails arm (#1162). The thumbnails term is priced against a udp
+	// arm on the thumbnails arm's window, CALIBRATE_WINDOW=94s, because the ring
+	// holds the whole window and a longer one is not the image track's cost.
+	window := os.Getenv("CALIBRATE_WINDOW")
+	if _, err := time.ParseDuration(window); window != "" && err != nil {
+		t.Fatalf("CALIBRATE_WINDOW must be a duration such as 94s, got %q", window)
+	}
+
+	run := startCalibrationRun(t, transport, channels, thumbnails, window)
 	offered := time.Now()
 	run.declareTheJoinSpread()
 	run.waitForEveryCalibrationChannel(calibrationStartupWait)
@@ -560,7 +570,7 @@ func (r *calibrationRun) calibrationContext() map[string]any {
 	return map[string]any{
 		"host": host, "transport": r.spec.Transport, "channels": r.spec.Channels, "thumbnails": r.spec.Thumbnails,
 		"ladder": fmt.Sprintf("the reference channel: one %s input, one video track declared at %d bit/s and one audio track at %d bit/s, %s segments on a %s window",
-			r.spec.Transport, scaleVideoBandwidth, scaleAudioBandwidth, scaleSegmentDuration, scaleWindow),
+			r.spec.Transport, scaleVideoBandwidth, scaleAudioBandwidth, scaleSegmentDuration, r.spec.window()),
 		"feed":     feed,
 		"encoder":  "one libx264 encode for every channel, outside the measured pid",
 		"settleAt": calibrationSettleCap.String(), "window": calibrationCostWindow.String(),

@@ -1006,6 +1006,97 @@ func TestTheSamplingReaderRefusesACodecItCannotRead(t *testing.T) {
 	}
 }
 
+// TestTheSampleAspectRatioIsReadFromBothCodecsVUI is #1160's reader. The first
+// three sets are real encoder output, one frame of testsrc2 through ffmpeg 8 with
+// -vf setsar=…: libx264 at 720x576 16:11, which it writes as aspect_ratio_idc 4,
+// and at 7:5, which is no Table E-1 entry and goes out as Extended_SAR; libx265
+// at 1440x1080 4:3, aspect_ratio_idc 14. The rest are what the standard calls
+// unspecified (ISO 14496-10 E.2.1), each read as square: no VUI in either codec,
+// aspect_ratio_idc 0, and an Extended_SAR with a zero on either side.
+func TestTheSampleAspectRatioIsReadFromBothCodecsVUI(t *testing.T) {
+	x264PPS := []byte{0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0}
+	for _, tc := range []struct {
+		name         string
+		sets         api.ParamSets
+		wantW, wantH int
+	}{
+		{"x264 PAL 16:9", api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{
+			0x67, 0x64, 0x00, 0x1e, 0xac, 0xd9, 0x40, 0xb4, 0x12, 0x6c, 0x10, 0x40, 0x00, 0x00, 0x03, 0x00,
+			0x40, 0x00, 0x00, 0x0c, 0x83, 0xc5, 0x8b, 0x65, 0x80,
+		}, x264PPS}}, 16, 11},
+		{"x264 Extended_SAR", api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{
+			0x67, 0x64, 0x00, 0x1e, 0xac, 0xd9, 0x40, 0xb4, 0x12, 0x6f, 0xfc, 0x00, 0x1c, 0x00, 0x14, 0x40,
+			0x00, 0x00, 0x03, 0x00, 0x40, 0x00, 0x00, 0x0c, 0x83, 0xc5, 0x8b, 0x65, 0x80,
+		}, x264PPS}}, 7, 5},
+		{"x265 HDV", api.ParamSets{Codec: api.CodecHEVC, Records: [][]byte{{
+			0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03,
+			0x00, 0x00, 0x03, 0x00, 0x78, 0x95, 0x98, 0x09,
+		}, {
+			0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03,
+			0x00, 0x78, 0xa0, 0x02, 0xd0, 0x80, 0x10, 0xe5, 0x96, 0x56, 0x69, 0x24, 0xca, 0xf0, 0xe6, 0x80,
+			0x80, 0x00, 0x00, 0x03, 0x00, 0x80, 0x00, 0x00, 0x0c, 0x84,
+		}, testHEVCPPS}}, 4, 3},
+		{"AVC with no VUI", craftedAVCSets(craftAVCSPS(120, 68, true, 0, 0, 0, 4)), 1, 1},
+		{"HEVC with no VUI", craftedHEVCSets(craftHEVCSPS(1920, 1080, false, 0, 0, 0, 0)), 1, 1},
+		{"aspect_ratio_idc 0", craftedAVCSets(craftSARSPS(0, 0, 0)), 1, 1},
+		{"Extended_SAR 0:0", craftedAVCSets(craftSARSPS(255, 0, 0)), 1, 1},
+		{"Extended_SAR 4:0", craftedAVCSets(craftSARSPS(255, 4, 0)), 1, 1},
+		{"Extended_SAR 0:3", craftedAVCSets(craftSARSPS(255, 0, 3)), 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, h, err := SampleAspectRatio(tc.sets)
+			if err != nil {
+				t.Fatalf("SampleAspectRatio: %v", err)
+			}
+			if w != tc.wantW || h != tc.wantH {
+				t.Errorf("SampleAspectRatio = %d:%d, want %d:%d", w, h, tc.wantW, tc.wantH)
+			}
+		})
+	}
+	if _, _, err := SampleAspectRatio(api.ParamSets{Codec: api.CodecAAC}); err == nil {
+		t.Error("SampleAspectRatio answered for an audio codec")
+	}
+}
+
+// craftSARSPS is a 1920x1080 Baseline SPS whose VUI states aspect_ratio_idc
+// and, for 255 (Extended_SAR), the sar_width and sar_height given, and nothing
+// else.
+func craftSARSPS(idc, sarWidth, sarHeight uint) []byte {
+	var out bytes.Buffer
+	w := bits.NewEBSPWriter(&out)
+	w.Write(0x67, 8) // nal_ref_idc 3, nal_unit_type 7
+	w.Write(66, 8)   // profile_idc, Baseline
+	w.Write(0, 8)    // constraint flags and reserved bits
+	w.Write(40, 8)   // level_idc
+	w.WriteExpGolomb(0)
+	w.WriteExpGolomb(0) // log2_max_frame_num_minus4
+	w.WriteExpGolomb(2) // pic_order_cnt_type
+	w.WriteExpGolomb(1) // max_num_ref_frames
+	w.Write(0, 1)       // gaps_in_frame_num_value_allowed_flag
+	w.WriteExpGolomb(119)
+	w.WriteExpGolomb(67)
+	w.Write(1, 1) // frame_mbs_only_flag
+	w.Write(1, 1) // direct_8x8_inference_flag
+	w.Write(1, 1) // frame_cropping_flag: 1088 down to 1080
+	w.WriteExpGolomb(0)
+	w.WriteExpGolomb(0)
+	w.WriteExpGolomb(0)
+	w.WriteExpGolomb(4)
+	w.Write(1, 1) // vui_parameters_present_flag
+	w.Write(1, 1) // aspect_ratio_info_present_flag
+	w.Write(idc, 8)
+	if idc == 255 {
+		w.Write(sarWidth, 16)
+		w.Write(sarHeight, 16)
+	}
+	w.Write(0, 9) // overscan, video signal, chroma loc, timing, both HRDs, pic_struct, restriction
+	w.WriteRbspTrailingBits()
+	if err := w.AccError(); err != nil {
+		panic("paramsets: the test's SAR SPS does not encode: " + err.Error())
+	}
+	return out.Bytes()
+}
+
 // TestVideoColourBoundsTheHRDLoopThatMp4ffLeavesOpen is #171's regression, and
 // it is an allocation bound rather than a wall-clock one: the defect is 274 GB
 // of churn, and a machine fast enough to do that in the test's time budget would

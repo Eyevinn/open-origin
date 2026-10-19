@@ -2182,7 +2182,7 @@ func TestTheBackstopAllowsForTheAnchorsSnapResidual(t *testing.T) {
 // two positions: a deadline fires at d·(N+1) plus grace plus ADR-0002's snap
 // residual, which is three positions after N begins. On a live channel that
 // lag is invisible, because internal/hls trims the unadjudicated head of the
-// window against the produced-through watermark and internal/dash's timeline
+// window against the packaged-through watermark and internal/dash's timeline
 // stops at the same place.
 //
 // A Configuration that ends mid-outage has no such trim: its run is bounded

@@ -546,9 +546,10 @@ func (c ChannelConfig) Hash() string {
 //
 // LiveFields is the whole difference and it is three fields today — window,
 // hlsWindow and periodPolicy. A field belongs there only if every consumer
-// resolves it from config.Store per use; window qualifies because both of its
+// resolves it from config.Store per use; window qualifies because all of its
 // consumers do (internal/output's channelWindow per request, internal/store's
-// Retention per sweep) and it is the knob Phase 5 exists to make turnable,
+// Retention per sweep, the thumbnail stage's floor on each jump) and it is the
+// knob Phase 5 exists to make turnable,
 // hlsWindow because its one consumer, internal/output's HLS window lookup, does
 // too, and periodPolicy because its one consumer, the writer, reads it as each
 // Interval opens.

@@ -77,6 +77,69 @@ func mappedTracks(s *Session) map[api.TrackID]int {
 	return mapped
 }
 
+// Two programs share one PMT PID (13818-1 allows several program_map_sections on
+// one PID). The session follows the PAT's lowest-numbered program, so program 2's
+// section, arriving first, describes a program it is not following (#1150).
+func TestAForeignProgramsPMTOnASharedPIDIsNotFollowed(t *testing.T) {
+	session, err := New(Options{Input: "crafted", Tracks: []TrackBinding{
+		{ID: videoTrack, Kind: KindVideo}, {ID: audioTrack, Kind: KindAudio}}})
+	if err != nil {
+		t.Fatalf("building the session: %v", err)
+	}
+	pat := section(0x00, []byte{0x00, 0x01, 0xC1, 0x00, 0x00,
+		0x00, 0x01, 0xE0 | byte(craftedPMTPID>>8), byte(craftedPMTPID & 0xFF),
+		0x00, 0x02, 0xE0 | byte(craftedPMTPID>>8), byte(craftedPMTPID & 0xFF),
+		0, 0, 0, 0})
+	pmt := func(program, video, audio int) []byte {
+		return pmtSection(program, 0, video, []craftedStream{
+			{Type: streamTypeAVC, PID: video}, {Type: streamTypeAACADTS, PID: audio}})
+	}
+	arrival := time.Unix(0, 0).UTC()
+	var units []api.MediaUnit
+	for i, pkt := range [][]byte{
+		psiPacket(0, 0, pat),
+		psiPacket(craftedPMTPID, 0, pmt(2, 0x200, 0x201)),
+		// Program 2's tracks are sending when program 1's own PMT arrives, which
+		// is what made the second-pmt guard refuse it.
+		pesPacket(0x200, 0, true, []byte{0, 0, 1, 0xE0, 0, 0, 0x80, 0x80, 5, 0x21, 0, 1, 0, 1}),
+		pesPacket(0x201, 0, true, []byte{0, 0, 1, 0xC0, 0, 0, 0x80, 0x80, 5, 0x21, 0, 1, 0, 1}),
+		psiPacket(craftedPMTPID, 1, pmt(1, 0x100, 0x101)),
+	} {
+		if err := session.Feed(pkt, arrival, &units); err != nil {
+			t.Fatalf("feeding packet %d: %v", i, err)
+		}
+	}
+	got := mappedTracks(session)
+	if len(got) != 2 || got[videoTrack] != 0x100 || got[audioTrack] != 0x101 {
+		t.Fatalf("tracks mapped to %v, want program 1's PIDs 0x100 and 0x101", got)
+	}
+}
+
+// A PMT whose program_number the PAT does not list is a mislabelled
+// single-program encoder's, not a neighbour's on a shared PID: it is adopted.
+func TestAPMTNumberedOutsideThePATIsStillAdopted(t *testing.T) {
+	session, err := New(Options{Input: "crafted", Tracks: []TrackBinding{
+		{ID: videoTrack, Kind: KindVideo}, {ID: audioTrack, Kind: KindAudio}}})
+	if err != nil {
+		t.Fatalf("building the session: %v", err)
+	}
+	arrival := time.Unix(0, 0).UTC()
+	var units []api.MediaUnit
+	for i, pkt := range [][]byte{
+		psiPacket(0, 0, patSection(1, craftedPMTPID)),
+		psiPacket(craftedPMTPID, 0, pmtSection(7, 0, 0x100, []craftedStream{
+			{Type: streamTypeAVC, PID: 0x100}, {Type: streamTypeAACADTS, PID: 0x101}})),
+	} {
+		if err := session.Feed(pkt, arrival, &units); err != nil {
+			t.Fatalf("feeding packet %d: %v", i, err)
+		}
+	}
+	got := mappedTracks(session)
+	if len(got) != 2 || got[videoTrack] != 0x100 || got[audioTrack] != 0x101 {
+		t.Fatalf("tracks mapped to %v, want the mislabelled PMT's PIDs 0x100 and 0x101", got)
+	}
+}
+
 // TestADetectedCodecWithNoParserIsRecordedAsUnsupported is DEMUX-2's posture: a
 // build that cannot package a codec still says what it found, and it says so by
 // the absence of a parser rather than by a separate check. MPEG-2 video is the
@@ -335,6 +398,7 @@ func FuzzSessionFeed(f *testing.F) {
 			},
 			Limits: Limits{
 				MaxSectionLen:     256,
+				MaxEITSectionLen:  256,
 				MaxPESFrame:       bound,
 				MaxNALU:           bound,
 				MaxPIDsPerProgram: 4,

@@ -167,6 +167,21 @@ const (
 	// channel is under-priced about 1.37 times: a reference channel with
 	// thumbnails weighs 15 against about 20.5 measured. It is per channel and
 	// codec-blind; the sitting priced AVC only (HEVC tiles are unmeasured).
+	//
+	// Both arms of that sitting ran a 20s window, which the loader has refused
+	// on a thumbnails channel since #1162: the image playlist's minimum is 94s
+	// at 2s. The calibration node keeps the whole window in its RAM ring, so the
+	// next sitting derives this term as
+	//
+	//	(thumbnails slope at W − udp slope at W) ÷ udp slope at 20s
+	//
+	// with W the thumbnails arm's window, 94s, and both arms of the difference
+	// run on it (`CALIBRATE_WINDOW=94s`): the ring's extra 74s, about 28.9 MB a
+	// channel at the reference channel's 391 kB/s, is the window's cost and not
+	// the image track's. The divisor stays the 20s udp baseline arm (scaleWindow,
+	// no CALIBRATE_WINDOW), the reference channel every other term and
+	// ReferenceChannelUnits are ratios of; dividing by the 94s arm would put the
+	// ring back into the ratio, under-pricing the RSS term about 2.2 times.
 	weightThumbnails = 1
 
 	// weightTrackOther is a declared track of a kind this vocabulary has not met

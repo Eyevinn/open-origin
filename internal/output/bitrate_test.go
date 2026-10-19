@@ -97,7 +97,6 @@ func measuringWriter(t *testing.T, segments api.SegmentStore) (*Writer, *recordi
 		}},
 		Classification: api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
 		Anchor:         api.TimingAnchor{PTS: 0, At: originEpoch},
-		Window:         60 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)
@@ -326,7 +325,6 @@ func TestTheOriginHandsTheRendererWhatTheTimelinePublished(t *testing.T) {
 		}},
 		Classification: api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
 		Anchor:         api.TimingAnchor{PTS: 0, At: originEpoch},
-		Window:         60 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)

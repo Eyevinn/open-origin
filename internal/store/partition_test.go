@@ -139,7 +139,7 @@ func TestAPartitionRollDropsTheWholeUnitNeverASegment(t *testing.T) {
 // own test: window is driven down to a single segment's worth, the arithmetic
 // minimum, and the partition holding the segment currently being written must
 // still be there — because the janitor reads trackState.highest (advanced on
-// open), never the produced-through watermark (advanced on completion).
+// open), never the packaged-through watermark (advanced on completion).
 func TestTheInFlightPartitionIsNeverDroppedHoweverSmallWindowIs(t *testing.T) {
 	const d = 2 * time.Second
 	retained := Retention{Window: d, SegmentDuration: d} // the smallest positive window

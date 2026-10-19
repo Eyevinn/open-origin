@@ -60,7 +60,6 @@ func evictingFixture(t *testing.T, segments int64) (*Origin, *store.Memory) {
 		}},
 		Classification: api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
 		Anchor:         api.TimingAnchor{PTS: 0, At: originEpoch},
-		Window:         evictionWindow,
 	})
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)

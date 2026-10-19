@@ -611,6 +611,32 @@ var ladderArtifacts = []ladderArtifact{
 	},
 }
 
+var (
+	hlsreportMustFixSection = regexp.MustCompile(`(?is)<h3>\s*Must Fix Issues\s*</h3>(.*?)(?:<h[23]|</body)`)
+	hlsreportH4             = regexp.MustCompile(`(?is)<h4>(.*?)</h4>`)
+	htmlTagPattern          = regexp.MustCompile(`<[^>]*>`)
+)
+
+// parseHLSReportMustFix reads the rendered HTML the way a person would --
+// hlsreport, like mediastreamvalidator itself, exits 0 regardless of
+// findings (measured directly on 2026-08-26 against a real report:
+// `hlsreport -R all -o out.html ladder.json; echo $?` prints 0 with seven
+// "Must Fix Issues"/"Should Fix Issues" sections present in out.html), so
+// this generalizes Makefile:conformance's own "read the verdict, not exit
+// status" trap to this child too.
+func parseHLSReportMustFix(html string) []string {
+	var findings []string
+	for _, section := range hlsreportMustFixSection.FindAllStringSubmatch(html, -1) {
+		for _, h4 := range hlsreportH4.FindAllStringSubmatch(section[1], -1) {
+			text := strings.TrimSpace(htmlTagPattern.ReplaceAllString(h4[1], ""))
+			if text != "" {
+				findings = append(findings, text)
+			}
+		}
+	}
+	return findings
+}
+
 // hlsreportItemNumber is hlsreport's own numbering, which is not stable: the
 // same cellular-bandwidth MUST rendered as "16." in M1's run and as "13." and
 // "14." in two runs on 2026-09-11, because the numbers close up as the items
@@ -655,6 +681,37 @@ func partitionHLSReportFindings(findings []string) (owned, excluded, unusedExclu
 		}
 	}
 	return owned, excluded, unusedExclusions
+}
+
+// composeHLSReportStep turns hlsreport's parsed Must Fix headings into the step's
+// verdict, detail and evidence. OUT-10 grades what the packager owns. The
+// findings `ladderArtifacts` names are excluded by name, never by softening this
+// step: they are still parsed, still printed in the detail, and still in the
+// evidence -- they just do not decide the verdict. It lives here, untagged, so
+// `make check` runs it.
+func composeHLSReportStep(htmlPath string, findings []string) (macosVerdict, string, map[string]any) {
+	owned, excluded, unusedExclusions := partitionHLSReportFindings(findings)
+	verdict, detail := verdictPassed, "hlsreport (HLS Authoring Specification, -R all) rendered no Must Fix Issue this packager owns"
+	if len(owned) > 0 {
+		verdict = verdictMeasuredNotPassed
+		detail = fmt.Sprintf("hlsreport rendered %d Must Fix Issue(s) this packager owns: %s",
+			len(owned), strings.Join(owned, " | "))
+	}
+	if len(excluded) > 0 {
+		detail += fmt.Sprintf("; %d excluded by name as `ladder` artifacts (OUT-10): %s",
+			len(excluded), strings.Join(excluded, " | "))
+	}
+	if len(unusedExclusions) > 0 {
+		detail += fmt.Sprintf("; %d named exclusion(s) matched nothing this run and should be deleted: %s",
+			len(unusedExclusions), strings.Join(unusedExclusions, " | "))
+	}
+	return verdict, detail, map[string]any{
+		"htmlPath":         htmlPath,
+		"findings":         findings,
+		"owned":            owned,
+		"excluded":         excluded,
+		"unusedExclusions": unusedExclusions,
+	}
 }
 
 func TestTheLadderArtifactsAreExcludedByNameAndNothingElseIs(t *testing.T) {
@@ -739,5 +796,46 @@ func TestAnExcludedFindingStillHasToBeTheWholeFinding(t *testing.T) {
 	}
 	if len(owned) != len(near) {
 		t.Errorf("owned %d of %d near misses, want all of them", len(owned), len(near))
+	}
+}
+
+func TestEveryLadderArtifactSaysWhy(t *testing.T) {
+	for _, a := range ladderArtifacts {
+		if strings.TrimSpace(a.Why) == "" {
+			t.Errorf("ladderArtifacts entry %q has no Why", a.Finding)
+		}
+	}
+}
+
+func TestParseHLSReportMustFixReadsEveryHeading(t *testing.T) {
+	html := `<h3>Must Fix Issues</h3><h4>1. <b>First</b> finding</h4><h4> </h4><h4>2. Second</h4>
+<h3>Should Fix Issues</h3><h4>3. Not a must</h4>
+<h3>Must Fix Issues</h3><h4>4. Third</h4></body>`
+	want := []string{"1. First finding", "2. Second", "4. Third"}
+	if got := parseHLSReportMustFix(html); !slices.Equal(got, want) {
+		t.Errorf("parseHLSReportMustFix = %q, want %q", got, want)
+	}
+}
+
+// TestAnExcludedFindingIsStillPrintedAndKept pins the clause the verdict test
+// cannot see: the excluded finding stays in the step's detail and evidence.
+func TestAnExcludedFindingIsStillPrintedAndKept(t *testing.T) {
+	excluded := "13. " + ladderArtifacts[0].Finding
+	verdict, detail, evidence := composeHLSReportStep("r.html", []string{excluded, "1. Something owned"})
+	if verdict != verdictMeasuredNotPassed {
+		t.Errorf("verdict = %q, want an owned finding to fail the step", verdict)
+	}
+	if !strings.Contains(detail, "excluded by name") || !strings.Contains(detail, ladderArtifacts[0].Finding) {
+		t.Errorf("detail %q does not print the excluded finding", detail)
+	}
+	if got, _ := evidence["excluded"].([]string); !slices.Equal(got, []string{ladderArtifacts[0].Finding}) {
+		t.Errorf("evidence[excluded] = %q, want the excluded finding", got)
+	}
+	if got, _ := evidence["findings"].([]string); len(got) != 2 {
+		t.Errorf("evidence[findings] = %q, want both parsed findings", got)
+	}
+	verdict, _, _ = composeHLSReportStep("r.html", []string{excluded})
+	if verdict != verdictPassed {
+		t.Errorf("verdict = %q, want an excluded-only run to pass", verdict)
 	}
 }

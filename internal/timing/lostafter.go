@@ -8,7 +8,7 @@ import (
 
 // LostAfter is a paced stage's lostAfter (stage.go) for a segment duration and
 // the frame rate the stage reads it at: a twentieth of the segment, or two frame
-// intervals where those are longer, and the segment alone with no rate known.
+// intervals where those are longer, and a twentieth of the segment alone with no rate known.
 // It is here for a caller outside the package that waits on a paced stage's
 // release and has to move with it (#1081: the encoder-restart lane's
 // outage-evidence bound). stage.go's lostAfter calls it with the rate it reads

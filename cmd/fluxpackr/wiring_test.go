@@ -90,8 +90,6 @@ var deliberatelyZero = map[string]string{
 		"root wants; only a test supplies one.",
 	"ingest.CMAFIngestOptions.FragmentBudget": "zero is internal/ingest's own defaultFragmentBudget; " +
 		"no document declares a per-fragment budget.",
-	"ingest.CMAFIngestAuth.Credential": "assigned on the next statement, and only when the document " +
-		"names a credentialRef — a door in mode \"none\" has no credential to carry.",
 }
 
 // TestTheRootWiresEveryFieldOfEveryOptionStructItBuilds is #188.

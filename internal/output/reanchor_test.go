@@ -55,7 +55,6 @@ func openInsideACell(t *testing.T) (*Writer, *timeline.InProcess, *store.Memory)
 		},
 		Classification: api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
 		Anchor:         api.TimingAnchor{PTS: 0, At: cellStart.Add(-2 * time.Second)},
-		Window:         60 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)
@@ -255,7 +254,6 @@ func TestAManifestThatCannotBeRenderedIsNamedOnceAMinutePerChannel(t *testing.T)
 		}},
 		Classification: api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
 		Anchor:         api.TimingAnchor{PTS: 0, At: originEpoch},
-		Window:         60 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)

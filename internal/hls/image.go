@@ -33,6 +33,12 @@ import (
 // last tile precedes the handover is followed by the first one whose last tile
 // does not.
 //
+// Its EXT-X-TARGETDURATION is a sheet's span rounded to the second, 30 at
+// d = 2s, and it lists the whole window, not hlsWindow (#1018), so RFC 8216
+// §6.2.2's three target durations are the window's to hold: internal/config
+// refuses a thumbnails channel's window below timing.MinimumThumbnailWindow, 94s
+// at d = 2s, and an unset one is that minimum (#1162).
+//
 // hls-m3u8 has no image tags, so they are written as custom tags. A custom tag
 // map is iterated in random order, so each map holds one tag: the multivariant
 // playlist's image stream is one tag, the media playlist's one playlist tag is
@@ -46,13 +52,18 @@ func (t rawTag) Encode() *bytes.Buffer { return bytes.NewBufferString(t.text) }
 func (t rawTag) String() string        { return t.text }
 
 // tileSize is a thumbnail track's tile, from its parent's sequence parameter set,
-// which the thumbnail InitRef carries.
+// which the thumbnail InitRef carries: its cropped size and its sample aspect
+// ratio, as the stage reads them.
 func tileSize(ref api.InitRef) (width, height int, err error) {
 	width, height, err = paramsets.VideoDimensions(ref.ParamSets)
 	if err != nil {
 		return 0, 0, fmt.Errorf("hls: describing track %s: %w", ref.Track, err)
 	}
-	width, height = preview.TileSize(width, height)
+	sarWidth, sarHeight, err := paramsets.SampleAspectRatio(ref.ParamSets)
+	if err != nil {
+		return 0, 0, fmt.Errorf("hls: describing track %s: %w", ref.Track, err)
+	}
+	width, height = preview.TileSize(width, height, sarWidth, sarHeight)
 	return width, height, nil
 }
 

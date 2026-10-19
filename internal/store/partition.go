@@ -49,7 +49,7 @@ import (
 // node still serve" is the question it exists to answer.
 //
 // Decision 9, re-checked against this code rather than assumed: the janitor
-// reads trackState.highest directly, never the produced-through watermark in
+// reads trackState.highest directly, never the packaged-through watermark in
 // internal/timeline/packaged.go. The two are not the same number.
 // trackState.highest advances in segmentForWrite when a segment is *opened*;
 // the watermark advances when one is *completed* (packaged.go). Eviction wants
@@ -637,7 +637,7 @@ func (m *Memory) retireInitsLocked(live api.TrackRef, at time.Time) {
 
 // RetainedFrom is the retention floor: for each of this Configuration's tracks,
 // the oldest grid position from which every position above it is still
-// retrievable from this node. It is the exact mirror of the produced-through
+// retrievable from this node. It is the exact mirror of the packaged-through
 // watermark — that one is the ceiling of the advertised span and this one is its
 // floor — and it reaches a renderer the same way, as a field on the frozen
 // api.ManifestInput rather than as a store lookup inside one (Decision 8,

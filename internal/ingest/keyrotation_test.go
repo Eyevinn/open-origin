@@ -3,6 +3,8 @@ package ingest
 import (
 	"errors"
 	"net"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -102,7 +104,7 @@ func TestADeliveryHangsUpAStalePublishOutsideTheRouterLock(t *testing.T) {
 	fresh, freshClient := net.Pipe()
 	t.Cleanup(func() { _ = freshClient.Close(); _ = fresh.Close() })
 	delivered := make(chan error, 1)
-	go func() { delivered <- r.deliver(id, &ertmpPublisher{conn: fresh}) }()
+	go func() { delivered <- r.deliver(id, &ertmpPublisher{conn: fresh}, func() bool { return true }) }()
 	select {
 	case <-stalled.entered:
 	case <-time.After(5 * time.Second):
@@ -165,6 +167,92 @@ func TestARotatedSRTKeyFreesTheQueueForTheNewKeysDial(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("nothing was handed to the input")
+	}
+}
+
+// TestAnSRTKeyRotatedDuringAdmissionEndsTheSession (#1149): an install that
+// swaps the key and sweeps between admit's read of the key and its locked
+// handover finds no live session to cut, so the handover itself must see the
+// new key, close the connection admitted on the old one and count it as the
+// old key's next dial would be counted.
+func TestAnSRTKeyRotatedDuringAdmissionEndsTheSession(t *testing.T) {
+	route := SRTRoute{Channel: "ladder", Input: "hi"}
+	restore := InstallSRT(&SRTSettings{Passphrases: map[SRTRoute][]byte{route: []byte("the-leaked-srt-passphrase")}})
+	t.Cleanup(func() { InstallSRT(restore) })
+	rig := newSRTRig(t, nil, func(door *SRTDoor) {
+		// What the composition root's srtKeyring.install does, in its order.
+		door.handover = func() {
+			InstallSRT(&SRTSettings{Door: door, Passphrases: map[SRTRoute][]byte{
+				route: []byte("the-rotated-srt-passphrase"),
+			}})
+			door.CloseRotated()
+		}
+	})
+	arriving := rig.register(t, "ladder/hi")
+
+	leaked, err := rig.dial("ladder/hi", "the-leaked-srt-passphrase")
+	if err != nil {
+		t.Fatalf("the old key was refused before the rotation: %v", err)
+	}
+	t.Cleanup(func() { _ = leaked.Close() })
+
+	deadline := time.Now().Add(5 * time.Second)
+	for rig.report.count(TransportSRT, RefusedEncryption) == 0 {
+		select {
+		case taken := <-arriving:
+			_ = taken.conn.Close()
+			t.Fatal("the input was handed a session admitted on the rotated-out key")
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the session admitted on the rotated-out key was not counted as refused")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	select {
+	case taken := <-arriving:
+		_ = taken.conn.Close()
+		t.Error("the input was handed a session the door counted as refused")
+	default:
+	}
+}
+
+// TestAnERTMPKeyRotatedDuringTheHandoverRefusesThePublish (#1149): the same
+// gap on eRTMP, between routeForKey and the router's handover. The publish is
+// refused as the old key's next publish would be, under stream-key.
+func TestAnERTMPKeyRotatedDuringTheHandoverRefusesThePublish(t *testing.T) {
+	old, rotated := []byte("the-leaked-door-key"), []byte("the-rotated-door-key")
+	table := func(key []byte) *[]ERTMPKey {
+		keys := []ERTMPKey{{Channel: "one", Input: "main", App: "live", Key: key, Digest: CredentialDigest(key)}}
+		return &keys
+	}
+	var keys atomic.Pointer[[]ERTMPKey]
+	keys.Store(table(old))
+	rig := newERTMPRigWith(t, ertmpRigOptions{
+		app: "live", republish: "refuse",
+		keys: func() []ERTMPKey { return *keys.Load() },
+		// The keyring's table swap. Its CloseRotatedERTMP would find nothing
+		// held on this route yet, which is the gap.
+		delivering: func() { keys.Store(table(rotated)) },
+	})
+
+	if err := publishERTMP(t, rig.listener.Addr(), "live", string(old), ertmpFeed{frames: 1, stepMS: 40}); err != nil {
+		t.Logf("the publisher's own error, which is expected: %v", err)
+	}
+
+	want := "ertmp/" + RefusedStreamKey
+	deadline := time.Now().Add(10 * time.Second)
+	for !slices.Contains(rig.refusals.counted(), want) {
+		rig.router.mu.Lock()
+		held := rig.route.held
+		rig.router.mu.Unlock()
+		if held != nil {
+			t.Fatal("the input holds a publish routed by the rotated-out key")
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the door counted %v, want %s", rig.refusals.counted(), want)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

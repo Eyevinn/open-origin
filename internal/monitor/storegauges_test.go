@@ -86,7 +86,7 @@ func TestTheResidentGaugesSumATracksNamespacesThroughAReconfiguration(t *testing
 	for _, spilled := range []bool{false, true} {
 		t.Run(map[bool]string{false: "ring", true: "spill"}[spilled], func(t *testing.T) {
 			health := NewHealth(timing.NewScriptedClock(healthEpoch))
-			health.Open("ch-a", []api.TrackID{"v0"}, nil)
+			health.Open("ch-a", []api.TrackID{"v0"}, nil, false)
 			reporter := &namespaces{Health: health, ring: map[api.TrackRef]int64{}, disk: map[api.TrackRef]int64{}}
 			options := store.Options{Retention: retention, Reporter: reporter}
 			if spilled {

@@ -1088,7 +1088,7 @@ func (f *fragmenter) endingAt(now time.Time) int64 {
 // a residual is by construction less than one d, so d covers the worst draw, and
 // what it costs is that a genuinely dead track's span opens one position later
 // than it used to. That is not a correctness cost — internal/hls trims the
-// unaccounted head of the window against the produced-through watermark rather
+// unaccounted head of the window against the packaged-through watermark rather
 // than advertising it — it is one segment of marking latency, which is the
 // cheaper side of a trade whose other side is an unplayable channel.
 func (f *fragmenter) checkDeadline(now time.Time) error {

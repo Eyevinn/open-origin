@@ -246,7 +246,7 @@ func TestAnUnlinkedPartitionRaisesTheFloorToo(t *testing.T) {
 
 // TestTheFloorIsPerTrackAndPerConfiguration: a quota refuses whichever pack was
 // open when it filled, which is one track's partition and not the channel's — so
-// the floor is keyed exactly as the produced-through watermark is. A map keyed
+// the floor is keyed exactly as the packaged-through watermark is. A map keyed
 // per channel would hand every rendition the worst one's floor and cost a
 // healthy track depth it still has.
 func TestTheFloorIsPerTrackAndPerConfiguration(t *testing.T) {

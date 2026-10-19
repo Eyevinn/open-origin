@@ -1,0 +1,2 @@
+invalid configuration:
+  listeners.cmafIngest.readTimeout: is 5s, but while sourceIdleTimeout is set this door's read deadline is sourceIdleTimeout: set that, and leave this at "0s"

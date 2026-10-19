@@ -138,6 +138,10 @@ type Session struct {
 	// this session rather than about a neighbour in the same multiplex.
 	program int
 
+	// listed is the program numbers the PAT in force lists, so a PMT section on a
+	// shared PMT PID can be told from a mislabelled one (#1150).
+	listed map[int]bool
+
 	// The service information last published for that program, and whether any
 	// has been. Nothing here expires: how old is too old is the rendering
 	// surface's rule, decided against the instant travelling in each fact.
@@ -159,6 +163,10 @@ type Session struct {
 	// continuity is the last continuity counter seen per PID, for every PID
 	// including the PSI ones.
 	continuity map[int]int
+
+	// lastPayload is the last payload-bearing packet per PID, which a duplicate
+	// (ISO/IEC 13818-1 §2.4.3.3) is compared against.
+	lastPayload map[int]packet.Packet
 
 	// lastArrival is when this input last delivered anything, which is the half
 	// of discontinuity detection the continuity counter cannot carry.
@@ -239,22 +247,23 @@ func New(o Options) (*Session, error) {
 		log = slog.New(slog.DiscardHandler)
 	}
 	return &Session{
-		options:    o,
-		limits:     limits,
-		log:        log.With("input", o.Input),
-		pat:        psi.NewAccumulator(limits.MaxSectionLen),
-		pmt:        psi.NewAccumulator(limits.MaxSectionLen),
-		sdt:        psi.NewAccumulator(limits.MaxSectionLen),
-		eit:        psi.NewAccumulator(limits.MaxSectionLen),
-		pmtPID:     -1,
-		program:    -1,
-		pcrPID:     -1,
-		pmtVersion: -1,
-		streams:    map[int]*stream{},
-		continuity: map[int]int{},
-		announced:  map[string]bool{},
-		pending:    map[int]bool{},
-		formatSeen: map[api.TrackID]int{},
+		options:     o,
+		limits:      limits,
+		log:         log.With("input", o.Input),
+		pat:         psi.NewAccumulator(limits.MaxSectionLen),
+		pmt:         psi.NewAccumulator(limits.MaxSectionLen),
+		sdt:         psi.NewAccumulator(limits.MaxSectionLen),
+		eit:         psi.NewAccumulator(limits.MaxEITSectionLen),
+		pmtPID:      -1,
+		program:     -1,
+		pcrPID:      -1,
+		pmtVersion:  -1,
+		streams:     map[int]*stream{},
+		continuity:  map[int]int{},
+		lastPayload: map[int]packet.Packet{},
+		announced:   map[string]bool{},
+		pending:     map[int]bool{},
+		formatSeen:  map[api.TrackID]int{},
 	}, nil
 }
 
@@ -284,6 +293,12 @@ func (s *Session) Feed(pkt []byte, arrival time.Time, out *[]api.MediaUnit) erro
 
 	pid := packet.Pid(&tsPacket)
 	if packet.IsNull(&tsPacket) {
+		return nil
+	}
+
+	// A duplicate is dropped before anything reads it: it carries nothing the
+	// original did not, and feeding its payload twice corrupts or splits a unit.
+	if s.duplicate(pid, &tsPacket) {
 		return nil
 	}
 
@@ -356,10 +371,31 @@ func (s *Session) Buffered() int {
 	return total
 }
 
+// duplicate reports whether pkt repeats the last payload-bearing packet on its
+// PID: the same counter and every byte equal except the PCR (§2.4.3.3). It
+// remembers pkt as that last packet.
+func (s *Session) duplicate(pid int, pkt *packet.Packet) bool {
+	if !packet.ContainsPayload(pkt) {
+		return false
+	}
+	prev, known := s.lastPayload[pid]
+	s.lastPayload[pid] = *pkt
+	return known && withoutPCR(prev) == withoutPCR(*pkt)
+}
+
+// withoutPCR returns pkt with its PCR field, if it has one, zeroed.
+func withoutPCR(pkt packet.Packet) packet.Packet {
+	if packet.ContainsAdaptationField(&pkt) && pkt[4] >= 7 && pkt[5]&0x10 != 0 {
+		clear(pkt[6:12])
+	}
+	return pkt
+}
+
 // continuityBroken checks the continuity counter and reports a break.
 //
-// A duplicate — the same counter twice — is legal and is one of the two ways a
-// stream deliberately repeats a packet, so it is not a break. A jump is, and it
+// A repeated counter is not a break. A §2.4.3.3 duplicate never reaches here (Feed
+// drops it); what does is a packet with the same counter and different bytes,
+// which is left as it was. A jump is a break, and it
 // invalidates whatever is being accumulated on that PID: the bytes on either side
 // of a lost packet are not one section and not one access unit, and packaging them
 // as one puts a corrupt frame on the grid instead of a missing one.
@@ -419,6 +455,7 @@ func (s *Session) tear() {
 	s.pmt.Reset()
 	s.sdt.Reset()
 	s.eit.Reset()
+	clear(s.lastPayload)
 	for pid := range s.streams {
 		s.resetStream(pid)
 	}
@@ -495,6 +532,10 @@ func (s *Session) feedPAT(payload []byte, start bool, arrival time.Time) error {
 				"followed", s.pmtPID, "announced", chosen.PMTPID)
 			continue
 		}
+		s.listed = make(map[int]bool, len(parsed.Programs))
+		for _, p := range parsed.Programs {
+			s.listed[p.Number] = true
+		}
 		if s.program != chosen.Number {
 			// A different program is being followed, so everything the service
 			// information said is about a service this session is no longer on.
@@ -523,6 +564,12 @@ func (s *Session) feedPMT(payload []byte, start bool, arrival time.Time) error {
 		}
 		if !parsed.Current {
 			// A next-in-force section describes what will be, not what is.
+			continue
+		}
+		if parsed.ProgramNumber != s.program && s.listed[parsed.ProgramNumber] {
+			// Several programs may share one PMT PID (13818-1); the section of
+			// another program the PAT lists is skipped, as SDT and EIT sections are.
+			// A number the PAT does not list is a mislabelled encoder's, adopted.
 			continue
 		}
 		if s.havePMT && int(parsed.Version) == s.pmtVersion && s.sameStreams(parsed) {

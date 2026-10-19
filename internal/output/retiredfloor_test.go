@@ -145,7 +145,6 @@ func successor(t *testing.T, segments *store.Memory, events *timeline.InProcess,
 		}},
 		Classification: api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
 		Anchor:         api.TimingAnchor{PTS: 0, At: at},
-		Window:         spillWindow,
 	})
 	if err != nil {
 		t.Fatalf("NewWriter for the second Configuration: %v", err)

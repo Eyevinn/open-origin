@@ -133,6 +133,8 @@ var deliberatelyZero = map[string]string{
 
 	"SRTDoor.mu": "a sync.Mutex's zero value is an unlocked mutex. It guards routes, which the " +
 		"literal does build.",
+	"SRTDoor.handover": "a test hook, nil in every built door: admit runs it only when a test has set " +
+		"it, to install a rotated key between Accept and the locked handover (#1149).",
 
 	// --- ertmpDoor (ertmp.go) ------------------------------------------------
 

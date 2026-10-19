@@ -52,6 +52,14 @@ type Picture struct {
 	// At is when the media path delivered the access unit this was decoded from
 	// — the age of the *picture*, not of the cached copy of it.
 	At time.Time
+
+	// Decoded is whether this call made the one attempt on these bytes, rather
+	// than answering from the channel's cached answer. Every outcome of that
+	// attempt sets it, failures included, and so do the two that refuse before
+	// any decode runs: an `unsupported` codec and a `budget` refusal while
+	// waiting for the permit. A caller that acts on a failure once per attempt,
+	// not once per request, reads it (#1139).
+	Decoded bool
 }
 
 // Decoder is MON-4's hardened decode path and the only thing that reads the
@@ -333,6 +341,8 @@ func (d *Decoder) JPEG(ctx context.Context, channel api.ChannelID) (Picture, err
 	state.answer(d.clock.Now(), picture, err)
 	d.mu.Unlock()
 
+	// The cached copy keeps Decoded false, so only this caller sees it set.
+	picture.Decoded = true
 	return picture, err
 }
 
@@ -478,7 +488,9 @@ func hardened[T any](ctx context.Context, d *Decoder, latest *IDR, budget Budget
 				// The panic ends here and nowhere else. It does not reach the
 				// HTTP handler, it does not reach the channel, and it does not
 				// take the node down; it becomes a counted, skipped decode.
-				done <- outcome[T]{err: failed(ReasonPanic, "the decoder panicked: %v", recovered)}
+				failure := failed(ReasonPanic, "the decoder panicked: %v", recovered)
+				failure.Codec = latest.Codec
+				done <- outcome[T]{err: failure}
 			}
 		}()
 

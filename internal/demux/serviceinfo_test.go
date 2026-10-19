@@ -1,6 +1,7 @@
 package demux
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -152,6 +153,79 @@ func TestAnEITScheduleSectionIsNotAnUnusablePacket(t *testing.T) {
 				tableID, got)
 		}
 	}
+}
+
+// TestALongEITSectionIsNotAnUnusablePacket (#1143): EN 300 468 allows an EIT
+// section of up to 4093 bytes, so a section spanning many packets is legal, for
+// a schedule table and for present/following alike. Refusing it at the PAT/PMT
+// bound counted it as an ingest-demux drop and a WARN per section. 2003 is the
+// section_length M-C5 measured, 4093 the ceiling itself, and 4094 the first
+// value past it.
+func TestALongEITSectionIsNotAnUnusablePacket(t *testing.T) {
+	for _, length := range []int{2003, 4093} {
+		for _, tableID := range []byte{tableIDEITActual, 0x50} {
+			session := serviceSession(t)
+			feed(t, session, patPacket(0))
+			feed(t, session, longEITPackets(tableID, eitEvent(7, observedAt, time.Hour, "Nyheterna"), length)...)
+			if tableID != tableIDEITActual {
+				continue
+			}
+			if got := session.Programmes(); len(got) != 1 || got[0].Title != "Nyheterna" {
+				t.Errorf("section_length %d: the session reports %+v, want Nyheterna", length, got)
+			}
+		}
+	}
+
+	session := serviceSession(t)
+	feed(t, session, patPacket(0))
+	var units []api.MediaUnit
+	var err error
+	for _, pkt := range longEITPackets(tableIDEITActual, eitEvent(7, observedAt, time.Hour, "Nyheterna"), 4094) {
+		err = errors.Join(err, session.Feed(pkt, observedAt, &units))
+	}
+	if err == nil {
+		t.Error("a section_length of 4094 was accepted, want it refused as past the EN 300 468 ceiling")
+	}
+}
+
+// longEITPackets splits one EIT section whose section_length is exactly length
+// over several transport packets: the first event is the real one and the rest
+// is one filler event, of private descriptors, that the reader never takes.
+func longEITPackets(tableID byte, first []byte, length int) [][]byte {
+	body := []byte{
+		byte(craftedServiceID >> 8), byte(craftedServiceID),
+		0xC1, 0x00, 0x01, 0x00, 0x01, 0x00, 0x02, 0x01, 0x4E,
+	}
+	body = append(body, first...)
+
+	loop := length - len(body) - 4 - 12 // CRC_32 and the filler event's own header
+	filler := eitEvent(100, observedAt, time.Hour, "")[:12]
+	filler[10], filler[11] = 0x80|byte(loop>>8), byte(loop)
+	for left := loop; left > 0; {
+		chunk := min(left, 257)
+		if left-chunk == 1 {
+			chunk--
+		}
+		filler = append(filler, 0x80, byte(chunk-2))
+		filler = append(filler, make([]byte, chunk-2)...)
+		left -= chunk
+	}
+	body = append(body, filler...)
+	body = append(body, 0x00, 0x00, 0x00, 0x00) // CRC_32
+	payload := append([]byte{0x00}, section(tableID, body)...)
+
+	var packets [][]byte
+	for cc := 0; len(payload) > 0; cc++ {
+		n := min(len(payload), payloadRoom)
+		pkt := transportHeader(eitPID, cc, cc == 0)
+		copy(pkt[headerLen:], payload[:n])
+		for i := headerLen + n; i < PacketSize; i++ {
+			pkt[i] = 0xFF
+		}
+		packets = append(packets, pkt)
+		payload = payload[n:]
+	}
+	return packets
 }
 
 // TestAnEmptyPresentFollowingSectionRetiresTheEventItReplaces. A multiplex says

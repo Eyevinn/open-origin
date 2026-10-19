@@ -120,6 +120,11 @@ func FuzzParamSets(f *testing.F) {
 					codec, width, height)
 			}
 		}
+		// The sample aspect ratio divides a tile's size (#1160), so a zero
+		// would be a divide by zero in every renderer.
+		if sarWidth, sarHeight, err := SampleAspectRatio(sets); err == nil && (sarWidth <= 0 || sarHeight <= 0) {
+			t.Fatalf("SampleAspectRatio(%s) = %d:%d with no error", codec, sarWidth, sarHeight)
+		}
 		if codecString, err := VideoCodecString(sets); err == nil && codecString == "" {
 			t.Fatalf("VideoCodecString(%s) returned no error and no codec string", codec)
 		}

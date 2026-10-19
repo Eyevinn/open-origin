@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Eyevinn/dash-mpd/mpd"
 )
 
 // This file is the live resolution-change boundary scenario, and it is the one
@@ -26,6 +28,14 @@ import (
 // hlsContinuityMonitor rather than only at the boundary — a monitor that only
 // sampled at hand-picked instants could miss exactly the window this defect
 // lived in.
+
+// reconfigureFirstSegmentBound is how long after its Period appears a new
+// Configuration's first v1080 segment may take to be listed, at
+// hack/live/reconfigure.cue.tmpl's d = 2 s: the position it opens in completing
+// (one d), a handover pushed one position past its predecessor's (one d), and
+// a playlist refresh (one d), with two d of slack, because a deadline that is
+// too short only reads as a red and is not the claim under test.
+const reconfigureFirstSegmentBound = 5 * 2 * time.Second
 
 var configPathPattern = regexp.MustCompile(`\.\./([0-9]+)/v1080/`)
 var discontinuitySequencePattern = regexp.MustCompile(`#EXT-X-DISCONTINUITY-SEQUENCE:([0-9]+)`)
@@ -357,16 +367,32 @@ func TestAResolutionChangeKeepsBothProtocolsContinuous(t *testing.T) {
 			t.Fatalf("discontinuity sequence decreased %d -> %d", lastDiscontinuitySequence, dseq)
 		}
 		lastDiscontinuitySequence = dseq
-		latestConfig := string(configs[len(configs)-1][1])
+		// The new Configuration is the MPD's newest Period, the one the settle
+		// condition read the new format off. Not the playlist's last path: the
+		// $Number$ MPD carries a Configuration's Period from the instant it
+		// opens, and HLS lists it only once its first segment is packaged, so
+		// at the settle instant the playlist still names the old one (#1173's
+		// review: 82 of 82 persisted cycles).
+		periodIDs := periodIDPattern.FindAllSubmatch(settledMPD, -1)
+		latestConfig := strings.TrimPrefix(string(periodIDs[len(periodIDs)-1][1]), "cfg-")
 		seenConfigs[latestConfig] = true
 		initURI := h.publicBase + "/channels/ladder/" + latestConfig + "/v1080/init-1.mp4"
 		initBody, initStatus, initErr := h.get(h.public, initURI)
 		if initErr != nil || initStatus != 200 || len(initBody) == 0 {
 			t.Fatalf("cycle %d new config %s init status=%d err=%v", cycle+1, latestConfig, initStatus, initErr)
 		}
-		positions, playlist, err := mediaPositions(h, "v1080")
-		if err != nil || len(positions) == 0 {
-			t.Fatalf("cycle %d playlist: %v\n%s", cycle+1, err, playlist)
+		var positions []Position
+		h.WaitFor(reconfigureFirstSegmentBound, fmt.Sprintf("cycle %d: a v1080 segment listed under new Configuration %s", cycle+1, latestConfig), func() (bool, string, error) {
+			listed, playlist, err := mediaPositions(h, "v1080")
+			positions = listed
+			under := false
+			for _, position := range listed {
+				under = under || (!position.Gap && strings.Contains(position.URI, "/"+latestConfig+"/v1080/"))
+			}
+			return err == nil && under, playlist, err
+		})
+		if len(positions) == 0 {
+			t.Fatalf("cycle %d: the v1080 playlist lists no position", cycle+1)
 		}
 		if positions[0].Number < lastSequence {
 			t.Fatalf("media sequence decreased %d -> %d", lastSequence, positions[0].Number)
@@ -376,7 +402,7 @@ func TestAResolutionChangeKeepsBothProtocolsContinuous(t *testing.T) {
 		requireCompleteAvailability(t, fmt.Sprintf("reconfiguration cycle %d", cycle+1), positions, report, err)
 		newConfigSegment := false
 		for _, position := range positions {
-			if strings.Contains(position.URI, "/"+latestConfig+"/v1080/") {
+			if !position.Gap && strings.Contains(position.URI, "/"+latestConfig+"/v1080/") {
 				newConfigSegment = true
 				configSegments[latestConfig] = position
 			}
@@ -384,6 +410,7 @@ func TestAResolutionChangeKeepsBothProtocolsContinuous(t *testing.T) {
 		if !newConfigSegment {
 			t.Fatalf("cycle %d advertised no segment under new Configuration %s", cycle+1, latestConfig)
 		}
+		assertPresentationTimeOffset(t, h, cycle+1, settledMPD, latestConfig, configSegments[latestConfig])
 		for configID := range seenConfigs {
 			init, status, fetchErr := h.get(h.public, h.publicBase+"/channels/ladder/"+configID+"/v1080/init-1.mp4")
 			if fetchErr != nil || status != 200 || len(init) == 0 {
@@ -406,6 +433,79 @@ func TestAResolutionChangeKeepsBothProtocolsContinuous(t *testing.T) {
 		t.Fatalf("HLS continuity failed across the two reconfiguration boundaries: %v; evidence in %s", hlsEvidence.Errors, dir)
 	}
 	h.Close()
+}
+
+// assertPresentationTimeOffset is DEMUX-10's DASH signal at a Configuration
+// boundary (#1173, criterion 4), read off the Period the boundary minted. In
+// every media template of it @presentationTimeOffset is @startNumber·@duration,
+// and both restate Period@start in the template's timescale
+// (internal/dash/reconfigure_test.go's relation). Then a segment of the new
+// Configuration, fetched: its tfdt, less the offset, lands (n − startNumber)·d
+// into the Period, the instant the grid puts position n at. A wrong offset
+// shifts every sample of the Period by the difference.
+func assertPresentationTimeOffset(t *testing.T, h *Harness, cycle int, document []byte, configID string,
+	segment Position,
+) {
+	t.Helper()
+
+	parsed, err := mpd.MPDFromBytes(document)
+	if err != nil || len(parsed.Periods) == 0 {
+		t.Fatalf("cycle %d: the MPD does not parse: %v\n%s", cycle, err, document)
+	}
+	period := parsed.Periods[len(parsed.Periods)-1]
+	if period.Id != "cfg-"+configID {
+		t.Fatalf("cycle %d: the newest Period is %q, want the new Configuration's cfg-%s", cycle, period.Id, configID)
+	}
+	start, ok := newestPeriodStart(string(document))
+	if !ok {
+		t.Fatalf("cycle %d: the newest Period's @start does not parse:\n%s", cycle, document)
+	}
+	video := false
+	for _, set := range period.AdaptationSets {
+		for _, representation := range set.Representations {
+			template := representation.SegmentTemplate
+			if template == nil {
+				template = set.SegmentTemplate
+			}
+			if template == nil || template.StartNumber == nil || template.Duration == nil || template.Timescale == nil {
+				t.Errorf("cycle %d: %s's SegmentTemplate states no @startNumber, @duration or @timescale",
+					cycle, representation.Id)
+				continue
+			}
+			number, duration := uint64(*template.StartNumber), uint64(*template.Duration)
+			timescale := uint64(*template.Timescale)
+			offset := uint64(0)
+			if template.PresentationTimeOffset != nil {
+				offset = *template.PresentationTimeOffset
+			}
+			if offset != number*duration {
+				t.Errorf("cycle %d: %s's @presentationTimeOffset is %d, want @startNumber %d × @duration %d = %d",
+					cycle, representation.Id, offset, number, duration, number*duration)
+			}
+			if at := time.Duration(offset/timescale)*time.Second +
+				time.Duration(offset%timescale)*time.Second/time.Duration(timescale); at != start {
+				t.Errorf("cycle %d: %s's @presentationTimeOffset %d at timescale %d is %s, and its Period starts at %s",
+					cycle, representation.Id, offset, timescale, at, start)
+			}
+			if representation.Id != "v1080" {
+				continue
+			}
+			video = true
+			body, status, err := h.get(h.public, segment.URI)
+			if err != nil || status != 200 {
+				t.Fatalf("cycle %d: %s status=%d err=%v", cycle, segment.URI, status, err)
+			}
+			tfdt := videoTfdt(t, segmentKey{configID: configID, track: "v1080", number: segment.Number}, body)
+			if into, want := int64(tfdt)-int64(offset), (segment.Number-int64(number))*int64(duration); into != want {
+				t.Errorf("cycle %d: segment %d's tfdt %d less @presentationTimeOffset %d is %d ticks into the Period,"+
+					" want (%d − @startNumber %d) × %d = %d", cycle, segment.Number, tfdt, offset, into,
+					segment.Number, number, duration, want)
+			}
+		}
+	}
+	if !video {
+		t.Errorf("cycle %d: the newest Period describes no v1080 Representation", cycle)
+	}
 }
 
 func TestDeclaredHLSMediaPlaylistsIncludesVariantsAndRenditions(t *testing.T) {

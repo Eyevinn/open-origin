@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,6 +43,12 @@ const previewChannel = api.ChannelID("ch-a")
 
 func previewControl(t *testing.T, cells *preview.Cells) (http.Handler, *timing.ScriptedClock) {
 	t.Helper()
+	return previewControlLogging(t, cells, io.Discard)
+}
+
+// previewControlLogging is previewControl with the node's log written to log.
+func previewControlLogging(t *testing.T, cells *preview.Cells, log io.Writer) (http.Handler, *timing.ScriptedClock) {
+	t.Helper()
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -70,10 +77,64 @@ func previewControl(t *testing.T, cells *preview.Cells) (http.Handler, *timing.S
 		Readiness: &Readiness{},
 		Metrics:   metrics,
 		Clock:     clock,
-		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Logger:    slog.New(slog.NewTextHandler(log, nil)),
 		Auth:      unguardedAuth(t, io.Discard),
 		Reconcile: noReconcile,
 	}), clock
+}
+
+// TestAPreviewDecodePanicIsLoggedOncePerPanic is #1139's /preview.jpg half: a
+// decode that panics writes one ERROR line naming the channel, the codec and the
+// recovered value, and the requests that read its cached answer (inside the
+// cadence window, and after it while those bytes stay the newest) write none.
+// A new access unit that panics too is a second panic and a second line.
+//
+// The panic is hi265's own (internal/preview's poisonedHEVCIDR): a sequence
+// parameter set whose log2_min_luma_coding_block_size_minus3 is 61, which
+// divides by zero in hi265's picture setup.
+func TestAPreviewDecodePanicIsLoggedOncePerPanic(t *testing.T) {
+	poisonedSPS := []byte{
+		0x42, 0x01, 0x01, 0x01, 0x40, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00,
+		0x00, 0x03, 0x00, 0x5d, 0xa0, 0x20, 0x81, 0x05, 0x96, 0xb0, 0x7d, 0x93, 0x08, 0x20,
+	}
+	records, payload := monitorTestHEVCIDR(t)
+	for i, record := range records {
+		if hevc.GetNaluType(record[0]) == hevc.NALU_SPS {
+			records[i] = poisonedSPS
+		}
+	}
+
+	var logged bytes.Buffer
+	cells := preview.NewCells()
+	handler, clock := previewControlLogging(t, cells, &logged)
+	panics := func() int { return bytes.Count(logged.Bytes(), []byte("the preview decoder panicked")) }
+
+	cells.For(previewChannel).Put(api.CodecHEVC, records, payload, clock.Now())
+	if response := do(t, handler, http.MethodGet, "/preview.jpg?channel=ch-a", nil); response.Code != http.StatusServiceUnavailable ||
+		!bytes.Contains(response.Body.Bytes(), []byte("panicked")) {
+		t.Fatalf("the poisoned IDR = %d (%s), want a 503 naming the panic: it no longer panics hi265",
+			response.Code, response.Body.String())
+	}
+	line := logged.String()
+	for _, want := range []string{"level=ERROR", "channel=ch-a", "codec=hevc", "error=\"the decoder panicked: "} {
+		if !strings.Contains(line, want) {
+			t.Errorf("the panic's log line does not carry %s:\n%s", want, line)
+		}
+	}
+
+	_ = do(t, handler, http.MethodGet, "/preview.jpg?channel=ch-a", nil)
+	clock.Advance(11 * time.Second)
+	_ = do(t, handler, http.MethodGet, "/preview.jpg?channel=ch-a", nil)
+	if got := panics(); got != 1 {
+		t.Fatalf("one panic and three requests wrote %d lines, want 1:\n%s", got, logged.String())
+	}
+
+	cells.For(previewChannel).Put(api.CodecHEVC, records, payload, clock.Now())
+	clock.Advance(11 * time.Second)
+	_ = do(t, handler, http.MethodGet, "/preview.jpg?channel=ch-a", nil)
+	if got := panics(); got != 2 {
+		t.Errorf("a second panicking IDR wrote %d lines in all, want 2:\n%s", got, logged.String())
+	}
 }
 
 func TestThePreviewRouteAnswersEachRefusalWithItsOwnInstruction(t *testing.T) {
@@ -174,6 +235,42 @@ func TestATenBitHEVCChannelIsUnprocessableRatherThanUnavailable(t *testing.T) {
 	}
 	if !bytes.Contains(response.Body.Bytes(), []byte("10-bit")) {
 		t.Errorf("the refusal does not name the depth: %s", response.Body.String())
+	}
+}
+
+// TestAnAVCChannelHi264CannotReconstructIsUnprocessable is the same 422 over AVC
+// (#1157). The sequence parameter sets are x264's High 10 (which panics hi264)
+// and an MBAFF 1080i, from the 24h-trial self-review's measurement; the refusal
+// is taken on them alone, before any slice.
+func TestAnAVCChannelHi264CannotReconstructIsUnprocessable(t *testing.T) {
+	for _, c := range []struct {
+		what  string
+		sps   []byte
+		names string
+	}{
+		{"High 10", []byte{
+			0x67, 0x6e, 0x00, 0x28, 0xa6, 0xcd, 0x94, 0x07, 0x80, 0x22, 0x7e, 0x5c, 0x04, 0x40,
+			0x00, 0x00, 0x03, 0x00, 0x40, 0x00, 0x00, 0x0c, 0x83, 0xc6, 0x0c, 0x65, 0x80,
+		}, "10-bit"},
+		{"MBAFF 1080i", []byte{
+			0x67, 0x64, 0x00, 0x28, 0xac, 0xd9, 0x40, 0x78, 0x04, 0x4f, 0xde, 0x02, 0x20,
+			0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x06, 0x43, 0xe2, 0xc5, 0xb2, 0xc0,
+		}, "MBAFF"},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			cells := preview.NewCells()
+			handler, clock := previewControl(t, cells)
+			cells.For(previewChannel).Put(api.CodecAVC, [][]byte{c.sps}, nil, clock.Now())
+
+			response := do(t, handler, http.MethodGet, "/preview.jpg?channel=ch-a", nil)
+			if response.Code != http.StatusUnprocessableEntity {
+				t.Errorf("a %s AVC channel = %d, want %d (%s)",
+					c.what, response.Code, http.StatusUnprocessableEntity, response.Body.String())
+			}
+			if !bytes.Contains(response.Body.Bytes(), []byte(c.names)) {
+				t.Errorf("the refusal does not name %s: %s", c.names, response.Body.String())
+			}
+		})
 	}
 }
 

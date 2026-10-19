@@ -225,6 +225,15 @@ func TestEveryInitDefiningFieldOpensAConfiguration(t *testing.T) {
 			also:    "everything",
 			differs: func(a, b initFields) bool { return a.codec != b.codec },
 		},
+		{
+			// DEMUX-10's codec change within one kind: an encoder switched from
+			// libx264 to libx265 on the same video track (#1169).
+			field:   "the video codec identity",
+			a:       avcSets(fieldsBaseSPS),
+			b:       x265Sets(x265SPS, x265PPS),
+			also:    "the codec string and the coded size",
+			differs: func(a, b initFields) bool { return a.codec != b.codec },
+		},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			first, err := initFieldsOf(tc.a)

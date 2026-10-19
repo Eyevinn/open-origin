@@ -1,6 +1,10 @@
 package timing
 
-import "time"
+import (
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
 
 // MinimumWindow is the shortest live window a grid of segment duration d may
 // have: (ceil(3T/d) + DeadlineGraceSegments)·d, where T is TargetDuration(d).
@@ -25,4 +29,29 @@ import "time"
 func MinimumWindow(d time.Duration) time.Duration {
 	three := 3 * TargetDuration(d)
 	return ((three+d-1)/d + time.Duration(DeadlineGraceSegments)) * d
+}
+
+// MinimumThumbnailWindow is the shortest live window a channel with thumbnails
+// on may have at segment duration d (#1162): ceil(3T/S)·S + DeadlineGraceSegments·d,
+// where S is a sheet's span, SheetSpan·d, and T is TargetDuration(S), the image
+// playlist's EXT-X-TARGETDURATION. internal/config refuses a smaller window on
+// such a channel, and fills it in when window is unset. 94s at d = 2s (three
+// sheets of 30s and two segments) and 121.6s at d = 3.2s (four sheets of 28.8s
+// against 3 × 29s, and two segments).
+//
+// It is MinimumWindow's argument on the sheet grid. The image playlist lists
+// whole sheets, those whose last tile (SheetPosition) is inside the run
+// SegmentAt(edge − window) to the watermark (internal/hls's sheetsOf), and every
+// SheetSpan consecutive positions hold exactly one such key, so a run of
+// ceil(3T/S)·SheetSpan positions lists ceil(3T/S) sheets at every phase and one
+// position less lists one fewer at some phase. The run's top is the image
+// track's watermark, which moves when the stage writes the sheet at its last
+// tile's position: as late as that position's packaging, which the backstop
+// bounds by DeadlineGraceSegments, so the window carries those positions on top
+// as MinimumWindow does. The newest key's distance below the top is the phase
+// the count already covers, not a further sheet.
+func MinimumThumbnailWindow(d time.Duration) time.Duration {
+	sheet := time.Duration(SheetSpan(api.GridConfig{SegmentDuration: int64(d), Timescale: int64(time.Second)})) * d
+	three := 3 * TargetDuration(sheet)
+	return (three+sheet-1)/sheet*sheet + time.Duration(DeadlineGraceSegments)*d
 }

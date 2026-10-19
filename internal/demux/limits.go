@@ -16,11 +16,16 @@ package demux
 // eventually, after tens of megabytes: the first one fails loudly on a machine
 // with plenty of memory, the second one only fails in production.
 type Limits struct {
-	// MaxSectionLen bounds one reassembled PSI section. 1021 is the spec's own
-	// ceiling for a PAT or a PMT (section_length is ten meaningful bits), so a
-	// section claiming more than this is malformed by definition rather than
-	// merely large.
+	// MaxSectionLen bounds one reassembled PAT, PMT or SDT section. 1021 is the
+	// spec's own ceiling for those tables (section_length is ten meaningful
+	// bits), so a section claiming more than this is malformed by definition
+	// rather than merely large.
 	MaxSectionLen int
+
+	// MaxEITSectionLen bounds one reassembled EIT section. EN 300 468 allows an
+	// EIT section up to 4093 bytes, so the PAT/PMT/SDT bound would refuse a
+	// legal section.
+	MaxEITSectionLen int
 
 	// MaxPESFrame bounds one reassembled PES packet — an access unit for video,
 	// a run of audio frames for audio. A video PES packet routinely declares
@@ -46,6 +51,7 @@ type Limits struct {
 // generous against a full DVB multiplex's worth of one program.
 const (
 	defaultMaxSectionLen     = 1021
+	defaultMaxEITSectionLen  = 4093
 	defaultMaxPESFrame       = 8 << 20
 	defaultMaxNALU           = 8 << 20
 	defaultMaxPIDsPerProgram = 64
@@ -55,6 +61,7 @@ const (
 func DefaultLimits() Limits {
 	return Limits{
 		MaxSectionLen:     defaultMaxSectionLen,
+		MaxEITSectionLen:  defaultMaxEITSectionLen,
 		MaxPESFrame:       defaultMaxPESFrame,
 		MaxNALU:           defaultMaxNALU,
 		MaxPIDsPerProgram: defaultMaxPIDsPerProgram,
@@ -67,6 +74,9 @@ func (l Limits) WithDefaults() Limits {
 	defaults := DefaultLimits()
 	if l.MaxSectionLen <= 0 {
 		l.MaxSectionLen = defaults.MaxSectionLen
+	}
+	if l.MaxEITSectionLen <= 0 {
+		l.MaxEITSectionLen = defaults.MaxEITSectionLen
 	}
 	if l.MaxPESFrame <= 0 {
 		l.MaxPESFrame = defaults.MaxPESFrame

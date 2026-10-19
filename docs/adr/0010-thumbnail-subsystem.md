@@ -91,6 +91,19 @@ once its span ends was the alternative and was not taken: it would delay every D
 is listed, and dash.js that reads the Period before then shows none until a reload), and it would split the one watermark both renderings list at (O7). The user guide's
 "Scrub-bar thumbnails" states the limit.
 
+**O4, the tile follows the display aspect (2026-10-19, user, on #1160).** A tile's height comes from
+the cropped picture's display aspect, its width times the sample aspect ratio the SPS's VUI declares
+(`aspect_ratio_idc` or the Extended_SAR pair; unspecified is 1:1), and not from the pixel grid
+alone, because a player draws the tile at the advertised `RESOLUTION` or `@width`×`@height`. PAL
+720×576 at 16:11 and NTSC 720×480 at 40:33 are 320×176 tiles, not 320×256 and 320×214; 1440×1080
+at 4:3 is 320×180, not 320×240. A square-sampled source is unchanged. `paramsets.SampleAspectRatio`
+reads it and `preview.TileSize` takes it, so the stage and both renderers still call one function
+on one SPS. A tile is still never upscaled (PRD F10): its width is the least of 320, the coded width
+and the display width, and its height follows the display aspect at that width, so 240×180 at 4:3
+is 240×135 (2026-10-19, lead-auto-accepted, on #1160). A change of SAR alone is absorbed, since
+`initFieldsOf` has no SAR field, so the tiles and both manifests keep the first SAR until the next
+Configuration.
+
 **Where the build departs from the sentences above, and where it is written.** A sheet is written
 once its last tile is decoded, ahead of that position's packaging; `manifest.mpd`'s steady-state
 flat template offers sheets by the clock, not by the watermark, so it is not bounded by it as

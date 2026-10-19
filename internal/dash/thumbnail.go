@@ -76,7 +76,11 @@ func renderThumbnailSet(
 	if err != nil {
 		return nil, fmt.Errorf("dash: describing track %s: %w", ref.Track, err)
 	}
-	tileWidth, tileHeight := preview.TileSize(width, height)
+	sarWidth, sarHeight, err := paramsets.SampleAspectRatio(ref.ParamSets)
+	if err != nil {
+		return nil, fmt.Errorf("dash: describing track %s: %w", ref.Track, err)
+	}
+	tileWidth, tileHeight := preview.TileSize(width, height, sarWidth, sarHeight)
 	sheetWidth := preview.SheetTiles * tileWidth
 
 	peak := 0

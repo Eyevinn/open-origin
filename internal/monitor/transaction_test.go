@@ -515,7 +515,7 @@ func TestTheETagCoversBothMembersOfTheBody(t *testing.T) {
 // body's whole claim: the plan is what the reapply decided, per channel, and the
 // channels that were not edited say so rather than being left out.
 //
-// window is config.LiveFields' only member, so an edit to it is an update: the
+// window is one of config.LiveFields' members, so an edit to it is an update: the
 // running pipeline re-reads it and nothing is torn down. The other two channels
 // are unchanged, which is NFR-4's isolation as something an operator reads
 // rather than infers.

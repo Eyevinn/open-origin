@@ -29,13 +29,13 @@ func TestARemovedRenditionDoesNotHoldReadinessDown(t *testing.T) {
 	clock := timing.NewScriptedClock(healthEpoch)
 	health := NewHealth(clock)
 
-	first := health.Open("ch-a", []api.TrackID{"v720", "v1080"}, []string{"hi", "mid"})
+	first := health.Open("ch-a", []api.TrackID{"v720", "v1080"}, []string{"hi", "mid"}, false)
 	first.State(ChannelLive)
 	first.SegmentProduced("v720", 1, clock.Now())
 	first.SegmentProduced("v1080", 1, clock.Now())
 	// The restart's closeGeneration, then the Configuration without v1080.
 	first.State(ChannelStopped)
-	second := health.Open("ch-a", []api.TrackID{"v720"}, []string{"mid"})
+	second := health.Open("ch-a", []api.TrackID{"v720"}, []string{"mid"}, false)
 	second.State(ChannelLive)
 
 	states := []hub.State{{ID: "ch-a", Lifecycle: hub.LifecycleRunning}}
@@ -60,12 +60,12 @@ func TestASupervisedRebuildKeepsEveryRemainingSeries(t *testing.T) {
 	health := NewHealth(clock)
 
 	tracks, inputs := []api.TrackID{"v720"}, []string{"primary"}
-	first := health.Open("ch-a", tracks, inputs)
+	first := health.Open("ch-a", tracks, inputs, false)
 	first.SegmentProduced("v720", 1, healthEpoch)
 	first.SegmentProduced("v720", 2, healthEpoch)
 	first.InputActive("primary", true)
 
-	health.Open("ch-a", tracks, inputs)
+	health.Open("ch-a", tracks, inputs, false)
 
 	if got := gauge(t, health, "fluxpackr_segments_produced_total"); got != 2 {
 		t.Errorf("segments_produced_total = %v after a rebuild of the same Configuration, want 2", got)
@@ -82,7 +82,7 @@ func TestAForgottenChannelLeavesNoSeries(t *testing.T) {
 	clock := timing.NewScriptedClock(healthEpoch)
 	health := NewHealth(clock)
 
-	reporter := health.Open("gone", []api.TrackID{"v720"}, []string{"primary", "backup"})
+	reporter := health.Open("gone", []api.TrackID{"v720"}, []string{"primary", "backup"}, false)
 	reporter.SegmentProduced("v720", 1, healthEpoch)
 	reporter.State(ChannelLive)
 	reporter.InputActive("primary", true)
@@ -111,11 +111,11 @@ func TestAnInputRenamedAcrossARestartIsNotListedUnderItsOldName(t *testing.T) {
 	clock := timing.NewScriptedClock(healthEpoch)
 	health := NewHealth(clock)
 
-	first := health.Open("ch-a", []api.TrackID{"v720"}, []string{"primary"})
+	first := health.Open("ch-a", []api.TrackID{"v720"}, []string{"primary"}, false)
 	first.InputActive("primary", true)
 	first.IngestRate("primary", 1e6, 100, healthEpoch)
 
-	second := health.Open("ch-a", []api.TrackID{"v720"}, []string{"main"})
+	second := health.Open("ch-a", []api.TrackID{"v720"}, []string{"main"}, false)
 	second.InputActive("main", true)
 
 	for line := range strings.SplitSeq(scrape(t, health), "\n") {

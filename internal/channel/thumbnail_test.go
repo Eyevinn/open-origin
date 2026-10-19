@@ -88,6 +88,9 @@ func (d *greyDecoder) Image(ctx context.Context, idr *preview.IDR) (*image.NRGBA
 	return picture, nil
 }
 
+// Admits admits every picture: its tiles are 640x360 whatever the sets say.
+func (d *greyDecoder) Admits(int, int) error { return nil }
+
 func (d *greyDecoder) positions() []int64 {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -165,10 +168,11 @@ func gridOf(d time.Duration) api.GridConfig {
 	return api.GridConfig{SegmentDuration: timing.TicksIn(d, timing.VideoTimescale), Timescale: timing.VideoTimescale}
 }
 
-// stageOn is a stage for v720 on a grid of d, writing into a sheetStore.
+// stageOn is a stage for v720 on a grid of d, writing into a sheetStore. Its
+// tiles are 320x180, the TileSize of greyDecoder's square-sampled 640x360.
 func stageOn(d time.Duration, decoder *greyDecoder) (*thumbnails, *sheetStore, *failureCounts) {
 	sheets, counts := &sheetStore{}, &failureCounts{}
-	stage := newThumbnails("v720", gridOf(d), 640, 360, decoder, counts, nil)
+	stage := newThumbnails("v720", gridOf(d), 320, 180, decoder, counts, nil)
 	stage.writer = sheets
 	return stage, sheets, counts
 }
@@ -327,6 +331,84 @@ func TestAFailedDecodeIsOneBlankTileCountedOnce(t *testing.T) {
 	}
 }
 
+// TestAnAnamorphicTrackIsTiledAtItsDisplayAspect is #1160 at the stage: a PAL
+// 16:9 tile track (720x576, 16:11 samples) composes 320x176 tiles, the size
+// internal/hls and internal/dash advertise for the same parameter sets, and a
+// decoded picture is scaled straight to that slot rather than to its pixel
+// grid's 320x256 first.
+func TestAnAnamorphicTrackIsTiledAtItsDisplayAspect(t *testing.T) {
+	pal169 := api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{
+		0x67, 0x64, 0x00, 0x1e, 0xac, 0xd9, 0x40, 0xb4, 0x12, 0x6c, 0x10, 0x40, 0x00, 0x00, 0x03, 0x00,
+		0x40, 0x00, 0x00, 0x0c, 0x83, 0xc5, 0x8b, 0x65, 0x80,
+	}, {0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0}}}
+	sink := NewSink(SinkOptions{
+		Channel:    "ch-a",
+		Tracks:     []trackSpec{{id: "v576", kind: kindOf("video")}},
+		Thumbnails: &greyDecoder{},
+		Report:     &failureCounts{},
+	})
+	_, stage := sink.thumbnailInit(observation{sets: map[api.TrackID]api.ParamSets{"v576": pal169}, grid: mustGrid(t)})
+	if stage == nil {
+		t.Fatal("the sink declared no thumbnail stage")
+	}
+	if stage.width != 320 || stage.height != 176 {
+		t.Errorf("a 720x576 16:11 rendition's tile is %dx%d, want 320x176", stage.width, stage.height)
+	}
+	tile := stage.decode(t.Context(), tileAt(stage, 0))
+	if got := tile.Bounds(); got.Dx() != stage.width || got.Dy() != stage.height {
+		t.Errorf("a decoded picture became a %dx%d tile, want the %dx%d slot", got.Dx(), got.Dy(),
+			stage.width, stage.height)
+	}
+}
+
+// TestATilesDecodePanicIsLoggedOnce is #1139's tile half: a tile whose decode
+// panics writes one ERROR line naming the channel, the codec, the tile's
+// position and the recovered value, and a tile refused for any other reason
+// writes none. The stage is the one the sink builds, so the channel is the
+// sink's own log attribute.
+func TestATilesDecodePanicIsLoggedOnce(t *testing.T) {
+	sets, err := slate.SynthesiseAVC(960, 540, api.Rational{Num: 25, Den: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logged bytes.Buffer
+	decoder := &greyDecoder{}
+	sink := NewSink(SinkOptions{
+		Channel:    "ch-a",
+		Tracks:     []trackSpec{{id: "v540", kind: kindOf("video")}},
+		Thumbnails: decoder,
+		Report:     &failureCounts{},
+		Logger:     slog.New(slog.NewTextHandler(&logged, nil)),
+	})
+	_, stage := sink.thumbnailInit(observation{sets: map[api.TrackID]api.ParamSets{"v540": sets}, grid: mustGrid(t)})
+	if stage == nil {
+		t.Fatal("the sink declared no thumbnail stage")
+	}
+	stage.writer = &sheetStore{}
+	k := timing.ThumbnailCadence(stage.grid)
+	decoder.fail = map[int64]error{
+		k:     &preview.Failure{Reason: preview.ReasonPanic, Detail: "the decoder panicked: integer divide by zero"},
+		2 * k: &preview.Failure{Reason: preview.ReasonDecode, Detail: "a malformed slice"},
+	}
+	for position := range timing.SheetSpan(stage.grid) {
+		stage.handle(t.Context(), tileAt(stage, position))
+	}
+
+	text := logged.String()
+	if got := strings.Count(text, "the thumbnail decoder panicked"); got != 1 {
+		t.Fatalf("one panicking tile and one malformed one wrote %d panic lines, want 1:\n%s", got, text)
+	}
+	for _, want := range []string{"level=ERROR", "channel=ch-a", "codec=avc", fmt.Sprintf("position=%d", k),
+		"error=\"the decoder panicked: integer divide by zero\""} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the tile's panic line does not carry %s:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "a malformed slice") {
+		t.Errorf("a tile refused as decode was logged; only a panic is:\n%s", text)
+	}
+}
+
 // TestABlockedDecoderNeverDelaysDeliver is criterion 5: with the decoder's
 // permit held, the tap still returns at once for every position, and each tile
 // the queue has no room for is counted under queue.
@@ -408,7 +490,7 @@ func TestASheetInsideAGapIsWrittenBlank(t *testing.T) {
 // the tile track left off, since no document lists a sheet below the window.
 func TestAJumpWritesNoSheetTheWindowHasPassed(t *testing.T) {
 	stage, sheets, _ := stageOn(2*time.Second, &greyDecoder{})
-	stage.window = 30
+	stage.window = func() int64 { return 30 }
 	for position := range int64(11) {
 		stage.handle(t.Context(), tileAt(stage, position))
 	}
@@ -417,6 +499,72 @@ func TestAJumpWritesNoSheetTheWindowHasPassed(t *testing.T) {
 	if written := fmt.Sprint(sheets.written()); written != "[v720-thumbs@10 v720-thumbs@9970 v720-thumbs@9985 v720-thumbs@10000]" {
 		t.Errorf("after a jump from 10 to 10000 under a 30-position window the stage wrote %v, want sheet 0 "+
 			"and then only the sheets from 9970, the window's floor, on", written)
+	}
+}
+
+// TestAJumpWritesEverySheetTheLiveWindowLists is #1142: window is a live field,
+// so a stage built at a 60 s window whose channel is then raised to 300 s
+// floors a jump at the 300 s window the renderers list sheets across
+// (timing.SheetsIn over the run the window holds), not at the 60 s one, which
+// would leave every sheet between the two floors listed and 404. A lookup that
+// reads 0, a channel the snapshot no longer holds, floors at the built window.
+func TestAJumpWritesEverySheetTheLiveWindowLists(t *testing.T) {
+	sets, err := slate.SynthesiseAVC(960, 540, api.Rational{Num: 25, Den: 1})
+	if err != nil {
+		t.Fatalf("synthesising the tile track: %v", err)
+	}
+	const built = time.Minute
+	for _, tc := range []struct {
+		name       string
+		live, want time.Duration
+	}{
+		{"a window raised live floors at the live window", 5 * time.Minute, 5 * time.Minute},
+		{"a channel the snapshot no longer holds floors at the built window", 0, built},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			live := built
+			sink := NewSink(SinkOptions{
+				Channel:    "ch-a",
+				Tracks:     []trackSpec{{id: "v540", kind: kindOf("video")}},
+				Thumbnails: &greyDecoder{},
+				Window:     built,
+				LiveWindow: func(id api.ChannelID) time.Duration {
+					if id != "ch-a" {
+						return 0
+					}
+					return live
+				},
+			})
+			_, stage := sink.thumbnailInit(observation{sets: map[api.TrackID]api.ParamSets{"v540": sets}, grid: mustGrid(t)})
+			if stage == nil {
+				t.Fatal("a 960x540 AVC track opened no thumbnail stage")
+			}
+			sheets := &sheetStore{}
+			stage.writer = sheets
+			live = tc.live
+
+			d := timing.SegmentDuration(stage.grid)
+			const jump = int64(10000)
+			stage.handle(t.Context(), tileAt(stage, 0))
+			stage.handle(t.Context(), tileAt(stage, jump))
+
+			first, last, ok := timing.SheetsIn(stage.grid, timing.SegmentRun{First: jump - int64(tc.want/d), Last: jump})
+			if !ok {
+				t.Fatalf("the %v window at %d lists no sheet: this row asserts nothing", tc.want, jump)
+			}
+			var want []int64
+			for sheet := first; sheet <= last; sheet++ {
+				want = append(want, stage.key(sheet))
+			}
+			var got []int64
+			for _, sheet := range sheets.written() {
+				got = append(got, sheet.position)
+			}
+			if fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Errorf("after a jump from 0 to %d with the window built at %v and read as %v, the stage wrote "+
+					"sheets keyed %v, want every sheet the %v window lists, %v", jump, built, tc.live, got, tc.want, want)
+			}
+		})
 	}
 }
 
@@ -483,7 +631,8 @@ func TestATilePositionThatDoesNotOpenOnAnIDRIsCounted(t *testing.T) {
 // and 8 at the declaration, with V3's zeros: the image track is the smallest
 // AVC or HEVC rendition's, carries its sets and no bytes; a channel without
 // thumbnails declares none and reports nothing; and one whose video is AV1
-// declares none, says so in one line, and still reports every reason at zero.
+// declares none, says so in one line, and still reports every reason at zero;
+// so does one whose tile track's picture the decode budget refuses (#1158).
 func TestAThumbnailTrackIsDeclaredOnlyWhereThereIsAPictureToTile(t *testing.T) {
 	avc := func(width, height int) api.ParamSets {
 		sets, err := slate.SynthesiseAVC(width, height, api.Rational{Num: 25, Den: 1})
@@ -497,6 +646,15 @@ func TestAThumbnailTrackIsDeclaredOnlyWhereThereIsAPictureToTile(t *testing.T) {
 		"v1080": {Codec: api.CodecAV1, Records: [][]byte{{0x0a, 0x0b}}},
 		"v540":  {Codec: api.CodecAV1, Records: [][]byte{{0x0a, 0x0b}}},
 	}
+	// A tile track past the budget's side bound, and a node whose pixel budget
+	// is one sample short of the ladder's smallest rendition: every decode of
+	// either is refused, so neither opens a sheet of blanks (#1158).
+	tall := map[api.TrackID]api.ParamSets{"v1080": avc(640, 32760), "v540": avc(320, 32760)}
+	decoder := func(maxPixels int) *preview.Decoder {
+		d := preview.New(preview.Options{Cells: preview.NewCells()})
+		d.SetLimits(0, preview.Budget{MaxPixels: maxPixels})
+		return d
+	}
 
 	for _, tc := range []struct {
 		name       string
@@ -509,6 +667,10 @@ func TestAThumbnailTrackIsDeclaredOnlyWhereThereIsAPictureToTile(t *testing.T) {
 		{"an AVC ladder tiles its smallest rendition", &greyDecoder{}, ladder, "v540-thumbs", true, 0},
 		{"thumbnails: false declares nothing", nil, ladder, "", false, 0},
 		{"an AV1 ladder declares nothing and says so once", &greyDecoder{}, av1, "", true, 1},
+		{"the node's decoder tiles an AVC ladder", decoder(0), ladder, "v540-thumbs", true, 0},
+		{"a 320x32760 tile track declares nothing and says so once", decoder(0), tall, "", true, 1},
+		{"a tile track past the pixel budget declares nothing and says so once", decoder(960*540 - 1), ladder,
+			"", true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logged bytes.Buffer
@@ -1132,7 +1294,11 @@ func TestAFilledSheetIsTheSlateItDeliveredAndIsArchived(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	width, height = preview.TileSize(width, height)
+	sarWidth, sarHeight, err := paramsets.SampleAspectRatio(thumbs.ParamSets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	width, height = preview.TileSize(width, height, sarWidth, sarHeight)
 	var tiles [preview.SheetTiles]*image.NRGBA
 	for i := range tiles {
 		position := sheet*preview.SheetTiles*k + int64(i)*k
@@ -1149,7 +1315,7 @@ func TestAFilledSheetIsTheSlateItDeliveredAndIsArchived(t *testing.T) {
 		if err != nil {
 			t.Fatalf("decoding position %d's slate IDR: %v", position, err)
 		}
-		tiles[i] = preview.Tile(picture)
+		tiles[i] = preview.Tile(picture, width, height)
 	}
 	want, err := preview.Sheet(width, height, tiles)
 	if err != nil {

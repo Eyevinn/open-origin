@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/bluenviron/gortmplib"
+
+	"github.com/Eyevinn/fluxpackr/internal/ingest"
 )
 
 // This file is #456: the eRTMP door's stream keys are resolved once per applied
@@ -189,12 +192,13 @@ func (n *reapplyNode) applyGeneration(t *testing.T, arrival string) {
 }
 
 // publishRTMP is one publish of key to app on the rig's rtmp engine, and the
-// door's answer, read off the line it logs before it tells the publisher.
+// door's answer, read off the refusal counter it moves before it tells the
+// publisher. Not off its log line: the door logs a repeated refusal at most once
+// a minute (#1153), and the counter counts every one.
 func (n *reapplyNode) publishRTMP(t *testing.T, app, key string) string {
 	t.Helper()
-	const refused = "the rtmp door refused a publish"
 
-	before := len(n.log.String())
+	before := n.rtmpRefusals(t)
 	target, err := url.Parse("rtmp://" + n.rtmp + "/" + app + "#" + key)
 	if err != nil {
 		t.Fatalf("parsing the publish target: %v", err)
@@ -207,17 +211,42 @@ func (n *reapplyNode) publishRTMP(t *testing.T, app, key string) string {
 	}
 
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
-		said := n.log.String()[before:]
+		after := n.rtmpRefusals(t)
 		switch {
-		case !strings.Contains(said, refused):
-		case strings.Contains(said, "stream key matches no input"):
+		case maps.Equal(before, after):
+		case after[ingest.RefusedStreamKey] > before[ingest.RefusedStreamKey]:
 			return ertmpUnknownKey
-		case strings.Contains(said, "reason=route"):
+		case after[ingest.RefusedRoute] > before[ingest.RefusedRoute]:
 			return ertmpRouted
 		default:
-			t.Fatalf("the door refused the publish for a reason this test does not expect:\n%s", said)
+			t.Fatalf("the door refused the publish for a reason this test does not expect: %v, was %v\n%s",
+				after, before, n.log)
 		}
 	}
-	t.Fatalf("the door said nothing about a publish to %s:\n%s", app, n.log.String()[before:])
+	t.Fatalf("the door counted nothing for a publish to %s:\n%s", app, n.log)
 	return ""
+}
+
+// rtmpRefusals is the rig's rtmp engine's fluxpackr_ingest_refusals_total, by
+// reason.
+func (n *reapplyNode) rtmpRefusals(t *testing.T) map[string]float64 {
+	t.Helper()
+	families, err := n.rtmpCounts.Registry().Gather()
+	if err != nil {
+		t.Fatalf("gathering the rtmp engine's counters: %v", err)
+	}
+	counts := map[string]float64{}
+	for _, family := range families {
+		if family.GetName() != "fluxpackr_ingest_refusals_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				if label.GetName() == "reason" {
+					counts[label.GetValue()] = metric.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return counts
 }

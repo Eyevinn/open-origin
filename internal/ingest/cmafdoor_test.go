@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/mp4ff/bits"
 	"github.com/Eyevinn/mp4ff/mp4"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
@@ -762,11 +763,34 @@ func TestARestartedCMAFBranchTakesItsRouteFromAPredecessorThatHasNotDetached(t *
 	}
 }
 
+// A moof with no traf, read after the drain began, is answered like any other
+// drained item and counts nothing (#1147): without the nil check the count
+// would panic on it, and the drained answer would become a contained panic.
+func TestAtTheDrainAMoofWithoutATrafIsAnsweredAndCountsNothing(t *testing.T) {
+	door, _, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+	b, _ := testBranch(t, door, clock, "/live/ch1", "v1080")
+	counting := &countingReport{}
+	b.report = report{to: counting}
+	door.Drain()
+
+	body := []byte("\x00\x00\x00\x18moof\x00\x00\x00\x10mfhd\x00\x00\x00\x00\x00\x00\x00\x02" +
+		"\x00\x00\x00\x0cmdat\x01\x02\x03\x04")
+	response := post(t, door, "/live/ch1/v1080", body, nil)
+	if response.StatusCode != 200 {
+		t.Errorf("status = %d, want 200", response.StatusCode)
+	}
+	if got := counting.dropped[CMAFIngestEdge]; got != 0 {
+		t.Errorf("a moof with no traf counted %d on %q, want 0", got, CMAFIngestEdge)
+	}
+}
+
 // At the drain the POST in flight is ended after the fragment in progress, with
 // Connection: close, and never inside a box.
 func TestAtTheDrainAPostIsEndedAtAFragmentBoundary(t *testing.T) {
 	door, _, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
-	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
+	b, session := testBranch(t, door, clock, "/live/ch1", "v1080")
+	counting := &countingReport{}
+	b.report = report{to: counting}
 
 	body := encodeInit(t, testAVCInit(t, 90000))
 	body = append(body, testFragment(t, 1, 0, testVideoSamples(1, 3600), 64)...)
@@ -779,17 +803,43 @@ func TestAtTheDrainAPostIsEndedAtAFragmentBoundary(t *testing.T) {
 	// an item boundary, with the connection closed, and nothing of it reaches
 	// the session.
 	response := post(t, door, "/live/ch1/v1080",
-		testFragment(t, 2, 7200, testVideoSamples(1, 3600), 64), nil)
+		testFragment(t, 2, 7200, testVideoSamples(3, 3600), 64), nil)
 	if response.StatusCode != 200 {
 		t.Errorf("status = %d, want 200", response.StatusCode)
 	}
 	if got := response.Header.Get("Connection"); got != "close" {
 		t.Errorf("Connection = %q, want close", got)
 	}
+	// The fragment was read and discarded, so it is counted on its track (#658, #1147).
+	if got := counting.tracks["v1080"]; got != 3 || counting.dropped[CMAFIngestEdge] != 3 {
+		t.Errorf("the drained fragment counted %d on v1080 and %d on %q, want 3",
+			got, counting.dropped[CMAFIngestEdge], CMAFIngestEdge)
+	}
 	select {
 	case unit := <-session.units:
 		t.Errorf("a unit with DTS %d reached the session after the drain began", unit.DTS)
 	default:
+	}
+}
+
+// A drained fragment declaring more samples than the door accepts counts
+// nothing (#1148): one crafted fragment moves the counter by at most one
+// accepted fragment's worth.
+func TestAtTheDrainAFragmentOverTheSampleBoundCountsNothing(t *testing.T) {
+	door, _, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+	b, _ := testBranch(t, door, clock, "/live/ch1", "v1080")
+	counting := &countingReport{}
+	b.report = report{to: counting}
+	door.Drain()
+
+	response := post(t, door, "/live/ch1/v1080",
+		testFragment(t, 1, 0, testVideoSamples(maxSamplesPerFragment+1, 3600), 1), nil)
+	if response.StatusCode != 200 {
+		t.Errorf("status = %d, want 200", response.StatusCode)
+	}
+	if got := counting.dropped[CMAFIngestEdge]; got != 0 {
+		t.Errorf("a drained fragment of %d samples counted %d on %q, want 0",
+			maxSamplesPerFragment+1, got, CMAFIngestEdge)
 	}
 }
 
@@ -1062,6 +1112,38 @@ func TestAFragmentThatPanicsTheDecoderCostsOneRequestAndTheDoorGoesOnAccepting(t
 	case <-session.units:
 	case <-time.After(5 * time.Second):
 		t.Fatal("no unit arrived after the contained panic")
+	}
+}
+
+// A panic in a box decoder, before any item reaches deliver, is contained the
+// same way: answered, named in the log and counted (#1148). Without the guard
+// around the read loop it would leave ServeHTTP for net/http's recover.
+//
+// mp4ff's decoder table is process-global, so this test is not parallel and
+// registers a box type of its own, removed again at its end. The table is
+// written twice here (set and remove) without a lock, so a goroutine leaked by
+// an earlier test could still be decoding a parameter-set record during those
+// two writes; none is named today.
+func TestABoxDecoderPanicIsNamedAndCountedAtTheDoor(t *testing.T) {
+	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+	testBranch(t, door, clock, "/live/ch1", "v1080")
+	var logged bytes.Buffer
+	door.log = slog.New(slog.NewTextHandler(&logged, nil))
+
+	mp4.SetBoxDecoder("zpnc",
+		func(mp4.BoxHeader, uint64, io.Reader) (mp4.Box, error) { panic("a decoder defect") },
+		func(mp4.BoxHeader, uint64, bits.SliceReader) (mp4.Box, error) { panic("a decoder defect") })
+	t.Cleanup(func() { mp4.RemoveBoxDecoder("zpnc") })
+
+	response := post(t, door, "/live/ch1/v1080", []byte("\x00\x00\x00\x0czpnc\x00\x00\x00\x00"), nil)
+	if response.StatusCode != 400 {
+		t.Errorf("status = %d, want 400", response.StatusCode)
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedFragmentMalformed); got != 1 {
+		t.Errorf("%s = %d, want 1", RefusedFragmentMalformed, got)
+	}
+	if !strings.Contains(logged.String(), "a cmaf-ingest fragment panicked under guard") {
+		t.Errorf("the panic was not named in the log:\n%s", logged.String())
 	}
 }
 

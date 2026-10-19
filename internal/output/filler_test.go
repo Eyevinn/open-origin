@@ -143,7 +143,6 @@ func fillLiveAnnouncing(t *testing.T, joined int64, extra ...Init) filledChannel
 			},
 		}, extra...),
 		Anchor: api.TimingAnchor{PTS: 0, At: originEpoch},
-		Window: 60 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)

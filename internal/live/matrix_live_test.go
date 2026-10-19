@@ -85,6 +85,9 @@ type matrixRun struct {
 	video, audio string
 	spec         scenarioSpec
 
+	// poster is the built hack/cmafposter, made on first use.
+	poster string
+
 	// framing is what the transport carries its transport stream in, and
 	// sender is who sends it (senders_test.go).
 	framing string
@@ -179,8 +182,12 @@ func (r *matrixRun) startFeed(feed matrixFeed) time.Time {
 func (r *matrixRun) launchFeed(feed matrixFeed) (what, marker string) {
 	r.t.Helper()
 	if r.transport == "cmaf-ingest" && feed.chunked {
-		r.feed = startProcess(r.t, "cmafposter", "go",
-			"run", filepath.Join("..", "..", "hack", "cmafposter"),
+		// A built binary, once per arm: the flap relaunches the poster every cycle
+		// inside a 10 s bind window, and `go run` would compile and link each time (#1193).
+		if r.poster == "" {
+			r.poster = buildThePoster(r.Harness)
+		}
+		r.feed = startProcess(r.t, "cmafposter", r.poster,
 			"-url", fmt.Sprintf("http://127.0.0.1:%d%s", r.ports.CMAFIngest, matrixIngestPath),
 			"-fixture", filepath.Join("..", "..", "hack", "cmafposter", "testdata"))
 		return "the poster to read its fixture and start posting", "tracks from"
@@ -1692,6 +1699,13 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 				if counted <= 0 {
 					t.Fatalf("%s: the bound refused a source and counted nothing\n%s", arm.name, body)
 				}
+				// The log is the witness the counter is not: a door logs the
+				// first refusal of a reason on its route (#1153), so a bound
+				// that refused logged its "on attempts" line at least once.
+				if !strings.Contains(processText(r.node), "on attempts") {
+					t.Fatalf("%s: the door counted %v refusals under reason=attempts and logged no "+
+						"refusal \"on attempts\"", arm.name, counted)
+				}
 			} else if len(reasons) != 0 {
 				t.Fatalf("%s has no door, so nothing can be refused, and the node refused under "+
 					"%v\n%s", arm.name, reasons, body)
@@ -1904,20 +1918,35 @@ func (r *matrixRun) flapper(t *testing.T, feed matrixFeed) *matrixFlapper {
 				time.Sleep(flapHeld)
 				return err
 			}
-			r.holdBoundReconnect(t, dialled, "")
+			r.holdBoundReconnect(t, dialled, nil)
 			return nil
 		}
 	default:
 		// eRTMP and CMAF-Ingest: the encoder is the connection, so the cycle
 		// stops it and starts it again. It is started without waiting for it
 		// to say it is sending, because a refused one never does.
+		//
+		// A refusal is read off the attempt bound's counter moving, and not off
+		// the door's refusal line: the door logs a reason's repeats at most once
+		// a minute (#1153), and the counter counts every one.
+		attempts := fmt.Sprintf(`fluxpackr_ingest_refusals_total{reason="attempts",transport=%q}`, r.transport)
+		refusedSince := func(before float64) func() bool {
+			return func() bool {
+				counted, _, _, _ := r.metric(attempts)
+				return counted > before
+			}
+		}
 		f.cycle = func() error {
 			r.stopFeed()
 			time.Sleep(flapDown)
 			dialled := time.Now()
+			before, _, _, err := r.metric(attempts)
+			if err != nil {
+				t.Fatalf("scraping the attempt bound's counter before a reconnect: %v", err)
+			}
 			r.launchFeed(feed)
 			f.attempts++
-			if r.holdBoundReconnect(t, dialled, "refused 127.0.0.1 on attempts") {
+			if r.holdBoundReconnect(t, dialled, refusedSince(before)) {
 				f.refused++
 				return errors.New("the door refused the reconnect under its attempt bound")
 			}
@@ -1979,15 +2008,15 @@ const (
 )
 
 // holdBoundReconnect waits for the node to bind a reconnect made at `since`
-// and then leaves it flapHeld of media, or, when refusal is not empty and the
-// node logs it first, reports the reconnect refused and waits flapHeld anyway
-// so a refused cycle keeps the flap's pace.
-func (r *matrixRun) holdBoundReconnect(t *testing.T, since time.Time, refusal string) (refused bool) {
+// and then leaves it flapHeld of media, or, when refusal is not nil and says
+// the door refused it first, reports the reconnect refused and waits flapHeld
+// anyway so a refused cycle keeps the flap's pace.
+func (r *matrixRun) holdBoundReconnect(t *testing.T, since time.Time, refusal func() bool) (refused bool) {
 	t.Helper()
 	r.WaitFor(10*time.Second, "the node to bind or refuse the flap's reconnect",
 		func() (bool, string, error) {
-			if refusal != "" {
-				if _, refused = firstNodeLineAfter(t, r.Harness, refusal, since); refused {
+			if refusal != nil {
+				if refused = refusal(); refused {
 					return true, "", nil
 				}
 			}

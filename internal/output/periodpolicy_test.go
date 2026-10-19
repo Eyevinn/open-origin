@@ -39,7 +39,6 @@ func TestEachIntervalRecordsThePeriodPolicyInForceWhenItOpened(t *testing.T) {
 			{Ref: api.InitRef{Track: "v720", Version: 1, ParamSets: videoParamSets}, Data: []byte("video-init-bytes")},
 		},
 		Anchor:       api.TimingAnchor{PTS: 0, At: originEpoch},
-		Window:       60 * time.Second,
 		PeriodPolicy: func(api.ChannelID) string { return policy },
 	})
 	if err != nil {

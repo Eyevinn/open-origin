@@ -4,6 +4,7 @@ package live
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"strconv"
@@ -83,6 +84,11 @@ func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("reanchor baseline: present=%t err=%v\n%s", ok, err, raw)
 	}
+	_, livePlaylist, err := mediaPositions(h, "v1080")
+	configsBefore := configurationsIn(livePlaylist)
+	if err != nil || len(configsBefore) != 1 {
+		t.Fatalf("the channel is live under Configurations %v (err=%v), want one\n%s", configsBefore, err, livePlaylist)
+	}
 	h.stopFeed()
 	outageStarted := time.Now()
 	// WaitFor's loop, with a deadline that grows with the feed's lead: the units
@@ -156,11 +162,21 @@ func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 	// of the scenario because the position the Interval died inside is twenty
 	// seconds from leaving the window and the assertions below take their time.
 	assertBytesEitherSideOfEachReanchor(t, h, timelineRecords(t, h), ladderSegmentDuration, "v1080", "v720", "v540")
+	var spanning []byte
 	h.WaitFor(20*time.Second, "HLS projection with exactly one discontinuity after re-anchor", func() (bool, string, error) {
 		body, status, err := h.get(h.public, h.publicBase+"/channels/ladder/hls/v1080.m3u8")
+		spanning = body
 		observation := fmt.Sprintf("status=%d discontinuities=%d\n%s", status, strings.Count(string(body), "#EXT-X-DISCONTINUITY\n"), body)
 		return err == nil && status == 200 && strings.Count(string(body), "#EXT-X-DISCONTINUITY\n") == 1, observation, err
 	})
+	// DEMUX-10: a re-anchor is a new Interval under the same configID (#1173,
+	// criterion 5). The restarted encode is the same command, so nothing
+	// init-defining changed; the playlist spanning the discontinuity addresses
+	// every segment and map on both sides of it under the one namespace.
+	if after := configurationsIn(string(spanning)); !maps.Equal(after, configsBefore) {
+		t.Errorf("the playlist across the re-anchor addresses Configurations %v, want the %v it was live under;"+
+			" a re-anchor keeps the configID\n%s", after, configsBefore, spanning)
+	}
 	// RFC 8216 section 4.3.2.5: an I-frames-only playlist states EXT-X-MAP on the
 	// first segment after each discontinuity (#1028). A WaitFor, as the sibling
 	// above, because the I-frame track may close a position after its rendition.
@@ -182,10 +198,16 @@ func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 		observation := fmt.Sprintf("status=%d restated=%t\n%s", status, restated, body)
 		return err == nil && status == 200 && strings.Count(string(body), "#EXT-X-DISCONTINUITY\n") == 1 && restated, observation, err
 	})
+	var reanchoredMPD []byte
 	h.WaitFor(20*time.Second, "DASH projection remains addressable after re-anchor", func() (bool, string, error) {
 		body, status, err := h.get(h.public, h.publicBase+"/channels/ladder/dash/manifest.mpd")
+		reanchoredMPD = body
 		return err == nil && status == 200 && strings.Contains(string(body), "<Period"), fmt.Sprintf("status=%d\n%s", status, body), err
 	})
+	if after := configurationsIn(string(reanchoredMPD)); !maps.Equal(after, configsBefore) {
+		t.Errorf("the MPD after the re-anchor addresses Configurations %v, want the %v it was live under\n%s",
+			after, configsBefore, reanchoredMPD)
+	}
 	positions, body, err := mediaPositions(h, "v1080")
 	if err != nil {
 		t.Fatalf("playlist: %v\n%s", err, body)
@@ -206,6 +228,16 @@ func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 		"availability":     report,
 	})
 	h.Close()
+}
+
+// configurationsIn is every Configuration namespace a document addresses
+// v1080 under, playlist or MPD alike (configPathPattern).
+func configurationsIn(document string) map[string]bool {
+	configs := map[string]bool{}
+	for _, match := range configPathPattern.FindAllStringSubmatch(document, -1) {
+		configs[match[1]] = true
+	}
+	return configs
 }
 
 // availabilityStartTimeAttribute lifts DASH's availabilityStartTime out of an MPD
@@ -288,7 +320,7 @@ var advertisedDepthAttribute = regexp.MustCompile(`timeShiftBufferDepth="PT(?:(\
 // Two positions of slack, because the two documents are two requests: the depth
 // is a duration measured at the MPD's publishTime and the playlist's oldest is
 // an integer, so one position comes from the rounding between them, and the
-// other from the playlist's produced-through watermark holding its edge one
+// other from the playlist's packaged-through watermark holding its edge one
 // below the MPD's predictive one.
 func requireOneAdvertisedWindow(t *testing.T, h *Harness, label string) {
 	t.Helper()

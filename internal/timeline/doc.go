@@ -33,7 +33,7 @@
 //     ConfigurationOpened in the same transaction as the append, not from a
 //     process-local cache.
 //
-// The produced-through watermark (produced.go) is the one thing here that is not
+// The packaged-through watermark (packaged.go) is the one thing here that is not
 // a row, and it is stated plainly rather than left to be discovered: it is a
 // checkpoint beside the log, updated in place, because it moves once per segment
 // and ADR-0004 fixes the log at a few rows per channel per day. It does not

@@ -292,6 +292,20 @@ func TestEveryFedUnitIsPublishedOrCounted(t *testing.T) {
 		c.sendFixture(run, c.fixture(withoutAudioSets(t)))
 		_ = run.stop()
 		c.balance(run)
+		// The balance holds whichever edge counts a drop, so the edge is read
+		// on its own (#1167 C4): the undescribed track's units are the sink's
+		// (sink.go's absent branch, #764), every one of them, as the runbook's
+		// A28 reading of edge="sink" says.
+		fedAbsent := 0
+		for tag := range c.fed {
+			if c.track[tag] == "a-main" {
+				fedAbsent++
+			}
+		}
+		if onSink := run.states.droppedOnTracks(monitor.EdgeSink)["a-main"]; fedAbsent == 0 || onSink != fedAbsent {
+			t.Errorf("a-main: %d units fed, %d dropped on edge=%q; an undescribed track's units are all the sink's",
+				fedAbsent, onSink, monitor.EdgeSink)
+		}
 		// The runbook's reading of the sink count: it climbs beside
 		// fluxpackr_track_missing = 1 for the track it is dropping.
 		var flags []bool

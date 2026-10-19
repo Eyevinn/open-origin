@@ -198,7 +198,8 @@ func TestA1080pAVCAndA2160pHEVCIDRGiveA320x180Tile(t *testing.T) {
 		if err != nil {
 			t.Fatalf("decoding the %s access unit: %v", idr.Codec, err)
 		}
-		tile := Tile(picture)
+		width, height := TileSize(picture.Bounds().Dx(), picture.Bounds().Dy(), 1, 1)
+		tile := Tile(picture, width, height)
 		if got := tile.Bounds(); got.Dx() != 320 || got.Dy() != 180 {
 			t.Errorf("a %v %s picture gave a %dx%d tile, want 320x180",
 				picture.Bounds().Size(), idr.Codec, got.Dx(), got.Dy())
@@ -245,13 +246,13 @@ func TestASheetWithItsSecondTileFailedIsBlankThere(t *testing.T) {
 			}
 			continue
 		}
-		tiles[i] = Tile(picture)
+		tiles[i] = Tile(picture, 320, 180)
 	}
 	if tiles[0] == nil || tiles[1] != nil || tiles[2] == nil {
 		t.Fatalf("decoded tiles %v, want the first and third only", [3]bool{tiles[0] != nil, tiles[1] != nil, tiles[2] != nil})
 	}
 
-	width, height := TileSize(1920, 1080)
+	width, height := TileSize(1920, 1080, 1, 1)
 	sheet := compose(width, height, tiles)
 	if got := sheet.Bounds(); got.Dx() != 960 || got.Dy() != 180 {
 		t.Fatalf("the sheet is %dx%d, want 960x180", got.Dx(), got.Dy())
@@ -302,8 +303,39 @@ func TestATileIs320WideAtThePicturesAspectAndNeverUpscaled(t *testing.T) {
 		{256, 144, 256, 144},
 		{16384, 16, 320, 2},
 	} {
-		if w, h := TileSize(c.width, c.height); w != c.wantW || h != c.wantH {
-			t.Errorf("TileSize(%d, %d) = %dx%d, want %dx%d", c.width, c.height, w, h, c.wantW, c.wantH)
+		if w, h := TileSize(c.width, c.height, 1, 1); w != c.wantW || h != c.wantH {
+			t.Errorf("TileSize(%d, %d, 1:1) = %dx%d, want %dx%d", c.width, c.height, w, h, c.wantW, c.wantH)
+		}
+	}
+}
+
+// TestATileFollowsTheDisplayAspectNotThePixelGrid is #1160: a tile is drawn at
+// the size the manifests advertise, so an anamorphic source's tile takes its
+// height from the display width, width·sarWidth/sarHeight. The two SD shapes
+// display 1047.3 and 872.7 samples wide over their full 720-sample width, and
+// both come to 176 rows; 1440x1080 at 4:3 is 1920x1080. Below a tile's width a
+// tile is never wider than the coded picture (decision on #1160, 2026-10-19):
+// wide samples shorten it instead, and tall ones narrow it to the display width.
+// A 1:1 picture is unchanged.
+func TestATileFollowsTheDisplayAspectNotThePixelGrid(t *testing.T) {
+	for _, c := range []struct{ width, height, sarWidth, sarHeight, wantW, wantH int }{
+		{720, 576, 16, 11, 320, 176},    // PAL 16:9
+		{720, 480, 40, 33, 320, 176},    // NTSC 16:9
+		{720, 576, 12, 11, 320, 234},    // PAL 4:3
+		{1440, 1080, 4, 3, 320, 180},    // HDV
+		{1920, 1080, 1, 1, 320, 180},    // square
+		{240, 180, 4, 3, 240, 135},      // wide samples below a tile: shortened, not widened
+		{176, 144, 12, 11, 176, 132},    // QCIF at 12:11, the same
+		{320, 180, 4, 3, 320, 136},      // exactly a tile wide: even rows, as above it
+		{320, 176, 16, 11, 320, 122},    // the same at 16:11
+		{256, 144, 1, 2, 128, 144},      // tall samples, within a tile
+		{1920, 1080, 65535, 1, 320, 2},  // the widest Extended_SAR
+		{1920, 1080, 1, 65535, 1, 1080}, // and the narrowest
+	} {
+		w, h := TileSize(c.width, c.height, c.sarWidth, c.sarHeight)
+		if w != c.wantW || h != c.wantH {
+			t.Errorf("TileSize(%d, %d, %d:%d) = %dx%d, want %dx%d",
+				c.width, c.height, c.sarWidth, c.sarHeight, w, h, c.wantW, c.wantH)
 		}
 	}
 }

@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/Eyevinn/fluxpackr/internal/preview"
@@ -61,6 +62,14 @@ func (h *controlHandler) previewJPEG(w http.ResponseWriter, r *http.Request) {
 	}
 
 	picture, err := h.preview.JPEG(r.Context(), channel)
+	// One line per recovered panic: only the request that ran the decode logs
+	// it, and every later one in the cadence window, or while those bytes stay
+	// the newest, reads the cached answer (#1139).
+	var failure *preview.Failure
+	if picture.Decoded && errors.As(err, &failure) && failure.Reason == preview.ReasonPanic {
+		h.logger.Error("the preview decoder panicked", "channel", string(channel),
+			"codec", string(failure.Codec), "error", failure.Detail)
+	}
 	switch {
 	case err == nil:
 	case preview.UnsupportedCodec(err):

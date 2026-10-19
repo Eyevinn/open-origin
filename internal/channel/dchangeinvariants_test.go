@@ -298,7 +298,6 @@ func openWriter(t *testing.T, segments *store.Memory, events *timeline.InProcess
 		Classification: api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
 		Anchor:         api.TimingAnchor{PTS: 0, At: anchor},
 		Resumed:        resumed,
-		Window:         time.Minute,
 	})
 	if err != nil {
 		t.Fatalf("NewWriter for Configuration %d: %v", id, err)

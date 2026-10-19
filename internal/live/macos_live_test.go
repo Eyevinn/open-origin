@@ -346,32 +346,6 @@ func runDashIF(t *testing.T, reportDir string) macosStep {
 
 // --- step 4: hlsreport ----------------------------------------------------
 
-var (
-	hlsreportMustFixSection = regexp.MustCompile(`(?is)<h3>\s*Must Fix Issues\s*</h3>(.*?)(?:<h[23]|</body)`)
-	hlsreportH4             = regexp.MustCompile(`(?is)<h4>(.*?)</h4>`)
-	htmlTagPattern          = regexp.MustCompile(`<[^>]*>`)
-)
-
-// parseHLSReportMustFix reads the rendered HTML the way a person would --
-// hlsreport, like mediastreamvalidator itself, exits 0 regardless of
-// findings (measured directly on 2026-08-26 against a real report:
-// `hlsreport -R all -o out.html ladder.json; echo $?` prints 0 with seven
-// "Must Fix Issues"/"Should Fix Issues" sections present in out.html), so
-// this generalizes Makefile:conformance's own "read the verdict, not exit
-// status" trap to this child too.
-func parseHLSReportMustFix(html string) []string {
-	var findings []string
-	for _, section := range hlsreportMustFixSection.FindAllStringSubmatch(html, -1) {
-		for _, h4 := range hlsreportH4.FindAllStringSubmatch(section[1], -1) {
-			text := strings.TrimSpace(htmlTagPattern.ReplaceAllString(h4[1], ""))
-			if text != "" {
-				findings = append(findings, text)
-			}
-		}
-	}
-	return findings
-}
-
 func runHLSReport(t *testing.T, reportDir, jsonPath string) macosStep {
 	t.Helper()
 	if jsonPath == "" {
@@ -390,33 +364,8 @@ func runHLSReport(t *testing.T, reportDir, jsonPath string) macosStep {
 	if err != nil {
 		return macosStep{Name: "4-hlsreport", Verdict: verdictInconclusiveHarness, Detail: "hlsreport produced no readable HTML: " + err.Error(), Commands: []string{command}}
 	}
-	findings := parseHLSReportMustFix(string(body))
-	// OUT-10 grades what the packager owns. The two findings the `ladder` test
-	// configuration produces are excluded by name (macos_gate_test.go), never by
-	// softening this step: they are still parsed, still printed here, and still
-	// in the evidence -- they just do not decide the verdict.
-	owned, excluded, unusedExclusions := partitionHLSReportFindings(findings)
-	verdict, detail := verdictPassed, "hlsreport (HLS Authoring Specification, -R all) rendered no Must Fix Issue this packager owns"
-	if len(owned) > 0 {
-		verdict = verdictMeasuredNotPassed
-		detail = fmt.Sprintf("hlsreport rendered %d Must Fix Issue(s) this packager owns: %s",
-			len(owned), strings.Join(owned, " | "))
-	}
-	if len(excluded) > 0 {
-		detail += fmt.Sprintf("; %d excluded by name as `ladder` artifacts (OUT-10): %s",
-			len(excluded), strings.Join(excluded, " | "))
-	}
-	if len(unusedExclusions) > 0 {
-		detail += fmt.Sprintf("; %d named exclusion(s) matched nothing this run and should be deleted: %s",
-			len(unusedExclusions), strings.Join(unusedExclusions, " | "))
-	}
-	return macosStep{Name: "4-hlsreport", Verdict: verdict, Detail: detail, Commands: []string{command}, Evidence: map[string]any{
-		"htmlPath":         htmlPath,
-		"findings":         findings,
-		"owned":            owned,
-		"excluded":         excluded,
-		"unusedExclusions": unusedExclusions,
-	}}
+	verdict, detail, evidence := composeHLSReportStep(htmlPath, parseHLSReportMustFix(string(body)))
+	return macosStep{Name: "4-hlsreport", Verdict: verdict, Detail: detail, Commands: []string{command}, Evidence: evidence}
 }
 
 // --- step 4b: colour signalling ------------------------------------------

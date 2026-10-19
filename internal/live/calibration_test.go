@@ -5,8 +5,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 )
 
 // The calibration lane's untagged half: the document `make calibrate-weights`
@@ -87,6 +89,40 @@ type calibrationNode struct {
 	// weight it measures is the image track's decode and sheet, on top of the
 	// same reference channel (#485).
 	Thumbnails bool
+
+	// Window is what every channel writes as window (CALIBRATE_WINDOW), or empty
+	// for the arm's own default (window).
+	Window string
+}
+
+// window is the window every channel of the arm writes: Window when set,
+// otherwise calibrationThumbnailsWindow on a thumbnails arm and scaleWindow on
+// any other. A thumbnails channel's window is held at least at the image
+// playlist's minimum (#1162), and the node keeps the whole window in its RAM
+// ring (the calibration node has no segdir), so a thumbnails arm is priced
+// against a udp arm run on its own window, CALIBRATE_WINDOW=94s, and not against
+// the 20s baseline arm: the difference would price ~28.9 MB a channel of ring as
+// the image track.
+func (n calibrationNode) window() string {
+	switch {
+	case n.Window != "":
+		return n.Window
+	case n.Thumbnails:
+		return calibrationThumbnailsWindow()
+	}
+	return scaleWindow
+}
+
+// calibrationThumbnailsWindow is the thumbnails arm's default window: the least
+// a thumbnails channel may have on the lane's grid (timing.MinimumThumbnailWindow,
+// #1162), 94s at 2s. #485's thumbnails weight was measured at scaleWindow, 20s,
+// on both arms, before the loader refused that.
+func calibrationThumbnailsWindow() string {
+	d, err := time.ParseDuration(scaleSegmentDuration)
+	if err != nil {
+		panic(err)
+	}
+	return strconv.FormatFloat(timing.MinimumThumbnailWindow(d).Seconds(), 'f', -1, 64) + "s"
 }
 
 // calibrationTrackNames is the pair of track names one arm declares.
@@ -186,7 +222,7 @@ func calibrationDocument(n calibrationNode) []byte {
 		fmt.Fprintf(&b, ", tracks: [{name: %q, kind: \"video\", bandwidth: %d}, {name: %q, kind: \"audio\", bandwidth: %d, language: \"en\"}]}\n",
 			video, scaleVideoBandwidth, audio, scaleAudioBandwidth)
 		fmt.Fprintf(&b, "\t\tsegmentDuration: %q\n\t\tchunkDuration: %q\n\t\twindow: %q\n\t\tstartPolicy: \"strict\"\n",
-			scaleSegmentDuration, scaleChunkDuration, scaleWindow)
+			scaleSegmentDuration, scaleChunkDuration, n.window())
 		if n.Thumbnails {
 			b.WriteString("\t\tthumbnails: true\n")
 		}
@@ -239,12 +275,16 @@ func TestEveryCalibrationDocumentIsAValidConfiguration(t *testing.T) {
 
 // TestAThumbnailsArmDiffersFromItsTransportsArmInThumbnailsAlone holds the
 // thumbnails arm (#485) to being the same document as the arm it is compared
-// with, but for the one field: a difference anywhere else would be priced as the
-// image track's.
+// with, but for the one field: a difference anywhere else would be priced as
+// the image track's. Its window is the image playlist's minimum (#1162), so the
+// arm it is compared with is the udp arm on that window (CALIBRATE_WINDOW), and
+// the udp baseline arm keeps scaleWindow.
 func TestAThumbnailsArmDiffersFromItsTransportsArmInThumbnailsAlone(t *testing.T) {
 	node := calibrationNode{Transport: "udp", Control: 18080, Public: 18081,
 		SegDir: t.TempDir(), UDPPorts: scalePorts(15000, calibrationManyChannels), Channels: calibrationManyChannels}
-	plain := calibrationDocument(node)
+	if baseline := calibrationDocument(node); !strings.Contains(string(baseline), fmt.Sprintf("\t\twindow: %q\n", scaleWindow)) {
+		t.Fatalf("the udp baseline arm does not write window %s:\n%s", scaleWindow, baseline)
+	}
 	node.Thumbnails = true
 	thumbnails := calibrationDocument(node)
 	cfg, err := config.Load(config.FromBytes("calibration.cue", thumbnails))
@@ -256,8 +296,10 @@ func TestAThumbnailsArmDiffersFromItsTransportsArmInThumbnailsAlone(t *testing.T
 			t.Fatalf("channel %s of the thumbnails arm does not declare thumbnails", scaleChannelName(index))
 		}
 	}
-	if got := strings.ReplaceAll(string(thumbnails), "\t\tthumbnails: true\n", ""); got != string(plain) {
-		t.Fatalf("the thumbnails arm differs from the udp arm in more than thumbnails:\n%s", thumbnails)
+	node.Thumbnails, node.Window = false, calibrationThumbnailsWindow()
+	matched := calibrationDocument(node)
+	if got := strings.ReplaceAll(string(thumbnails), "\t\tthumbnails: true\n", ""); got != string(matched) {
+		t.Fatalf("the thumbnails arm differs from the udp arm on its window in more than thumbnails:\n%s", thumbnails)
 	}
 }
 

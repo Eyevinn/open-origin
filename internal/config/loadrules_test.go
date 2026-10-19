@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -83,6 +84,90 @@ channels: c: {template: "t", window: "20s"}`, ""},
 			}
 			if !refused && len(errs) != 0 {
 				t.Errorf("an accepted window came with other errors: %v", errs)
+			}
+		})
+	}
+}
+
+// A channel with thumbnails on lists whole sheets of its window in the image
+// playlist (#1018), so its window takes the same RFC 8216 §6.2.2 bound on the
+// sheet grid (#1162): timing.MinimumThumbnailWindow, ceil(3T/S)·S plus the
+// grace's two segments, 94s at d = 2s and 121.6s at 3.2s. A written window below
+// it is refused and the refusal names it; an unset one is that minimum, on a
+// channel, through a template, and on the template itself, and /api/config
+// shows it. A channel without thumbnails keeps the "60s" default. hlsWindow is
+// not bounded by it: the image playlist is never capped (#1018).
+func TestAThumbnailsWindowThatCannotHoldThreeTargetDurationsOfWholeSheetsIsRefused(t *testing.T) {
+	for _, each := range []struct {
+		name     string
+		document string
+		least    string // the bound the refusal names, or empty when the window loads
+	}{
+		{"d 2s: at the minimum", `channels: c: {segmentDuration: "2s", thumbnails: true, window: "94s"}`, ""},
+		{"d 2s: one segment below", `channels: c: {segmentDuration: "2s", thumbnails: true, window: "92s"}`, "1m34s"},
+		{"d 2s: the 60s default written", `channels: c: {segmentDuration: "2s", thumbnails: true, window: "60s"}`, "1m34s"},
+		{"d 3.2s: at the minimum", `channels: c: {segmentDuration: "3.2s", thumbnails: true, window: "121.6s"}`, ""},
+		{"d 3.2s: one segment below", `channels: c: {segmentDuration: "3.2s", thumbnails: true, window: "118.4s"}`, "2m1.6s"},
+		{"a window a template supplies", `templates: t: {segmentDuration: "2s", thumbnails: true, window: "60s"}
+channels: c: template: "t"`, "1m34s"},
+		{"thumbnails off below it", `channels: c: {segmentDuration: "2s", window: "60s"}`, ""},
+		{"an hlsWindow below it", `channels: c: {segmentDuration: "2s", thumbnails: true, window: "94s", hlsWindow: "30s"}`, ""},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			errs := fieldErrors(t, each.document)
+			msg, refused := errs["channels.c.window"]
+			if want := each.least != ""; refused != want {
+				t.Fatalf("refused = %v, want %v: %v", refused, want, errs)
+			}
+			if refused && !strings.Contains(msg, "must be at least "+each.least+" with thumbnails on,") {
+				t.Errorf("the refusal does not name the bound %s: %q", each.least, msg)
+			}
+			if refused && !strings.Contains(msg, "RFC 8216 §6.2.2") {
+				t.Errorf("the refusal does not cite the rule: %q", msg)
+			}
+			if !refused && len(errs) != 0 {
+				t.Errorf("an accepted window came with other errors: %v", errs)
+			}
+		})
+	}
+}
+
+// With thumbnails on and window unset, the window is the derived minimum
+// (#1162, decided 2026-10-19), whatever turns thumbnails on and whatever sets
+// segmentDuration; with thumbnails off it is the schema's "60s".
+func TestAThumbnailsChannelsUnsetWindowIsTheMinimum(t *testing.T) {
+	for _, each := range []struct {
+		name     string
+		document string
+		want     time.Duration
+		shown    string // as /api/config writes it
+	}{
+		{"d 2s", `channels: c: {segmentDuration: "2s", thumbnails: true}`, 94 * time.Second, "1m34s"},
+		{"d 3.2s", `channels: c: {segmentDuration: "3.2s", thumbnails: true}`, 121600 * time.Millisecond, "2m1.6s"},
+		{"the default segmentDuration", `channels: c: thumbnails: true`, 94 * time.Second, "1m34s"},
+		{"thumbnails from a template", `templates: t: {segmentDuration: "3.2s", thumbnails: true}
+channels: c: template: "t"`, 121600 * time.Millisecond, "2m1.6s"},
+		{"thumbnails off", `channels: c: {segmentDuration: "2s"}`, time.Minute, "60s"},
+		{"a template's thumbnails turned off", `templates: t: thumbnails: true
+channels: c: {template: "t", thumbnails: false}`, time.Minute, "60s"},
+		{"written", `channels: c: {segmentDuration: "2s", thumbnails: true, window: "12h"}`, 12 * time.Hour, "12h"},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			cfg, err := Load(FromBytes("config.cue", []byte(each.document+"\n")))
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got := time.Duration(cfg.Channels["c"].Window); got != each.want {
+				t.Errorf("window = %s, want %s", got, each.want)
+			}
+			var shown struct {
+				Channels map[string]struct{ Window string }
+			}
+			if err := json.Unmarshal(cfg.EffectiveJSON(), &shown); err != nil {
+				t.Fatalf("/api/config: %v", err)
+			}
+			if got := shown.Channels["c"].Window; got != each.shown {
+				t.Errorf("/api/config shows window %q, want %q", got, each.shown)
 			}
 		})
 	}

@@ -22,8 +22,8 @@ import (
 // attacker-controlled bitstreams, so a label taken from an error message is a
 // label an attacker writes, and one crafted stream per request is an unbounded
 // series in a scrape nobody can query afterwards. The sentence an operator needs
-// still exists — it goes in the HTTP body and the log line, where cardinality
-// costs nothing.
+// still exists — it goes in the HTTP body, and for a panic in the caller's log
+// line too, where cardinality costs nothing.
 type Reason string
 
 // The four causes MON-4 names, and nothing else may be one.
@@ -42,10 +42,11 @@ const (
 	// and the one refusal that a retry, a restart or a fresher access unit
 	// cannot change. Two different things reach it. AV1 has no in-process
 	// decoder and never will: hiav1 is generator-only, so ADR-0014's answer is
-	// the external avcodec subprocess. HEVC has one, and hi265 reconstructs
-	// 8-bit 4:2:0 and nothing else, so an HEVC channel at ten bits or at 4:2:2
-	// is refused under this reason too — with a detail that names the depth or
-	// the chroma format, because the codec is not what is wrong with it.
+	// the external avcodec subprocess. AVC and HEVC have one each, and hi264
+	// and hi265 reconstruct 8-bit 4:2:0 and nothing else, so a channel at ten
+	// bits or at 4:2:2, or an AVC channel coded MBAFF, is refused under this
+	// reason too — with a detail that names the depth, the chroma format or
+	// MBAFF, because the codec is not what is wrong with it.
 	ReasonUnsupported Reason = "unsupported"
 )
 
@@ -59,6 +60,10 @@ var ErrNoIDR = errors.New("preview: the channel has produced no IDR yet")
 type Failure struct {
 	Reason Reason
 	Detail string
+
+	// Codec is the codec of the access unit a recovered panic was decoding, for
+	// the caller's log line (#1139); it is empty under every other reason.
+	Codec api.CodecID
 }
 
 func (f *Failure) Error() string { return "preview: " + f.Detail }
@@ -405,14 +410,9 @@ func (b Budget) admitHEVCSPS(nalu []byte) (*hevc.SPS, error) {
 	switch {
 	case width == 0 || height == 0:
 		return nil, failed(ReasonDecode, "the sequence parameter set declares a %dx%d picture", width, height)
-	case width > maxCodedDimension || height > maxCodedDimension:
-		return nil, failed(ReasonBudget,
-			"the sequence parameter set declares a %dx%d picture; no level of either codec reaches %d "+
-				"in one dimension", width, height, maxCodedDimension)
-	case width*height > uint64(b.MaxPixels):
-		return nil, failed(ReasonBudget,
-			"the sequence parameter set asks for a %d-sample picture, past this node's %d-sample budget",
-			width*height, b.MaxPixels)
+	}
+	if err := b.fits(width, height); err != nil {
+		return nil, err
 	}
 	return sps, nil
 }
@@ -500,6 +500,31 @@ func (b Budget) admitAVCSPS(nalu []byte) error {
 		return failed(ReasonDecode, "parsing the sequence parameter set: %s", err)
 	}
 
+	// Named refusals, for the reason admitHEVCSPS gives: hi264 reconstructs
+	// 8-bit 4:2:0 alone, and on real x264 IDRs High 10 panics, 4:2:2 and MBAFF
+	// fail (#1157). Interlace is refused only as MBAFF: a progressive picture
+	// that clears frame_mbs_only_flag without MBAFF (x264 --fake-interlaced)
+	// decodes, and refusing it would cost a working channel its pictures.
+	if depth := 8 + int(sps.BitDepthLumaMinus8); depth != 8 {
+		return failed(ReasonUnsupported,
+			"the sequence parameter set declares %d-bit luma; this node's AVC decoder reconstructs 8-bit only",
+			depth)
+	}
+	if depth := 8 + int(sps.BitDepthChromaMinus8); depth != 8 {
+		return failed(ReasonUnsupported,
+			"the sequence parameter set declares %d-bit chroma; this node's AVC decoder reconstructs 8-bit only",
+			depth)
+	}
+	if sps.ChromaFormatIDC != 1 {
+		return failed(ReasonUnsupported,
+			"the sequence parameter set declares chroma_format_idc %d; this node's AVC decoder reconstructs 4:2:0 only",
+			sps.ChromaFormatIDC)
+	}
+	if !sps.FrameMbsOnlyFlag && sps.MbAdaptiveFrameFieldFlag {
+		return failed(ReasonUnsupported,
+			"the sequence parameter set declares MBAFF interlaced coding; this node's AVC decoder does not reconstruct it")
+	}
+
 	// These two numbers and not a size of this package's own choosing: hi264
 	// builds its macroblock grid and its frame from exactly avc.SPS.Width and
 	// avc.SPS.Height, so a budget computed any other way would be a budget on a
@@ -530,6 +555,16 @@ func (b Budget) admitAVCSPS(nalu []byte) error {
 	switch {
 	case width == 0 || height == 0:
 		return failed(ReasonDecode, "the sequence parameter set declares a %dx%d picture", width, height)
+	}
+	return b.fits(width, height)
+}
+
+// fits is the budget's refusal of a width x height picture, or nil: a side past
+// maxCodedDimension, or a product past MaxPixels. Both admit arms and Admits ask
+// it, so the thumbnail stage refuses a tile track by the very bound each of its
+// decodes would meet.
+func (b Budget) fits(width, height uint64) error {
+	switch {
 	case width > maxCodedDimension || height > maxCodedDimension:
 		return failed(ReasonBudget,
 			"the sequence parameter set declares a %dx%d picture; no level of either codec reaches %d "+
@@ -540,6 +575,15 @@ func (b Budget) admitAVCSPS(nalu []byte) error {
 			width*height, b.MaxPixels)
 	}
 	return nil
+}
+
+// Admits is the refusal, or nil, of a width x height picture under the budget
+// this decoder holds now. The thumbnail stage asks it once per Configuration: a
+// tile track every decode would refuse opens no image track, rather than a sheet
+// of blank tiles sized by the parameter set alone, up to 32,768 a side (#1158).
+// A budget SetLimits raises later reaches that stage at its next Configuration.
+func (d *Decoder) Admits(width, height int) error {
+	return d.limits.Load().budget.fits(uint64(width), uint64(height))
 }
 
 // maxCodedDimension bounds one side of the picture before the two are multiplied.

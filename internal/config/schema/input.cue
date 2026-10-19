@@ -86,8 +86,8 @@ package schema
 	//
 	// On every host it is a comparison the read makes (#826): a datagram from
 	// an address the list does not name is dropped and counted as a drop on the
-	// ingest-demux edge. The socket is IPv4, so each entry is an exact IPv4
-	// address; on a unicast host with or without a port the comparison
+	// ts-ingest edge, never on ingest-demux (#827). The socket is IPv4, so each
+	// entry is an exact IPv4 address; on a unicast host with or without a port the comparison
 	// ignores, parsed as an SRT listener's are. The loader refuses an IPv6
 	// address, a prefix or a host name (checkAddresses). Without it, anyone who can reach a unicast port feeds
 	// the channel, and the node warns at startup and on a reload when that port

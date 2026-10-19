@@ -184,8 +184,15 @@ type SinkOptions struct {
 	// agree about it (the stage holds one value for the whole channel).
 	SourceTimescale int64
 
-	// Window is the live window the manifests advertise.
+	// Window is the live window the stage was built with, and the one it falls
+	// back to where LiveWindow resolves none.
 	Window time.Duration
+
+	// LiveWindow resolves the channel's window from the live configuration,
+	// the one the renderers list an image track's sheets across, read each
+	// time the thumbnail stage floors a jump (#1142). Nil, or a 0 from it,
+	// floors at Window.
+	LiveWindow func(api.ChannelID) time.Duration
 
 	// PeriodPolicy is output.WriterOptions.PeriodPolicy, handed to every
 	// writer this sink builds. Nil records no policy.
@@ -349,15 +356,20 @@ type Sink struct {
 	// decideOnDeadline.
 	started time.Time
 
-	// gopChecked is the tracks whose measured IDR cadence has been judged against
-	// d. Once per track, because the answer cannot change: both numbers are
-	// stable, and a cadence that divides d divides it forever.
+	// gopJudged is the IDR cadence each track was last judged against d at. Judged
+	// again whenever the stage re-locks a different one, because an encoder
+	// restarted mid-run with another -g is a new answer (#1168): a cadence that
+	// no longer divides d is refused exactly as it would be at startup. The stage
+	// re-locks only on two agreeing IDR steps that are not torn, and it tears a
+	// step on a transport break, a gap in the track's arrivals longer than d, or a
+	// step spanning frames that never arrived (timing's cadence, #73), so input
+	// loss does not move the number this reads.
 	//
 	// Per track rather than once for the channel, because a ladder is N encodes:
 	// two legs at -g 50 and one at -g 48 is a channel where the first cadence
-	// measured is correct and a later one is not, so a single flag would answer
-	// for the wrong stream and then stop asking.
-	gopChecked map[api.TrackID]bool
+	// measured is correct and a later one is not, so a single value would answer
+	// for the wrong stream.
+	gopJudged map[api.TrackID]int64
 
 	// segmentOpened is the last grid position each track opened a segment at,
 	// sapChecked the tracks that have been found aligned, and sapMissed the run of
@@ -853,7 +865,8 @@ func (s *Sink) place(ctx context.Context, placed timing.GridUnit) error {
 	return s.push(ctx, placed)
 }
 
-// checkGOP judges one track's measured cadence against d, once per track.
+// checkGOP judges one track's measured cadence against d, once per cadence the
+// stage locks on that track: at startup and again on every mid-run change.
 //
 // A zero cadence is not a verdict: the stage locks one only when two consecutive
 // IDR intervals agree on that track, so zero means that encoder's cadence was
@@ -876,13 +889,13 @@ func (s *Sink) place(ctx context.Context, placed timing.GridUnit) error {
 // to name the leg, because that is the ffmpeg invocation the operator edits.
 func (s *Sink) checkGOP(placed timing.GridUnit) error {
 	track := placed.Unit.TrackID
-	if placed.GOP == 0 || s.gopChecked[track] {
+	if placed.GOP == 0 || s.gopJudged[track] == placed.GOP {
 		return nil
 	}
-	if s.gopChecked == nil {
-		s.gopChecked = map[api.TrackID]bool{}
+	if s.gopJudged == nil {
+		s.gopJudged = map[api.TrackID]int64{}
 	}
-	s.gopChecked[track] = true
+	s.gopJudged[track] = placed.GOP
 
 	if err := timing.GOPDividesSegment(placed.Grid, placed.GOP); err != nil {
 		return misalignedGOP(track, err)

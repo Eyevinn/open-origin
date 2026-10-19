@@ -334,7 +334,10 @@ const (
 
 	// RefusedRequestDeadline is a request this door ended because
 	// listeners.cmafIngest.readTimeout expired — http.Server's deadline on the
-	// whole request, measured from the instant it started.
+	// whole request, measured from the instant it started. It is reachable
+	// only with sourceIdleTimeout at "0s": while that is set it re-arms the
+	// read deadline on every read, and the loader refuses a readTimeout beside
+	// it (#1152).
 	//
 	// **It is deliberately not RefusedIdle, and the difference is not
 	// pedantry.** An idle bound expiring means the source stopped sending, and
@@ -648,7 +651,7 @@ func routeIngestPath(path string, routes []ingestRoute) (
 			// reads the body of and drops.
 			return &routes[i], "", parts[0], ""
 		}
-		named, ok := routes[i].Tracks[ingestTrackName(parts[0])]
+		named, ok := declaredIngestTrack(routes[i].Tracks, parts[0])
 		if !ok {
 			return nil, "", "", RefusedPathUnknownTrack
 		}
@@ -660,20 +663,6 @@ func routeIngestPath(path string, routes []ingestRoute) (
 	return nil, "", "", RefusedPathUnknownChannel
 }
 
-// ingestTrackName is the declared track name a path segment selects.
-//
-// Two spellings are unwrapped, both from §6.2 item 9. The deprecated
-// Streams(name) keyword — "if not [derived from the manifest], the
-// Streams(stream_name) keyword (deprecated) shall be used to signal the name of
-// the cmaf track representation" — and a file extension, because a track posted
-// to its own URL is posted to an object name, and "video.cmfv" and "video" are
-// the same track under CMAF's own file extensions.
-//
-// Only the last extension is dropped and only from the end, so a track an
-// operator named "audio.en" is still reachable as "audio.en.cmfa" and a name
-// with a dot in it is never silently truncated to something else declared.
-// Nothing here mints a name: the result is looked up in the declared set and a
-// miss is RefusedPathUnknownTrack.
 // isIngestManifest reports whether a path segment is the DASH manifest of §6.2
 // item 2.
 //
@@ -686,14 +675,32 @@ func isIngestManifest(segment string) bool {
 	return strings.EqualFold(filepath.Ext(segment), ".mpd")
 }
 
-func ingestTrackName(segment string) string {
+// declaredIngestTrack is the declared track a path segment selects.
+//
+// Two spellings are unwrapped, both from §6.2 item 9. The deprecated
+// Streams(name) keyword — "if not [derived from the manifest], the
+// Streams(stream_name) keyword (deprecated) shall be used to signal the name of
+// the cmaf track representation" — and a file extension, because a track posted
+// to its own URL is posted to an object name, and "video.cmfv" and "video" are
+// the same track under CMAF's own file extensions.
+//
+// The whole segment is looked up first, so a track an operator named "audio.en"
+// is reached as "audio.en" and never truncated to a declared "audio". Only on a
+// miss is the last extension dropped, and only from the end, so "audio.en.cmfa"
+// still reaches it. Nothing here mints a name: a miss is
+// RefusedPathUnknownTrack.
+func declaredIngestTrack(tracks map[string]api.TrackID, segment string) (api.TrackID, bool) {
 	if wrapped := strings.TrimPrefix(segment, "Streams("); wrapped != segment {
 		segment = strings.TrimSuffix(wrapped, ")")
 	}
-	if dot := strings.LastIndex(segment, "."); dot > 0 {
-		segment = segment[:dot]
+	if track, ok := tracks[segment]; ok {
+		return track, true
 	}
-	return segment
+	if dot := strings.LastIndex(segment, "."); dot > 0 {
+		track, ok := tracks[segment[:dot]]
+		return track, ok
+	}
+	return "", false
 }
 
 // ingestRefusalStatus is the HTTP status one refusal earns, and the table in
@@ -829,10 +836,11 @@ func (b *idleBody) Read(p []byte) (int, error) {
 // The budget is 16 MiB, which is about 21 Mbps over the six-second fragment
 // §6.3 item 3 gives as the upper end — generous for a contribution feed and
 // four orders of magnitude below the allocation a single malformed length field
-// asked for before mp4ff v0.56.0 bounded it. The metadata bound is 1 MiB and
-// applies to every top-level box that is not an mdat: a moof for a six-second
-// fragment at 60 fps carries 360 sample entries and is a few kilobytes, a CMAF
-// header is smaller, and a megabyte of either is a box no encoder produces.
+// asked for before mp4ff v0.56.0 bounded it. The metadata bound is 256 KiB
+// (maxIngestMetadataBox) and applies to every top-level box that is not an
+// mdat: a moof for a six-second fragment at 60 fps carries 360 sample entries
+// and is a few kilobytes, a CMAF header is smaller, and a quarter megabyte of
+// either is a box no encoder produces.
 //
 // Both are bounds on what is *read*, not checks on what was read. See
 // budgetReader.
@@ -854,8 +862,11 @@ const (
 // deniedIngestBoxes are the boxes this receiver refuses to hand to mp4ff, at
 // any depth inside any object an encoder posts.
 //
-// **`sgpd` and `sbgp` are refused because mp4ff v0.56.0 still amplifies through
-// one of them, and the fuzz target measured it.** `DecodeSgpdSR` reads a
+// **`sgpd` and `sbgp` are refused because mp4ff v0.56.0 amplified through one
+// of them, and the fuzz target measured it.** go.mod now pins v0.59.0, whose
+// `DecodeSgpdSR` bounds `descriptionLength` against the bytes left in the box
+// (mp4/sgpd.go:60-67), so the refusal is defence in depth and no longer the
+// only bound. At v0.56.0 `DecodeSgpdSR` read a
 // per-entry `description_length` as a uint32 and never bounds it against the
 // box it came out of, and `DecodeAlstSampleGroupEntry` then sizes two slices
 // from `(description_length - mandatory) / 4`. A **478-byte** moof carrying one
@@ -876,8 +887,8 @@ const (
 // is large (some thirty types before any codec-specific one), and an allowlist
 // there would refuse conforming headers from encoders this door exists to
 // serve. A denylist closes the hole that was measured, at the cost of not
-// closing the next one, and that cost is stated rather than hidden: the class is
-// open until mp4ff bounds the field or this receiver grows the allowlist.
+// closing the next one, and that cost is stated rather than hidden: the class
+// stays open for any other box until this receiver grows the allowlist.
 //
 // Nothing is lost by refusing these two. A sample-group description tells a
 // reader which samples belong to which group; this packager reads none — not
@@ -2335,7 +2346,10 @@ type CMAFIngestDoor struct {
 	report  DoorReporter
 	log     *slog.Logger
 	budget  int64
-	idle    time.Duration
+
+	// said is the door's refusal lines under refusalLog's rule (#1153).
+	said *refusalLog
+	idle time.Duration
 
 	// draining stops accepting new work at the next item boundary. See
 	// CMAFIngestDoor.Drain.
@@ -2464,6 +2478,7 @@ func NewCMAFIngestDoor(o CMAFIngestOptions) (*CMAFIngestDoor, error) {
 		budget:           budget,
 		idle:             o.SourceIdleTimeout,
 		rebinding:        map[string]*rebindWait{},
+		said:             newRefusalLog(o.Clock),
 	}
 	if !cmafIngestDoor.CompareAndSwap(nil, door) {
 		return nil, errors.New("ingest: a cmaf-ingest door is already installed in this process")
@@ -2972,8 +2987,9 @@ func (s *cmafSession) idled(track api.TrackID, silence, idle time.Duration) {
 	if named == "" {
 		named = "none yet"
 	}
-	s.door.log.Warn("a cmaf-ingest input delivered nothing for the door's idle bound; the input "+
-		"is reported gone", "channel", string(s.branch.options.Channel),
+	s.door.said.warn(s.door.log, RefusedIdle, s.prefix,
+		"a cmaf-ingest input delivered nothing for the door's idle bound; the input is reported gone",
+		"channel", string(s.branch.options.Channel),
 		"input", s.branch.input.Name, "track", named, "silence", silence, "idleTimeout", idle)
 	s.dropped(fmt.Errorf("ingest: the cmaf-ingest input %s delivered nothing for %s on track %q, "+
 		"past this door's %s idle bound", s.branch.input.Name, silence, named, idle))
@@ -3328,37 +3344,52 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer func() { _ = controller.SetReadDeadline(time.Time{}) }()
 	}
 
-	err = readIngestBoxes(body, d.budget, admitted.Deliver, func(item ingestItem) error {
-		if d.draining.Load() {
-			// The drain's courtesy: this item is the last one, and the
-			// connection is closed after it rather than inside the next box.
-			return errIngestDrained
-		}
-		// **The instant is taken per item and not per request.** A
-		// long-running chunked POST is one request for the life of the channel,
-		// so a stamp taken where this function begins would put every unit of
-		// every fragment at the instant the encoder connected — and
-		// api.MediaUnit.ArrivalTS is what the timing stage snaps an anchor from
-		// (TIME-8), so a channel anchored by arrival time would place its whole
-		// stream at one instant, never advance its grid, and produce no
-		// segments at all. Measured exactly that way on the lane's first run:
-		// both tracks declared their format, units reached the stage, the skew
-		// gauge climbed a second a second, and the channel failed its start
-		// policy with "no input after 10s".
-		//
-		// Per item is also the honest reading of "when did this arrive": the
-		// item is complete at this call, and the clock is
-		// CompositeOptions.Clock and nothing else (NFR-5).
-		//
-		// **Under guard, because this is the adversarial surface** (AD-9: every
-		// new session runs under guard, and a panic costs one connection on one
-		// leg — NFR-4). Everything below this call is a decoder reading bytes a
-		// peer chose: mp4ff's box decoders, this file's own box walking, and
-		// the parameter-set records on the way out. net/http would recover such
-		// a panic too, but it would kill the connection with a stack in the
-		// node's log and no name, no counter and no status — which is a refusal
-		// an operator cannot act on and a dashboard cannot see.
-		return guard("a cmaf-ingest fragment on "+route.Input, func() error {
+	// **Under guard, because this is the adversarial surface** (AD-9: every
+	// new session runs under guard, and a panic costs one connection on one
+	// leg — NFR-4). Everything inside it is a decoder reading bytes a peer
+	// chose: mp4ff's box decoders, this file's own box walking, and the
+	// parameter-set records on the way out. The read loop is inside too, and
+	// not only deliver, because the boxes are decoded before any item reaches
+	// deliver (#1148). net/http would recover such a panic too, but it would
+	// kill the connection with a stack in the node's log and no name, no
+	// counter and no status — which is a refusal an operator cannot act on and
+	// a dashboard cannot see.
+	err = guard("a cmaf-ingest fragment on "+route.Input, func() error {
+		return readIngestBoxes(body, d.budget, admitted.Deliver, func(item ingestItem) error {
+			if d.draining.Load() {
+				// The drain's courtesy: this item is the last one, and the
+				// connection is closed after it rather than inside the next box.
+				// The fragment is read and discarded, so it is counted (#658, #1147).
+				// Before deliver, so a moof with no traf is not counted (units
+				// refuses it), and a count beyond what the door accepts is not
+				// either, so one crafted fragment cannot move the counter by more
+				// than one accepted fragment's worth.
+				if f := item.Fragment; f != nil && f.Moof != nil && f.Moof.Traf != nil {
+					n := 0
+					for _, trun := range f.Moof.Traf.Truns {
+						n += int(trun.SampleCount())
+					}
+					if n <= maxSamplesPerFragment {
+						route.session.branch.report.DroppedOn(CMAFIngestEdge, track, n)
+					}
+				}
+				return errIngestDrained
+			}
+			// **The instant is taken per item and not per request.** A
+			// long-running chunked POST is one request for the life of the
+			// channel, so a stamp taken where this function begins would put
+			// every unit of every fragment at the instant the encoder connected
+			// — and api.MediaUnit.ArrivalTS is what the timing stage snaps an
+			// anchor from (TIME-8), so a channel anchored by arrival time would
+			// place its whole stream at one instant, never advance its grid, and
+			// produce no segments at all. Measured exactly that way on the lane's
+			// first run: both tracks declared their format, units reached the
+			// stage, the skew gauge climbed a second a second, and the channel
+			// failed its start policy with "no input after 10s".
+			//
+			// Per item is also the honest reading of "when did this arrive": the
+			// item is complete at this call, and the clock is
+			// CompositeOptions.Clock and nothing else (NFR-5).
 			return route.session.deliver(track, item, d.clock.Now())
 		})
 	})
@@ -3381,8 +3412,8 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// almost certainly is, counted under that reason so a dashboard sees
 		// it, and logged with the stack the guard captured — and the door goes
 		// on accepting.
-		d.log.Error("a cmaf-ingest fragment panicked the decoder; the connection is closed and the "+
-			"door goes on accepting", "error", err,
+		d.log.Error("a cmaf-ingest fragment panicked under guard (box decoding, delivery or the drain "+
+			"count); the connection is closed and the door goes on accepting", "error", err,
 			"channel", string(route.Channel), "input", route.Input, "track", string(track))
 		d.deny(w, r, refuse(RefusedFragmentMalformed, "the decoder panicked on this fragment"))
 	case errors.Is(err, errIngestIdle) && idle != nil && idle.armed:
@@ -3423,8 +3454,8 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // draining. See CMAFIngestDoor.Drain.
 var errIngestDrained = errors.New("ingest: the node is draining")
 
-// deny answers one refusal: the status its reason earns, the counter, one log
-// line, and Connection: close.
+// deny answers one refusal: the status its reason earns, the counter, a log
+// line under refusalLog's rule, and Connection: close.
 //
 // The response body is empty on every path. §5.3 gives a receiver status codes
 // and says nothing about a body, and a body here would be a place for a detail
@@ -3458,10 +3489,12 @@ func (d *CMAFIngestDoor) deny(w http.ResponseWriter, r *http.Request, err error)
 	// operator debugging a misconfigured encoder needs to see which publishing
 	// point and track it reached; the rest of the path is the peer's string, and
 	// an encoder carries a token in it as readily as in the header (#734).
-	d.log.Warn("a cmaf-ingest request was refused",
+	// Under refusalLog's rule, keyed by that declared path (#1153).
+	path := d.declaredPath(r.URL.Path)
+	d.said.warn(d.log, refused.reason, path, "a cmaf-ingest request was refused",
 		"reason", refused.reason,
 		"status", ingestRefusalStatus(refused.reason),
-		"path", d.declaredPath(r.URL.Path),
+		"path", path,
 		"peer", peerOf(r),
 		"detail", refused.detail)
 }
@@ -3494,7 +3527,7 @@ func (d *CMAFIngestDoor) declaredPath(path string) string {
 			continue
 		}
 		segment, _, _ := strings.Cut(remainder, "/")
-		if track, declared := route.Tracks[ingestTrackName(segment)]; declared {
+		if track, declared := declaredIngestTrack(route.Tracks, segment); declared {
 			return route.Prefix + "/" + string(track)
 		}
 		return route.Prefix + "/" + undeclaredTrack
@@ -3649,11 +3682,13 @@ func limiterReason(err error) string {
 // "publishing point not available", which is exactly true — and the encoder
 // retries under §5.3 item 1.
 //
-// Silence on a bound session is deliberately *not* a loss here. A per-fragment
-// POST ends cleanly once per fragment forever, so an encoder that stops sending
-// looks identical to one between fragments; the channel's own starvation rule
-// (internal/channel's lossDetector, after lossTimeout) is what catches it, and a
-// second timer here would be a second answer to one question.
+// Silence between POSTs on a bound session is deliberately *not* a loss here. A
+// per-fragment POST ends cleanly once per fragment forever, so an encoder that
+// stops sending between requests looks identical to one between fragments; the
+// channel's own starvation rule (internal/channel's lossDetector, after
+// lossTimeout) is what catches it. The one timer this door does run,
+// cmafSession.watchIdle, bounds silence inside an open POST only — a wedged
+// connection — and reports it as a loss.
 func dialCMAFIngest(ctx context.Context, b *branch) (session, error) {
 	door := cmafIngestDoor.Load()
 	if door == nil {

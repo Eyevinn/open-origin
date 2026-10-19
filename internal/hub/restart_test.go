@@ -8,6 +8,7 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
 // failed is terminal, and that is the whole point of the storm limit: a
@@ -237,4 +238,56 @@ func TestTheDocumentsRestartPolicyIsTheOneTheTrackerRuns(t *testing.T) {
 		t.Errorf("a failure 6m after the last waits %v (retry %v), want the base 3s: a 5m window has let it go",
 			got, retry)
 	}
+}
+
+// TestAReloadsRestartPolicyReachesOnlyTheChannelsItRebuilds is node.restart as
+// reload-live (config/restart.go): the hub reads it when it installs a channel,
+// so a Reconcile that changes it hands the new policy to the channel it
+// restarts and leaves the old one with the channel it leaves running. A
+// node.restart edit alone leaves every channel unchanged, since the plan
+// compares ChannelConfigs, so ch-b's heartbeatInterval moves with it (#1171).
+// Both policies are off the defaults, and every field differs between them.
+func TestAReloadsRestartPolicyReachesOnlyTheChannelsItRebuilds(t *testing.T) {
+	const before = `node: restart: {base: "2s", factor: 3, cap: "20s", stableFor: "2m", maxIn: 4, window: "7m"}
+`
+	const after = `node: restart: {base: "4s", factor: 1.5, cap: "40s", stableFor: "3m", maxIn: 6, window: "9m"}
+`
+	const channelsBefore = `channels: "ch-a": heartbeatInterval: "1h"
+channels: "ch-b": heartbeatInterval: "1h"
+`
+	clock := scriptedClock()
+	recorder := newTraceRecorder()
+	channels := New(Options{
+		Stages: NullStages,
+		Config: mustLoad(t, before+channelsBefore),
+		Clock:  clock,
+		Logger: discardLogger(),
+		Trace:  recorder.record,
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	channels.Start(ctx)
+	recorder.await(t, 4)
+
+	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	defer release()
+	plan := channels.Reconcile(reconcile, mustLoad(t, after+`channels: "ch-a": heartbeatInterval: "1h"
+channels: "ch-b": heartbeatInterval: "30m"
+`))
+	if len(plan) != 2 || plan[0].Action != ReconcileUnchanged || plan[1].Action != ReconcileRestart {
+		t.Fatalf("plan = %+v, want ch-a unchanged and ch-b restarted", plan)
+	}
+
+	policy := func(id api.ChannelID) RestartPolicy {
+		channels.mu.RLock()
+		defer channels.mu.RUnlock()
+		return channels.channels[id].restarts.policy
+	}
+	if got, want := policy("ch-a"), restartPolicyFrom(mustLoad(t, before).Node.Restart); got != want {
+		t.Errorf("ch-a, left running, runs %+v, want the policy it was built with %+v", got, want)
+	}
+	if got, want := policy("ch-b"), restartPolicyFrom(mustLoad(t, after).Node.Restart); got != want {
+		t.Errorf("ch-b, rebuilt, runs %+v, want the reload's %+v", got, want)
+	}
+	stopHub(t, channels)
 }

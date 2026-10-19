@@ -230,3 +230,35 @@ func TestAPathIsComparedInOneSpelling(t *testing.T) {
 		}
 	}
 }
+
+// A track name may hold a dot (schema/input.cue), so the whole path segment is
+// looked up before an extension is stripped (ING-3).
+func TestATrackNameWithADotIsLookedUpWholeBeforeAnExtensionIsStripped(t *testing.T) {
+	route := func(tracks map[string]api.TrackID) []ingestRoute {
+		return []ingestRoute{{Prefix: "/live/ch1", Transport: TransportCMAFIngest, Channel: "ch1", Input: "e", Tracks: tracks}}
+	}
+	both := route(map[string]api.TrackID{"audio": "a", "audio.en": "a-en"})
+	dotted := route(map[string]api.TrackID{"audio.en": "a-en"})
+	for _, each := range []struct {
+		name   string
+		routes []ingestRoute
+		path   string
+		track  api.TrackID
+		reason string
+	}{
+		{"whole segment beats the stripped one", both, "/live/ch1/audio.en", "a-en", ""},
+		{"whole segment with an object", both, "/live/ch1/audio.en/seg-1.m4s", "a-en", ""},
+		{"extension still reaches the dotted track", both, "/live/ch1/audio.en.cmfa", "a-en", ""},
+		{"extension still reaches the plain track", both, "/live/ch1/audio.cmfa", "a", ""},
+		{"dotted track alone, bare", dotted, "/live/ch1/audio.en", "a-en", ""},
+		{"dotted track alone, with an object", dotted, "/live/ch1/audio.en/seg-1.m4s", "a-en", ""},
+		{"an unknown name is still refused", dotted, "/live/ch1/audio.fr", "", RefusedPathUnknownTrack},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			_, track, _, reason := routeIngestPath(each.path, each.routes)
+			if track != each.track || reason != each.reason {
+				t.Fatalf("%s routed to (%q, %q), want (%q, %q)", each.path, track, reason, each.track, each.reason)
+			}
+		})
+	}
+}

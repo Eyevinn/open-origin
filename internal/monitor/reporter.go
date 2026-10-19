@@ -713,8 +713,10 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 // The channel-scoped readings (state, anchor, the SDT and EIT readout, the
 // transport edges' counters, every edge's depth) are not keyed by a track or an
 // input and are left alone. A stage edge's counters are, and get a zero for
-// each declared track (#768).
-func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string) Reporter {
+// each declared track (#768). The one exception is the thumbnail-failures
+// family, which describes an optional feature: a Configuration without
+// thumbnails drops it, and one with them keeps its counts (#1140).
+func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string, thumbnails bool) Reporter {
 	reporter := h.Channel(id)
 	h.edit(id, func(c *channelHealth) {
 		c.declared = slices.Clone(tracks)
@@ -747,6 +749,10 @@ func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string) R
 		retain(c.ingestRate, inputs)
 		retain(c.dialRejections, inputs)
 		retain(c.srtLatency, inputs)
+
+		if !thumbnails {
+			clear(c.thumbnailFailures)
+		}
 	})
 	return reporter
 }

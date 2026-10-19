@@ -5,6 +5,7 @@ package live
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -298,6 +299,8 @@ func adoptionLane(t *testing.T, template string, want adoptionExpectation) {
 		})
 	splicedAt := time.Now()
 	t.Logf("the feeder spliced at %s", strings.TrimSpace(adoptionSplicedLine.FindString(processText(h.feed))))
+	// Read at the splice, well inside the loss timeout a fill would wait out.
+	filledAtSplice := adoptionFilled(t, h)
 
 	// Past the splice by one window and a margin, which covers the retirement
 	// instant whatever the handover lag turns out to be. Sampling continues
@@ -311,12 +314,93 @@ func adoptionLane(t *testing.T, template string, want adoptionExpectation) {
 	dir := h.persistReport("adoption-"+template, evidence)
 	t.Logf("adoption lane evidence in %s (%d samples)", dir, len(evidence.Samples))
 
+	// DEMUX-10's clean switch costs no filler (#1173, criterion 2): the feed
+	// never stopped, so no position from the splice to one window past it may
+	// be slate. Read before the feeder's plan elapses, which is filled.
+	if after := adoptionFilled(t, h); !maps.Equal(after, filledAtSplice) {
+		t.Errorf("%s: fluxpackr_segments_filled_total moved across the splice, %v at it and %v one window"+
+			" past it; a continuous feed's switch fills nothing", template, filledAtSplice, after)
+	}
+
 	assertAdoptionReading(t, h, template, want, evidence)
+	// A19's input (#1167 C1), read here and not in assertAdoptionReading
+	// because the counter is the TS door's alone (runbook A19): the eRTMP lane
+	// shares that helper and has no producer. The splice is a parameter-set
+	// change at the ingest edge, absorbed or adopted alike, and the counter
+	// excludes the opening declaration (demux Session.FormatChanges), so the
+	// splice is the only change it can count. Its one call site is
+	// composite.go's reportFormatChanges; without it this reads 0.
+	body, err := h.metrics()
+	if err != nil {
+		t.Fatalf("scraping /metrics: %v", err)
+	}
+	series := `fluxpackr_format_changes_total{channel="adoption",track="v1080"}`
+	if changes := ParseMetrics(body)[series]; changes < 1 {
+		t.Errorf("%s: %s = %v after the splice, want at least 1: the second encode's parameter sets"+
+			" never reached the ingest edge's counter", template, series, changes)
+	}
+	if want.newDiscontinuity {
+		assertDiscontinuitySequenceBumped(t, template, evidence)
+	}
 	assertSampleEntry(t, h, template, want, evidence)
 	if want.newConfigurations > 0 {
 		assertEpochAcrossTheAdoption(t, template, evidence)
 	}
 	h.Close()
+}
+
+// adoptionFilled is fluxpackr_segments_filled_total for each of the lane's
+// tracks; a series not yet exported is a track never filled.
+func adoptionFilled(t *testing.T, h *Harness) map[string]float64 {
+	t.Helper()
+	body, err := h.metrics()
+	if err != nil {
+		t.Fatalf("scraping /metrics: %v", err)
+	}
+	values := ParseMetrics(body)
+	filled := map[string]float64{}
+	for _, track := range []string{"v1080", "a-main"} {
+		filled[track] = values[`fluxpackr_segments_filled_total{channel="adoption",track="`+track+`"}`]
+	}
+	return filled
+}
+
+// assertDiscontinuitySequenceBumped is DEMUX-10's "+ bump sequence" (#1173,
+// criterion 3) on the closing sample, which is one window and five segments
+// past the splice: the boundary segment has left the window, so its
+// EXT-X-DISCONTINUITY has gone with it and EXT-X-DISCONTINUITY-SEQUENCE has
+// taken it over (internal/hls's discontinuitySeq). The peak reading in
+// assertAdoptionReading sums the two, so a tag dropped without the bump would
+// pass there and fails here.
+func assertDiscontinuitySequenceBumped(t *testing.T, template string, evidence adoptionEvidence) {
+	t.Helper()
+
+	opening, closing := evidence.Samples[0], evidence.Samples[len(evidence.Samples)-1]
+	// And at every sample in between, from the boundary's first appearance on:
+	// the count a client computes never dips while the tag hands over to the
+	// header, as it would if the bump lagged the tag's departure.
+	appeared := false
+	for _, sample := range evidence.Samples {
+		appeared = appeared || sample.DiscontinuityTotal > opening.DiscontinuityTotal
+		if appeared && sample.DiscontinuityTotal != opening.DiscontinuityTotal+1 {
+			t.Errorf("%s: at %s the playlist's discontinuity count is %d (sequence %d), want %d from the"+
+				" boundary's first appearance on", template, sample.At.Format(time.RFC3339Nano),
+				sample.DiscontinuityTotal, sample.DiscontinuitySequence, opening.DiscontinuityTotal+1)
+			break
+		}
+	}
+	if tags := closing.DiscontinuityTotal - closing.DiscontinuitySequence; tags != 0 {
+		t.Errorf("%s: one window past the splice the playlist still lists %d EXT-X-DISCONTINUITY tags,"+
+			" want the boundary's gone with its segment", template, tags)
+	}
+	if want := opening.DiscontinuityTotal + 1; closing.DiscontinuitySequence != want {
+		t.Errorf("%s: one window past the splice EXT-X-DISCONTINUITY-SEQUENCE is %d, want %d — the %d the"+
+			" run opened at and the boundary that left the window", template,
+			closing.DiscontinuitySequence, want, opening.DiscontinuityTotal)
+	}
+	t.Logf("%s: EXT-X-DISCONTINUITY-SEQUENCE opened at %d and closed at %d with %d tags listed",
+		template, opening.DiscontinuitySequence, closing.DiscontinuitySequence,
+		closing.DiscontinuityTotal-closing.DiscontinuitySequence)
 }
 
 // assertEpochAcrossTheAdoption is TIME-1 on the lane that opens a
@@ -453,7 +537,7 @@ func assertAdoptionReading(
 	assertAnnouncedCadence(t, template, want, evidence, lag)
 
 	// 6. The retirement, one window after the handover. Asserted on the closing
-	//    sample, which is one window and three segments past the splice.
+	//    sample, which is one window and five segments past the splice.
 	if want.retirement {
 		if len(closing.Configurations) != 1 {
 			t.Errorf("%s: one window past the splice both documents still describe %v,"+
@@ -775,6 +859,9 @@ type adoptionSample struct {
 	// is not one.
 	DiscontinuityTotal int `json:"discontinuityTotal"`
 
+	// DiscontinuitySequence is the header alone, EXT-X-DISCONTINUITY-SEQUENCE.
+	DiscontinuitySequence int `json:"discontinuitySequence"`
+
 	// Configurations is every Configuration namespace either document addresses
 	// something under, which is where a client observes one.
 	Configurations map[string]bool `json:"configurations"`
@@ -858,8 +945,8 @@ func (m *adoptionMonitor) sample() {
 	}
 	sample.DiscontinuityTotal = strings.Count(sample.Playlist, "#EXT-X-DISCONTINUITY\n")
 	if match := discontinuitySequencePattern.FindStringSubmatch(sample.Playlist); len(match) == 2 {
-		header, _ := strconv.Atoi(match[1])
-		sample.DiscontinuityTotal += header
+		sample.DiscontinuitySequence, _ = strconv.Atoi(match[1])
+		sample.DiscontinuityTotal += sample.DiscontinuitySequence
 	}
 	for _, match := range periodIDPattern.FindAllStringSubmatch(sample.MPD, -1) {
 		sample.Configurations[strings.TrimPrefix(match[1], "cfg-")] = true

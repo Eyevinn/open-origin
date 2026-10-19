@@ -230,7 +230,8 @@ groups:
             the 60 s plausibility clamp, a PTS a segment or more from its DTS,
             or a lone unit off the timeline its neighbours agree on (#727). A
             handful is the stage doing its job on corrupt packets; a run of them
-            is a ladder leg whose encoder restarted alone.
+            is a feed or encoder sending corrupt timestamps. A ladder leg that
+            restarted alone is counted by A26, not here.
             The counter is absent until its first increment, and the rule
             reads that first one too (#391).
           runbook_url: "docs/runbook.md#a8-implausible-timestamps"

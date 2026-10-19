@@ -175,6 +175,12 @@ type ertmpRigOptions struct {
 	tls           bool
 	packageRoutes bool
 
+	// keys, if set, is the door's key table in place of the one app and key
+	// make, so a test can rotate it; delivering is the router's test hook
+	// (ertmpRouter.delivering). Both are set before the door serves.
+	keys       func() []ERTMPKey
+	delivering func()
+
 	// limits are the door's bounds. The zero value is no limit, which is what
 	// every test that is not about a bound wants.
 	limits Limits
@@ -211,6 +217,9 @@ func newERTMPRigWith(t *testing.T, o ertmpRigOptions) *ertmpRig {
 	if o.packageRoutes {
 		router = ertmpRoutes
 	}
+	if o.delivering != nil {
+		router.delivering = o.delivering
+	}
 	channel := o.channel
 	if channel == "" {
 		channel = "one"
@@ -220,11 +229,15 @@ func newERTMPRigWith(t *testing.T, o ertmpRigOptions) *ertmpRig {
 		logger = slog.New(o.capture.handler())
 	}
 
-	accept, err := NewERTMPDoor(ERTMPDoorOptions{
-		Keys: func() []ERTMPKey {
+	keys := o.keys
+	if keys == nil {
+		keys = func() []ERTMPKey {
 			return []ERTMPKey{{Channel: channel, Input: "main", App: o.app, Key: []byte(o.key),
 				Digest: CredentialDigest([]byte(o.key))}}
-		},
+		}
+	}
+	accept, err := NewERTMPDoor(ERTMPDoorOptions{
+		Keys:              keys,
 		Limits:            o.limits,
 		IdleTimeout:       o.idleTimeout,
 		ReadHeaderTimeout: o.readHeaderTimeout,
@@ -535,6 +548,110 @@ func TestAnAC3PublishBecomesUnitsAndADac3Epoch(t *testing.T) {
 	got := audio[0].ParamSets
 	if got.Codec != api.CodecAC3 || len(got.Records) != 1 || !bytes.Equal(got.Records[0], want.Records[0]) {
 		t.Errorf("the AC-3 epoch is %s %x, want %s %x", got.Codec, got.Records, want.Codec, want.Records)
+	}
+}
+
+// A publisher whose audio changes mid-publish opens a new audio epoch, which is
+// what the transport-stream door does (#1144). The AC-3 half goes from 2.0 to
+// 5.1; the AAC half re-sends the config in force at frame 25, which must open
+// nothing, and announces a 44.1 kHz config in the legacy audio tag at frame 50.
+func TestAMidPublishAudioChangeOpensAnEpoch(t *testing.T) {
+	stereo := make([]byte, 768)
+	copy(stereo, []byte{0x0B, 0x77, 0x00, 0x00, 0x14, 0x40, 0x40})
+	surround := make([]byte, 768)
+	copy(surround, []byte{0x0B, 0x77, 0x00, 0x00, 0x14, 0x40, 0xE1})
+	asc441 := ertmpTestASC()
+	asc441.SampleRate = 44100
+
+	for _, tc := range []struct {
+		name string
+		feed ertmpFeed
+		want func(t *testing.T) []byte
+	}{
+		{"AC-3", ertmpFeed{frames: 100, stepMS: 40, audio: true, ac3: stereo, ac3Change: surround, audioChangeAt: 50},
+			func(t *testing.T) []byte {
+				record, err := ac3Record(surround)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return record
+			}},
+		{"AAC", ertmpFeed{frames: 100, stepMS: 40, audio: true, aacChange: asc441, audioChangeAt: 50, aacRepeat: true},
+			func(t *testing.T) []byte {
+				sets, err := ertmpAACEpoch(&codecs.MPEG4Audio{Config: asc441})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return sets.Records[0]
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newERTMPRig(t, "live", "the-key", "refuse", []demux.TrackBinding{
+				{ID: videoTrack, Kind: demux.KindVideo},
+				{ID: audioTrack, Kind: demux.KindAudio},
+			})
+			go func() {
+				_ = publishERTMP(t, rig.listener.Addr(), "live", "the-key", tc.feed)
+			}()
+			open, err := rig.open(t.Context())
+			if err != nil {
+				t.Fatalf("awaiting the publish: %v", err)
+			}
+			defer func() { _ = open.close() }()
+
+			var epochs []api.MediaUnit
+			for _, unit := range drainERTMP(t, open, 150) {
+				if unit.TrackID == audioTrack && unit.ParamSets != nil {
+					epochs = append(epochs, unit)
+				}
+			}
+			if len(epochs) != 2 {
+				t.Fatalf("the publish opened %d audio epochs, want two: the opening one and the change", len(epochs))
+			}
+			if got := epochs[1].ParamSets.Records[0]; !bytes.Equal(got, tc.want(t)) {
+				t.Errorf("the second audio epoch is %x, want %x", got, tc.want(t))
+			}
+		})
+	}
+}
+
+// The extended audio tags carry an AAC config too, and the tap reads them: a
+// sequence start, and one wrapped for track zero. Another track's is not this
+// door's, and an access unit is no config.
+func TestTheTapReadsAnExtendedAACConfigForTrackZero(t *testing.T) {
+	asc441 := ertmpTestASC()
+	asc441.SampleRate = 44100
+	start := &message.AudioExSequenceStart{FourCC: message.FourCCMP4A, AACConfig: asc441}
+	want, err := ertmpAACEpoch(&codecs.MPEG4Audio{Config: asc441})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		msg  message.Message
+		open bool
+	}{
+		"a sequence start":      {start, true},
+		"a multitrack, track 0": {&message.AudioExMultitrack{TrackID: 0, Wrapped: start}, true},
+		"a multitrack, track 1": {&message.AudioExMultitrack{TrackID: 1, Wrapped: start}, false},
+		"an access unit": {&message.Audio{
+			Codec: message.CodecMPEG4Audio, AACType: message.AudioAACTypeAU, AU: []byte{1},
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := &ertmpProducer{}
+			p.audioEpoch, _ = ertmpAACEpoch(&codecs.MPEG4Audio{Config: ertmpTestASC()})
+			tap := &ertmpSequenceTap{
+				Conn:    &ertmpOneMessageConn{msg: tc.msg},
+				on:      func(*message.VideoExSequenceStart) { t.Error("an audio message reached the video callback") },
+				onAudio: p.onAudioConfig,
+			}
+			if _, err := tap.Read(); err != nil {
+				t.Fatal(err)
+			}
+			if opened := sameParamSets(p.pendingAudio, want); opened != tc.open {
+				t.Errorf("pending audio epoch %v, want a 44.1 kHz epoch opened: %v", p.pendingAudio, tc.open)
+			}
+		})
 	}
 }
 

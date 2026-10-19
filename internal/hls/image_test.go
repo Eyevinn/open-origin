@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/dash"
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -58,6 +61,40 @@ func TestTheImagePlaylistsAreAGolden(t *testing.T) {
 	}
 	if strings.Contains(image, "EXT-X-MAP") || strings.Contains(image, ".m4s") {
 		t.Errorf("the image playlist names a CMAF init or segment:\n%s", image)
+	}
+}
+
+// paramSetsPAL169 is libx264's parameter sets for one 720x576 frame at 16:11
+// samples (ffmpeg -vf setsar=16/11), the PAL 16:9 shape: aspect_ratio_idc 4.
+var paramSetsPAL169 = api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{
+	0x67, 0x64, 0x00, 0x1e, 0xac, 0xd9, 0x40, 0xb4, 0x12, 0x6c, 0x10, 0x40, 0x00, 0x00, 0x03, 0x00,
+	0x40, 0x00, 0x00, 0x0c, 0x83, 0xc5, 0x8b, 0x65, 0x80,
+}, {0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0}}}
+
+// TestAnAnamorphicTileIsOneSizeInBothManifests is #1160 at the renderers: a
+// thumbnail track whose parent is PAL 16:9 advertises a 320x176 tile, the
+// display aspect and not the 320x256 its pixel grid would give, in the
+// multivariant playlist's RESOLUTION, in the image playlist's EXT-X-TILES, and
+// in DASH's @width (three tiles) and @height — the TileSize the stage composes
+// its sheets at.
+func TestAnAnamorphicTileIsOneSizeInBothManifests(t *testing.T) {
+	in := withThumbnails(renderEpoch.Add(2 * time.Minute))
+	in.Inits[thumbsTrack] = api.InitRef{Track: thumbsTrack, Version: 1, ParamSets: paramSetsPAL169}
+
+	if multivariant, want := mustRender(t, in), "RESOLUTION=320x176,"; !strings.Contains(multivariant, want) {
+		t.Errorf("the image stream does not state %q:\n%s", want, multivariant)
+	}
+	if image, want := mustRender(t, thumbnailsOnly(in)), "#EXT-X-TILES:RESOLUTION=320x176,"; !strings.Contains(image, want) {
+		t.Errorf("the image playlist does not state %q:\n%s", want, image)
+	}
+	in.Protocol = api.ProtocolDASH
+	representation := sheetRepresentation(t, in, "cfg-7")
+	if representation == nil {
+		t.Fatal("DASH lists no image Representation")
+	}
+	if representation.Width != 960 || representation.Height != 176 {
+		t.Errorf("DASH's image Representation is %dx%d, want a 960x176 sheet",
+			representation.Width, representation.Height)
 	}
 }
 
@@ -212,6 +249,76 @@ func TestAnImagePlaylistWithNoCompleteSheetIsNotYetListed(t *testing.T) {
 	if _, _, err := api.RenderManifest(thumbnailsOnly(in)); !errors.Is(err, api.ErrNothingListed) {
 		t.Errorf("the image playlist before its first sheet = %v, want %v", err, api.ErrNothingListed)
 	}
+}
+
+// TestAnImagePlaylistSpansThreeTargetDurationsAtEveryPhase is RFC 8216 §6.2.2
+// held on the image playlist (#1162), as
+// TestAMediaPlaylistSpansThreeTargetDurationsAtEveryPhase holds it on a media
+// playlist: at timing.MinimumThumbnailWindow, at every phase across a whole
+// sheet and with the image track's watermark at the position that just ended
+// and up to timing.DeadlineGraceSegments behind it, the playlist lists at least
+// three target durations. One segment less lists fewer at some phase, so the
+// bound is the least that holds and no further sheet of trail is owed. The
+// image playlist lists the whole window (#1018), so the window is the run.
+func TestAnImagePlaylistSpansThreeTargetDurationsAtEveryPhase(t *testing.T) {
+	for _, each := range []struct {
+		name string
+		grid api.GridConfig
+	}{
+		{"d 2s", gridOf(480000, pal)},
+		{"d 3.2s", gridOf(768000, pal)},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			d := timing.SegmentDuration(each.grid)
+			window := timing.MinimumThumbnailWindow(d)
+			if least, target, body := shortestImagePlaylist(t, each.grid, window); least < 3*target {
+				t.Fatalf("window %s: an image playlist lists %s, less than three target durations (3 × %s):\n%s",
+					window, least, target, body)
+			}
+			if least, target, _ := shortestImagePlaylist(t, each.grid, window-d); least >= 3*target {
+				t.Errorf("window %s, one segment below the minimum, lists at least %s at every phase "+
+					"against 3 × %s: the minimum is not the least window that holds", window-d, least, target)
+			}
+		})
+	}
+}
+
+// shortestImagePlaylist sweeps the image playlist of a window on grid over a
+// whole sheet's phases, a quarter segment apart, and every watermark lag the
+// backstop allows, and returns the least it lists, its target duration, and
+// that playlist.
+func shortestImagePlaylist(t *testing.T, grid api.GridConfig, window time.Duration) (time.Duration, time.Duration, string) {
+	t.Helper()
+	d := timing.SegmentDuration(grid)
+	sheet := time.Duration(timing.SheetSpan(grid)) * d
+	least, target, worst := time.Duration(math.MaxInt64), time.Duration(0), ""
+	for lag := range timing.DeadlineGraceSegments + 1 {
+		for phase := time.Duration(0); phase < sheet; phase += d / 4 {
+			// Well past the Configuration's opening, so the window and not the
+			// handover is what bounds the list.
+			at := renderEpoch.Add(window + 2*sheet + phase)
+			in := thumbnailsOnly(onGrid(withThumbnails(at), grid))
+			in.Window = api.Window{From: at.Add(-window)}
+			through := timing.SegmentAt(grid, at) - 1 - lag
+			in.PackagedThrough = map[api.TrackID]int64{"v1080": through, thumbsTrack: through}
+			body := mustRender(t, in)
+			target = time.Duration(attribute(t, body, "#EXT-X-TARGETDURATION:")) * time.Second
+			var listed time.Duration
+			for _, line := range strings.Split(body, "\n") {
+				if value, ok := strings.CutPrefix(line, "#EXTINF:"); ok {
+					seconds, err := strconv.ParseFloat(strings.TrimSuffix(value, ","), 64)
+					if err != nil {
+						t.Fatalf("EXTINF %q: %v", line, err)
+					}
+					listed += time.Duration(math.Round(seconds*1000)) * time.Millisecond
+				}
+			}
+			if listed < least {
+				least, worst = listed, body
+			}
+		}
+	}
+	return least, target, worst
 }
 
 // --- fixtures -------------------------------------------------------------

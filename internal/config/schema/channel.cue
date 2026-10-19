@@ -114,6 +114,13 @@ import "time"
 	// the clock while the packager waits for it. The bound is (ceil(3T/d) + 2)·d:
 	// "2s" needs "10s", "2.002s" needs "10.01s", and a window below it that loaded
 	// before #662 is refused (timing.MinimumWindow).
+	//
+	// With thumbnails on, the image playlist lists whole sheets of the window, so
+	// the same bound holds on the sheet's span S (3k·d) and its rounded target T:
+	// ceil(3T/S)·S plus two segments, "94s" at "2s" and "121.6s" at "3.2s", and the
+	// loader refuses less (#1162, timing.MinimumThumbnailWindow). Unset on such a
+	// channel or template, window is that minimum, not "60s": the loader writes it
+	// before this default applies, and /api/config shows it.
 	window: *"60s" | #Duration
 
 	// hlsWindow is how much of window the HLS media and I-frame playlists list,
@@ -219,7 +226,8 @@ import "time"
 	// standby until an operator restarts the channel, which is what an operator
 	// who wants to look at the failed leg before trusting it again wants. No
 	// endpoint or field moves a running channel back: a DELETE then PUT of the
-	// channel, an edit to any of its fields but window, or a node restart builds
+	// channel, an edit to any of its fields but the live ones (window, hlsWindow,
+	// periodPolicy), or a node restart builds
 	// the group again on the active. "preferred" returns to the active as soon
 	// as it has been healthy for the filler hysteresis window.
 	//

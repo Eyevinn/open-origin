@@ -388,6 +388,9 @@ conventions:
 	if grep -lE '\#(Configuration|Profile|Settings)' internal/config/schema/*.cue; then \
 		echo "the schema never defines a #Configuration/#Profile/#Settings"; fail=1; \
 	fi; \
+	if grep -q '^//go:build' internal/live/macos_gate_test.go; then \
+		echo "internal/live/macos_gate_test.go must stay untagged: make check compiles and tests the macOS gate's graders only because it is (OUT-10, #95, #1174)"; fail=1; \
+	fi; \
 	for f in internal/config/*.go; do \
 		hits=$$(sed 's|//.*||' "$$f" | grep -nwE '(Configuration|Profile|Settings)' || true); \
 		[ -z "$$hits" ] || { echo "$$f uses a media-plane word as an identifier:"; echo "$$hits"; fail=1; }; \
@@ -751,8 +754,12 @@ scale-load: build
 ## time on the machine whose numbers you mean to keep, and run nothing else on
 ## it while they run.
 ##
-## CALIBRATE_THUMBNAILS=1 declares `thumbnails: true` on every channel: the
-## image track's term is that arm's slope less its transport arm's (#485).
+## CALIBRATE_THUMBNAILS=1 declares `thumbnails: true` on every channel, and
+## writes the image playlist's least window, 94s (#1162). CALIBRATE_WINDOW sets
+## every channel's window instead. The image track's term (#485) is
+## (thumbnails slope − udp slope, both arms at CALIBRATE_WINDOW=94s) ÷ the slope
+## of the udp arm with no CALIBRATE_WINDOW (20s), the unit every term is a
+## ratio of (internal/hub/cost.go, weightThumbnails).
 ##
 ## NEEDS FFMPEG. Outside `make check` and outside `make live`.
 calibrate-weights: build

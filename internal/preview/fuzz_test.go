@@ -116,11 +116,11 @@ func FuzzPreviewImage(f *testing.F) {
 			t.Fatalf("a %d-sample picture came back under a %d-sample budget", pixels, budget.MaxPixels)
 		}
 
-		tile := Tile(picture)
+		width, height := TileSize(bounds.Dx(), bounds.Dy(), 1, 1)
+		tile := Tile(picture, width, height)
 		if width := tile.Bounds().Dx(); width > tileWidth || width > bounds.Dx() {
 			t.Fatalf("a %v picture gave a %v tile", bounds.Size(), tile.Bounds().Size())
 		}
-		width, height := TileSize(bounds.Dx(), bounds.Dy())
 		if _, err := Sheet(width, height, [SheetTiles]*image.NRGBA{tile, nil, picture}); err != nil {
 			t.Fatalf("composing a sheet of a %v picture: %v", bounds.Size(), err)
 		}

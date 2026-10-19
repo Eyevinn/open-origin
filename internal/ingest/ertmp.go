@@ -22,6 +22,7 @@ import (
 	"github.com/bluenviron/gortmplib/pkg/codecs"
 	"github.com/bluenviron/gortmplib/pkg/message"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/ac3"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
@@ -235,6 +236,11 @@ var ertmpRoutes = newERTMPRouter()
 type ertmpRouter struct {
 	mu     sync.Mutex
 	routes map[ertmpRouteID]*ertmpRoute
+
+	// delivering, if set, runs at the top of deliver, before the lock, so a
+	// test can install a rotated key between the door's routeForKey and the
+	// handover (#1149). It is never set in this build.
+	delivering func()
 }
 
 func newERTMPRouter() *ertmpRouter {
@@ -355,6 +361,7 @@ func (r *ertmpRouter) withdraw(route *ertmpRoute) {
 var (
 	errNoRoute          = errors.New("ingest: no bound input is waiting on this routing pair")
 	errRepublishRefused = errors.New("ingest: an input already has a publisher and refuses a republish")
+	errKeyRotated       = errors.New("ingest: the stream key this publish was routed by was rotated during its handover")
 )
 
 // deliver hands an accepted publisher to its input, applying the republish
@@ -364,12 +371,26 @@ var (
 // branch to notice: the branch is blocked reading a socket, and closing that
 // socket is what turns the replacement into an immediate SourceLost followed by
 // the redial that picks the new publisher up (MEDIA-2).
-func (r *ertmpRouter) deliver(id ertmpRouteID, publisher *ertmpPublisher) error {
+//
+// keyed is whether the publish's key still routes it to id, asked under the
+// router's lock: CloseRotatedERTMP sweeps under that lock and cuts only the
+// publishes already held, so a key installed between the door's routeForKey and
+// here would else leave this one on the old key until it next disconnects
+// (#1149, #750 item 2). Under the lock, either keyed sees the new key or the
+// sweep comes after and cuts the publish.
+func (r *ertmpRouter) deliver(id ertmpRouteID, publisher *ertmpPublisher, keyed func() bool) error {
+	if r.delivering != nil {
+		r.delivering()
+	}
 	r.mu.Lock()
 	route, registered := r.routes[id]
 	if !registered {
 		r.mu.Unlock()
 		return errNoRoute
+	}
+	if !keyed() {
+		r.mu.Unlock()
+		return errKeyRotated
 	}
 
 	incumbent := route.held
@@ -492,6 +513,10 @@ type ertmpPublisher struct {
 	// nil once the door has built the publisher; nil in a test that drives the
 	// producer without one.
 	refused func(reason string)
+
+	// said is the door's refusal lines (refusalLog), which a branch's refusals
+	// go through too. Nil, in a test with no door, logs every line.
+	said *refusalLog
 
 	// republished records that this publisher displaced an incumbent, which is
 	// what the branch turns into api.SourceRepublished.
@@ -707,8 +732,10 @@ type ERTMPDoorOptions struct {
 	// until the process restarted. The function returns the last table
 	// installed and resolves nothing, so no publish reads a #SecretRef.
 	//
-	// It is consulted once per publish, after the handshake and before the
-	// action is accepted, which is the one moment the answer is needed. Nil,
+	// It is consulted twice per publish: after the handshake and before the
+	// action is accepted, to route it, and again at the handover under the
+	// router's lock, where a key rotated in between refuses the publish (#1149).
+	// It must therefore not block, and must not take the router's lock. Nil,
 	// or a function returning nothing, is a door that accepts connections and
 	// refuses every publish — the honest answer for a node that declared a
 	// door with no input behind it.
@@ -801,6 +828,7 @@ func NewERTMPDoor(o ERTMPDoorOptions) (func(net.Listener) error, error) {
 		idle:    o.IdleTimeout,
 		header:  o.ReadHeaderTimeout,
 		write:   o.WriteTimeout,
+		said:    newRefusalLog(o.Clock),
 	}
 	door.handle = door.serve
 	return door.accept, nil
@@ -826,6 +854,9 @@ type ertmpDoor struct {
 	// handler panics and asserts that the door keeps accepting. It is always
 	// serve in a built door.
 	handle func(net.Conn)
+
+	// said is the door's refusal lines under refusalLog's rule (#1153).
+	said *refusalLog
 }
 
 // accept is the loop. One goroutine per connection, each guarded, because a
@@ -857,12 +888,13 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 	admitted, err := d.limiter.Admit(peer)
 	if err != nil {
 		// Counted by the limiter under its own reason.
-		d.log.Warn("the rtmp door refused a connection", "peer", peer, "error", err)
+		d.said.warn(d.log, limiterReason(err), undeclaredRoute, "the rtmp door refused a connection",
+			"peer", peer, "error", err)
 		_ = conn.Close()
 		return
 	}
 
-	publisher := &ertmpPublisher{conn: conn, peer: peer, admitted: admitted, refused: d.refuse}
+	publisher := &ertmpPublisher{conn: conn, peer: peer, admitted: admitted, refused: d.refuse, said: d.said}
 	handed := false
 	defer func() {
 		if !handed {
@@ -876,7 +908,9 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 
 	server := &gortmplib.ServerConn{RW: publisher.budget()}
 	if err := server.Initialize(); err != nil {
-		d.log.Warn("an rtmp handshake did not complete", "peer", peer, "error", withoutDump(err))
+		// Counted by no reason; the line's total is its count (#1153).
+		d.said.warn(d.log, unrefusedHandshake, undeclaredRoute, "an rtmp handshake did not complete",
+			"peer", peer, "error", withoutDump(err))
 		return
 	}
 	publisher.server = server
@@ -888,7 +922,8 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 		d.refuse(RefusedUnsupportedCodec)
 		// Without the flashVer, which is a string the peer chose (#734, OPS-5).
 		// The fourCC is one of refusedFourCCs, so it is this build's.
-		d.log.Warn("the rtmp door refused a publisher that declared a codec this build cannot carry",
+		d.said.warn(d.log, RefusedUnsupportedCodec, undeclaredRoute,
+			"the rtmp door refused a publisher that declared a codec this build cannot carry",
 			"peer", peer, "gate", "connect", "fourCC", name, "carried", "avc1, hvc1, mp4a, ac-3")
 		return
 	}
@@ -899,11 +934,12 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 		// invalid % escape is exactly what fails it.
 		var unparsed *url.Error
 		if errors.As(err, &unparsed) {
-			d.log.Warn("an rtmp connection was not accepted; its publish or play URL did not parse",
-				"peer", peer)
+			d.said.warn(d.log, unrefusedURL, undeclaredRoute,
+				"an rtmp connection was not accepted; its publish or play URL did not parse", "peer", peer)
 			return
 		}
-		d.log.Warn("an rtmp connection was not accepted", "peer", peer, "error", err)
+		d.said.warn(d.log, unrefusedConnect, undeclaredRoute, "an rtmp connection was not accepted",
+			"peer", peer, "error", err)
 		return
 	}
 	if !server.Publish {
@@ -913,7 +949,8 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 		// name, so the path's last element is a credential until proved not.
 		// A path with no app half logs an empty app, not the path.
 		app, _, _ := splitPublishPath(server.URL.Path)
-		d.log.Warn("the rtmp door refused a play; this is a contribution door and it serves nothing",
+		d.said.warn(d.log, RefusedPlay, d.declaredApp(app),
+			"the rtmp door refused a play; this is a contribution door and it serves nothing",
 			"peer", peer, "app", d.declaredApp(app))
 		_ = server.RejectAction()
 		return
@@ -924,7 +961,8 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 		d.refuse(RefusedRoute)
 		// Without the error, which quotes the path (OPS-5, #604): an encoder with
 		// no app sends its key as the only path element.
-		d.log.Warn("the rtmp door refused a publish whose path is not an app and a stream key",
+		d.said.warn(d.log, RefusedRoute, undeclaredRoute,
+			"the rtmp door refused a publish whose path is not an app and a stream key",
 			"peer", peer)
 		_ = server.RejectAction()
 		return
@@ -936,7 +974,8 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 		// The app and never the key (OPS-5). An operator reading this line
 		// knows which application was addressed and that the credential did
 		// not match; the credential itself is theirs to look up.
-		d.log.Warn("the rtmp door refused a publish whose stream key matches no input on this app",
+		d.said.warn(d.log, RefusedStreamKey, d.declaredApp(app),
+			"the rtmp door refused a publish whose stream key matches no input on this app",
 			"peer", peer, "app", d.declaredApp(app))
 		_ = server.RejectAction()
 		return
@@ -952,18 +991,27 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 	// write deadline, re-armed on every write (#285).
 	publisher.armIdle(d.idle, d.write, func() {
 		d.refuse(RefusedIdle)
-		d.log.Warn("the rtmp door reaped a publisher that delivered nothing for the door's "+
-			"idle timeout; its connection slot is released",
+		d.said.warn(d.log, RefusedIdle, id.String(),
+			"the rtmp door reaped a publisher that delivered nothing for the door's "+
+				"idle timeout; its connection slot is released",
 			"peer", peer, "app", app, "input", id.String(), "idleTimeout", d.idle)
 	})
 
-	if err := d.routes.deliver(id, publisher); err != nil {
+	keyed := func() bool {
+		again, matched := d.routeForKey(app, key)
+		return matched && again == id
+	}
+	if err := d.routes.deliver(id, publisher, keyed); err != nil {
 		reason := RefusedRoute
-		if errors.Is(err, errRepublishRefused) {
+		switch {
+		case errors.Is(err, errRepublishRefused):
 			reason = RefusedRepublish
+		case errors.Is(err, errKeyRotated):
+			// What the same publish a moment later would be refused under.
+			reason = RefusedStreamKey
 		}
 		d.refuse(reason)
-		d.log.Warn("the rtmp door refused a publish",
+		d.said.warn(d.log, reason, id.String(), "the rtmp door refused a publish",
 			"peer", peer, "app", app, "input", id.String(), "reason", reason, "error", err)
 		_ = server.RejectAction()
 		return
@@ -972,6 +1020,15 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 	d.log.Info("an rtmp publish was routed to an input",
 		"peer", peer, "app", app, "input", id.String(), "republish", publisher.republished)
 }
+
+// The reasons refusalLog keys this door's uncounted lines by (#1153): no
+// counter reason backs them, so they are not fluxpackr_ingest_refusals_total
+// labels, and a line's total is their count.
+const (
+	unrefusedHandshake = "handshake"
+	unrefusedURL       = "url"
+	unrefusedConnect   = "connect"
+)
 
 // undeclaredApp is what a log line says in place of an app no input declares.
 const undeclaredApp = "(not a declared app)"
@@ -1252,7 +1309,9 @@ func newERTMPProducer(
 	// Initialize because that is the call that replaces Conn with the
 	// rewindable one, and after bind because the tap compares what it reads
 	// against the epoch bind has just minted.
-	producer.reader.Conn = &ertmpSequenceTap{Conn: producer.reader.Conn, on: producer.onSequenceStart}
+	producer.reader.Conn = &ertmpSequenceTap{
+		Conn: producer.reader.Conn, on: producer.onSequenceStart, onAudio: producer.onAudioConfig,
+	}
 	started = true
 	return producer, nil
 }
@@ -1280,9 +1339,13 @@ func newERTMPProducer(
 // through this tap too, which is why the comparison against the epoch in force
 // is not an optimisation here: bind has already minted that epoch off the
 // track, and without the comparison one announcement would open two.
+//
+// The same holds for audio (#1144): OnDataMPEG4Audio calls back for access units
+// only, so an AAC config, legacy or extended, is read here as well.
 type ertmpSequenceTap struct {
 	gortmplib.Conn
-	on func(*message.VideoExSequenceStart)
+	on      func(*message.VideoExSequenceStart)
+	onAudio func(*mpeg4audio.AudioSpecificConfig)
 }
 
 func (t *ertmpSequenceTap) Read() (message.Message, error) {
@@ -1291,6 +1354,18 @@ func (t *ertmpSequenceTap) Read() (message.Message, error) {
 		return nil, err
 	}
 	switch tag := msg.(type) {
+	case *message.Audio:
+		if tag.Codec == message.CodecMPEG4Audio && tag.AACType == message.AudioAACTypeConfig {
+			t.onAudio(tag.AACConfig)
+		}
+	case *message.AudioExSequenceStart:
+		if tag.FourCC == message.FourCCMP4A {
+			t.onAudio(tag.AACConfig)
+		}
+	case *message.AudioExMultitrack:
+		if wrapped, ok := tag.Wrapped.(*message.AudioExSequenceStart); ok && tag.TrackID == 0 && wrapped.FourCC == message.FourCCMP4A {
+			t.onAudio(wrapped.AACConfig)
+		}
 	case *message.VideoExSequenceStart:
 		t.on(tag)
 	case *message.VideoExMultitrack:
@@ -1454,8 +1529,9 @@ func (p *ertmpProducer) claim(held **gortmplib.Track, track *gortmplib.Track, na
 	if track.Codec.IsVideo() {
 		kind = "video"
 	}
-	p.branch.log.Warn("this publish offers more than one stream of a kind and one of them is refused; "+
-		"Enhanced RTMP multitrack needs a track selector this schema does not have yet",
+	p.publisher.said.warn(p.branch.log, RefusedTracks, p.declared(),
+		"this publish offers more than one stream of a kind and one of them is refused; "+
+			"Enhanced RTMP multitrack needs a track selector this schema does not have yet",
 		"kind", kind, "fourCC", name, "peer", p.publisher.peer)
 	return true, fmt.Errorf("ingest: the publish on %s offers a second %s stream (%s)",
 		p.branch.input.Name, kind, name)
@@ -1489,10 +1565,16 @@ func (p *ertmpProducer) refuseSequenceHeader(fourCC, codec string, video bool, c
 	if video {
 		kind = "video"
 	}
-	p.branch.log.Warn("this publish sends a sequence header this build cannot carry and is refused; "+
-		"the codec itself is one this door admits, so it is the parameters that no reader here can use",
+	p.publisher.said.warn(p.branch.log, RefusedInitUnpackageable, p.declared(),
+		"this publish sends a sequence header this build cannot carry and is refused; "+
+			"the codec itself is one this door admits, so it is the parameters that no reader here can use",
 		"gate", "track", "kind", kind, "fourCC", fourCC, "peer", p.publisher.peer, "reason", cause)
 	return fmt.Errorf("ingest: the %s sequence header on %s: %w", codec, p.branch.input.Name, cause)
+}
+
+// declared is the declared route this producer's refusals are logged under.
+func (p *ertmpProducer) declared() string {
+	return ertmpRouteID{channel: p.branch.options.Channel, input: p.branch.input.Name}.String()
 }
 
 // refuseCodec is gate two's refusal: counted, named in the log with the gate
@@ -1503,8 +1585,9 @@ func (p *ertmpProducer) refuseCodec(name string, video bool) error {
 	if video {
 		kind = "video"
 	}
-	p.branch.log.Warn("this publish sends a codec this build cannot carry and is refused; "+
-		"the encoder declared no codec list at connect, so the refusal is on air",
+	p.publisher.said.warn(p.branch.log, RefusedUnsupportedCodec, p.declared(),
+		"this publish sends a codec this build cannot carry and is refused; "+
+			"the encoder declared no codec list at connect, so the refusal is on air",
 		"gate", "track", "kind", kind, "fourCC", name, "peer", p.publisher.peer,
 		"carried", "avc1, hvc1, mp4a, ac-3")
 	return fmt.Errorf("ingest: the publish on %s sends %s, which this build cannot carry",
@@ -1637,6 +1720,28 @@ func (p *ertmpProducer) openVideo(sets *api.ParamSets) {
 	}
 }
 
+// onAudioConfig opens the epoch an AAC config announces mid-publish, on the
+// terms onSequenceStart gives video: the config in force opens nothing (the
+// rewindable connection replays the opening one through the tap), a change
+// becomes pending and the next access unit carries it, and one that cannot be
+// read is dropped, counted and said once. Only an AAC track has one to open.
+func (p *ertmpProducer) onAudioConfig(config *mpeg4audio.AudioSpecificConfig) {
+	if p.audioEpoch == nil || p.audioEpoch.Codec != api.CodecAAC {
+		return
+	}
+	sets, err := ertmpAACEpoch(&codecs.MPEG4Audio{Config: config})
+	if err != nil {
+		p.branch.report.Dropped(p.branch.options.Edge, 1)
+		p.branch.once("ertmp-aac",
+			"an AAC config on this publish could not be read and the epoch it would have opened is ignored",
+			"error", err)
+		return
+	}
+	if !sameParamSets(sets, p.audioEpoch) {
+		p.pendingAudio, p.audioEpoch = sets, sets
+	}
+}
+
 // onAAC maps one AAC access unit. The payload is the raw access unit with no
 // ADTS header, which is what internal/demux's ADTS parser also emits, and DTS
 // is PTS because an audio frame has no reordering to describe.
@@ -1644,7 +1749,8 @@ func (p *ertmpProducer) onAAC(pts time.Duration, au []byte) {
 	p.audioUnit(pts, au, nil)
 }
 
-// onAC3 maps one AC-3 syncframe, and mints the epoch off the first one.
+// onAC3 maps one AC-3 syncframe, and opens an epoch off the first one and off
+// every one whose record differs from the one in force.
 //
 // The record is a dac3 box and gortmplib's *codecs.AC3 carries only a sample
 // rate and a channel count, so it is built here from the syncframe's own
@@ -1652,17 +1758,20 @@ func (p *ertmpProducer) onAAC(pts time.Duration, au []byte) {
 // transport stream, so an AC-3 track reaches the packager identically whichever
 // door it came in by.
 func (p *ertmpProducer) onAC3(pts time.Duration, frame []byte) {
-	var sets *api.ParamSets
-	if p.audioEpoch == nil {
-		record, err := ac3Record(frame)
-		if err != nil {
-			p.branch.report.Dropped(p.branch.options.Edge, 1)
-			p.branch.once("ertmp-ac3",
-				"an AC-3 syncframe on this publish could not be read, so no audio epoch has opened yet",
-				"error", err)
-			return
-		}
-		sets = &api.ParamSets{Codec: api.CodecAC3, Records: [][]byte{record}}
+	record, err := ac3Record(frame)
+	if err != nil {
+		p.branch.report.Dropped(p.branch.options.Edge, 1)
+		p.branch.once("ertmp-ac3",
+			"an AC-3 syncframe on this publish could not be read and is dropped",
+			"error", err)
+		return
+	}
+	// Every frame is compared, as the transport-stream parser does
+	// (es/ac3.go): a publisher that goes from 2.0 to 5.1 mid-publish changes
+	// the dac3 and so opens an epoch (#1144).
+	sets := &api.ParamSets{Codec: api.CodecAC3, Records: [][]byte{record}}
+	if sameParamSets(sets, p.audioEpoch) {
+		sets = nil
 	}
 	p.audioUnit(pts, frame, sets)
 }

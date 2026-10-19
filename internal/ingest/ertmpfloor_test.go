@@ -512,6 +512,15 @@ type ertmpFeed struct {
 	audio bool
 	ac3   []byte
 
+	// From frame audioChangeAt the audio changes: the AC-3 syncframe becomes
+	// ac3Change, or an AAC config message announces aacChange (#1144).
+	audioChangeAt int
+	ac3Change     []byte
+	aacChange     *mpeg4audio.AudioSpecificConfig
+	// aacRepeat re-sends the opening config at frame 25: the config in force,
+	// which must open nothing.
+	aacRepeat bool
+
 	// sps and pps open the publish. A second pair in changeTo is sent as a
 	// mid-stream sequence header at frame changeAt.
 	sps, pps []byte
@@ -588,6 +597,23 @@ func publishERTMPTLS(
 				return err
 			}
 		}
+		for _, config := range []*mpeg4audio.AudioSpecificConfig{
+			ertmpIf(feed.aacRepeat && frame == 25, ertmpTestASC()),
+			ertmpIf(feed.aacChange != nil && frame == feed.audioChangeAt, feed.aacChange),
+		} {
+			if config == nil {
+				continue
+			}
+			err := client.Write(&message.Audio{
+				ChunkStreamID: message.AudioChunkStreamID, MessageStreamID: 0x1000000,
+				Codec: message.CodecMPEG4Audio, Rate: message.AudioRate44100,
+				Depth: message.AudioDepth16, IsStereo: true,
+				AACType: message.AudioAACTypeConfig, AACConfig: config,
+			})
+			if err != nil {
+				return err
+			}
+		}
 		if feed.changeTo != nil && frame == feed.changeAt {
 			// A mid-stream sequence header, which the legacy FLV video path
 			// carries as an access unit of parameter sets.
@@ -603,7 +629,11 @@ func publishERTMPTLS(
 			return err
 		}
 		if audio != nil && feed.ac3 != nil {
-			if err := writer.WriteAC3(audio, at, feed.ac3); err != nil {
+			syncframe := feed.ac3
+			if feed.ac3Change != nil && frame >= feed.audioChangeAt {
+				syncframe = feed.ac3Change
+			}
+			if err := writer.WriteAC3(audio, at, syncframe); err != nil {
 				return err
 			}
 		} else if audio != nil {
@@ -611,6 +641,14 @@ func publishERTMPTLS(
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// ertmpIf is value when ok, and nil otherwise.
+func ertmpIf(ok bool, value *mpeg4audio.AudioSpecificConfig) *mpeg4audio.AudioSpecificConfig {
+	if ok {
+		return value
 	}
 	return nil
 }

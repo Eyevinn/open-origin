@@ -260,8 +260,9 @@ type reapplyNode struct {
 	configs     *config.Store
 	channels    *hub.Hub
 	door        *ingest.SRTDoor
-	rtmp        string        // the rtmp engine's loopback address, when the rig has one
-	rtmpKeys    *ertmpKeyring // the routing table that engine reads, when the rig has one
+	rtmp        string           // the rtmp engine's loopback address, when the rig has one
+	rtmpKeys    *ertmpKeyring    // the routing table that engine reads, when the rig has one
+	rtmpCounts  *monitor.Metrics // that engine's refusal counter, when the rig has one
 	burst       *ingest.Burst
 	path        string
 	log         *lockedLog
@@ -395,9 +396,13 @@ func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 	}
 	var rtmpAddr string
 	var rtmpKeys *ertmpKeyring
+	var rtmpCounts *monitor.Metrics
 	if rig.rtmp {
+		health := monitor.NewHealth(clock)
+		rtmpCounts = monitor.NewMetrics()
+		rtmpCounts.RegisterHealth(health)
 		var accept output.AcceptLoop
-		if accept, rtmpKeys, err = ertmpAccept(configs, clock, monitor.NewHealth(clock), logger); err != nil ||
+		if accept, rtmpKeys, err = ertmpAccept(configs, clock, health, logger); err != nil ||
 			accept == nil {
 			t.Fatalf("building the fixture's rtmp engine: engine %v, error %v", accept != nil, err)
 		}
@@ -463,15 +468,16 @@ func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 			resolve:   resolve,
 			shutdown:  shutdown,
 		},
-		control:  control,
-		configs:  configs,
-		channels: channels,
-		door:     door,
-		rtmp:     rtmpAddr,
-		rtmpKeys: rtmpKeys,
-		burst:    burst,
-		path:     path,
-		log:      logged,
+		control:    control,
+		configs:    configs,
+		channels:   channels,
+		door:       door,
+		rtmp:       rtmpAddr,
+		rtmpKeys:   rtmpKeys,
+		rtmpCounts: rtmpCounts,
+		burst:      burst,
+		path:       path,
+		log:        logged,
 
 		preview:      previewer,
 		previews:     previews,

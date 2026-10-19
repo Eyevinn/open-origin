@@ -138,10 +138,11 @@ type Memory struct {
 	// afterRemovedCopy runs in SweepRemoved after it has read removed and let
 	// m.mu go, before it seals (#970). Nil outside the store's own tests.
 	afterRemovedCopy func()
-	// unreadable is the packs whose read failure has been logged, so a viewer
-	// seeking through a broken one is one WARN rather than one per request
-	// (#570). It holds a path per corrupt pack, which is a handful on a volume
-	// that is failing and none on one that is not.
+	// unreadable is the packs and track directories whose read failure has been
+	// logged, so a viewer seeking through a broken one is one WARN rather than
+	// one per request (#570, #1165). It holds a path per corrupt pack or
+	// unreadable directory, which is a handful on a volume that is failing and
+	// none on one that is not.
 	unreadable map[string]struct{}
 }
 
@@ -286,15 +287,20 @@ func (m *Memory) Read(track api.TrackRef, seg int64) (io.ReaderAt, int64, error)
 }
 
 // readFailed counts one durable-tier read that failed for a reason other than a
-// miss, and logs it the first time its pack fails.
+// miss, and logs it the first time its pack, or the track directory it is in,
+// fails.
 func (m *Memory) readFailed(track api.TrackRef, err error) {
 	if m.reporter != nil {
 		m.reporter.SpillReadFailed(track)
 	}
-	path := err.Error()
+	path, what, msg := err.Error(), "pack", "a spill pack does not read back; the positions in it are answered 404"
 	var unreadable *packError
-	if errors.As(err, &unreadable) {
+	var dir *dirError
+	switch {
+	case errors.As(err, &unreadable):
 		path = unreadable.path
+	case errors.As(err, &dir):
+		path, what, msg = dir.dir, "dir", "a spill directory does not read; the positions in it that no pack answers are 404"
 	}
 	m.mu.Lock()
 	_, logged := m.unreadable[path]
@@ -304,8 +310,8 @@ func (m *Memory) readFailed(track api.TrackRef, err error) {
 	m.unreadable[path] = struct{}{}
 	m.mu.Unlock()
 	if !logged && m.logger != nil {
-		m.logger.Warn("store: a spill pack does not read back; the positions in it are answered 404",
-			"pack", path, "channel", track.Channel, "configID", track.ConfigID, "track", track.Track, "error", err)
+		m.logger.Warn("store: "+msg,
+			what, path, "channel", track.Channel, "configID", track.ConfigID, "track", track.Track, "error", err)
 	}
 }
 
@@ -656,7 +662,7 @@ func (s *session) Close() error {
 // It is also where a partition roll is detected (Decision 4 of the Phase 5
 // structure outline): state.highest is the fence's own out-of-order high-water
 // mark, advanced here on open rather than on completion, and the janitor reads
-// this number rather than the produced-through watermark for exactly that
+// this number rather than the packaged-through watermark for exactly that
 // reason — a partition holding a segment still being written must not be
 // dropped, and "opened" is the number that is never behind the segment in
 // flight (Decision 9). The evicted segments are returned rather than abandoned
