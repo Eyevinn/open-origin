@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "fluxpackr business areas, as built at e2ba869",
+    "title": "fluxpackr business areas, as built at e9b4591",
     "quality_profile": "showcase",
     "viewBox": [
       1360,
@@ -306,6 +306,18 @@
       "toSide": "top"
     },
     {
+      "id": "generation-to-archive",
+      "from": "generation",
+      "to": "archive",
+      "label": "thumbnail sheets",
+      "fromSide": "right",
+      "toSide": "right",
+      "labelAt": [
+        1222,
+        272
+      ]
+    },
+    {
       "id": "timeline-to-rendering",
       "from": "timeline",
       "to": "rendering",
@@ -372,6 +384,10 @@
           1310,
           99.0
         ]
+      ],
+      "labelAt": [
+        1310,
+        530
       ]
     },
     {

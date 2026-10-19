@@ -15,7 +15,7 @@ DRAWN_AT origin/main and moves DRAWN_AT.
 import argparse, itertools, os, re, subprocess, sys
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "domain-diagrams.html")
-DRAWN_AT = "d9905c2"
+DRAWN_AT = "e9b4591"
 # CONTEXT.md entries, by the bolded name that opens each.
 TERMS = ("Wall-clock grid", "Configuration", "ChannelConfig", "Timing anchor", "Timing lock",
          "Interval", "Handover", "Retired Configuration", "Filler span", "Event", "Programme", "Door")
@@ -263,7 +263,7 @@ def fig_anchor():
 
 # ---------------------------------------------------------------- interval
 def fig_interval():
-    f = Fig(900, 262, "Three things start a new interval: a broken anchor, a configuration change, "
+    f = Fig(900, 262, "In a running channel, three things start a new interval: a broken anchor, a configuration change, "
             "a key rotation. A brief gap with the encoder alive does not")
     f.text(632, 18, "what broke", "tl")
     rows = [
@@ -331,15 +331,16 @@ def fig_handover():
 
 # ---------------------------------------------------------------- retired configuration
 def fig_retired():
-    f = Fig(900, 250, "A retired configuration over one window: DASH keeps it as a Period, HLS keeps it only "
-            "if d is unchanged, and the store drops it one window after the handover")
+    f = Fig(900, 250, "A retired configuration over one window: DASH keeps it as a Period, HLS keeps it for one "
+            "hlsWindow only if d is unchanged, and the store drops it one window after the handover")
     H, W = 340, 180
+    Wh = W * 30 / 60  # hlsWindow's default 15 × d at d = 2 s, under window's default 60 s
     cols = [("DASH", 545), ("HLS, same d", 630), ("HLS, new d", 715), ("store", 800)]
     for name, x in cols:
         f.text(x + 40, 22, name, "tl", "middle")
     rows = [
         ("now = handover", H, ["P7 + P8", "7 + 8", "8", "7 + 8"]),
-        ("handover + ½ window", H + W / 2, ["P7 + P8", "7 + 8", "8", "7 + 8"]),
+        ("handover + hlsWindow", H + Wh, ["P7 + P8", "8", "8", "7 + 8"]),
         ("handover + 1 window", H + W, ["P8", "8", "8", "8"]),
     ]
     for i, (label, now, cells) in enumerate(rows):
@@ -352,6 +353,7 @@ def fig_retired():
         if now - H > 50:
             f.text(H + 10, y + 22, "cfg 8", "ts")
         f.rect(now - W, y, W, 36, "win")
+        f.rect(now - Wh, y + 3, Wh, 30, "hwin")
         f.line(now, y - 4, now, y + 40, "now")
         f.line(H, y + 2, H, y + 34, "hand")
         for j, (name, x) in enumerate(cols):
@@ -362,6 +364,8 @@ def fig_retired():
     f.text(H, 232, "handover", "tbm", "middle")
     f.add(f'<rect x="{H + 70}" y="222" width="22" height="12" class="win"/>')
     f.text(H + 98, 232, "the time-shift window", "ts")
+    f.add(f'<rect x="{H + 240}" y="222" width="22" height="12" class="hwin"/>')
+    f.text(H + 268, 232, "hlsWindow, the part HLS lists", "ts")
     return f
 
 
@@ -555,6 +559,7 @@ svg text{font-family:var(--f-body)}
 .chipB{fill:var(--cB-soft);stroke:var(--cB);stroke-width:1}
 .chipN{fill:var(--panel);stroke:var(--muted);stroke-width:1;stroke-dasharray:4 3}
 .win{fill:none;stroke:var(--win);stroke-width:2}
+.hwin{fill:none;stroke:var(--win);stroke-width:1.2;stroke-dasharray:4 3}
 .now{stroke:var(--fg);stroke-width:1.2;stroke-dasharray:2 2}
 .ln{stroke:var(--fg);stroke-width:1.2;fill:none} .lnd{stroke:var(--fg);stroke-width:1.2;stroke-dasharray:5 4;fill:none}
 .ax{stroke:var(--muted);stroke-width:1}
@@ -634,7 +639,9 @@ def main():
         section("interval", "Interval", "intervalID · DEMUX-10",
                 '<p>A maximal span under one configuration that has one valid timing anchor and one at-rest key. '
                 'It has an <code>intervalID</code>, a start time and, once ended, a stop time. It is timeline '
-                'metadata and is not part of the storage key.</p>'
+                'metadata and is not part of the storage key. A channel restarted in process resumes its '
+                'configuration on a new interval, numbered past the ones before it, and is marked as a re-anchor '
+                'only when its anchor moved the map.</p>'
                 + figure(fig_interval(), 'The fourth row is the case people get wrong. If the encoder stays alive '
                          'through a brief input gap, its timestamps keep running, the anchor holds, and the interval '
                          'simply contains a filler span. A key rotation is the only cause with no gap at all.')
@@ -653,8 +660,10 @@ def main():
                 '<p>A configuration that a later one has handed over from, while it is still inside the window. Its '
                 'segments and init stay in the store and can still be listed, bounded at the handover restated on '
                 'its own grid.</p>'
-                + figure(fig_retired(), 'DASH keeps the retired configuration as its own Period for one window. HLS '
-                         'keeps it only when its <i>d</i> equals its successor\'s: an HLS media sequence number is a '
+                + figure(fig_retired(), 'DASH keeps the retired configuration as its own Period for one window. The '
+                         'HLS media playlists keep it for one <code>hlsWindow</code>, the part of the window they list '
+                         '(at most the window; half of it here, its default 15 × <i>d</i> at <i>d</i> = 2 s under a '
+                         '60 s window), and only when its <i>d</i> equals its successor\'s: an HLS media sequence number is a '
                          'grid position, and one playlist cannot count two grids. When <i>d</i> changed, HLS drops '
                          'it at the handover. Either way it leaves the store one window after the handover.')
                 + avoid("old configuration", "previous configuration", "expired configuration", "stale")),

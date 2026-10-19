@@ -19,6 +19,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/config"
 )
 
 // player_live_test.go composes the Phase 4 live harness with hack/player's
@@ -741,8 +743,8 @@ func TestPlayersStayContinuousAcrossAFillerSpan(t *testing.T) {
 // set dash.js has not seen when it first reads the Period gets no thumbnails
 // until a reload, which is the accepted limit the reconfiguration half
 // measures rather than the precondition the points half is about. The two
-// player-only scenarios run first, which also fills the 120 s window the three
-// points are spread across.
+// player-only scenarios run first, and the thumbnails driver then waits for the
+// whole configured window the three points are spread across (#1127).
 func TestPlayersAnswerThumbnailsBesideTheLadder(t *testing.T) {
 	t.Parallel()
 	requirePlayerDriver(t)
@@ -768,6 +770,7 @@ func TestPlayersAnswerThumbnailsBesideTheLadder(t *testing.T) {
 				scenario, run.Overall, dir, run.Stderr)
 		}
 	}
+	requireTheConfiguredWindow(t, h)
 	run := runDriver(t, 15*time.Minute, driveArgs(proxyBase, "thumbnails", "--control", pc.base, "--player", "dash"))
 	evidence["thumbnails"] = run
 	// #994: whether either player reads the image playlist at all, which is
@@ -782,6 +785,43 @@ func TestPlayersAnswerThumbnailsBesideTheLadder(t *testing.T) {
 	t.Logf("abr-settle, forced-switch and thumbnails passed x3 beside an image stream; %s.m3u8 requested %d times "+
 		"through the proxy; evidence in %s", thumbnailTrack, imagePlaylistRequests, dir)
 	h.Close()
+}
+
+// requireTheConfiguredWindow is the precondition the thumbnails driver's three
+// points stand on (#1127): drive.mjs spreads them over the DVR window, a sheet
+// clear of its live end, and only a whole window has room for three cadences
+// whatever phase the channel started at. abr-settle and forced-switch take
+// about a minute, so on the 120 s window attempt 1 loaded on 70 s and fit three
+// points only when the window's start fell in the second half of a cadence.
+//
+// The depth is @timeShiftBufferDepth, which climbs at the wall clock's rate and
+// stops at the window (TestASpilledWindowSurvivesANodeRestart waits on the same
+// fact), truncated to whole positions, so from any depth it gets there within one
+// window and one segment. The window is read off the scenario's own document, as
+// scenarioHLSWindow reads it. The depth is then asserted on a read of its own,
+// so the lane states the precondition rather than trusting the wait: without
+// the wait it fails every run, not on the channel's start phase.
+func requireTheConfiguredWindow(t *testing.T, h *Harness) {
+	t.Helper()
+	cfg, err := config.Load(config.FromFile(h.configPath))
+	if err != nil {
+		t.Fatalf("loading the scenario's own document %s: %v", h.configPath, err)
+	}
+	ladder := cfg.Channels["ladder"]
+	window := ladder.Window.Duration()
+	depth := func() (time.Duration, []byte) {
+		_, document := publishedGrid(t, h, "thumbnails window")
+		return advertisedDepth(t, document), document
+	}
+	h.WaitFor(window+ladder.SegmentDuration.Duration(), fmt.Sprintf("the MPD advertising the configured %v window", window),
+		func() (bool, string, error) {
+			advertised, document := depth()
+			return advertised >= window, fmt.Sprintf("timeShiftBufferDepth %v\n%s", advertised, document), nil
+		})
+	if advertised, document := depth(); advertised < window {
+		t.Fatalf("the thumbnails driver would load on %v of the configured %v window, too short for three "+
+			"points a cadence apart and a sheet clear of the live end (#1127)\n%s", advertised, window, document)
+	}
 }
 
 // TestPlayersKillRenditionAgainstTheKnownFinding is a diagnostic, not a
