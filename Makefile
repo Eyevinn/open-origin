@@ -1191,5 +1191,13 @@ hostile-lane:
 		-timeout $$(( $(HOSTILE_WINDOW_SECONDS) + $(HOSTILE_CONNECTS) / 20 + 300 ))s ./internal/live \
 		-run '^$(HOSTILE_LANE_TEST)$$'
 
+## images/social-preview.png: the repository's link-preview image — the logo on
+## its own background colour at the 1280x640 GitHub asks for. GitHub has no API
+## for it, so a rebuild is uploaded by hand under the repository's settings
+## ("Social preview"). Needs rsvg-convert and ImageMagick; not in `check`,
+## because it is a file target that rebuilds only when the logo changes.
+images/social-preview.png: images/fluxpackr-logo.svg
+	rsvg-convert -w 1200 $< | magick - -background '#0f172a' -gravity center -extent 1280x640 -strip $@
+
 clean:
 	rm -f fluxpackr coverage.out

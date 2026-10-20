@@ -1,4 +1,4 @@
-# fluxpackr
+<img src="images/fluxpackr-logo.svg" alt="fluxpackr – live origin packager in Go" width="520">
 
 **A pure-Go live origin packager that conditions contribution feeds *once* — onto a wall-clock
 grid — and serves DASH, HLS and (later) MoQ from the same bytes.**
