@@ -3,6 +3,7 @@ package preview
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"image/jpeg"
 	"strings"
 	"testing"
@@ -91,7 +92,7 @@ func generatedHEVCIDR(t testing.TB, width, height int) (records [][]byte, payloa
 //
 // It is written rather than spliced out of hi265's generated set because the
 // fields that matter here are exponential-Golomb coded: changing
-// log2_min_luma_coding_block_size_minus3 from 0 to 61 makes it ten bits longer
+// log2_diff_max_min_luma_coding_block_size from 1 to 37 makes it eight bits longer
 // and shifts every field behind it, so a byte patch cannot express it and a bit
 // splice would be a second, less readable copy of this syntax.
 //
@@ -99,7 +100,7 @@ func generatedHEVCIDR(t testing.TB, width, height int) (records [][]byte, payloa
 // none of them is entered: no conformance window, no sub-layers, no short-term
 // reference picture sets, no VUI, no extensions. That keeps the set a fixed
 // shape and every field below on the line that names it.
-func craftedHEVCSPS(width, height, log2MinCbMinus3, bitDepthMinus8, chromaFormat uint) []byte {
+func craftedHEVCSPS(width, height, log2MinCbMinus3, log2DiffMaxMinCb, bitDepthMinus8, chromaFormat uint) []byte {
 	var out bytes.Buffer
 	// forbidden_zero_bit 0, nal_unit_type 33 (SPS_NUT), nuh_layer_id 0,
 	// nuh_temporal_id_plus1 1.
@@ -144,9 +145,11 @@ func craftedHEVCSPS(width, height, log2MinCbMinus3, bitDepthMinus8, chromaFormat
 	w.WriteExpGolomb(0)              // sps_max_num_reorder_pics[0]
 	w.WriteExpGolomb(0)              // sps_max_latency_increase_plus1[0]
 	w.WriteExpGolomb(log2MinCbMinus3)
-	w.WriteExpGolomb(0) // log2_diff_max_min_luma_coding_block_size
+	w.WriteExpGolomb(log2DiffMaxMinCb)
 	w.WriteExpGolomb(0) // log2_min_luma_transform_block_size_minus2
-	w.WriteExpGolomb(3) // log2_diff_max_min_luma_transform_block_size
+	// log2_diff_max_min_luma_transform_block_size: MaxTbLog2SizeY is 5, or the
+	// coding tree block's own size where that is smaller, as 7.4.3.2.1 requires.
+	w.WriteExpGolomb(min(3+log2MinCbMinus3+log2DiffMaxMinCb, 5) - 2)
 	w.WriteExpGolomb(0) // max_transform_hierarchy_depth_inter
 	w.WriteExpGolomb(0) // max_transform_hierarchy_depth_intra
 	w.Write(0, 1)       // scaling_list_enabled_flag
@@ -207,17 +210,34 @@ var (
 	captureHEVCPPS = []byte{0x44, 0x01, 0xC1, 0x72, 0xB4, 0x62, 0x40}
 )
 
+// The sequence parameter set of internal/demux/testdata/capture-hevc-full-range.ts,
+// copied the same way. It is the tree's one captured set with a 32-sample coding
+// tree block; the other three captures are 64.
+var fullRangeHEVCSPS = []byte{
+	0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00,
+	0x03, 0x00, 0x00, 0x03, 0x00, 0x3F, 0xA0, 0x05, 0x02, 0x01, 0x71, 0xF2,
+	0xE5, 0x95, 0x95, 0x29, 0x30, 0xBC, 0x05, 0xB8, 0x08, 0x68, 0x30, 0x20,
+	0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03, 0x21,
+}
+
 // poisonedHEVCIDR is a real HEVC access unit whose sequence parameter set has
 // been replaced by one that panics hi265, and it is the corpus entry #66 found
 // missing: the one input that reaches the decoding goroutine's recover with a
 // panic raised by a decoder rather than by a test.
 //
-// The poison is log2_min_luma_coding_block_size_minus3 = 61, which makes
-// CtbLog2SizeY 64. hi265 derives the coding tree block size as 1 << that
-// (internal/tiles/params.go:17), a shift of sixty-four leaves zero on a Go int,
-// and PicSizeInCtbs divides the picture width by it on the next line — an
-// integer divide by zero, raised inside DecodeNALUs on the first picture of the
-// access unit.
+// The poison is a picture one sample narrower than the slices were coded for, so
+// pic_width_in_luma_samples is not a multiple of MinCbSizeY. hi265 allocates its
+// frame from the declared width and reconstructs whole coding blocks into it, so
+// the last block writes past the end of the luma plane — an index out of range
+// in frame.SetLumaBlock (pkg/frame/frame.go:83), raised inside DecodeNALUs on the
+// first picture of the access unit. Narrower rather than wider, so that a budget
+// set at the clean picture's size admits it.
+//
+// It used to be a coding tree block of 2^64, which divided by zero; admitHEVCSPS
+// refuses that one now, with every size outside Annex A's 16 to 64 (#1226). The
+// width is the same kind of input: 7.4.3.2.1 requires it to be a multiple of
+// MinCbSizeY, so a bound on that would refuse this poison before hi265 in turn,
+// and the recover tests would need a third one.
 //
 // Everything else about the set conforms, and that is the point of it: the
 // picture it declares is small enough to pass any budget these tests set, the
@@ -231,7 +251,7 @@ func poisonedHEVCIDR(t testing.TB, width, height int) (records [][]byte, payload
 	records, payload = generatedHEVCIDR(t, width, height)
 	for i, record := range records {
 		if hevc.GetNaluType(record[0]) == hevc.NALU_SPS {
-			records[i] = craftedHEVCSPS(uint(width), uint(height), 61, 0, 1)
+			records[i] = craftedHEVCSPS(uint(width)-1, uint(height), 0, 1, 0, 1)
 			return records, payload
 		}
 	}
@@ -374,7 +394,7 @@ func TestAnHEVCPictureIsRenderedThroughTheColourItsSPSDeclares(t *testing.T) {
 	// parameter set, which is what a stream that declares nothing looks like.
 	silent, err := decodeHEVC(&IDR{
 		Codec:   api.CodecHEVC,
-		Records: hevcRecords(t, records, craftedHEVCSPS(64, 64, 0, 0, 1)),
+		Records: hevcRecords(t, records, craftedHEVCSPS(64, 64, 0, 1, 0, 1)),
 		Payload: payload,
 	}, Budget{}.withDefaults())
 	if err != nil {
@@ -408,8 +428,8 @@ func TestAnHEVCStreamHi265CannotReconstructIsRefusedByNameAndNotAsADecodeError(t
 		names string
 	}{
 		{"ten-bit", hdr10HEVCSPS, "10-bit luma"},
-		{"twelve-bit", craftedHEVCSPS(64, 64, 0, 4, 1), "12-bit luma"},
-		{"4:2:2", craftedHEVCSPS(64, 64, 0, 0, 2), "chroma_format_idc 2"},
+		{"twelve-bit", craftedHEVCSPS(64, 64, 0, 1, 4, 1), "12-bit luma"},
+		{"4:2:2", craftedHEVCSPS(64, 64, 0, 1, 0, 2), "chroma_format_idc 2"},
 	} {
 		t.Run(unsupported.what, func(t *testing.T) {
 			cells := NewCells()
@@ -626,6 +646,91 @@ func TestAnHEVCPictureParameterSetCannotAskForMoreTilesThanAnyLevelPermits(t *te
 	}
 }
 
+// TestAnHEVCCodingTreeBlockOutsideAnnexAIsRefusedBeforeHi265 is #1226. hi265
+// bounds neither field the coding tree block size is made of, and its intra-mode
+// map walks a prediction unit as large as the block whatever the picture: the
+// nightly's crasher declared 2^30 on a 96x4 picture and spent 0.22 s in that
+// loop, and 2^40 does not come back. The large rows set the minimum coding block
+// rather than the difference, because a coding unit splits down to the picture
+// until it reaches the minimum, and only one it cannot split is that large a
+// prediction unit. Each refusal waits on a timeout of its own for that reason;
+// without the bound the 2^40 row is a goroutine that spins on.
+//
+// The legal half is Annex A's three sizes. Each is admitted and decoded without
+// error as a crafted set over the generated slices (coded at 16, so the 32 and
+// 64 rows prove admission rather than a correct picture), and each is admitted
+// as a set a real encoder wrote: hi265's generator at 16, capture-hevc-full-range.ts at 32 and
+// capture-hevc.ts at 64, the size the tree's other captures declare too.
+func TestAnHEVCCodingTreeBlockOutsideAnnexAIsRefusedBeforeHi265(t *testing.T) {
+	records, payload := generatedHEVCIDR(t, 64, 64)
+	decode := func(minCbMinus3, diffMaxMin uint) <-chan error {
+		idr := &IDR{Codec: api.CodecHEVC, Payload: payload,
+			Records: hevcRecords(t, records, craftedHEVCSPS(64, 64, minCbMinus3, diffMaxMin, 0, 1))}
+		done := make(chan error, 1)
+		go func() {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					done <- fmt.Errorf("hi265 panicked: %v", recovered)
+				}
+			}()
+			_, err := decodeHEVC(idr, Budget{}.withDefaults())
+			done <- err
+		}()
+		return done
+	}
+
+	for _, illegal := range []struct {
+		size                    string
+		minCbMinus3, diffMaxMin uint
+	}{
+		{"8", 0, 0},
+		{"2^30", 27, 0},
+		{"2^40", 37, 0},
+		{"2^40 over 8", 0, 37},
+		{"2^64", 61, 0},
+	} {
+		t.Run(illegal.size, func(t *testing.T) {
+			select {
+			case err := <-decode(illegal.minCbMinus3, illegal.diffMaxMin):
+				if err == nil {
+					t.Fatalf("a coding tree block of %s decoded", illegal.size)
+				}
+				if got := reasonOf(t, err); got != ReasonBudget || !strings.Contains(err.Error(), "CtbLog2SizeY") {
+					t.Fatalf("a coding tree block of %s was refused as %q, want %q naming CtbLog2SizeY: %v",
+						illegal.size, got, ReasonBudget, err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("a coding tree block of %s reached hi265, which has not come back", illegal.size)
+			}
+		})
+	}
+
+	for _, legal := range []struct {
+		size        string
+		diffMaxMin  uint
+		encoderSet  []byte
+		encoderName string
+	}{
+		{"16", 1, records[1], "hi265's generator"},
+		{"32", 2, fullRangeHEVCSPS, "capture-hevc-full-range.ts"},
+		{"64", 3, captureHEVCSPS, "capture-hevc.ts"},
+	} {
+		t.Run(legal.size, func(t *testing.T) {
+			select {
+			case err := <-decode(0, legal.diffMaxMin):
+				if err != nil {
+					t.Errorf("a coding tree block of %s did not decode: %v", legal.size, err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("a coding tree block of %s has not decoded", legal.size)
+			}
+			if _, err := (Budget{}.withDefaults()).admitHEVCSPS(legal.encoderSet); err != nil {
+				t.Errorf("%s's set, a coding tree block of %s, was refused: %v", legal.encoderName, legal.size, err)
+			}
+		})
+	}
+}
+
 // --- The recover arm, driven by a real decoder ------------------------------
 
 // TestACraftedParameterSetPanicsInsideHi265AndIsCountedNotEscaped is #66's
@@ -638,8 +743,8 @@ func TestAnHEVCPictureParameterSetCannotAskForMoreTilesThanAnyLevelPermits(t *te
 // bitstream can reach the boundary at all, which is what #66 suspected of hi264
 // and what turns out to be false of hi265. These bytes are a conforming access
 // unit with one sequence-parameter-set field poisoned; they pass the codec gate,
-// the framing walk, the depth and chroma checks and the pixel budget, and they
-// raise an integer divide by zero inside hi265's own picture setup.
+// the framing walk, the depth, chroma and coding-tree-block checks and the pixel
+// budget, and they raise an index out of range inside hi265's reconstruction.
 //
 // What is asserted is the whole boundary: the panic becomes a counted failure
 // under ReasonPanic, no picture comes back, nothing escapes to the caller, and

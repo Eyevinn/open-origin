@@ -189,7 +189,7 @@ func seedPreviewCorpus(f *testing.F) {
 	hevcRecordSet, hevcPayload := generatedHEVCIDR(f, 64, 64)
 	f.Add(true, hevcRecordSet[0], hevcRecordSet[1], hevcRecordSet[2], hevcPayload)
 	f.Add(true, hevcRecordSet[0], hevcRecordSet[1], hevcRecordSet[2], hevcPayload[:len(hevcPayload)/2])
-	f.Add(true, hevcRecordSet[0], craftedHEVCSPS(64, 64, 61, 0, 1), hevcRecordSet[2], hevcPayload)
+	f.Add(true, hevcRecordSet[0], craftedHEVCSPS(63, 64, 0, 1, 0, 1), hevcRecordSet[2], hevcPayload)
 	f.Add(true, hevcRecordSet[0], hdr10HEVCSPS, hevcRecordSet[2], hevcPayload)
 
 	// #112's vector and its legal neighbour, seeded as picture parameter sets
@@ -250,8 +250,8 @@ const refusedDecodes = 10_000
 // one — hi264 refuses hostile input rather than panicking on it — and the vacuity
 // guard below did not insist on the reason it could not have seen. The entry that
 // closed it is poisonedHEVCIDR: a conforming HEVC access unit with one sequence
-// parameter set field set so that hi265 divides the picture width by a coding
-// tree block size of zero. It is a real decoder panic over crafted bytes, not an
+// parameter set field set so that hi265 reconstructs past the end of its own
+// frame. It is a real decoder panic over crafted bytes, not an
 // injected one, which matters because an injected panic proves the recover
 // contains what a test hands it and says nothing about whether a bitstream can
 // reach the recover at all.

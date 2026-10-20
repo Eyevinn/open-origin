@@ -347,7 +347,8 @@ func decodedSegment(kind hevc.NaluType) bool {
 }
 
 // admitHEVCSPS measures the picture one HEVC sequence parameter set declares, and
-// refuses the two properties of it hi265 cannot reconstruct.
+// refuses the two properties of it hi265 cannot reconstruct and the coding tree
+// block size it cannot bound.
 //
 // There is no pre-parse walk in front of mp4ff here, and the AVC side's boundSPS
 // is why that is worth stating rather than leaving to be noticed. That walk exists
@@ -404,6 +405,20 @@ func (b Budget) admitHEVCSPS(nalu []byte) (*hevc.SPS, error) {
 		return nil, failed(ReasonUnsupported,
 			"the sequence parameter set declares chroma_format_idc %d; this node's HEVC decoder reconstructs 4:2:0 only",
 			sps.ChromaFormatIDC)
+	}
+
+	// The coding tree block size, which nothing in hi265 bounds and its cost grows
+	// with: intraModeMap.set walks every 4x4 cell of a prediction unit as large as
+	// the block, inside the picture or not, so a 2^40 block on a 96x4 picture pins a
+	// core long after the deadline has answered, and a 2^64 one divides by zero
+	// (#1226). Both fields are bytes, so the sum cannot overflow, and the diff is
+	// unsigned, so MinCbLog2SizeY never exceeds CtbLog2SizeY and needs no check of
+	// its own. ReasonBudget for the reason admitHEVCPPS's tile bound gives: the
+	// legal range, and everything past it is malformed.
+	if ctb := 3 + int(sps.Log2MinLumaCodingBlockSizeMinus3) + int(sps.Log2DiffMaxMinLumaCodingBlockSize); ctb < minCtbLog2 || ctb > maxCtbLog2 {
+		return nil, failed(ReasonBudget,
+			"the sequence parameter set declares CtbLog2SizeY %d; no HEVC profile permits a coding tree "+
+				"block outside %d to %d", ctb, minCtbLog2, maxCtbLog2)
 	}
 
 	width, height := uint64(sps.PicWidthInLumaSamples), uint64(sps.PicHeightInLumaSamples)
@@ -486,6 +501,13 @@ func admitHEVCPPS(nalu []byte, spsMap map[uint32]*hevc.SPS) error {
 const (
 	maxTileColumns = 20
 	maxTileRows    = 22
+)
+
+// The coding tree block range, ISO/IEC 23008-2 Annex A: every profile requires
+// CtbLog2SizeY in 4 to 6, so 16, 32 and 64 are the only legal sizes.
+const (
+	minCtbLog2 = 4
+	maxCtbLog2 = 6
 )
 
 // admitAVCSPS bounds one sequence parameter set and measures the picture it

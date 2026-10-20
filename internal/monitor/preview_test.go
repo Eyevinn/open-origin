@@ -90,12 +90,12 @@ func previewControlLogging(t *testing.T, cells *preview.Cells, log io.Writer) (h
 // A new access unit that panics too is a second panic and a second line.
 //
 // The panic is hi265's own (internal/preview's poisonedHEVCIDR): a sequence
-// parameter set whose log2_min_luma_coding_block_size_minus3 is 61, which
-// divides by zero in hi265's picture setup.
+// parameter set declaring a picture 63 samples wide over slices coded for 64,
+// so the last coding block is reconstructed past the end of hi265's frame.
 func TestAPreviewDecodePanicIsLoggedOncePerPanic(t *testing.T) {
 	poisonedSPS := []byte{
 		0x42, 0x01, 0x01, 0x01, 0x40, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00,
-		0x00, 0x03, 0x00, 0x5d, 0xa0, 0x20, 0x81, 0x05, 0x96, 0xb0, 0x7d, 0x93, 0x08, 0x20,
+		0x00, 0x03, 0x00, 0x5d, 0xa0, 0x20, 0x01, 0x05, 0x96, 0xba, 0xbc, 0x20, 0x80,
 	}
 	records, payload := monitorTestHEVCIDR(t)
 	for i, record := range records {
