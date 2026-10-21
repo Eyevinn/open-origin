@@ -260,7 +260,7 @@ def rebase_pts(data, start, shift=None):
 # there, and every PES timestamp from that packet on moves by one step, which
 # reuses --pts-start's rewrite. A step inside the drift tolerance is concealed
 # when only loss flags it; signalled and not one frame, it re-anchors.
-def signal_at(data, seconds, ticks, signalled=True):
+def signal_at(data, seconds, ticks, signalled=True, off_pes_start=False):
     """`data` with a signalled splice SECONDS into its first video stream, and where.
 
     The indicator is set on the first PES-start packet of the first video stream
@@ -268,11 +268,15 @@ def signal_at(data, seconds, ticks, signalled=True):
     an adaptation field with a flags byte: setting the bit then moves no byte of
     the payload. Every PES PTS and DTS in the file from that packet on, every
     stream's, moves by TICKS modulo 2**33. Unsignalled, the step is made at the
-    same packet and the indicator is left alone. Returns (data, byte offset,
-    PTS), or (data, None, None) when no packet qualifies.
+    same packet and the indicator is left alone. Off the PES start, the packet
+    is instead the PCR PID's last one before that video PES start, and after
+    the video PES start before it, that opens no PES (pcr_packet): the next
+    video PES start is then the one the instant names, as on the default path.
+    Returns (data, byte offset, PTS of that video PES start), or (data, None,
+    None) when no packet qualifies.
     """
     buf = bytearray(data)
-    pid = first = None
+    pid = first = previous = None
     for base in range(0, len(buf) - PKT + 1, PKT):
         off = pts_offset(buf, base)
         if off is None or not 0xE0 <= buf[off - 6] <= 0xEF:
@@ -281,15 +285,45 @@ def signal_at(data, seconds, ticks, signalled=True):
         pid = this if pid is None else pid
         pts = read_pts(buf, off)
         first = pts if first is None else first
-        if this != pid or (pts - first) % PTS_WRAP < seconds * 90000:
+        if this != pid:
             continue
-        if not buf[base + 3] & 0x20 or buf[base + 4] == 0:
+        if (pts - first) % PTS_WRAP < seconds * 90000:
+            previous = base
+            continue
+        if off_pes_start:
+            base = pcr_packet(buf, previous, base)
+            if base is None:
+                break
+        elif not buf[base + 3] & 0x20 or buf[base + 4] == 0:
             continue
         if signalled:
             buf[base + 5] |= 0x80
         tail, _ = rebase_pts(bytes(buf[base:]), 0, ticks)
         return bytes(buf[:base]) + tail, base, pts
     return data, None, None
+
+
+def pcr_packet(buf, after, before):
+    """Offset of the PCR PID's last packet between `after` and `before` that opens no PES, or None.
+
+    `after` may be None, for the file's start. The PCR PID is the first one a
+    PCR rides on. The packet carries an adaptation field with a flags byte and
+    is either adaptation-only or a PES continuation carrying a PCR: the two
+    shapes on which the node must latch the indicator for the next PES start of
+    every track, since neither opens one (#1124).
+    """
+    pcr = found = None
+    for base in range(0, before, PKT):
+        if buf[base] != 0x47 or not buf[base + 3] & 0x20 or buf[base + 4] == 0:
+            continue
+        this = ((buf[base + 1] & 0x1F) << 8) | buf[base + 2]
+        carries_pcr = bool(buf[base + 5] & 0x10)
+        pcr = this if pcr is None and carries_pcr else pcr
+        if (after is not None and base <= after) or this != pcr or buf[base + 1] & PUSI:
+            continue
+        if not buf[base + 3] & 0x10 or carries_pcr:
+            found = base
+    return found
 
 
 def flip_pts_bit(buf, off, bit):
@@ -496,6 +530,11 @@ def main():
     ap.add_argument("--unsignalled", action="store_true",
                     help="with --signal-at, make the same step and leave the "
                          "discontinuity_indicator unset: nothing on the wire says so")
+    ap.add_argument("--off-pes-start", action="store_true",
+                    help="with --signal-at, set the indicator on, and step from, the PCR "
+                         "PID's last packet before that video PES start, and after the one "
+                         "before it, that opens no PES: adaptation-only, or a continuation "
+                         "carrying a PCR")
     args = ap.parse_args()
 
     if args.rtp_loss_every < 0 or args.rtp_reorder_every < 0:
@@ -538,18 +577,21 @@ def main():
         print(f"pts shifted by {shift} ticks", file=sys.stderr, flush=True)
     if args.unsignalled and not args.signal_at:
         ap.error("--unsignalled requires --signal-at")
+    if args.off_pes_start and not args.signal_at:
+        ap.error("--off-pes-start requires --signal-at")
     if args.signal_at:
         try:
             seconds, ticks = args.signal_at.split(":")
             seconds, ticks = float(seconds), int(ticks)
         except ValueError:
             ap.error("--signal-at takes SECONDS:TICKS")
-        data, at, pts = signal_at(data, seconds, ticks, not args.unsignalled)
+        data, at, pts = signal_at(data, seconds, ticks, not args.unsignalled, args.off_pes_start)
+        where = "PCR packet opening no PES" if args.off_pes_start else "video PES start"
         if at is None:
-            sys.exit(f"--signal-at {args.signal_at}: {args.file} has no video PES start with an "
+            sys.exit(f"--signal-at {args.signal_at}: {args.file} has no {where} with an "
                      f"adaptation field {seconds} s in")
         what = "stepped, unsignalled," if args.unsignalled else "signalled a discontinuity"
-        print(f"{what} on the video PES at byte {at} (PTS {pts}); every PES timestamp from "
+        print(f"{what} on the {where} at byte {at} (video PTS {pts}); every PES timestamp from "
               f"it on moved by {ticks} ticks", file=sys.stderr, flush=True)
     rng = random.Random(args.seed)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

@@ -21,6 +21,12 @@ import (
 // The two-node byte-identity lane (ING-14, m3-contribution AD-6, HA-4's
 // precursor and PKG-15's gate).
 //
+// It is the clear-text precursor of Milestone HA's byte-identity release gate,
+// not that gate: it compares what both nodes list, by SHA-256, not a
+// frozen-time media-box diff of their stores, and runs under `make live`, not in
+// CI. docs/adr/0002-grid-anchor-and-conditional-active-active.md, "What has been
+// realised", says what it does and does not close.
+//
 // One encoder, two nodes that share nothing — separate processes, separate
 // stores, separate control and delivery listeners, no clock synchronisation
 // between them beyond the machine's own — and the claim is that the bytes they

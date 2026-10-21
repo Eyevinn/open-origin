@@ -50,6 +50,15 @@ type Reporter interface {
 	// series is bounded by the input count (MON-12).
 	InputActive(input string, active bool)
 
+	// DTSRecurred reports one reading that the key a redundant group's merge
+	// continues a switch by, DTS equality inside its window, was not unique on
+	// a track: a DTS the trunk carried twice inside the window, switch or not,
+	// or a leg taking over with two copies of the trunk's last unit
+	// (continuity, #1096). input is the leg that forwarded
+	// the unit, or the leg taking over. It is an assumption under stress, not
+	// a loss.
+	DTSRecurred(input string, track api.TrackID)
+
 	// IngestRate reports what is arriving on one input, measured over the
 	// meter's own window: bits per second and datagrams per second, with the
 	// instant the window closed.
@@ -158,6 +167,12 @@ func (r report) IngestJitter(input string, jitter time.Duration) {
 func (r report) InputActive(input string, active bool) {
 	if r.to != nil {
 		r.to.InputActive(input, active)
+	}
+}
+
+func (r report) DTSRecurred(input string, track api.TrackID) {
+	if r.to != nil {
+		r.to.DTSRecurred(input, track)
 	}
 }
 

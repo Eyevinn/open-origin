@@ -324,6 +324,15 @@ type Reporter interface {
 	// dashboard asks by comparing the group, not by looking for an absence.
 	InputActive(input string, active bool)
 
+	// DTSRecurred reports one reading that the key a redundant group's merge
+	// continues a switch by, DTS equality inside its window, was not unique on
+	// a track (internal/ingest's continuity, #1096): a DTS the trunk carried
+	// twice inside the window, switch or not, or a leg taking over with two
+	// copies of the trunk's last unit. input is the leg
+	// that forwarded the unit, or the leg taking over. Bounded by inputs ×
+	// tracks (MON-12).
+	DTSRecurred(input string, track api.TrackID)
+
 	// IngestRate reports what is arriving on one input over the meter's window:
 	// bits per second, datagrams per second, and the instant the window closed
 	// (MON-3). The instant travels with the numbers because a silent input
@@ -548,6 +557,10 @@ type channelHealth struct {
 	inputActive  map[string]bool
 	reordered    map[string]int64
 
+	// dtsRecurrences is per input and per track, absent until the first
+	// reading (DTSRecurred).
+	dtsRecurrences map[string]map[api.TrackID]int64
+
 	// ingestRate is the last arrival reading per input, with the instant its
 	// window closed. It is a reading and not a rate held live: nothing here
 	// re-derives it against a second clock, for the reason fillerExceeded is a
@@ -677,6 +690,7 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 			dialRejections: map[string]map[string]int64{},
 			srtLatency:     map[string]time.Duration{},
 			reordered:      map[string]int64{},
+			dtsRecurrences: map[string]map[api.TrackID]int64{},
 			formatChanges:  map[api.TrackID]int64{},
 			adoptions:      map[api.TrackID]map[Adoption]int64{},
 			resident:       map[api.TrackID]map[api.ConfigID]int64{},
@@ -749,6 +763,10 @@ func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string, t
 		retain(c.ingestRate, inputs)
 		retain(c.dialRejections, inputs)
 		retain(c.srtLatency, inputs)
+		retain(c.dtsRecurrences, inputs)
+		for _, byTrack := range c.dtsRecurrences {
+			retain(byTrack, tracks)
+		}
 
 		if !thumbnails {
 			clear(c.thumbnailFailures)
@@ -920,6 +938,15 @@ func (r channelReporter) IngestJitter(input string, jitter time.Duration) {
 
 func (r channelReporter) InputActive(input string, active bool) {
 	r.edit(func(c *channelHealth) { c.inputActive[input] = active })
+}
+
+func (r channelReporter) DTSRecurred(input string, track api.TrackID) {
+	r.edit(func(c *channelHealth) {
+		if c.dtsRecurrences[input] == nil {
+			c.dtsRecurrences[input] = map[api.TrackID]int64{}
+		}
+		c.dtsRecurrences[input][track]++
+	})
 }
 
 func (r channelReporter) IngestRate(input string, bits, packets float64, at time.Time) {

@@ -1211,11 +1211,15 @@ func (f *legForwarder) take(unit api.MediaUnit) {
 				// the trunk carried nothing for and does not go is counted on
 				// the leg's door, as emit counts its drop (#920, #887).
 				var replay, dropped []api.MediaUnit
-				replay, dropped, f.repeats, f.reconfigures = f.cont.takeOver(
+				var twice []api.TrackID
+				replay, dropped, f.repeats, f.reconfigures, twice = f.cont.takeOver(
 					f.name, unit, back, f.decide.video[f.name], f.announced)
 				f.to.droppedUnits(f.door, dropped)
+				for _, track := range twice {
+					f.to.DTSRecurred(f.name, track)
+				}
 				for _, held := range replay {
-					f.emit(held)
+					f.emit(held, false)
 				}
 			}
 		}
@@ -1229,21 +1233,25 @@ func (f *legForwarder) take(unit api.MediaUnit) {
 				return
 			}
 			delete(f.repeats, unit.TrackID)
+			f.emit(unit, opens)
+			return
 		}
 	}
-	f.emit(unit)
+	f.emit(unit, false)
 }
 
-// emit forwards one claimed unit onto the trunk.
-func (f *legForwarder) emit(unit api.MediaUnit) {
+// emit forwards one claimed unit onto the trunk. opens is the unit a takeover
+// that changes the Configuration opens it on, whose DTS is not a recurrence
+// (continuity).
+func (f *legForwarder) emit(unit api.MediaUnit, opens bool) {
 	if f.owed[unit.TrackID] {
 		if unit.ParamSets == nil {
 			unit.ParamSets = f.announced[unit.TrackID]
 		}
 		delete(f.owed, unit.TrackID)
 	}
-	if f.cont != nil {
-		f.cont.forwarded(unit)
+	if f.cont != nil && f.cont.forwarded(unit, opens) {
+		f.to.DTSRecurred(f.name, unit.TrackID)
 	}
 	if f.edge != "" {
 		f.to.QueueDepth(f.edge, int(f.waiting.Add(1)))

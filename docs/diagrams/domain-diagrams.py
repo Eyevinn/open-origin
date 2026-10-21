@@ -438,10 +438,10 @@ def fig_filler_views():
 
 # ---------------------------------------------------------------- door
 def fig_door():
-    f = Fig(900, 420, "Doors: three node-level listeners shared by every channel route each connection to an input "
+    f = Fig(900, 420, "Doors (illustrative): three node-level listeners shared by every channel route each connection to an input "
             "by the key it presents; UDP and RTP inputs bind their own socket and an SRT caller binds nothing")
     f.rect(258, 10, 628, 400, "node")
-    f.text(272, 30, "node", "tb")
+    f.text(272, 30, "node (illustrative)", "tb")
     senders = [
         ("SRT encoder", 46), ("SRT encoder", 102), ("RTMP encoder", 176), ("CMAF-Ingest encoder", 250),
         ("UDP / RTP source", 322), ("remote SRT listener", 378),
@@ -685,7 +685,7 @@ def main():
                 '<p>A node-level contribution socket: the SRT, Enhanced RTMP or CMAF-Ingest listener plus its '
                 'admission limits, shared by every channel on the node. An <b>input</b> is what one channel '
                 'declares. The door routes a connection to an input by the key it presents.</p>'
-                + figure(fig_door(), 'Keys and ports are from <code>examples/contribution-doors.cue</code>. SRT matches '
+                + figure(fig_door(), 'Illustrative: channel names and keys are examples, not the doors <code>examples/contribution-doors.cue</code> declares (ports and key forms follow it). SRT matches '
                          '<code>streamid</code> exactly, eRTMP matches the pair (<code>app</code>, stream key), and '
                          'CMAF-Ingest matches a path prefix because the encoder appends track and fragment to it. '
                          'UDP and RTP inputs have no door. Neither does an SRT input in caller mode, which dials its '

@@ -115,6 +115,62 @@ class TSFeedTest(unittest.TestCase):
         self.assertEqual(quiet[at + 5] & 0x80, 0)
         self.assertEqual([tsfeed.read_pts(quiet, off) for off in tsfeed.pes_stamps(quiet)], stamps)
 
+    def test_signal_at_off_the_pes_start_flags_the_pcr_pids_last_packet_that_opens_none(self):
+        # The PCR rides on the audio PID, 0x101; the video PID's adaptation field
+        # comes first and carries none, so 0x100 is not the PCR PID. Between the
+        # 1 s video PES start and the 2 s one the instant names, the qualifying
+        # packet (adaptation-only, or a continuation carrying a PCR) is passed
+        # over by nothing after it: a 0x101 continuation whose adaptation field
+        # carries no PCR, a 0x100 continuation carrying one (not the PCR PID), and
+        # a 0x101 PES start carrying one (it opens a PES). So the qualifying
+        # packet is flagged, the step runs from it, and the video's next PES
+        # start is still the 2 s one.
+        pcr = b"\x10" + bytes(6)
+        flags = b"\x00"
+
+        def packet(pid, adaptation=b"", payload=True):
+            afc = (0x20 if adaptation else 0) | (0x10 if payload else 0)
+            header = bytes([0x47, pid >> 8, pid & 0xFF, afc])
+            if adaptation:
+                header += bytes([len(adaptation)]) + adaptation
+            return header + b"\xff" * (tsfeed.PKT - len(header))
+
+        def audio(pts, adaptation=b""):
+            out = bytearray(pes_packet(pts, adaptation=adaptation))
+            out[2] = 0x01
+            out[tsfeed.pts_offset(out, 0) - 6] = 0xC0
+            return bytes(out)
+
+        for name, shape in [("an adaptation-only packet", packet(0x101, flags + b"\xff" * 182, payload=False)),
+                            ("a PCR-bearing continuation", packet(0x101, pcr))]:
+            with self.subTest(name):
+                packets = [pes_packet(0, adaptation=flags), audio(45000, adaptation=pcr),
+                           pes_packet(90000, adaptation=flags), shape, packet(0x101, flags),
+                           packet(0x100, pcr), audio(150000, adaptation=pcr),
+                           pes_packet(180000, adaptation=pcr), pes_packet(270000)]
+                data = b"".join(packets)
+
+                moved, at, pts = tsfeed.signal_at(data, 1.5, 9000, off_pes_start=True)
+                self.assertEqual((at, pts), (3 * tsfeed.PKT, 180000))
+                for i in range(len(packets)):
+                    base = i * tsfeed.PKT
+                    flagged = bool(moved[base + 3] & 0x20 and moved[base + 5] & 0x80)
+                    self.assertEqual(flagged, i == 3, f"packet {i}'s discontinuity_indicator")
+                stamps = [tsfeed.read_pts(moved, off) for off in tsfeed.pes_stamps(moved)]
+                self.assertEqual(stamps, [0, 45000, 90000, 159000, 189000, 279000])
+
+                quiet, at, _ = tsfeed.signal_at(data, 1.5, 9000, signalled=False, off_pes_start=True)
+                self.assertEqual(at, 3 * tsfeed.PKT)
+                self.assertEqual(quiet[at + 5] & 0x80, 0)
+
+        # A qualifying packet before the previous video PES start is not taken:
+        # the video's next PES start would then not be the one the instant names.
+        # The video starts at 1 s, so 0.5 s on is the 2 s PES start, the 1 s one
+        # is the previous one, and nothing qualifies between them.
+        data = b"".join([audio(0, adaptation=pcr), packet(0x101, pcr), pes_packet(90000, adaptation=flags),
+                         pes_packet(180000, adaptation=pcr)])
+        self.assertEqual(tsfeed.signal_at(data, 0.5, 9000, off_pes_start=True), (data, None, None))
+
     def test_pts_is_a_plan_mode(self):
         self.assertIn("pts", tsfeed.MODES)
         self.assertEqual([("bitflip", 4), ("pts", 4)], tsfeed.parse_plan("bitflip:4,pts:4"))

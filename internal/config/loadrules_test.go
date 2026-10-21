@@ -384,6 +384,60 @@ inputs: main: {address: {transport: "udp", host: "127.0.0.1", port: 5000}, track
 	}
 }
 
+// A segmentDuration whose ticks are no multiple of three is refused, with or
+// without audio, and the d it offers is accepted when typed back (#1239). A tick
+// is 12500/3 ns, so 2.083334 s at 24 fps floors to 500000 ticks, 50 whole frames
+// and whole at 48000, whose positions mostly begin between two nanoseconds; the
+// node then reads its arrival anchor one tick early and fails the channel in two
+// arrival positions of three. Every exactly typed d is a multiple of three ticks
+// and is accepted as before.
+func TestASegmentDurationNoWholeNumberOfNanosecondsIsRefused(t *testing.T) {
+	document := func(rate, d string, audio bool) string {
+		tracks := `{name: "v", kind: "video", codec: "avc", bandwidth: 5_000_000, resolution: "1920x1080"}`
+		if audio {
+			tracks += `, {name: "a", kind: "audio", codec: "aac", bandwidth: 128_000, channels: 2}`
+		}
+		return fmt.Sprintf(`channels: c: {
+frameRate: %q
+segmentDuration: %q
+window: "30s"
+inputs: main: {address: {transport: "udp", host: "127.0.0.1", port: 5000}, tracks: [%s]}
+}`, rate, d, tracks)
+	}
+	offered := regexp.MustCompile(`use (\S+)$`)
+	for _, each := range []struct {
+		rate, d string
+		audio   bool
+		offer   string // "" when the document is accepted
+	}{
+		{"24", "2.083334s", true, "2.125s"},
+		{"24", "2.083334s", false, "2.125s"},
+		{"30", "1.666667s", true, "1.7s"},
+		{"25", "2s", true, ""},
+		{"24", "2s", true, ""},
+		{"30000/1001", "2.002s", true, ""},
+		{"60", "1.05s", true, ""},
+	} {
+		t.Run(fmt.Sprintf("%s at %s fps, audio %v", each.d, each.rate, each.audio), func(t *testing.T) {
+			errs := fieldErrors(t, document(each.rate, each.d, each.audio))
+			msg, refused := errs["channels.c.segmentDuration"]
+			if refused != (each.offer != "") || len(errs) != btoi(refused) {
+				t.Fatalf("errors = %v, want segmentDuration refused: %v", errs, each.offer != "")
+			}
+			if !refused {
+				return
+			}
+			match := offered.FindStringSubmatch(msg)
+			if !strings.Contains(msg, "nanoseconds") || match == nil || match[1] != each.offer {
+				t.Fatalf("the refusal does not say why or does not offer %s: %q", each.offer, msg)
+			}
+			if errs := fieldErrors(t, document(each.rate, match[1], each.audio)); errs != nil {
+				t.Errorf("%s offers %s, which is refused in turn: %v", each.d, match[1], errs)
+			}
+		})
+	}
+}
+
 func btoi(b bool) int {
 	if b {
 		return 1

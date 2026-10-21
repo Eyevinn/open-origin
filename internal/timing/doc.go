@@ -21,7 +21,7 @@
 // newest arrival to read, and only then does a paced stage read the clock the
 // channel injects (StageOptions.Clock, #889); nothing below cmd/ constructs one.
 //
-// Governed by: TIME-1..4, TIME-8, TIME-10, NFR-5, NFR-11; ADR-0002, ADR-0004.
+// Governed by: TIME-1..4, TIME-8, TIME-10, DEMUX-10, NFR-5, NFR-11; ADR-0002, ADR-0004, ADR-0008.
 //
 // Vocabulary (CONTEXT.md): "Wall-clock grid" — never "segment index" or
 // "sequence number" when the grid position is meant. "Timing anchor" — never

@@ -37,18 +37,21 @@ import (
 // declaration can say more: that the edge moves by at most its event's size, or
 // that it must move once the event has happened (#769, discardbounds_test.go).
 
-// quietCounters are the five the sweep holds at zero. They are the ones whose
+// quietCounters are the six the sweep holds at zero. They are the ones whose
 // non-zero value is a ticket rather than a reading: bytes the archive would not
 // take, units dropped anywhere (each edge on its own, sweptAs), timestamps no
 // anchor could explain, media this node could not anchor although the
-// timestamps were sound (#233), and packs the disk tier would not write, which
-// is seekable depth lost (#1034).
+// timestamps were sound (#233), packs the disk tier would not write, which
+// is seekable depth lost (#1034), and a redundant pair's merge continuing a
+// switch on a DTS that was not unique inside its window, which no lane's feed
+// is shaped to make (#1096).
 var quietCounters = []string{
 	"fluxpackr_segments_refused_total",
 	"fluxpackr_pts_implausible_total",
 	"fluxpackr_units_unanchorable_total",
 	"fluxpackr_dropped_units_total",
 	"fluxpackr_spill_packs_refused_total",
+	"fluxpackr_ingest_dts_recurrences_total",
 }
 
 // discardBound is how a discard declaration holds its edge's size.

@@ -14,7 +14,8 @@ import (
 )
 
 // This file's one scenario feeds a transport stream whose encoder splices its
-// timeline 100 ms forward, once signalled and once not (#1062).
+// timeline 100 ms forward, signalled on a PES start, signalled on a PCR packet
+// that opens none, and not signalled (#1062, #1124).
 
 // signalAfter is how far into the file, by its own PTS, hack/tsfeed's
 // --signal-at makes the splice: late enough for the channel to be live and its
@@ -31,7 +32,7 @@ const (
 )
 
 // signalDocument is one UDP input with one video and one audio track, the wrap
-// scenario's channel under a name of its own.
+// scenario's channel under a name of its own, on its grid.
 const signalDocument = `listeners: {
 	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
 	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
@@ -46,9 +47,9 @@ channels: %s: {
 			{name: "a-main", kind: "audio", bandwidth: 128000, language: "en"},
 		]
 	}
-	segmentDuration: "2s"
+	segmentDuration: "%s"
 	chunkDuration:   "500ms"
-	window:          "20s"
+	window:          "%s"
 	startPolicy:     "strict"
 }
 `
@@ -70,9 +71,18 @@ channels: %s: {
 // one position unsignalled, and the unsignalled arm stays LIVE throughout
 // (#1114).
 //
-// The indicator rides on the video PID alone; the audio steps by the same 100
-// ms unflagged and is placed on the old anchor until the video's re-anchor
-// moves the channel's one anchor.
+// The indicator rides on the video PID, which is the PCR PID an ffmpeg mux
+// writes, and since #1124 the node latches it from that PID onto every declared
+// track's next PES start, so the audio's 100 ms step is signalled too. The
+// latched arm puts the indicator on the PCR PID's last packet before the
+// splice's video PES start that opens no PES, an adaptation-only PCR packet
+// in this encode, and steps from there, so the latch lands on the same IDR
+// the signalled arm flags and the arm expects what that one does. Before
+// #1124 the flag reached no unit, and the packager dropped video for the
+// misplaced IDR as across the unsignalled step (54 units by one read). The
+// latch's audio half moves nothing this lane can tell apart, since audio
+// cannot break the anchor: it is held at unit level, by
+// internal/demux's TestThePCRPIDsIndicatorMarksTheNextUnitOfEveryDeclaredTrack.
 func TestASignalledSpliceReanchors(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), "signal.ts")
@@ -92,16 +102,23 @@ func TestASignalledSpliceReanchors(t *testing.T) {
 	for _, arm := range []struct {
 		channel   string
 		signalled bool
-		want      int
+		// latched puts the indicator on a PCR packet that opens no PES.
+		latched bool
+		want    int
 	}{
-		{"signalled", true, 1},
-		{"unsignalled", false, 1},
+		{"signalled", true, false, 1},
+		{"latched", true, true, 1},
+		{"unsignalled", false, false, 1},
 	} {
 		t.Run(arm.channel, func(t *testing.T) {
 			t.Parallel()
-			h := newHarnessFromBody(t, "signal-"+arm.channel, []byte(fmt.Sprintf(signalDocument, arm.channel)),
-				feedChoice{coldStart: true})
-			if arm.signalled {
+			document := fmt.Sprintf(signalDocument, arm.channel, timelineSegmentDuration, timelineWindow)
+			h := newHarnessFromBody(t, "signal-"+arm.channel, []byte(document), feedChoice{coldStart: true})
+			if arm.latched {
+				h.expectsReanchorDiscards(boundedByEvents, "the splice signalled on a PCR packet that opens no PES "+
+					"is latched onto every track's next PES start and re-anchored on (#1124), and the audio no "+
+					"Interval can place is discarded")
+			} else if arm.signalled {
 				h.expectsReanchorDiscards(boundedByEvents, "the signalled splice is re-anchored on, and the partial "+
 					"GOP between it and the next IDR, with the audio no Interval can place, is discarded")
 			} else {
@@ -122,6 +139,9 @@ func TestASignalledSpliceReanchors(t *testing.T) {
 			if !arm.signalled {
 				args = append(args, "--unsignalled")
 			}
+			if arm.latched {
+				args = append(args, "--off-pes-start")
+			}
 			h.feed = startProcess(t, "tsfeed "+arm.channel, "python3", args...)
 			// Timed from tsfeed's first datagram, as the wrap lane is: before it
 			// sends, Python starts and rewrites the whole file.
@@ -138,14 +158,19 @@ func TestASignalledSpliceReanchors(t *testing.T) {
 					live.Round(time.Millisecond), signalAfter)
 			}
 
-			// A GOP for the IDR a mid-GOP splice waits for, then three segments,
-			// so the positions after it are closed and in the window beside the
-			// ones before it. Across the unsignalled splice the channel stays
-			// LIVE (ADR-0008's 2026-10-16 note): every poll reads its state.
-			readAt := started.Add(signalAfter + 4*ladderSegmentDuration)
+			// Each playlist listing a GOP for the IDR a mid-GOP splice waits for,
+			// then three segments, so the positions after it are closed and in
+			// the window beside the ones before it. The position readAt falls in
+			// is listed once it ends, within a segment of readAt, and the margin
+			// past that is one segment (#1228). Across the unsignalled splice
+			// the channel stays LIVE (ADR-0008's 2026-10-16 note): every poll
+			// reads its state.
+			readAt := started.Add(signalAfter + 4*timelineSegmentDuration)
+			margin := timelineSegmentDuration
 			liveSeries := `fluxpackr_channel_state{channel="` + arm.channel + `",state="LIVE"}`
 			var notLive []string
-			h.WaitFor(time.Until(readAt)+5*time.Second, "the feed past the splice", func() (bool, string, error) {
+			h.WaitFor(time.Until(readAt)+timelineSegmentDuration+margin, "each playlist listing three segments past "+
+				"the splice's GOP", func() (bool, string, error) {
 				if !arm.signalled {
 					live, present, body, err := h.metric(liveSeries)
 					if err != nil {
@@ -155,8 +180,17 @@ func TestASignalledSpliceReanchors(t *testing.T) {
 						notLive = append(notLive, fmt.Sprintf("%.0f at %s", live, time.Since(started).Round(time.Millisecond)))
 					}
 				}
-				return !time.Now().Before(readAt), fmt.Sprintf("%s of %s", time.Since(started).Round(time.Second),
-					readAt.Sub(started)), nil
+				for _, track := range []string{"v1080", "a-main"} {
+					playlist, _, through, err := listing(h, arm.channel, track)
+					if err != nil {
+						return false, playlist, err
+					}
+					if through.Before(readAt) {
+						return false, fmt.Sprintf("%s lists through %s, want %s\n%s", track,
+							through.Format(time.RFC3339Nano), readAt.Format(time.RFC3339Nano), playlist), nil
+					}
+				}
+				return true, "", nil
 			})
 			if len(notLive) > 0 {
 				t.Errorf("%s read %v across the unsignalled splice, want 1 throughout", liveSeries, notLive)
@@ -166,15 +200,28 @@ func TestASignalledSpliceReanchors(t *testing.T) {
 				t.Errorf("the %s splice moved fluxpackr_reanchors_total by %.0f, want %d",
 					arm.channel, after-before, arm.want)
 			}
+			// Every arm reads the packager's drops through this one name. The
+			// edge is exported from 0 for every declared track, so an absent
+			// series is a misnamed one, and it fails every arm (#1228).
+			packagerDropped := func(track string) (string, float64) {
+				series := `fluxpackr_dropped_units_total{channel="` + arm.channel + `",edge="packager",track="` + track + `"}`
+				value, present, body, err := h.metric(series)
+				if err != nil {
+					t.Fatalf("reading %s: %v", series, err)
+				}
+				if !present {
+					t.Errorf("%s is absent, and the edge is exported from 0 for every declared track\n%s", series, body)
+				}
+				return series, value
+			}
 			if arm.signalled {
 				// What the flag buys (#1062): the signalled splice re-anchors where
 				// it is, so no position opens off its boundary on the old anchor
 				// and the packager drops nothing. Unflagged, the same step costs
 				// the misplaced IDR's position, bounded below.
 				for _, track := range []string{"v1080", "a-main"} {
-					series := `fluxpackr_dropped_units_total{channel="` + arm.channel + `",edge="packager",track="` + track + `"}`
-					if dropped := readCounter(t, h, series); dropped != 0 {
-						t.Errorf("%s = %.0f across the signalled splice, want 0", series, dropped)
+					if series, dropped := packagerDropped(track); dropped != 0 {
+						t.Errorf("%s = %.0f across the %s splice, want 0", series, dropped, arm.channel)
 					}
 				}
 			} else {
@@ -185,12 +232,12 @@ func TestASignalledSpliceReanchors(t *testing.T) {
 				// position and a half, so that one more lost position (about
 				// 100) fails it by half a position. Concealed, as before #1073,
 				// every position after the step lost its head: 155-157 by this
-				// read.
-				series := `fluxpackr_dropped_units_total{channel="` + arm.channel + `",edge="packager",track="v1080"}`
-				bound := 1.5 * signalRate * ladderSegmentDuration.Seconds()
-				if dropped := readCounter(t, h, series); dropped > bound {
-					t.Errorf("%s = %.0f, more than a position and a half of video (%.0f) across the unsignalled splice",
-						series, dropped, bound)
+				// read. And it is a cost: none at all says the observer saw
+				// nothing, since a position's worth is what the flag buys back.
+				bound := 1.5 * signalRate * timelineSegmentDuration.Seconds()
+				if series, dropped := packagerDropped("v1080"); dropped == 0 || dropped > bound {
+					t.Errorf("%s = %.0f across the unsignalled splice, want more than 0 and at most a position "+
+						"and a half of video (%.0f)", series, dropped, bound)
 				}
 			}
 			for _, track := range []string{"v1080", "a-main"} {

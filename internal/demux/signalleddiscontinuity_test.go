@@ -10,94 +10,200 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
-// TestASignalledDiscontinuityMarksTheUnitItOpens is DEMUX-10's other detector
-// (#980 row 5): the adaptation field's discontinuity_indicator, which an encoder
-// sets when its PCR and timestamps restart, raises MediaUnit.Discontinuity on the
-// access unit the flagged packet opens.
+// captureAudioPID is the fixture's audio elementary stream. The capture's PCR
+// rides on its video PID, captureVideoPID, as an ffmpeg mux puts it.
+const captureAudioPID = 257
+
+// TestThePCRPIDsIndicatorMarksTheNextUnitOfEveryDeclaredTrack is DEMUX-10's
+// signalled detector (#980 row 5, #1124): the discontinuity_indicator on the
+// PCR PID, where ISO/IEC 13818-1 §2.4.3.5 gives it its time-base meaning, is
+// latched from whichever of that PID's packets carries it and raises
+// MediaUnit.Discontinuity and SignalledDiscontinuity on the next unit every
+// declared track opens. A time base is the program's, not one PID's, so the
+// audio's next unit is on the new timeline as surely as the video's.
 //
-// continuity_test.go proves the detectors the demuxer infers — a counter break,
-// a silence on the wire. The signalled one had no test: forcing the read to
-// false left every demux, ingest, timing, channel and live test green, and the
-// timing stage reads the flag to rebind a torn source (stage.go's `torn`).
+// Before #1124 the indicator reached a unit only on a PES-start packet of a
+// declared track: the assembler read it there alone and observePCR only logged
+// it. In this capture 296 of the 304 PCR-bearing packets open no PES, 112 of
+// them adaptation-only, so an encoder flagging its PCR packet re-anchored
+// nothing (#1062) and fell back to the handling before it.
 //
 // One packet of the committed capture is changed and nothing else, so the
 // counter and the arrivals stay unbroken: the flag is the only evidence there is.
-// The packet is a video PES start with an adaptation field already present, so
+// Each flagged packet already has an adaptation field with a flags byte, so
 // setting the bit moves no byte of the payload.
-func TestASignalledDiscontinuityMarksTheUnitItOpens(t *testing.T) {
+func TestThePCRPIDsIndicatorMarksTheNextUnitOfEveryDeclaredTrack(t *testing.T) {
 	packets := readCaptureAt(t, capturePath)
+	for _, tc := range []struct {
+		name  string
+		which func(pkt *packet.Packet) bool
+	}{
+		{"a PES start", func(pkt *packet.Packet) bool {
+			return packet.PayloadUnitStartIndicator(pkt)
+		}},
+		{"a PCR-bearing continuation packet", func(pkt *packet.Packet) bool {
+			return !packet.PayloadUnitStartIndicator(pkt) && packet.ContainsPayload(pkt) && pkt[5]&0x10 != 0
+		}},
+		{"an adaptation-only PCR packet", func(pkt *packet.Packet) bool {
+			return !packet.ContainsPayload(pkt) && pkt[5]&0x10 != 0
+		}},
+		{"a continuation packet with no PCR", func(pkt *packet.Packet) bool {
+			return !packet.PayloadUnitStartIndicator(pkt) && packet.ContainsPayload(pkt) && pkt[5]&0x10 == 0
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			at := flagCapturePacket(t, packets, captureVideoPID, tc.which)
 
-	flagged := -1
+			units, opened := feedPastAFlag(t, at.packets, at.index, nil)
+
+			for i, unit := range units {
+				want := opened[unit.TrackID] == i
+				if unit.SignalledDiscontinuity != want || unit.Discontinuity != want {
+					t.Errorf("access unit %d on %s has Discontinuity %t and SignalledDiscontinuity %t, want %t: "+
+						"the flag on packet %d marks the first unit each track opens after it (%v) and no other",
+						i, unit.TrackID, unit.Discontinuity, unit.SignalledDiscontinuity, want, at.index, opened)
+				}
+			}
+		})
+	}
+}
+
+// TestAnIndicatorOffThePCRPIDIsNotASignal is #1124's other half. On any PID
+// but the PCR's, ISO/IEC 13818-1 gives the discontinuity_indicator one meaning:
+// this packet's continuity counter may jump. So it marks no unit: it is neither
+// the encoder's word that the time base broke (SignalledDiscontinuity) nor a
+// break the demuxer detected (Discontinuity), and the counter jump it vouches
+// for is not one either.
+//
+// Before #1124 a flag on the audio PES start raised both flags on the audio
+// unit it opened. That cost nothing at the stage, since a signalled step
+// re-anchors only through a video track (canBreakAnchor), but it put the
+// encoder's time-base word on a PID the standard does not give it to. The
+// issue's settle-first case is the second row: audio lost and the counter jump
+// flagged on the next packet. It loses the three audio packets before the
+// flagged start, not whole PES packets: each of this capture's is sixteen
+// packets long, so losing whole ones never moves the counter (#252).
+func TestAnIndicatorOffThePCRPIDIsNotASignal(t *testing.T) {
+	packets := readCaptureAt(t, capturePath)
+	at := flagCapturePacket(t, packets, captureAudioPID, func(pkt *packet.Packet) bool {
+		return packet.PayloadUnitStartIndicator(pkt)
+	})
+
+	// The three audio packets before the flagged one, and the counter before them.
+	var before []int
+	last := -1
+	for i := at.index - 1; i >= 0 && last < 0; i-- {
+		if pid, _, counter := inspect(at.packets[i]); pid == captureAudioPID {
+			if len(before) == 3 {
+				last = counter
+			} else {
+				before = append(before, i)
+			}
+		}
+	}
+	// The loss is a counter jump, asserted rather than assumed.
+	if _, _, next := inspect(at.packets[at.index]); last < 0 || next == (last+1)&0x0F {
+		t.Fatalf("losing packets %v leaves the audio counter unbroken, so nothing here is tested", before)
+	}
+	lost := func(i int) bool { return slices.Contains(before, i) }
+
+	for _, tc := range []struct {
+		name string
+		skip func(i int) bool
+	}{
+		{"nothing lost", func(int) bool { return false }},
+		{"the three audio packets before it lost", lost},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			units, _ := feedPastAFlag(t, at.packets, at.index, tc.skip)
+			for i, unit := range units {
+				if unit.Discontinuity || unit.SignalledDiscontinuity {
+					t.Errorf("access unit %d on %s has Discontinuity %t and SignalledDiscontinuity %t; "+
+						"an indicator on PID %d, not the PCR PID, marks no unit",
+						i, unit.TrackID, unit.Discontinuity, unit.SignalledDiscontinuity, captureAudioPID)
+				}
+			}
+		})
+	}
+}
+
+// flaggedCapture is the capture with one packet's discontinuity_indicator set.
+type flaggedCapture struct {
+	packets [][]byte
+	index   int
+}
+
+// flagCapturePacket sets the discontinuity_indicator on the first packet past
+// packet 2000 on pid that has an adaptation field with a flags byte and that
+// which accepts, in a copy of packets.
+func flagCapturePacket(t *testing.T, packets [][]byte, pid int, which func(*packet.Packet) bool) flaggedCapture {
+	t.Helper()
 	for i := 2000; i < len(packets); i++ {
 		var parsed packet.Packet
 		copy(parsed[:], packets[i])
-		if packet.Pid(&parsed) == captureVideoPID && packet.PayloadUnitStartIndicator(&parsed) &&
-			packet.ContainsAdaptationField(&parsed) && parsed[4] > 0 {
-			flagged = i
-			break
+		if packet.Pid(&parsed) != pid || !packet.ContainsAdaptationField(&parsed) || parsed[4] == 0 ||
+			!which(&parsed) {
+			continue
+		}
+		flagged := slices.Clone(packets)
+		flagged[i] = slices.Clone(packets[i])
+		flagged[i][5] |= 0x80 // discontinuity_indicator, the first bit of the adaptation field's flags
+		return flaggedCapture{packets: flagged, index: i}
+	}
+	t.Fatalf("the capture has no such packet on PID %d past packet 2000", pid)
+	return flaggedCapture{}
+}
+
+// feedPastAFlag feeds the capture, less the packets skip names, and returns
+// every unit out with, for each declared track, the index of the first unit
+// opened by its first PES start at or after packet from. A PES packet is closed
+// by the next one's start, so that unit comes out when the PID's following
+// start is fed.
+func feedPastAFlag(t *testing.T, packets [][]byte, from int, skip func(int) bool) ([]api.MediaUnit, map[api.TrackID]int) {
+	t.Helper()
+	if skip == nil {
+		skip = func(int) bool { return false }
+	}
+	tracks := map[int]api.TrackID{captureVideoPID: videoTrack, captureAudioPID: audioTrack}
+	closes := map[int]int{}
+	for pid := range tracks {
+		opens := -1
+		for i := from; i < len(packets); i++ {
+			var parsed packet.Packet
+			copy(parsed[:], packets[i])
+			if skip(i) || packet.Pid(&parsed) != pid || !packet.PayloadUnitStartIndicator(&parsed) {
+				continue
+			}
+			if opens >= 0 {
+				closes[i] = pid
+				break
+			}
+			opens = i
 		}
 	}
-	if flagged < 0 {
-		t.Fatalf("the capture has no PID %d PES start with an adaptation field past packet 2000",
-			captureVideoPID)
-	}
-	mutated := slices.Clone(packets[flagged])
-	mutated[5] |= 0x80 // discontinuity_indicator, the first bit of the adaptation field's flags
-	packets[flagged] = mutated
 
 	session := newCaptureSession(t)
 	var units []api.MediaUnit
-	boundary := 0
+	opened := map[api.TrackID]int{}
 	for i, pkt := range packets {
-		if err := session.Feed(pkt, arrivalAt(i), &units); err != nil {
-			t.Fatalf("feeding packet %d of %d: %v", i, len(packets), err)
+		if skip(i) {
+			continue
 		}
-		if i == flagged {
-			// The flagged start closes the frame before it; what it opens is the
-			// next video unit out.
-			boundary = len(units)
+		before := len(units)
+		// A frame a loss truncates may fail to parse; that is the damage.
+		_ = session.Feed(pkt, arrivalAt(i), &units)
+		if pid, closing := closes[i]; closing && len(units) > before {
+			opened[tracks[pid]] = before
 		}
 	}
 	if err := session.Flush(&units); err != nil {
 		t.Fatalf("flushing: %v", err)
 	}
-
-	marked := -1
-	for i, unit := range units {
-		if !unit.Discontinuity {
-			continue
-		}
-		if marked >= 0 {
-			t.Errorf("access unit %d on %s is marked discontinuous too; one flagged packet marks "+
-				"one unit", i, unit.TrackID)
-			continue
-		}
-		marked = i
+	if len(opened) != len(tracks) {
+		t.Fatalf("found the unit opened after packet %d on %d of %d tracks (%v), so nothing here was tested",
+			from, len(opened), len(tracks), opened)
 	}
-
-	opened := -1
-	for i := boundary; i < len(units); i++ {
-		if units[i].TrackID == videoTrack {
-			opened = i
-			break
-		}
-	}
-	if opened < 0 {
-		t.Fatal("no video access unit followed the flagged packet, so nothing here was tested")
-	}
-	if marked != opened {
-		t.Errorf("the discontinuous unit is index %d, want %d: the first video unit after packet "+
-			"%d, whose adaptation field signalled the discontinuity (-1 is none)",
-			marked, opened, flagged)
-	}
-	// The encoder's word is carried apart from every break the demuxer detects
-	// (#1062), on the same unit and on no other.
-	for i, unit := range units {
-		if unit.SignalledDiscontinuity != (i == opened) {
-			t.Errorf("access unit %d on %s has SignalledDiscontinuity %t, want it on unit %d alone",
-				i, unit.TrackID, unit.SignalledDiscontinuity, opened)
-		}
-	}
+	return units, opened
 }
 
 // TestADetectedBreakIsNotASignalledOne is #1062's other half: a continuity

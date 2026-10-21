@@ -2265,12 +2265,14 @@ func (s *stage) holdingSplice(track api.TrackID) bool {
 // spliceConcealed reports whether a signalled splice this track holds, which
 // may not break the anchor (canBreakAnchor), is concealed as it was before
 // #1062 rather than refused: no other video track holds a signalled run that
-// could break it and place this one on the new anchor. The shape is a ladder
-// in one transport stream, where the indicator keeps its time-base meaning on
-// the PCR PID's leg alone (ISO/IEC 13818-1) and the other legs, stepped as
-// far, are concealed: refused, the flagged leg lost its whole evidence buffer.
-// Since #1073 that shape re-anchors on its siblings' misplaced IDRs whether or
-// not this conceals. The shape that still needs it is a rung on its own
+// could break it and place this one on the new anchor. It was written for a
+// ladder in one transport stream flagged on one leg alone, the other legs
+// stepped as far and concealed: refused, the flagged leg lost its whole
+// evidence buffer. Since #1124 the demuxer latches the PCR PID's indicator
+// onto every declared track (ISO/IEC 13818-1 gives it its time-base meaning
+// there alone), so that ladder arrives flagged on every leg; and since #1073 a
+// leg left unflagged re-anchors on its misplaced IDRs whether or not this
+// conceals. The shape that still needs it is a rung on its own
 // transport stream stepping alone, its siblings on the anchor's timeline
 // (ADR-0012's multi-input ladder): concealment is all that keeps its units
 // (TestASignalledSpliceOnOneLegAloneIsConcealed).

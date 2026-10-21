@@ -1,14 +1,19 @@
 // Package dash owns the DASH rendering of a timeline: MPD generation over
 // dash-mpd in two modes, the SegmentTemplate $Number$ grid (api.ProtocolDASH)
-// and the SegmentTimeline variant (ProtocolTimeline), one Period per
-// Configuration whose span reaches into the advertised window, and the
-// tiled-thumbnail AdaptationSet (PKG-4, PKG-12).
+// and the SegmentTimeline variant (ProtocolTimeline), the Periods whose span reaches
+// into the advertised window (one per Configuration, or one per Interval under
+// periodPolicy "interval"), and the tiled-thumbnail AdaptationSet (PKG-4, PKG-12).
 //
 // Owed, not written: nothing in this package emits LL-DASH signalling
 // (availabilityTimeOffset, ServiceDescription, Resync: PKG-9), EventStream or
 // emsg carriage of cues (AD-3, PKG-11, PKG-14's EventStream/emsg default), or the
-// Alternative-MPD form of an SGAI break (AD-5). The Period policy that is built
-// is one Period per Configuration; the SSAI-stitch multi-period
+// Alternative-MPD form of an SGAI break (AD-5). Two Period policies are built, and a
+// channel's periodPolicy selects between them: "configuration" (the default,
+// api.PeriodPerConfiguration) is one Period per Configuration, and "interval"
+// (api.PeriodPerInterval) splits a Configuration's Period further at each
+// later Interval that opened under that policy and moved the timing map
+// (an Interval timing.SameMap finds on the same map does not split it:
+// intervalPeriods). The SSAI-stitch multi-period
 // fallback (AD-10) is not built.
 //
 // It reaches the rest of the system through one seam. api.RenderManifest is a

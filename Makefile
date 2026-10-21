@@ -683,6 +683,9 @@ filler-soak: build
 ## with every {configID, track, number} both of them list compared by digest as
 ## it passes through the window. It is the measurement HA-4's "byte-identical by
 ## construction" is owed and the precursor to PKG-15's frozen-time box diff.
+## It is HA-7's clear-text precursor, not its gate: listed segments compared by
+## SHA-256 on cmaf-ingest-tfdt. The gate (a frozen-time media-box diff, PKG-15, in
+## CI plus soak) is Milestone HA's and stays unbuilt.
 ##
 ## Needs neither ffmpeg nor Python: the encoder is hack/cmafposter over the
 ## committed fixture, which is what makes the two nodes' input the same bytes by

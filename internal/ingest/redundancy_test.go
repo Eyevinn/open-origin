@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -1217,6 +1218,10 @@ func failover(t *testing.T, lead int64, codeOrder bool, pts shape) []api.MediaUn
 	if got := g.live(); got != "backup" {
 		t.Fatalf("live leg is %s after the active was lost, want backup", got)
 	}
+	if got := g.recurrences(); len(got) != 0 {
+		t.Errorf("fluxpackr_ingest_dts_recurrences_total read %v on a failover where every DTS occurs once, "+
+			"want nothing", got)
+	}
 	return f.carried()
 }
 
@@ -1378,6 +1383,42 @@ func TestAFailoverThatChangesTheConfigurationOpensItOnTheStandbysIDR(t *testing.
 		t.Fatalf("the standby's first forwarded unit is DTS %d random-access=%v carrying %v, want its IDR "+
 			"carrying its own sets", got.DTS, got.RandomAccess, got.ParamSets)
 	}
+	if got := g.recurrences(); len(got) != 0 {
+		t.Errorf("fluxpackr_ingest_dts_recurrences_total read %v, want nothing: the IDR at DTS 7 opens the "+
+			"standby's Configuration, and its DTS 8 continues it (#1096)", got)
+	}
+}
+
+// TestARecurrenceBelowAConfigurationsOpeningIsCounted is #1096's review
+// finding 1. A takeover that changes the Configuration opens it on the
+// standby's IDR, at DTS 5, which the trunk never carried; the standby's encoder
+// then restarts to base 1 inside the window. Its DTS 1 to 3 are ones the trunk
+// carried from the active before the opening, so they recur: the opening
+// excuses what continues it, DTS at or past its own, and nothing below.
+func TestARecurrenceBelowAConfigurationsOpeningIsCounted(t *testing.T) {
+	g := newGroup(t, SwitchBackManual, pair("v1")...)
+	f := g.forward(map[string]*api.ParamSets{
+		"main":   {Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68}}},
+		"backup": {Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x4d}, {0x68}}},
+	})
+	idr := func(dts int64) bool { return dts%4 == 1 }
+	for d := int64(1); d <= 4; d++ {
+		g.clock.Advance(switchInterval)
+		f.take("main", d, presentedInOrder, idr(d))
+		f.take("backup", d-2, presentedInOrder, idr(d-2))
+	}
+	g.arbiter.observed("main", api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()})
+	for _, d := range []int64{3, 4, 5, 6, 1, 2, 3} {
+		g.clock.Advance(switchInterval)
+		f.take("backup", d, presentedInOrder, idr(d))
+	}
+	if got, want := dtsOf(f.carried()), []int64{1, 2, 3, 4, 5, 6, 1, 2, 3}; !slices.Equal(got, want) {
+		t.Fatalf("the trunk carried DTS %v, want %v: the standby opens on its IDR at 5 and restarts to 1", got, want)
+	}
+	if got, want := g.recurrences(), map[string]map[api.TrackID]int{"backup": {"v1": 3}}; !sameRecurrences(got, want) {
+		t.Errorf("fluxpackr_ingest_dts_recurrences_total read %v, want %v: DTS 1 to 3 recur below the opening",
+			got, want)
+	}
 }
 
 // switchBack fails the active over, runs both legs, standby lead units ahead,
@@ -1414,6 +1455,10 @@ func switchBack(t *testing.T, lead int64, idrFirst bool, sets map[string]*api.Pa
 		if string(unit.Payload) == "main" {
 			fromMain = append(fromMain, unit)
 		}
+	}
+	if got := g.recurrences(); len(got) != 0 {
+		t.Errorf("fluxpackr_ingest_dts_recurrences_total read %v on a switch-back, want nothing: the IDR a "+
+			"switch-back that changes the Configuration opens on, and what follows it, are not recurrences", got)
 	}
 	return fromMain, g.counted("main")
 }
@@ -1820,6 +1865,72 @@ func TestAStandbyAheadOfAnEncoderRestartedTwiceStillHoldsItsCopy(t *testing.T) {
 		t.Fatalf("the standby forwarded %v, want the DTS 1 and 2 it held past its copy of the active's last "+
 			"(DTS 4) first", got)
 	}
+	// The key was not a key: the trunk carried DTS 1 and 2 of the second life
+	// inside the window, and forwards them again from the third (#1096).
+	if got, want := g.recurrences(), map[string]map[api.TrackID]int{"backup": {"v1": 2}}; !sameRecurrences(got, want) {
+		t.Errorf("fluxpackr_ingest_dts_recurrences_total read %v, want %v: the replayed DTS 1 and 2 recur", got, want)
+	}
+}
+
+// TestATakeoverHoldingTwoCopiesOfTheTrunksLastUnitIsCounted is #1096's second
+// reading. The encoder restarts to the same base just before the active goes
+// silent, and again in the silence before the arbiter switches on it, so the
+// standby holds two copies of the trunk's last DTS: the takeover continues from
+// the newest, and nothing it forwards repeats a DTS the trunk carried, so only
+// the copies say the key was not a key.
+func TestATakeoverHoldingTwoCopiesOfTheTrunksLastUnitIsCounted(t *testing.T) {
+	g := newGroup(t, SwitchBackManual)
+	sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67}, {0x68}}}
+	f := g.forward(map[string]*api.ParamSets{"main": sets, "backup": sets})
+	heartbeat := func() {
+		g.arbiter.observed("", api.SourceEvent{Kind: api.SourceHeartbeat, At: g.clock.Now()})
+	}
+	// The first life, then the second from DTS 1, both legs in step, and the
+	// active silent after the second life's DTS 2.
+	for _, dts := range []int64{1001, 1002, 1003, 1004, 1, 2} {
+		g.clock.Advance(switchInterval)
+		f.take("main", dts, presentedInOrder, false)
+		f.take("backup", dts, presentedInOrder, false)
+		heartbeat()
+	}
+	// The third life, from DTS 1 again, on the standby alone, until three
+	// steps past the switch on the active's silence.
+	dts, past := int64(1), 0
+	for past < 3 {
+		if dts > int64(3*switchTimeout/switchInterval) {
+			t.Fatal("no failover on the active's silence")
+		}
+		if g.live() == "backup" {
+			past++
+		}
+		g.clock.Advance(switchInterval)
+		f.take("backup", dts, presentedInOrder, false)
+		dts++
+		heartbeat()
+	}
+	if got := fromLeg(f.carried(), "backup", ""); len(got) == 0 || got[0] != 3 {
+		t.Fatalf("the standby forwarded %v, want it to continue from its newest copy of DTS 2, at 3", got)
+	}
+	if got, want := g.recurrences(), map[string]map[api.TrackID]int{"backup": {"v1": 1}}; !sameRecurrences(got, want) {
+		t.Errorf("fluxpackr_ingest_dts_recurrences_total read %v, want %v: the standby held two copies of "+
+			"the trunk's last DTS", got, want)
+	}
+}
+
+// recurrences is what fluxpackr_ingest_dts_recurrences_total read, per input
+// and track (#1096).
+func (g *group) recurrences() map[string]map[api.TrackID]int {
+	g.reporter.mu.Lock()
+	defer g.reporter.mu.Unlock()
+	out := map[string]map[api.TrackID]int{}
+	for input, byTrack := range g.reporter.recurrences {
+		out[input] = maps.Clone(byTrack)
+	}
+	return out
+}
+
+func sameRecurrences(a, b map[string]map[api.TrackID]int) bool {
+	return maps.EqualFunc(a, b, maps.Equal)
 }
 
 // fragments delivers steps whole fragments of n units each, every unit of a

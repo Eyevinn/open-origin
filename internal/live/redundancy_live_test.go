@@ -355,20 +355,6 @@ func liveLegIs(h *Harness, leg string) (bool, string, error) {
 	return false, observation, fmt.Errorf("no such leg %q", leg)
 }
 
-func readCounter(t *testing.T, h *Harness, series string) float64 {
-	t.Helper()
-	value, present, _, err := h.metric(series)
-	if err != nil {
-		t.Fatalf("reading %s: %v", series, err)
-	}
-	if !present {
-		// A counter nothing has moved yet is absent, which is the tree's rule
-		// for a reading nobody took, and zero is the right baseline for it.
-		return 0
-	}
-	return value
-}
-
 // switchLine is the arbiter's own log line (internal/ingest/redundancy.go). It
 // is the only per-switch record there is: the event carries the same two names
 // in Detail, and neither the metric nor the timeline counts switches.

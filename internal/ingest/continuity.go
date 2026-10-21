@@ -83,6 +83,20 @@ import (
 // #742's decision, accepted by the user on 2026-10-06), and so are two
 // encoders that stamp DTS by frame count from one start and were started less
 // than a window apart.
+//
+// # When the key is not a key, it is counted
+//
+// DTS equality is a key only while each DTS occurs once per track inside the
+// window. Two readings say it did not, and each is counted on the leg's input
+// and track (fluxpackr_ingest_dts_recurrences_total, #1096) and changes nothing
+// the merge does: a unit the trunk forwards at a DTS it already carried inside
+// the window (forwarded), and a leg taking over that holds two copies of the
+// trunk's last unit (takeOver). Neither is a loss. A takeover that changes the
+// Configuration opens it on a video track's random-access unit whatever its DTS,
+// and what continues it from there may repeat what the Configuration being left
+// carried, so the first reading does not look past the track's latest opening
+// for a DTS at or after the opening's own. A DTS below it, an encoder restarted
+// to its base, is judged against the whole window (#1096's review).
 type continuity struct {
 	mu sync.Mutex
 
@@ -101,10 +115,12 @@ type continuity struct {
 	kept map[string][]api.MediaUnit
 }
 
-// stamped is one DTS the trunk forwarded, and when the unit carrying it arrived.
+// stamped is one DTS the trunk forwarded, when the unit carrying it arrived,
+// and whether it opened a Configuration on its track (forwarded).
 type stamped struct {
-	dts int64
-	at  time.Time
+	dts   int64
+	at    time.Time
+	opens bool
 }
 
 func newContinuity(window time.Duration) *continuity {
@@ -116,18 +132,28 @@ func newContinuity(window time.Duration) *continuity {
 	}
 }
 
-// forwarded records a unit the trunk carried.
-func (c *continuity) forwarded(u api.MediaUnit) {
+// forwarded records a unit the trunk carried, and reports whether the trunk
+// already carried its DTS on the track inside the window, looking past the
+// track's latest opening only for a DTS below the opening's: opens is a unit a
+// takeover that changes the Configuration opens it on.
+func (c *continuity) forwarded(u api.MediaUnit, opens bool) (recurred bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if u.ParamSets != nil {
 		c.sets[u.TrackID] = u.ParamSets
 	}
-	c.recent[u.TrackID] = within(append(c.recent[u.TrackID], stamped{u.DTS, u.ArrivalTS}), u.ArrivalTS, c.window,
-		func(s stamped) time.Time { return s.at })
+	recent := within(c.recent[u.TrackID], u.ArrivalTS, c.window, func(s stamped) time.Time { return s.at })
+	for i := len(recent) - 1; i >= 0 && !opens && !recurred; i-- {
+		recurred = recent[i].dts == u.DTS
+		if recent[i].opens && u.DTS >= recent[i].dts {
+			break
+		}
+	}
+	c.recent[u.TrackID] = append(recent, stamped{u.DTS, u.ArrivalTS, opens})
 	for leg, kept := range c.kept {
 		c.kept[leg] = prune(kept, u.TrackID, c.recent[u.TrackID])
 	}
+	return recurred
 }
 
 // prune drops what a leg held on a track before its latest copy there of the
@@ -194,10 +220,12 @@ func (c *continuity) held(leg string, u api.MediaUnit) {
 // Configuration, so that a video track's random-access unit ends its skipping
 // too. switchBack is a switch made on opening, the returning leg's video
 // random-access unit; video is the leg's video tracks, and announced the
-// parameter sets it last announced per track.
+// parameter sets it last announced per track. twice is the tracks the leg holds
+// more than one copy of the trunk's last unit on, which it continues from the
+// newest.
 func (c *continuity) takeOver(leg string, opening api.MediaUnit, switchBack bool,
 	video map[api.TrackID]bool, announced map[api.TrackID]*api.ParamSets,
-) (replay, dropped []api.MediaUnit, repeats map[api.TrackID]map[int64]bool, reconfigures bool) {
+) (replay, dropped []api.MediaUnit, repeats map[api.TrackID]map[int64]bool, reconfigures bool, twice []api.TrackID) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	arrival := func(u api.MediaUnit) time.Time { return u.ArrivalTS }
@@ -222,6 +250,9 @@ func (c *continuity) takeOver(leg string, opening api.MediaUnit, switchBack bool
 	after := map[api.TrackID]int{}
 	for i, u := range kept {
 		if recent := c.recent[u.TrackID]; carried(u.TrackID)[u.DTS] && u.DTS == recent[len(recent)-1].dts {
+			if _, seen := after[u.TrackID]; seen && !slices.Contains(twice, u.TrackID) {
+				twice = append(twice, u.TrackID)
+			}
 			after[u.TrackID] = i
 		}
 	}
@@ -244,7 +275,7 @@ func (c *continuity) takeOver(leg string, opening api.MediaUnit, switchBack bool
 			dropped = append(dropped, u)
 		}
 	}
-	return replay, dropped, repeats, reconfigures
+	return replay, dropped, repeats, reconfigures, twice
 }
 
 // went is whether the trunk went without a held unit on a track the leg holds

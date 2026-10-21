@@ -174,6 +174,7 @@ type healthCollector struct {
 	ingestPackets *prometheus.Desc
 	ingestRateAge *prometheus.Desc
 	reordered     *prometheus.Desc
+	recurrences   *prometheus.Desc
 	dialRejected  *prometheus.Desc
 	srtLatency    *prometheus.Desc
 	formatChanges *prometheus.Desc
@@ -320,6 +321,11 @@ func newHealthCollector(health *Health) *healthCollector {
 			"fluxpackr_ingest_reordered_packets_total",
 			"RTP packets held out of order and later released when the missing sequence arrived.",
 			[]string{"channel", "input"}, nil,
+		),
+		recurrences: prometheus.NewDesc(
+			"fluxpackr_ingest_dts_recurrences_total",
+			"Readings that the key a redundant group's merge continues a same-clock switch by was not unique on this track (#1096). The merge continues a switch by DTS equality inside its window, which is a key only while each DTS occurs once per track inside it; this counts the two ways it did not, whether or not a switch followed: a unit forwarded at a DTS the trunk already carried inside the window, input being the leg that forwarded it, and a leg taking the channel over while holding two copies of the trunk's last unit, input being the leg taking over. It measures an assumption under stress and not a loss: the merge does nothing different for it and nothing is counted as dropped, but around such a switch it may have taken new media for a repeat, and an encoder restarted more than once to one timestamp base inside the window is the shape that does it. A takeover that changes the Configuration opens it on a video random-access unit whatever its DTS, so that unit, and what follows it at or after its DTS, is not compared against what the track carried before it; a DTS below the opening, an encoder restarted to its base, is. Present only for a channel that declared a standby, and absent until the first reading.",
+			[]string{"channel", "input", "track"}, nil,
 		),
 		dialRejected: prometheus.NewDesc(
 			"fluxpackr_ingest_dial_rejections_total",
@@ -537,6 +543,12 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 		}
 		for input, count := range channel.reordered {
 			out <- prometheus.MustNewConstMetric(c.reordered, prometheus.CounterValue, float64(count), name, input)
+		}
+		for input, byTrack := range channel.dtsRecurrences {
+			for track, count := range byTrack {
+				out <- prometheus.MustNewConstMetric(c.recurrences, prometheus.CounterValue,
+					float64(count), name, input, string(track))
+			}
 		}
 		for input, reasons := range channel.dialRejections {
 			for reason, count := range reasons {

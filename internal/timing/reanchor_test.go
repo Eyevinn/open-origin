@@ -583,11 +583,12 @@ func spliceLadder(frames, at int, jump int64, flagged map[api.TrackID]int) []api
 	return units
 }
 
-// TestASignalledSpliceOnALadder is #1062 on one transport stream carrying a
-// ladder, where every leg steps 100 ms at one splice. Flagged on every video
-// leg, it opens one Interval: also when one leg's flag lands later than
-// Debounce frames after the others' but before their IDR, since a signalled
-// run is concealed only once it holds an IDR (lead's decision, 2026-10-15).
+// TestASignalledSpliceOnALadderOpensOneInterval is #1062 on one transport
+// stream carrying a ladder, where every leg steps 100 ms at one splice.
+// Flagged on every video leg, it opens one Interval: also when one leg's flag
+// lands later than Debounce frames after the others' but before their IDR,
+// since a signalled run is concealed only once it holds an IDR (lead's
+// decision, 2026-10-15).
 // Flagged on one leg alone, the PCR PID's, as ISO/IEC 13818-1 gives the
 // indicator its time-base meaning, or on two legs and not the third, it opens
 // one Interval too: the unflagged legs' step moves their IDRs off their
@@ -596,7 +597,7 @@ func spliceLadder(frames, at int, jump int64, flagged map[api.TrackID]int) []api
 // Before #1073 those two were concealed, and the splice cost every later video
 // position at the output. Refused instead, the flagged leg lost its whole
 // evidence buffer, 256 units of one rendition (#1072's review).
-func TestASignalledSpliceOnALadder(t *testing.T) {
+func TestASignalledSpliceOnALadderOpensOneInterval(t *testing.T) {
 	const (
 		frames = 900
 		at     = 2*ladderGOP + 13

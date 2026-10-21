@@ -21,7 +21,7 @@ import (
 // `Fuzz` prefix, or moved into a build-tagged file, and no gate anywhere says a
 // word. The lane would simply get smaller.
 //
-// So these two tests are the list, in the one form that cannot rot: the six
+// So these two tests are the list, in the one form that cannot rot: the seven
 // targets this package owns by name, and a floor on how many the tree has. The
 // floor moves up when a target is added and is never lowered to make a change
 // fit — the rule auth_test.go's route count is under, and for the same reason.
@@ -40,8 +40,11 @@ import (
 // FuzzRTPDepacketize; and one over the mp4ff parameter-set wrap, which #158
 // found was where the allocations mp4ff v0.56.0 bounded are actually reached.
 // Twenty-one since FuzzPreviewImage, over the decode-to-image half a thumbnail
-// tile is made from (#479).
-const fuzzTargetFloor = 21
+// tile is made from (#479). Twenty-four since #1090's three law targets, which
+// search a property over generated inputs rather than a parser over bytes, and
+// twenty-five since its fourth, law 1's, which landed with the fix it exposed
+// (#1239).
+const fuzzTargetFloor = 25
 
 // ingestFuzzTargets is every fuzz target in this package, named.
 //
@@ -50,6 +53,7 @@ const fuzzTargetFloor = 21
 // under $GOCACHE/fuzz and its cache key in the workflow, which is a silent
 // reset of the lane rather than a failure.
 var ingestFuzzTargets = []string{
+	"FuzzAFailoverOnOneClockCarriesEveryInstantOnce",
 	"FuzzCMAFIngestFragment",
 	"FuzzCMAFIngestPathAndAuth",
 	"FuzzERTMPSequenceHeader",
@@ -94,7 +98,7 @@ func TestEveryNewParserIsAFuzzTargetAndTheFloorNeverDrops(t *testing.T) {
 		}
 	}
 
-	// The converse: a seventh target in this package is a target this list does
+	// The converse: an eighth target in this package is a target this list does
 	// not name, which is how the list stays the list rather than a sample.
 	for name, where := range found {
 		if where != filepath.Join("internal", "ingest") {

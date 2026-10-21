@@ -129,6 +129,9 @@ func NewGrid(cfg api.GridConfig, chunk time.Duration) (Grid, error) {
 	if err := SegmentHoldsWholeFrames(cfg, AudioTimescale); err != nil {
 		return Grid{}, segmentMisfit{fmt.Errorf("timing: %w", err)}
 	}
+	if err := SegmentHoldsWholeNanoseconds(cfg, AudioTimescale); err != nil {
+		return Grid{}, segmentMisfit{fmt.Errorf("timing: %w", err)}
+	}
 	return g, nil
 }
 
@@ -315,6 +318,40 @@ func SegmentHoldsWholeTicks(grid api.GridConfig, timescale int64) error {
 		renderTicks(segmentOffer(grid, segmentStep(grid, timescale)), grid.Timescale))
 }
 
+// SegmentHoldsWholeNanoseconds reports whether every position of a grid begins
+// at a whole nanosecond, and names the segment duration that does when one does
+// not (#1239).
+//
+// A tick is 1/240000 s, 12500/3 ns, so only every third tick is an instant a
+// time.Time can hold. InstantOfSegment and Grid.InstantOf floor a position's
+// start N·d that is not one, and SegmentAt and TicksSince floor it again, so that
+// position is read back as N-1 (TIME-1). The arrival anchor is such an instant:
+// every unit it places lands one tick early, each IDR on the last tick of the
+// position before its own, and the channel fails with a misalignment its encoder
+// did not cause in two arrival positions of three. A d that is a multiple of
+// three ticks puts every N·d on one, and every exactly typed d is (2 s, 2.002 s,
+// 1.05 s), so what is refused is a d the loader floored to ticks, such as
+// 2.083334 s at 24 fps. The offer is the whole-frames refusal's, from the same
+// step, so it is whole in frames and at timescales as well.
+func SegmentHoldsWholeNanoseconds(grid api.GridConfig, timescales ...int64) error {
+	if grid.Timescale <= 0 || grid.SegmentDuration <= 0 {
+		return nil
+	}
+	whole := grid.Timescale / gcd(grid.Timescale, int64(time.Second))
+	remainder := grid.SegmentDuration % whole
+	if remainder == 0 {
+		return nil
+	}
+
+	return fmt.Errorf(
+		"a %s segment is %d ticks at timescale %d, which is not a whole number of nanoseconds — "+
+			"that needs a multiple of %d and it leaves %d over — so the instant a segment begins at "+
+			"is read back as the segment before it (TIME-1); use %s",
+		renderTicks(grid.SegmentDuration, grid.Timescale), grid.SegmentDuration, grid.Timescale,
+		whole, remainder,
+		renderTicks(segmentOffer(grid, segmentStep(grid, timescales...)), grid.Timescale))
+}
+
 // segmentStep is the smallest increment of d that an operator can write — a tick
 // is 1/240000 s, not a whole number of nanoseconds (see SegmentHoldsWholeFrames) —
 // that is whole frames when the grid carries a rate, and whole at each of
@@ -348,8 +385,9 @@ func segmentOffer(grid api.GridConfig, step int64) int64 {
 func lcm(a, b int64) int64 { return a / gcd(a, b) * b }
 
 // ErrSegmentMisfit is what a grid refused for its segment duration matches: d is
-// not a whole number of the stream's frames, or not a whole number of a track's
-// ticks. It is how a reader that only holds the wrapped cause — the channel's
+// not a whole number of the stream's frames, not a whole number of a track's
+// ticks, or not a multiple of the ticks that make a whole nanosecond (#1239). It
+// is how a reader that only holds the wrapped cause — the channel's
 // failure reason — tells "retype segmentDuration" apart from "the feed is wrong".
 var ErrSegmentMisfit = errors.New("timing: the segment duration does not fit the stream")
 

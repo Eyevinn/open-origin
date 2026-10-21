@@ -21,12 +21,17 @@
 // It also owns the *detection* of discontinuity (DEMUX-10, ADR-0008). Exactly
 // three of the five sources reach api.MediaUnit.Discontinuity from here: a
 // signalled PCR discontinuity indicator, a continuity-counter break, and a gap in
-// the input's own arrivals. All three are reported on the next unit the affected
-// PID completes. The first is also reported alone, on
+// the input's own arrivals. The last two are reported on the next unit the
+// affected PID completes. The first is the discontinuity_indicator on the PCR
+// PID, latched from whichever of its packets carries it, adaptation-only ones
+// included, and reported on the next unit every declared track opens, since a
+// time base is the program's (#1124). It is also reported alone, on
 // api.MediaUnit.SignalledDiscontinuity: it is the encoder's word that its
 // timeline broke, where the other two are evidence of loss, so the stage can
 // re-anchor a small step on it without re-anchoring on every lost datagram
-// (#1062).
+// (#1062). The indicator on any other PID reaches no unit: ISO/IEC 13818-1
+// gives it only the meaning that the packet's continuity counter may jump, so
+// the counter check accepts that jump and nothing else follows from it.
 //
 // The third is not a refinement of the second, it is there because the second
 // cannot stand alone. The continuity counter is four bits wide, so a cut losing

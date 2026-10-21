@@ -509,6 +509,35 @@ func TestAnSRTCallersRejectedDialsAndNegotiatedLatencyAreExportedPerInput(t *tes
 	}
 }
 
+// TestADTSRecurrenceIsCountedPerInputAndTrackAndAbsentUntilTheFirst is
+// #1096's series: absent until the merge's first reading, then counted per
+// input and track, under help text that says it is an assumption under stress
+// and not a loss.
+func TestADTSRecurrenceIsCountedPerInputAndTrackAndAbsentUntilTheFirst(t *testing.T) {
+	health := NewHealth(timing.NewScriptedClock(healthEpoch))
+	reporter := health.Channel("ch-a")
+	reporter.InputActive("backup", true)
+
+	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_ingest_dts_recurrences_total") {
+		t.Fatalf("the series is exported before any recurrence:\n%s", exported)
+	}
+
+	reporter.DTSRecurred("backup", "v720")
+	reporter.DTSRecurred("backup", "v720")
+	reporter.DTSRecurred("main", "a-main")
+
+	exported := scrape(t, health)
+	for _, want := range []string{
+		`fluxpackr_ingest_dts_recurrences_total{channel="ch-a",input="backup",track="v720"} 2`,
+		`fluxpackr_ingest_dts_recurrences_total{channel="ch-a",input="main",track="a-main"} 1`,
+		"an assumption under stress and not a loss",
+	} {
+		if !strings.Contains(exported, want) {
+			t.Errorf("missing %q:\n%s", want, exported)
+		}
+	}
+}
+
 func TestChannelStateTimeUsesTheInjectedClockAndResetsOnTransition(t *testing.T) {
 	clock := timing.NewScriptedClock(healthEpoch)
 	health := NewHealth(clock)

@@ -78,12 +78,18 @@ timeline again at `SECONDS`, which is a restart and not a wrap.
 `discontinuity_indicator` on the first video PES-start packet `SECONDS` into the file (by its PTS)
 that carries an adaptation field, so setting the bit moves no payload byte. It also moves every PES
 PTS and DTS from that packet on, every stream's, by `TICKS` with `--pts-start`'s rewrite. Only the
-file's first video PID is flagged: a file carrying several video PIDs (a ladder) gets one flagged
-leg whose siblings step unflagged, and the node conceals that splice with them. `9000` is a
+file's first video PID is flagged on the wire. The node reads the indicator on the PMT's PCR PID
+alone and latches it onto every declared track (#1124): a file whose PCR rides on that first video
+PID, as an ffmpeg mux puts it, is signalled on every leg and the audio, and one whose PCR is on
+another PID is not signalled at all. `9000` is a
 100 ms step, inside the drift tolerance at d = 2 s: the node re-anchors on it because the encoder
 said so, where the same step flagged only by loss is concealed. `--unsignalled` makes the same step
-at the same packet and leaves the bit unset. The rewrite is of the file, so a `--loop` makes the
-splice again on every pass.
+at the same packet and leaves the bit unset. `--off-pes-start` puts the bit, and the start of the
+step, on the PCR PID's last packet before that video PES start, and after the video PES start before
+it, that opens no PES: an adaptation-only packet, or a PES continuation carrying a PCR. Those are the
+packets the node must latch the indicator from (#1124), since neither opens a unit to carry it, and
+the video's next unit is still the one the default path flags. The rewrite is of the
+file, so a `--loop` makes the splice again on every pass.
 
 | Mode | What it damages |
 |---|---|

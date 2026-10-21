@@ -1,6 +1,7 @@
 package timing
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -575,4 +576,61 @@ func mustGridWith(t *testing.T, segment int64, rate api.Rational) Grid {
 		t.Fatalf("a grid of %d ticks at %d/%d fps: %v", segment, rate.Num, rate.Den, err)
 	}
 	return grid
+}
+
+// TestASegmentDurationThatPutsAPositionOffAWholeNanosecondIsRefused is #1239. A
+// tick is 12500/3 ns, so a position whose start N·d is no multiple of three ticks
+// begins at an instant time.Time cannot hold; InstantOfSegment floors it and
+// SegmentAt floors it again, and position 1 of 50 frames at 24 fps (2.083334 s
+// typed, 500000 ticks) reads back as position 0. An arrival anchor is such an
+// instant, so every IDR lands one tick before its boundary and the channel fails
+// with a misalignment its encoder did not cause. NewGrid refuses that d, offering
+// the nearest writable one as its whole-frames refusal does, and accepts every d
+// an operator types exactly.
+func TestASegmentDurationThatPutsAPositionOffAWholeNanosecondIsRefused(t *testing.T) {
+	grid := func(num, den, ticks int64) api.GridConfig {
+		return api.GridConfig{
+			SegmentDuration:   ticks,
+			Timescale:         VideoTimescale,
+			FrameRate:         api.Rational{Num: num, Den: den},
+			AvailabilityStart: Epoch(),
+		}
+	}
+	if got := SegmentAt(grid(24, 1, 500000), InstantOfSegment(grid(24, 1, 500000), 1)); got != 0 {
+		t.Fatalf("position 1 of a 500000-tick grid reads back as %d: the case this refusal is for has moved", got)
+	}
+	for _, each := range []struct {
+		name  string
+		cfg   api.GridConfig
+		offer string // "" when the grid is accepted
+	}{
+		{"2.083334s at 24 fps", grid(24, 1, 500000), "use 2.125s"},
+		{"1.666667s at 30 fps", grid(30, 1, 400000), "use 1.7s"},
+		{"3.461792s at 24000/1001", grid(24000, 1001, 830830), "use 3.5035s"},
+		{"2s at 25 fps", grid(25, 1, 2*VideoTimescale), ""},
+		{"2s at 24 fps", grid(24, 1, 2*VideoTimescale), ""},
+		{"2.002s at 30000/1001", grid(30000, 1001, 480480), ""},
+		{"1.05s at 60 fps", grid(60, 1, 252000), ""},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			_, err := NewGrid(each.cfg, time.Second)
+			if each.offer == "" {
+				if err != nil {
+					t.Fatalf("an exactly typed d was refused: %v", err)
+				}
+				for seg := int64(860398848); seg < 860398851; seg++ {
+					if got := SegmentAt(each.cfg, InstantOfSegment(each.cfg, seg)); got != seg {
+						t.Errorf("position %d reads back as %d", seg, got)
+					}
+				}
+				return
+			}
+			if !errors.Is(err, ErrSegmentMisfit) {
+				t.Fatalf("NewGrid: %v, want ErrSegmentMisfit", err)
+			}
+			if !strings.Contains(err.Error(), "nanoseconds") || !strings.HasSuffix(err.Error(), each.offer) {
+				t.Errorf("the refusal does not say why or does not end %q: %v", each.offer, err)
+			}
+		})
+	}
 }

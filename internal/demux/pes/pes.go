@@ -39,13 +39,14 @@ type Packet struct {
 	// PES packet.
 	Start bool
 
-	// Discontinuity is a break on this packet: the adaptation field's
-	// discontinuity_indicator, or one the caller detected (a continuity-counter
-	// break) (DEMUX-1).
+	// Discontinuity is a break the caller marks on this packet: one it
+	// detected (a continuity-counter break), or Signalled (DEMUX-1).
 	Discontinuity bool
 
-	// Signalled is the discontinuity_indicator alone: the encoder's own word
-	// that its timeline breaks here, which no lost packet raises (DEMUX-10).
+	// Signalled is the encoder's own word that its timeline breaks here, which
+	// no lost packet raises (DEMUX-10). The caller passes the PCR PID's
+	// discontinuity_indicator, latched for this PID's next PES start (#1124),
+	// not this packet's own.
 	Signalled bool
 }
 

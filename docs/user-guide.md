@@ -352,7 +352,12 @@ Five rules worth knowing before they surprise you:
   LIVE, check `segmentDuration` against the stream's frame rate first. This matters most on Enhanced
   RTMP, where 29.97 fps is the common case. It also has to be at least `"1s"`, and the loader
   refuses less: a DASH `$Number$` is the grid position since 1970 and `@startNumber` is 32 bits,
-  which at 1 s lasts until 2106 and below about 0.42 s has already run out.
+  which at 1 s lasts until 2106 and below about 0.42 s has already run out. Write it exactly, too:
+  50 frames at 24 fps is 2.0833… s, and a rounded `"2.083334s"` is refused the same way, at load
+  with `frameRate` declared and when the rate locks without it, with an offer of `"2.125s"`
+  (#1239). Every three of the grid's units are 12.5 µs, and a segment that does not
+  start on one is read back as the one before it, which used to take the channel off air on two
+  starts in three.
 - **Changing `segmentDuration` on a live channel is a stream restart for an HLS client.** A new `d`
   is a new Configuration on a new grid, and an HLS segment's media sequence number is its grid
   position, whole `d`s since 1970, which is what keeps every variant on one number per instant

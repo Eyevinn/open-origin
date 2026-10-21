@@ -33,6 +33,7 @@ func TestARemovedRenditionDoesNotHoldReadinessDown(t *testing.T) {
 	first.State(ChannelLive)
 	first.SegmentProduced("v720", 1, clock.Now())
 	first.SegmentProduced("v1080", 1, clock.Now())
+	first.DTSRecurred("mid", "v1080")
 	// The restart's closeGeneration, then the Configuration without v1080.
 	first.State(ChannelStopped)
 	second := health.Open("ch-a", []api.TrackID{"v720"}, []string{"mid"}, false)
@@ -49,6 +50,9 @@ func TestARemovedRenditionDoesNotHoldReadinessDown(t *testing.T) {
 	}
 	if _, kept := health.Content()["ch-a"].Freshness["v1080"]; kept {
 		t.Error("the dropped rendition still has a freshness reading")
+	}
+	if exported := scrape(t, health); strings.Contains(exported, `track="v1080"`) {
+		t.Errorf("the dropped rendition is still exported on the kept input:\n%s", exported)
 	}
 }
 
@@ -114,6 +118,7 @@ func TestAnInputRenamedAcrossARestartIsNotListedUnderItsOldName(t *testing.T) {
 	first := health.Open("ch-a", []api.TrackID{"v720"}, []string{"primary"}, false)
 	first.InputActive("primary", true)
 	first.IngestRate("primary", 1e6, 100, healthEpoch)
+	first.DTSRecurred("primary", "v720")
 
 	second := health.Open("ch-a", []api.TrackID{"v720"}, []string{"main"}, false)
 	second.InputActive("main", true)

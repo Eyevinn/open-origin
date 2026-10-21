@@ -871,6 +871,7 @@ func (r *recordingStates) InputActive(string, bool)                       {}
 func (r *recordingStates) IngestRate(string, float64, float64, time.Time) {}
 func (r *recordingStates) DialRejected(string, string)                    {}
 func (r *recordingStates) SRTLatency(string, time.Duration)               {}
+func (r *recordingStates) DTSRecurred(string, api.TrackID)                {}
 func (r *recordingStates) Reordered(string, int)                          {}
 func (r *recordingStates) FormatChanged(api.TrackID, int)                 {}
 

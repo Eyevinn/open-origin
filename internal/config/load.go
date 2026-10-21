@@ -1733,6 +1733,12 @@ func checkGrid(channel ChannelConfig, prefix string) []FieldError {
 		err = timing.SegmentHoldsWholeTicks(grid, timing.AudioTimescale)
 	}
 	if err == nil {
+		// #1239: TicksIn floors, so a d typed inexactly — 2.083334 s at 24 fps —
+		// can land on whole frames and whole 48000 ticks yet no whole nanosecond,
+		// and NewGrid refuses it with this same sentence.
+		err = timing.SegmentHoldsWholeNanoseconds(grid, others...)
+	}
+	if err == nil {
 		return nil
 	}
 	return []FieldError{{Path: prefix + "segmentDuration", Msg: err.Error()}}

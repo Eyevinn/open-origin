@@ -173,8 +173,12 @@ type MediaUnit struct {
 	Discontinuity bool
 
 	// SignalledDiscontinuity marks a unit whose source said its timeline
-	// breaks here: a transport stream's discontinuity_indicator on the packet
-	// that opened it, and nothing the demuxer only detected (a lost packet, a
+	// breaks here: a transport stream's discontinuity_indicator on the PCR
+	// PID, latched from whichever of its packets carries it, adaptation-only
+	// ones included, and set on the next unit every declared track opens, since
+	// a time base is the program's (#1124). The indicator on any other PID,
+	// which only lets that PID's continuity counter jump, sets nothing, and
+	// neither does anything the demuxer only detected (a lost packet, a
 	// silence). Discontinuity is set too, so it stays every break; this is the
 	// one an encoder vouches for, which the stage can act on at a step loss
 	// alone would be concealed at.

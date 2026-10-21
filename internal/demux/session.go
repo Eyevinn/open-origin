@@ -193,6 +193,10 @@ type Session struct {
 	// stamped on a unit.
 	pending map[int]bool
 
+	// signalled is the PCR PID's discontinuity_indicator, latched for each
+	// declared PID until that PID's next PES start carries it (#1124).
+	signalled map[int]bool
+
 	formatSeen map[api.TrackID]int
 }
 
@@ -263,6 +267,7 @@ func New(o Options) (*Session, error) {
 		lastPayload: map[int]packet.Packet{},
 		announced:   map[string]bool{},
 		pending:     map[int]bool{},
+		signalled:   map[int]bool{},
 		formatSeen:  map[api.TrackID]int{},
 	}, nil
 }
@@ -302,24 +307,26 @@ func (s *Session) Feed(pkt []byte, arrival time.Time, out *[]api.MediaUnit) erro
 		return nil
 	}
 
-	// signalled is the encoder's own word that its timeline breaks here, and it
-	// travels apart from the breaks this demuxer only detects, which join it in
-	// discontinuity (api.MediaUnit.SignalledDiscontinuity, #1062).
-	signalled := packet.ContainsAdaptationField(&tsPacket) && adaptationfield.IsDiscontinuous(&tsPacket)
-	discontinuity := signalled
-	if broken := s.continuityBroken(pid, &tsPacket, signalled); broken {
-		discontinuity = true
+	// flagged is the discontinuity_indicator, whose meaning is its PID's
+	// (ISO/IEC 13818-1 §2.4.3.5). On the PCR PID it is the encoder's word that
+	// the program's time base breaks, latched from whichever packet carries it
+	// for every declared track's next unit (latch). On any other PID it says only
+	// that this packet's continuity counter may jump, so it reaches no unit.
+	flagged := packet.ContainsAdaptationField(&tsPacket) && adaptationfield.IsDiscontinuous(&tsPacket)
+	if flagged && pid == s.pcrPID {
+		s.latch()
 	}
+	broken := s.continuityBroken(pid, &tsPacket, flagged)
 
 	if !packet.ContainsPayload(&tsPacket) {
-		s.observePCR(pid, &tsPacket, discontinuity)
+		s.observePCR(pid, &tsPacket, flagged || broken)
 		return nil
 	}
 	payload, err := packet.Payload(&tsPacket)
 	if err != nil {
 		return fmt.Errorf("demux: reading the payload of PID %d: %w", pid, err)
 	}
-	s.observePCR(pid, &tsPacket, discontinuity)
+	s.observePCR(pid, &tsPacket, flagged || broken)
 
 	start := packet.PayloadUnitStartIndicator(&tsPacket)
 
@@ -334,7 +341,7 @@ func (s *Session) Feed(pkt []byte, arrival time.Time, out *[]api.MediaUnit) erro
 	case psi.EITPID:
 		return s.feedEIT(payload, start, arrival)
 	default:
-		return s.feedElementary(pid, payload, start, arrival, discontinuity, signalled, &tsPacket, out)
+		return s.feedElementary(pid, payload, start, arrival, broken, &tsPacket, out)
 	}
 }
 
@@ -483,6 +490,18 @@ func (s *Session) resetStream(pid int) {
 	if st, known := s.streams[pid]; known && st.assembler != nil {
 		st.assembler.Reset()
 		s.pending[pid] = true
+	}
+}
+
+// latch holds the PCR PID's discontinuity_indicator for the next PES start of
+// every declared PID (#1124). The time base is the program's, so each track's
+// next unit is on the new one, and the packet that says so need open no PES:
+// most PCR-bearing packets continue one, and many carry no payload at all.
+func (s *Session) latch() {
+	for pid, st := range s.streams {
+		if st.parser != nil {
+			s.signalled[pid] = true
+		}
 	}
 }
 
@@ -811,7 +830,7 @@ func (s *Session) describe(pmt psi.PMT) {
 }
 
 func (s *Session) feedElementary(
-	pid int, payload []byte, start bool, arrival time.Time, discontinuity, signalled bool,
+	pid int, payload []byte, start bool, arrival time.Time, discontinuity bool,
 	pkt *packet.Packet, out *[]api.MediaUnit,
 ) error {
 	st, announced := s.streams[pid]
@@ -824,8 +843,14 @@ func (s *Session) feedElementary(
 		return nil
 	}
 
+	// The PCR PID's latched indicator opens this PID's next frame: the
+	// encoder's own word that its timeline breaks here, which travels apart from
+	// the breaks this demuxer only detects (api.MediaUnit.SignalledDiscontinuity,
+	// #1062) and joins them in Discontinuity.
+	signalled := start && s.signalled[pid]
 	if start {
 		st.previous, st.started = st.started, arrival
+		delete(s.signalled, pid)
 	}
 
 	// The adaptation field's random_access_indicator is deliberately not read:
@@ -835,7 +860,7 @@ func (s *Session) feedElementary(
 	frame, complete, err := st.assembler.Add(pes.Packet{
 		Payload:       payload,
 		Start:         start,
-		Discontinuity: discontinuity,
+		Discontinuity: discontinuity || signalled,
 		Signalled:     signalled,
 	})
 	if !complete {

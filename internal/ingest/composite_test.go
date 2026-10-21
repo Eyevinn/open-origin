@@ -497,6 +497,10 @@ type recordingReporter struct {
 	formats  map[api.TrackID]int
 	reorders map[string]int
 
+	// recurrences is fluxpackr_ingest_dts_recurrences_total per input and track
+	// (#1096).
+	recurrences map[string]map[api.TrackID]int
+
 	// rejections and latency are the SRT caller's two #272 reports: rejected
 	// dials per input and reason, and the last negotiated latency per input.
 	rejections map[string]map[string]int
@@ -567,6 +571,18 @@ func (r *recordingReporter) InputActive(input string, active bool) {
 		r.active = map[string]bool{}
 	}
 	r.active[input] = active
+}
+
+func (r *recordingReporter) DTSRecurred(input string, track api.TrackID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.recurrences == nil {
+		r.recurrences = map[string]map[api.TrackID]int{}
+	}
+	if r.recurrences[input] == nil {
+		r.recurrences[input] = map[api.TrackID]int{}
+	}
+	r.recurrences[input][track]++
 }
 
 func (r *recordingReporter) IngestJitter(input string, jitter time.Duration) {
