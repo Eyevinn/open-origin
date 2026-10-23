@@ -359,3 +359,7 @@ paragraph, which is the same map read backwards.
 *An [Eyevinn](https://www.eyevinntechnology.se/) project. License: TBD — the intended dependency
 stack is MIT/BSD/Apache-2.0 throughout, with GPL and dual-licensed engines explicitly excluded from
 the core.*
+
+*The gopher in the logo and favicon is adapted from the Go gopher, created by
+[Renée French](https://reneefrench.blogspot.com/) and licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).*
