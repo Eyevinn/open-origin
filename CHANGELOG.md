@@ -62,7 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Built with the go1.26.9 toolchain, which fixes standard-library CVEs in `net/http`,
-  `net/textproto`, `crypto/tls` and `html/template`; `golang.org/x/net` is v0.61.0
+- Built with the go1.26.10 toolchain, which fixes standard-library CVEs in `net/http`,
+  `net/textproto`, `crypto/tls`, `crypto/x509` and `html/template`; `golang.org/x/net` is v0.61.0
 
 [Unreleased]: https://github.com/Eyevinn/fluxpackr/commits/main
