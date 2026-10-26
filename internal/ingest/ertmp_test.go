@@ -1101,6 +1101,7 @@ func TestAWrongStreamKeyIsRejectedAtPublishAndNeverLogged(t *testing.T) {
 		t.Logf("the publisher's own error, which is expected: %v", err)
 	}
 	waitForERTMPRefusal(t, rig, "ertmp/"+RefusedStreamKey)
+	waitForLogLine(t, &lines, "matches no input on this app")
 
 	text := lines.text()
 	if !strings.Contains(text, "live") {

@@ -1,2 +1,2 @@
 invalid configuration:
-  channels.news.anchorSource: "temi" is a declared anchor source that this build does not implement; use one of: arrival-time, cmaf-ingest-tfdt
+  channels.news.anchorSource: "temi" is a declared anchor source that this build does not implement; use one of: arrival-time, cmaf-ingest-tfdt, hls-program-date-time

@@ -326,7 +326,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	// would end the fill and re-open it a tick later (see fill.go).
 	if s.detector == nil {
 		s.detector = newLossDetector(s.options.Filler, s.options.Report, s.channelLog(),
-			s.options.Tracks, opened)
+			s.options.Tracks, s.frontierAt(opened))
 	}
 
 	// The presence tracker is built before the writer because the writer needs the
@@ -340,7 +340,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	// epoch would never start it at all, because the clock is per track and a
 	// track that produces nothing here has no arrival to start it from.
 	presence := newPresence(s.options.Report, s.options.Tracks, s.absent, s.detector.filled(),
-		opened, s.options.SegmentGranular)
+		s.frontierAt(opened), s.options.SegmentGranular, s.segmentDuration(), s.options.SourceSegment)
 
 	writer, err := output.NewWriter(ctx, output.WriterOptions{
 		Channel:        s.options.Channel,
@@ -357,8 +357,11 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		Anchor:         announced,
 		Resumed:        resumed,
 		PeriodPolicy:   s.options.PeriodPolicy,
-		State:          presence.State(),
-		Interval:       next.interval,
+		// The renderers list what the backstop ruled, on the anchor whose
+		// positions are ruled on the origin's live edge (#1343).
+		Resolved: s.frontier != nil,
+		State:    presence.State(),
+		Interval: next.interval,
 	})
 	if err != nil {
 		return nil, err

@@ -114,11 +114,16 @@ func TestEveryDeclaredInputDescribesItselfAndNamesNoCredential(t *testing.T) {
 			StreamKeyRef: &config.SecretRef{Env: "RTMP_" + streamKey},
 		}},
 		"d-cmaf": {Address: config.Address{Transport: "cmaf-ingest", Path: "/live/ch-a"}},
+		// An origin's token rides in the query, so the master is rendered
+		// without it (#1248).
+		"e-pull": {Address: config.Address{
+			Transport: "hls-pull", URL: "https://origin.example/live/master.m3u8?token=" + streamKey,
+		}},
 	}}
 
 	described := DescribeInputs(cfg)
-	if len(described) != 4 {
-		t.Fatalf("four declared inputs described %d of themselves: %+v", len(described), described)
+	if len(described) != 5 {
+		t.Fatalf("five declared inputs described %d of themselves: %+v", len(described), described)
 	}
 
 	want := map[string]struct {
@@ -136,6 +141,7 @@ func TestEveryDeclaredInputDescribesItselfAndNamesNoCredential(t *testing.T) {
 		// document declares none (#248). The channel that declares one is
 		// TestAnInputSaysWhetherItsChannelReadsTheGridOrEstimatesIt's subject.
 		"d-cmaf": {"cmaf-ingest", "cmaf-ingest:///live/ch-a", false},
+		"e-pull": {"hls-pull", "hls-pull://origin.example/live/master.m3u8", false},
 	}
 	for _, input := range described {
 		expected, declared := want[input.Name]
@@ -224,12 +230,30 @@ channels: news: {
 	}
 }
 `
+	// hls-pull on its own anchor and on arrival (ADR-0015, #1248): the PDT
+	// anchor is the second inherited one, and inheritedTimeline says so.
+	pulled := func(anchor string) string {
+		return `
+channels: news: {
+	anchorSource: "` + anchor + `"
+	frameRate:    "25"
+	inputs: contribution: {
+		address: {transport: "hls-pull", url: "https://origin.example/master.m3u8"}
+		tracks: [{name: "v720", kind: "video", bandwidth: 3_000_000, resolution: "1280x720", rendition: "720"}]
+	}
+}
+`
+	}
 	for _, want := range []struct {
 		what      string
 		document  string
 		transport string
 		inherited bool
 	}{
+		{"an hls-pull input on a channel anchored on its playlist's PDT",
+			pulled("hls-program-date-time"), "hls-pull", true},
+		{"an hls-pull input on a channel anchored on arrival",
+			pulled("arrival-time"), "hls-pull", false},
 		// The defect itself: the door that can carry a timeline, on a channel
 		// that did not ask for it.
 		{"a cmaf-ingest input on a channel declaring no anchorSource",

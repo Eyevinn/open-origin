@@ -116,7 +116,11 @@ func (o *Origin) regenerate(ref api.TrackRef, seg int64) ([]byte, bool) {
 	if err != nil {
 		return nil, false
 	}
-	target, span, filled := filledPosition(events, ref, seg, o.clk.Now())
+	// The checkpoints are used only where the channel publishes a ruling: an
+	// hls-program-date-time channel's (#1343). Nil, every other channel's,
+	// asks the wall clock as before.
+	target, span, filled := filledPosition(events, ref, seg, o.clk.Now(),
+		o.timeline.PackagedThrough(ref.Channel, ref.ConfigID), o.timeline.ResolvedThrough(ref.Channel, ref.ConfigID))
 	if !filled {
 		return nil, false
 	}
@@ -204,7 +208,15 @@ func chunkAt(events []api.TimelineEvent, configID api.ConfigID, end time.Time) t
 // the live track's unwritten positions stay 404 instead of turning into slate in
 // the middle of live picture. An I-frame track is named by its parent, which is
 // the track its slate was derived from (AD-3).
+//
+// On an hls-program-date-time channel, ruled is what its backstop ruled and
+// packaged its watermark (#1343), and the newest position the log can say was
+// filled is the newest one closed rather than the one before now. That
+// anchor's positions close on the origin's live edge, a varying lag behind
+// now, and a position between the two can still receive the media it is
+// waiting for. Both are nil on every other channel.
 func filledPosition(events []api.TimelineEvent, ref api.TrackRef, seg int64, now time.Time,
+	packaged, ruled map[api.TrackID]int64,
 ) (api.SlateTarget, api.SlateSpan, bool) {
 
 	grid, init, opened := configurationOf(events, ref)
@@ -230,8 +242,15 @@ func filledPosition(events []api.TimelineEvent, ref api.TrackRef, seg int64, now
 	case iframe.KindThumbnail:
 		return api.SlateTarget{}, api.SlateSpan{}, false
 	}
+	var resolved map[api.ConfigID]map[api.TrackID]int64
+	if through, published := ruled[filled]; published {
+		if seg > max(through, packaged[filled]) {
+			return api.SlateTarget{}, api.SlateSpan{}, false
+		}
+		resolved = map[api.ConfigID]map[api.TrackID]int64{ref.ConfigID: ruled}
+	}
 	if timing.IsMissing(api.ManifestInput{
-		Grid: grid, Events: events, NowMS: now.UnixMilli(),
+		Grid: grid, Events: events, NowMS: now.UnixMilli(), ResolvedThrough: resolved,
 	}, ref.ConfigID, grid, filled, last, seg) {
 		return api.SlateTarget{}, api.SlateSpan{}, false
 	}

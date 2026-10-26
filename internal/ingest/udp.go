@@ -95,6 +95,14 @@ type Address struct {
 
 	// Path is the CMAF-Ingest URL path prefix this input receives on (ING-14).
 	Path string
+
+	// URL, MaxBandwidth and AllowHosts are hls-pull's (ING-15, ADR-0015): the
+	// master playlist, the cap on a video rendition's BANDWIDTH in b/s (0 is
+	// none), and the hosts besides the master's own a request may go to. The
+	// loader refuses a URL carrying userinfo, so it holds no credential either.
+	URL          string
+	MaxBandwidth int
+	AllowHosts   []string
 }
 
 // String renders the address the way a log line and a SourceInfo endpoint want
@@ -124,6 +132,10 @@ func (a Address) String() string {
 		return a.Transport + "://" + a.App
 	case TransportCMAFIngest:
 		return a.Transport + "://" + a.Path
+	case TransportHLSPull:
+		// The master's host and path, and never its query, which is where an
+		// origin's token would ride.
+		return a.Transport + "://" + shownURL(a.URL)
 	}
 	return a.Transport + "://" + net.JoinHostPort(a.Host, strconv.Itoa(a.Port))
 }

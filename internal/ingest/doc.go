@@ -36,7 +36,13 @@
 // codec, and tracking parameter sets are internal/demux's; this package binds the
 // socket, recovers datagram order, and stamps arrival time. It does not own the
 // grid either: arrival wall-clock time rides on api.MediaUnit.ArrivalTS, and
-// internal/timing decides what it means (TIME-8). It does not own classification:
+// internal/timing decides what it means (TIME-8). It keeps one clock of its own,
+// Frontier: the origin-edge clock an hls-program-date-time channel judges its
+// positions on in place of the wall clock (ADR-0015, #1342). It is read from the
+// pulled playlists, which only this package sees, and the follower's deadline,
+// the packager's backstop, the fill and the silence clauses all read it; it says
+// when a position is due and never where it lies, which stays PDT over d. Every other
+// channel has none and runs on the wall clock. It does not own classification:
 // a branch reports what its transport lost and its demuxer detected, and the
 // verdict is a channel-level fact one branch cannot see (DEMUX-10).
 //

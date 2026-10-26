@@ -64,7 +64,23 @@ import "time"
 	//
 	// Editing it is a new Configuration: a new grid, a new storage namespace, and a
 	// restart through the existing reconcile path.
-	segmentDuration: *"2s" | #Duration
+	//
+	// On the hls-program-date-time anchor it has no default (ADR-0015, ING-15):
+	// the source sets the segment length, so unset it is the source's, read at
+	// the first playlist read and written into the resolved configuration as one
+	// more layer before the config digest is taken. Until then each load-time
+	// check that reads it is skipped, and the layer runs them all. A written
+	// value is checked at load as on any other anchor.
+	//
+	// The default is a comprehension. The order CUE renders fields in depends on
+	// the source files' names, and this one moves a channel's field order in the effective
+	// rendering only when the operator's document is named exactly "config.cue",
+	// the name config.cue in this directory is parsed under (schemaPackage). Under
+	// any other name the rendering is byte-identical to what it was without it.
+	segmentDuration?: #Duration
+	if anchorSource != "hls-program-date-time" {
+		segmentDuration: *"2s" | #Duration
+	}
 
 	// frameRate is the video frame rate the channel's grid counts in, as an exact
 	// ratio: "25", "50", "30000/1001". It is optional, and declaring it is what
@@ -171,9 +187,10 @@ import "time"
 
 	// anchorSource is how the channel establishes its PTS-to-grid map (ADR-0002).
 	// The full hierarchy ships as vocabulary so a later source needs no schema
-	// change, but M1 implements arrival-time only and declaring another is a
-	// validation error rather than a silent fallback.
-	anchorSource: *"arrival-time" | "cmaf-ingest-tfdt" | "temi" | "smpte-timecode" | "coordinated-external"
+	// change. This build implements arrival-time, cmaf-ingest-tfdt and
+	// hls-program-date-time (config.SupportedAnchorSources); declaring another is
+	// a validation error rather than a silent fallback.
+	anchorSource: *"arrival-time" | "cmaf-ingest-tfdt" | "hls-program-date-time" | "temi" | "smpte-timecode" | "coordinated-external"
 
 	// carriage is where the channel's video parameter sets travel, and it is
 	// PKG-1's codec-choice policy as one word per channel rather than as a
@@ -217,8 +234,11 @@ import "time"
 	// with no edits and gets the behaviour a broadcast channel wants.
 	filler: #Filler & {
 		// The grid is passed in rather than reached for, because lossTimeout's
-		// default is a multiple of it — see #Filler._grid.
-		_grid: segmentDuration
+		// default is a multiple of it — see #Filler._grid. A grid the source
+		// has not stated yet passes none.
+		if segmentDuration != _|_ {
+			_grid: segmentDuration
+		}
 	}
 
 	// switchBack is what the redundancy arbiter does once a failed active input
@@ -271,8 +291,10 @@ import "time"
 	// definition. It is hidden, so it neither appears in the effective rendering
 	// nor decodes into anything: it is a parameter, not a setting, and an operator
 	// who could set it could give the timeout below a unit unrelated to the grid
-	// the packager is publishing on.
-	_grid: #Duration
+	// the packager is publishing on. It is absent on the hls-program-date-time
+	// anchor until the first playlist read states the grid, and lossTimeout has
+	// no default until then.
+	_grid?: #Duration
 
 	// lossTimeout is how long a track may deliver nothing before the channel fills
 	// it (GEN-7). It is per track and not per channel: video present with audio
@@ -293,12 +315,15 @@ import "time"
 	// and a raw nanosecond count ("4000000000ns"), and both of those reach an
 	// operator through the effective rendering and GET /api/config looking like a
 	// bug. Any concrete value an operator writes replaces the whole derivation.
-	_twiceTheGrid: time.ParseDuration(_grid) * 2
-	lossTimeout: *[
-		if mod(_twiceTheGrid, 1_000_000_000) == 0 {"\(div(_twiceTheGrid, 1_000_000_000))s"},
-		if mod(_twiceTheGrid, 1_000_000) == 0 {"\(div(_twiceTheGrid, 1_000_000))ms"},
-		"\(_twiceTheGrid)ns",
-	][0] | #Duration
+	lossTimeout?: #Duration
+	if _grid != _|_ {
+		_twiceTheGrid: time.ParseDuration(_grid) * 2
+		lossTimeout: *[
+			if mod(_twiceTheGrid, 1_000_000_000) == 0 {"\(div(_twiceTheGrid, 1_000_000_000))s"},
+			if mod(_twiceTheGrid, 1_000_000) == 0 {"\(div(_twiceTheGrid, 1_000_000))ms"},
+			"\(_twiceTheGrid)ns",
+		][0] | #Duration
+	}
 
 	// hysteresis is how long a recovered track must keep delivering before the
 	// fill ends (GEN-7's debounce), and the minimum spacing between one track's

@@ -33,6 +33,13 @@ const OpenBound = int64(math.MaxInt64)
 // beyond it the backstop cannot yet have judged anything; and internal/channel's
 // fill refuses to write below it, because at or under it the backstop already
 // has. The three meet exactly at this number and never overlap.
+//
+// They meet only if they count it from one instant. On every channel that
+// instant is the wall clock but on an hls-program-date-time one, where it is
+// the origin's live edge (internal/ingest's Frontier, #1342): the packager is
+// handed it by its caller, and the fill reads it beside the backstop on the
+// same tick. MissingSegments below still counts from its view instant, which a
+// renderer on that clock has to be handed instead (#1343).
 const DeadlineGraceSegments = int64(2)
 
 // ConfigSpan is one Configuration's place in a rendered document: the run of
@@ -385,6 +392,12 @@ func TargetDuration(d time.Duration) time.Duration {
 // is unaffected: its own bound is far below the frontier, so the min keeps the
 // two positions closeMissingSpan exists to state.
 //
+// Where the packager publishes what it ruled (api.ManifestInput.ResolvedThrough,
+// an hls-program-date-time channel's), the extension is that ruling and not an
+// estimate of it. That anchor's backstop rules on the origin's live edge, which
+// runs behind the view instant by a lag that varies, so the estimate on the view
+// instant ran ahead of it by that lag and took marks back as #21 did (#1343).
+//
 // grid is the Configuration's own, the grid its rows and run count on, and
 // the frontier is taken on it too (#539). On the live grid it is a number on
 // another d after a segmentDuration change: a retired span left open would stop
@@ -443,6 +456,9 @@ func missingSpans(
 	}
 
 	frontier := SegmentAt(grid, time.UnixMilli(in.NowMS).UTC()) - DeadlineGraceSegments
+	if ruled, published := in.ResolvedThrough[configID][track]; published {
+		frontier = ruled + 1
+	}
 	out := make([][2]int64, 0, len(byFrom))
 	for from, s := range byFrom {
 		to := s.to

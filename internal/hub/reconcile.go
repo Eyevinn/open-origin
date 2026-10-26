@@ -275,6 +275,15 @@ func (h *Hub) plan(next *config.Config) ([]ReconcileStep, map[api.ChannelID]*Rej
 	for _, id := range next.ChannelIDs() {
 		chCfg := next.Channels[id]
 		state, known := states[id]
+		// Before the digest and the weight: an unresolved channel has neither
+		// yet, and one taken here would panic the whole reconcile (#1248).
+		if rejection := awaitingFirstRead(chCfg); rejection != nil {
+			steps = append(steps, ReconcileStep{
+				Channel: id, Action: ReconcileReject, From: state.ConfigHash, Reason: rejection.Reason,
+			})
+			refusals[id] = rejection
+			continue
+		}
 		hash := chCfg.Hash()
 
 		// Every channel is weighed at what its incoming generation costs, and

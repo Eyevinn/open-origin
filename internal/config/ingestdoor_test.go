@@ -399,8 +399,10 @@ func TestEveryTransportTheSchemaCarriesNowHasAReader(t *testing.T) {
 	// And the registry says the same thing from the other side, so a transport
 	// added to the schema with no reader behind it fails here rather than at a
 	// channel somebody started.
-	if implemented := len(ingest.ImplementedTransports()); implemented != 5 {
-		t.Errorf("this build implements %d transports and the schema carries 5", implemented)
+	// hls-pull is the sixth, and its document needs a rendition per track, so
+	// it is loaded in pull_test.go (TestAPulledInputIsValidatedAndAdmitted).
+	if implemented := len(ingest.ImplementedTransports()); implemented != 6 {
+		t.Errorf("this build implements %d transports and the schema carries 6", implemented)
 	}
 }
 

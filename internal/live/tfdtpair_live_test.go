@@ -51,13 +51,13 @@ import (
 //
 // So it is two processes, and the guarantee is recovered rather than assumed.
 // `-wallclock` counts decode times from `time.Now()` floored to a multiple of
-// eight seconds, so two posters started in the same eight-second bucket derive
-// the *same* base — and the poster prints the base it chose. This lane reads
-// both lines and **fails if the two bases differ**, rather than passing on a
-// premise it did not check: a run that straddled a bucket boundary would be
-// measuring two clocks, which is #162's scenario and would produce #162's
-// answer. That is the one failure mode this design has, it is a one-in-eight
-// timing race, and it is loud.
+// eight seconds, so two independent starts could land one bucket apart (#1304).
+// The standby is therefore started with `-base` set to the base the active
+// poster printed, which makes the two equal by construction. Each poster still
+// prints the base it counts from, and this lane reads both lines and **fails if
+// they differ**, rather than passing on a premise it did not check: a mismatch
+// now means the `-base` flag was not honoured, and two legs on two clocks are
+// #162's scenario and would produce #162's answer.
 var cmafPosterBase = regexp.MustCompile(`counting decode times from (\d+) seconds since the epoch`)
 
 // The two publishing points the template declares, and the two roles they are
@@ -110,12 +110,16 @@ func buildThePoster(h *Harness) string {
 // `-wallclock` is the whole point and is not optional: without it the poster
 // counts decode times from zero, which puts the channel's live edge in 1970 and
 // is the failure mode runbook A25 describes at length.
-func tfdtPairPoster(h *Harness, binary, name, path string) (*Process, string) {
+func tfdtPairPoster(h *Harness, binary, name, path, fixedBase string) (*Process, string) {
 	h.t.Helper()
-	poster := startProcess(h.t, "cmafposter "+name, binary,
+	args := []string{
 		"-url", fmt.Sprintf("http://127.0.0.1:%d%s", h.ports.CMAFIngest, path),
 		"-fixture", filepath.Join("..", "..", "hack", "cmafposter", "testdata"),
-		"-wallclock")
+		"-wallclock"}
+	if fixedBase != "" {
+		args = append(args, "-base", fixedBase)
+	}
+	poster := startProcess(h.t, "cmafposter "+name, binary, args...)
 	var base string
 	h.WaitFor(60*time.Second, name+" to name the instant it counts from", func() (bool, string, error) {
 		log := processText(poster)
@@ -156,16 +160,16 @@ func TestACMAFIngestPairWithIdenticalTfdtsSwitchesWithoutOpeningAnInterval(t *te
 			"what makes the switch immediate rather than a timeout")
 
 	// The node is the side that binds on this door, so both publishers join
-	// after it. Started back to back, because the bases have to land in the
-	// same eight-second bucket — and checked rather than hoped for.
+	// after it. The standby is given the active poster's base, so the bases are
+	// equal by construction rather than by landing in one eight-second bucket
+	// (#1304) — and still checked below.
 	poster := buildThePoster(h)
-	active, activeBase := tfdtPairPoster(h, poster, "active", tfdtPairActivePath)
-	standby, standbyBase := tfdtPairPoster(h, poster, "standby", tfdtPairStandbyPath)
+	active, activeBase := tfdtPairPoster(h, poster, "active", tfdtPairActivePath, "")
+	standby, standbyBase := tfdtPairPoster(h, poster, "standby", tfdtPairStandbyPath, activeBase)
 	if activeBase != standbyBase {
 		t.Fatalf("the two publishers count from different instants (%s and %s), so their tfdts are "+
-			"not identical and this lane's premise does not hold. hack/cmafposter floors the wall "+
-			"clock to a multiple of eight seconds, so the two starts straddled a bucket boundary — "+
-			"re-run. A pair whose legs disagree about time is redundancy_live_test.go's scenario.",
+			"not identical and this lane's premise does not hold. The standby was started with "+
+			"-base set to the active poster's base, so hack/cmafposter did not honour the flag. A pair whose legs disagree about time is redundancy_live_test.go's scenario.",
 			activeBase, standbyBase)
 	}
 	t.Logf("both publishers count decode times from %s seconds since the epoch", activeBase)

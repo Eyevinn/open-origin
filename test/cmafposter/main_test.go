@@ -505,3 +505,16 @@ func mustDecodeTime(t *testing.T, body []byte) uint64 {
 	}
 	return at
 }
+
+// Two posters started either side of an eight-second boundary derive bases one
+// bucket apart, which is #1304; -base makes the second count from the first's.
+func TestAPosterGivenABaseCountsFromItWhereTwoStartsAcrossABucketDisagree(t *testing.T) {
+	first := time.Unix(1792688095, 900_000_000)
+	second := first.Add(200 * time.Millisecond)
+	if a, b := chooseBase(0, first), chooseBase(0, second); b != a+8 {
+		t.Fatalf("starts across a bucket boundary derive %d and %d, want one bucket apart", a, b)
+	}
+	if a, b := chooseBase(0, first), chooseBase(chooseBase(0, first), second); a != b {
+		t.Fatalf("a poster given the first's base counts from %d, want %d", b, a)
+	}
+}

@@ -60,7 +60,33 @@ const (
 	// maxUnits or moves a heavy channel elsewhere — and a dashboard that could
 	// not tell them apart would be back to counting channels.
 	ReasonOverBudget = "over_budget"
+
+	// ReasonAwaitingFirstRead is a channel with an hls-pull input before the
+	// first read of its playlists has been applied (ADR-0015, #1248): its
+	// segment duration may still be its source's to state, and its tracks are
+	// the declared ones and not yet those the cap selects. It is held out before anything weighs or digests it,
+	// because its digest would change at the read (config.ChannelConfig.Hash
+	// refuses to take one), and it is a rejection rather than a lifecycle of
+	// its own because "why isn't my channel running?" already has this
+	// surface, and /readyz already ignores it.
+	ReasonAwaitingFirstRead = "awaiting_first_read"
 )
+
+// awaitingFirstRead is the hold-out a channel with an hls-pull input earns
+// until the first read of it has been applied, or nil: its d may be unresolved
+// and its track set is not yet the one it will package
+// (config.ChannelConfig.AwaitingFirstRead). Both admission paths, Start's and
+// Reconcile's, ask it before they hash or weigh the channel.
+func awaitingFirstRead(chCfg config.ChannelConfig) *Rejection {
+	if !chCfg.AwaitingFirstRead() {
+		return nil
+	}
+	return &Rejection{
+		Reason: ReasonAwaitingFirstRead,
+		Detail: "it pulls an hls-pull input, and the first read of its playlists has not resolved its segment " +
+			"duration and its tracks yet",
+	}
+}
 
 // Rejection is why admission refused a channel.
 //

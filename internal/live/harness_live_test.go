@@ -163,6 +163,11 @@ type Harness struct {
 	// measured and one asserted.
 	cmafIngestPost bool
 
+	// hlsPull is a scenario whose inputs the node pulls (hls-pull, #1248): no
+	// feeder and no tap, since the node fetches from an origin the scenario
+	// started before it, and every port it binds is its own.
+	hlsPull bool
+
 	// redundancy is the hot/standby scenario, and it is the one shape that
 	// needs *two* encoders rather than one fanned out: one feed relayed to two
 	// ports returns the same PTS on both, so a switch would continue the anchor
@@ -639,6 +644,7 @@ func newHarnessFromBody(t *testing.T, template string, body []byte, choice feedC
 	// scenario adds on top (the anchored one adds the deterministic anchor and
 	// a declared format).
 	h.cmafIngestPost = strings.HasPrefix(template, "cmaf-ingest")
+	h.hlsPull = strings.HasPrefix(template, "hls-pull")
 	h.srtIdentity = template == "srt-identity"
 	h.redundancy = template == "redundancy"
 	// A generated arm names its door, because the three things the name-based
@@ -721,7 +727,7 @@ func newHarnessFromBody(t *testing.T, template string, body []byte, choice feedC
 			}
 		}
 		if template != "multicast" && !h.rtp && !h.srtListener && !h.srtCaller &&
-			!h.srtIdentity && !h.rtmpPublish && !h.cmafIngestPost {
+			!h.srtIdentity && !h.rtmpPublish && !h.cmafIngestPost && !h.hlsPull {
 			if err := h.startTaps(); err != nil {
 				if attempt == 3 {
 					t.Fatalf("PTS taps did not bind on attempt %d: %v", attempt, err)
@@ -745,7 +751,7 @@ func newHarnessFromBody(t *testing.T, template string, body []byte, choice feedC
 		// stronger readiness signal than the ~2 s an operator at a terminal
 		// would give it.
 		if !h.choice.coldStart && !h.srtListener && !h.srtIdentity && !h.rtmpPublish &&
-			!h.cmafIngestPost {
+			!h.cmafIngestPost && !h.hlsPull {
 			h.startFeed()
 			// The wait has a third exception, and it is the mirror of the
 			// second: an SRT *caller*-mode scenario's feeder is the listener,

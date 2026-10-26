@@ -34,9 +34,19 @@ package ingest
 // than that only makes the caller's threshold more generous than it needed to
 // be, which is the safe direction for a liveness rule to be wrong in.
 //
+// hls-pull is the second: it fetches a whole segment and hands its units over
+// at once, so a healthy pulled track is silent for one source segment between
+// fetches (#1248, whose missing-segment lane measured a fill that never ended
+// while this answered false). That segment is the source's EXTINF, not d, and
+// is longer than d whenever d is pinned below it or left to arrival-time's
+// 2 s default (#1285), so the bound is not d there: the first read carries the
+// EXTINF to the channel (config.ChannelConfig.SourceSegmentDuration), which
+// widens the threshold by k = ceil(EXTINF / d) segments per delivery. The
+// boolean stays the transport's fact; the span is the source's.
+//
 // An unimplemented transport answers false, which is the same answer every
 // transport this build reads before CMAF-Ingest gives. The loader refuses one
 // long before it reaches here.
 func SegmentGranular(transport string) bool {
-	return transport == TransportCMAFIngest
+	return transport == TransportCMAFIngest || transport == TransportHLSPull
 }

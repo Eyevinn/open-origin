@@ -30,6 +30,8 @@ type ManifestInput struct
 	Inits map[TrackID]InitRef
 	Events []TimelineEvent
 	PackagedThrough map[TrackID]int64
+	ResolvedThrough map[ConfigID]map[TrackID]int64
+	PresentationDelay time.Duration
 	RetainedFrom map[TrackID]int64
 	RetainedFromByConfig map[ConfigID]map[TrackID]int64
 	MeasuredPeak map[TrackID]int
@@ -66,6 +68,7 @@ type MediaUnit struct
 	RandomAccess bool
 	Discontinuity bool
 	SignalledDiscontinuity bool
+	Duration int64
 	ParamSets *ParamSets
 
 type Protocol string
@@ -254,9 +257,28 @@ type SegmentConcealed struct
 	func (SegmentConcealed) Type() EventType
 	func (SegmentConcealed) isTimelineEvent()
 
+type PDTOffsetChanged struct
+	ConfigID ConfigID `json:"configID"`
+	Track TrackID `json:"track"`
+	Position int64 `json:"position"`
+	Step time.Duration `json:"step"`
+	Changed time.Time `json:"changed"`
+	func (PDTOffsetChanged) At() time.Time
+	func (PDTOffsetChanged) Type() EventType
+	func (PDTOffsetChanged) isTimelineEvent()
+
+type PDTMissing struct
+	ConfigID ConfigID `json:"configID"`
+	Track TrackID `json:"track"`
+	Detected time.Time `json:"detected"`
+	func (PDTMissing) At() time.Time
+	func (PDTMissing) Type() EventType
+	func (PDTMissing) isTimelineEvent()
+
 type Timeline interface
 	OpenAppend(context.Context, WriteScope) (TimelineAppender, error)
 	PublishPackaged(WriteScope, TrackID, int64) error
+	PublishResolved(WriteScope, TrackID, int64) error
 	PublishBitrate(WriteScope, TrackID, int, int) error
 
 type TimelineAppender interface

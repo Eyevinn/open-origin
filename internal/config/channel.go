@@ -13,6 +13,7 @@ import (
 	"cuelang.org/go/cue/literal"
 	"cuelang.org/go/cue/token"
 
+	"github.com/Eyevinn/fluxpackr/internal/ingest"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -35,6 +36,22 @@ type ChannelConfig struct {
 	// empty. It survives into the snapshot rather than being consumed at load
 	// time so an operator reading /api/config can see where a value came from.
 	Template string `json:"template,omitempty"`
+
+	// FirstRead says the composition root has applied the first read of this
+	// channel's hls-pull inputs (ADR-0015, #1248): the source's segment
+	// duration where the document left it to the source, and the declared
+	// tracks the cap and the AUDIO groups leave out dropped from Inputs. It is
+	// never the document's: Load leaves it false, and a channel with an
+	// hls-pull input is held out of admission until it is true
+	// (AwaitingFirstRead).
+	FirstRead bool `json:"-"`
+
+	// SourceSegmentDuration is the source's segment duration the first read
+	// found (the EXTINF of its selected video renditions), set beside FirstRead
+	// and never the document's. It sizes the silence threshold of a source
+	// whose segments are longer than d: d/2 + 2·k·d with k = ceil(EXTINF / d)
+	// (ADR-0015, #1285). Zero on every channel without an hls-pull input.
+	SourceSegmentDuration Duration `json:"-"`
 
 	// HeartbeatInterval is the cadence the channel's source reports liveness at.
 	HeartbeatInterval Duration `json:"heartbeatInterval"`
@@ -226,6 +243,14 @@ type Address struct {
 
 	// Path is the CMAF-Ingest URL path prefix this input receives on (ING-14).
 	Path string `json:"path,omitempty"`
+
+	// URL, MaxBandwidth and AllowHosts are hls-pull's (ING-15, ADR-0015): the
+	// master playlist the node pulls, the cap on a video rendition's BANDWIDTH
+	// in b/s (0 is no cap), and the hosts besides the master's own that a
+	// playlist may send a request to.
+	URL          string   `json:"url,omitempty"`
+	MaxBandwidth int      `json:"maxBandwidth,omitempty"`
+	AllowHosts   []string `json:"allowHosts,omitempty"`
 }
 
 // SRT modes, as #Address.mode spells them. They are what checkRouting compares
@@ -287,6 +312,10 @@ type Track struct {
 	// discover them from.
 	Resolution string `json:"resolution,omitempty"`
 	Channels   int    `json:"channels,omitempty"`
+
+	// Rendition binds a track of an hls-pull input to the rendition whose URI
+	// contains it (ADR-0015). It is required there and refused anywhere else.
+	Rendition string `json:"rendition,omitempty"`
 }
 
 // Codecs lists the codecs a track may declare an expectation of, in schema order,
@@ -446,6 +475,16 @@ const AnchorArrivalTime = "arrival-time"
 // checkChannels refuses a channel that asked for it without one.
 const AnchorCMAFIngestTfdt = "cmaf-ingest-tfdt"
 
+// AnchorHLSProgramDateTime is the deterministic source of a pulled input
+// (ING-15, ADR-0015): a segment's position is its tfdt shifted by the playlist's
+// EXT-X-PROGRAM-DATE-TIME. checkChannels admits it only on a channel whose
+// inputs are all hls-pull, with a declared media format, as the inherited
+// timeline it shares with AnchorCMAFIngestTfdt needs.
+//
+// On it, segmentDuration may be left to the source: see
+// SegmentDurationUnresolved.
+const AnchorHLSProgramDateTime = "hls-program-date-time"
+
 // CarriageOutOfBand is PKG-1's encrypted/FairPlay/Safari path: avc1 and hvc1,
 // with the parameter sets in the avcC and hvcC of the sample entry and never
 // between the access units. It is the default, and it is the carriage every
@@ -474,17 +513,59 @@ const CarriageInband = "inband"
 // and refused — a channel that asked for TEMI and silently got arrival-time
 // anchoring would be a channel whose determinism claim is false.
 //
-// It is two now, and the second is the deterministic one: the metric ADR-0002
-// asks for exists to say which channels stop carrying the ±1-segment straddle
-// risk as the in-stream sources land, and cmaf-ingest-tfdt is the first of them
-// to land (ING-14). A channel is offered both by name when it asks for a third,
-// in this order, because it is the order the schema lists them in and an
-// operator reading the message is reading their own document's vocabulary.
+// It is three now, and the two after the fallback are deterministic: the metric
+// ADR-0002 asks for exists to say which channels stop carrying the ±1-segment
+// straddle risk as the in-stream sources land, and cmaf-ingest-tfdt (ING-14) and
+// hls-program-date-time (ING-15) are the first of them to land. A channel is
+// offered all three by name when it asks for another, in this order, because it
+// is the order the schema lists them in and an operator reading the message is
+// reading their own document's vocabulary.
 //
 // A slice rather than a constant, and it is deliberately not exported as a
 // membership test: the one caller is checkChannels, and a predicate here would
 // be a second place for "this build implements it" to be decided.
-var SupportedAnchorSources = []string{AnchorArrivalTime, AnchorCMAFIngestTfdt}
+var SupportedAnchorSources = []string{AnchorArrivalTime, AnchorCMAFIngestTfdt, AnchorHLSProgramDateTime}
+
+// SegmentDurationUnresolved reports whether this channel's d is still the
+// source's to state: the hls-program-date-time anchor with no segmentDuration
+// written, before the first playlist read (ADR-0015). The schema gives d no
+// default there, so it decodes as zero; a written zero is refused at load.
+//
+// The first read resolves it by loading the document again with one more layer,
+// channels.<id>.segmentDuration, which every load-time check reading d then runs
+// on. Until then those checks are skipped and Hash refuses the channel: its
+// digest would change at the read.
+func (c ChannelConfig) SegmentDurationUnresolved() bool {
+	return c.AnchorSource == AnchorHLSProgramDateTime && c.SegmentDuration == 0
+}
+
+// AwaitingFirstRead reports whether this channel has an hls-pull input whose
+// first read has not been applied yet. Until it has, the channel's d may be
+// unresolved and its track set is the declared one, not the selected one, so
+// admission holds it out before taking its digest (#1248, decision 1 and 2 of
+// the lead on that issue).
+func (c ChannelConfig) AwaitingFirstRead() bool {
+	if c.FirstRead {
+		return false
+	}
+	for _, input := range c.Inputs {
+		if input.Address.Transport == ingest.TransportHLSPull {
+			return true
+		}
+	}
+	return false
+}
+
+// CheckSelection is the loader's track-name rule run on a channel whose first
+// read has dropped the tracks its caps leave out: a standby left with part of
+// its actives' video set is refused by name, as Load refuses that shape written
+// by hand (#1248, B2 of its review).
+func (c ChannelConfig) CheckSelection(id string) error {
+	if fields := checkTrackNames(c, "channels."+id+"."); len(fields) > 0 {
+		return &Error{Fields: fields}
+	}
+	return nil
+}
 
 // InputNames lists a channel's inputs in a stable order, so a track set, a trace
 // and a log line all agree about which input comes first.
@@ -579,7 +660,8 @@ const DefaultHLSWindowSegments = 15
 // HLSWindow when set, otherwise DefaultHLSWindowSegments × SegmentDuration,
 // clamped to Window either way, since no manifest lists more than the node
 // keeps. The loader refuses an explicit value above Window, so the clamp only
-// ever shortens the default.
+// ever shortens the default. Unset on an unresolved d it is zero, which nothing
+// reads: the channel is not built before its first playlist read.
 func (c ChannelConfig) EffectiveHLSWindow() time.Duration {
 	hls := time.Duration(c.HLSWindow)
 	if hls <= 0 {
@@ -595,10 +677,25 @@ func (c ChannelConfig) EffectiveHLSWindow() time.Duration {
 func LiveFields() []string { return []string{"window", "hlsWindow", "periodPolicy"} }
 
 func (c ChannelConfig) hash(includeLive bool) string {
+	if c.SegmentDurationUnresolved() {
+		// ADR-0015: the source's d is written into the resolved configuration
+		// before the digest is taken. A digest of the unresolved channel would
+		// change at the first read, so taking one is a caller's defect.
+		panic("config: the digest of an hls-program-date-time channel was taken before its first " +
+			"playlist read resolved segmentDuration")
+	}
 	digest := sha256.New()
 	// A hash.Hash never fails a write; the results are discarded explicitly
 	// rather than silently.
 	_, _ = fmt.Fprintf(digest, "template=%s\n", c.Template)
+	// Folded only when set, so every channel without an hls-pull input keeps
+	// the hash it had before the first read existed.
+	if c.FirstRead {
+		_, _ = fmt.Fprintf(digest, "firstRead\n")
+	}
+	if c.SourceSegmentDuration != 0 {
+		_, _ = fmt.Fprintf(digest, "sourceSegmentDuration=%s\n", c.SourceSegmentDuration)
+	}
 	_, _ = fmt.Fprintf(digest, "heartbeatInterval=%s\n", c.HeartbeatInterval)
 	_, _ = fmt.Fprintf(digest, "segmentDuration=%s\n", c.SegmentDuration)
 	_, _ = fmt.Fprintf(digest, "chunkDuration=%s\n", c.ChunkDuration)
@@ -650,6 +747,12 @@ func (c ChannelConfig) hash(includeLive bool) string {
 			"  mode=%s latency=%s streamid=%q passphraseRef=%s app=%q streamKeyRef=%s republish=%s path=%q\n",
 			address.Mode, address.Latency, address.StreamID, secretRefLeaf(address.PassphraseRef),
 			address.App, secretRefLeaf(address.StreamKeyRef), address.Republish, address.Path)
+		// The hls-pull leaves (ING-15), folded only when set, so every other
+		// input keeps the hash it had before they existed.
+		if address.URL != "" || address.MaxBandwidth != 0 || len(address.AllowHosts) > 0 {
+			_, _ = fmt.Fprintf(digest, "  url=%q maxBandwidth=%d allowHosts=%q\n",
+				address.URL, address.MaxBandwidth, address.AllowHosts)
+		}
 		for _, track := range input.Tracks {
 			pid := "any"
 			if track.PID != nil {
@@ -659,6 +762,9 @@ func (c ChannelConfig) hash(includeLive bool) string {
 				"  track=%s kind=%s bandwidth=%d pid=%s codec=%s language=%s resolution=%s channels=%d\n",
 				track.Name, track.Kind, track.Bandwidth, pid, track.Codec, track.Language,
 				track.Resolution, track.Channels)
+			if track.Rendition != "" {
+				_, _ = fmt.Fprintf(digest, "    rendition=%q\n", track.Rendition)
+			}
 		}
 	}
 	return hex.EncodeToString(digest.Sum(nil))[:configHashLength]

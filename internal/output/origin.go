@@ -137,6 +137,12 @@ type ChannelTimeline interface {
 	// no entry is one nobody is claiming anything about.
 	PackagedThrough(channel api.ChannelID, configID api.ConfigID) map[api.TrackID]int64
 
+	// ResolvedThrough is one Configuration's resolved-through checkpoints: the
+	// newest position each track's backstop has ruled missing.
+	// Only an hls-program-date-time channel publishes them (#1343), and nil is
+	// every other channel's.
+	ResolvedThrough(channel api.ChannelID, configID api.ConfigID) map[api.TrackID]int64
+
 	// MeasuredBitrate is one Configuration's measured segment bitrates: the peak
 	// and the mean each track's segments have actually weighed, in bits per
 	// second. A track with no entry is one nobody has measured, and a renderer
@@ -194,6 +200,12 @@ type OriginOptions struct {
 	// sheet spans about 30 s, so a shorter image playlist would hold one or none.
 	HLSWindow func(api.ChannelID) time.Duration
 
+	// PresentationDelay resolves what an hls-program-date-time channel's
+	// SegmentTimeline document adds to its 2·d presentation delay: its
+	// Frontier's cap (api.ManifestInput.PresentationDelay, #1357). It is read
+	// on that anchor alone. Nil, or zero, leaves 2·d.
+	PresentationDelay func(api.ChannelID) time.Duration
+
 	// Slate resolves a channel's filler source: the generator a past filler
 	// span is regenerated with, and the chunk cadence it was packaged at
 	// (filler.go). Nil, or a nil generator, means this node regenerates
@@ -230,6 +242,7 @@ type Origin struct {
 	clk      timing.Scheduler
 	window   func(api.ChannelID) time.Duration
 	hls      func(api.ChannelID) time.Duration
+	delay    func(api.ChannelID) time.Duration
 	slate    func(api.ChannelID) SlateSource
 	logger   *slog.Logger
 	metrics  *monitor.Metrics
@@ -290,6 +303,7 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 		clk:        o.Clock,
 		window:     o.Window,
 		hls:        o.HLSWindow,
+		delay:      o.PresentationDelay,
 		slate:      o.Slate,
 		logger:     logger,
 		metrics:    o.Metrics,
@@ -773,6 +787,29 @@ func (o *Origin) projectedInput(
 	}
 
 	measuredPeak, measuredAverage := o.timeline.MeasuredBitrate(channel, lock.ConfigID)
+	packaged := o.timeline.PackagedThrough(channel, lock.ConfigID)
+	var resolved map[api.ConfigID]map[api.TrackID]int64
+	var delay time.Duration
+	if ruled := o.timeline.ResolvedThrough(channel, lock.ConfigID); ruled != nil {
+		// An hls-program-date-time channel's, the one anchor that publishes
+		// what its backstop ruled (#1343). Its positions are ruled on the
+		// origin's live edge, which runs behind this instant by a lag that
+		// varies, so the window is counted back from what is closed rather
+		// than from now: a bottom on now would take the lag out of the window
+		// and break RFC 8216's 3·T on a channel at timing.MinimumWindow.
+		// What is closed only moves forward, so neither end retracts.
+		resolved = map[api.ConfigID]map[api.TrackID]int64{lock.ConfigID: ruled}
+		from = closedFrom(lock.Grid, packaged, ruled, now).Add(-o.listedFor(channel, protocol, track, window))
+		if protocol == api.ProtocolDASH {
+			// $Number$ addresses positions off the client's wall clock,
+			// which no document can bound by what is closed; a SegmentTimeline
+			// lists only that (#1343, the user's 2026-10-25).
+			protocol = protocolDASHTimeline
+		}
+		if o.delay != nil {
+			delay = o.delay(channel)
+		}
+	}
 
 	in := api.ManifestInput{
 		Grid:  lock.Grid,
@@ -782,7 +819,11 @@ func (o *Origin) projectedInput(
 		// namespace, so a watermark from the Configuration before this one names
 		// positions on a grid this document does not describe.
 		Events:          events,
-		PackagedThrough: o.timeline.PackagedThrough(channel, lock.ConfigID),
+		PackagedThrough: packaged,
+		ResolvedThrough: resolved,
+		// The SegmentTimeline document's delay past 2·d on this anchor alone
+		// (#1357); zero on every other.
+		PresentationDelay: delay,
 		// And the measurement for the same Configuration, for a third reason of
 		// the same kind: a peak measured on the previous ladder describes tracks
 		// the current one may not even have, and a re-encode is exactly when the
@@ -794,6 +835,27 @@ func (o *Origin) projectedInput(
 		NowMS:           nowMS,
 	}
 	return in, lock, nil
+}
+
+// closedFrom is the instant after the newest position any track has closed,
+// produced or ruled missing, and never after now: where an
+// hls-program-date-time channel's window is counted back from (#1343).
+func closedFrom(grid api.GridConfig, packaged, ruled map[api.TrackID]int64, now time.Time) time.Time {
+	newest := int64(math.MinInt64)
+	for _, through := range packaged {
+		newest = max(newest, through)
+	}
+	for _, through := range ruled {
+		newest = max(newest, through)
+	}
+	if newest == math.MinInt64 {
+		return now
+	}
+	closed := timing.InstantOfSegment(grid, newest+1)
+	if closed.After(now) {
+		return now
+	}
+	return closed
 }
 
 // retainedByConfig is the store's retention floor for each Configuration a

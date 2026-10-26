@@ -404,12 +404,10 @@ func (c *Channel) State() State {
 	defer c.mu.Unlock()
 
 	state := State{
-		ID:          c.id,
-		Lifecycle:   c.lifecycle,
-		Reason:      c.reason,
-		Restarts:    c.restartCount,
-		ConfigHash:  c.cfg.Hash(),
-		RestartHash: c.cfg.RestartHash(),
+		ID:        c.id,
+		Lifecycle: c.lifecycle,
+		Reason:    c.reason,
+		Restarts:  c.restartCount,
 		// Weighed from the channel's own configuration, beside the two hashes
 		// and for the same reason they are: this is what the channel is running,
 		// not what the hub's current snapshot says it should be.
@@ -418,6 +416,12 @@ func (c *Channel) State() State {
 		Since:         c.since,
 		LastHeartbeat: c.lastHeartbeat,
 		Inputs:        c.inputs,
+	}
+	// A channel awaiting its first read has no digest yet
+	// (ReasonAwaitingFirstRead), so it reports none rather than one that would
+	// change at the read.
+	if !c.cfg.AwaitingFirstRead() {
+		state.ConfigHash, state.RestartHash = c.cfg.Hash(), c.cfg.RestartHash()
 	}
 	if !c.lastHeartbeat.IsZero() {
 		state.HeartbeatAge = c.clk.Since(c.lastHeartbeat)

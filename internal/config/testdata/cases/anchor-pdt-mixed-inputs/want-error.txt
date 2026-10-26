@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.anchorSource: "hls-program-date-time" places each segment by its playlist's EXT-X-PROGRAM-DATE-TIME, which only an "hls-pull" input reads, so every input of this channel must be one and there must be at least one; make every input "hls-pull", or use "arrival-time"

@@ -83,6 +83,7 @@ func TestAWedgedPublisherIsEndedByTheDoorsIdleDeadline(t *testing.T) {
 	}
 
 	waitForERTMPRefusal(t, rig, TransportERTMP+"/"+RefusedIdle)
+	waitForLogLine(t, capture, "reaped a publisher that delivered nothing")
 
 	// Logged distinguishably: a reaped publisher is neither a client that hung
 	// up nor one refused for a fault of its own, and an operator reading this

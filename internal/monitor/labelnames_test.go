@@ -29,6 +29,7 @@ var allowedLabelNames = []string{
 	"kind",      // manifest, init or media (MON-2)
 	"lifecycle", // a channel's lifecycle state
 	"listener",  // a TLS listener by its configured name (MON-8, NS NFR-6)
+	"object",    // what an hls-pull request fetched: playlist or segment (ADR-0015)
 	"outcome",   // how a manifest hold or a format adoption ended
 	"protocol",  // DASH or HLS
 	"reason",    // a closed vocabulary of refusal and failure reasons

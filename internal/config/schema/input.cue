@@ -53,14 +53,12 @@ package schema
 // datagram is a decision made on adversarial input (ING-12), and the operator
 // already knows which one they configured.
 //
-// **Every transport here has a reader in this build.** SRT, Enhanced RTMP and
-// CMAF-Ingest were declarable before theirs existed and were refused at load, by
-// name, until each registered one — the same rule the anchor-source hierarchy
-// has followed since M1, and what made those tasks Go-only. All five register a
-// constructor now (each transport's own file in internal/ingest), so
-// checkTransports refuses none of them; it is still the rule a transport added
-// to this disjunction before its reader lands is held to, and its refusal names
-// the transports that do work.
+// **Every transport here has a reader in this build.** SRT, Enhanced RTMP,
+// CMAF-Ingest and hls-pull were declarable before theirs existed and were
+// refused at load, by name, until each registered one — the same rule the
+// anchor-source hierarchy has followed since M1, and what made those tasks
+// Go-only. All six register a constructor now (each transport's own file in
+// internal/ingest); hls-pull's is #1248's.
 #Address: {
 	// A transport-stream feed over plain UDP or RTP, unicast or multicast
 	// (ING-1, ING-2, ING-3). These two share every field, which is why they
@@ -239,6 +237,30 @@ package schema
 	// fragment to it — which is also why two inputs whose paths are prefixes of
 	// one another is a load-time refusal rather than a race.
 	path: string
+} | {
+	// HLS pull (ING-15, ADR-0015): the one input the node pulls rather than is
+	// pushed. It reads an origin's master playlist, binds each declared track to
+	// a rendition by its own rendition field (#Track), and fetches the media
+	// playlists and CMAF segments behind them.
+	transport: "hls-pull"
+
+	// url is the master playlist, as an absolute http or https URL with no
+	// user or password in it; the loader refuses any other (checkPull).
+	url: string
+
+	// maxBandwidth caps the video renditions pulled, in b/s against each
+	// rendition's BANDWIDTH: a declared video track whose rendition is over it
+	// is not pulled. Unset, every declared track is, and the ladder's disk cost
+	// is segdirQuota's to bound.
+	maxBandwidth?: int & >0
+
+	// allowHosts are the hosts besides the master playlist's own that a
+	// playlist may send a request to, each matched on the master's scheme at any
+	// port. A request or a redirect hop to any other host is refused. Each entry
+	// is a bare host name, or an IPv6 literal in brackets ("[::1]") matched
+	// against the URL's host without them: the loader refuses one with a scheme,
+	// a port, a path or a wildcard, and an unbracketed IPv6 literal (checkPull).
+	allowHosts?: [...string]
 }
 
 #Track: {
@@ -313,4 +335,11 @@ package schema
 	// rather than a longer one (GEN-3), so it is a committed asset and a case in
 	// internal/slate rather than a wider bound here.
 	channels?: int & >=1 & <=2
+
+	// rendition binds a track of an hls-pull input to the rendition whose URI
+	// contains this substring (ADR-0015). The loader requires it there and
+	// refuses it on any other transport, which binds its tracks otherwise. A
+	// substring that matches no rendition, or two, is refused at the first
+	// playlist read.
+	rendition?: string & !=""
 }

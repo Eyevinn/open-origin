@@ -33,7 +33,7 @@ fluxpackr treats all contribution input as hostile and is operated as an always-
 - **Configuration** (`configID`): the packaging identity of a channel — framerate, GOP/segment duration, track set, codec, init — and the per-config grid it defines. A new Configuration begins on any change that cannot be absorbed inband (framerate/duration, track add/remove, init-requiring codec change). `configID` is the versioned storage namespace. See `CONTEXT.md`, `docs/adr/0004`.
 - **Interval** (`intervalID`): a contiguous span under one Configuration held together by a single timing anchor and at-rest key; a new interval begins on a timestamp discontinuity (encoder restart), a Configuration change, or an at-rest key rotation. Carries start/stop times; timeline metadata, not part of the storage key (ADR-0004/0005).
 - **Filler span**: a span of a channel served by the slate generator rather than by an ingest — typically the outage between two Intervals of one Configuration, but **not only that**: a span also **precedes the first Interval** of a channel that opened before its first ingest (GEN-5), and an outage that outlives the Configuration it began under is recorded as **one span per Configuration**, because a span carries the `configID` it is regenerable from (GEN-8). A span is open while **any** declared track is filled, so it covers partial loss (`DEGRADED`) as well as whole loss (`FILLER`) — materialised as slate (hi264/hi265/hiav1 + silent AAC) on the continuous grid in live, elided when harvested to VOD. Distinct from a sub-segment glitch (concealed in-segment, GEN-8): a concealed position holds real media and is archived, a filler span holds none and is regenerated from the Configuration (ARC-2).
-- **AnchorSource**: how an Interval's timing anchor is derived — `CMAFIngestTfdt | Temi | SmpteTimecode(+refDate) | CoordinatedExternal | ArrivalTime`. Deterministic sources give byte-identical multi-node output; `ArrivalTime` does not (ADR-0002).
+- **AnchorSource**: how an Interval's timing anchor is derived — `CMAFIngestTfdt | HlsProgramDateTime | Temi | SmpteTimecode(+refDate) | CoordinatedExternal | ArrivalTime`. Deterministic sources give byte-identical multi-node output; `ArrivalTime` does not (ADR-0002).
 
 ---
 
@@ -57,6 +57,7 @@ fluxpackr treats all contribution input as hostile and is operated as an always-
 | ING-12 | P0 | **Hostile-input hardening**: all ingest/demux paths treat input as adversarial — bounded allocations on every length field (PMT `section_length`, PES lengths, descriptor loops), guard against CC-counter bombs / PID floods / PES-length lies; per-source packet/connection rate limits; SRT `streamid` and RTP/multicast source validation. A malformed packet MUST NOT panic the process (per-channel recover boundary, NFR-4) and MUST NOT amplify memory. CI fuzzes PMT/PES/RTP/SRT/eRTMP depacketizers (continuous, native Go fuzzing). | new |
 | ING-13 | P1 | **Input redundancy**: a channel MAY bind ≥2 sources (hot/standby or hot/hot) for one piece of content with automatic failover on loss/degradation, no segment-grid disruption. SMPTE 2022-7 seamless hitless merge (ING-7) is the preferred hot/hot mode; hot/standby uses the input-loss detector (GEN-7). | new |
 | ING-14 | P1 | **DASH-IF CMAF-Ingest** source (Interface 1: POST of fragmented CMAF): accept an already-segmented, already-timelined feed. The encoder owns the timeline, so `tfdt` is inherited verbatim → a **deterministic (Tier-1) timing anchor** with no framerate estimation and no IDR-alignment work; the cleanest path to byte-identical multi-node (ADR-0002). All boxes bounds-checked as hostile input (ING-12). | new (DASH-IF Live Media Ingest) |
+| ING-15 | P1 | **HLS pull** (`hls-pull`): the node fetches an origin's HLS media playlists and CMAF segments (RFC 8216) on the input's behalf, the one input it pulls rather than is pushed. It binds each declared track to a rendition by URI substring, and takes every declared video track whose rendition is at or under an optional `maxBandwidth` and every declared audio track in their `AUDIO` group, and feeds the decode path the CMAF-Ingest door uses (ING-14). Requests go only to the master playlist's host or a host in `allowHosts`. On the `hls-program-date-time` anchor a segment's position is its `tfdt` shifted by the playlist's `EXT-X-PROGRAM-DATE-TIME`, a **deterministic (Tier-1) timing anchor** (ADR-0002, ADR-0015). Playlists and segments are hostile input (ING-12). | Eyevinn/hls-m3u8 v0.6.5; Eyevinn/mp4ff v0.59.0 |
 
 #### Where the build departs from an ING row
 
@@ -65,7 +66,10 @@ else. None of them is a defect: each is a design choice or a library fact the
 row does not reflect, and until #291 each was recorded only in code comments and
 in `docs/internal/`, which records deviations and does not legislate them. A
 note says what the row says, what is built, and where that is decided. The row
-itself is left as written.
+itself is left as written. The ING-15 note is of another kind: that row is built
+(the input and its first read, #1248; the per-segment PDT placement and its
+refusals, #1249 as #1314 made it stateless), and its note says what the row's
+design decided that the row does not say, and where.
 
 **ING-3.** The row names go-reuseport for SO_REUSEPORT. The build sets
 SO_REUSEADDR and SO_REUSEPORT itself, with two `setsockopt` calls through
@@ -161,7 +165,32 @@ multiple of the segment duration (`off-grid`) or whose first sample is not a
 sync sample (`not-sync-start`), because on that path nothing downstream checks
 either. Decided in the `anchorSource` default
 (`internal/config/schema/channel.cue`) and in the header of
-`internal/ingest/cmafingest.go`.
+`internal/ingest/cmafingest.go`. ADR-0002's 2026-10-23 addendum adds a second
+condition on byte identity, a track whose sample step is not constant in its own
+timescale; it is documented and not fixed.
+
+**ING-15.** The row has a pulled input on a deterministic anchor. Its design
+(ADR-0015) adds what the row does not say. The `hls-program-date-time` anchor
+is valid only on a channel whose inputs are all `hls-pull` (PRD F5), and it
+requires a declared media format, as `cmaf-ingest-tfdt` does; an `hls-pull`
+input is refused under `cmaf-ingest-tfdt` and admitted under `arrival-time`,
+which gives up determinism (#1247). On that anchor the source sets the segment
+length: `segmentDuration` defaults to the source's, read at the first playlist
+read and written into the resolved configuration before the digest is taken, and
+a declared value that does not divide it is refused then (PRD F6a, the "Known
+constraint"; #1246). Media follows PDT and nothing re-anchors; each segment is
+placed by its own PDT, with no offset carried between segments, and a PDT off
+the grid and a missing PDT are refused (PRD F6–F8, #1314). `allowHosts` reaches every
+request and every redirect hop (#1246). The live edge is joined at the newest
+listed segment, and reloads follow the bridge's pacing, not RFC 8216's whole
+target duration (PRD F9, #1265). Idle is per track, bounded at three target
+durations, and the input is lost only when every track is idle (#1246, #1271).
+`hls-pull` carries no programme data, so it gives no now/next (#1246). Not in
+scope: DASH pull, `EXT-X-KEY`, LL-HLS parts, the source's I-frame playlists, and
+ING-13 failover across two `hls-pull` inputs (PRD, Out of Scope), so a channel
+takes at most one (user, 2026-10-26, #1379). Decided in
+ADR-0015 and ADR-0002's 2026-10-21 addendum, from PRD `hls-cmaf-bridge` (epic
+#1242), its Constraints and F4–F11, and the decisions on #1246 and #1247.
 
 ### Demux & Elementary Streams (DEMUX)
 

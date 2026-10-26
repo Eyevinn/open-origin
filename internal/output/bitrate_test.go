@@ -25,7 +25,7 @@ import (
 // the first place.
 
 // recordingCheckpoints is a hand-written api.Timeline that keeps every checkpoint
-// call. It records both verbs on purpose even though these tests only assert
+// call. It records every verb on purpose even though these tests only assert
 // about one: a double that answered for the interface partially would stop being
 // a compile-time check on the seam.
 //
@@ -36,6 +36,7 @@ type recordingCheckpoints struct {
 	api.Timeline
 
 	watermarks []watermarkCall
+	resolved   []watermarkCall
 	bitrates   []bitrateCall
 }
 
@@ -52,6 +53,11 @@ type bitrateCall struct {
 
 func (c *recordingCheckpoints) PublishPackaged(_ api.WriteScope, track api.TrackID, through int64) error {
 	c.watermarks = append(c.watermarks, watermarkCall{track: track, through: through})
+	return nil
+}
+
+func (c *recordingCheckpoints) PublishResolved(_ api.WriteScope, track api.TrackID, through int64) error {
+	c.resolved = append(c.resolved, watermarkCall{track: track, through: through})
 	return nil
 }
 

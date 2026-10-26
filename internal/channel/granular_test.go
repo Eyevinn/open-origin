@@ -92,7 +92,7 @@ func TestASegmentGranularDeliveryMayPutOneTrackAWholeSegmentAhead(t *testing.T) 
 				{id: "v1", kind: kindOf("video"), timescale: timing.VideoTimescale},
 				{id: "a1", kind: kindOf("audio"), timescale: timing.AudioTimescale},
 			}
-			p := newPresence(report, tracks, nil, nil, clock.Now(), shape.granular)
+			p := newPresence(report, tracks, nil, nil, clock.Now(), shape.granular, 0, 0)
 
 			// Both tracks on position 1, which is the pair in step.
 			p.saw("v1", 1, clock.Now())
@@ -122,11 +122,11 @@ func TestASegmentGranularDeliveryMayPutOneTrackAWholeSegmentAhead(t *testing.T) 
 func TestTheSilenceThresholdOnlyWidensForASegmentGranularInput(t *testing.T) {
 	const segment, poll = 2 * time.Second, time.Second
 
-	if got, want := starvationThreshold(segment, poll, false), time.Second; got != want {
+	if got, want := starvationThreshold(segment, poll, false, 0), time.Second; got != want {
 		t.Errorf("an access-unit producer's silence threshold is %s, want %s — "+
 			"d minus the poll interval, unchanged", got, want)
 	}
-	if got, want := starvationThreshold(segment, poll, true), 5*time.Second; got != want {
+	if got, want := starvationThreshold(segment, poll, true, 0), 5*time.Second; got != want {
 		t.Errorf("a segment-granular producer's silence threshold is %s, want %s — "+
 			"missingLag deliveries on top of the same compensation", got, want)
 	}

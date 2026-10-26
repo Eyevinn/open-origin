@@ -16,6 +16,8 @@ import (
 	"time"
 
 	srt "github.com/datarhei/gosrt"
+	"github.com/datarhei/gosrt/circular"
+	"github.com/datarhei/gosrt/packet"
 
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -322,12 +324,11 @@ func ParseStreamID(raw string) (SRTRoute, error) { return parseStreamID(raw) }
 // onto a length packets() already refuses.
 //
 // That hazard is different in kind here, so the trick is not what protects. SRT
-// delivers **messages**: one Read returns one whole message, and a message
-// longer than the buffer is an error rather than a silent prefix. So the buffer
-// is srt.MAX_PAYLOAD_SIZE — the largest message the protocol can carry at the
-// maximum MSS, measured at 1456 bytes by the floor test — and a payload that
-// does not fit is a fact about the peer's configuration rather than a stream
-// that resumes mid-packet.
+// delivers **messages**: one ReadPacket returns one whole message, and the
+// buffer is srt.MAX_PAYLOAD_SIZE — the largest message the protocol can carry
+// at the maximum MSS, measured at 1456 bytes by the floor test — so no message
+// the library can hand over is cut, and there is no stream that resumes
+// mid-packet.
 type srtReader struct {
 	conn srtConn
 
@@ -360,13 +361,23 @@ type srtReader struct {
 	// loop's own goroutine and published once a window.
 	rate rateMeter
 
-	// stats and dropped are TLPKTDROP's accounting. The protocol's receiver
-	// gives up on a packet it can no longer deliver in time and counts it; that
-	// is a gap at the demux edge and never a stall, so it is read after every
-	// message and the delta reported. The counter is held across reads because
-	// the library's is cumulative and the series is a delta.
-	stats   srt.Statistics
-	dropped uint64
+	// next and seen are TLPKTDROP's accounting: the sequence number the next
+	// message should carry, once one has been read. The protocol's receiver
+	// gives up on a packet it can no longer deliver in time and delivers the
+	// one after it; that is a gap at the demux edge and never a stall, so the
+	// skip in sequence numbers is reported as it is read. Not the library's
+	// PktRecvDrop: gosrt v0.11.0 counts there every retransmission that
+	// arrives after its packet was received, acknowledged or delivered — a
+	// duplicate, or a late copy of a hole TSBPD already skipped — and counts
+	// the skipped hole itself nowhere (congestion/live/receive.go), so it
+	// counts copies that arrived rather than packets that did not (#1352).
+	//
+	// One hole is outside this count: one ahead of a connection's first
+	// delivered packet, since the reader seeds next from that packet. The
+	// initial sequence number the handshake agreed would close it, and gosrt
+	// v0.11.0 keeps it private (#1359 asks for it).
+	next circular.Number
+	seen bool
 
 	// header and read are the door's payload deadlines: how long the first
 	// message may take to arrive, and each one after it (#285). They are this
@@ -401,7 +412,7 @@ func (r *srtReader) bound() (time.Duration, string) {
 // the reader needs from a connection, and it is what lets a test drive a
 // TLPKTDROP gap, which loopback cannot be made to produce on demand.
 type srtConn interface {
-	Read(p []byte) (int, error)
+	ReadPacket() (packet.Packet, error)
 	Stats(s *srt.Statistics)
 	Close() error
 }
@@ -428,7 +439,7 @@ func (r *srtReader) ReadDatagram(ctx context.Context) ([]byte, time.Time, error)
 			r.deadline.Reset(bound)
 		}
 	}
-	read, err := r.conn.Read(r.buffer)
+	p, err := r.conn.ReadPacket()
 	if r.deadline != nil {
 		r.deadline.Stop()
 	}
@@ -448,6 +459,9 @@ func (r *srtReader) ReadDatagram(ctx context.Context) ([]byte, time.Time, error)
 	}
 	r.started = true
 	arrival := r.clock.Now()
+	read := copy(r.buffer, p.Data())
+	sequence := p.Header().PacketSequenceNumber
+	p.Decommission()
 
 	// The byte bound, before the demux and before the meter, because that is
 	// where ING-12 states it: the cost this bound protects is the parser's, so
@@ -464,12 +478,15 @@ func (r *srtReader) ReadDatagram(ctx context.Context) ([]byte, time.Time, error)
 	if bits, packets, ready := r.rate.observe(read, arrival); ready {
 		r.report.IngestRate(r.input, bits, packets, arrival)
 	}
-	r.countDrops()
+	r.countDrops(sequence)
 	return r.buffer[:read], arrival, nil
 }
 
-// countDrops reports what TSBPD gave up on since the last message, as a gap on
-// the ingest-demux edge.
+// countDrops reports what TSBPD gave up on before this message, as a gap on
+// the ingest-demux edge: the sequence numbers between the one expected and the
+// one that arrived. The library hands messages over in order and ends the read
+// on one behind the expected (ReadPacket), so the gap is only ever forward. A
+// hole before the first delivered packet is not counted (srtReader.next).
 //
 // It is a counted gap and never a stall, which is the whole of this transport's
 // loss story below the branch: the receiver decided a packet could no longer be
@@ -477,17 +494,11 @@ func (r *srtReader) ReadDatagram(ctx context.Context) ([]byte, time.Time, error)
 // returns to reading. The count is the protocol's own, so it is a measurement
 // rather than an inference — unlike plain UDP, where the same series is close to
 // blind to the wire (fluxpackr_dropped_units_total's own description says so).
-func (r *srtReader) countDrops() {
-	r.conn.Stats(&r.stats)
-	total := r.stats.Accumulated.PktRecvDrop
-	if total <= r.dropped {
-		// Cumulative and monotonic, so equal is the ordinary case and smaller
-		// can only be a counter that was reset. Neither is a gap to report.
-		r.dropped = total
-		return
+func (r *srtReader) countDrops(sequence circular.Number) {
+	if r.seen && sequence.Gt(r.next) {
+		r.report.Dropped(r.edge, int(r.next.Distance(sequence)))
 	}
-	r.report.Dropped(r.edge, int(total-r.dropped))
-	r.dropped = total
+	r.next, r.seen = sequence.Inc(), true
 }
 
 // Depth is zero because this reader holds nothing back, and FR-6 makes the zero

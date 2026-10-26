@@ -522,9 +522,9 @@ package schema
 //	                   nothing about whether the input is delivering.
 //	sourceIdleTimeout  the gap between two *fragments* of one track, wherever
 //	                   it falls — inside an open POST or between two of them.
-//	                   This is the one that reports an input gone, and it is
-//	                   what an operator reaching for readTimeout on this door
-//	                   actually wanted.
+//	                   This is the one that reports an input gone, once every
+//	                   track is past it, and it is what an operator reaching
+//	                   for readTimeout on this door actually wanted.
 #CMAFIngestListener: {
 	#IngestDoor
 
@@ -532,9 +532,12 @@ package schema
 	// cuts a healthy chunked POST on a timer (#237, #286).
 	readTimeout: #Duration | *"0s"
 
-	// sourceIdleTimeout is how long a bound input may deliver nothing before
-	// this door reports it gone. "0s" leaves the door with no clock of its own,
-	// and the channel's filler.lossTimeout is then the only one.
+	// sourceIdleTimeout is how long a track of a bound input may deliver
+	// nothing before this door counts it idle; the input is reported gone when
+	// every track is, and one idle track under a live one is left to the
+	// channel's filler.lossTimeout alone (#1271). "0s" leaves the door with no
+	// clock of its own, and the channel's filler.lossTimeout is then the only
+	// one.
 	//
 	// It bounds the gap between *complete fragments*, per track, which is what
 	// makes it the one clock both POST shapes are under: a chunked encoder goes

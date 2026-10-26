@@ -38,7 +38,7 @@ Placing a **new** paragraph is the same map read backwards, and § 3 is that rul
 | [`architecture.md`](architecture.md) | What does the code actually do today, in 4+1 views, at a commit it names? |
 | [`landscape.md`](landscape.md) | Why build this rather than wrap Shaka, GPAC, ffmpeg or GStreamer, and which external library does what? |
 
-### ADRs — 14 files
+### ADRs — 15 files
 
 Each answers "what was decided, between which alternatives, and what does it commit us to".
 
@@ -58,6 +58,7 @@ Each answers "what was decided, between which alternatives, and what does it com
 | [`adr/0012`](adr/0012-missing-data-and-multi-input.md) | Missing data: don't serve, signal, track — and multi-input ABR |
 | [`adr/0013`](adr/0013-deployment-topology-node-roles.md) | Deployment topology: node roles, co-location boundary, channel sharding |
 | [`adr/0014`](adr/0014-av1-support.md) | AV1 support: `av01` packaging, inband sequence headers, hiav1 slate — *decided, and not built in M3* |
+| [`adr/0015`](adr/0015-pull-ingest.md) | Pull ingest: `hls-pull`, the outbound-request policy (`allowHosts`) and the `hls-program-date-time` anchor — *decided; the input and the first read are built (#1248), the per-segment PDT offset and its refusals are #1249's* |
 
 ### Records — `internal/`
 

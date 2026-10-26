@@ -153,6 +153,12 @@ const (
 	// allowSources does not name (#826): the door's refusal, which belongs to
 	// no track and is no demux fault. The string is the doors'.
 	EdgeTSIngest Edge = ingest.TSIngestEdge
+
+	// EdgeHLSPull is what an hls-pull input decoded and never offered: a
+	// segment that completed after its position's deadline, and what a closing
+	// session still held (#1248). A segment never fetched has no units and is
+	// not counted here. The string is the transport's.
+	EdgeHLSPull Edge = ingest.HLSPullEdge
 )
 
 // AllEdges lists the edges in a stable order, so every edge gets a series whether
@@ -161,7 +167,7 @@ const (
 func AllEdges() []Edge {
 	return []Edge{
 		EdgeIngestDemux, EdgeDemuxTrunk, EdgeTimingReanchor,
-		EdgeTiming, EdgeSink, EdgePackager, EdgeCMAFIngest, EdgeERTMPIngest, EdgeTSIngest,
+		EdgeTiming, EdgeSink, EdgePackager, EdgeCMAFIngest, EdgeERTMPIngest, EdgeTSIngest, EdgeHLSPull,
 	}
 }
 
@@ -173,6 +179,7 @@ func AllEdges() []Edge {
 func StageEdges() []Edge {
 	return []Edge{
 		EdgeTimingReanchor, EdgeTiming, EdgeSink, EdgePackager, EdgeCMAFIngest, EdgeERTMPIngest, EdgeTSIngest,
+		EdgeHLSPull,
 	}
 }
 
@@ -344,6 +351,11 @@ type Reporter interface {
 	// a rejection (#272). reason is internal/ingest's closed vocabulary over
 	// the protocol's reject codes (MON-12), never the peer's own string.
 	DialRejected(input, reason string)
+
+	// FetchFailed reports one request an hls-pull input made that the origin
+	// did not serve (ADR-0015). object and reason are internal/ingest's closed
+	// vocabularies (MON-12).
+	FetchFailed(input, object, reason string)
 
 	// SRTLatency reports the TSBPD delay one SRT input's connection negotiated,
 	// once per connection (#272). It is the larger of the two ends' values, so
@@ -574,6 +586,10 @@ type channelHealth struct {
 	dialRejections map[string]map[string]int64
 	srtLatency     map[string]time.Duration
 
+	// fetchFailures is per input, then per object and reason, absent until the
+	// input's first failed request (FetchFailed, #1248).
+	fetchFailures map[string]map[fetchFailure]int64
+
 	// A format change is detected by one input's demux session on one track.
 	// Keeping that scope identifies which independently encoded ladder leg moved.
 	formatChanges map[api.TrackID]int64
@@ -688,6 +704,7 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 			inputActive:    map[string]bool{},
 			ingestRate:     map[string]InputRate{},
 			dialRejections: map[string]map[string]int64{},
+			fetchFailures:  map[string]map[fetchFailure]int64{},
 			srtLatency:     map[string]time.Duration{},
 			reordered:      map[string]int64{},
 			dtsRecurrences: map[string]map[api.TrackID]int64{},
@@ -762,6 +779,7 @@ func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string, t
 		retain(c.inputActive, inputs)
 		retain(c.ingestRate, inputs)
 		retain(c.dialRejections, inputs)
+		retain(c.fetchFailures, inputs)
 		retain(c.srtLatency, inputs)
 		retain(c.dtsRecurrences, inputs)
 		for _, byTrack := range c.dtsRecurrences {
@@ -961,6 +979,19 @@ func (r channelReporter) DialRejected(input, reason string) {
 			c.dialRejections[input] = map[string]int64{}
 		}
 		c.dialRejections[input][reason]++
+	})
+}
+
+// fetchFailure is one series of fluxpackr_pull_fetch_failures_total under its
+// input: the object and the reason.
+type fetchFailure struct{ object, reason string }
+
+func (r channelReporter) FetchFailed(input, object, reason string) {
+	r.edit(func(c *channelHealth) {
+		if c.fetchFailures[input] == nil {
+			c.fetchFailures[input] = map[fetchFailure]int64{}
+		}
+		c.fetchFailures[input][fetchFailure{object, reason}]++
 	})
 }
 

@@ -2,6 +2,7 @@ package live
 
 import (
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -50,11 +51,12 @@ const (
 
 // calibrationTransports is what the close-out prices, control first: the
 // transport `weightInputUDP = 1` names, then the three doors m3-contribution
-// landed and left owed (ING-4, ING-5, ING-14).
+// landed and left owed (ING-4, ING-5, ING-14), then hls-pull (#1283), which has
+// no door: the node dials out.
 //
 // "ertmp" and not "rtmp": these are #Address.transport spellings, and the
 // document is generated from them.
-var calibrationTransports = []string{"udp", "srt", "ertmp", "cmaf-ingest"}
+var calibrationTransports = []string{"udp", "srt", "ertmp", "cmaf-ingest", "hls-pull"}
 
 // calibrationNode is everything the generated calibration document is a
 // function of.
@@ -66,11 +68,16 @@ type calibrationNode struct {
 	Control, Public int
 
 	// Door is the port of the one node-level listener this transport needs, and
-	// it is zero for udp — the only one of the four whose inputs each own a
-	// socket. The three contribution transports share one door and route on
-	// what the connection presents, which is why twenty channels here is one
-	// bound port and not twenty.
+	// it is zero for udp — the only one of the five whose inputs each own a
+	// socket — and for hls-pull, which dials out. The three contribution
+	// transports share one door and route on what the connection presents,
+	// which is why twenty channels here is one bound port and not twenty.
 	Door int
+
+	// MasterURL is the HLS origin's master playlist, for the hls-pull arm alone.
+	// One origin serves every channel: it sits outside the measured node, as the
+	// TS arms' one ffmpeg does.
+	MasterURL string
 
 	// SegDir is where the harness writes the credential files the rendered
 	// document points at: the SRT door's passphrase and, per channel, the eRTMP
@@ -130,7 +137,7 @@ func calibrationThumbnailsWindow() string {
 // The CMAF-Ingest arm's are the fixture's own — hack/cmafposter posts
 // `stream0` and `stream1`, and Interface 1 routes on the track name in the
 // path, so a declared name that did not match the posted one would receive
-// nothing. The other three carry the scale lanes' names, so that a UDP arm
+// nothing. The other four carry the scale lanes' names, so that a UDP arm
 // here and a twenty-channel scale soak are the same channel by every field
 // either document names.
 func calibrationTrackNames(transport string) (video, audio string) {
@@ -218,9 +225,18 @@ func calibrationDocument(n calibrationNode) []byte {
 				strconv.Quote(n.SegDir), strconv.Quote("/"+calibrationStreamKeyFile(index)))
 		case "cmaf-ingest":
 			fmt.Fprintf(&b, "{transport: \"cmaf-ingest\", path: %s}", strconv.Quote(calibrationIngestPath(index)))
+		case "hls-pull":
+			fmt.Fprintf(&b, "{transport: \"hls-pull\", url: %s}", strconv.Quote(n.MasterURL))
 		}
-		fmt.Fprintf(&b, ", tracks: [{name: %q, kind: \"video\", bandwidth: %d}, {name: %q, kind: \"audio\", bandwidth: %d, language: \"en\"}]}\n",
-			video, scaleVideoBandwidth, audio, scaleAudioBandwidth)
+		// hls-pull binds each track to the origin's rendition whose URI holds
+		// this substring (the loader refuses a track without one, and refuses it
+		// on any other transport).
+		videoRendition, audioRendition := "", ""
+		if n.Transport == "hls-pull" {
+			videoRendition, audioRendition = `, rendition: "video0"`, `, rendition: "audio0"`
+		}
+		fmt.Fprintf(&b, ", tracks: [{name: %q, kind: \"video\", bandwidth: %d%s}, {name: %q, kind: \"audio\", bandwidth: %d, language: \"en\"%s}]}\n",
+			video, scaleVideoBandwidth, videoRendition, audio, scaleAudioBandwidth, audioRendition)
 		fmt.Fprintf(&b, "\t\tsegmentDuration: %q\n\t\tchunkDuration: %q\n\t\twindow: %q\n\t\tstartPolicy: \"strict\"\n",
 			scaleSegmentDuration, scaleChunkDuration, n.window())
 		if n.Thumbnails {
@@ -232,8 +248,8 @@ func calibrationDocument(n calibrationNode) []byte {
 	return []byte(b.String())
 }
 
-// TestEveryCalibrationDocumentIsAValidConfiguration loads all eight documents
-// the sitting generates — four transports at both channel counts — because the
+// TestEveryCalibrationDocumentIsAValidConfiguration loads all ten documents
+// the sitting generates — five transports at both channel counts — because the
 // arms are not the same document: each takes a different branch of
 // calibrationDocument's two switches, and a branch nothing loads is a branch
 // that fails a quarter of an hour into a measurement run.
@@ -242,7 +258,7 @@ func TestEveryCalibrationDocumentIsAValidConfiguration(t *testing.T) {
 		for _, channels := range []int{calibrationOneChannel, calibrationManyChannels} {
 			t.Run(fmt.Sprintf("%s/%d", transport, channels), func(t *testing.T) {
 				document := calibrationDocument(calibrationNode{
-					Transport: transport, Control: 18080, Public: 18081, Door: 18082,
+					Transport: transport, Control: 18080, Public: 18081, Door: 18082, MasterURL: "http://127.0.0.1:18083/master.m3u8",
 					SegDir: t.TempDir(), UDPPorts: scalePorts(15000, channels), Channels: channels,
 				})
 				cfg, err := config.Load(config.FromBytes("calibration.cue", document))
@@ -316,7 +332,7 @@ func TestAThumbnailsArmDiffersFromItsTransportsArmInThumbnailsAlone(t *testing.T
 func TestTheCalibrationChannelIsTheReferenceChannel(t *testing.T) {
 	for _, transport := range calibrationTransports {
 		document := calibrationDocument(calibrationNode{
-			Transport: transport, Control: 18080, Public: 18081, Door: 18082,
+			Transport: transport, Control: 18080, Public: 18081, Door: 18082, MasterURL: "http://127.0.0.1:18083/master.m3u8",
 			SegDir: t.TempDir(), UDPPorts: scalePorts(15000, 1), Channels: 1,
 		})
 		cfg, err := config.Load(config.FromBytes("calibration.cue", document))
@@ -335,5 +351,222 @@ func TestTheCalibrationChannelIsTheReferenceChannel(t *testing.T) {
 			t.Errorf("%s: the calibration channel declares (%s, %s), want (video, audio)",
 				transport, tracks[0].Kind, tracks[1].Kind)
 		}
+	}
+}
+
+// TestTheHLSPullArmIsTheReferenceChannelOnTheDefaultAnchor holds the hls-pull
+// arm (#1283) to differing from the udp arm in its input alone: the same
+// document once the input's address and the tracks' renditions are taken out,
+// so no anchor, d or window is what gets priced as the transport.
+func TestTheHLSPullArmIsTheReferenceChannelOnTheDefaultAnchor(t *testing.T) {
+	arm := func(transport string) string {
+		return string(calibrationDocument(calibrationNode{Transport: transport, Control: 18080, Public: 18081,
+			MasterURL: "http://127.0.0.1:18083/master.m3u8", UDPPorts: scalePorts(15000, 1), Channels: 1}))
+	}
+	pull := arm("hls-pull")
+	if strings.Contains(pull, "anchorSource") {
+		t.Fatalf("the hls-pull arm names an anchor, and the arm is on the default (arrival-time):\n%s", pull)
+	}
+	for _, want := range []string{`url: "http://127.0.0.1:18083/master.m3u8"`, `rendition: "video0"`, `rendition: "audio0"`} {
+		if !strings.Contains(pull, want) {
+			t.Fatalf("the hls-pull arm's document lacks %s:\n%s", want, pull)
+		}
+	}
+	strip := strings.NewReplacer(
+		`{transport: "hls-pull", url: "http://127.0.0.1:18083/master.m3u8"}`, "ADDR",
+		`{transport: "udp", host: "127.0.0.1", port: 15000}`, "ADDR",
+		`, rendition: "video0"`, "", `, rendition: "audio0"`, "",
+		`fed over "hls-pull"`, "", `fed over "udp"`, "")
+	if a, b := strip.Replace(pull), strip.Replace(arm("udp")); a != b {
+		t.Fatalf("the hls-pull arm differs from the udp arm in more than its input:\nhls-pull:\n%s\nudp:\n%s", a, b)
+	}
+}
+
+// calibrationJoinsMidStream is whether the arm's channels can join a running
+// transport stream mid-PES: not one channel, which joins alone; not udp, which
+// receives from the instant the feeder starts; and not hls-pull, which fetches
+// whole CMAF segments.
+func calibrationJoinsMidStream(transport string, channels int) bool {
+	return channels > 1 && transport != "udp" && transport != "hls-pull"
+}
+
+// calibrationDropEdge is the edge the arm's dropped units are counted on.
+func calibrationDropEdge(transport string) string {
+	if transport == "hls-pull" {
+		return "hls-pull"
+	}
+	return "ingest-demux"
+}
+
+// TestOnlyAMultiChannelTSDoorArmDeclaresTheJoinSpread holds N1 and N2 of #1287:
+// the join-spread declaration would hide a real ingest-demux drop on an arm
+// that has no handshake to spread, and hls-pull's drops count on its own edge.
+func TestOnlyAMultiChannelTSDoorArmDeclaresTheJoinSpread(t *testing.T) {
+	for transport, want := range map[string]bool{"udp": false, "hls-pull": false, "srt": true, "ertmp": true, "cmaf-ingest": true} {
+		if got := calibrationJoinsMidStream(transport, calibrationManyChannels); got != want {
+			t.Errorf("%s at %d channels: declares the join spread = %t, want %t", transport, calibrationManyChannels, got, want)
+		}
+		if calibrationJoinsMidStream(transport, 1) {
+			t.Errorf("%s at one channel declares the join spread", transport)
+		}
+	}
+	if calibrationDropEdge("hls-pull") != "hls-pull" || calibrationDropEdge("srt") != "ingest-demux" {
+		t.Errorf("the dropped-units edge is wrong: hls-pull %q, srt %q", calibrationDropEdge("hls-pull"), calibrationDropEdge("srt"))
+	}
+}
+
+// calibrationEncode is the media every arm carries: 720p25 H.264 with AAC, the
+// reference channel's own shape, at its declared 3 Mbit/s and a GOP of exactly
+// d. The transport-stream arms take it live, piped to one -c copy fan-out; the
+// CMAF-Ingest and hls-pull arms take a fixture cut from it
+// (calibrationFixtureCommands). The input term is a ratio of two slopes, and a
+// slope grows with the bytes a channel holds, so two arms fed different media
+// measure their media: the 2026-10-23 sitting priced CMAF-Ingest at 0.48 times
+// udp on a 1.21 Mbit/s fixture against a 3.13 Mbit/s encode, and at 1.20 times
+// when both carried this encode (#1320).
+func calibrationEncode(segment time.Duration) []string {
+	gop := strconv.Itoa(int(segment.Seconds() * 25))
+	return []string{"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25",
+		"-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
+		"-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
+		"-g", gop, "-keyint_min", gop, "-sc_threshold", "0",
+		"-b:v", "3000k", "-maxrate", "3000k", "-bufsize", "6000k",
+		"-c:a", "aac", "-b:a", "128k"}
+}
+
+// calibrationPipeContainer is the container the encode reaches the fan-out
+// ffmpeg in. FLV for the eRTMP arm, a transport stream for the rest: a
+// transport stream carries AAC as ADTS with no AudioSpecificConfig, so an
+// ffmpeg reading it publishes FLV whose first audio sequence header is empty
+// (the real config follows a frame later), and the node rightly refuses that
+// header and says so (#1353). FLV carries the config in its own sequence
+// header, so the copy publishes it from the first tag.
+func calibrationPipeContainer(transport string) string {
+	if transport == "ertmp" {
+		return "flv"
+	}
+	return "mpegts"
+}
+
+// calibrationFanout is the second ffmpeg of the three feeder arms (udp, srt,
+// ertmp): the encode's pipe, in container pipe, read to every output. `-re` because without it the demuxer
+// holds the pipe through its probe and then drains the backlog at 11x (#1352:
+// speed=11x, 6x, 4x in the first seconds), so the node's first seconds were a
+// start-up burst no real encoder sends (a reconnecting sender's catch-up is the
+// input-loss path) and the start-up re-anchor and settled-position refusal of
+// #1354 followed.
+func calibrationFanout(pipe string, outputs []string) []string {
+	args := append([]string{"ffmpeg", "-hide_banner", "-loglevel", "error", "-re", "-f", pipe, "-i", "-"}, outputs...)
+	return append(args, "-progress", "pipe:1", "-nostats")
+}
+
+// calibrationFixtureCommands are the two ffmpeg runs that write, under dir, a
+// CMAF fixture of one window of calibrationEncode in the layout
+// hack/cmafposter reads (stream0 video, stream1 audio, init.cmf and numbered
+// fragments of d): the encode to a transport stream, then hack/cmafposter's
+// gen.go command over it, cut at the same length so that the audio does not
+// outlast the video and walk the poster's loop off the grid (the capture.ts
+// trap startFeeders tells). A window, so the node's window holds distinct
+// objects rather than one fragment repeated.
+func calibrationFixtureCommands(dir string, segment, window time.Duration) [][]string {
+	seconds := strconv.FormatFloat(window.Seconds(), 'f', -1, 64)
+	source := filepath.Join(dir, "source.ts")
+	encode := append([]string{"ffmpeg", "-hide_banner", "-loglevel", "error", "-y"}, calibrationEncode(segment)...)
+	encode = append(encode, "-t", seconds, "-f", "mpegts", source)
+	cut := []string{"ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", source, "-t", seconds, "-c", "copy",
+		"-tag:v", "avc1", "-tag:a", "mp4a", "-f", "dash",
+		"-seg_duration", strconv.FormatFloat(segment.Seconds(), 'f', -1, 64),
+		"-use_template", "1", "-use_timeline", "0",
+		"-init_seg_name", "stream$RepresentationID$/init.cmf",
+		"-media_seg_name", "stream$RepresentationID$/$Number%04d$.cmf", filepath.Join(dir, "out.mpd")}
+	return [][]string{encode, cut}
+}
+
+// calibrationPosterArgs is the `go` command line of the CMAF-Ingest arm's
+// poster for channel index, reading fixture: the directory calibrationFixture
+// cut, never the committed hack/cmafposter/testdata (#1347).
+func calibrationPosterArgs(door, index int, fixture string) []string {
+	return []string{"run", filepath.Join("..", "..", "hack", "cmafposter"),
+		"-url", fmt.Sprintf("http://127.0.0.1:%d%s", door, calibrationIngestPath(index)),
+		"-fixture", fixture, "-wallclock"}
+}
+
+// calibrationOriginArgs are the flags the hls-pull arm adds to
+// startHLSOriginProcess's, which name the committed fixture first: a later
+// -fixture wins, so this one must be there for the origin to serve fixture.
+func calibrationOriginArgs(fixture string) []string {
+	return []string{"-bandwidths", strconv.Itoa(scaleVideoBandwidth), "-fixture", fixture}
+}
+
+// TestTheCMAFFeedersReadTheCutFixture is #1347's guard: the poster and the
+// origin read the fixture the arm cut, so a slip back to the committed one
+// (1.21 Mbit/s against the encode's 3.13, #1320) fails here, not in a sitting.
+func TestTheCMAFFeedersReadTheCutFixture(t *testing.T) {
+	lastFixture := func(args []string) string {
+		value := ""
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == "-fixture" {
+				value = args[i+1]
+			}
+		}
+		return value
+	}
+	if got := lastFixture(calibrationPosterArgs(1, 0, "/cut")); got != "/cut" {
+		t.Errorf("the CMAF-Ingest poster reads %q, not the cut fixture", got)
+	}
+	if got := lastFixture(calibrationOriginArgs("/cut")); got != "/cut" {
+		t.Errorf("the hls-pull origin serves %q, not the cut fixture", got)
+	}
+}
+
+func TestTheCMAFArmsAreFedTheUDPArmsEncode(t *testing.T) {
+	segment, err := time.ParseDuration(scaleSegmentDuration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	window, err := time.ParseDuration(scaleWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commands := calibrationFixtureCommands("/fixture", segment, window)
+	encode, want := strings.Join(commands[0], " "), strings.Join(calibrationEncode(segment), " ")
+	if !strings.Contains(encode, want) {
+		t.Fatalf("the CMAF fixture is not cut from the udp arm's encode:\n got %s\nwant it to carry %s", encode, want)
+	}
+	if !strings.Contains(encode, "-t "+strconv.FormatFloat(window.Seconds(), 'f', -1, 64)+" ") {
+		t.Fatalf("the CMAF fixture is not one window (%s) long: %s", scaleWindow, encode)
+	}
+	if cut := strings.Join(commands[1], " "); !strings.Contains(cut, "-seg_duration "+strconv.FormatFloat(segment.Seconds(), 'f', -1, 64)+" ") ||
+		!strings.Contains(cut, "-i /fixture/source.ts -t "+strconv.FormatFloat(window.Seconds(), 'f', -1, 64)+" -c copy") {
+		t.Fatalf("the CMAF fixture is not a stream copy of that encode cut at d (%s): %s", scaleSegmentDuration, cut)
+	}
+}
+
+func TestOnlyTheERTMPArmPipesItsEncodeAsFLV(t *testing.T) {
+	for _, transport := range []string{"udp", "srt", "cmaf-ingest", "hls-pull"} {
+		if got := calibrationPipeContainer(transport); got != "mpegts" {
+			t.Errorf("%s pipes %s, want mpegts", transport, got)
+		}
+	}
+	if got := calibrationPipeContainer("ertmp"); got != "flv" {
+		t.Errorf("ertmp pipes %s, want flv: a transport stream leaves the first AAC sequence header empty (#1353)", got)
+	}
+}
+
+// The fan-out is paced: an unpaced read of the encode pipe is a start-up burst
+// of eleven times real time, which is the rig's, not the node's (#1354).
+func TestTheCalibrationFanoutReadsItsInputInRealTime(t *testing.T) {
+	args := calibrationFanout("mpegts", []string{"-f", "mpegts", "udp://127.0.0.1:1"})
+	re, in := -1, -1
+	for i, a := range args {
+		switch a {
+		case "-re":
+			re = i
+		case "-i":
+			in = i
+		}
+	}
+	if re < 0 || in < 0 || re > in {
+		t.Fatalf("-re must precede -i to pace the input: %v", args)
 	}
 }

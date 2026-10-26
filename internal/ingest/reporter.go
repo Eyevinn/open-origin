@@ -87,6 +87,12 @@ type Reporter interface {
 	// SRT caller dials a peer that can reject it.
 	DialRejected(input, reason string)
 
+	// FetchFailed reports one request an hls-pull input made that the origin
+	// did not serve (ADR-0015): object is FetchedPlaylist or FetchedSegment,
+	// reason one of the Fetch* reasons. It is not a refusal, as a dial
+	// rejection is not (#272).
+	FetchFailed(input, object, reason string)
+
 	// SRTLatency reports the TSBPD delay an SRT connection negotiated, once
 	// per connection and in either mode (#272).
 	SRTLatency(input string, latency time.Duration)
@@ -185,6 +191,12 @@ func (r report) IngestRate(input string, bits, packets float64, at time.Time) {
 func (r report) DialRejected(input, reason string) {
 	if r.to != nil {
 		r.to.DialRejected(input, reason)
+	}
+}
+
+func (r report) FetchFailed(input, object, reason string) {
+	if r.to != nil {
+		r.to.FetchFailed(input, object, reason)
 	}
 }
 

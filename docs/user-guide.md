@@ -60,7 +60,11 @@ the repository root. You do not need it for the quickstart; you will want it bef
   (multivariant + media playlists) from the same segment bytes, on one public HTTP port.
   The MPD declares one profile, `urn:mpeg:dash:profile:isoff-live:2011`, not the CMAF profile, and
   its SegmentTimeline manifest addresses segments by `$Time$` only, never `$Number$` (dash.js reads
-  no `S@n`); the default `$Number$`-template manifest is unaffected.
+  no `S@n`); the default `$Number$`-template manifest is unaffected. On an `hls-program-date-time`
+  channel `manifest.mpd` is the SegmentTimeline document itself, and its
+  `@suggestedPresentationDelay` is 2·`d` plus the cap the channel's origin-edge clock may run behind
+  the wall clock: min(3·T, `window` − 2·`d`), T the largest `EXT-X-TARGETDURATION` its playlists
+  list (18.4 s on SVT1's 3.2 s segments). Until a playlist is listed it is 2·`d`.
 - Segment timing a validator or a player may check. Every media segment carries one `prft`, stamped
   from the grid (the NTP form of `availabilityStartTime` plus the segment's `tfdt`), never from the
   wall clock, so two nodes write identical bytes. No audio edit list is written, so an audio
@@ -116,7 +120,8 @@ the repository root. You do not need it for the quickstart; you will want it bef
   parameter set arrives) is not detected, and the channel keeps the rate the input declared
   (DEMUX-10; deferred until a feed is seen doing it).
 - **Give dash.js `timeline.mpd`.** `manifest.mpd` implies every number by its `$Number$` template,
-  including a position no track has. Every slow source clock's re-anchor leaves one (about every
+  including a position no track has (on an `hls-program-date-time` channel it is the SegmentTimeline
+  document already). Every slow source clock's re-anchor leaves one (about every
   11 h at 50 ppm with 2 s segments). dash.js 4.7.4 asks for that number as soon as the clock makes
   it due, is answered 404 and can stall for good. The node cannot end the Period early enough to
   help: the position is recorded missing at the instant it falls due (#788, #745). `timeline.mpd`
@@ -462,12 +467,12 @@ argument for each default.
 | `window` | `"60s"` | the depth the node keeps (the RAM ring alone, or the segdir with a hot tail), and the most any manifest may advertise: how far back a DASH player can seek, as `timeShiftBufferDepth`. The HLS media playlists list `hlsWindow` of it (next row). It must be at least three target durations plus two segments: RFC 8216 §6.2.2 forbids a live playlist shorter than three target durations, and the loader refuses a shorter window. The target duration is `EXT-X-TARGETDURATION`, `segmentDuration` rounded to the nearest second. The playlist lists whole segments, and its newest is the last one packaged, which trails the clock by up to two segments while the packager waits for it, so the window must hold ⌈3 × target ÷ `segmentDuration`⌉ + 2 whole segments: `"2s"` needs `"10s"`, `"1.6s"` needs `"9.6s"`, `"2.002s"` needs `"10.01s"` and `"6.006s"` needs `"30.03s"`. **A window below that loaded before #662 and is refused now**, `"6s"` at `"2s"` for one; the refusal names the figure. **With `thumbnails: true` the floor is higher and so is the default** (#1162): the image playlist lists whole sheets of the whole `window`, and its target duration is a sheet's span (3k × `segmentDuration`) rounded to the second, so the window must hold ⌈3 × target ÷ span⌉ whole sheets plus two segments: `"94s"` at `"2s"` (three 30 s sheets) and `"121.6s"` at `"3.2s"` (four 28.8 s sheets against 3 × 29 s). Unset on such a channel, `window` is that minimum and `/api/config` shows it; a written smaller one is refused, naming the figure |
 | `hlsWindow` | 15 × `segmentDuration`, at most `window` | how much of `window` the HLS media and I-frame playlists list, and so how far back an HLS player can seek: `"30s"` at `"2s"`, `"48s"` at `"3.2s"`, `"20s"` under a 20 s window. It is the segments in the playlist where `window` is the segments kept, so a segment older than it but inside `window` still serves by its URL. A thumbnail track's image playlist is not capped and lists the whole `window`, since one sheet spans about 30 s. Unset, it is absent from `/api/config`, which shows only what was written. A written value is refused below `window`'s own floor, ⌈3 × target ÷ `segmentDuration`⌉ + 2 segments, and above `window`. It takes effect on reload with no restart, as `window` does. **Raise it in a maintenance window** (#1161): the playlist then lists up to (new − old) ÷ `segmentDuration` older segments at once, those still in the store (the new value counts as at most `window`), and `EXT-X-MEDIA-SEQUENCE` moves back by as many, which RFC 8216 §6.2.2 does not allow, so a player may stall or reload. Lowering it is safe: the sequence only advances. With `hlsWindow` unset the listed span is the smaller of 15 × `segmentDuration` and `window`, so raising `window` while it is below that has the same effect. A Configuration that hands over to another of the same `d` keeps the sequence continuous and stays in the HLS playlist for one `hlsWindow`, where DASH keeps it as a Period for one `window`; a different `d` drops it at the handover (the `segmentDuration` bullet above) |
 | `heartbeatInterval` | `"5s"` | how often each input reports it is alive, which is the cadence of `heartbeat_age_ms` in `/api/streams` and of `fluxpackr_channel_heartbeat_age_seconds` |
-| `anchorSource` | `"arrival-time"` | how the grid is anchored. `"cmaf-ingest-tfdt"` is the other value this build implements, and its encoder must deliver within about 2·`d` of each fragment's `tfdt` (the CMAF-Ingest door, below); `"temi"`, `"smpte-timecode"` and `"coordinated-external"` pass the schema and are refused at load as not implemented |
+| `anchorSource` | `"arrival-time"` | how the grid is anchored. `"cmaf-ingest-tfdt"` is the other value this build implements, and its encoder must deliver each fragment within 2·`d` of the end of the position it starts in (the CMAF-Ingest door, below); `"hls-program-date-time"` is the third, for a channel whose inputs are all `hls-pull` (HLS pull, below); `"temi"`, `"smpte-timecode"` and `"coordinated-external"` pass the schema and are refused at load as not implemented |
 | `carriage` | see `internal/config/schema/` | what the init *says* about the parameter sets. `"out-of-band"` writes `avc1` and keeps the records in the sample entry's `avcC`; `"inband"` writes `avc3` with the sets riding in every sync sample instead, so a decoder is never handed a stale pair. `inband` is the resilient-contribution path; `out-of-band` is the encrypted/FairPlay/Safari one |
 | `thumbnails` | `false` | whether the channel publishes scrub-bar thumbnails: an image track of 3×1 JPEG sheets beside its renditions, in both DASH documents and the HLS ladder ("Scrub-bar thumbnails", below). `true` adds one unit to the channel's weight at admission (section 7), measured by #485 and priced like an input term, which under-prices its memory (`docs/runbook.md` section 9). It also raises the channel's least and default `window` (row above), and with it the RAM ring, which holds declared bandwidth × `window`: for one 3 Mbit/s video and one 128 kbit/s audio track (391 kB/s), 36.8 MB at 94 s rather than 23.5 MB at 60 s on a 2 s grid, and 47.3 MB at 121.6 s on a 3.2 s grid. Editing it restarts the channel |
 | `periodPolicy` | `"configuration"` | where a DASH MPD starts a Period. `"configuration"` gives one Period per Configuration, so a re-anchor stays inside it. `"interval"` also starts a Period at each later Interval that moved the timing map: every re-anchor (an encoder restart, a source returning on a new session, a channel restart whose feed came back off the map it left), and an at-rest key rotation, which begins an Interval too (this build has no at-rest encryption yet). Such a Period is `cfg-<C>-i<I>`, after the Configuration's own `cfg-<C>`. Its `Period@start`, `@startNumber` and `@presentationTimeOffset` all name its first segment. HLS is the same under both values: a re-anchor is one `EXT-X-DISCONTINUITY`. Any other value is refused at load. The node records the policy on each Interval as it opens, so an edit takes effect on reload with no restart, from the next Interval, and a Period already published is never split or merged. A restarted node starts with an empty timeline, so no earlier Period survives a restart under either value (the existing limit, the same one that drops earlier Configurations' Periods) |
 | `inputs.<name>.tracks[].language` | none | the track's language, an RFC 5646 tag such as `"sv"` or `"en-US"`; a value that is provably not a tag is refused, and one the build cannot check against the registry (`"zz"`) is passed on. Left out, the audio `EXT-X-MEDIA` is written without `LANGUAGE` rather than with `und`, and `hlsreport` grades that missing attribute Must Fix: declare it on every audio track of a ladder you send to Apple's tools |
-| `inputs.<name>.tracks[].pid` | none | which of two streams of one kind on a transport-stream input a track is. Without it, such an input is reported as a mismatch rather than guessed at |
+| `inputs.<name>.tracks[].pid` | none | which of two streams of one kind on a transport-stream input a track is. Without it, such an input is reported as a mismatch rather than guessed at. A `cmaf-ingest` or `hls-pull` input binds its tracks by name and needs none |
 | `node.role` | `"all-in-one"` | `"all-in-one"` and `"packager"` run channels and behave the same in this build. `"view"` and `"worker"` run none — every channel is refused `role_does_not_run_channels` — and `"worker"` behaves exactly as `"view"` does, because no off-real-time job exists yet |
 | `node.restart` | `base: "1s"`, `factor: 2`, `cap: "60s"`, `stableFor: "5m"`, `maxIn: 5`, `window: "10m"` | how a failed channel comes back: after `base`, multiplied by `factor` per attempt up to `cap`, with the count reset once it has run for `stableFor`. More than `maxIn` restarts inside `window` and it stops retrying and reports `failed` until a SIGHUP re-admits it (runbook A13, A14) |
 | `readiness.policy` | `"node"` | what `/readyz` answers. `"node"`: some channel is `LIVE` and fresh. `"strict"`: every admitted channel is. `"freshness"`: every admitted channel is publishing segments, slate included |
@@ -542,7 +547,7 @@ point, and `(not a declared path)` otherwise. The query and the object name are 
 | Field or rule | Default | What it decides |
 |---|---|---|
 | `anchorSource: "cmaf-ingest-tfdt"` on the channel | `"arrival-time"` | builds the grid from the fragments' `tfdt`, which is what lets two nodes fed the same bytes produce the same segment boundaries. It costs a declaration — the whole media format, or the loader refuses the channel — and **`segmentDuration` has to be a whole multiple of the encoder's fragment duration**: a fragment's position *is* its `tfdt` over `d`, so a boundary that is not a multiple of `d` is not on the grid, and the door refuses it `off-grid` with a 400 and the arithmetic in the log line. Two-second fragments into a four-second grid means every second fragment refused |
-| how late the encoder may deliver on that anchor | about 2·`d` | the packager gives a position up 2·`d` after it ends, and this anchor cannot absorb a delivery delay because the position *is* the `tfdt`. An encoder whose fragments arrive later than that loses every audio position for as long as it runs — each closed short at the deadline, its real frames then refused (runbook A7) — and every video position gets a `missing` row. The door logs one warning per input naming the lag and the bound in milliseconds; the fix is on the encoder: its clock or its latency |
+| how late the encoder may deliver on that anchor | 2·`d` after the position's end | the packager gives a position up 2·`d` after it ends, and completes it on the sample whose `trun` duration reaches the next position, so a fragment that carries a whole segment has 2·`d` after its own end (#1266). This anchor cannot absorb a delivery delay because the position *is* the `tfdt`. An encoder whose fragments arrive later than that loses every audio position for as long as it runs — each closed short at the deadline, its real frames then refused (runbook A7) — and every video position gets a `missing` row. The door logs one warning per input naming the lag and the bound in milliseconds; the fix is on the encoder: its clock or its latency |
 | B-frames on that anchor | — | each video segment's first picture is presented at its grid start, so an encoder that gives its IDR a positive composition offset without an edit list has its video shown that much earlier against its audio. The door logs one warning naming the offset in milliseconds; turn on the encoder's edit list (`elst`) to keep its A/V sync |
 | ffmpeg's dash muxer on that anchor | — | stock ffmpeg's dash muxer always writes `tfdt` from 0, so it cannot feed `anchorSource: "cmaf-ingest-tfdt"` without a re-timer in front of it that puts its timeline on the wall clock: its first fragment is refused under `reason="tfdt-not-wallclock"` (#795) |
 | an encoder's track timescale | the encoder's | ffmpeg's dash muxer ignores `-video_track_timescale` given on its own; pass it as `-format_options video_track_timescale=N` (#795) |
@@ -551,7 +556,32 @@ point, and `(not a declared path)` otherwise. The query and the object name are 
 | NAL unit lengths | 4 bytes | video samples must carry 4-byte NAL unit lengths (`lengthSizeMinusOne` 3 in the `avcC` or `hvcC`), which is what ffmpeg, GPAC and cmafposter write. A CMAF header declaring 1 or 2 bytes — conformant to ISO/IEC 14496-15, but not packageable here — is refused with a 415 under `reason="init-unpackageable"`, and the log line names the box and the size |
 | `listeners.cmafIngest.auth.mode` | `"none"` | the door's admission rule. `"bearer"` compares each request's `Authorization: Bearer` token, and `"basic"` its `user:password`, with the value `credentialRef` points at — `{env: "VARIABLE"}` or `{file: "/path/to/secret"}`, read once when the door binds; a request without the credential is answered 401 and counted under `reason="unauthorized"`. The credential, in `"basic"` mode the whole `user:password`, must be at least 10 bytes, or the start fails and an edit that adds or changes it is refused (#774); make it with `openssl rand -hex 16` (runbook § 10). The credential is door-wide: it admits a publisher to every channel's publishing point on this door, whatever path the request names. `"none"` admits every request, so the loader accepts it only on a door whose `host` is a loopback address or `localhost`; an empty host binds every interface and any other name is not resolved, so a door on either with `"none"` is refused at load, naming `listeners.cmafIngest.auth.mode` |
 | fragment size | 16 MiB, no field | the bound is per CMAF fragment (a `moof` and its `mdat`), not per request. A fragment over it is refused with a 400 under `reason="fragment-too-large"`, the log line names the budget, and the rest of that request is not read. A request has no size bound of its own, whatever its `Content-Length` says: a POST carrying a whole segment as several chunks is taken as long as each chunk is inside 16 MiB. A segment sent as **one** fragment reaches the bound at about 67 Mbps on a 2 s grid, 33 Mbps on 4 s and 22 Mbps on 6 s; above that, have the encoder send CMAF chunks. The budget is a fixed 16 MiB, whatever bandwidth the document declares. ffmpeg's dash muxer sends one fragment per segment unless it is given `-streaming 1`, which makes it send chunks. **One refused fragment ends an ffmpeg sender**, which exits about 3 s later, so a channel not yet live fails to start, and one on air goes to slate until the encoder is restarted (#829) |
-| `listeners.cmafIngest.sourceIdleTimeout` | `8s` | how long a bound input may deliver nothing before the door reports it gone, on an open POST or between two of them (section 6.1) |
+| `listeners.cmafIngest.sourceIdleTimeout` | `8s` | how long a track of a bound input may deliver nothing, on an open POST or between two of them, before the door counts it idle. The door reports the input gone when every track is idle; one idle track under a live one fills alone after the channel's `lossTimeout` (section 6.1) |
+
+**HLS pull.** `transport: "hls-pull"` is the one input the node pulls: it reads an origin's HLS
+master playlist and fetches the CMAF segments behind it (ADR-0015). A channel with such an input
+waits in `/api/streams` as `rejected` with the reason `awaiting_first_read` until the node's first
+read of the origin: that read selects the declared tracks `maxBandwidth` and the `AUDIO` groups take
+(a declared track it leaves out is not built), and, on `hls-program-date-time` with no
+`segmentDuration` written, takes the source's. The node then applies the read to the configuration
+it is running, held in memory (the file is not read again, so an edit you have not applied does not
+land with it), and starts the channel. It keeps that read for every later reload. An edit of the
+channel's `window`, `anchorSource` or `segmentDuration`, or of its `hls-pull` inputs, reads the
+origin again and stops the channel until that read is applied. Each media playlist is joined at
+its newest listed segment; a segment the origin does not serve is retried every half target
+duration until its position's deadline and then costs only its position, counted on
+`fluxpackr_pull_fetch_failures_total` (`docs/runbook.md`, "Reading an hls-pull input's refusals
+and failed requests"). What the loader checks:
+
+| Field or rule | Default | What it decides |
+|---|---|---|
+| `url` | — | the master playlist, an absolute `http` or `https` URL; anything else is refused, and so is one carrying a user or password, since the URL is part of the config hash and may be logged |
+| `maxBandwidth` | no cap | a video rendition whose `BANDWIDTH` is over it, in b/s, is not pulled. Positive |
+| `allowHosts` | none | the hosts besides the master's own that a playlist may send a request to, each a bare host name matched on the master's scheme at any port. An IPv6 literal is written in brackets, `"[::1]"`, and matched against the URL's host without them. An entry with a scheme, a port, a path or a wildcard is refused, and so is an unbracketed IPv6 literal such as `"::1"` |
+| `tracks[].rendition` | — | required on every track of an `hls-pull` input, and refused on any other: the substring of the rendition URI the track binds to. One that matches no rendition, or two, is refused at the first playlist read |
+| `anchorSource: "hls-program-date-time"` | `"arrival-time"` | places each segment by its `tfdt` shifted by the playlist's `EXT-X-PROGRAM-DATE-TIME`, so two nodes pulling one playlist agree. Every input of the channel must be `hls-pull`, and the whole media format declared, as on `"cmaf-ingest-tfdt"`. An `hls-pull` input is refused under `"cmaf-ingest-tfdt"` and admitted under `"arrival-time"` |
+| a second `hls-pull` input | — | refused at load: a channel takes at most one `hls-pull` input, so a pulled origin has no pulled standby (ING-13 failover across two pulled origins is out of scope, ADR-0015) |
+| `segmentDuration` on that anchor | the source's | the source sets the segment length, so unset it is read from the playlist at the first read and written into the configuration before the config hash is taken; until then the checks that read it wait for it. A value you write must divide the source's, and is checked at load like any other |
 
 **The shared limiter.** All three doors are behind one limiter — connections per door, connection
 attempts per source per minute (`attemptsPerMinute`), bytes per second per source — every bound
@@ -890,7 +920,7 @@ did not write — at most two positions after the return — while `fluxpackr_ch
 | UDP, RTP | the channel's `lossTimeout` alone. A sender that goes away produces no read error — the socket stays bound and silent — so a killed encoder and a wedged one are detected the same way, by the silence itself | `lossTimeout` = 2·`d` | a full `lossTimeout`, always |
 | SRT | a closed connection is a fact the transport reports, and the channel opens filler on the report. A *frozen* peer sends no keepalives, so the door drops it at the protocol's peer-idle timeout, which any packet resets. A stack still sending control packets with no media behind it is ended by `readTimeout` after its last payload, or `readHeaderTimeout` if it never sent one | `idleTimeout` 5 s; `readTimeout` 30 s; `readHeaderTimeout` 10 s | tens of milliseconds on a report; on a frozen peer, the door's `idleTimeout` for a listener input, and about 5 s for a caller, whose dial sets none and takes the protocol's own — so **a `lossTimeout` below 5 s governs a silent SRT caller and one above it never does** |
 | Enhanced RTMP | a closed connection is reported; a publisher that stops sending without disconnecting is reaped by `listeners.rtmp.idleTimeout`, re-armed on every message the node reads | `idleTimeout` 5 s | tens of milliseconds on a report; `idleTimeout` on a wedged encoder |
-| CMAF-Ingest | a closed connection or a chunked POST that ends is reported; a bound input that delivers nothing — inside an open POST, or between two per-fragment requests — is reported gone by `listeners.cmafIngest.sourceIdleTimeout`, the only bound on this door that covers both shapes an encoder can publish in | `sourceIdleTimeout` 8 s | tens of milliseconds on a report; `sourceIdleTimeout` on a wedged encoder |
+| CMAF-Ingest | a closed connection or a chunked POST that ends is reported; a bound input whose every track delivers nothing — inside an open POST, or between two per-fragment requests — is reported gone by `listeners.cmafIngest.sourceIdleTimeout`, the only bound on this door that covers both shapes an encoder can publish in. One silent track under a live one is not a loss: it fills alone after `lossTimeout`, as a stalled PID does on UDP, SRT and RTMP | `sourceIdleTimeout` 8 s | tens of milliseconds on a report; `sourceIdleTimeout` on a wedged encoder |
 
 Plan the `lossTimeout` on the reported transports as the backstop it is, not as the detector. A
 starvation fill is decided on the channel's own tick, which runs twice per segment, so it lands
@@ -913,13 +943,27 @@ beside it is refused and must stay `"0s"`; it bounds a request only with `source
 `idleTimeout` bounds the gap between two requests
 on a kept-alive connection and says nothing about whether the input is delivering.
 `sourceIdleTimeout` bounds the gap between two *fragments* of one track, wherever that gap falls,
-and it is the only one of the three that reports an input gone, under `reason="idle"`.
+and it is the only one of the three that reports an input gone, under `reason="idle"`, once every
+track of the input is past it.
 
 **A wedged CMAF-Ingest encoder holding its POST open is found by the silence itself, and that is
 slower than the others on purpose.** A CMAF-Ingest object is a whole CMAF segment, so a *healthy*
 encoder is silent between fragments, and the silence threshold on this transport is 2·`d` longer
 than elsewhere: on a two-second grid 5 s rather than 1 s, which is also the floor a `lossTimeout`
 shorter than it cannot get under.
+
+**An hls-pull input is silent for one source segment between deliveries**, and that segment is the
+source's EXTINF, which can be several of the channel's `d`. The threshold is `d`/2 + 2·k·`d` with
+k = ceil(EXTINF / `d`) (ADR-0015): 2.5·`d` when `d` is the source's, 9 s for a 3.2 s source on
+arrival-time's 2 s `d`, 13 s for a 6 s source. A channel that pairs an hls-pull input with a pushed
+one uses the pull's threshold for both. k is taken from the longest EXTINF the first playlist read
+lists and is kept until the pulled inputs are edited, the channel is declared again or the node
+restarts. On the way out of a fill the same number holds: a returning track's `hysteresis` window
+restarts on a gap of this threshold, and `lossTimeout` does not restart it, so a source whose
+EXTINF is longer than `lossTimeout` still leaves the fill on deliveries that arrive on time. The
+cost is that a second loss during the window is noticed only at the threshold: 13 s for a 6 s
+source on a 2 s `d`. When `hysteresis` is shorter than one delivery, as the 5 s default is there,
+a single returning delivery ends the fill.
 
 By hand, for a written-down timeout: `examples/filler.cue` raises `lossTimeout` to `10s` for a feed
 known to hiccup. Kill the feed and watch the positions in the band marked `EXT-X-GAP` and answering
@@ -1295,7 +1339,9 @@ forwarded whole, because only an exact repeat is skipped.
 Legs count as on one clock when the standby's decode timestamps match the ones the channel carried
 exactly, within the redundancy window: the longer of `lossTimeout` and the silence threshold
 (section 6.1), plus that threshold. That is 10 s on a channel with a CMAF-Ingest input and 5 s on
-any other, on a 2 s grid at the defaults (#920). `hysteresis` is not a term, so a switch it delays
+any other, on a 2 s grid at the defaults (#920). At the default `lossTimeout` (2·`d`, below
+the threshold), a channel with an hls-pull input holds twice its silence threshold, 2·(`d`/2 + 2·k·`d`):
+10 s at k = 1, 26 s for a 6 s source on a 2 s grid (section 6.1). `hysteresis` is not a term, so a switch it delays
 past the window re-anchors. A pair of encoders genlocked to one timeline
 matches. So does a pair that stamps decode times by frame count from the same start and was started
 within the redundancy window of each other. Both are continued like a single encoder rather than

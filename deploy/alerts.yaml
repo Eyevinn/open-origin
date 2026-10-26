@@ -279,7 +279,7 @@ groups:
       - alert: FluxpackrMediaDiscardedContinuously
         expr: >-
           sum without (track) (
-            increase(fluxpackr_dropped_units_total{edge=~"timing-reanchor|timing|sink|packager|cmaf-ingest|ertmp-ingest|ts-ingest"}[5m])
+            increase(fluxpackr_dropped_units_total{edge=~"timing-reanchor|timing|sink|packager|cmaf-ingest|ertmp-ingest|ts-ingest|hls-pull"}[5m])
           ) > 0
         for: 30m
         labels:

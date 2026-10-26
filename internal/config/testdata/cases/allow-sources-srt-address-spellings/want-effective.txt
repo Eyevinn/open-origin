@@ -61,6 +61,7 @@ preview: {
 }
 templates: {}
 channels: news: {
+	heartbeatInterval: "5s"
 	inputs: main: {
 		address: {
 			transport: "srt"
@@ -75,15 +76,14 @@ channels: news: {
 		}]
 		role: "active"
 	}
-	heartbeatInterval: "5s"
-	segmentDuration:   "2s"
-	chunkDuration:     "500ms"
-	window:            "60s"
-	thumbnails:        false
-	startPolicy:       "strict"
-	periodPolicy:      "configuration"
-	anchorSource:      "arrival-time"
-	carriage:          "out-of-band"
+	segmentDuration: "2s"
+	chunkDuration:   "500ms"
+	window:          "60s"
+	thumbnails:      false
+	startPolicy:     "strict"
+	periodPolicy:    "configuration"
+	anchorSource:    "arrival-time"
+	carriage:        "out-of-band"
 	filler: {
 		lossTimeout: "4s"
 		hysteresis:  "5s"

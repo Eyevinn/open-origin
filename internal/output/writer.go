@@ -105,6 +105,12 @@ type WriterOptions struct {
 	// (config.LiveFields). Nil records none, which renders as the default.
 	PeriodPolicy func(api.ChannelID) string
 
+	// Resolved publishes the resolved-through checkpoint beside the watermark:
+	// an hls-program-date-time channel's, whose positions are ruled on the
+	// origin's live edge (#1343). False, every other channel's, publishes none,
+	// and its documents render from the wall clock as they always have.
+	Resolved bool
+
 	// Interval is the Interval this run opens the Configuration with. Zero
 	// opens its first. An in-process resume over a surviving log passes one past
 	// the highest the log holds for the Configuration (#1076).
@@ -188,6 +194,7 @@ type Writer struct {
 	segments    api.SegmentWriteSession
 	events      api.TimelineAppender
 	checkpoints api.Timeline
+	resolved    bool
 	scope       api.WriteScope
 
 	mu       sync.Mutex
@@ -318,6 +325,7 @@ func NewWriter(ctx context.Context, o WriterOptions) (*Writer, error) {
 		segments:    segments,
 		events:      events,
 		checkpoints: o.Checkpoints,
+		resolved:    o.Resolved,
 		scope:       scope,
 		interval:    max(firstInterval, o.Interval),
 		inits:       make(map[api.TrackID]api.InitRef, len(o.Inits)),
@@ -436,6 +444,14 @@ func (w *Writer) seedPackaged(o WriterOptions) error {
 		}
 		if err := w.checkpoints.PublishPackaged(w.scope, init.Ref.Track, through); err != nil {
 			return fmt.Errorf("output: seeding %s/%s's watermark: %w", w.channel, init.Ref.Track, err)
+		}
+		// Ruled through the same position, for the same reason: nothing below
+		// it is owed a ruling by this run.
+		if !w.resolved {
+			continue
+		}
+		if err := w.checkpoints.PublishResolved(w.scope, init.Ref.Track, through); err != nil {
+			return fmt.Errorf("output: seeding %s/%s's resolved checkpoint: %w", w.channel, init.Ref.Track, err)
 		}
 	}
 	return nil
@@ -663,6 +679,22 @@ func (w *Writer) RecordMissing(event api.SegmentsMissing) error {
 	return w.record(event)
 }
 
+// RecordResolved publishes that the packager's backstop has ruled track's
+// positions missing through through (#1343); the ones produced are the
+// watermark's. It publishes nothing on
+// a channel whose writer was not opened Resolved. A failure is not returned,
+// for advancePackaged's reason: the ruling stands, and the next append surfaces
+// a stale term.
+func (w *Writer) RecordResolved(track api.TrackID, through int64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.closed || !w.resolved || w.checkpoints == nil {
+		return
+	}
+	_ = w.checkpoints.PublishResolved(w.scope, track, through)
+}
+
 // RecordConcealed appends a position the packager completed short of its
 // boundary, whatever covered the remainder (GEN-8).
 //
@@ -677,6 +709,19 @@ func (w *Writer) RecordMissing(event api.SegmentsMissing) error {
 // is what keeps the playlist a pure function of the log (ARC-3). This is where
 // the fact stops being only a counter.
 func (w *Writer) RecordConcealed(event api.SegmentConcealed) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.closed {
+		return nil
+	}
+	return w.record(event)
+}
+
+// RecordPDT appends a pulled input's PDT transition, an api.PDTOffsetChanged
+// or an api.PDTMissing (#1249), for RecordMissing's reason: it is a
+// channel-level fact the frozen writer interface has no verb for.
+func (w *Writer) RecordPDT(event api.TimelineEvent) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 

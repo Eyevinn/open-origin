@@ -6,6 +6,7 @@ import (
 	"time"
 
 	srt "github.com/datarhei/gosrt"
+	"github.com/datarhei/gosrt/packet"
 )
 
 // A restarted channel's branch takes its SRT route over from a predecessor
@@ -82,8 +83,8 @@ type srtCloseSignal struct {
 	closed chan struct{}
 }
 
-func (c *srtCloseSignal) Read([]byte) (int, error) { return 0, nil }
-func (c *srtCloseSignal) Stats(*srt.Statistics)    {}
+func (c *srtCloseSignal) ReadPacket() (packet.Packet, error) { return packet.NewPacket(nil), nil }
+func (c *srtCloseSignal) Stats(*srt.Statistics)              {}
 func (c *srtCloseSignal) Close() error {
 	select {
 	case <-c.closed:

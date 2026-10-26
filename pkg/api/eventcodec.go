@@ -97,6 +97,14 @@ var eventTable = map[EventType]eventSpec{
 		e.Concealed = e.Concealed.UTC()
 		return e
 	}),
+	EventPDTOffsetChanged: spec(KindPDT, func(e PDTOffsetChanged) PDTOffsetChanged {
+		e.Changed = e.Changed.UTC()
+		return e
+	}),
+	EventPDTMissing: spec(KindPDT, func(e PDTMissing) PDTMissing {
+		e.Detected = e.Detected.UTC()
+		return e
+	}),
 }
 
 // MarshalEvent renders an event as its wire discriminator and a stable JSON
@@ -162,6 +170,8 @@ func EventTypes() []EventType {
 		EventStateChange,
 		EventSegmentsMissing,
 		EventSegmentConcealed,
+		EventPDTOffsetChanged,
+		EventPDTMissing,
 	}
 }
 

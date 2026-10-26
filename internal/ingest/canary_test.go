@@ -97,8 +97,11 @@ var doorTransportOf = map[string]string{
 }
 
 // doorFiles are the files whose DoorRefused calls take a variable reason or door
-// the per-file scan already covers: each door's own and the shared limiter's.
-var doorFiles = map[string]bool{"srt.go": true, "cmafingest.go": true, "ertmp.go": true, "limits.go": true}
+// the per-file scan already covers: each door's own, the shared limiter's, and
+// hls-pull's, which counts what it fetched under a reason its decode returned.
+var doorFiles = map[string]bool{
+	"srt.go": true, "cmafingest.go": true, "ertmp.go": true, "limits.go": true, "hlspull.go": true,
+}
 
 // transportStreamTransports are the transports a value read off an input's
 // address can name on a transport-stream branch.

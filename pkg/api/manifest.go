@@ -199,6 +199,31 @@ type ManifestInput struct {
 	// absence means nobody is claiming, never that nothing exists.
 	PackagedThrough map[TrackID]int64
 
+	// ResolvedThrough is the newest grid position the packager's backstop has
+	// ruled missing, at least the watermark's seed, per Configuration and track:
+	// Timeline.PublishResolved's checkpoint. Positions produced are
+	// PackagedThrough's, and the newer of the two is what is closed. Only an
+	// hls-program-date-time channel publishes it. Its positions are ruled on
+	// the origin's live edge, which runs behind the wall clock by a lag that
+	// varies, so a span still open is extended to what was ruled rather than to
+	// a frontier computed from NowMS, and a mark is never listed early and then
+	// taken back (#21, #1343).
+	//
+	// It is keyed by Configuration, as RetainedFromByConfig is, because a
+	// span's own namespace is what a ruling is about. A track with no entry
+	// falls back to the frontier on NowMS, which is every other anchor, every
+	// golden and every adapter compiled before this field existed.
+	ResolvedThrough map[ConfigID]map[TrackID]int64
+
+	// PresentationDelay is what a SegmentTimeline document adds to its 2·d
+	// @suggestedPresentationDelay: on an hls-program-date-time channel, the
+	// cap its origin-edge clock may run behind the wall clock, min(3·T,
+	// window − 2·d) at the largest EXT-X-TARGETDURATION T its playlists
+	// list, and zero until one is listed. It is a bound read from the
+	// origin's T, not a lag: it does not follow how far behind the channel
+	// runs (#1357, ADR-0015). Zero, every other channel's, leaves 2·d.
+	PresentationDelay time.Duration
+
 	// RetainedFrom is the oldest grid position each track's bytes are still
 	// retrievable from: the floor of the advertised window, where
 	// PackagedThrough is its ceiling. A renderer must not advertise a position

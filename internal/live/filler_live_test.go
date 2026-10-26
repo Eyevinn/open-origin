@@ -906,6 +906,14 @@ func TestAFlappingInputDoesNotFlapTheChannel(t *testing.T) {
 			if arm.fillFirst {
 				h.expectsFillerReturnDiscards(boundedByEvents, "the input flaps back onto a channel already filling: 34 to 66 units in the run that "+
 					"first counted it")
+				// A feed that started behind the clock and caught up during the
+				// flap returns off its anchor and is re-anchored on (#1088): its
+				// units ahead of the first IDR have no Interval. Whether it does
+				// turns on load, so the bound is the re-anchors the timeline
+				// shows, and a run with none is held at zero.
+				h.expectsReanchorDiscards(boundedByEvents, "a return the feed's catch-up moved off its anchor is "+
+					"re-anchored on, and its units ahead of the first IDR are discarded: 20 units of a-main and "+
+					"18 of v720 in gate e39291df (#1303, #1088)")
 			}
 			waitForLive(t, h, "v720", "a-main")
 			waitForPublishedHLSPlaylists(t, h)

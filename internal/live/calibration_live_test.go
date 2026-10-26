@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -63,6 +64,12 @@ type calibrationRun struct {
 	*Harness
 	spec  calibrationNode
 	posts []*Process
+	// origin is the hls-pull arm's HLS origin, which startFeeders hands to feed
+	// so that its log is kept as the feed's evidence.
+	origin *Process
+	// fixture is the CMAF-Ingest and hls-pull arms' fixture directory
+	// (calibrationFixture).
+	fixture string
 }
 
 // meter is how this lane borrows the scale lane's two measurement functions
@@ -128,6 +135,9 @@ func reserveCalibrationReservation(t *testing.T, transport string, channels int)
 	case "srt":
 		r.ports.SRT = datagram[0]
 		return r, datagram[0], nil
+	case "hls-pull":
+		// No door and no input port: the node dials the origin out.
+		return r, 0, nil
 	case "ertmp":
 		r.ports.RTMP = stream[2]
 		return r, stream[2], nil
@@ -150,6 +160,17 @@ func startCalibrationRun(t *testing.T, transport string, channels int, thumbnail
 	h.expectsWarning("the control plane is unauthenticated",
 		"the generated calibration document binds the control plane to loopback with no token, which MON-10 allows there")
 	run := &calibrationRun{Harness: h}
+	// The one HLS origin every hls-pull channel pulls, up before the document
+	// is rendered because its URL is in it. It is outside the measured pid, as
+	// the TS arms' one ffmpeg is, and its ladder is the one video rendition at
+	// the reference channel's bandwidth beside the fixture's audio.
+	if transport == "cmaf-ingest" || transport == "hls-pull" {
+		run.fixture = calibrationFixture(t)
+	}
+	masterURL := ""
+	if transport == "hls-pull" {
+		masterURL, run.origin = startHLSOriginProcess(t, calibrationOriginArgs(run.fixture)...)
+	}
 	// Registered before Close and therefore run after it, because cleanups are
 	// LIFO: the teardown sweep scrapes /metrics with the node still up and the
 	// feed still arriving, and a feeder stopped first would hand it a node that
@@ -165,7 +186,7 @@ func startCalibrationRun(t *testing.T, transport string, channels int, thumbnail
 		h.reservation, h.ports = reservation, reservation.ports
 		run.spec = calibrationNode{Transport: transport,
 			Control: h.ports.Control, Public: h.ports.Public, Door: door,
-			SegDir: h.tmp, UDPPorts: inputs, Channels: channels, Thumbnails: thumbnails, Window: window}
+			MasterURL: masterURL, SegDir: h.tmp, UDPPorts: inputs, Channels: channels, Thumbnails: thumbnails, Window: window}
 		h.nodePorts = append([]int{h.ports.Control, h.ports.Public}, inputs...)
 		if door != 0 {
 			h.nodePorts = append(h.nodePorts, door)
@@ -283,15 +304,23 @@ func (r *calibrationRun) calibrationOutputs() []string {
 // (#485): v720 DEGRADED twelve seconds in, its positions missing for minutes at
 // a time, and 13,688 units dropped at the packager edge over the arm.
 //
-// **The CMAF-Ingest arm cannot share that feeder, and the record has to say
-// so.** Interface 1 carries CMAF fragments over chunked POSTs, not a transport
-// stream, so its feeder is this repository's own poster reading its own
-// fixture: a different feed shape, which is why the CMAF-Ingest weight is a
-// ratio taken against the same UDP control rather than against the other two
-// contribution arms directly. `-wallclock` because a poster replaying a fixture
-// at its own pace would deliver a measurement's worth of media in seconds.
+// **The CMAF-Ingest arm cannot share that feeder, and carries its media
+// anyway.** Interface 1 carries CMAF fragments over chunked POSTs, not a
+// transport stream, so its feeder is this repository's own poster, reading a
+// fixture cut at run time from the same encode (calibrationFixture), and the
+// hls-pull arm's origin serves that fixture too. Until #1320 both read
+// hack/cmafposter/testdata, 1.21 Mbit/s against the encode's 3.13, and the
+// ratio measured the bit rate rather than the transport. `-wallclock` because a
+// poster replaying a fixture at its own pace would deliver a measurement's
+// worth of media in seconds.
 func (r *calibrationRun) startFeeders() {
 	r.t.Helper()
+	if r.spec.Transport == "hls-pull" {
+		// Nothing to start: the origin is already up (startCalibrationRun) and
+		// the node pulls it. Its log is the feed's evidence.
+		r.feed = r.origin
+		return
+	}
 	if r.spec.Transport == "cmaf-ingest" {
 		r.WaitFor(20*time.Second, "the node's cmafIngest door to name the address it bound",
 			func() (bool, string, error) {
@@ -300,10 +329,7 @@ func (r *calibrationRun) startFeeders() {
 			})
 		for index := range r.spec.Channels {
 			poster := startProcess(r.t, fmt.Sprintf("cmafposter %02d", index), "go",
-				"run", filepath.Join("..", "..", "hack", "cmafposter"),
-				"-url", fmt.Sprintf("http://127.0.0.1:%d%s", r.spec.Door, calibrationIngestPath(index)),
-				"-fixture", filepath.Join("..", "..", "hack", "cmafposter", "testdata"),
-				"-wallclock")
+				calibrationPosterArgs(r.spec.Door, index, r.fixture)...)
 			r.posts = append(r.posts, poster)
 			// The first poster is the one whose readiness is waited on: they
 			// are the same program reading the same fixture, so a second one
@@ -336,23 +362,44 @@ func (r *calibrationRun) startFeeders() {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	gop := strconv.Itoa(int(segment.Seconds() * 25))
-	encode := []string{"ffmpeg", "-hide_banner", "-loglevel", "error", "-re",
-		"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25",
-		"-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
-		"-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
-		"-g", gop, "-keyint_min", gop, "-sc_threshold", "0",
-		"-b:v", "3000k", "-maxrate", "3000k", "-bufsize", "6000k",
-		"-c:a", "aac", "-b:a", "128k", "-f", "mpegts", "-"}
-	fanout := append([]string{"ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "mpegts", "-i", "-"},
-		r.calibrationOutputs()...)
-	fanout = append(fanout, "-progress", "pipe:1", "-nostats")
+	encode := append([]string{"ffmpeg", "-hide_banner", "-loglevel", "error", "-re"}, calibrationEncode(segment)...)
+	pipe := calibrationPipeContainer(r.spec.Transport)
+	encode = append(encode, "-f", pipe, "-")
+	fanout := calibrationFanout(pipe, r.calibrationOutputs())
 	r.feed = startProcess(r.t, "ffmpeg calibration encode and fan-out", "bash", "-c",
 		shellWords(encode)+" | "+shellWords(fanout))
 	r.WaitFor(60*time.Second, "the feeder's progress", func() (bool, string, error) {
 		log := processText(r.feed)
 		return strings.Contains(log, "frame="), log, nil
 	})
+}
+
+// calibrationFixture writes calibrationFixtureCommands' fixture into a
+// directory of the test's own and returns it.
+func calibrationFixture(t *testing.T) string {
+	t.Helper()
+	segment, err := time.ParseDuration(scaleSegmentDuration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	window, err := time.ParseDuration(scaleWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, track := range []string{"stream0", "stream1"} {
+		if err := os.Mkdir(filepath.Join(dir, track), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, command := range calibrationFixtureCommands(dir, segment, window) {
+		cmd := exec.Command(command[0], command[1:]...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("deriving the CMAF fixture: %v\n%s\n%s", err, strings.Join(command, " "), out)
+		}
+	}
+	return dir
 }
 
 // shellWords quotes each argument for bash, so a URL's & and ? reach ffmpeg as
@@ -414,7 +461,7 @@ func TestThePerChannelCostOfOneTransport(t *testing.T) {
 	}
 	transport := os.Getenv("CALIBRATE_TRANSPORT")
 	if transport == "" {
-		t.Fatal("CALIBRATE_TRANSPORT must name one of udp, srt, ertmp, cmaf-ingest")
+		t.Fatal("CALIBRATE_TRANSPORT must name one of udp, srt, ertmp, cmaf-ingest, hls-pull")
 	}
 	channels, err := strconv.Atoi(os.Getenv("CALIBRATE_CHANNELS"))
 	if err != nil || channels < 1 {
@@ -481,9 +528,7 @@ func TestThePerChannelCostOfOneTransport(t *testing.T) {
 // quarter of an hour of machine time thrown away with it.
 func (r *calibrationRun) declareTheJoinSpread() {
 	r.t.Helper()
-	if r.spec.Transport == "udp" || r.spec.Channels == 1 {
-		// Nothing to declare: one channel joins alone, and a UDP channel
-		// receives from the instant the feeder starts.
+	if !calibrationJoinsMidStream(r.spec.Transport, r.spec.Channels) {
 		return
 	}
 	r.expectsDiscards("ingest-demux",
@@ -505,7 +550,7 @@ func (r *calibrationRun) reportDroppedUnits() {
 		// The ingest edge only: a stage edge has a series per track (#768),
 		// and this counts channels.
 		if strings.HasPrefix(name, "fluxpackr_dropped_units_total{") &&
-			strings.Contains(name, `edge="ingest-demux"`) && value > 0 {
+			strings.Contains(name, fmt.Sprintf(`edge=%q`, calibrationDropEdge(r.spec.Transport))) && value > 0 {
 			total += value
 			channels++
 		}
@@ -564,15 +609,21 @@ func (r *calibrationRun) calibrationContext() map[string]any {
 	host, _ := os.Hostname()
 	feed := "one ffmpeg encoding testsrc2 1280x720p25 (libx264 veryfast, 3 Mbit/s, GOP d) and AAC, piped to " +
 		"one ffmpeg copying it with -c copy to one output per channel"
-	if r.spec.Transport == "cmaf-ingest" {
-		feed = "one hack/cmafposter -wallclock per channel over hack/cmafposter/testdata"
+	encoder := "one libx264 encode for every channel, outside the measured pid"
+	switch r.spec.Transport {
+	case "cmaf-ingest":
+		feed = "one hack/cmafposter -wallclock per channel over one window of that encode, cut into CMAF fragments of d before the arm"
+		encoder = "none during the arm: the fixture is encoded before the node starts"
+	case "hls-pull":
+		feed = "one hack/cmafposter -serve hls origin over one window of that encode, cut into CMAF fragments of d, pulled by every channel"
+		encoder = "none during the arm: the fixture is encoded before the node starts"
 	}
 	return map[string]any{
 		"host": host, "transport": r.spec.Transport, "channels": r.spec.Channels, "thumbnails": r.spec.Thumbnails,
 		"ladder": fmt.Sprintf("the reference channel: one %s input, one video track declared at %d bit/s and one audio track at %d bit/s, %s segments on a %s window",
 			r.spec.Transport, scaleVideoBandwidth, scaleAudioBandwidth, scaleSegmentDuration, r.spec.window()),
 		"feed":     feed,
-		"encoder":  "one libx264 encode for every channel, outside the measured pid",
+		"encoder":  encoder,
 		"settleAt": calibrationSettleCap.String(), "window": calibrationCostWindow.String(),
 	}
 }

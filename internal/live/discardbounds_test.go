@@ -45,6 +45,7 @@ import (
 // below the demux, where a drop is a bug (NFR-3): nothing declares it.
 var discardEdges = []string{
 	"timing-reanchor", "timing", "sink", "packager", "cmaf-ingest", "ertmp-ingest", "ts-ingest", "ingest-demux",
+	"hls-pull",
 }
 
 // discards is the sweep's name for one of discardEdges.
@@ -255,22 +256,33 @@ func readDiscardTimeline(log string) (discardTimeline, error) {
 }
 
 // fillWroteReturnPosition reads a node's log for channel's first filler span
-// to close and reports whether it ended past the anchor of the Interval in
-// force when it closed: whether the fill wrote a position the returning feed
+// to close and reports whether it ended past both its own start and the anchor
+// of the Interval in force when it closed (a span that closed where it opened
+// wrote nothing, #1280): whether the fill wrote a position the returning feed
 // also owns, which is the only media live-wins drops on sink (#913). A return
 // that re-anchors on a boundary before the fill's next tick claims the
 // position after the fill's last one, so its span closes at its anchor and
 // nothing it sends is dropped.
 func fillWroteReturnPosition(log, channel string) (bool, error) {
-	var anchor time.Time
+	var anchor, from time.Time
 	for _, line := range strings.Split(log, "\n") {
 		fields := timelineLine.FindStringSubmatch(strings.TrimRight(line, "\r"))
-		if fields == nil || fields[2] != channel || (fields[5] != "interval.opened" && fields[5] != "filler.closed") {
+		if fields == nil || fields[2] != channel || (fields[5] != "interval.opened" && fields[5] != "filler.opened" && fields[5] != "filler.closed") {
 			continue
 		}
 		payload, err := strconv.Unquote(fields[6])
 		if err != nil {
 			return false, fmt.Errorf("a timeline line did not unquote (%w): %s", err, line)
+		}
+		if fields[5] == "filler.opened" {
+			var opened api.FillerOpened
+			if err := json.Unmarshal([]byte(payload), &opened); err != nil {
+				return false, fmt.Errorf("a filler.opened row did not parse (%w): %s", err, payload)
+			}
+			if from.IsZero() {
+				from = opened.From // later rows of the span name tracks joining it
+			}
+			continue
 		}
 		if fields[5] == "interval.opened" {
 			var opened api.IntervalOpened
@@ -290,7 +302,7 @@ func fillWroteReturnPosition(log, channel string) (bool, error) {
 		if anchor.IsZero() {
 			return false, fmt.Errorf("channel %s's filler span closed at %s under no Interval", channel, closed.To)
 		}
-		return closed.To.After(anchor), nil
+		return closed.To.After(anchor) && closed.To.After(from), nil
 	}
 	return false, fmt.Errorf("channel %s closed no filler span", channel)
 }

@@ -385,6 +385,16 @@ const (
 	// EventSegmentConcealed is a position whose media stopped short of it and
 	// was concealed in-segment rather than escalated to a boundary.
 	EventSegmentConcealed EventType = "segment.concealed"
+
+	// EventPDTOffsetChanged is a pulled track's PDT stepping against its
+	// media's own decode times: one segment's offset differing from the
+	// offset of the segment before it by more than the PDT text's printed
+	// resolution.
+	EventPDTOffsetChanged EventType = "pdt.offset-changed"
+
+	// EventPDTMissing is a pulled track's playlist ceasing to carry the PDT
+	// its anchor places media by.
+	EventPDTMissing EventType = "pdt.missing"
 )
 
 // EventKind is the coarse ARC-3 taxonomy: the families the event types fall
@@ -430,6 +440,11 @@ const (
 	// whole, so a consumer that read the two as one would regenerate as slate a
 	// position the archive already holds.
 	KindConcealed EventKind = "concealed"
+
+	// KindPDT is the program-date-time family: what a pulled input's
+	// EXT-X-PROGRAM-DATE-TIME did to the positions its media is placed at, on
+	// the hls-program-date-time anchor (ADR-0015).
+	KindPDT EventKind = "pdt"
 )
 
 // TimelineEvent is one occurrence on a channel's timeline, and the taxonomy is
@@ -862,6 +877,85 @@ func (e SegmentConcealed) At() time.Time { return e.Concealed }
 
 func (e SegmentConcealed) isTimelineEvent() {}
 
+// PDTOffsetChanged records a pulled track's PDT stepping against the decode
+// times of its media (ADR-0015, behaviour 1): the offset PDT − tfdt of the
+// segment at Position differs by Step from the offset of the segment before it
+// in media-sequence order, by more than the PDT text's printed resolution. Step
+// is a whole number of segment durations where it is within that resolution of
+// one, and the amount measured otherwise. The row tells and moves nothing: every
+// segment is placed by its own PDT, and no state decides a position (#1314);
+// the previous offset is kept only to tell a step. So a forward step leaves
+// Step's worth of positions to the filler and a backward one drops the media
+// for positions already offered.
+// Neither re-anchors, which is why the step is a row of its own and not an
+// Interval boundary.
+//
+// It is one row per step per track, shaped as SegmentConcealed is: each track
+// has its own media playlist and its own PDT, so a step that reached one
+// rendition before another is two rows, and later segments that keep the new
+// offset add none.
+//
+// Stability: frozen
+//
+// Designed against: ING-15 (the hls-program-date-time anchor places a pulled
+// segment on its PDT), MEDIA-2 (an input's faults are observable), ARC-3 (the
+// gap or the overlap a step caused is explained by the log, not by a counter
+// alone).
+type PDTOffsetChanged struct {
+	// ConfigID and Track name which track's namespace the step belongs to.
+	ConfigID ConfigID `json:"configID"`
+	Track    TrackID  `json:"track"`
+
+	// Position is the first grid position at the new offset: where the first
+	// segment that carries it begins.
+	Position int64 `json:"position"`
+
+	// Step is how far the offset moved, signed: positive is the PDT stepping
+	// ahead of the media's decode times, a forward step.
+	Step time.Duration `json:"step"`
+
+	// Changed is when the node placed the first segment at the new offset.
+	Changed time.Time `json:"changed"`
+}
+
+// Type implements TimelineEvent.
+func (e PDTOffsetChanged) Type() EventType { return EventPDTOffsetChanged }
+
+// At implements TimelineEvent.
+func (e PDTOffsetChanged) At() time.Time { return e.Changed }
+
+func (e PDTOffsetChanged) isTimelineEvent() {}
+
+// PDTMissing records a pulled track's media playlist listing a segment with no
+// EXT-X-PROGRAM-DATE-TIME on the anchor that places every segment by it
+// (ADR-0015, behaviour 3). Each such segment is refused pdt-missing; this row is
+// the transition, appended once when the PDT goes missing and again only after
+// a segment carrying one was listed in between, so a playlist that dropped its
+// PDT for an hour is one row, as a stalled track's span is in SegmentsMissing.
+//
+// Stability: frozen
+//
+// Designed against: ING-15 (the hls-program-date-time anchor needs a PDT on
+// every segment), MEDIA-2 (an input's faults are observable), ARC-3 (the
+// positions the refusals cost are explained by the log, not by a counter
+// alone).
+type PDTMissing struct {
+	// ConfigID and Track name which track's namespace the playlist belongs to.
+	ConfigID ConfigID `json:"configID"`
+	Track    TrackID  `json:"track"`
+
+	// Detected is when the node refused the first segment with no PDT.
+	Detected time.Time `json:"detected"`
+}
+
+// Type implements TimelineEvent.
+func (e PDTMissing) Type() EventType { return EventPDTMissing }
+
+// At implements TimelineEvent.
+func (e PDTMissing) At() time.Time { return e.Detected }
+
+func (e PDTMissing) isTimelineEvent() {}
+
 // Timeline is the event log's seam: an in-process sink at M0, a Postgres table
 // in Milestone HA, and — because the codec lives here rather than in each
 // backend — an adapter an external team can write against three columns.
@@ -894,6 +988,19 @@ type Timeline interface {
 	// than a row because it moves once per segment per track, the one rate
 	// ADR-0004 forbids the log to carry.
 	PublishPackaged(scope WriteScope, track TrackID, through int64) error
+
+	// PublishResolved advances a track's resolved-through checkpoint: the
+	// newest grid position the packager's deadline backstop has ruled missing,
+	// and at least the position the Configuration opened after (the
+	// watermark's seed). Positions produced are the watermark's; a renderer
+	// reads the newer of the two as what is closed. It is published on an
+	// hls-program-date-time channel alone, whose positions are ruled on the
+	// origin's live edge rather than the wall clock (ADR-0015), so a renderer
+	// lists what was ruled instead of predicting it from a clock.
+	// A lower position is ignored, as PublishPackaged's is: a ruling is never
+	// taken back, which is what keeps a window and its gap marks from
+	// retracting. A checkpoint for PublishPackaged's reason.
+	PublishResolved(scope WriteScope, track TrackID, through int64) error
 
 	// PublishBitrate records the peak and mean bit rate a track's segments
 	// have actually weighed, in bits per second — the measurement that

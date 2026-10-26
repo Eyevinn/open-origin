@@ -115,10 +115,11 @@ import (
 //	405 Method Not Allowed anything but POST or PUT (§5.2's NOTE: the two are
 //	                       functionally interchangeable throughout).
 //	408 Request Timeout    one of this receiver's own deadlines expired under an
-//	                       open POST: its idle bound (RefusedIdle, which is a
-//	                       reported loss as well) or listeners.readTimeout's
-//	                       whole-request one (RefusedRequestDeadline, which is
-//	                       not). Not a condition the document has a code for
+//	                       open POST: its idle bound (RefusedIdle, a reported
+//	                       loss once every track is past it) or
+//	                       listeners.readTimeout's whole-request one
+//	                       (RefusedRequestDeadline, which is never a loss).
+//	                       Not a condition the document has a code for
 //	                       either, and RFC 9110 §15.5.9 is exactly it — "the
 //	                       server did not receive a complete request message
 //	                       within the time that it was prepared to wait" —
@@ -341,11 +342,11 @@ const (
 	//
 	// **It is deliberately not RefusedIdle, and the difference is not
 	// pedantry.** An idle bound expiring means the source stopped sending, and
-	// this door reports that as a loss. A whole-request deadline expiring means
-	// only that a request got old, which on this door is what happens to a
-	// perfectly healthy chunked encoder every readTimeout seconds — so
-	// reporting *that* as a loss would give such an encoder a branch rebind on
-	// a timer for ever. Measured on 2026-09-21 before the two were split: a
+	// this door reports that as a loss once every track has. A whole-request
+	// deadline expiring means only that a request got old, which on this door
+	// is what happens to a perfectly healthy chunked encoder every readTimeout
+	// seconds — so reporting *that* as a loss would give such an encoder a
+	// branch rebind on a timer for ever. Measured on 2026-09-21 before the two were split: a
 	// wedged arm with readTimeout 5s and no idle bound filled 4.3 s after the
 	// freeze and logged "the input went away", which looks like an improvement
 	// and is a healthy encoder's outage in disguise.
@@ -365,14 +366,17 @@ const (
 	//
 	// On this door it is what CMAFIngestOptions.SourceIdleTimeout counts,
 	// whether the silence falls inside an open POST or between two of them
-	// (#235, #237) — and it is the only reason this door uses that is a *loss*
-	// as well as a refusal. The branch above is told its input went away, which
-	// is what ends the outage; the refusal — 408, where there is still a
-	// request to answer — is what releases the connection a wedged encoder is
-	// holding. Before it, a receiver-side deadline expiring was counted and
-	// logged as RefusedFragmentMalformed, so "your encoder sent something bad"
-	// and "your encoder sent nothing for N seconds" were one line and one
-	// counter.
+	// (#235, #237), once per track per silence — and it is the only reason
+	// this door uses that can be a *loss* as well as a refusal. When every
+	// track is past the bound the branch above is told its input went away,
+	// which is what ends the outage; one track past it while another delivers
+	// is counted and logged and nothing more, and the channel's own starvation
+	// rule fills that track alone (#1271). The refusal — 408, where there is
+	// still a request to answer — is what releases the connection a wedged
+	// encoder is holding. Before it, a receiver-side deadline expiring was
+	// counted and logged as RefusedFragmentMalformed, so "your encoder sent
+	// something bad" and "your encoder sent nothing for N seconds" were one
+	// line and one counter.
 
 	// RefusedFragmentTooLarge is a fragment over the per-fragment byte budget,
 	// however it got there: an mdat bigger than the whole budget, boxes that
@@ -751,10 +755,18 @@ type errIngestRefused struct {
 	// (limits.go), so a handler that counted every refusal it answered would
 	// double every rate refusal.
 	counted bool
+
+	// transport is the input that refused when it is not this door: an
+	// hls-pull input's refusals name hls-pull (refusePull, #1248).
+	transport string
 }
 
 func (e *errIngestRefused) Error() string {
-	return fmt.Sprintf("ingest: cmaf-ingest refused %s: %s", e.reason, e.detail)
+	transport := e.transport
+	if transport == "" {
+		transport = TransportCMAFIngest
+	}
+	return fmt.Sprintf("ingest: %s refused %s: %s", transport, e.reason, e.detail)
 }
 
 func refuse(reason, format string, args ...any) error {
@@ -1651,6 +1663,11 @@ type cmafTrack struct {
 	// written under the session's writing lock like everything else here.
 	lastItem time.Time
 
+	// idled is the lastItem whose silence the door has already counted under
+	// the idle bound, so one silence is counted once whichever of the door's
+	// two clocks saw it first, and the next item re-arms the count.
+	idled time.Time
+
 	// editList says this track's header carried an edit list that displaces
 	// its media (an elst entry with a positive media_time), and offsetRead
 	// that the first fragment after that header has been read for the IDR
@@ -1662,6 +1679,13 @@ type cmafTrack struct {
 	// track's media presents. units applies it to audio on both anchors (#828)
 	// and to video on the arrival anchor (#739).
 	displacement int64
+
+	// waiting is the end, in delivered ticks, of the position this track's
+	// last fragment left open, and leftOpen says it left one: its last sample
+	// ended short of that position's end, so the packager completes the
+	// position only on this track's next unit (behind, #1266).
+	waiting  int64
+	leftOpen bool
 }
 
 // undisplacedOffset is the IDR composition offset the packager normalises away
@@ -1689,25 +1713,39 @@ func (t *cmafTrack) undisplacedOffset(units []api.MediaUnit) time.Duration {
 	return 0
 }
 
-// behind is how far a fragment's tfdt trails the instant it arrived, and the
-// bound it is past, or zeros when it is within it (#346).
+// behind is how far a fragment arrived after the end of the earliest position
+// it completes, and the bound it is past, or zeros when it is within it (#346).
 //
 // On the inherited anchor a position is tfdt / d with no arrival residual, and
 // the packager's deadline backstop closes position N at d·(N+1) plus
-// timing.DeadlineGraceSegments·d on the wall clock. A fragment that arrives no
-// more than that grace after its tfdt is therefore in time for every position
-// its samples fall in; one past it can have missed the deadline of the
-// position it opens in. The arrival anchors absorb an encoder's delivery delay
-// in the anchor; this one cannot, so an encoder running further behind than
-// the grace loses the channel for as long as it runs. Behaviour is not changed
-// for it — the user's decision on #346 is to name it.
+// timing.DeadlineGraceSegments·d on the wall clock. The packager completes a
+// position on the sample whose stated end reaches the next one (#1266), so a
+// fragment is in time when it arrives no more than that grace after the end of
+// the position its first sample falls in — for a whole-segment fragment, its
+// own end. One exception: when this track's last fragment left a position
+// open, this fragment's first unit is what completes it, and that position's
+// end is the earlier one to be in time for — unless the fragment starts past
+// that end: the track was quiet, the backstop closed the open position in the
+// gap, and the fragment is measured against its own (#1275). The arrival
+// anchors absorb an encoder's delivery delay in the anchor; this one cannot,
+// so an encoder running further behind than the grace loses the channel for
+// as long as it runs. Behaviour is not changed for it — the user's decision on
+// #346 is to name it.
 func (t *cmafTrack) behind(units []api.MediaUnit, arrival time.Time) (lag, bound time.Duration) {
 	if t.grid == 0 || len(units) == 0 {
 		return 0, 0
 	}
+	ends := (units[0].DTS/t.grid + 1) * t.grid
+	if t.leftOpen && units[0].DTS <= t.waiting {
+		ends = min(ends, t.waiting)
+	}
+	last := units[len(units)-1]
+	t.waiting = (last.DTS/t.grid + 1) * t.grid
+	t.leftOpen = last.DTS+last.Duration < t.waiting
+
 	now := arrival.Unix()*deliveredTimescale +
 		int64(arrival.Nanosecond())*deliveredTimescale/int64(time.Second)
-	ticks, limit := now-units[0].DTS, timing.DeadlineGraceSegments*t.grid
+	ticks, limit := now-ends, timing.DeadlineGraceSegments*t.grid
 	if ticks <= limit {
 		return 0, 0
 	}
@@ -2201,6 +2239,10 @@ func (t *cmafTrack) units(
 		if !exact {
 			inexact++
 		}
+		// Rescaled as the next sample's decode time will be, so the two agree
+		// to the tick (api.MediaUnit.Duration, #1266).
+		end, _ := rescaleTicks(int64(samples[i].DecodeTime)+int64(samples[i].Dur), t.timescale, deliveredTimescale)
+		duration := end - decode
 		// **A video edit list, on the arrival anchor (#739).** An encoder that
 		// reorders gives its IDR a composition offset and its video an elst
 		// of the same: present the IDR at its decode time, which is where its
@@ -2227,6 +2269,7 @@ func (t *cmafTrack) units(
 			PTS:          presentation,
 			ArrivalTS:    arrival,
 			RandomAccess: !mp4.DecodeSampleFlags(samples[i].Flags).SampleIsNonSync,
+			Duration:     duration,
 		}
 		// The HDR SEI rides in the samples and not in the header (hdrsei.go),
 		// so it is read here: it joins the epoch the header opened before that
@@ -2318,8 +2361,9 @@ type CMAFIngestOptions struct {
 	// defaultFragmentBudget.
 	FragmentBudget int64
 
-	// SourceIdleTimeout is how long a bound input may deliver nothing before
-	// this door reports it gone (#235, #237). Zero leaves the door with no
+	// SourceIdleTimeout is how long a track of a bound input may deliver
+	// nothing before this door counts it idle, and the input is reported gone
+	// when every track is (#235, #237, #1271). Zero leaves the door with no
 	// clock of its own, which is what it had before the field existed; the
 	// schema's default is what a node actually runs on
 	// (listeners.cmafIngest.sourceIdleTimeout).
@@ -2921,10 +2965,14 @@ func (s *cmafSession) arrived(peer string) {
 // same run. What this watches instead is the gap between *items*, which both
 // shapes have.
 //
-// It is per track and not per session because one track going quiet under a
-// live one is an input loss too, and the branch above treats it as one: a
-// declared track that has never delivered is skipped, so a session waiting for
-// its second track is not reported gone for holding one.
+// It is per track, and the input is gone only when every track is (#1271, the
+// user's decision on #1246). One track going quiet under a live one is counted
+// and logged and nothing more: the channel's per-track starvation rule fills
+// that track alone, as it does for a stalled PID on every other transport.
+// Before #1271 one track's bound reported the whole input gone, and on a
+// seven-track pulled ladder that turned each late segment into a rebind, a
+// no-init refusal per track and three to five positions of filler on every
+// track.
 //
 // The cadence is the branch's injected scheduler's, handed in by arrived, so a
 // test advances the clock rather than sleeping.
@@ -2935,64 +2983,136 @@ func (s *cmafSession) watchIdle(idle time.Duration, ticker timing.Ticker) {
 		case <-s.closed:
 			return
 		case <-ticker.Ticks():
-			quiet, track := s.quietest()
-			silence := s.branch.options.Clock.Since(quiet)
-			if silence < idle {
-				continue
+			quiet, gone := s.quietTracks(idle)
+			if gone && len(quiet) == 0 {
+				// The last silence was a read deadline's, and the handler
+				// that saw it has already reported the input gone.
+				return
 			}
-			s.idled(track, silence, idle)
-			return
+			s.idled(quiet, gone, idle)
+			if gone {
+				return
+			}
 		}
 	}
 }
 
-// quietest is the instant the longest-silent track last delivered, and which
-// track that is. A session where no track has delivered yet is measured from
-// the instant its first POST was routed.
-func (s *cmafSession) quietest() (time.Time, api.TrackID) {
+// quietTrack is one track whose silence has just passed the idle bound.
+type quietTrack struct {
+	id      api.TrackID
+	silence time.Duration
+}
+
+// quietTracks marks and returns the tracks whose silence has passed the idle
+// bound since they last delivered, and says whether every track has: the
+// input gone.
+//
+// A declared track that has never delivered is neither quiet nor live, so a
+// session waiting for its second track is not reported gone for holding one,
+// and is not held open by it either. A session where no track has delivered
+// yet is measured from the instant its first POST was routed, and reported as
+// one quiet track with no name.
+func (s *cmafSession) quietTracks(idle time.Duration) (quiet []quietTrack, gone bool) {
 	s.writing.Lock()
 	defer s.writing.Unlock()
 
-	var (
-		quiet time.Time
-		which api.TrackID
-	)
+	now := s.branch.options.Clock.Now()
+	delivered := false
+	gone = true
 	for id, track := range s.tracks {
 		if track.lastItem.IsZero() {
 			continue
 		}
-		if quiet.IsZero() || track.lastItem.Before(quiet) {
-			quiet, which = track.lastItem, id
+		delivered = true
+		silence := now.Sub(track.lastItem)
+		if silence < idle {
+			gone = false
+			continue
+		}
+		if !track.idled.Equal(track.lastItem) {
+			track.idled = track.lastItem
+			quiet = append(quiet, quietTrack{id: id, silence: silence})
 		}
 	}
-	if quiet.IsZero() {
-		return s.opened, ""
+	if !delivered {
+		silence := now.Sub(s.opened)
+		if silence < idle {
+			return nil, false
+		}
+		return []quietTrack{{silence: silence}}, true
 	}
-	return quiet, which
+	return quiet, gone
 }
 
-// idled reports the idle bound expiring: one loss to the branch, one counted
-// reason, one line.
+// stalledTrack is quietTracks for a POST whose read deadline expired: track is
+// past the bound whatever the injected clock says. It marks track, and says
+// whether its silence was already counted, by watchIdle, and whether every
+// other track that has delivered is past the bound too, which makes this
+// silence the input's.
+func (s *cmafSession) stalledTrack(track api.TrackID, idle time.Duration) (counted, gone bool) {
+	s.writing.Lock()
+	defer s.writing.Unlock()
+
+	now := s.branch.options.Clock.Now()
+	gone = true
+	for id, state := range s.tracks {
+		switch {
+		case id == track:
+			if !state.lastItem.IsZero() {
+				counted = state.idled.Equal(state.lastItem)
+				state.idled = state.lastItem
+			}
+		case !state.lastItem.IsZero() && now.Sub(state.lastItem) < idle:
+			gone = false
+		}
+	}
+	return counted, gone
+}
+
+// idled reports what one sweep of the idle bound found: each quiet track
+// counted once, and either a line per track or, when every track is past the
+// bound, one line and one loss for the input.
 //
 // The counter is fluxpackr_ingest_refusals_total{reason="idle"} and the line is
 // its own rather than "a cmaf-ingest request was refused", because there is no
 // request here to refuse — this is the arm that fires between two of them. What
 // makes them the same reason is the operator's question, which is the same
-// either way: this input stopped sending.
-func (s *cmafSession) idled(track api.TrackID, silence, idle time.Duration) {
+// either way: this input stopped sending, on one track or on all of them.
+func (s *cmafSession) idled(quiet []quietTrack, gone bool, idle time.Duration) {
 	if s.door.report != nil {
-		s.door.report.DoorRefused(TransportCMAFIngest, RefusedIdle)
+		for range quiet {
+			s.door.report.DoorRefused(TransportCMAFIngest, RefusedIdle)
+		}
 	}
-	named := string(track)
+	if !gone {
+		for _, track := range quiet {
+			s.door.said.warn(s.door.log, RefusedIdle, s.prefix+"/"+string(track.id),
+				"a cmaf-ingest input delivered nothing for the door's idle bound on one track; "+
+					"the input is not reported gone while another track is still inside the bound",
+				"channel", string(s.branch.options.Channel),
+				"input", s.branch.input.Name, "track", string(track.id),
+				"silence", track.silence, "idleTimeout", idle)
+		}
+		return
+	}
+	// The input is named by the track that went quiet last: the one whose
+	// silence ended it.
+	last := quiet[0]
+	for _, track := range quiet[1:] {
+		if track.silence < last.silence {
+			last = track
+		}
+	}
+	named := string(last.id)
 	if named == "" {
 		named = "none yet"
 	}
 	s.door.said.warn(s.door.log, RefusedIdle, s.prefix,
 		"a cmaf-ingest input delivered nothing for the door's idle bound; the input is reported gone",
 		"channel", string(s.branch.options.Channel),
-		"input", s.branch.input.Name, "track", named, "silence", silence, "idleTimeout", idle)
+		"input", s.branch.input.Name, "track", named, "silence", last.silence, "idleTimeout", idle)
 	s.dropped(fmt.Errorf("ingest: the cmaf-ingest input %s delivered nothing for %s on track %q, "+
-		"past this door's %s idle bound", s.branch.input.Name, silence, named, idle))
+		"past this door's %s idle bound", s.branch.input.Name, last.silence, named, idle))
 }
 
 // dropped reports a POST that ended inside a box: the connection went away.
@@ -3012,11 +3132,41 @@ func (s *cmafSession) deliver(track api.TrackID, item ingestItem, arrival time.T
 	s.writing.Lock()
 	defer s.writing.Unlock()
 
-	state, declared := s.tracks[track]
+	units, err := decodeItem(s.branch, s.tracks, cmafIngestNamed, track, item, arrival)
+	if err != nil {
+		return err
+	}
+	for i, unit := range units {
+		if !s.offer(unit) {
+			s.branch.report.droppedUnits(CMAFIngestEdge, units[i:])
+			return errIngestSessionClosed
+		}
+	}
+	return nil
+}
+
+// cmafIngestNamed is how the shared decode path's log lines name the door's
+// transport, so the door's lines read as they always have.
+const cmafIngestNamed = "a cmaf-ingest"
+
+// decodeItem is the decode path the CMAF-Ingest door and hls-pull share
+// (ING-14, ADR-0015's "one box reader"): one item off the wire, a CMAF header
+// or a fragment, against its track's state, out as the units the caller offers.
+// A header returns no units.
+//
+// It is the door's session half lifted off the session, so a second caller
+// meets the same refusals, the same grid and the same warnings. What it leaves
+// to the caller is the order lock and the offer, whose dropped-units edge is
+// the caller's own. named is the transport as the log lines name it ("a
+// cmaf-ingest", "an hls-pull").
+func decodeItem(b *branch, tracks map[api.TrackID]*cmafTrack, named string,
+	track api.TrackID, item ingestItem, arrival time.Time) ([]api.MediaUnit, error) {
+
+	state, declared := tracks[track]
 	if !declared {
 		// Unreachable through routeIngestPath, which resolves a track name
 		// against this input's declared set before anything reaches here.
-		return refuse(RefusedPathUnknownTrack, "track %s is not this input's", track)
+		return nil, refuse(RefusedPathUnknownTrack, "track %s is not this input's", track)
 	}
 	// The idle bound is re-armed here and not at the end, because an item the
 	// door went on to refuse is still an encoder that is sending: what the
@@ -3026,7 +3176,7 @@ func (s *cmafSession) deliver(track api.TrackID, item ingestItem, arrival time.T
 	if item.Init != nil {
 		opened, label, err := state.header(item.Init)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		// **The channel's grid reaches the track here, and until #173 nothing
 		// took it off CompositeOptions at all** — so every inherited-timeline
@@ -3046,30 +3196,30 @@ func (s *cmafSession) deliver(track api.TrackID, item ingestItem, arrival time.T
 		// unreachable from a started channel — refused by name rather than
 		// ignored, because an unreachable branch that silently accepted would
 		// be a door enforcing a rounded grid.
-		grid, err := s.branch.options.gridTicks(deliveredTimescale)
+		grid, err := b.options.gridTicks(deliveredTimescale)
 		if err != nil {
-			return refuse(RefusedFragmentMalformed,
+			return nil, refuse(RefusedFragmentMalformed,
 				"this channel's segment duration is not a whole number of the %d ticks this "+
 					"door delivers in: %v", deliveredTimescale, err)
 		}
 		state.grid = grid
 		if opened {
-			s.branch.log.Info("a cmaf-ingest track declared its format",
+			b.log.Info(named+" track declared its format",
 				"track", string(track), "timescale", state.timescale,
 				"codec", string(state.sets.Codec), "grid", grid)
 		}
-		s.labelled(track, label)
-		return nil
+		labelled(b, named, track, label)
+		return nil, nil
 	}
 
 	var units []api.MediaUnit
 	inexact, err := state.units(item.Fragment, arrival, &units)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if inexact > 0 {
-		s.branch.once("cmaf-timescale-residue",
-			"a cmaf-ingest track's decode times do not convert exactly into the delivered "+
+		b.once("cmaf-timescale-residue",
+			named+" track's decode times do not convert exactly into the delivered "+
 				"timescale, so they are rounded — the same residue an MPEG-2 transport stream "+
 				"imposes on this pipeline",
 			"track", string(track),
@@ -3077,17 +3227,20 @@ func (s *cmafSession) deliver(track api.TrackID, item ingestItem, arrival time.T
 			"deliveredTimescale", deliveredTimescale)
 	}
 	if offset := state.undisplacedOffset(units); offset > 0 {
-		s.branch.once("cmaf-undisplaced-offset-"+string(track),
-			"a cmaf-ingest video track's IDR presents after it decodes and its CMAF header carries "+
+		b.once("cmaf-undisplaced-offset-"+string(track),
+			named+" video track's IDR presents after it decodes and its CMAF header carries "+
 				"no edit list; this channel's anchor lands every IDR at its grid start, so the video "+
 				"is presented that much earlier against the audio than the encoder stamped it — "+
 				"enable the encoder's edit list (elst) to keep its A/V sync",
 			"track", string(track),
 			"offsetMs", offset.Milliseconds())
 	}
-	if lag, bound := state.behind(units, arrival); lag > 0 {
-		s.branch.once("cmaf-tfdt-behind",
-			"a cmaf-ingest fragment arrived further behind the wall clock than this channel's anchor "+
+	// Not on hls-pull: its positions are judged on the origin's own edge there
+	// (Frontier, #1342), and its follower says a segment is late against the
+	// deadline that clock gives it.
+	if lag, bound := state.behind(units, arrival); lag > 0 && named != hlsPullNamed {
+		b.once("cmaf-tfdt-behind",
+			named+" fragment arrived further behind the wall clock than this channel's anchor "+
 				"allows; its positions pass their deadline before its media arrives, so every audio "+
 				"position is closed short and its frames refused and every video position is reported "+
 				"missing — the encoder's clock or latency must be within the bound",
@@ -3095,13 +3248,7 @@ func (s *cmafSession) deliver(track api.TrackID, item ingestItem, arrival time.T
 			"lagMs", lag.Milliseconds(),
 			"boundMs", bound.Milliseconds())
 	}
-	for i, unit := range units {
-		if !s.offer(unit) {
-			s.branch.report.droppedUnits(CMAFIngestEdge, units[i:])
-			return errIngestSessionClosed
-		}
-	}
-	return nil
+	return units, nil
 }
 
 // offer puts one unit in the session's buffer, and is false once the session
@@ -3135,17 +3282,17 @@ func (s *cmafSession) offer(unit api.MediaUnit) bool {
 // appears in every segment URL and every store key for the track, so a label
 // off the wire cannot become it. An operator who sees this line knows their
 // encoder and their document disagree, and which one the URLs follow.
-func (s *cmafSession) labelled(track api.TrackID, label string) {
+func labelled(b *branch, named string, track api.TrackID, label string) {
 	if label == "" {
 		return
 	}
 	if label == string(track) {
-		s.branch.once("cmaf-labl-"+string(track), "a cmaf-ingest track carries a labl",
+		b.once("cmaf-labl-"+string(track), named+" track carries a labl",
 			"track", string(track), "label", label)
 		return
 	}
-	s.branch.once("cmaf-labl-"+string(track),
-		"a cmaf-ingest track's labl disagrees with its declared name; the declared name is what "+
+	b.once("cmaf-labl-"+string(track),
+		named+" track's labl disagrees with its declared name; the declared name is what "+
 			"every segment URL and store key for this track uses, and the label is not applied",
 		"track", string(track), "declared", string(track), "label", label)
 }
@@ -3424,10 +3571,15 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// FILLER by starvation — and the *refusal* is what releases the
 		// connection a wedged encoder is holding, answered 408 so an encoder
 		// coming back from a stall knows it may simply repeat the request.
-		route.session.dropped(fmt.Errorf("ingest: the cmaf-ingest POST for track %s on input %s "+
-			"delivered nothing for this door's %s idle bound", track, route.Input, d.idle))
-		d.deny(w, r, refuse(RefusedIdle,
-			"no fragment arrived on track %s within this door's %s idle bound", track, d.idle))
+		// The loss is the input's only when every other track is past the
+		// bound too (#1271); otherwise this track alone is left to starve.
+		counted, gone := route.session.stalledTrack(track, d.idle)
+		if gone {
+			route.session.dropped(fmt.Errorf("ingest: the cmaf-ingest POST for track %s on input %s "+
+				"delivered nothing for this door's %s idle bound", track, route.Input, d.idle))
+		}
+		d.deny(w, r, &errIngestRefused{reason: RefusedIdle, counted: counted, detail: fmt.Sprintf(
+			"no fragment arrived on track %s within this door's %s idle bound", track, d.idle)})
 	case errors.Is(err, errIngestIdle):
 		// listeners.readTimeout instead: a whole-request deadline, measured
 		// from the instant the request started, which says nothing about
@@ -3682,13 +3834,13 @@ func limiterReason(err error) string {
 // "publishing point not available", which is exactly true — and the encoder
 // retries under §5.3 item 1.
 //
-// Silence between POSTs on a bound session is deliberately *not* a loss here. A
-// per-fragment POST ends cleanly once per fragment forever, so an encoder that
-// stops sending between requests looks identical to one between fragments; the
-// channel's own starvation rule (internal/channel's lossDetector, after
-// lossTimeout) is what catches it. The one timer this door does run,
-// cmafSession.watchIdle, bounds silence inside an open POST only — a wedged
-// connection — and reports it as a loss.
+// Silence on a bound session is the door's idle bound's, sourceIdleTimeout,
+// and it has two clocks: idleBody's read deadline inside an open POST, and
+// cmafSession.watchIdle between items, which a per-fragment encoder needs
+// because it has no open POST to time out. Both are per track, and either
+// reports the input gone only when every track is past the bound (#1271); one
+// quiet track is left to the channel's own starvation rule (internal/channel's
+// lossDetector, after lossTimeout).
 func dialCMAFIngest(ctx context.Context, b *branch) (session, error) {
 	door := cmafIngestDoor.Load()
 	if door == nil {

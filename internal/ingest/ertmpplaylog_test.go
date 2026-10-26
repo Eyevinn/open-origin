@@ -27,6 +27,7 @@ func TestARefusedPlayLogsTheAppAndNeverTheStreamKey(t *testing.T) {
 
 	playWithoutACodecList(t, rig.listener.Addr(), "live", secret)
 	waitForERTMPRefusal(t, rig, "ertmp/"+RefusedPlay)
+	waitForLogLine(t, &lines, "refused a play")
 
 	text := lines.text()
 	if !strings.Contains(text, "refused a play") || !strings.Contains(text, "app=live") {
@@ -48,6 +49,7 @@ func TestARefusedPublishPathNeverLogsTheStreamKey(t *testing.T) {
 
 	actWithoutACodecList(t, rig.listener.Addr(), "", "rtmp://"+rig.listener.Addr().String(), "publish", secret)
 	waitForERTMPRefusal(t, rig, "ertmp/"+RefusedRoute)
+	waitForLogLine(t, &lines, "not an app and a stream key")
 
 	text := lines.text()
 	if !strings.Contains(text, "not an app and a stream key") {
@@ -125,6 +127,7 @@ func TestAnUndeclaredAppIsNeverLoggedByValue(t *testing.T) {
 			actWithoutACodecList(t, rig.listener.Addr(), "live/"+secret,
 				"rtmp://"+rig.listener.Addr().String()+"/live/"+secret, action.name, "stream")
 			waitForERTMPRefusal(t, rig, "ertmp/"+action.counted)
+			waitForLogLine(t, &lines, undeclaredApp)
 
 			text := lines.text()
 			if !strings.Contains(text, undeclaredApp) {

@@ -1,0 +1,179 @@
+//go:build live
+
+package live
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// pdtPlayerStepAt is the media sequence this lane steps the origin's PDT back
+// at. It is later than pdtStepAt because the player has to be stably playing
+// before the step, and a player starts only once the channel is LIVE with
+// playableWindowPositions in every track and Chrome has started it: sequence 30
+// ends about 40 s after the origin starts, so sequence 60 ends about 100 s
+// after, some 40 s past what that precondition took in the hls-pull lanes'
+// arithmetic. A step told before the player was ready is refused by
+// await-pdt-step, so a later step costs time and an earlier one a red.
+const pdtPlayerStepAt = 60
+
+// TestPlayersRideABackwardPDTStepOnTheSegmentTimeline is #1356: dash.js plays
+// a PDT channel's manifest.mpd, which #1343 made the SegmentTimeline document,
+// across a backward PDT step of two segments (TestABackwardPDTStepDropsOnlyTheOverlap's
+// origin), and neither stalls, freezes nor asks for a segment the node does not
+// have. On $Number$ dash.js addresses positions off its own wall clock, which
+// on this anchor runs ahead of what the channel has closed by the origin's
+// lag, and further by the step.
+//
+// Only hls-pull carries this: hls-program-date-time is the anchor of an
+// hls-pull input and no other (config's anchor-pdt-mixed-inputs case), so no
+// other sender can put a channel on it. dash.js alone is judged because the
+// SegmentTimeline-for-PDT decision is DASH's; hls.js plays beside it on the
+// page and its requests are held to the same no-404 line.
+//
+// One attempt, since the origin steps once. The driver's pdt-step scenario
+// waits for a stable player, then calls await-pdt-step, which this lane
+// answers once every track told its step, and judges the player from there
+// (evaluatePDTStepRecovery).
+func TestPlayersRideABackwardPDTStepOnTheSegmentTimeline(t *testing.T) {
+	t.Parallel()
+	requirePlayerDriver(t)
+	const d = 2 * time.Second
+	master := startHLSOrigin(t, "-fault-pdt-step", "-2", "-fault-pdt-step-at", fmt.Sprint(pdtPlayerStepAt))
+	// The channel is named ladder because the player page, serve.py's
+	// readiness probe and waitForPlayableWindow all address that name.
+	h := pullHarness(t, pullDocument(master, map[string]int{"ladder": 2_500_000}))
+	h.expectsWarning("an hls-pull track's PDT stepped against its media",
+		"-fault-pdt-step steps every rendition's PDT back (#1249)")
+	h.expectsWarning("an hls-pull segment repeats media the track already offered",
+		"the segments after a backward step land on media each track already offered (#1249)")
+	h.expectsDiscards("hls-pull", "the backward step's overlap repeats media each track already offered, "+
+		"counted on the input's edge (ADR-0015 behaviour 1); TestABackwardPDTStepDropsOnlyTheOverlap sizes it")
+	tracks := []string{"v2000", "v1000", "a0", "a1"}
+	waitForLiveChannel(t, h, "ladder", tracks...)
+	waitForPlayableWindow(t, h, tracks...)
+	control := startPDTStepControl(t, h, "ladder", tracks)
+	proxyBase, proxy := startPlayerProxy(t, h)
+
+	run := runDriver(t, 6*time.Minute, []string{"--base-url", proxyBase, "--channel", "ladder",
+		"--scenario", "pdt-step", "--repeat", "1", "--player", "dash", "--dash-mpd", "manifest",
+		"--control", control})
+	log := processText(proxy)
+	missing := segmentNotFounds(log, "ladder")
+	dir := h.persistReport("player-pdt-step", map[string]any{"driver": run, "proxyLog": log,
+		"segment404s": missing})
+	// Every line reports on every run: a verdict that failed must not hide a 404.
+	if run.Overall != "passed" {
+		t.Errorf("dash.js across a backward PDT step on manifest.mpd: overall verdict %q, want passed; "+
+			"evidence in %s\nstderr:\n%s", run.Overall, dir, run.Stderr)
+	}
+	// Without manifest.mpd the lane cannot see what #1343 decided for it.
+	manifests := proxiedGets(log, "/channels/ladder/dash/manifest.mpd")
+	timelines := proxiedGets(log, "/channels/ladder/dash/timeline.mpd")
+	if manifests == 0 || timelines != 0 {
+		t.Errorf("dash.js loaded manifest.mpd %d times and timeline.mpd %d times, want manifest.mpd only; evidence in %s",
+			manifests, timelines, dir)
+	}
+	if len(missing) != 0 {
+		t.Errorf("the players asked for %d segments the node answered 404 on: %v; evidence in %s", len(missing), missing, dir)
+	}
+	assertOneStepEach(t, pdtSteps(t, h, "ladder"), tracks, -2*d)
+	t.Logf("dash.js across the step on manifest.mpd: %s; evidence in %s", run.Overall, dir)
+	h.Close()
+}
+
+// startPDTStepControl serves the one --control action pdt-step calls.
+// await-pdt-step answers 200 once every track has told a pdt.offset-changed,
+// and refuses if one had already been told when it was called: the player
+// was then not yet stably playing across the step, and the attempt is
+// blocked, never judged on a step it did not see. It reads the node's log
+// itself rather than through timelineRecords, since an HTTP handler must not
+// call t.Fatal.
+func startPDTStepControl(t *testing.T, h *Harness, channel string, tracks []string) string {
+	t.Helper()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const action = "await-pdt-step"
+	mux := http.NewServeMux()
+	mux.HandleFunc("/actions/"+action, func(w http.ResponseWriter, r *http.Request) {
+		if told := toldPDTSteps(h, channel); len(told) != 0 {
+			refuse(w, http.StatusConflict, action, fmt.Sprintf("the step was told before the player was ready: %v", told))
+			return
+		}
+		deadline := time.Now().Add(150 * time.Second)
+		for time.Now().Before(deadline) {
+			told := toldPDTSteps(h, channel)
+			all := true
+			for _, track := range tracks {
+				all = all && told[track]
+			}
+			if all {
+				writeControlJSON(w, http.StatusOK, controlResponse{OK: true, Action: action})
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		refuse(w, http.StatusInternalServerError, action, fmt.Sprintf("tracks %v never all told a PDT step: %v",
+			tracks, toldPDTSteps(h, channel)))
+	})
+	server := &http.Server{Handler: mux}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = server.Shutdown(ctx)
+	})
+	return fmt.Sprintf("http://127.0.0.1:%d", listener.Addr().(*net.TCPAddr).Port)
+}
+
+// toldPDTSteps is the set of the channel's tracks that told a pdt.offset-changed.
+// A line that does not parse is skipped here; pdtSteps fails the lane on it.
+func toldPDTSteps(h *Harness, channel string) map[string]bool {
+	told := map[string]bool{}
+	for _, line := range strings.Split(processText(h.node), "\n") {
+		fields := timelineLine.FindStringSubmatch(strings.TrimRight(line, "\r"))
+		if fields == nil || fields[2] != channel || fields[5] != "pdt.offset-changed" {
+			continue
+		}
+		payload, err := strconv.Unquote(fields[6])
+		var event struct {
+			Track string `json:"track"`
+		}
+		if err == nil && json.Unmarshal([]byte(payload), &event) == nil {
+			told[event.Track] = true
+		}
+	}
+	return told
+}
+
+// proxiedGets counts serve.py's log lines for GETs of path, with or without a query.
+func proxiedGets(proxyLog, path string) int {
+	return strings.Count(proxyLog, `"GET `+path+` `) + strings.Count(proxyLog, `"GET `+path+`?`)
+}
+
+// proxiedNotFound is one serve.py log line answering 404 on a channel path.
+var proxiedNotFound = regexp.MustCompile(`"GET (/channels/(\S+?)/\S+) HTTP/[\d.]+" 404 `)
+
+// segmentNotFounds are the segment and init requests (no playlist, no MPD) of
+// the channel that serve.py answered 404, as their paths.
+func segmentNotFounds(proxyLog, channel string) []string {
+	var paths []string
+	for _, match := range proxiedNotFound.FindAllStringSubmatch(proxyLog, -1) {
+		path := match[1]
+		if match[2] != channel || strings.HasSuffix(path, ".m3u8") || strings.HasSuffix(path, ".mpd") {
+			continue
+		}
+		paths = append(paths, path)
+	}
+	return paths
+}

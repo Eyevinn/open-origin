@@ -42,6 +42,7 @@ func (l scriptedLog) QueryChannel(api.ChannelID, time.Time, time.Time) ([]api.Ti
 }
 
 func (scriptedLog) PackagedThrough(api.ChannelID, api.ConfigID) map[api.TrackID]int64 { return nil }
+func (scriptedLog) ResolvedThrough(api.ChannelID, api.ConfigID) map[api.TrackID]int64 { return nil }
 
 func (scriptedLog) MeasuredBitrate(api.ChannelID, api.ConfigID) (map[api.TrackID]int, map[api.TrackID]int) {
 	return nil, nil

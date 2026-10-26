@@ -95,6 +95,18 @@ var sampleEvents = map[string]TimelineEvent{
 		Shortfall: 1_366_666_666 * time.Nanosecond,
 		Concealed: codecEpoch.Add(50 * time.Second),
 	},
+	"PDTOffsetChanged": PDTOffsetChanged{
+		ConfigID: 7,
+		Track:    "a1",
+		Position: 916,
+		Step:     -6400 * time.Millisecond,
+		Changed:  codecEpoch.Add(55 * time.Second),
+	},
+	"PDTMissing": PDTMissing{
+		ConfigID: 7,
+		Track:    "v1",
+		Detected: codecEpoch.Add(60 * time.Second),
+	},
 }
 
 func TestEveryTimelineEventRoundTrips(t *testing.T) {

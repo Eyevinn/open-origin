@@ -40,6 +40,9 @@ func TestADeclaredTfdtAnchorIsNeverAnArrivalSoItsGaugeReadsZero(t *testing.T) {
 		inherited bool
 	}{
 		{config.AnchorCMAFIngestTfdt, true},
+		// #1249's criterion 6: a pulled segment's position is its PDT over d,
+		// the same inherited path (ADR-0015, "Determinism").
+		{config.AnchorHLSProgramDateTime, true},
 		// The control: the same feed on the fallback anchor, which is what shows
 		// the assertions below can tell the two apart.
 		{config.AnchorArrivalTime, false},
@@ -47,7 +50,10 @@ func TestADeclaredTfdtAnchorIsNeverAnArrivalSoItsGaugeReadsZero(t *testing.T) {
 		t.Run(want.source, func(t *testing.T) {
 			report := &anchorReport{inheritedReport: &inheritedReport{recordingStates: &recordingStates{}}}
 			run, _ := runTrunkWith(t, feed, func(o *SinkOptions) {
-				o.AnchorSource, o.InheritedTimeline, o.Report = want.source, want.inherited, report
+				// The bypass as Stages translates the declared word, so a source
+				// the translation leaves out reads 1 here.
+				o.AnchorSource, o.Report = want.source, report
+				o.InheritedTimeline = inheritedTimeline(config.ChannelConfig{AnchorSource: want.source})
 			})
 
 			if len(report.anchored) == 0 {

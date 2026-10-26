@@ -39,11 +39,12 @@ func SourceTimescale(transport string) int64 {
 		// more: TSBPD holds a packet against its own timestamp to deliver it in
 		// order, and what reaches the stage is still the PES's PTS.
 		return timing.MPEG2TSTimescale
-	case TransportCMAFIngest:
-		// CMAF-Ingest learns each track's timescale from its own init segment's
-		// mdhd, and the tracks of one input do not agree: ffmpeg's dash muxer
-		// over this repository's own capture declares 90000 on the video track
-		// and 48000 on the audio one. The stage holds one value for the whole
+	case TransportCMAFIngest, TransportHLSPull:
+		// hls-pull is the door's decode path, so the door's delivered timescale
+		// (ADR-0015: one box reader). CMAF-Ingest learns each track's timescale
+		// from its own init segment's mdhd, and the tracks of one input do not
+		// agree: ffmpeg's dash muxer over this repository's own capture declares
+		// 90000 on the video track and 48000 on the audio one. The stage holds one value for the whole
 		// channel, so *some* track has to be converted whatever is decided —
 		// and 90 kHz is the value that makes the conversion the identity for
 		// the video track, which is the one the anchor is taken from and the

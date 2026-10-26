@@ -20,9 +20,10 @@ import (
 //
 // One name per landed reader, and that one line is the only shared thing a
 // transport's arrival touches: udp.go and rtp.go registered the first two,
-// srt.go the third, ertmp.go the fourth, cmafingest.go the fifth.
+// srt.go the third, ertmp.go the fourth, cmafingest.go the fifth, hlspull.go the
+// sixth.
 func TestThisBuildImplementsTheTransportsWhoseReadersHaveLanded(t *testing.T) {
-	want := []string{TransportCMAFIngest, TransportERTMP, TransportRTP, TransportSRT, TransportUDP}
+	want := []string{TransportCMAFIngest, TransportERTMP, TransportHLSPull, TransportRTP, TransportSRT, TransportUDP}
 	if got := ImplementedTransports(); !slices.Equal(got, want) {
 		t.Fatalf("the registry holds %v, want exactly %v", got, want)
 	}
@@ -123,7 +124,7 @@ func TestRegisteringATransportTwiceIsARefusalRatherThanLastOneWins(t *testing.T)
 			register(each.transport, newUDPSource)
 		})
 	}
-	if want := []string{TransportCMAFIngest, TransportERTMP, TransportRTP, TransportSRT, TransportUDP}; !slices.Equal(ImplementedTransports(), want) {
+	if want := []string{TransportCMAFIngest, TransportERTMP, TransportHLSPull, TransportRTP, TransportSRT, TransportUDP}; !slices.Equal(ImplementedTransports(), want) {
 		t.Fatalf("the refused registrations changed the registry to %v", ImplementedTransports())
 	}
 }

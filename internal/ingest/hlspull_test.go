@@ -1,0 +1,1429 @@
+package ingest
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Eyevinn/hls-m3u8/m3u8"
+	"github.com/Eyevinn/mp4ff/mp4"
+
+	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// hls-pull's unit tests (#1248): the host rule, the bounds, the selection, the
+// first read, the fetch policy and a session against an origin this file
+// serves. The fixture origin of the live lanes is hack/cmafposter -serve hls;
+// this one is the smallest shape that exercises the same code: one-second
+// video segments on a 90 kHz track, listed once ended, PDT on each.
+
+// pullOrigin is a live HLS CMAF origin over one video track, sliding with the
+// wall clock: segment n's tfdt is n seconds of the track's own clock from 0,
+// its PDT base+n seconds, and it is listed once that PDT plus a second has
+// passed.
+type pullOrigin struct {
+	t       *testing.T
+	init    []byte
+	base    int64 // segment 0's PDT, seconds since the epoch
+	window  int
+	missing int64 // a segment answered 404 while listed; -1 is none
+	skew    int64 // seconds every PDT is written behind the node's clock
+
+	mu       sync.Mutex
+	requests map[string]int
+}
+
+func newPullOrigin(t *testing.T) *pullOrigin {
+	return &pullOrigin{
+		t: t, init: encodeInit(t, testAVCInit(t, 90000)),
+		base: time.Now().Unix() - 6, window: 5, missing: -1, requests: map[string]int{},
+	}
+}
+
+func (o *pullOrigin) edge() int64 { return time.Now().Unix() - o.base - 1 }
+
+func (o *pullOrigin) segment(n int64) []byte {
+	return testFragment(o.t, uint32(n+1), uint64(n)*90000, testVideoSamples(25, 3600), 64)
+}
+
+func (o *pullOrigin) master() string {
+	return "#EXTM3U\n" +
+		"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"a\",URI=\"audio/media.m3u8\"\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=4000000,AUDIO=\"aud\"\nv4000/media.m3u8\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"aud\"\nv1000/media.m3u8\n" +
+		"#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=400000,URI=\"v4000/iframe.m3u8\"\n"
+}
+
+func (o *pullOrigin) media() string {
+	edge := o.edge()
+	first := max(edge-int64(o.window)+1, 0)
+	var b strings.Builder
+	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:%d\n"+
+		"#EXT-X-MAP:URI=\"init.mp4\"\n", first)
+	for n := first; n <= edge; n++ {
+		fmt.Fprintf(&b, "#EXT-X-PROGRAM-DATE-TIME:%s\n#EXTINF:1.000,\n%d.m4s\n",
+			time.Unix(o.base+n-o.skew, 0).UTC().Format("2006-01-02T15:04:05.000Z"), n)
+	}
+	return b.String()
+}
+
+func (o *pullOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	o.mu.Lock()
+	o.requests[r.URL.Path]++
+	o.mu.Unlock()
+	switch path := r.URL.Path; {
+	case path == "/master.m3u8":
+		_, _ = io.WriteString(w, o.master())
+	case strings.HasSuffix(path, "/media.m3u8"):
+		_, _ = io.WriteString(w, o.media())
+	case strings.HasSuffix(path, "/init.mp4"):
+		_, _ = w.Write(o.init)
+	case strings.HasSuffix(path, ".m4s"):
+		var n int64
+		_, err := fmt.Sscanf(path[strings.LastIndexByte(path, '/')+1:], "%d.m4s", &n)
+		if err != nil || n > o.edge() || n == o.missing {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(o.segment(n))
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (o *pullOrigin) served(path string) int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.requests[path]
+}
+
+// pulledInput is one hls-pull input on the origin at server, its video track
+// bound to the 4 Mb/s rendition.
+func pulledInput(server string) InputSpec {
+	return InputSpec{
+		Name:       "origin",
+		Address:    Address{Transport: TransportHLSPull, URL: server + "/master.m3u8"},
+		Tracks:     []demux.TrackBinding{{ID: "v", Kind: demux.KindVideo}},
+		Renditions: map[api.TrackID]string{"v": "v4000"},
+		Timescale:  SourceTimescale(TransportHLSPull),
+	}
+}
+
+// TestAForeignHostIsRefusedUnlessAllowHostsNamesIt is criterion 3: the master's
+// scheme and host at any port, or an allowHosts entry; a redirect hop is held
+// to the same rule.
+func TestAForeignHostIsRefusedUnlessAllowHostsNamesIt(t *testing.T) {
+	master, _ := url.Parse("https://origin.example/live/master.m3u8")
+	rule := newHostRule(master, []string{"cdn.example", "[::1]"})
+	for target, allowed := range map[string]bool{
+		"https://origin.example:8443/seg.m4s": true,
+		"https://cdn.example/seg.m4s":         true,
+		"https://[::1]:9000/seg.m4s":          true,
+		"https://foreign.example/seg.m4s":     false,
+		"http://origin.example/seg.m4s":       false,
+	} {
+		u, _ := url.Parse(target)
+		err := rule.check(u)
+		if reason, refused := RefusedReason(err); allowed == refused || (refused && reason != RefusedHostNotAllowed) {
+			t.Errorf("%s: allowed %t, got %v", target, allowed, err)
+		}
+	}
+
+	// A redirect to "localhost" from an origin named by "127.0.0.1": another
+	// host name, so a hop no rule admits.
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "#EXTM3U\n")
+	}))
+	defer foreign.Close()
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, strings.Replace(foreign.URL, "127.0.0.1", "localhost", 1)+"/m.m3u8", http.StatusFound)
+	}))
+	defer redirect.Close()
+	p, err := newPuller(Address{Transport: TransportHLSPull, URL: redirect.URL + "/master.m3u8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close()
+	_, err = p.get(t.Context(), p.master, FetchedPlaylist, time.Second, time.Now().Add(time.Second),
+		RefusedPlaylistTooLarge)
+	if reason, _ := RefusedReason(err); reason != RefusedHostNotAllowed {
+		t.Errorf("a redirect to a host the rule does not admit: got %v, want %s", err, RefusedHostNotAllowed)
+	}
+
+	allowed, err := newPuller(Address{Transport: TransportHLSPull, URL: redirect.URL + "/master.m3u8",
+		AllowHosts: []string{"localhost"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer allowed.close()
+	if _, err := allowed.get(t.Context(), allowed.master, FetchedPlaylist, time.Second,
+		time.Now().Add(time.Second), RefusedPlaylistTooLarge); err != nil {
+		t.Errorf("the same redirect with the host in allowHosts: %v", err)
+	}
+}
+
+// TestAnOversizedOrMalformedPlaylistIsRefusedAndGrowsNoMemory is criterion 4's
+// unit half: a body over the object budget is refused having read at most one
+// byte past it, a media playlist over its segment bound is refused before the
+// parser sees it, and a document that is not a playlist of the kind named is
+// refused malformed.
+func TestAnOversizedOrMalformedPlaylistIsRefusedAndGrowsNoMemory(t *testing.T) {
+	var served int64
+	endless := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		line := []byte("# padding\n")
+		for served < 2*defaultFragmentBudget {
+			n, err := w.Write(line)
+			served += int64(n)
+			if err != nil {
+				return
+			}
+		}
+	}))
+	defer endless.Close()
+	p, err := newPuller(Address{Transport: TransportHLSPull, URL: endless.URL + "/master.m3u8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close()
+	_, err = p.get(t.Context(), p.master, FetchedPlaylist, 5*time.Second, time.Now().Add(5*time.Second),
+		RefusedPlaylistTooLarge)
+	if reason, _ := RefusedReason(err); reason != RefusedPlaylistTooLarge {
+		t.Errorf("a playlist past the budget: got %v, want %s", err, RefusedPlaylistTooLarge)
+	}
+
+	var long strings.Builder
+	long.WriteString("#EXTM3U\n#EXT-X-TARGETDURATION:1\n")
+	for n := range 10 {
+		fmt.Fprintf(&long, "#EXTINF:1.0,\n%d.m4s\n", n)
+	}
+	if _, _, err := parseMedia([]byte(long.String()), 9); !hasReason(err, RefusedPlaylistTooLarge) {
+		t.Errorf("ten segments against a bound of nine: got %v, want %s", err, RefusedPlaylistTooLarge)
+	}
+	if _, _, err := parseMedia([]byte(long.String()), 10); err != nil {
+		t.Errorf("ten segments against a bound of ten: %v", err)
+	}
+
+	for what, body := range map[string]string{
+		"not a playlist":              "<html>not found</html>",
+		"a master where media is due": newPullOrigin(t).master(),
+	} {
+		if _, _, err := parseMedia([]byte(body), 10); !hasReason(err, RefusedPlaylistMalformed) {
+			t.Errorf("%s: got %v, want %s", what, err, RefusedPlaylistMalformed)
+		}
+	}
+}
+
+// TestAFetchedSegmentOverTheDoorsBudgetIsRefusedWithTheDoorsReason is
+// criterion 5.
+func TestAFetchedSegmentOverTheDoorsBudgetIsRefusedWithTheDoorsReason(t *testing.T) {
+	big := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(make([]byte, defaultFragmentBudget+1))
+	}))
+	defer big.Close()
+	p, err := newPuller(Address{Transport: TransportHLSPull, URL: big.URL + "/master.m3u8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close()
+	at, _ := url.Parse(big.URL + "/v/0.m4s")
+	_, err = p.get(t.Context(), at, FetchedSegment, 5*time.Second, time.Now().Add(5*time.Second),
+		RefusedFragmentTooLarge)
+	if !hasReason(err, RefusedFragmentTooLarge) {
+		t.Errorf("a segment of the budget plus one byte: got %v, want %s", err, RefusedFragmentTooLarge)
+	}
+}
+
+func hasReason(err error, want string) bool {
+	reason, refused := RefusedReason(err)
+	return refused && reason == want
+}
+
+// TestAFailedRequestIsCountedUnderTheClassOfItsFailure: decision 5's closed
+// reasons.
+func TestAFailedRequestIsCountedUnderTheClassOfItsFailure(t *testing.T) {
+	slow := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/404":
+			http.NotFound(w, r)
+		case "/503":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/slow":
+			<-slow
+		}
+	}))
+	defer server.Close()
+	defer close(slow)
+	p, err := newPuller(Address{Transport: TransportHLSPull, URL: server.URL + "/master.m3u8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close()
+	for path, want := range map[string]string{"/404": FetchHTTP4xx, "/503": FetchHTTP5xx, "/slow": FetchTimeout} {
+		at, _ := url.Parse(server.URL + path)
+		_, err := p.get(t.Context(), at, FetchedSegment, 100*time.Millisecond, time.Now().Add(time.Second),
+			RefusedFragmentTooLarge)
+		var failed *errFetchFailed
+		if !errors.As(err, &failed) || failed.reason != want || failed.object != FetchedSegment {
+			t.Errorf("%s: got %v, want a segment failure under %s", path, err, want)
+		}
+	}
+
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	at, _ := url.Parse(closed.URL + "/0.m4s")
+	gone, err := newPuller(Address{Transport: TransportHLSPull, URL: closed.URL + "/master.m3u8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = gone.get(t.Context(), at, FetchedSegment, time.Second, time.Now().Add(time.Second), RefusedFragmentTooLarge)
+	var failed *errFetchFailed
+	if !errors.As(err, &failed) || failed.reason != FetchConnect {
+		t.Errorf("a closed server: got %v, want %s", err, FetchConnect)
+	}
+}
+
+// TestTheCapSelectsTracksAndEveryDeclaredTrackBindsToOneRendition: the
+// selection (ADR-0015), and the first read's two binding refusals.
+func TestTheCapSelectsTracksAndEveryDeclaredTrackBindsToOneRendition(t *testing.T) {
+	decoded, err := decodePlaylist([]byte(newPullOrigin(t).master()), m3u8.MASTER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ladder := ladderOf(decoded.(*m3u8.MasterPlaylist))
+	for _, r := range ladder {
+		if strings.Contains(r.uri, "iframe") {
+			t.Errorf("the ladder holds the I-frame playlist %s", r.uri)
+		}
+	}
+	tracks := []demux.TrackBinding{
+		{ID: "v4000", Kind: demux.KindVideo}, {ID: "v1000", Kind: demux.KindVideo}, {ID: "a", Kind: demux.KindAudio},
+	}
+	renditions := map[api.TrackID]string{"v4000": "v4000", "v1000": "v1000", "a": "audio"}
+	bound, err := bind(&url.URL{Scheme: "http", Host: "origin"}, ladder, tracks, renditions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for limit, want := range map[int]string{0: "v4000 v1000 a", 4_000_000: "v4000 v1000 a", 2_000_000: "v1000 a"} {
+		selected, err := selectUnderCap(ladder, tracks, bound, limit)
+		if got := fmt.Sprint(selected); err != nil || got != "["+want+"]" {
+			t.Errorf("maxBandwidth %d selected %s (%v), want [%s]", limit, got, err, want)
+		}
+	}
+	if _, err := selectUnderCap(ladder, tracks, bound, 500_000); !hasReason(err, RefusedNoRenditionUnderCap) {
+		t.Errorf("a cap under every rendition: got %v, want %s", err, RefusedNoRenditionUnderCap)
+	}
+	for match, want := range map[string]string{"v9000": RefusedRenditionUnknown, "media": RefusedRenditionAmbiguous} {
+		_, err := bind(&url.URL{Scheme: "http", Host: "origin"}, ladder, tracks[:1], map[api.TrackID]string{"v4000": match})
+		if !hasReason(err, want) {
+			t.Errorf("rendition %q: got %v, want %s", match, err, want)
+		}
+	}
+}
+
+// TestTheFirstReadTakesTheSourcesSegmentDurationAndRefusesWhatCannotBeTimed: d
+// from the selected video renditions' EXTINF, extinf-unequal and
+// segment-duration-off-grid (ADR-0015, "Refused at the first read"), on the
+// inherited timeline only: on arrival-time d is the channel's own, so neither
+// refusal applies there (the lead's B6 on #1248).
+func TestTheFirstReadTakesTheSourcesSegmentDurationAndRefusesWhatCannotBeTimed(t *testing.T) {
+	origin := newPullOrigin(t)
+	server := httptest.NewServer(origin)
+	defer server.Close()
+	input := pulledInput(server.URL)
+	input.InheritedTimeline = true
+	arrival := pulledInput(server.URL)
+	if _, err := ReadFirst(t.Context(), []InputSpec{arrival}, 400*time.Millisecond, timing.SystemClock{}); err != nil {
+		t.Errorf("an arrival-time channel's d of 0.4s under a 1s source: %v, want no refusal", err)
+	}
+
+	read, err := ReadFirst(t.Context(), []InputSpec{input}, 0, timing.SystemClock{})
+	if err != nil || read.SegmentDuration != time.Second || read.Target != time.Second ||
+		fmt.Sprint(read.Selected["origin"]) != "[v]" {
+		t.Fatalf("read %+v, %v; want d 1s, T 1s and v selected", read, err)
+	}
+	if _, err := ReadFirst(t.Context(), []InputSpec{input}, 500*time.Millisecond, timing.SystemClock{}); err != nil {
+		t.Errorf("a written d of 0.5s under a 1s source: %v", err)
+	}
+	if _, err := ReadFirst(t.Context(), []InputSpec{input}, 400*time.Millisecond, timing.SystemClock{}); !hasReason(
+		err, RefusedSegmentDurationOffGrid) {
+		t.Errorf("a written d of 0.4s under a 1s source: got %v, want %s", err, RefusedSegmentDurationOffGrid)
+	}
+
+	unequal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/master.m3u8" {
+			_, _ = io.WriteString(w, origin.master())
+			return
+		}
+		_, _ = io.WriteString(w, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1.000,\n0.m4s\n#EXTINF:2.000,\n1.m4s\n")
+	}))
+	defer unequal.Close()
+	timed := pulledInput(unequal.URL)
+	timed.InheritedTimeline = true
+	if _, err := ReadFirst(t.Context(), []InputSpec{timed}, 0, timing.SystemClock{}); !hasReason(
+		err, RefusedExtinfUnequal) {
+		t.Errorf("EXTINFs of 1 and 2: got %v, want %s", err, RefusedExtinfUnequal)
+	} else if !strings.Contains(err.Error(), "hls-pull refused") || strings.Contains(err.Error(), "cmaf-ingest") {
+		t.Errorf("an hls-pull refusal reads %q; want it to name hls-pull and not the door (N3)", err)
+	}
+	if _, err := ReadFirst(t.Context(), []InputSpec{pulledInput(unequal.URL)}, 0, timing.SystemClock{}); err != nil {
+		t.Errorf("EXTINFs of 1 and 2 on arrival-time: %v, want no refusal", err)
+	}
+}
+
+// TestASegmentsDeadlineIsItsPositionsOnThePDTAnchorAndFirstListedPlusTwoExtinfElsewhere:
+// decision 4's deadline and the lead's O3, as revised for B1.
+func TestASegmentsDeadlineIsItsPositionsOnThePDTAnchorAndFirstListedPlusTwoExtinfElsewhere(t *testing.T) {
+	pdt := time.Unix(1_000_000, 500_000_000) // half way into position 500 000 of a 2 s grid
+	listed := time.Unix(1_000_010, 0)
+	inherited := &follower{s: &hlsSession{grid: 2 * deliveredTimescale, branch: &branch{}}}
+	if got, want := inherited.deadline(pdt, 2*time.Second, listed), time.Unix(1_000_006, 0); !got.Equal(want) {
+		t.Errorf("on the inherited anchor: %v, want the position's end plus 2·d, %v", got, want)
+	}
+	arrival := &follower{s: &hlsSession{branch: &branch{}}}
+	if got, want := arrival.deadline(pdt, 3*time.Second, listed), listed.Add(6*time.Second); !got.Equal(want) {
+		t.Errorf("on the arrival anchor: %v, want first listed + 2·EXTINF on the node's clock, never the PDT, %v",
+			got, want)
+	}
+	if got, want := arrival.deadline(time.Time{}, 3*time.Second, listed), listed.Add(6*time.Second); !got.Equal(want) {
+		t.Errorf("with no PDT: %v, want first listed + 2·EXTINF, %v", got, want)
+	}
+}
+
+// TestASegmentCompletedAfterItsDeadlineIsCountedOnTheEdgeAndNeverOffered:
+// decision 6, and decision 7's one WARN per track.
+func TestASegmentCompletedAfterItsDeadlineIsCountedOnTheEdgeAndNeverOffered(t *testing.T) {
+	var logged bytes.Buffer
+	reporter := &recordingReporter{}
+	s := &hlsSession{
+		branch: &branch{
+			options: CompositeOptions{Clock: timing.SystemClock{}},
+			input:   InputSpec{Name: "origin"},
+			log:     slog.New(slog.NewTextHandler(&logged, nil)),
+			report:  report{to: reporter},
+			said:    map[string]bool{},
+		},
+		tracks: map[api.TrackID]*cmafTrack{"v": {id: "v"}},
+		units:  make(chan api.MediaUnit, ingestUnitBuffer),
+		closed: make(chan struct{}),
+		said:   newRefusalLog(timing.SystemClock{}),
+	}
+	f := &follower{s: s, track: "v"}
+	origin := newPullOrigin(t)
+	if !f.deliver(origin.init, pulled{}, time.Now().Add(time.Hour)) {
+		t.Fatal("the header was refused")
+	}
+	if !f.deliver(origin.segment(3), pulled{extinf: 2 * time.Second, digits: 3}, time.Now().Add(-time.Second)) {
+		t.Fatal("the late segment was refused")
+	}
+	if got := len(s.units); got != 0 {
+		t.Errorf("a late segment offered %d units", got)
+	}
+	if got := reporter.dropped(HLSPullEdge); got != 25 {
+		t.Errorf("a late segment of 25 samples counted %d on the hls-pull edge", got)
+	}
+	if !strings.Contains(logged.String(), "samples last other than its EXTINF") {
+		t.Errorf("a 1 s segment under an EXTINF of 2.000 was not named:\n%s", logged.String())
+	}
+
+	f.deliver(origin.segment(4), pulled{extinf: time.Second, digits: 3}, time.Now().Add(time.Hour))
+	if got := len(s.units); got != 25 {
+		t.Errorf("a segment in time offered %d units, want 25", got)
+	}
+	if got := strings.Count(logged.String(), "samples last other than its EXTINF"); got != 1 {
+		t.Errorf("the EXTINF warning was said %d times, want once per track", got)
+	}
+}
+
+// TestAPulledInputDeliversItsSegmentsAndAMissingOneCostsOnlyItself is the
+// session end to end, on both anchors that admit hls-pull: joined at the
+// newest listed segment, every later segment delivered, a segment the origin
+// answers 404 retried, counted per request and given up, with no loss
+// reported and the segments after it delivered. On the PDT anchor each
+// segment is placed on its PDT by a fixed offset; on the arrival anchor (the
+// #1247 lead's case) its tfdt is left as the origin wrote it.
+func TestAPulledInputDeliversItsSegmentsAndAMissingOneCostsOnlyItself(t *testing.T) {
+	for _, inherited := range []bool{true, false} {
+		t.Run(map[bool]string{true: "hls-program-date-time", false: "arrival-time"}[inherited], func(t *testing.T) {
+			origin := newPullOrigin(t)
+			origin.missing = origin.edge() + 2
+			server := httptest.NewServer(origin)
+			defer server.Close()
+
+			reporter := &recordingReporter{}
+			options := CompositeOptions{
+				Channel: "pulled", Clock: timing.SystemClock{}, Heartbeat: time.Hour, Report: reporter,
+				Inputs: []InputSpec{pulledInput(server.URL)},
+			}
+			if inherited {
+				options.SegmentDuration, options.Timescale = time.Second, timing.VideoTimescale
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			units, events, err := Composite(options)(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			shift := int64(0)
+			if inherited {
+				shift = origin.base * 90000
+			}
+			firsts := map[int64]bool{}
+			deadline := time.After(20 * time.Second)
+			for !firsts[shift+(origin.missing+2)*90000] {
+				select {
+				case unit := <-units:
+					if unit.RandomAccess {
+						firsts[unit.DTS] = true
+					}
+				case event := <-events:
+					if event.Kind == api.SourceLost {
+						t.Fatalf("a missing segment ended the session: %v", event.Err)
+					}
+				case <-deadline:
+					t.Fatalf("segment %d never arrived; IDRs at %v", origin.missing+2, firsts)
+				}
+			}
+			for _, n := range []int64{origin.missing - 1, origin.missing + 1, origin.missing + 2} {
+				if !firsts[shift+n*90000] {
+					t.Errorf("segment %d's IDR is not at %d: got %v", n, shift+n*90000, firsts)
+				}
+			}
+			if firsts[shift+origin.missing*90000] {
+				t.Errorf("the missing segment %d delivered", origin.missing)
+			}
+			reporter.mu.Lock()
+			failed := reporter.fetchFailures["origin segment http-4xx"]
+			reporter.mu.Unlock()
+			if served := origin.served(fmt.Sprintf("/v4000/%d.m4s", origin.missing)); failed < 1 || failed != served {
+				t.Errorf("the missing segment was requested %d times and counted %d", served, failed)
+			}
+		})
+	}
+}
+
+// TestASegmentPastItsDeadlineIsRequestedOnceAndNeverBlamedOnTheOrigin is #1286:
+// a segment whose deadline has passed before its first request is requested
+// once, its headers within T/2, and a failure of that request is counted; no
+// failure is counted for a request never sent.
+func TestASegmentPastItsDeadlineIsRequestedOnceAndNeverBlamedOnTheOrigin(t *testing.T) {
+	const target = 400 * time.Millisecond
+	var mu sync.Mutex
+	requests := map[string]int{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests[r.URL.Path]++
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/served":
+			_, _ = io.WriteString(w, "served")
+		case "/late-headers":
+			// Past T/2 and inside T: only the headers bound cuts it (N3 of #1326's review).
+			time.Sleep(3 * target / 4)
+			_, _ = io.WriteString(w, "late")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	var logged bytes.Buffer
+	reporter := &recordingReporter{}
+	f := &follower{s: testPullSession(t, server.URL, &logged, reporter), track: "v", target: target}
+	past := time.Now().Add(-time.Minute)
+
+	served, _ := url.Parse(server.URL + "/served")
+	if body, ok := f.fetch(t.Context(), served, past, false); !ok || string(body) != "served" {
+		t.Errorf("a segment past its deadline on an origin that serves it: %q, %t", body, ok)
+	}
+	for _, path := range []string{"/missing", "/late-headers"} {
+		at, _ := url.Parse(server.URL + path)
+		if _, ok := f.fetch(t.Context(), at, past, false); ok {
+			t.Errorf("%s was taken", path)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	reporter.mu.Lock()
+	defer reporter.mu.Unlock()
+	want := map[string]int{"origin segment http-4xx": 1, "origin segment timeout": 1}
+	if fmt.Sprint(reporter.fetchFailures) != fmt.Sprint(want) {
+		t.Errorf("fetch failures %v, want %v", reporter.fetchFailures, want)
+	}
+	if want := map[string]int{"/served": 1, "/missing": 1, "/late-headers": 1}; fmt.Sprint(requests) != fmt.Sprint(want) {
+		t.Errorf("requests %v, want each segment past its deadline requested once: %v", requests, want)
+	}
+}
+
+// TestOnThePDTAnchorASegmentListedPastItsDeadlineIsCountedLateOnTheEdge is
+// #1286 end to end, the PDT-anchor version of #1284's review r1 B1 probe: an
+// origin whose PDT runs a minute behind the node's clock lists every segment
+// past its position's deadline. Each is fetched once and its units counted on
+// the hls-pull edge as offered late, never offered, and the origin, which
+// served every request, is counted no failure.
+func TestOnThePDTAnchorASegmentListedPastItsDeadlineIsCountedLateOnTheEdge(t *testing.T) {
+	origin := newPullOrigin(t)
+	origin.skew = 60
+	server := httptest.NewServer(origin)
+	defer server.Close()
+	reporter := &recordingReporter{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	units, _, err := Composite(CompositeOptions{Channel: "pulled", Clock: timing.SystemClock{}, Heartbeat: time.Hour,
+		Report: reporter, Inputs: []InputSpec{pulledInput(server.URL)},
+		SegmentDuration: time.Second, Timescale: timing.VideoTimescale})(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := origin.edge()
+	select {
+	case unit := <-units:
+		t.Errorf("a segment past its deadline offered a unit at %d", unit.DTS)
+	case <-time.After(2500 * time.Millisecond):
+	}
+	cancel()
+	if got := reporter.dropped(HLSPullEdge); got < 25 || got%25 != 0 {
+		t.Errorf("segments of 25 samples past their deadline counted %d on the hls-pull edge", got)
+	}
+	reporter.mu.Lock()
+	defer reporter.mu.Unlock()
+	t.Logf("in 2.5 s: hls-pull edge %d, fetch failures %v, joined segment requested %d times",
+		reporter.drops[HLSPullEdge], reporter.fetchFailures, origin.served(fmt.Sprintf("/v4000/%d.m4s", joined)))
+	if len(reporter.fetchFailures) != 0 {
+		t.Errorf("an origin that served every request was counted %v", reporter.fetchFailures)
+	}
+	if got := origin.served(fmt.Sprintf("/v4000/%d.m4s", joined)); got != 1 {
+		t.Errorf("the joined segment, past its deadline, was requested %d times, want once", got)
+	}
+}
+
+// TestALoadsSegmentsStillInTimeAreFetchedBeforeOnesPastTheirDeadline is #1286's
+// revised order (review r1 of #1288, B1): one PDT-anchor load lists segment 1
+// past its deadline and segment 2 with about 250 ms left, on an origin that
+// answers a segment in 150 ms. Segment 2 is fetched first and delivered;
+// segment 1 after it, counted late on the hls-pull edge. Fetched in listed
+// order, segment 1's 150 ms spent segment 2's slack and lost it as a timeout.
+func TestALoadsSegmentsStillInTimeAreFetchedBeforeOnesPastTheirDeadline(t *testing.T) {
+	const grid = 900 // 10 ms in delivered ticks, so a deadline sits within 10 ms of where it is put
+	origin := newPullOrigin(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/media.m3u8":
+			// Segment 2's deadline is its PDT's grid position + 3·grid: about 250 ms from now.
+			now := time.Now()
+			pdt := func(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05.000Z") }
+			_, _ = fmt.Fprintf(w, "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:1\n"+
+				"#EXT-X-MAP:URI=\"init.mp4\"\n"+
+				"#EXT-X-PROGRAM-DATE-TIME:%s\n#EXTINF:1.000,\n1.m4s\n#EXT-X-PROGRAM-DATE-TIME:%s\n#EXTINF:1.000,\n2.m4s\n",
+				pdt(now.Add(-10*time.Second)), pdt(now.Add(250*time.Millisecond-30*time.Millisecond)))
+		case "/init.mp4":
+			_, _ = w.Write(origin.init)
+		case "/1.m4s", "/2.m4s":
+			time.Sleep(150 * time.Millisecond)
+			_, _ = w.Write(origin.segment(int64(r.URL.Path[1] - '0')))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	var logged bytes.Buffer
+	reporter := &recordingReporter{}
+	s := testPullSession(t, server.URL, &logged, reporter)
+	s.grid = grid
+	playlist, _ := url.Parse(server.URL + "/media.m3u8")
+	f := &follower{s: s, track: "v", playlist: playlist, joined: true, next: 1}
+	f.step(t.Context())
+
+	reporter.mu.Lock()
+	defer reporter.mu.Unlock()
+	if len(reporter.fetchFailures) != 0 {
+		t.Errorf("an origin that served every request in 150 ms was counted %v", reporter.fetchFailures)
+	}
+	if got := len(s.units); got != 25 {
+		t.Errorf("segment 2, in time, offered %d units, want its 25", got)
+	}
+	if got := reporter.drops[HLSPullEdge]; got != 25 {
+		t.Errorf("segment 1, past its deadline, counted %d on the hls-pull edge, want its 25", got)
+	}
+}
+
+// pdtSession is a follower on the PDT anchor at d = 1 s with its track's header
+// delivered, for the tests that place segments by hand (#1249). Segment n is
+// one second of video at tfdt n·90000 and is placed by the PDT it is handed.
+type pdtSession struct {
+	t        *testing.T
+	f        *follower
+	origin   *pullOrigin
+	reporter *recordingReporter
+	refusals *recordingRefusals
+	facts    *PDTFacts
+	logged   *bytes.Buffer
+	base     time.Time // segment 0's PDT before any step
+}
+
+func newPDTSession(t *testing.T) *pdtSession {
+	p := &pdtSession{t: t, origin: newPullOrigin(t), reporter: &recordingReporter{}, refusals: &recordingRefusals{},
+		facts: &PDTFacts{}, logged: &bytes.Buffer{}, base: time.Now().Add(-100 * time.Second).Truncate(time.Second)}
+	s := testPullSession(t, "http://origin.example", p.logged, p.reporter)
+	s.branch.options.SegmentDuration, s.branch.options.Timescale = time.Second, timing.VideoTimescale
+	s.branch.options.Refusals, s.branch.options.PDT = p.refusals, p.facts
+	s.grid = deliveredTimescale
+	p.f = &follower{s: s, track: "v"}
+	if !p.f.deliver(p.origin.init, pulled{}, time.Now().Add(time.Hour)) {
+		t.Fatal("the header was refused")
+	}
+	return p
+}
+
+// segment delivers segment n under a PDT stepped by step and late by off,
+// written to digits fractional digits, and returns the DTS of the units it
+// offered.
+func (p *pdtSession) segment(n int64, step, off time.Duration, digits int) []int64 {
+	p.t.Helper()
+	return p.fragment(n, uint64(n)*90000, p.base.Add(time.Duration(n)*time.Second+step+off), digits)
+}
+
+// fragment delivers media sequence n as one second of video at tfdt under pdt,
+// written to digits fractional digits, and returns the DTS of the units it
+// offered.
+func (p *pdtSession) fragment(n int64, tfdt uint64, pdt time.Time, digits int) []int64 {
+	p.t.Helper()
+	body := testFragment(p.t, uint32(n+1), tfdt, testVideoSamples(25, 3600), 64)
+	p.f.deliver(body, pulled{sequence: uint64(n), pdt: pdt, pdtDigits: digits}, time.Now().Add(time.Hour))
+	var offered []int64
+	for len(p.f.s.units) > 0 {
+		offered = append(offered, (<-p.f.s.units).DTS)
+	}
+	return offered
+}
+
+// at is where segment n's first unit lands under a step: its PDT in ticks.
+func (p *pdtSession) at(n int64, step time.Duration) int64 {
+	return (p.base.Unix() + n + int64(step/time.Second)) * deliveredTimescale
+}
+
+// TestEverySegmentsOffsetIsJudgedAndMediaFollowsAStepOfWholeSegments is #1249's
+// behaviour 1 below the live lanes (criteria 1 and 2): each segment's offset,
+// PDT − tfdt, is judged against the track's. A forward step of two segments
+// places the media two positions on, leaving them to the filler, and a
+// backward step of one places it over media the track already offered, whose
+// units are dropped and counted on the hls-pull edge until the media passes it.
+// Each step is told once, with its size and its first position, and the
+// segments after it at the same offset tell nothing.
+func TestEverySegmentsOffsetIsJudgedAndMediaFollowsAStepOfWholeSegments(t *testing.T) {
+	p := newPDTSession(t)
+	for n := range int64(2) {
+		if got := p.segment(n, 0, 0, 3); len(got) != 25 || got[0] != p.at(n, 0) {
+			t.Fatalf("segment %d offered %d units from %v, want 25 from %d", n, len(got), got, p.at(n, 0))
+		}
+	}
+	for n := int64(2); n < 4; n++ {
+		if got := p.segment(n, 2*time.Second, 0, 3); len(got) != 25 || got[0] != p.at(n, 2*time.Second) {
+			t.Errorf("segment %d after a forward step of 2 offered %d units from %v, want 25 from %d",
+				n, len(got), got, p.at(n, 2*time.Second))
+		}
+	}
+	if got := p.segment(4, time.Second, 0, 3); len(got) != 0 {
+		t.Errorf("segment 4, stepped back one position onto media already offered, offered %d units", len(got))
+	}
+	if got := p.reporter.dropped(HLSPullEdge); got != 25 {
+		t.Errorf("the backward step's repeated segment counted %d on the hls-pull edge, want its 25", got)
+	}
+	if got := p.segment(5, time.Second, 0, 3); len(got) != 25 || got[0] != p.at(5, time.Second) {
+		t.Errorf("segment 5, past what was offered, offered %d units from %v, want 25 from %d",
+			len(got), got, p.at(5, time.Second))
+	}
+
+	position := func(n int64, step time.Duration) int64 { return p.at(n, step) / deliveredTimescale }
+	want := []PDTFact{
+		{Track: "v", Position: position(2, 2*time.Second), Step: 2 * time.Second},
+		{Track: "v", Position: position(4, time.Second), Step: -time.Second},
+	}
+	got := p.facts.Take()
+	for i := range got {
+		got[i].At = time.Time{}
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("the steps told %v, want %v", got, want)
+	}
+	if refused := p.refusals.count(TransportHLSPull, RefusedPDTOffGrid); refused != 0 {
+		t.Errorf("steps of whole segments were refused pdt-off-grid %d times", refused)
+	}
+}
+
+// TestAnOffsetOffTheGridIsRefusedAndMovesNothing is #1249's criterion 3 for
+// pdt-off-grid, as the user's (b) words it: an offset that is not a whole number
+// of the track's ticks, or a step that is not a whole number of d, each beyond
+// the PDT text's printed resolution, is refused and the track's offset does
+// not move. The fixture's half-segment fault is the second; a PDT a fraction
+// of a tick off, printed to the microsecond, is the first; the same fraction
+// under a PDT printed to the millisecond is within its resolution and taken.
+func TestAnOffsetOffTheGridIsRefusedAndMovesNothing(t *testing.T) {
+	p := newPDTSession(t)
+	p.segment(0, 0, 0, 3)
+	if got := p.segment(1, 0, 500*time.Millisecond, 3); len(got) != 0 {
+		t.Errorf("a PDT half a segment late offered %d units", len(got))
+	}
+	if got := p.segment(2, 0, 0, 3); len(got) != 25 || got[0] != p.at(2, 0) {
+		t.Errorf("the segment after the refused one offered %d units from %v, want 25 from %d: the "+
+			"refused offset moved the track's", len(got), got, p.at(2, 0))
+	}
+	if refused := p.refusals.count(TransportHLSPull, RefusedPDTOffGrid); refused != 1 {
+		t.Errorf("a half-segment step was refused pdt-off-grid %d times, want once", refused)
+	}
+	if facts := p.facts.Take(); len(facts) != 0 {
+		t.Errorf("a refused step was told: %v", facts)
+	}
+
+	// 5 µs is 0.45 of a 90 kHz tick: beyond a microsecond's resolution, and
+	// within a millisecond's.
+	ticked := newPDTSession(t)
+	if got := ticked.segment(0, 0, 5*time.Microsecond, 6); len(got) != 0 {
+		t.Errorf("an offset 0.45 of a tick off a whole one, printed to the microsecond, offered %d units", len(got))
+	}
+	if refused := ticked.refusals.count(TransportHLSPull, RefusedPDTOffGrid); refused != 1 {
+		t.Errorf("an offset off the track's ticks was refused pdt-off-grid %d times, want once", refused)
+	}
+	if got := ticked.segment(1, 0, 5*time.Microsecond, 3); len(got) != 25 {
+		t.Errorf("the same fraction under a PDT printed to the millisecond offered %d units, want 25", len(got))
+	}
+}
+
+// TestAStepIsJudgedInMediaSequenceOrder: a segment fetched after a later one
+// (#1286 fetches a load's late segments last) tells nothing, so the order the
+// origin served the load in tells no step.
+func TestAStepIsJudgedInMediaSequenceOrder(t *testing.T) {
+	p := newPDTSession(t)
+	p.segment(0, 0, 0, 3)
+	p.segment(2, time.Second, 0, 3)
+	p.segment(1, 0, 0, 3)
+	if facts := p.facts.Take(); len(facts) != 1 || facts[0].Step != time.Second {
+		t.Errorf("the steps told were %v, want the one forward step at sequence 2", facts)
+	}
+}
+
+// TestAVideoPDTWithinRCountsAsAWholeD is the user's decision of 2026-10-23 on
+// #1314, replacing #1249's lead decision 1: a video segment whose PDT is within
+// R, the PDT text's printed resolution plus one tick, of a whole d is placed on
+// that d, decided by the segment alone. The first segment of a session is
+// judged the same way, and text rounding tells nothing.
+func TestAVideoPDTWithinRCountsAsAWholeD(t *testing.T) {
+	p := newPDTSession(t)
+	// 0.4 ms is 36 ticks: within a millisecond's printed resolution.
+	for n, off := range []time.Duration{400 * time.Microsecond, 0, -400 * time.Microsecond} {
+		if got := p.segment(int64(n), 0, off, 3); len(got) != 25 || got[0] != p.at(int64(n), 0) {
+			t.Errorf("segment %d, its PDT %v off and printed to the millisecond, offered %d units from %v, "+
+				"want 25 from %d", n, off, len(got), got, p.at(int64(n), 0))
+		}
+	}
+	// 11 µs is 0.99 of a 90 kHz tick, so it rounds to one tick off the grid:
+	// within R by the tick R adds to the microsecond's printed resolution.
+	if got := p.segment(3, 0, 11*time.Microsecond, 6); len(got) != 25 || got[0] != p.at(3, 0) {
+		t.Errorf("segment 3, its PDT one tick off and printed to the microsecond, offered %d units from %v, "+
+			"want 25 from %d", len(got), got, p.at(3, 0))
+	}
+	if facts := p.facts.Take(); len(facts) != 0 {
+		t.Errorf("text rounding was told as a step: %v", facts)
+	}
+}
+
+// TestAStepOfWholeSegmentsPlacesVideoOnExactlyThem is the lead's decision 2 on
+// #1249 under #1314's rule: a step whose PDT is printed to the millisecond
+// places the video on the whole d nearest its PDT, not on the PDT the text
+// gives, so it stays on the grid the door judges, and is told as exactly k·d.
+func TestAStepOfWholeSegmentsPlacesVideoOnExactlyThem(t *testing.T) {
+	p := newPDTSession(t)
+	p.segment(0, 0, 0, 3)
+	// A step of one d, its PDT printed 0.4 ms early.
+	if got := p.segment(1, time.Second, -400*time.Microsecond, 3); len(got) != 25 || got[0] != p.at(1, time.Second) {
+		t.Errorf("a step of one segment printed 0.4 ms early offered %d units from %v, want 25 from %d",
+			len(got), got, p.at(1, time.Second))
+	}
+	if facts := p.facts.Take(); len(facts) != 1 || facts[0].Step != time.Second {
+		t.Errorf("the step told %v, want one of exactly 1s", facts)
+	}
+}
+
+// scripted puts the session on a scripted clock with T = 1 s, so idle's 3·T
+// can be stepped through, and returns the clock.
+func (p *pdtSession) scripted() *timing.ScriptedClock {
+	clock := timing.NewScriptedClock(time.Now())
+	p.f.s.branch.options.Clock, p.f.target = clock, time.Second
+	p.f.s.tracks[p.f.track].lastItem = clock.Now()
+	return clock
+}
+
+// TestAnOffDFaultIsRefusedForExactlyAsLongAsItLasts is #1314's off-d fault: the
+// origin's PDT is half a segment late for five segments, longer than the
+// track's 3·T idle bound, then right again. Each faulted segment is refused
+// pdt-off-grid, a refusal is something the origin served, so the track is
+// never idle, and the first corrected segment is offered at its PDT: no state
+// is left for a refusal to lock in. Counted idle, the track would have joined
+// its playlist again (#1249's B3, which #1314 supersedes).
+func TestAnOffDFaultIsRefusedForExactlyAsLongAsItLasts(t *testing.T) {
+	p := newPDTSession(t)
+	clock := p.scripted()
+	p.f.joined = true
+	const from, until = 5, 10
+	for n := range int64(15) {
+		p.f.idle()
+		off, want := time.Duration(0), 25
+		if n >= from && n < until {
+			off, want = 500*time.Millisecond, 0
+		}
+		if got := p.segment(n, 0, off, 3); len(got) != want || (want > 0 && got[0] != p.at(n, 0)) {
+			t.Errorf("segment %d offered %d units from %v, want %d from %d", n, len(got), got, want, p.at(n, 0))
+		}
+		clock.Advance(time.Second)
+	}
+	if got := p.refusals.count(TransportHLSPull, RefusedPDTOffGrid); got != until-from {
+		t.Errorf("the fault was refused pdt-off-grid %d times, want once for each of its %d segments", got, until-from)
+	}
+	if got := p.refusals.count(TransportHLSPull, RefusedIdle); got != 0 {
+		t.Errorf("a track refused pdt-off-grid was counted idle %d times, want never", got)
+	}
+	if !p.f.joined {
+		t.Error("a track refused pdt-off-grid joined its playlist again")
+	}
+	if facts := p.facts.Take(); len(facts) != 0 {
+		t.Errorf("a refused fault was told: %v", facts)
+	}
+}
+
+// TestATfdtResetUnderAContinuousPDTPlaysAtOnce is #1314's tfdt reset: a
+// packager restarts its tfdt half a segment off under a PDT that runs on. Every
+// segment's PDT is still on the grid, so the segment after the reset is offered
+// at its PDT at once, with no refusal and no idle, and the offset it moved by
+// is told once. Under #1308's rule it was refused pdt-off-grid for 3·T.
+func TestATfdtResetUnderAContinuousPDTPlaysAtOnce(t *testing.T) {
+	p := newPDTSession(t)
+	clock := p.scripted()
+	const reset = 5
+	for n := range int64(15) {
+		p.f.idle()
+		tfdt := uint64(n) * 90000
+		if n >= reset {
+			tfdt = uint64(n-reset)*90000 + 45000
+		}
+		if got := p.fragment(n, tfdt, p.base.Add(time.Duration(n)*time.Second), 3); len(got) != 25 ||
+			got[0] != p.at(n, 0) {
+			t.Errorf("segment %d offered %d units from %v, want 25 from its PDT, %d", n, len(got), got, p.at(n, 0))
+		}
+		clock.Advance(time.Second)
+	}
+	if len(p.refusals.byWho) != 0 {
+		t.Errorf("a tfdt reset under a continuous PDT was refused: %v", p.refusals.byWho)
+	}
+	want := []PDTFact{{Track: "v", Position: p.at(reset, 0) / deliveredTimescale,
+		Step: time.Duration(reset)*time.Second - 500*time.Millisecond}}
+	got := p.facts.Take()
+	for i := range got {
+		got[i].At = time.Time{}
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("the reset told %v, want %v", got, want)
+	}
+}
+
+// probeDrift is review r2's probe B of #1307: 0.2 ms a second of PDT drift at
+// segment n, printed to the millisecond.
+func probeDrift(n int64) time.Duration {
+	return (time.Duration(n) * 200 * time.Microsecond).Round(time.Millisecond)
+}
+
+// TestUnderADriftVideoIsOutUntilTheDriftAddsUpToAWholeD is #1314's drift, the
+// edge case the user accepted: the origin's PDT drifts 0.2 ms a second against
+// tfdt, printed to the millisecond, at d = 1 s, so R is 1 ms and one 90 kHz
+// tick. Video is placed while the printed drift is within R: segments 0 to 7
+// (1.4 ms rounds to 1 ms). From segment 8 (1.6 ms rounds to 2 ms) every video
+// segment is refused pdt-off-grid, until the drift is within R of a whole d:
+// segment 4993, whose 998.6 ms rounds to 999 ms. It is placed on the next whole
+// d and told as a step of +d. Audio is placed at its own PDT throughout and
+// never refused. Nothing is moved onto the grid but video within R. Only the
+// segments around the two edges are delivered: no state between them decides a
+// position, so the ones between change nothing.
+func TestUnderADriftVideoIsOutUntilTheDriftAddsUpToAWholeD(t *testing.T) {
+	p := newPDTSession(t)
+	video := p.f
+	p.audio(48000)
+	audio := p.f
+	deliver := func(from, to int64) {
+		for n := from; n < to; n++ {
+			pdt := p.base.Add(time.Duration(n)*time.Second + probeDrift(n))
+			p.f = video
+			got := p.fragment(n, uint64(n)*90000, pdt, 3)
+			switch {
+			case n <= 7 && (len(got) != 25 || got[0] != p.at(n, 0)):
+				t.Errorf("video segment %d, %v of drift, offered %d units from %v, want 25 from %d",
+					n, probeDrift(n), len(got), got, p.at(n, 0))
+			case n > 7 && n < 4993 && len(got) != 0:
+				t.Errorf("video segment %d, %v of drift, offered %d units, want it refused", n, probeDrift(n), len(got))
+			case n >= 4993 && (len(got) != 25 || got[0] != p.at(n, time.Second)):
+				t.Errorf("video segment %d, %v of drift, offered %d units from %v, want 25 from the next d, %d",
+					n, probeDrift(n), len(got), got, p.at(n, time.Second))
+			}
+			p.f = audio
+			at := pdt.Unix()*deliveredTimescale + int64(pdt.Nanosecond())*deliveredTimescale/int64(time.Second)
+			if got := p.audioUnits(n, uint64(n)*48000, pdt, 48000); len(got) != 48 || got[0] != at {
+				t.Errorf("audio segment %d offered %d units from %v, want 48 from its PDT, %d", n, len(got), got, at)
+			}
+		}
+	}
+	deliver(0, 12)
+	if facts := p.facts.Take(); len(facts) != 0 {
+		t.Errorf("the drift's first 12 segments told %v, want nothing", facts)
+	}
+	if got := p.refusals.count(TransportHLSPull, RefusedPDTOffGrid); got != 4 {
+		t.Errorf("video segments 8 to 11 were refused pdt-off-grid %d times, want 4", got)
+	}
+	deliver(4985, 5000)
+	var told []PDTFact
+	for _, fact := range p.facts.Take() {
+		if fact.Track == "v" {
+			fact.At = time.Time{}
+			told = append(told, fact)
+		}
+	}
+	want := []PDTFact{{Track: "v", Position: p.at(4993, time.Second) / deliveredTimescale, Step: time.Second}}
+	if fmt.Sprint(told) != fmt.Sprint(want) {
+		t.Errorf("the video's return told %v, want %v", told, want)
+	}
+	if got := p.refusals.count(TransportHLSPull, RefusedPDTOffGrid); got != 4+8 {
+		t.Errorf("video was refused pdt-off-grid %d times, want 4 then 8 (4985 to 4992)", got)
+	}
+}
+
+// TestTwoNodesStartedAtDifferentSequencesPlaceEverySegmentAlike is #1314's key
+// row: two followers of the same playlist, one from media sequence 0 and one
+// from 25, place every segment both see at the same positions, through a PDT
+// drift, a tfdt reset under a PDT corrected back onto the grid, a forward step
+// of two segments and a backward step of one, on video and on audio. A segment
+// one refuses the other refuses. Only what is told may differ: a node tells a
+// step against the segment it placed before, which the later one never saw.
+// Both nodes join before both steps. A node that joins after a backward step
+// offers the overlap that a node which saw the media before the step drops.
+// That is behaviour 1's decided drop, not a position decided by history.
+func TestTwoNodesStartedAtDifferentSequencesPlaceEverySegmentAlike(t *testing.T) {
+	// script is segment n's video and audio tfdt and its PDT from the base.
+	script := func(n int64) (video, audio uint64, pdt time.Duration) {
+		video, audio, pdt = uint64(n)*90000, uint64(n)*48000, time.Duration(n)*time.Second
+		switch {
+		case n >= 10 && n < 30: // a drift of 0.2 ms a second from segment 10
+			pdt += probeDrift(n - 10)
+		case n >= 30: // the packager restarts its tfdt half a segment off, its PDT back on the grid
+			video, audio = uint64(n-30)*90000+45000, uint64(n-30)*48000+24000
+		}
+		if n >= 40 {
+			pdt += 2 * time.Second
+		}
+		if n >= 50 {
+			pdt -= time.Second
+		}
+		return video, audio, pdt
+	}
+	type node struct {
+		p            *pdtSession
+		video, audio *follower
+	}
+	start := func() node {
+		p := newPDTSession(t)
+		video := p.f
+		p.audio(48000)
+		return node{p: p, video: video, audio: p.f}
+	}
+	early, late := start(), start()
+	late.p.base = early.p.base
+	placed := map[string]map[int64][]int64{}
+	for i, each := range []node{early, late} {
+		from := []int64{0, 25}[i]
+		for n := from; n < 60; n++ {
+			video, audio, step := script(n)
+			pdt := each.p.base.Add(step)
+			each.p.f = each.video
+			v := each.p.fragment(n, video, pdt, 3)
+			each.p.f = each.audio
+			a := each.p.audioUnits(n, audio, pdt, 48000)
+			for track, units := range map[string][]int64{"v": v, "a": a} {
+				key := fmt.Sprint(i, track)
+				if placed[key] == nil {
+					placed[key] = map[int64][]int64{}
+				}
+				placed[key][n] = units
+			}
+		}
+	}
+	refused, offered := 0, 0
+	for _, track := range []string{"v", "a"} {
+		for n := int64(25); n < 60; n++ {
+			a, b := placed["0"+track][n], placed["1"+track][n]
+			if fmt.Sprint(a) != fmt.Sprint(b) {
+				t.Errorf("track %s segment %d: the node from 0 placed %v, the node from 25 %v", track, n, a, b)
+			}
+			if len(a) == 0 {
+				refused++
+			} else {
+				offered++
+			}
+		}
+	}
+	if refused == 0 || offered == 0 {
+		t.Errorf("the script refused %d and offered %d segments both nodes saw, so it asserts too little",
+			refused, offered)
+	}
+}
+
+// audio makes the session's follower an audio track's at timescale, its
+// header delivered.
+func (p *pdtSession) audio(timescale uint32) {
+	p.t.Helper()
+	p.f = &follower{s: p.f.s, track: "a"}
+	p.f.s.tracks["a"] = &cmafTrack{id: "a"}
+	if !p.f.deliver(encodeInit(p.t, testAACInit(p.t, timescale)), pulled{}, time.Now().Add(time.Hour)) {
+		p.t.Fatal("the audio header was refused")
+	}
+}
+
+// audioFragment delivers media sequence n as one second of the audio track's
+// samples, 48 of them, at tfdt under pdt printed to the millisecond, and
+// returns how many units it offered.
+func (p *pdtSession) audioFragment(n int64, tfdt uint64, pdt time.Time, timescale uint32) int {
+	p.t.Helper()
+	return len(p.audioUnits(n, tfdt, pdt, timescale))
+}
+
+// audioUnits is audioFragment returning the DTS of the units it offered.
+func (p *pdtSession) audioUnits(n int64, tfdt uint64, pdt time.Time, timescale uint32) []int64 {
+	p.t.Helper()
+	samples := make([]mp4.Sample, 48)
+	for i := range samples {
+		samples[i] = mp4.Sample{Flags: syncSample, Dur: timescale / 48}
+	}
+	samples[0].Dur += timescale % 48
+	p.f.deliver(testFragment(p.t, uint32(n+1), tfdt, samples, 8),
+		pulled{sequence: uint64(n), pdt: pdt, pdtDigits: 3}, time.Now().Add(time.Hour))
+	var offered []int64
+	for len(p.f.s.units) > 0 {
+		offered = append(offered, (<-p.f.s.units).DTS)
+	}
+	return offered
+}
+
+// TestAudioIsJudgedAgainstNoD is #1314's audio rule: an audio segment is
+// placed at its own PDT, judged against no d, so at d = 1.001 s, which is no
+// whole number of 44.1 kHz ticks, neither a PDT drifting 0.2 ms a second nor a
+// step of one d is refused, and the step is told at its size.
+func TestAudioIsJudgedAgainstNoD(t *testing.T) {
+	p := newPDTSession(t)
+	p.audio(44100)
+	p.f.s.branch.options.SegmentDuration = 1001 * time.Millisecond
+	if _, err := p.f.s.branch.options.gridTicks(44100); err == nil {
+		t.Fatal("1.001 s is a whole number of 44.1 kHz ticks here, so this asserts nothing")
+	}
+	for n := range int64(30) {
+		step := time.Duration(0)
+		if n >= 20 {
+			step = 1001 * time.Millisecond
+		}
+		if got := p.audioFragment(n, uint64(n)*44100, p.base.Add(time.Duration(n)*time.Second+probeDrift(n)+step),
+			44100); got != 48 {
+			t.Errorf("segment %d offered %d units, want 48", n, got)
+		}
+	}
+	if len(p.refusals.byWho) != 0 {
+		t.Errorf("audio was refused: %v", p.refusals.byWho)
+	}
+	if facts := p.facts.Take(); len(facts) != 1 || facts[0].Step.Round(time.Millisecond) != 1001*time.Millisecond {
+		t.Errorf("the audio step told %v, want one of about 1.001s", facts)
+	}
+}
+
+// TestAnAudioStepPrintedToTheMillisecondIsToldAsWholeSegments: audio placed at
+// its own PDT carries the text's rounding, so a step of one d whose PDT is
+// printed 0.4 ms off moves its offset by d and 19 ticks; it is told as exactly
+// one d, as the video's is, which is the step the channel fills by.
+func TestAnAudioStepPrintedToTheMillisecondIsToldAsWholeSegments(t *testing.T) {
+	p := newPDTSession(t)
+	p.audio(48000)
+	p.audioFragment(0, 0, p.base, 48000)
+	p.audioFragment(1, 48000, p.base.Add(2*time.Second+400*time.Microsecond), 48000)
+	if facts := p.facts.Take(); len(facts) != 1 || facts[0].Step != time.Second {
+		t.Errorf("the audio step told %v, want one of exactly 1s", facts)
+	}
+}
+
+// TestAVideoTrackWhoseDIsNoWholeNumberOfItsTicksIsRefused: at d = 1.001 s a
+// 25 Hz video track's d is 25.025 ticks, so no PDT of it can be placed on a
+// whole d, and every segment is refused pdt-off-grid rather than placed off the
+// grid the door judges.
+func TestAVideoTrackWhoseDIsNoWholeNumberOfItsTicksIsRefused(t *testing.T) {
+	p := newPDTSession(t)
+	p.f = &follower{s: p.f.s, track: "w"}
+	p.f.s.tracks["w"] = &cmafTrack{id: "w"}
+	if !p.f.deliver(encodeInit(t, testAVCInit(t, 25)), pulled{}, time.Now().Add(time.Hour)) {
+		t.Fatal("the header was refused")
+	}
+	p.f.s.branch.options.SegmentDuration = 1001 * time.Millisecond
+	if got := p.fragment(0, 0, p.base, 3); len(got) != 0 {
+		t.Errorf("a video segment whose d is no whole number of its ticks offered %d units", len(got))
+	}
+	if got := p.refusals.count(TransportHLSPull, RefusedPDTOffGrid); got != 1 {
+		t.Errorf("it was refused pdt-off-grid %d times, want once", got)
+	}
+}
+
+// TestASegmentWithNoPDTIsRefusedUnfetchedAndToldOncePerTransition is #1249's
+// criterion 3 for pdt-missing: on the PDT anchor a segment listed with no PDT is
+// refused before any request, counted per segment, and pdt.missing is told
+// once when the PDT goes missing and again only after it has come back.
+func TestASegmentWithNoPDTIsRefusedUnfetchedAndToldOncePerTransition(t *testing.T) {
+	p := newPDTSession(t)
+	list := func(pdt time.Time) {
+		p.f.segment(t.Context(), &m3u8.MediaSegment{URI: "n.m4s", ProgramDateTime: pdt}, listed{extinf: "1.000"},
+			"", time.Now(), 1)
+	}
+	list(time.Time{})
+	list(time.Time{})
+	list(p.base)
+	list(time.Time{})
+	if refused := p.refusals.count(TransportHLSPull, RefusedPDTMissing); refused != 3 {
+		t.Errorf("three segments with no PDT were refused pdt-missing %d times", refused)
+	}
+	var missing int
+	for _, fact := range p.facts.Take() {
+		if fact.Missing && fact.Track == "v" {
+			missing++
+		}
+	}
+	if missing != 2 {
+		t.Errorf("pdt.missing was told %d times, want twice: once going missing, once again after it returned",
+			missing)
+	}
+	p.reporter.mu.Lock()
+	defer p.reporter.mu.Unlock()
+	if len(p.reporter.fetchFailures) != 0 {
+		t.Errorf("a refused segment was requested: %v", p.reporter.fetchFailures)
+	}
+}
+
+// TestATrackIdleForThreeTargetDurationsIsCountedAndTheInputIsLostOnlyWhenEveryTrackIs
+// is ADR-0015's idle and loss for hls-pull (#1249's criterion 5 below its
+// lane): a track the origin served nothing for 3·T is counted idle once per
+// silence and joins its playlist again; the input is reported SourceLost,
+// "playlist.unreachable", only when every track is, once; and a track that
+// delivers again reports SourceReconnected, "playlist.recovered".
+func TestATrackIdleForThreeTargetDurationsIsCountedAndTheInputIsLostOnlyWhenEveryTrackIs(t *testing.T) {
+	clock := timing.NewScriptedClock(time.Unix(1_800_000_000, 0))
+	var logged bytes.Buffer
+	refusals := &recordingRefusals{}
+	s := testPullSession(t, "http://origin.example", &logged, &recordingReporter{})
+	s.branch.options.Clock, s.branch.options.Refusals = clock, refusals
+	s.branch.events = make(chan api.SourceEvent, eventBuffer)
+	s.tracks["a"] = &cmafTrack{id: "a"}
+	s.opened = clock.Now()
+	video := &follower{s: s, track: "v", target: time.Second, joined: true}
+	audio := &follower{s: s, track: "a", target: time.Second, joined: true}
+	events := func() (kinds []string) {
+		for len(s.branch.events) > 0 {
+			event := <-s.branch.events
+			kinds = append(kinds, string(event.Kind)+" "+event.Detail+" "+event.Input)
+		}
+		return kinds
+	}
+
+	clock.Advance(2900 * time.Millisecond)
+	video.idle()
+	audio.idle()
+	if got := refusals.count(TransportHLSPull, RefusedIdle); got != 0 {
+		t.Errorf("tracks 2.9 s silent under a 1 s target were counted idle %d times", got)
+	}
+	clock.Advance(100 * time.Millisecond)
+	video.idle()
+	if got := events(); len(got) != 0 {
+		t.Errorf("one idle track of two reported %v", got)
+	}
+	audio.idle()
+	video.idle()
+	audio.idle()
+	if got := refusals.count(TransportHLSPull, RefusedIdle); got != 2 {
+		t.Errorf("two tracks idle for one silence each were counted idle %d times, want 2", got)
+	}
+	if got, want := events(), []string{"lost playlist.unreachable origin"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("every track idle reported %v, want %v", got, want)
+	}
+	if video.joined || audio.joined {
+		t.Error("an idle track did not join its playlist again")
+	}
+
+	origin := newPullOrigin(t)
+	video.deliver(origin.init, pulled{}, clock.Now().Add(time.Hour))
+	video.deliver(origin.segment(1), pulled{}, clock.Now().Add(time.Hour))
+	video.deliver(origin.segment(2), pulled{}, clock.Now().Add(time.Hour))
+	if got, want := events(), []string{"reconnected playlist.recovered origin"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("a track delivering again reported %v, want %v", got, want)
+	}
+}
+
+// TestAnHLSPullInputsLossAndRecoveryAreNamedByTheirEvents: the branch's own
+// SourceLost and SourceReconnected, a bind that failed and the one after it,
+// carry the user's event names on an hls-pull input and the address elsewhere.
+func TestAnHLSPullInputsLossAndRecoveryAreNamedByTheirEvents(t *testing.T) {
+	pull := Address{Transport: TransportHLSPull, URL: "http://origin.example/master.m3u8?token=SECRET"}
+	for kind, want := range map[api.SourceEventKind]string{
+		api.SourceLost: PlaylistUnreachable, api.SourceReconnected: PlaylistRecovered,
+		api.SourceConnected: "hls-pull://origin.example/master.m3u8",
+	} {
+		if got := eventDetail(pull, kind); got != want {
+			t.Errorf("an hls-pull %s carries %q, want %q", kind, got, want)
+		}
+	}
+	srt := Address{Transport: TransportSRT, Mode: "listener", StreamID: "s"}
+	if got := eventDetail(srt, api.SourceLost); got != srt.String() {
+		t.Errorf("an srt loss carries %q, want its address %q", got, srt.String())
+	}
+}
+
+// TestABackwardStepsRepeatGivenUpAtItsDeadlineIsExpected is #1361 below the
+// live lane: on the PDT anchor at d = 1 s, a track offered media up to its edge
+// E, and its next segment's PDT steps 2·d back, to E − 2 s, so all of it
+// repeats what the track offered. Its position's deadline is E − 2 s + d + 2·d
+// = E + 1 s, and a sibling track that has not listed the step yet holds the
+// channel's Frontier on E, so the lag moves it by no more than the sibling's
+// listing delay. An origin that answers 1.5 s later has the request given up
+// at that deadline (#1325). That is expected: the segment's units would be
+// dropped as overlap anyway, so no fetch failure is counted, no WARN line is
+// said and nothing is dropped or offered (the user's decision of 2026-10-26).
+func TestABackwardStepsRepeatGivenUpAtItsDeadlineIsExpected(t *testing.T) {
+	s, reporter, logged := backwardStepRepeat(t, 2*time.Second, 4, answerAfter(1500*time.Millisecond))
+	reporter.mu.Lock()
+	defer reporter.mu.Unlock()
+	if len(reporter.fetchFailures) != 0 {
+		t.Errorf("the step's repeat, given up at its deadline, counted fetch failures %v, want none",
+			reporter.fetchFailures)
+	}
+	if warned := strings.Count(logged, "level=WARN"); warned != 0 {
+		t.Errorf("the step's repeat, given up at its deadline, said %d WARN lines, want none:\n%s", warned, logged)
+	}
+	if got := reporter.drops[HLSPullEdge]; got != 0 {
+		t.Errorf("the step's repeat, never fetched, counted %d on the hls-pull edge, want none", got)
+	}
+	if got := len(s.units); got != 0 {
+		t.Errorf("the step's repeat offered %d units, want none", got)
+	}
+}
+
+// TestABackwardStepsRepeatInTimeOnASlowOriginIsWaitedFor is review r1's probe
+// on #1363: a step of one d on #1325's slow origin (answers at 3/4·T, past T/2,
+// T = d = 1 s). The repeat is in time by about d, so it is waited for until
+// its deadline like any segment, and its units are dropped as overlap.
+func TestABackwardStepsRepeatInTimeOnASlowOriginIsWaitedFor(t *testing.T) {
+	_, reporter, logged := backwardStepRepeat(t, time.Second, 1, answerAfter(750*time.Millisecond))
+	reporter.mu.Lock()
+	defer reporter.mu.Unlock()
+	if len(reporter.fetchFailures) != 0 || strings.Contains(logged, "given up") {
+		t.Errorf("an in-time repeat on a slow origin was not waited for: failures %v", reporter.fetchFailures)
+	}
+	if got := reporter.drops[HLSPullEdge]; got != 25 {
+		t.Errorf("an in-time repeat on a slow origin counted %d on the hls-pull edge, want its 25", got)
+	}
+}
+
+// TestABackwardStepsRepeatsEarlierFailedAttemptsAreCounted is the audit's gap
+// 6 on #1361 (probe P5): only the attempt that gives a repeat up at its
+// deadline is silent. On a step of 2·d at T = d = 1 s the repeat's deadline is
+// about E + 1.1 s. The origin answers its first attempt, at about E + 0.1 s,
+// with a 503: a real fault with a retry still in time, so it is counted and
+// said. The retry, T/2 later, hangs until the deadline and is the one given up:
+// no second failure and no "given up" line.
+func TestABackwardStepsRepeatsEarlierFailedAttemptsAreCounted(t *testing.T) {
+	var attempts atomic.Int32
+	s, reporter, logged := backwardStepRepeat(t, 2*time.Second, 1, func(w http.ResponseWriter, r *http.Request) bool {
+		if attempts.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return true
+		}
+		<-r.Context().Done()
+		return true
+	})
+	if got := attempts.Load(); got != 2 {
+		t.Errorf("the repeat was requested %d times, want 2: a 503 and a retry T/2 later", got)
+	}
+	reporter.mu.Lock()
+	defer reporter.mu.Unlock()
+	if want := "map[origin segment http-5xx:1]"; fmt.Sprint(reporter.fetchFailures) != want {
+		t.Errorf("a repeat's failed attempt before its deadline counted %v, want %v", reporter.fetchFailures, want)
+	}
+	if got := strings.Count(logged, "not served by the origin"); got != 1 {
+		t.Errorf("a repeat's failed attempt before its deadline was said %d times, want once:\n%s", got, logged)
+	}
+	if strings.Contains(logged, "given up") {
+		t.Errorf("the repeat's attempt given up at its deadline was said:\n%s", logged)
+	}
+	if got := len(s.units); got != 0 {
+		t.Errorf("the step's repeat offered %d units, want none", got)
+	}
+}
+
+// answerAfter is a backwardStepRepeat origin that serves the segment after
+// delay.
+func answerAfter(delay time.Duration) func(http.ResponseWriter, *http.Request) bool {
+	return func(http.ResponseWriter, *http.Request) bool {
+		time.Sleep(delay)
+		return false
+	}
+}
+
+// backwardStepRepeat runs one load of a follower on the PDT anchor at d = 1 s
+// that offered media up to its edge E, a tenth of a second ago, beside a
+// sibling holding the channel's Frontier on E. The load lists one segment
+// stepped back from E by step, on a playlist of target duration target
+// seconds, whose origin answers each request for it with answer, and then
+// serves the segment unless answer reports it answered the request itself.
+func backwardStepRepeat(t *testing.T, step time.Duration, target int,
+	answer func(http.ResponseWriter, *http.Request) bool) (*hlsSession, *recordingReporter, string) {
+	t.Helper()
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(1100 * time.Millisecond)))
+	edge := time.Now().Truncate(time.Second)
+	origin := newPullOrigin(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/media.m3u8":
+			_, _ = fmt.Fprintf(w, "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:7\n"+
+				"#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-PROGRAM-DATE-TIME:%s\n#EXTINF:1.000,\n7.m4s\n",
+				target, edge.Add(-step).UTC().Format("2006-01-02T15:04:05.000Z"))
+		case "/init.mp4":
+			_, _ = w.Write(origin.init)
+		case "/7.m4s":
+			if !answer(w, r) {
+				_, _ = w.Write(origin.segment(7))
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	var logged bytes.Buffer
+	reporter := &recordingReporter{}
+	s := testPullSession(t, server.URL, &logged, reporter)
+	s.grid = deliveredTimescale
+	s.branch.options.SegmentDuration, s.branch.options.Timescale = time.Second, timing.VideoTimescale
+	s.branch.options.Frontier = NewFrontier(60*time.Second, time.Second)
+	s.branch.options.Frontier.Listed("a", edge, time.Duration(target)*time.Second, time.Now())
+	playlist, _ := url.Parse(server.URL + "/media.m3u8")
+	f := &follower{s: s, track: "v", playlist: playlist, joined: true, next: 7,
+		through: edge.Unix() * deliveredTimescale}
+	f.step(t.Context())
+	return s, reporter, logged.String()
+}

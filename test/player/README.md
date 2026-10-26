@@ -256,12 +256,12 @@ Two things that decide whether such a run measures anything:
   top) rather than silently. `kill-rendition` never uses that constant: it derives a cap from the
   ladder actually being served (`deriveCapBps` in `assertions.mjs`).
 
-## `drive.mjs` — a pinned Chrome driver with six committed scenarios
+## `drive.mjs` — a pinned Chrome driver with eight committed scenarios
 
 ```bash
 node hack/player/drive.mjs --base-url http://127.0.0.1:8000 --channel ladder \
   --scenario abr-settle [--repeat 3] [--player hls|dash|both] \
-  [--control http://127.0.0.1:9100] \
+  [--dash-mpd timeline|manifest] [--control http://127.0.0.1:9100] \
   [--expect-verdict measured-not-passed] [--soak-seconds 7200]
 
 # kill-rendition: resolves the lo leg's encoded height from the control
@@ -274,10 +274,18 @@ node hack/player/drive.mjs --help
 
 Launches `{channel: 'chrome'}` — the system-installed Google Chrome, never Playwright's bundled
 Chromium (see "Pinned dependencies" above) — with `--autoplay-policy=no-user-gesture-required
---mute-audio`, navigates to the page, and drives one of seven scenarios:
+--mute-audio`, navigates to the page, and drives one of eight scenarios:
 `abr-settle`, `forced-switch`, `kill-rendition`, `encoder-restart`, `reconfiguration`, `dvr-seek`,
-`thumbnails`. An unknown `--scenario` fails immediately, printing that exact list rather than a
-stack trace.
+`thumbnails`, `pdt-step`. An unknown `--scenario` fails immediately, printing that exact list rather
+than a stack trace.
+
+dash.js loads `dash/timeline.mpd` unless `--dash-mpd manifest` (the page's `mpd=manifest`) hands it
+`dash/manifest.mpd`, which an `hls-program-date-time` channel serves as its SegmentTimeline (#1343).
+
+`pdt-step` (#1356) plays an hls-pull channel whose origin was started to step its PDT back: once the
+player plays stably it calls `await-pdt-step`, then holds the player to the recovery evaluator and
+to unchanged stall counters (`evaluatePDTStepRecovery`). The origin steps once, so it runs with
+`--repeat 1` (`TestPlayersRideABackwardPDTStepOnTheSegmentTimeline`).
 
 `thumbnails` (#485) asks dash.js 4.7.4's `provideThumbnail(time, cb)` — through the page's
 `fluxpackrHarness.dash.thumbnailAt(presentationTime)`, which hands dash.js the DVR-relative offset
@@ -382,6 +390,7 @@ label still reads 360p (#224). Later attempts load a fresh page and the two agre
 | `stop-encoder` | `POST /actions/stop-encoder` | `{}` | `200 {"ok": true, "action": "stop-encoder"}` | `h.stopFeed()` |
 | `restart-encoder` | `POST /actions/restart-encoder` | `{}` | `200 {"ok": true, "action": "restart-encoder"}` | `h.restartFeed()` |
 | `reconfigure-encoder` | `POST /actions/reconfigure-encoder` | `{"sizes": {"hi": "534x300", "mid": "426x240", "lo": "256x144"}}` | `200 {"ok": true, "action": "reconfigure-encoder", "sizes": {...}}` | `h.startFeedWithSizes(hi, mid, lo)` |
+| `await-pdt-step` | `POST /actions/await-pdt-step` | `{}` | `200 {"ok": true, "action": "await-pdt-step"}` once every track told its step; `409` if one was told before the call | waits for the step the origin was started with (`internal/live/pdtplayer_live_test.go`) |
 | `leg-map` | `GET /leg-map` | — | `200 {"hi": 1080, "mid": 720, "lo": 540}` | reports the *encoded height* each leg name actually feeds |
 
 `kill-rendition` always cuts the `lo` leg — the one leg the composed control server implements.

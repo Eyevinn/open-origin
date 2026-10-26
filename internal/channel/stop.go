@@ -190,12 +190,9 @@ func (s *Sink) stillArriving(placed timing.GridUnit) {
 	if s.presence == nil {
 		return
 	}
-	seenAt := placed.Unit.ArrivalTS
-	if seenAt.IsZero() {
-		seenAt = s.options.Clock.Now()
-	}
+	seenAt := s.arrival(placed.Unit)
 	if s.detector != nil {
-		s.detector.saw(placed.Unit.TrackID, seenAt)
+		s.detector.saw(placed.Unit.TrackID, s.stampAt(placed.Unit.TrackID, seenAt))
 	}
-	s.presence.saw(placed.Unit.TrackID, placed.Segment, seenAt)
+	s.presence.saw(placed.Unit.TrackID, placed.Segment, s.stampAt(placed.Unit.TrackID, seenAt))
 }

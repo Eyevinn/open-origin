@@ -1,0 +1,98 @@
+listeners: {
+	public: {
+		host:              ""
+		port:              8081
+		readHeaderTimeout: "10s"
+		readTimeout:       "30s"
+		writeTimeout:      "0s"
+		idleTimeout:       "120s"
+	}
+	control: {
+		host: "127.0.0.1"
+		port: 8080
+		auth: mode: "none"
+		readHeaderTimeout: "10s"
+		readTimeout:       "30s"
+		writeTimeout:      "30s"
+		idleTimeout:       "120s"
+	}
+	drainTimeout: "30s"
+}
+logging: {
+	handler: "text"
+	level:   "info"
+	utc:     true
+}
+node: {
+	role:        "all-in-one"
+	maxChannels: 50
+	maxUnits:    700
+	restart: {
+		base:      "1s"
+		factor:    2.0
+		cap:       "60s"
+		stableFor: "5m"
+		maxIn:     5
+		window:    "10m"
+	}
+}
+readiness: {
+	policy:         "node"
+	freshnessBound: "10s"
+}
+preview: {
+	cadence:   "10s"
+	deadline:  "2s"
+	maxPixels: 8912896
+}
+templates: {}
+channels: news: {
+	anchorSource: "hls-program-date-time"
+	frameRate:    "25"
+	inputs: svt: {
+		address: {
+			transport:    "hls-pull"
+			url:          "https://origin.example/live/master.m3u8"
+			maxBandwidth: 3000000
+			allowHosts: ["cdn.example"]
+		}
+		tracks: [{
+			name:       "v720"
+			kind:       "video"
+			bandwidth:  3000000
+			resolution: "1280x720"
+			rendition:  "720"
+		}, {
+			name:       "v360"
+			kind:       "video"
+			bandwidth:  800000
+			resolution: "640x360"
+			rendition:  "360"
+		}, {
+			name:      "a-main"
+			kind:      "audio"
+			bandwidth: 128000
+			channels:  2
+			rendition: "audio"
+		}]
+		role: "active"
+	}
+	heartbeatInterval: "5s"
+	chunkDuration:     "500ms"
+	window:            "60s"
+	thumbnails:        false
+	startPolicy:       "strict"
+	periodPolicy:      "configuration"
+	carriage:          "out-of-band"
+	filler: {
+		hysteresis:  "5s"
+		maxDuration: "0s"
+		appearance: {
+			pattern: "bars"
+			color:   "#000000"
+			overlay: true
+		}
+		gopPolicy: "pad"
+	}
+	switchBack: "manual"
+}

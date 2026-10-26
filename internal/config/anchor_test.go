@@ -42,10 +42,10 @@ func TestAChannelMayDeclareTheInheritedAnchorWhenItDeclaresItsFormat(t *testing.
 	}
 }
 
-// TestTheRefusalOffersBothSupportedAnchorSourcesInTheSchemasOrder: an operator
+// TestTheRefusalOffersEverySupportedAnchorSourceInTheSchemasOrder: an operator
 // who asked for a source this build does not implement is told which ones it
-// does, and the pair is not a list this message keeps its own copy of.
-func TestTheRefusalOffersBothSupportedAnchorSourcesInTheSchemasOrder(t *testing.T) {
+// does, and the set is not a list this message keeps its own copy of.
+func TestTheRefusalOffersEverySupportedAnchorSourceInTheSchemasOrder(t *testing.T) {
 	_, err := Load(FromBytes("config.cue", []byte(`channels: news: anchorSource: "temi"`)))
 	if err == nil {
 		t.Fatal("a channel asking for temi loaded")
@@ -54,8 +54,8 @@ func TestTheRefusalOffersBothSupportedAnchorSourcesInTheSchemasOrder(t *testing.
 	if !strings.Contains(err.Error(), want) {
 		t.Errorf("the refusal %q does not offer %q", err, want)
 	}
-	if SupportedAnchorSources[0] != AnchorArrivalTime ||
-		SupportedAnchorSources[1] != AnchorCMAFIngestTfdt {
+	if len(SupportedAnchorSources) != 3 || SupportedAnchorSources[0] != AnchorArrivalTime ||
+		SupportedAnchorSources[1] != AnchorCMAFIngestTfdt || SupportedAnchorSources[2] != AnchorHLSProgramDateTime {
 		t.Errorf("the supported set is %v, want the schema's order: the default first",
 			SupportedAnchorSources)
 	}

@@ -197,7 +197,10 @@ fluxpackr_channel_state{state="FILLER"} == 1
 be real: `lossTimeout` (4 s) to enter, plus `hysteresis` (5 s) of sustained real media to leave, so
 nothing under about 9 s ever reaches this state at all. On a CMAF-Ingest channel read 5 s rather
 than 4 s for the entry: that transport delivers a whole segment at a time, so its silence threshold
-is `2·d` longer than every other transport's (`docs/user-guide.md` 6.1); one that disconnects opens
+is `2·d` longer than every other transport's (`docs/user-guide.md` 6.1). An hls-pull channel's is
+`2·k·d` longer, with k = ceil(EXTINF / d) (ADR-0015, #1285): 9 s rather than 4 s for a 3.2 s source
+on arrival-time's 2 s d, and the door's 5 s at k = 1. k is the first read's longest EXTINF, fixed
+until the pulled half is edited, the channel is declared again or the node restarts. A CMAF-Ingest encoder that disconnects opens
 filler on the report, in tens of milliseconds. What 2 m excludes is the next tier up — an encoder
 restart, a contribution-path failover, an operator bouncing a mux — which resolve in tens of
 seconds. What it includes is everything that is not going to fix itself. Two minutes of slate on a
@@ -671,23 +674,28 @@ refused is not counted here: it is the door's refusal, on `ts-ingest` (#826, #82
 
 ```promql
 sum without (track) (
-  increase(fluxpackr_dropped_units_total{edge=~"timing-reanchor|timing|sink|packager|cmaf-ingest|ertmp-ingest|ts-ingest"}[5m])
+  increase(fluxpackr_dropped_units_total{edge=~"timing-reanchor|timing|sink|packager|cmaf-ingest|ertmp-ingest|ts-ingest|hls-pull"}[5m])
 ) > 0
 ```
 
 `for: 30m`, **ticket**.
 
-**What it is.** The seven stage edges each count one stage's deliberate discard, and each discard is
+**What it is.** The eight stage edges each count one stage's deliberate discard, and each discard is
 the cost of an event that has a signal of its own ([section 7](#7-watched-but-not-alarmed)): a
 return from filler, a re-anchor, a stop, a hole in the input. Such an event discards a burst, a
 segment or two of media at most, and the edge then stands still. An edge that moves in every
 five-minute window for half an hour is not paying for an event: a stage is discarding media
-continuously. Three shapes are known. A track whose format epoch cannot be packaged is quarantined on
+continuously. Four shapes are known. A track whose format epoch cannot be packaged is quarantined on
 the `sink` edge until an epoch that can arrives, and every unit it sends meanwhile is dropped. A
 track a `degraded` start opened without has its units dropped on `sink` until its parameter sets
 arrive, at that track's unit rate: about 47 a second for 48 kHz AAC (#764). A sender a UDP or RTP
 input's `allowSources` does not name, still sending to its port, moves `ts-ingest`'s `track=""`
 series at its datagram rate (#826): the rule tickets it, and the fix is that sender or the list.
+An `hls-pull` audio track on `hls-program-date-time` whose segments are not a whole number of
+milliseconds under a millisecond PDT drops about one frame per overlap on the `hls-pull` edge, in
+every window: 75 per five minutes for 48 kHz AAC at d = 2 s, none for SVT's 48 kHz at 3.2 s
+([below](#reading-an-hls-pull-inputs-refusals-and-failed-requests); user, O1 on #1314). That ticket stays firing for as
+long as the channel runs, and nothing on the node clears it.
 
 **Why every window for 30 m.** `for: 30m` on a five-minute `increase` holds only while every
 evaluation's window saw the edge move. One return from filler or one re-anchor moves its edges for
@@ -1344,6 +1352,7 @@ Series that belong on a dashboard and not in a rule, with the reason.
 | `fluxpackr_ingest_bitrate_bps`, `fluxpackr_ingest_datagrams_per_second`, `fluxpackr_ingest_rate_age_seconds` | The arrival meter, counted off the wire. What an input *should* deliver is its encoder's business and differs by an order of magnitude across one ladder, so there is no healthy value to name; the condition arrives one layer later as [A5](#a5-a-track-stopped-producing) and [A2](#a2-one-rendition-on-filler). They are [A10](#a10-sustained-ingest-loss)'s other half, and on plain UDP its only half. Read the age gauge first: the bitrate is a held reading, so a silent input publishes no zero. All three are absent, not zero, on a transport that frames access units rather than datagrams. |
 | `fluxpackr_format_adoptions_total{channel,track,outcome}` | What the channel *did* about each format change, where [A19](#a19-format-churn) counts only that one happened. `absorbed` is a change carried at no cost and alarming on it would page for the feature working; `adopted` is what A19's threshold already counts. Under a firing A19, adoptions with no changes beneath them are `rate`, a frame rate that settled at a new value. |
 | `fluxpackr_ingest_refusals_total{transport,reason}` | A door reachable from the internet refuses things as its ordinary work, so the count is a dashboard fact and the *reason* is the diagnosis (ING-12). A refusal that takes a channel off air arrives as [A5](#a5-a-track-stopped-producing) or [A2](#a2-one-rendition-on-filler), and the memory and CPU the bounds protect as [A23](#a23-node-nearly-out-of-units). Read the reasons instead — see below. |
+| `fluxpackr_pull_fetch_failures_total{channel,input,object,reason}` | Requests an `hls-pull` input made that the origin did not serve: the other direction from `ingest_refusals_total`, so never sum the two. A segment is retried every half target duration until its position's deadline, so one segment the origin never serves moves it by one or more; one whose deadline passed before its first request is requested once, its headers within half the target duration and the whole within it, and moves it by at most one (#1286); a segment lying wholly on media its track already offered, a backward PDT step's overlap, given up at its deadline is not counted for the attempt that gives it up, since its units would have been dropped as overlap anyway; its earlier failed attempts are (#1361); the position it cost reads as concealment or filler, which A2 and A5 already cover. See [below](#reading-an-hls-pull-inputs-refusals-and-failed-requests). |
 | `fluxpackr_ingest_dial_rejections_total{channel,input,reason}` | An SRT caller's dials that the peer rejected: the other direction from `ingest_refusals_total`, so never sum the two. A peer that keeps rejecting takes the input off air, which arrives as [A5](#a5-a-track-stopped-producing) or [A2](#a2-one-rendition-on-filler); the reason says which side to fix. See [below](#reading-an-srt-callers-rejected-dials). |
 | `fluxpackr_ingest_srt_latency_seconds{channel,input}` | The TSBPD delay an SRT input's latest connection negotiated, in either mode. SRT uses the larger of the two ends' values, so it can be higher than the `latency` you configured; it is a setting, not a health reading. `/api/streams` shows it as the input's `srt_latency_ms`. |
 | `fluxpackr_input_active` | Which leg of a redundant group is carrying the channel (ING-13). A healthy failover is the feature working; the loss that caused it is [A2](#a2-one-rendition-on-filler)'s and [A5](#a5-a-track-stopped-producing)'s, and a switch also moves `fluxpackr_reanchors_total`, which [A18](#a18-re-anchor-churn) bounds. Present only for a channel that declared a standby. Under `switchBack: "manual"`, the default, a channel left on its standby stays there: once the active's encoder is delivering again, restart the channel (`DELETE` then `PUT` it, edit any field but the live ones (`window`, `hlsWindow`, `periodPolicy`), or restart the node) to put it back on the active. At a channel's start the active gets one `lossTimeout`: a channel started while its active is down comes up on its standby once the standby has delivered for one `lossTimeout` with the active silent, never sooner, and never on a standby that has delivered nothing (#554, #599). |
@@ -1358,6 +1367,7 @@ Series that belong on a dashboard and not in a rule, with the reason.
 | `fluxpackr_dropped_units_total{edge="packager"}` | What the packager discarded (#658): the rest of a position cut short at a hole in the input or at a re-anchored IDR (GEN-8), a position whose head was lost, and a unit for a position the deadline backstop had already concluded, which a paced feed returning from a silence can still deliver: the stage held it ahead of a clock the silence stopped (#818). Each is beside a `segment.concealed` row or a missing span on the timeline, and the count is the media that decision cost. At a re-anchor it also counts the new run's media for the position the closed Interval still holds, video and audio: the audio is what decodes behind the old run's last frame there (#264), which at a quick encoder restart is the restarted encoder's first 0.2 to 0.7 s of audio, never presented (#765). It also counts a unit for a position the track has already settled while a later one is open, which the node logs once per position as `packager: refusing a unit for a position already settled` (#869). Two paths measured past one position at a re-anchor, [below](#reading-a-stage-edge-per-track) (#889). It moves with input loss and with re-anchors, so read it beside [A10](#a10-sustained-ingest-loss) and [A18](#a18-re-anchor-churn). |
 | `fluxpackr_dropped_units_total{edge="cmaf-ingest"}` | What a CMAF-Ingest session had taken from the encoder and not handed to the channel when it closed (#658): the units in its buffer, which holds at most 1024; the rest of a batch the branch had already taken out of that buffer and not yet forwarded (#766); the rest of any fragment a POST was delivering into it; and, with no session close at all, a fragment read after the node began draining, discarded whole (#1147). So one stop can count more than 1024: up to a full buffer, plus a batch's unforwarded tail of up to about a buffer more, plus a fragment's remainder. That is the ceiling; at a pipeline end with the node up (a stop, a restart, a reload) what the live lanes hold this edge to is one position of each track's media, because a POST still open on the closed session delivers the encoder's next fragment into it, counted whole (#830), and a fragment is at most a segment. A session closes when its channel stops or restarts, when a restarted channel takes its route over (#556), or when its input is reported lost; the encoder's next POST reaches the successor, which asks for the header (412). On a redundant input it also counts the unit a leg's forwarder held at the cancel, and any the source still delivered before it closed (#887). On a redundant input it also counts, at a switch, what the leg taking over held and does not forward where the channel carried nothing for it: the media from the active's last unit to the switch when the legs' timestamps do not match or their sets differ, a cold start's pre-switch standby media, and a switch-back's video before the returning IDR (#920). It moves with one of those and never on its own. |
 | `fluxpackr_dropped_units_total{edge="ertmp-ingest"}` | What an Enhanced RTMP publish had handed its branch and the branch had not yet forwarded when the channel stopped, restarted or was rebuilt by a reload (#827): the rest of a batch the cancelled forward abandoned, which is non-empty only when the channel's trunk was not reading at that instant. A read off the publish delivers one access unit, so a stop counts at most one. Counted per track. Not `ingest-demux`, which [A10](#a10-sustained-ingest-loss) pages on, because a stop is not ingest loss. On a redundant input it also counts the unit a leg's forwarder held at the cancel, and any the source still delivered before it closed (#887). On a redundant input it also counts, at a switch, what the leg taking over held and does not forward where the channel carried nothing for it: the media from the active's last unit to the switch when the legs' timestamps do not match or their sets differ, a cold start's pre-switch standby media, and a switch-back's video before the returning IDR (#920). It moves with one of those events and never on its own. |
+| `fluxpackr_dropped_units_total{edge="hls-pull"}` | What an `hls-pull` input decoded and never offered (#1248): a segment whose fetch completed after its position's deadline, dropped whole, one whose deadline had passed before it was requested among them (#1286), a segment's units that repeat media its track already offered, after a backward PDT step (#1249) or an audio segment whose millisecond PDT rounds it early (#1314), and what its session still held when its channel stopped, restarted or was rebuilt. A segment the origin never served has no units and is counted on `fluxpackr_pull_fetch_failures_total` instead. Counted per track. A climb with the channel up is an origin, or a path to it, delivering segments later than the grace of two segment durations past their end, or a backward PDT step's overlap. On the `hls-program-date-time` anchor the grace is counted on the origin's own live edge, not the node's clock (ADR-0015's 2026-10-24 amendment, #1342), so an origin whose PDT runs behind the node's clock, or that stepped back, is late only once it stands more than min(3·T, window − 2·d) behind (12 s on SVT); past that, every segment is late and the channel stays on filler until the origin's PDT comes forward. |
 | `fluxpackr_dropped_units_total{edge="ts-ingest"}` | The same on the transport-stream doors, UDP, RTP and SRT, which share one demux path (#827): the access units one datagram had demuxed into and the branch had not yet forwarded when the channel stopped, restarted or was rebuilt by a reload, which is non-empty only when the channel's trunk was not reading at that instant. A datagram of seven transport packets completes a unit or two, so a stop counts a few units at most. Counted per track. Not `ingest-demux`, which [A10](#a10-sustained-ingest-loss) pages on, because a stop is not ingest loss. On a redundant input it also counts the unit a leg's forwarder held at the cancel, and any the source still delivered before it closed (#887). On a redundant input it also counts, at a switch, what the leg taking over held and does not forward where the channel carried nothing for it: the media from the active's last unit to the switch when the legs' timestamps do not match or their sets differ, a cold start's pre-switch standby media, and a switch-back's video before the returning IDR (#920). Those per-track series move with one of those events and never on its own. Under `track=""` it also counts, one per datagram, each datagram a UDP or RTP input with `allowSources` receives from an address its list does not name (#826): the door's refusal, which belongs to no track and is not ingest loss, so it is not `ingest-demux` either (#827). That series moves on its own, at the rate a stranger sends to the port. |
 | `fluxpackr_node_clock_slew_ppm` | This host's own clock discipline, and a time daemon doing its job is not a fault: a healthy machine sits in the tens of ppm and steps when it is corrected. It earns its place beside `fluxpackr_ingest_clock_skew_seconds` — the gauge's rate and this one together say whether an encoder is drifting or this node is ([Reading the clock series](#reading-the-clock-series)). |
 | `fluxpackr_delivery_manifest_holds_total{protocol,outcome}` | Manifest requests the origin held because the document had nothing to list yet — the first segment of a Configuration after a cold start or a restart without `segdir`. `listed` is the feature working; `expired` is a first segment later than the hold's bound, a stall that arrives as [A5](#a5-a-track-stopped-producing) anyway; `refused` means 1024 were already held. On a channel with `thumbnails: true`, `expired` with `protocol="hls"` also rises at a start with no sheet to list (a cold start, a restart without `segdir`, or a new tile track; a `segdir` resume whose inherited sheets are listed holds nothing): its image playlist has nothing to list until the first sheet is complete, up to 3k·d (about 30 s on the common grids), and each request for it in that span is held, expires and answers 404 (#994). That is the start-up window of a sheet, not a stall; an expired hold with no channel starting is still A5's to explain. A hold's latency is in `fluxpackr_delivery_request_duration_milliseconds`. |
@@ -1365,8 +1375,8 @@ Series that belong on a dashboard and not in a rule, with the reason.
 
 ### Reading a stage edge per track
 
-The seven stage edges of `fluxpackr_dropped_units_total`, `timing-reanchor`, `timing`, `sink`,
-`packager`, `cmaf-ingest`, `ertmp-ingest` and `ts-ingest`, carry a `track` label (#768): one series for every track the channel
+The eight stage edges of `fluxpackr_dropped_units_total`, `timing-reanchor`, `timing`, `sink`,
+`packager`, `cmaf-ingest`, `ertmp-ingest`, `ts-ingest` and `hls-pull`, carry a `track` label (#768): one series for every track the channel
 declares, at zero until something is dropped. The two transport edges, `ingest-demux` and
 `demux-trunk`, keep one series each under `track=""`, because a datagram or a transport packet
 belongs to no track. So does `ts-ingest`'s count of datagrams `allowSources` refused (#826), beside
@@ -1503,7 +1513,7 @@ anchor.
 
 | reason | what happened | what to do |
 |---|---|---|
-| `idle` | a bound input delivered nothing for `listeners.cmafIngest.sourceIdleTimeout` (8 s by default), on an open POST or between two of them. The input is **reported gone** — this is what opens filler on a wedged encoder and on a per-fragment one that died — and a request still open is answered 408 | read it as an outage on that input, not as a bad fragment; it moves on every ordinary encoder stop, so alarm on the channel state. If it moves on a channel that is working, the bound is under the encoder's fragment duration: raise it |
+| `idle` | a track of a bound input delivered nothing for `listeners.cmafIngest.sourceIdleTimeout` (8 s by default), on an open POST or between two of them. It counts once per track per silence. When **every** track is past the bound the input is **reported gone** — this is what opens filler on a wedged encoder and on a per-fragment one that died. One track past it while another is still inside it is counted and logged (`... on one track; the input is not reported gone while another track is still inside the bound`) and nothing more: that track fills alone after the channel's `filler.lossTimeout`, the channel reads DEGRADED, and on a redundant pair the active leg stays active (#1271). **An accepted limit:** such a track keeps its session, so a sender that restarts that track alone with a header at a different timescale is refused 400 `reason="timescale-changed"` for as long as another track delivers, and its first fragment back skips the inherited anchor's wall-clock check, which runs once per session. To clear it, stop the whole encoder for longer than `sourceIdleTimeout` (every track idle); a restart faster than the bound keeps the session and its headers. A request still open is answered 408 | read it as an outage on that input or that track, not as a bad fragment; it moves on every ordinary encoder stop, so alarm on the channel state. If it moves on a channel that is working, the bound is under the encoder's fragment duration: raise it |
 | `request-deadline` | `listeners.cmafIngest.readTimeout` ended a request that was still arriving. It is `http.Server`'s deadline on the *whole* request, so on this door it cuts a healthy chunked encoder on a timer. The request is answered 408 and **nothing is reported** | set `readTimeout: "0s"` on this door and use `sourceIdleTimeout` instead. A sustained count here is that misconfiguration and not an encoder fault |
 | `rebinding` | a request arrived at a publishing point whose branch had reported a loss, waited for the branch to bind again, and was **still** waiting when the door's patience ran out — so it was answered 503 with a `Retry-After`. The ordinary case is held for the second the rebind takes and then served | nothing, unless it is frequent. A count that climbs means rebinds are taking longer than the door waits, which is worth reading beside the channel's own restarts |
 
@@ -1529,6 +1539,103 @@ The remedies are declaring the channel's format, so that it goes on air on slate
 offered until the encoder arrives (user guide § 6.5), or restarting the channel once the encoder is
 up. The eRTMP door folds both causes into `route`; the SRT door separates `stopped` from `channel`,
 `input` and `transport`.
+
+### Reading an hls-pull input's refusals and failed requests
+
+An `hls-pull` input has no door and no peer that pushed: the node fetched every object it refuses.
+Its refusals go on `fluxpackr_ingest_refusals_total{transport="hls-pull"}`, under the reasons below
+and, for a segment, the CMAF-Ingest door's own (`fragment-too-large`, `fragment-malformed`,
+`box-not-allowed`, `not-sync-start`, `timescale-changed`, `off-grid`, …), which mean what they mean
+there. Each is logged beside the count as `an hls-pull object was refused`, with the track, the
+reason and a detail, under the doors' once-a-minute rule.
+
+| reason | what the node refused | what to do |
+|---|---|---|
+| `host-not-allowed` | a playlist, segment or redirect hop on a host other than the master's (on its scheme, at any port) and the input's `allowHosts` | add the host to `allowHosts` if the origin's CDN is meant to serve it |
+| `playlist-too-large` | a playlist over the 16 MiB every fetched object is held to, or a media playlist listing more segments than the channel's `window` over its d, plus three | an origin listing a DVR-length window: a channel `window` that long, or an origin playlist that short |
+| `playlist-malformed` | a playlist the parser refused, or a master where a media playlist was named (or the other way round), or a segment naming no `EXT-X-MAP` | the origin's packager |
+| `no-rendition-under-cap` | a first read that leaves the input no declared video track at or under `maxBandwidth` | raise `maxBandwidth`, or declare a rendition under it |
+| `rendition-unknown`, `rendition-ambiguous` | a declared track's `rendition` substring that matches no rendition of its kind in the master, or more than one | a longer substring |
+| `extinf-unequal` | a first read whose selected video renditions list more than one `EXTINF` | the origin's segmenter: the source's segment duration is the channel's |
+| `segment-duration-off-grid` | a written `segmentDuration` that does not divide the source's | leave `segmentDuration` to the source on `hls-program-date-time`, or write a divisor of it |
+| `pdt-missing` | on `hls-program-date-time`, a segment listed with no `EXT-X-PROGRAM-DATE-TIME`, refused before it is requested; one per segment, and the timeline's `pdt.missing` once each time the PDT goes missing | the origin's packager: every segment must carry its PDT on this anchor |
+| `pdt-off-grid` | on `hls-program-date-time`, each segment judged by itself (ADR-0015 behaviour 2, #1314): a PDT that is not a whole number of its track's ticks within the PDT text's printed resolution, or, on a video track, a PDT that is not within R (that resolution plus one tick) of a whole number of segment durations. Nothing is carried between segments, so a fault is refused for exactly as long as it lasts, and the first corrected segment plays. A refusal is served, so it never counts the track `idle`. A packager that restarted its `tfdt` under a continuous PDT is not refused: its PDT is still on the grid. **A PDT drifting against `tfdt` is a long video outage, not short gaps:** video is refused once the printed drift exceeds R, about 7.5 s into a drift of 0.2 ms/s with a PDT printed to the millisecond, and comes back only when the drift adds up to a whole segment duration, about 2.8 h later at d = 2 s and about 4.4 h at SVT's 3.2 s. It then plays for about 15 s, told as a `pdt.offset-changed` of +d, and goes out again. Audio is placed at its own PDT and plays throughout. A session started on a drifted origin has its video refused from its first segment (#1313). This series, absent until the first refusal, is the signal | the origin's PDT: fix its clock so PDT and `tfdt` keep one offset. A node restart does not help, since every node places every segment alike from the same playlist |
+| `idle` | a track the origin served nothing at all for three target durations (12 s on a 4 s target; three request bounds, 24 s by default, before the first playlist load). A segment refused for any reason, `pdt-off-grid` included, was served. Counted once per silence, and the track joins its playlist again at the newest segment | the origin, or the path to it; when every track is idle the input is also reported lost |
+
+The first-read reasons hold the channel at `awaiting_first_read` (section
+[9](#9-capacity-the-two-gates-a-node-refuses-on)), and the read is retried, so a fixed origin needs
+no restart. `rendition-unknown`, `rendition-ambiguous` and `no-rendition-under-cap` come before any
+media playlist is read and are retried every second. `extinf-unequal` and
+`segment-duration-off-grid` apply on `hls-program-date-time` only, where the source sets the
+segment length, and are retried at half the target duration. So is a read the loader would refuse
+for the channel, such as a source d its `window` does not hold or a standby left with part of its
+actives' video set, which is logged as `the first read of an hls-pull channel failed` with the
+loader's words.
+
+What the origin failed to serve is not a refusal. It goes on
+`fluxpackr_pull_fetch_failures_total{object,reason}`, one per failed request, beside the WARN `an
+hls-pull request was not served by the origin`: `http-4xx` and `http-5xx` by the answer's class,
+`timeout` for a segment still in time not done by its position's deadline, which is its only bound
+however late its headers come (#1325), or for a playlist not done within the target duration
+(#1327), or for a segment already past its deadline whose headers are not in within half the target duration or whose whole is not done within it, and
+`connect` for no answer at all. A segment that failed is retried every half target duration until
+its position's deadline and then given up, logged as `an hls-pull segment was given up at its
+position's deadline`; its position is concealed or filled and nothing re-anchors. A segment
+lying wholly on media its track already offered, a backward PDT step's overlap, is the exception:
+given up at its deadline it is expected, so its giving-up attempt moves neither the counter nor
+either WARN line; only its earlier failed attempts, if any, are counted and logged (#1361). A
+segment that arrives after its deadline is decoded and dropped whole, counted on
+`fluxpackr_dropped_units_total{edge="hls-pull"}`. One whose deadline passed before its first
+request, behind a slow segment of the same load, on an origin whose PDT runs behind the node's
+clock, or after a backward PDT step, is requested once, its headers within half the target
+duration and the whole within it, and counted there the same way; only a failure of that one
+request is counted as the origin's (#1286). It is requested after the load's segments still in
+time, so none of those waits for it, but the next playlist load can start up to m times the
+origin's time per request later, for m such segments in the load.
+
+On `hls-program-date-time` a pulled segment is placed at its PDT, and a PDT that steps against the
+media's `tfdt` by a whole number of segment durations is followed, never re-anchored on (ADR-0015,
+behaviour 1). Each step is one timeline row per track, `pdt.offset-changed`, with its signed size and
+the first position at the new offset, beside the WARN `an hls-pull track's PDT stepped against its
+media`. A forward step of k segments leaves the k positions a track's media skipped to the filler: the
+channel fills them under a filler span (`filler.opened`, `filler.closed`) as the track's media lands
+at the stepped position, and counts them on `fluxpackr_segments_filled_total`. A position that holds
+some of the track's media is never half filler, so an audio track whose segments are not a whole
+number of d keeps the two positions the gap straddles concealed. Any other missing segment is the
+packager's gap, as before. A backward one places media over positions
+the track already offered: those units are dropped and counted on
+`fluxpackr_dropped_units_total{edge="hls-pull"}`, logged as `an hls-pull segment repeats media the
+track already offered`, until the media passes what was offered. Positions on this anchor are
+judged on the origin's live edge (the newest listed PDT plus EXTINF), not the node's clock (ADR-0015's
+2026-10-24 amendment, #1342). So a backward step of k costs only those k repeats: the channel's
+clock stands still for the k·d they take, nothing is late, filled or reported DEGRADED, and the
+channel then runs k·d behind the wall clock until the origin's PDT comes forward again. Its
+playlists list what the channel has closed (#1343), so they freeze for those k·d and then resume, and
+the DASH `manifest.mpd` is the SegmentTimeline document. A forward step after it fills its own length as any forward step
+does. The channel runs at most min(3·T, window − 2·d) behind (12 s at SVT's T = 4 s): an origin
+whose edge stands further behind, a step plus its listing delay, has every later segment counted late
+on the same edge and the channel on filler until its PDT comes forward. An origin that lists nothing
+new for that much plus 3·T returns the channel to the wall clock; one that comes back still behind
+then costs that lag again in filler.
+
+The same drop happens with no step on an audio track whose segments are not a whole number of
+milliseconds under a millisecond PDT (ADR-0015's 2026-10-23 amendment, O1 on #1314). Audio is placed
+at its own PDT, which the text rounds by up to half a millisecond. So two segments' placements can
+differ by up to R, and a segment placed early overlaps the one before it, and its first frame is
+dropped on the same edge with the same WARN. No `pdt.offset-changed` row accompanies it. For
+1024-sample AAC that is about 75 frames in every five minutes at 48 kHz with d = 2 s, 64 to 65 at
+44.1 kHz with 3.2 s, and 28 to 29 at 44.1 kHz with 2 s. It is none at SVT's 48 kHz with 3.2 s, whose
+segments are 150 frames exactly. No five-minute window is empty on those shapes, so
+[A28](#a28-media-discarded-continuously) raises a ticket 30 minutes after the channel starts and
+stays firing. It is kept and documented, not a fault: the stage conceals each frame.
+
+An origin that serves a track nothing for its idle timeout, three target durations, makes it idle (the
+table above): that track goes to filler alone. When every track of the input is idle, the input is
+reported `SourceLost` with the detail `playlist.unreachable`, logged as `every track of an hls-pull
+input was served nothing for its idle timeout`, and the channel fills as for any lost
+input. The first
+track to deliver again reports `SourceReconnected` with `playlist.recovered`. The session is not torn
+down for it, and a bind that fails, the master playlist unreachable, carries the same two names.
 
 ### Reading an SRT caller's rejected dials
 
@@ -1744,13 +1851,15 @@ goroutine starts, so a refusal is a channel that never ran rather than a channel
 answerable without reading a log. It is also the one lifecycle `/readyz` ignores: a channel this
 node was never supposed to run must not hold it out of rotation.
 
-There are three reasons it can answer with, and they are checked in this order.
+There are three reasons it can answer with, and they are checked in this order. A fourth comes
+before all three, and is not about capacity: `awaiting_first_read`.
 
 | Token | Means | What an operator does |
 |---|---|---|
 | `role_does_not_run_channels` | This node's `node.role` is `view` or `worker`. Its `channels:` block is configuration for the fleet, not work for this node (ADR-0013). | Nothing, usually. If the channel belongs here, the role is wrong. |
 | `at_capacity` | `node.maxChannels` channels are already admitted. | Raise `maxChannels` if the machine has the headroom, or move the channel to another packager node. |
 | `over_budget` | The node has a slot free and cannot afford what would go in it: this channel's weight plus what is already admitted is more than `node.maxUnits`. | Raise `maxUnits` if the machine has the headroom, or move a *heavy* channel — the refusal carries which one is heavy. |
+| `awaiting_first_read` | The channel has an `hls-pull` input and its first read of the origin's playlists has not been applied yet: until it has, its segment duration may be the source's to state and its tracks are the declared ones, not those `maxBandwidth` selects (ADR-0015, #1248). It reports no `configHash` and is weighed against nothing. Its hold-out is logged at INFO, since it is every such channel's ordinary start; every other rejection is a WARN. | Nothing while the origin answers: the node retries the read, applies it to the configuration it runs, held in memory, and starts the channel. A channel that stays here has its reason in the log line `the first read of an hls-pull channel failed`, and a refusal on `fluxpackr_ingest_refusals_total{transport="hls-pull"}` ([reading an hls-pull input](#reading-an-hls-pull-inputs-refusals-and-failed-requests)). |
 
 The order is a contract. A view node that is also full says what it is, not what it is full of; a
 node that is both at `maxChannels` and over `maxUnits` says the gate its operator configured first.
@@ -1800,21 +1909,31 @@ calibration that forgets this page cannot merge.
 | Channel with `thumbnails: true` — measured 2026-10-14 (`make calibrate-weights`) | `weightThumbnails` | 1 |
 | Input over UDP | `weightInputUDP` | 1 |
 | Input over RTP | `weightInputRTP` | 2 |
-| Input over SRT — measured 2026-09-16 (`make calibrate-weights`) | `weightInputSRT` | 2 |
-| Input over eRTMP — measured 2026-09-16 (`make calibrate-weights`) | `weightInputRTMP` | 1 |
-| Input over CMAF-Ingest — measured 2026-09-16 (`make calibrate-weights`) | `weightInputCMAFIngest` | 2 |
+| Input over SRT — re-measured 2026-10-25 (`make calibrate-weights`, three sittings): RSS 1.0×, CPU 2.8–3.1× udp's, but on a twenty-channel arm losing media (#1352), so it stays 2 pending a re-sit | `weightInputSRT` | 2 |
+| Input over eRTMP — measured 2026-10-25 (`make calibrate-weights`, three sittings): RSS 1.2×, CPU 0.7× udp's on the same media (#1347) | `weightInputRTMP` | 1 |
+| Input over CMAF-Ingest — measured 2026-10-24 (`make calibrate-weights`, three sittings): RSS 1.2×, CPU 0.9× udp's on the same media (#1320) | `weightInputCMAFIngest` | 1 |
+| Input over hls-pull — tracks CMAF-Ingest's (#1283); measured beside it 2026-10-24: RSS 1.2×, CPU 1.0× udp's (#1320) | `weightInputHLSPull` | 1 |
 | **The reference channel**: HD video, one audio track, one UDP input | `ReferenceChannelUnits` | 14 |
 <!-- END GENERATED -->
 
 The three contribution inputs were calibrated by `make calibrate-weights`, each transport at one
-channel and at twenty on one idle machine, and two readings belong here because they are what an
-operator sizing a node needs: **SRT costs about twice a UDP input's CPU and little more of its
+channel and at twenty on one idle machine, and three readings belong here because they are what an
+operator sizing a node needs: **SRT costs at least twice a UDP input's CPU and no more of its
 memory** — encryption, the ARQ loop and the TSBPD queue are arithmetic on every packet and hold
 almost nothing, so a node whose channels are all SRT reaches a CPU ceiling long before `maxUnits`
-says so; **CMAF-Ingest is the mirror image, more than twice the memory and under a third of the
-CPU** — there is no transport-stream demux on that path, and what it pays for is a long-running POST
-per track, so a node of CMAF-Ingest channels is memory-bound. `weightInputRTP` is the one input term
-nobody has measured, since every channel the scale lanes run is fed over UDP.
+says so. How much more than twice is open: the 2026-10-25 sittings read 2.8 to 3.1 times, but
+their twenty-channel SRT arm lost media throughout (#1352), so the weight stays 2 until it is
+re-sat; **eRTMP costs about a fifth more memory than UDP and a third less CPU** on the same media
+(three sittings, 2026-10-25, #1347), which this scale prices as one unit; **CMAF-Ingest costs
+about a fifth more memory than UDP and a little less CPU** on the
+same media (three sittings, 2026-10-24, #1320) — there is no transport-stream demux on that path,
+and what it pays for is a long-running POST per track — which this scale prices as one unit.
+Earlier sittings are in #1320, #1347 and `docs/internal/archive/m3-contribution-verification.md`.
+`weightInputRTP`
+is the one input term nobody has measured: every channel the scale lanes run is fed over UDP. An
+hls-pull input is priced as a CMAF-Ingest one because it runs that door's decode path with its
+per-track buffers, a request per object where the door has a POST, and the same sittings measured
+it at the same ratio against UDP.
 
 The video term is bucketed by the bandwidth the track declares, and deliberately not by its
 resolution: `resolution` is read only by the cold start and is empty on almost every real channel,

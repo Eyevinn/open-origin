@@ -373,6 +373,12 @@ func TestTheConfigHashCoversEveryInputLeaf(t *testing.T) {
 		"address.republish":             func(i *Input) { i.Address.Republish = "refuse" },
 		"address.path":                  func(i *Input) { i.Address.Path = "/ingest/other" },
 
+		// The hls-pull leaves (ING-15).
+		"address.url":          func(i *Input) { i.Address.URL = "https://origin.example/master.m3u8" },
+		"address.maxBandwidth": func(i *Input) { i.Address.MaxBandwidth = 3_000_000 },
+		"address.allowHosts":   func(i *Input) { i.Address.AllowHosts = []string{"cdn.example"} },
+		"tracks[0].rendition":  func(i *Input) { i.Tracks[0].Rendition = "1080" },
+
 		// The input's own leaf beside its address and tracks (#617): an active
 		// turned standby is a different channel.
 		"role": func(i *Input) { i.Role = InputActive },

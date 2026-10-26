@@ -67,7 +67,7 @@ func newLossRun(t *testing.T, policy fillerPolicy, tracks ...trackSpec) *lossRun
 		t:        t,
 		clock:    clock,
 		report:   report,
-		presence: newPresence(report, tracks, nil, nil, clock.Now(), false),
+		presence: newPresence(report, tracks, nil, nil, clock.Now(), false, 0, 0),
 		detector: newLossDetector(policy, report, nil, tracks, clock.Now()),
 		tracks:   tracks,
 		silence:  silence,

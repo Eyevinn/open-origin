@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.anchorSource: "cmaf-ingest-tfdt" anchors on a CMAF-Ingest encoder's own tfdt, and an "hls-pull" input's tfdt is its origin's, shifted to wall-clock only by the playlist's EXT-X-PROGRAM-DATE-TIME; use "hls-program-date-time", or "arrival-time"

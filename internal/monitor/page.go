@@ -411,6 +411,11 @@ func describe(event api.TimelineEvent, join bool) eventEntry {
 	case api.ProgrammeEntry:
 		entry.Detail = fmt.Sprintf("programme %q from %s to %s",
 			e.Title, e.From.UTC().Format(time.RFC3339), e.To.UTC().Format(time.RFC3339))
+	case api.PDTOffsetChanged:
+		entry.Detail = fmt.Sprintf("track %s's PDT stepped %s against its media from position %d: the media "+
+			"follows it, with no re-anchor", e.Track, e.Step, e.Position)
+	case api.PDTMissing:
+		entry.Detail = fmt.Sprintf("track %s's playlist lists segments with no PDT, each refused pdt-missing", e.Track)
 	default:
 		entry.Detail = fmt.Sprintf("%s: this build has no description for this event type, which is a bug", event.Type())
 	}

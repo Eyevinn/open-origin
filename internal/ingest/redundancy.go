@@ -205,6 +205,10 @@ type arbiter struct {
 	report     report
 	events     chan<- api.SourceEvent
 	log        *slog.Logger
+
+	// frontier is the clock every leg's silence is judged on: the wall clock,
+	// nil, on every channel but an hls-program-date-time one (#1342).
+	frontier *FrontierView
 }
 
 // newArbiter builds the group, or returns nil for a channel that declared no
@@ -237,7 +241,8 @@ func newArbiter(o CompositeOptions, events chan<- api.SourceEvent, log *slog.Log
 		return nil
 	}
 
-	opened := o.Clock.Now()
+	frontier := o.Frontier.View()
+	opened := frontier.At(o.Clock.Now())
 	legs := make(map[string]*loss.Detector[string], len(order))
 	for _, name := range order {
 		legs[name] = loss.New(o.Redundancy.Loss, []string{name}, opened)
@@ -255,6 +260,7 @@ func newArbiter(o CompositeOptions, events chan<- api.SourceEvent, log *slog.Log
 		standbys:   standbys,
 		switchBack: o.Redundancy.SwitchBack,
 		clock:      o.Clock,
+		frontier:   frontier,
 		report:     report{to: o.Report},
 		events:     events,
 		log:        log,
@@ -272,7 +278,9 @@ func newArbiter(o CompositeOptions, events chan<- api.SourceEvent, log *slog.Log
 // trunk's DTS (#920): the longer of the loss timeout and the silence
 // threshold, and one silence threshold more. 5 s on a 2 s grid at the
 // defaults, and 10 s with a segment-granular door, whose threshold is the
-// longer (5 s against 4 s).
+// longer (5 s against 4 s). An hls-pull source of k segments per delivery
+// has a threshold of d/2 + 2·k·d (#1285), so a 6 s source on a 2 s grid
+// holds 26 s here (13 s and 13 s).
 //
 // The longer of the two is the span a leg can go without delivering before
 // this arbiter reads it as down: starvation needs the silence threshold as
@@ -290,6 +298,14 @@ func newArbiter(o CompositeOptions, events chan<- api.SourceEvent, log *slog.Log
 func (a *arbiter) window() time.Duration {
 	p := a.thresholds
 	return max(p.LossTimeout, p.Silence) + max(p.Silence, 0)
+}
+
+// carrying is claims for a caller that does not hold the lock: whether this
+// leg's units are the ones being forwarded now.
+func (a *arbiter) carrying(name string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.claims(name)
 }
 
 // claims reports whether this leg's units are the ones being forwarded.
@@ -318,6 +334,9 @@ func (a *arbiter) claims(name string) bool {
 func (a *arbiter) saw(name string, unit api.MediaUnit) (claimed, regained, back bool) {
 	at := unit.ArrivalTS
 	a.mu.Lock()
+	if !at.IsZero() {
+		at = a.frontier.At(at)
+	}
 	if d := a.legs[name]; d != nil {
 		if !a.delivered[name] {
 			a.delivered[name] = true
@@ -340,6 +359,11 @@ func (a *arbiter) saw(name string, unit api.MediaUnit) (claimed, regained, back 
 		delete(a.lost, name)
 	}
 	back = regained && a.back
+	if claimed {
+		// After the verdict this unit rode, so a forward move of the clock
+		// reaches the arbiter in its own unit order (FrontierView).
+		a.frontier.Handed(unit.TrackID, UnitEnd(unit), unit.ArrivalTS)
+	}
 	a.mu.Unlock()
 
 	a.announce(moved)
@@ -355,6 +379,9 @@ func (a *arbiter) saw(name string, unit api.MediaUnit) (claimed, regained, back 
 func (a *arbiter) observed(name string, event api.SourceEvent) {
 	a.mu.Lock()
 	if d := a.legs[name]; d != nil {
+		if a.frontier != nil && !event.At.IsZero() {
+			event.At = a.frontier.At(event.At)
+		}
 		d.Observe(event)
 	}
 	moved := a.reassess("")
@@ -381,7 +408,13 @@ type switchover struct {
 // starvation verdict reachable on a leg that has gone silent without its socket
 // closing.
 func (a *arbiter) reassess(opener string) *switchover {
-	now := a.clock.Now()
+	// Silence is judged on the channel's clock, which on the
+	// hls-program-date-time anchor is the origin's edge (#1342): a backward
+	// step's repeats are dropped before they reach the merge, and on the wall
+	// clock their (k+1)·d of silence failed a stepped leg over. A switch is
+	// still dated on the wall clock, which every row is.
+	wall := a.clock.Now()
+	now := a.frontier.At(wall)
 	for name, d := range a.legs {
 		d.Advance(now)
 		d.Decide(name, d.Down(name, d.Quiet(name)))
@@ -410,7 +443,7 @@ func (a *arbiter) reassess(opener string) *switchover {
 					continue
 				}
 			}
-			return a.moveTo(failed, spare, now)
+			return a.moveTo(failed, spare, wall)
 		}
 		return nil
 	}
@@ -421,10 +454,10 @@ func (a *arbiter) reassess(opener string) *switchover {
 		// failover and not a switch-back, so the policy does not gate it: the
 		// choice is between a leg that is producing and one that is not.
 		if a.firstDown(a.actives) == "" {
-			return a.moveTo(a.onStandby, a.actives[0], now)
+			return a.moveTo(a.onStandby, a.actives[0], wall)
 		}
 		if spare := a.firstHealthy(a.standbys); spare != "" && spare != a.onStandby {
-			return a.moveTo(a.onStandby, spare, now)
+			return a.moveTo(a.onStandby, spare, wall)
 		}
 		return nil
 	}
@@ -441,7 +474,7 @@ func (a *arbiter) reassess(opener string) *switchover {
 		// up by the hysteresis spacing does not make it qualify again.
 		waits := slices.ContainsFunc(a.actives, func(name string) bool { return len(a.video[name]) > 0 })
 		if !waits {
-			return a.moveTo(a.onStandby, a.actives[0], now)
+			return a.moveTo(a.onStandby, a.actives[0], wall)
 		}
 		broken := slices.ContainsFunc(a.actives, func(name string) bool {
 			d := a.legs[name]
@@ -451,7 +484,7 @@ func (a *arbiter) reassess(opener string) *switchover {
 			return nil
 		}
 		if slices.Contains(a.actives, opener) {
-			moved := a.moveTo(a.onStandby, a.actives[0], now)
+			moved := a.moveTo(a.onStandby, a.actives[0], wall)
 			a.back = true
 			return moved
 		}

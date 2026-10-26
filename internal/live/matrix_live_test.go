@@ -805,8 +805,9 @@ func TestAWedgedSourceIsEndedByWhicheverClockIsShortest(t *testing.T) {
 					"either the rebind window's 503 (#232) or the door ending its own request "+
 						"when one of its deadlines expired (#237)")
 				r.expectsWarning("a cmaf-ingest input delivered nothing for the door's idle bound",
-					"on the arm that declares one, this line is the door reporting the wedged "+
-						"encoder gone — the measurement itself (#235)")
+					"on the arm that declares one, these are the door's idle lines: one per track "+
+						"that passes the bound while another is still inside it, then the one "+
+						"reporting the wedged encoder gone — the measurement itself (#235, #1271)")
 			}
 
 			r.startFeed(arm.feed)
@@ -1395,9 +1396,14 @@ func mustScrape(t *testing.T, h *Harness) []byte {
 // What `sourceIdleTimeout` has to do instead is all three of those the right
 // way round, and this asserts each of them:
 //
-//   - **The door names its own clock.** The line is `reason=idle`, and
-//     `fragment-malformed` must not appear at all: a receiver-side deadline and
-//     a bad fragment are now different lines and different counters.
+//   - **The door names its own clock.** The refusal counter moves under
+//     `reason="idle"`, and `fragment-malformed` must not appear at all: a
+//     receiver-side deadline and a bad fragment are now different lines and
+//     different counters. The counter and not the `reason=idle` log line,
+//     because the door's lines are rate-limited per reason and route (#1153)
+//     and the counter carries every refusal: when the watchdog's own idle line
+//     has just spoken for the same route, the 408's line is folded into it
+//     (#1276, run 3 of its gate).
 //   - **It is reported as a loss.** "the input went away; rebinding" follows,
 //     which is what the branch turns into a SourceLost and what the fill
 //     decision is made on.
@@ -1407,10 +1413,13 @@ func mustScrape(t *testing.T, h *Harness) []byte {
 func theIdleBoundEndedTheOutageAndNamedItself(t *testing.T, r *matrixRun, idle, fill time.Duration) {
 	t.Helper()
 	log := processText(r.node)
-	if !strings.Contains(log, `reason=idle`) {
-		t.Errorf("the door's sourceIdleTimeout of %s ended nothing under its own reason; this arm "+
-			"exists to measure what the one configurable door-side clock actually does\n%s",
-			idle, log)
+	const idleRefusals = `fluxpackr_ingest_refusals_total{reason="idle",transport="cmaf-ingest"}`
+	if counted, _, body, err := r.metric(idleRefusals); err != nil {
+		t.Errorf("reading %s: %v", idleRefusals, err)
+	} else if counted < 1 {
+		t.Errorf("the door's sourceIdleTimeout of %s ended nothing under its own reason: %s is %.0f; "+
+			"this arm exists to measure what the one configurable door-side clock actually does\n%s",
+			idle, idleRefusals, counted, body)
 	}
 	if strings.Contains(log, `reason=fragment-malformed`) {
 		t.Errorf("a receiver-side deadline was filed under fragment-malformed, which is what #237 "+
@@ -1847,6 +1856,16 @@ func (r *matrixRun) declareFlapNoise(survives bool) {
 			"that no Interval can place, ahead of its first IDR or below its boundary, add up over the "+
 			"flap: 7 units on eRTMP, about 60 on SRT and 590 on CMAF-Ingest in the run that first "+
 			"counted it (#645)")
+	} else {
+		// UDP reconnects nothing, so a re-anchor here is only the feed's own
+		// catch-up (#1088): a feed that started behind the clock returns
+		// mapped off its anchor, and its units ahead of the first IDR have no
+		// Interval. Whether it happens turns on how late the feed started,
+		// which is load, so the declaration is bounded by the re-anchors the
+		// timeline shows and a run with none is held at zero.
+		r.expectsReanchorDiscards(boundedByEvents, "a feed that started behind the clock and caught up during the flap "+
+			"returns off its anchor and is re-anchored on, and its units ahead of the first IDR have no Interval: "+
+			"18 units of a-main and 21 of v720 on udp-rtp/ffmpeg-bframes in gate 5e257876 (#1303, #1088)")
 	}
 }
 

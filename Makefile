@@ -746,14 +746,14 @@ scale-load: build
 		-run '^TestFiftyChannelsAreAdmittedAndTheFiftyFirstIsRefusedOverBudget$$'
 
 ## calibrate-weights: one arm of the per-input calibration sitting (OPS-1,
-## FR-12) — CALIBRATE_TRANSPORT (udp, srt, ertmp, cmaf-ingest) at
+## FR-12) — CALIBRATE_TRANSPORT (udp, srt, ertmp, cmaf-ingest, hls-pull) at
 ## CALIBRATE_CHANNELS channels, settled and then measured over a window from
 ## outside the node. Per-channel CPU and RSS land in LIVE_REPORT_DIR beside
 ## node.log and feed.log; internal/hub/cost.go's per-input terms are the slopes
 ## between an arm's two channel counts, as ratios against the udp arm's.
 ##
 ## One arm per invocation on purpose: two arms in one process would share an
-## RSS, and the eight arms of a sitting have to be comparable. Run them one at a
+## RSS, and the arms of a sitting have to be comparable. Run them one at a
 ## time on the machine whose numbers you mean to keep, and run nothing else on
 ## it while they run.
 ##
@@ -768,7 +768,7 @@ scale-load: build
 calibrate-weights: build
 	@command -v ffmpeg >/dev/null || { echo "make calibrate-weights needs ffmpeg"; exit 1; }
 	@case "$(CALIBRATE_CHANNELS)" in ''|*[!0-9]*|0) echo "CALIBRATE_CHANNELS must be a positive integer"; exit 2;; esac
-	@case "$(CALIBRATE_TRANSPORT)" in udp|srt|ertmp|cmaf-ingest) ;; *) echo "CALIBRATE_TRANSPORT must be one of udp srt ertmp cmaf-ingest"; exit 2;; esac
+	@case "$(CALIBRATE_TRANSPORT)" in udp|srt|ertmp|cmaf-ingest|hls-pull) ;; *) echo "CALIBRATE_TRANSPORT must be one of udp srt ertmp cmaf-ingest hls-pull"; exit 2;; esac
 	@case "$(CALIBRATE_THUMBNAILS)" in ''|0|1) ;; *) echo "CALIBRATE_THUMBNAILS must be 0 or 1"; exit 2;; esac
 	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
 		CALIBRATE=1 CALIBRATE_TRANSPORT=$(CALIBRATE_TRANSPORT) CALIBRATE_CHANNELS=$(CALIBRATE_CHANNELS) \

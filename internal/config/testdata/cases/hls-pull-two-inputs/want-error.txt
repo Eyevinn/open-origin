@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.inputs: a channel takes at most one "hls-pull" input, got 2: failover across two pulled origins is not implemented; keep one

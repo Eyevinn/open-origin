@@ -13,6 +13,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/ingest"
 	"github.com/Eyevinn/fluxpackr/internal/loss"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/packager"
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/preview"
@@ -35,6 +36,11 @@ var (
 	_ packager.Reporter = (monitor.Reporter)(nil)
 	_ ingest.Reporter   = (monitor.Reporter)(nil)
 	_ timing.Reporter   = (monitor.Reporter)(nil)
+
+	// The packager asks its MissingRecorder for this structurally, so a writer
+	// whose RecordResolved drifted would publish no ruling on a PDT channel, and
+	// its open spans would stop extending, with nothing failing (#1343).
+	_ packager.ResolvedRecorder = (*output.Writer)(nil)
 
 	// fillReporter is this package's own narrow slice rather than another
 	// package's, but the drift it can suffer is the same one: loss.go is handed
@@ -87,6 +93,11 @@ type Options struct {
 	// generator; the composition root hands one over because the delivery origin
 	// regenerates past filler spans with the same instance (see Slates).
 	Slates *Slates
+
+	// Frontiers is the node's table of hls-program-date-time channels'
+	// clocks, which the delivery origin reads each one's presentation delay
+	// from (#1357). Nil records none.
+	Frontiers *Frontiers
 
 	// Preview is the node's table of MON-4 IDR cells. Nil taps nothing, which is
 	// what every test that is not about the preview wants and what a node with
@@ -206,6 +217,49 @@ func (s *Slates) Forget(id api.ChannelID) {
 	delete(s.built, id)
 }
 
+// Frontiers is the node's table of each hls-program-date-time channel's
+// Frontier, so the delivery origin states the delay the same clock's cap
+// bounds (api.ManifestInput.PresentationDelay, #1357). A channel built with no
+// Frontier has no entry, and a nil table holds nothing.
+type Frontiers struct {
+	mu   sync.Mutex
+	held map[api.ChannelID]*ingest.Frontier
+}
+
+// NewFrontiers returns an empty table.
+func NewFrontiers() *Frontiers {
+	return &Frontiers{held: map[api.ChannelID]*ingest.Frontier{}}
+}
+
+// set records the Frontier a channel was built with; nil drops its entry.
+func (t *Frontiers) set(id api.ChannelID, frontier *ingest.Frontier) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if frontier == nil {
+		delete(t.held, id)
+		return
+	}
+	t.held[id] = frontier
+}
+
+// PresentationDelay is the channel's Frontier.Cap, zero for a channel with
+// none.
+func (t *Frontiers) PresentationDelay(id api.ChannelID) time.Duration {
+	if t == nil {
+		return 0
+	}
+	t.mu.Lock()
+	frontier := t.held[id]
+	t.mu.Unlock()
+	return frontier.Cap()
+}
+
+// Forget drops a channel's entry, for a channel a reapply removed.
+func (t *Frontiers) Forget(id api.ChannelID) { t.set(id, nil) }
+
 // fillTargets is how many tracks one Configuration of a channel fills: each
 // declared track, and the I-frame track derived from each video one (#667).
 func fillTargets(cfg config.ChannelConfig) int {
@@ -274,6 +328,17 @@ func Stages(o Options) hub.Stages {
 		// What the ingest stamped on a session's first unit after a lost one,
 		// carried beside the media to the stage that judges it (#471).
 		resumptions := &ingest.Resumptions{}
+		// What an hls-pull input tells of its PDT, carried to the timeline the
+		// sink appends to (#1249).
+		pdt := &ingest.PDTFacts{}
+		// The clock an hls-program-date-time channel judges its positions on,
+		// read from its inputs' playlists (#1342); nil, the wall clock, on
+		// every other channel.
+		var frontier *ingest.Frontier
+		if stage.Config.AnchorSource == config.AnchorHLSProgramDateTime {
+			frontier = ingest.NewFrontier(stage.Config.Window.Duration(), stage.Config.SegmentDuration.Duration())
+		}
+		o.Frontiers.set(stage.ID, frontier)
 		source := ingest.Composite(ingest.CompositeOptions{
 			Channel:   stage.ID,
 			Inputs:    specs,
@@ -294,16 +359,18 @@ func Stages(o Options) hub.Stages {
 			Timescale:       timing.VideoTimescale,
 			Redundancy:      redundancyFor(stage.Config, specs),
 			Resumptions:     resumptions,
+			PDT:             pdt,
+			Frontier:        frontier,
 		})
 
 		// The anchor source the channel pins its grid with, as the document's own
 		// word. Validation refuses every branch this build does not implement, so
-		// what reaches here is one of the two it does (config's
+		// what reaches here is one of the three it does (config's
 		// SupportedAnchorSources) — and the metric ADR-0002 asks for reports what
 		// the channel *declared* beside what the build is running on, which is why
 		// the word and the translated fact above stay separate. A channel whose
-		// two disagreed would be exactly what that series exists to say. Neither
-		// source this build accepts can make them disagree, which is why A25 is
+		// two disagreed would be exactly what that series exists to say. None of
+		// the sources this build accepts can make them disagree, which is why A25 is
 		// listed in docs/runbook.md section 8.
 		anchorSource := stage.Config.AnchorSource
 
@@ -322,6 +389,7 @@ func Stages(o Options) hub.Stages {
 			SegmentDuration:   stage.Config.SegmentDuration.Duration(),
 			ChunkDuration:     stage.Config.ChunkDuration.Duration(),
 			SegmentGranular:   segmentGranular(specs),
+			SourceSegment:     stage.Config.SourceSegmentDuration.Duration(),
 			SourceTimescale:   sourceTimescale(specs),
 			Window:            stage.Config.Window.Duration(),
 			PeriodPolicy:      o.PeriodPolicy,
@@ -340,6 +408,8 @@ func Stages(o Options) hub.Stages {
 			Report:            announceRefusals(report, o.Logger, stage.ID, stage.Clock),
 			Logger:            o.Logger,
 			Resumed:           resumptions.Resumed,
+			PDT:               pdt,
+			Frontier:          frontier,
 		})
 		if report != nil {
 			// What the pipeline discards from the sink's input once the sink
@@ -400,8 +470,12 @@ func DescribeInputs(cfg config.ChannelConfig) []hub.InputDescription {
 // stages and the description of the same channel's inputs must not be able to
 // disagree: a description built from a different answer than the running source
 // is exactly the operator-facing defect #248 was.
+//
+// hls-program-date-time is the second such anchor (ADR-0015): a pulled
+// segment's position is its tfdt shifted by the playlist's PDT, numbered from
+// the media's own timestamps as cmaf-ingest-tfdt's are.
 func inheritedTimeline(cfg config.ChannelConfig) bool {
-	return cfg.AnchorSource == config.AnchorCMAFIngestTfdt
+	return cfg.AnchorSource == config.AnchorCMAFIngestTfdt || cfg.AnchorSource == config.AnchorHLSProgramDateTime
 }
 
 // segmentDurationFor is the channel's d as a door needs it, and zero for a
@@ -463,7 +537,8 @@ func redundancyFor(cfg config.ChannelConfig, specs []ingest.InputSpec) ingest.Re
 	if segment <= 0 {
 		segment = 2 * time.Second
 	}
-	policy.Silence = starvationThreshold(segment, segment/2, segmentGranular(specs))
+	policy.Silence = starvationThreshold(segment, segment/2, segmentGranular(specs),
+		cfg.SourceSegmentDuration.Duration())
 	return ingest.Redundancy{Loss: policy, SwitchBack: cfg.SwitchBack}
 }
 
@@ -600,9 +675,45 @@ func inputs(cfg config.ChannelConfig) []ingest.InputSpec {
 			// anchorSource is anchored from arrival like any other, and the
 			// operator surface said the opposite of its own timing stage.
 			InheritedTimeline: inheritedTimeline(cfg),
+			// An hls-pull input's binding and its playlist bound (ING-15).
+			Renditions:      renditions(input),
+			PlaylistEntries: playlistEntries(input, cfg),
 		})
 	}
 	return specs
+}
+
+// InputSpecs is what the composition root's first read of a channel's hls-pull
+// inputs reads them as (ADR-0015): the same specs the channel's source is built
+// from, so the read and the running source bind tracks to renditions alike.
+func InputSpecs(cfg config.ChannelConfig) []ingest.InputSpec { return inputs(cfg) }
+
+// renditions is an hls-pull input's track-to-rendition binding, or nil.
+func renditions(input config.Input) map[api.TrackID]string {
+	if input.Address.Transport != ingest.TransportHLSPull {
+		return nil
+	}
+	out := make(map[api.TrackID]string, len(input.Tracks))
+	for _, track := range input.Tracks {
+		out[api.TrackID(track.Name)] = track.Rendition
+	}
+	return out
+}
+
+// playlistEntries is the most segments an hls-pull input's media playlist may
+// list: the channel's window over its d, plus the three of the live-edge rule
+// (the user's bound on #1248). While the source's d is unread it is the
+// loader's 1 s floor, the smallest d any channel can have, so the bound never
+// refuses what the read value would admit (the lead's decision 3 on #1248).
+func playlistEntries(input config.Input, cfg config.ChannelConfig) int {
+	if input.Address.Transport != ingest.TransportHLSPull {
+		return 0
+	}
+	d := cfg.SegmentDuration.Duration()
+	if d <= 0 {
+		d = time.Second
+	}
+	return int(cfg.Window.Duration()/d) + 3
 }
 
 // sourceTimescale is the one timescale the anchoring stage counts inbound
@@ -759,6 +870,9 @@ func ingestAddress(a config.Address) ingest.Address {
 		App:          a.App,
 		Republish:    a.Republish,
 		Path:         a.Path,
+		URL:          a.URL,
+		MaxBandwidth: a.MaxBandwidth,
+		AllowHosts:   a.AllowHosts,
 	}
 }
 

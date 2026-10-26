@@ -4,6 +4,8 @@
 //	cmafposter -url ... -shape per-fragment -auth "Bearer token"
 //	cmafposter -url ... -oversize 3
 //	cmafposter -url http://127.0.0.1:18082/live/ch1 -url http://127.0.0.1:18092/live/ch1
+//	cmafposter -serve hls -listen 127.0.0.1:18400   # an HLS CMAF origin instead: serve.go
+//	cmafposter -source hls -master <url> -track stream0=video0 -url ...   # a bridge from one: bridge.go
 //
 // It reads the committed fixture gen.go derives from
 // internal/channel/testdata/capture.ts, posts each track's CMAF header and then
@@ -91,10 +93,20 @@ func main() {
 	wallclock := flag.Bool("wallclock", false,
 		"count decode times from the Unix epoch, the way an encoder for the inherited anchor must, "+
 			"and post each fragment when it ends on the wall clock")
+	baseFlag := flag.Int64("base", 0,
+		"with -wallclock, count from this many seconds since the epoch instead of now floored to eight seconds; "+
+			"a second poster given the first's printed base counts from the same instant (#1304)")
 	restartTrack := flag.String("restart-track", "",
 		"end this track's session once, so it reconnects while the others keep posting")
 	restartAfter := flag.Duration("restart-after", 0,
 		"how long into the run -restart-track's session ends; zero is never")
+	stallTrack := flag.String("stall-track", "",
+		"hold this track quiet once, without ending its session, while the others keep posting; "+
+			"\"all\" holds every track")
+	stallAfter := flag.Duration("stall-after", 0, "how long into the run -stall-track goes quiet")
+	stallFor := flag.Duration("stall-for", 0,
+		"how long -stall-track stays quiet; the fragments it covers are skipped, as a source that "+
+			"missed them would")
 	videoTimescale := flag.Uint("video-timescale", 0,
 		"rewrite the video track into this mdhd timescale, exactly or not at all; 0 keeps the fixture's")
 	perPost := flag.Int("per-post", 1,
@@ -103,8 +115,14 @@ func main() {
 		"unreferenced bytes appended to every fragment's mdat, to make a fragment that large")
 	flag.Parse()
 
+	if *serveMode != "" {
+		log.Fatalf("cmafposter: %v", serveHLS(*fixture))
+	}
 	if len(urls) == 0 {
 		log.Fatal("cmafposter: -url is required")
+	}
+	if *source != "" {
+		log.Fatalf("cmafposter: %v", runBridge(urls, *auth))
 	}
 	if *shape != "chunked" && *shape != "per-fragment" {
 		log.Fatalf("cmafposter: %q is neither chunked nor per-fragment", *shape)
@@ -131,7 +149,7 @@ func main() {
 	// in sync with each other and the two nodes receive the same bytes.
 	base := int64(0)
 	if *wallclock {
-		base = wallclockBase()
+		base = chooseBase(*baseFlag, time.Now())
 		log.Printf("cmafposter: counting decode times from %d seconds since the epoch", base)
 	}
 
@@ -163,6 +181,10 @@ func main() {
 				}
 				if track.Name == *restartTrack && *restartAfter > 0 {
 					feed.restartAfter = *restartAfter
+				}
+				if (track.Name == *stallTrack || *stallTrack == "all") && *stallFor > 0 {
+					stallAt := time.Now().Add(*stallAfter)
+					feed.stallAt, feed.stallFor = &stallAt, *stallFor
 				}
 				if first {
 					feed.oversizeAt = *oversize
@@ -546,9 +568,21 @@ func retime(track fixtureTrack, to uint32) (fixtureTrack, error) {
 // position was completed short before its media arrived — and a byte-identity
 // difference between two nodes whenever an arrival fell between their deadline
 // checks (#328).
-func wallclockBase() int64 {
+func wallclockBase() int64 { return alignedBase(time.Now()) }
+
+func alignedBase(now time.Time) int64 {
 	const wallclockAlign = 8
-	return time.Now().Unix() / wallclockAlign * wallclockAlign
+	return now.Unix() / wallclockAlign * wallclockAlign
+}
+
+// chooseBase is the -base flag when it is given, else now's aligned base. Two
+// posters started either side of a bucket boundary derive bases one bucket
+// apart; handing the second the first's makes them equal by construction (#1304).
+func chooseBase(flagged int64, now time.Time) int64 {
+	if flagged != 0 {
+		return flagged
+	}
+	return alignedBase(now)
 }
 
 type feeder struct {
@@ -600,6 +634,15 @@ type feeder struct {
 	// restartAt is the instant each walks to before ending the session, set by
 	// run from restartAfter. Zero is a session that runs to its own end.
 	restartAt time.Time
+
+	// stallAt is the instant this track goes quiet for stallFor, once, without
+	// ending its session: a chunked POST that stops sending bytes, or a
+	// per-fragment source that stops opening requests, which is one late
+	// rendition on a pulled ladder (#1271). A pointer, because each is handed
+	// a copy and the stall happens once across reconnects; nil or zero is no
+	// stall.
+	stallAt  *time.Time
+	stallFor time.Duration
 }
 
 // endOf is the wall-clock instant fragment index ends on this track's own
@@ -733,6 +776,10 @@ func (f feeder) chunked(from int) (int, error) {
 
 	done := make(chan error, 1)
 	go func() {
+		// A receiver that answers before the body ends (a 408 on a stalled
+		// POST) releases the writer rather than leaving it blocked on a pipe
+		// nobody reads.
+		defer func() { _ = reader.Close() }()
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
 			done <- err
@@ -831,6 +878,24 @@ func (f feeder) each(from int, post func([]byte) error) (int, error) {
 	// threshold on a healthy channel (#1035).
 	deadline := time.Now()
 	for index := from; f.loops == 0 || index < f.loops*count; index++ {
+		if f.stallAt != nil && !f.stallAt.IsZero() && !time.Now().Before(*f.stallAt) {
+			*f.stallAt = time.Time{}
+			log.Printf("cmafposter: track %s: going quiet for %s at fragment %d, on purpose",
+				f.track.Name, f.stallFor, index+1)
+			time.Sleep(f.stallFor)
+			// The fragments the silence covered are skipped, so the track
+			// comes back on its own timeline where the wall clock now is.
+			for quiet := time.Duration(0); quiet < f.stallFor; index++ {
+				span, err := fragmentDuration(f.track.Fragments[index%count])
+				if err != nil {
+					return index, err
+				}
+				quiet += time.Duration(span) * time.Second / time.Duration(f.track.Timescale)
+			}
+			deadline = time.Now()
+			index--
+			continue
+		}
 		original := f.track.Fragments[index%count]
 		body, err := shiftDecodeTime(original, f.from+uint64(index/count)*f.track.Duration)
 		if err != nil {

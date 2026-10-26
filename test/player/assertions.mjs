@@ -34,6 +34,7 @@ export const SCENARIOS = Object.freeze([
   "reconfiguration",
   "dvr-seek",
   "thumbnails",
+  "pdt-step",
 ]);
 
 // The verification ledger vocabulary. The driver emits the first four while
@@ -58,13 +59,15 @@ export function validateExpectedVerdict(verdict) {
 // Scenarios whose mutation only the origin side can perform (cut a leg,
 // stop/restart ffmpeg, restart the feed at new sizes) — see
 // internal/live/harness_live_test.go's cutLeg/restoreLeg, stopFeed/
-// restartFeed, startFeedWithSizes. Everything else is player-API-only and
-// needs no --control endpoint.
+// restartFeed, startFeedWithSizes; or, for pdt-step, wait for a PDT step the
+// origin was started to make (internal/live/pdtplayer_live_test.go).
+// Everything else is player-API-only and needs no --control endpoint.
 export const CONTROL_SCENARIOS = Object.freeze([
   "kill-rendition",
   "encoder-restart",
   "reconfiguration",
   "thumbnails",
+  "pdt-step",
 ]);
 
 export function needsControl(scenario) {
@@ -949,6 +952,33 @@ export function evaluateRecoveryAfterMutation({
     reason: described?.reason || `observed for ${elapsedTotal.toFixed(1)}s after the mutation, over which currentTime advanced ${advancedTotal.toFixed(1)}s, with no fatal error, no freeze, and the playhead moving at the last sample`,
     evidence: described?.evidence || { elapsedTotal, advancedTotal, stallSeconds: stalled, currentTime: last.currentTime, height: heightOf(last, player) },
   };
+}
+
+// --- a PDT step on an hls-pull channel (#1356) ------------------------------
+//
+// evaluatePDTStepRecovery is evaluateRecoveryAfterMutation with the stall
+// counters held as well. A backward PDT step stands the channel's live edge
+// still for the step's length (ADR-0015), and the question is whether a player
+// on the channel's SegmentTimeline rides that out without rebuffering. A freeze
+// is the recovery evaluator's to see; a `waiting` or `stalled` event since the
+// post-startup baseline, in the steady play before the step or across it, is a
+// stall the player showed, however soon it resumed, so it fails the attempt,
+// as forced-switch's unchanged counters do. The counters at the step say which.
+export function evaluatePDTStepRecovery({ baseline, mutateSnapshot, ...args }) {
+  return evaluateRecoveryAfterMutation({
+    baseline,
+    mutateSnapshot,
+    ...args,
+    validateRecovery: ({ last }) =>
+      newStallSinceBaseline(baseline, last)
+        ? {
+            verdict: "measured-not-passed",
+            status: "failed",
+            reason: "the player stalled since the post-startup baseline (before or across the PDT step): its waiting/stalled counters moved",
+            evidence: { baseline: stallCounters(baseline), atStep: stallCounters(mutateSnapshot), last: stallCounters(last) },
+          }
+        : null,
+  });
 }
 
 // --- thumbnails (PKG-12, #485) ------------------------------------------

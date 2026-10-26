@@ -59,9 +59,10 @@ var ErrDoorLimit = errors.New("ingest: a door limit is reached")
 // counter's label values.
 //
 // They are not the whole vocabulary. Every transport declares its own reasons
-// beside these in its own file — srt.go, ertmp.go and cmafingest.go — and the
-// label's values are the union, forty Refused* constants in this package at
-// this tip. What MON-12 asks for is the property that survives that number:
+// beside these in its own file — srt.go, ertmp.go, cmafingest.go and
+// hlspull.go — and the label's values are the union, fifty Refused*
+// constants in this package at this tip (hls-pull's ten, #1248 and #1249, are counted
+// under transport="hls-pull" only). What MON-12 asks for is the property that survives that number:
 // every value is a constant this package declares, so the label's cardinality
 // is bounded by the code and never by what a peer sends. refusalreasons_test.go
 // holds the count to a ceiling, so the bound is checked rather than asserted.

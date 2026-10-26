@@ -176,6 +176,14 @@ type SinkOptions struct {
 	// would have been two answers to how long its encoder may be quiet.
 	SegmentGranular bool
 
+	// SourceSegment is the span one delivery of a segment-granular
+	// input carries when it is longer than d: an hls-pull source's EXTINF, read
+	// off the first read (config.ChannelConfig.SourceSegmentDuration). Zero, and
+	// anything up to d, is one segment per delivery, which is every other
+	// transport's and so every channel's before #1285. It widens the same one
+	// number SegmentGranular does, by k = ceil(EXTINF / d) deliveries' worth.
+	SourceSegment time.Duration
+
 	// SourceTimescale is the timescale inbound timestamps are counted in — the
 	// transport's, not the Configuration's. Zero means timing's own default of
 	// 90 kHz, which is every transport-stream input and so every channel this
@@ -273,6 +281,17 @@ type SinkOptions struct {
 	// after a lost one (#471). Nil answers no.
 	Resumed func(api.MediaUnit) bool
 
+	// PDT is what the channel's hls-pull inputs tell of their PDT, appended to
+	// the timeline under the Configuration open when the next deadline poll
+	// reads it (#1249). Nil tells nothing.
+	PDT *ingest.PDTFacts
+
+	// Frontier is the clock an hls-program-date-time channel judges its
+	// positions and its silence on: the origin's live edge, read from its
+	// inputs' playlists (#1342). Nil, every other channel's, is the wall clock,
+	// and every call below then passes the tick's own instant through.
+	Frontier *ingest.Frontier
+
 	// Preview is MON-4's IDR tap: the single-slot cell this channel's newest
 	// random-access video unit is copied into on its way to the packager. Nil
 	// taps nothing, which is every test that is not about the preview and every
@@ -316,6 +335,10 @@ type Sink struct {
 	observed observation
 	held     []timing.GridUnit
 	current  *generation
+
+	// frontier is this sink's reading of the channel's clock (frontierAt), nil
+	// on every channel but an hls-program-date-time one.
+	frontier *ingest.FrontierView
 
 	// pending is a ladder-wide reconfiguration being coalesced: one or more
 	// declared tracks have already stated a new parameter-set epoch and the sink
@@ -431,17 +454,45 @@ func NewSink(o SinkOptions) *Sink {
 		unpackageable: map[api.TrackID]bool{},
 		occupied:      unoccupied,
 		slate:         newSlateState(),
+		frontier:      o.Frontier.View(),
 	}
 	// The detector breaks a filled track's recovery on the silence presence
 	// would have seen on a live one, so it is handed presence's own threshold
 	// and not a number from the channel document (#71, loss.go).
 	s.options.Filler.Silence = s.starvationThreshold()
 	s.options.Filler.Poll = s.deadlineCheckInterval()
+	s.options.Filler.SegmentGranular = s.options.SegmentGranular
 	return s
 }
 
 // Units counts the placed units the sink has consumed.
 func (s *Sink) Units() int64 { return s.units.Load() }
+
+// frontierAt is the channel's clock at wall instant wall: the instant every
+// verdict about a position (the packager's backstop, the fill's floor and
+// ceiling) and every silence (the loss detector, presence's starvation) is
+// judged at. On an hls-program-date-time channel it is the origin's live edge,
+// bounded by the media this sink has been handed (ingest.FrontierView, #1342);
+// on every other channel it is wall, unchanged.
+//
+// No renderer reads it. This value moves back k·d at a backward listing, which
+// every consumer here tolerates and a renderer does not (a window or a gap mark
+// must never retract). So the renderers read what the backstop ruled at it
+// instead: the resolved-through checkpoint the writer publishes on this anchor
+// alone (output.WriterOptions.Resolved, #1343), which is monotone because a
+// ruling is never taken back.
+func (s *Sink) frontierAt(wall time.Time) time.Time { return s.frontier.At(wall) }
+
+// stampAt is the instant an arrival of track at wall is stamped with for the
+// loss detector and presence: that track's own reading of the channel's clock
+// (ingest.FrontierView.AtFor), not frontierAt's minimum over every track. A
+// sibling that holds the shared reading back must not age this track's media:
+// after a forward step it did, by the sibling's hold, and the fill wrote this
+// track's next position over media on its way (#1342). Verdicts stay on
+// frontierAt; on every other channel both are wall.
+func (s *Sink) stampAt(track api.TrackID, wall time.Time) time.Time {
+	return s.frontier.AtFor(track, wall)
+}
 
 // ConfigID reports the Configuration the sink is writing under, or last wrote
 // under. It is 0 only before a generation was ever opened.
@@ -641,7 +692,13 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit, events <-
 				}
 				continue
 			}
-			s.presence.checkStarvation(now, s.starvationThreshold())
+			if err := s.recordPDT(); err != nil {
+				return err
+			}
+			// From here every verdict is on the channel's clock, which is now
+			// itself on every channel but an hls-program-date-time one (#1342).
+			at := s.frontierAt(now)
+			s.presence.checkStarvation(at, s.starvationThreshold())
 			// Before the backstop, not after (GEN-4). A silent loss is decided
 			// the loss timeout after a track's last arrival, and the position
 			// that arrival landed in falls due its grace after its end, so the
@@ -653,10 +710,10 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit, events <-
 			// holds media, and the fill's reach-back (fillBacklog) keeps every
 			// position it writes ahead of the backstop in either order
 			// (tickorder_test.go).
-			if err := s.fillLost(now); err != nil {
+			if err := s.fillLost(at); err != nil {
 				return err
 			}
-			if err := s.current.packager.CheckDeadlines(now); err != nil {
+			if err := s.current.packager.CheckDeadlines(at); err != nil {
 				return err
 			}
 			// A silence or deadline verdict moves the content condition, so the log
@@ -703,11 +760,30 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit, events <-
 				}
 				continue
 			}
+			// Before the unit is placed, so a forward step told for its
+			// segment is known when its first unit is pushed (fillStep).
+			if err := s.recordPDT(); err != nil {
+				return err
+			}
 			if err := s.place(ctx, placed); err != nil {
 				return err
 			}
+			// After the unit is placed, so a forward move of the channel's
+			// clock reaches this sink only behind the stepped segment's first
+			// unit, whose fillStep reads the clock as it stood (#1342).
+			if s.frontier != nil {
+				s.frontier.Handed(placed.Unit.TrackID, ingest.UnitEnd(placed.Unit), s.arrival(placed.Unit))
+			}
 		}
 	}
+}
+
+// arrival is a unit's arrival stamp, or now for a unit that carries none.
+func (s *Sink) arrival(unit api.MediaUnit) time.Time {
+	if unit.ArrivalTS.IsZero() {
+		return s.options.Clock.Now()
+	}
+	return unit.ArrivalTS
 }
 
 // sourceSaid folds one transport event into GEN-7's decision, on the same
@@ -739,6 +815,11 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit, events <-
 func (s *Sink) sourceSaid(event api.SourceEvent) error {
 	if s.detector == nil {
 		return nil
+	}
+	// On the channel's clock, as every arrival the detector is told is
+	// (frontierAt).
+	if !event.At.IsZero() {
+		event.At = s.frontierAt(event.At)
 	}
 	s.detector.observe(event, s.lostTracks(event)...)
 	if s.current == nil || event.Kind == api.SourceHeartbeat {
@@ -780,6 +861,31 @@ func (s *Sink) lostTracks(event api.SourceEvent) []api.TrackID {
 	return tracks
 }
 
+// recordPDT appends what the channel's hls-pull inputs told of their PDT, under
+// the open Configuration (#1249): the input numbers positions but knows no
+// ConfigID. It runs before each unit is placed, so a step's row lands beside the
+// first unit it placed and a forward step is noted before that unit is pushed
+// (noteStep, fillStep), and on each deadline poll, so a fact with no unit
+// behind it lands too. A fact told before a generation opened waits for one:
+// the input tells it before it offers the first unit at the new offset.
+func (s *Sink) recordPDT() error {
+	if s.current == nil {
+		return nil
+	}
+	for _, fact := range s.options.PDT.Take() {
+		var event api.TimelineEvent = api.PDTOffsetChanged{ConfigID: s.current.configID, Track: fact.Track,
+			Position: fact.Position, Step: fact.Step, Changed: fact.At}
+		if fact.Missing {
+			event = api.PDTMissing{ConfigID: s.current.configID, Track: fact.Track, Detected: fact.At}
+		}
+		if err := s.current.writer.RecordPDT(event); err != nil {
+			return err
+		}
+		s.noteStep(fact)
+	}
+	return nil
+}
+
 // deadlineCheckInterval is how often the deadline backstop is polled: twice a
 // segment, which is generous against the grace CheckDeadlines itself applies
 // and cheap enough that a channel with no stalled track never notices it.
@@ -803,7 +909,7 @@ func (s *Sink) segmentDuration() time.Duration {
 // accepted unit. Segment publication keeps its independent, longer deadline.
 func (s *Sink) starvationThreshold() time.Duration {
 	return starvationThreshold(s.segmentDuration(), s.deadlineCheckInterval(),
-		s.options.SegmentGranular)
+		s.options.SegmentGranular, s.options.SourceSegment)
 }
 
 // starvationThreshold is the same arithmetic as a free function, because a
@@ -834,15 +940,34 @@ func (s *Sink) starvationThreshold() time.Duration {
 // The poll compensation stays on top of that rather than inside it, because it
 // is the same statement it always was: the verdict is guaranteed at the next
 // poll and not the one after.
-func starvationThreshold(segment, poll time.Duration, granular bool) time.Duration {
+//
+// source is the delivery's length when it carries more than one segment (below);
+// 0 is one segment per delivery, which is what a CMAF-Ingest object is.
+//
+// A delivery may carry more than one segment: an hls-pull source whose EXTINF
+// is longer than the channel's d, which d defaulting to 2 s on arrival-time
+// makes of any longer source with nothing pinned (#1285). A delivery is then
+// k = ceil(source / d) segments, so a healthy track is silent for k·d between two of them, and
+// missingLag deliveries is 2·k·d: d/2 + 2·k·d on the d/2 poll, which is the
+// 2.5·d above at k = 1 (the user, 2026-10-22, on #1285; ADR-0015).
+func starvationThreshold(segment, poll time.Duration, granular bool, source time.Duration) time.Duration {
 	threshold := segment - poll
 	if threshold <= 0 {
 		threshold = segment
 	}
 	if granular {
-		threshold += missingLag * segment
+		threshold += time.Duration(missingLag*segmentsPerDelivery(segment, source)) * segment
 	}
 	return threshold
+}
+
+// segmentsPerDelivery is k = ceil(source / segment), and one for a source no
+// longer than the segment or not known.
+func segmentsPerDelivery(segment, source time.Duration) int64 {
+	if segment <= 0 || source <= segment {
+		return 1
+	}
+	return int64((source + segment - 1) / segment)
 }
 
 // place either holds a unit against the observation or pushes it into the open
@@ -1182,7 +1307,7 @@ func (s *Sink) coldStart(ctx context.Context, now time.Time) error {
 	s.observed = observed
 
 	s.detector = newLossDetector(s.options.Filler, s.options.Report, s.channelLog(),
-		s.options.Tracks, now)
+		s.options.Tracks, s.frontierAt(now))
 	s.detector.coldStart()
 	return s.openWithHeld(ctx)
 }
@@ -1314,6 +1439,9 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 	if err := s.fillToMeet(track, placed.Segment); err != nil {
 		return err
 	}
+	if err := s.fillStep(track, placed.Segment); err != nil {
+		return err
+	}
 
 	if placed.Boundary {
 		if err := s.reanchor(placed); err != nil {
@@ -1321,17 +1449,14 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 		}
 	}
 
-	seenAt := placed.Unit.ArrivalTS
-	if seenAt.IsZero() {
-		seenAt = s.options.Clock.Now()
-	}
+	seenAt := s.arrival(placed.Unit)
 	// The detector learns that real media is flowing here and nowhere else, which
 	// is what keeps a fill from ending itself: the generator's own units reach
 	// the packager through deliver below, and deliver never tells the detector
 	// anything. A quarantined epoch has already returned above, because media
 	// this Configuration cannot package is not media coming back.
 	if s.detector != nil {
-		s.detector.saw(track, seenAt)
+		s.detector.saw(track, s.stampAt(track, seenAt))
 	}
 	if at, produced := s.slate.produced[track]; !produced || placed.Segment > at {
 		s.slate.produced[track] = placed.Segment
@@ -1434,7 +1559,7 @@ func (s *Sink) deliver(placed timing.GridUnit, seenAt time.Time) error {
 	// recorded on the same terms and for the same reason — it is a claim about
 	// content that exists, and it is not made until every track this
 	// Configuration describes has made it (see generation.wrote).
-	s.presence.saw(placed.Unit.TrackID, placed.Segment, seenAt)
+	s.presence.saw(placed.Unit.TrackID, placed.Segment, s.stampAt(placed.Unit.TrackID, seenAt))
 	s.tapPreview(placed, seenAt)
 	s.current.thumbs.tap(placed, s.observed.sets[placed.Unit.TrackID], seenAt)
 	// After the push too: a position closes, and its pad is coded, while the

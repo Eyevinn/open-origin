@@ -104,10 +104,15 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := config.Load(sources...)
+	// The first reads of hls-pull channels, applied at every load from here on
+	// (firstread.go). The startup's has none to apply yet, and is the
+	// generation the node runs from here.
+	reads := newFirstReads()
+	cfg, err := reads.load(sources...)
 	if err != nil {
 		return err
 	}
+	reads.applied(cfg)
 
 	logger, level := newLogger(cfg.Logging, stderr)
 	clock := timing.SystemClock{}
@@ -222,6 +227,9 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// because two things need the same one: a channel fills a live span with it,
 	// and the origin below regenerates a past one with it (channel.Slates).
 	slates := channel.NewSlates(logger)
+	// Each hls-program-date-time channel's clock, which the origin reads its
+	// SegmentTimeline document's presentation delay from (#1357).
+	frontiers := channel.NewFrontiers()
 
 	// MON-4's preview: one table of IDR cells written by the channels and read by
 	// the control listener, and one decoder over it. Both are node-scoped and both
@@ -232,18 +240,19 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	previewer := newPreviewer(previews, clock, cfg.Preview)
 	metrics.RegisterPreview(previewer)
 
-	forget, release := channelForgets(segments, slates, health, previews, previewer)
+	forget, release := channelForgets(segments, slates, health, previews, previewer, frontiers)
 	channels := hub.New(hub.Options{
 		Config: cfg,
 		Clock:  clock,
 		Logger: logger,
 		Stages: channel.Stages(channel.Options{
-			Store:    segments,
-			Timeline: events,
-			Health:   health,
-			Logger:   logger,
-			Slates:   slates,
-			Preview:  previews,
+			Store:     segments,
+			Timeline:  events,
+			Health:    health,
+			Logger:    logger,
+			Slates:    slates,
+			Frontiers: frontiers,
+			Preview:   previews,
 			// The same decoder, and so the same permit: a thumbnail tile and a
 			// /preview.jpg never decode at once (MON-4, #481).
 			Thumbnails: previewer,
@@ -370,15 +379,27 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		// transaction that built its own would be a second place deciding what a
 		// reapply means, and the two would answer differently the first time
 		// either changed.
-		Reconcile: controlReconcile(shutdown, channels, logger, cfg.Node, configs),
+		// A transaction's generation is the one the node runs once it is
+		// reconciled, which commits what its load staged for the first reads
+		// (firstread.go's applied).
+		Reconcile: func(reconcile func(context.Context, *config.Config) []hub.ReconcileStep) func(
+			context.Context, *config.Config) []hub.ReconcileStep {
+			return func(ctx context.Context, next *config.Config) []hub.ReconcileStep {
+				reads.applied(next)
+				return reconcile(ctx, next)
+			}
+		}(controlReconcile(shutdown, channels, logger, cfg.Node, configs)),
 		// The same function the reload runs, for Reconcile's reason (#450).
 		Resolve: resolve,
+		// The reload's load too, so a transaction's generation carries the
+		// hls-pull first reads a SIGHUP's would (#1248).
+		Load: reads.load,
 		// Judged as reconcileGeneration judges it, and held with the generation
 		// it judged (#775).
 		WindowFit: windowFit(cfg.Node),
 	})
 
-	origin, err := newOrigin(segments, events, clock, configs, slates, metrics, logger)
+	origin, err := newOrigin(segments, events, clock, configs, slates, frontiers, metrics, logger)
 	if err != nil {
 		return err
 	}
@@ -441,17 +462,19 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// Channels start after the listeners are bound, so a port conflict fails the
 	// run before any pipeline exists to unwind. A start a SIGTERM or SIGINT has
 	// already ended starts none (#772): the loop drains what exists.
+	running := false
 	select {
 	case <-start.stopped:
 	default:
 		channels.Start(channelCtx)
+		running = true
 	}
 
 	served := make(chan error, 1)
 	go func() { served <- listeners.Serve() }()
 
 	reloadOwed, interrupted := start.end()
-	return supervise(signals, supervision{
+	supervisor := supervision{
 		logger:     logger,
 		clock:      clock,
 		flags:      flags,
@@ -466,10 +489,18 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		cmafIngest: cmafIngest,
 		resolve:    resolve,
 		shutdown:   shutdown,
+		firstReads: reads,
 
 		reloadOwed:  reloadOwed,
 		interrupted: interrupted,
-	})
+	}
+	if running {
+		// A read that resolves a channel re-applies the generation the node
+		// runs, read again from memory and never from disk, under the lock a
+		// transaction holds (the user's B7 on #1248).
+		reads.start(channelCtx, logger, health, func() { control.Reload(supervisor.reapplyHeld) })
+	}
+	return supervise(signals, supervisor)
 }
 
 // startWatch reads the signals while the node starts, so none of them reaches
@@ -628,6 +659,10 @@ type supervision struct {
 	// nothing to resolve.
 	resolve func(*config.Config) (install, settle func(), warnings []config.FieldError, restart []string, err error)
 
+	// firstReads applies hls-pull channels' first reads at every reload's load
+	// (firstread.go). Nil, as in the shutdown fixtures, is a plain config.Load.
+	firstReads *firstReads
+
 	// shutdown is the node's one shutdown deadline: the drain sets it at the
 	// signal, and every reconcile is cut at it (#577). Nil, as in the shutdown
 	// fixtures, is a drain bounded by its own deadline alone.
@@ -739,9 +774,29 @@ func (s supervision) reapply() {
 // only a restart applies.
 func (s supervision) reload(adopt func(*config.Document, error)) (warnings []config.FieldError, restart []string) {
 	sources, err := s.flags.sources()
+	return s.apply(sources, err, adopt)
+}
+
+// reapplyHeld is reload on the chain the running generation was loaded from,
+// held in memory (firstReads.held), when a first read resolves a channel: the
+// config file is not read again and the writable document is not replaced, so
+// an edit nobody has applied does not land with it (the user's B7 on #1248).
+func (s supervision) reapplyHeld(func(*config.Document, error)) (warnings []config.FieldError, restart []string) {
+	return s.apply(s.firstReads.held(), nil, nil)
+}
+
+// apply is reload's body on a chain already read: load, resolve, swap, adopt
+// when adopt is not nil, and reconcile.
+func (s supervision) apply(sources []config.Source, err error, adopt func(*config.Document, error)) (
+	warnings []config.FieldError, restart []string) {
+
 	var next *config.Config
 	if err == nil {
-		next, err = config.Load(sources...)
+		load := config.Load
+		if s.firstReads != nil {
+			load = s.firstReads.load
+		}
+		next, err = load(sources...)
 	}
 	// What the generation needs from outside the document, resolved before the
 	// swap so a reference that does not resolve is refused like a document that
@@ -757,8 +812,13 @@ func (s supervision) reload(adopt func(*config.Document, error)) (warnings []con
 		s.logger.Info("configuration applied",
 			"generation", generation, "previous_generation", previous)
 		logUnchangedButBroken(s.logger, warnings, generation)
+		if s.firstReads != nil {
+			s.firstReads.applied(next)
+		}
 		install()
-		s.adoptDocument(sources, adopt)
+		if adopt != nil {
+			s.adoptDocument(sources, adopt)
+		}
 		// Background, because the signal loop has no request to inherit a
 		// deadline from; reconcileGeneration supplies the drain bound
 		// itself, so both callers get it.
@@ -2932,18 +2992,19 @@ func announceUnserved(door output.IngestDoor, transport string, logger *slog.Log
 }
 
 func newOrigin(segments api.SegmentStore, events output.ChannelTimeline, clock timing.Scheduler,
-	configs *config.Store, slates *channel.Slates, metrics *monitor.Metrics,
+	configs *config.Store, slates *channel.Slates, frontiers *channel.Frontiers, metrics *monitor.Metrics,
 	logger *slog.Logger) (*output.Origin, error) {
 
 	return output.NewOrigin(output.OriginOptions{
-		Store:     segments,
-		Timeline:  events,
-		Clock:     clock,
-		Window:    channelWindow(configs),
-		HLSWindow: channelHLSWindow(configs),
-		Slate:     channelSlate(configs, slates),
-		Metrics:   metrics,
-		Logger:    logger,
+		Store:             segments,
+		Timeline:          events,
+		Clock:             clock,
+		Window:            channelWindow(configs),
+		HLSWindow:         channelHLSWindow(configs),
+		PresentationDelay: frontiers.PresentationDelay,
+		Slate:             channelSlate(configs, slates),
+		Metrics:           metrics,
+		Logger:            logger,
 	})
 }
 

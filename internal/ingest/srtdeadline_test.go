@@ -117,7 +117,7 @@ func TestTheSRTDoorsIdleTimeoutIsThePeerIdleTimeoutItsConnectionsGet(t *testing.
 	began := time.Now()
 	ended := make(chan error, 1)
 	go func() {
-		_, err := taken.conn.Read(make([]byte, srt.MAX_PAYLOAD_SIZE))
+		_, err := taken.conn.ReadPacket()
 		ended <- err
 	}()
 	select {

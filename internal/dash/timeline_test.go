@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testgolden"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -348,6 +349,46 @@ func TestATimelineDepthCoversItsPresentationDelay(t *testing.T) {
 			t.Errorf("at +%s the $Number$ document does not carry %s:\n%s", c.age, want, number)
 		}
 	}
+}
+
+// TestAPDTTimelineDelaysPastTheFrontiersCap: on an hls-program-date-time
+// channel the SegmentTimeline document suggests 2·d plus the cap its clock may
+// run behind the wall clock (#1357), so dash.js, which holds its latency on the
+// wall clock, keeps more buffer than a backward step stands the edge still for.
+// Its depth covers that delay in a channel's first 2·d as well as later. The
+// $Number$ document and every channel with no delay keep 2·d.
+func TestAPDTTimelineDelaysPastTheFrontiersCap(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		age, delay time.Duration
+		spd, depth string
+	}{
+		{"no delay", time.Minute, 0, "PT4S", "PT1M"},
+		{"a 6s cap, a minute old", time.Minute, 6 * time.Second, "PT10S", "PT1M"},
+		{"a 6s cap, one segment old", 2 * time.Second, 6 * time.Second, "PT10S", "PT10S"},
+	} {
+		in := input(renderEpoch.Add(c.age))
+		in.PresentationDelay = c.delay
+		tl := mustRenderTimeline(t, in)
+		if want := `suggestedPresentationDelay="` + c.spd + `"`; !strings.Contains(tl, want) {
+			t.Errorf("%s: the timeline document does not carry %s:\n%s", c.name, want, tl)
+		}
+		if want := `timeShiftBufferDepth="` + c.depth + `"`; !strings.Contains(tl, want) {
+			t.Errorf("%s: the timeline document does not carry %s:\n%s", c.name, want, tl)
+		}
+		if number := mustRender(t, in); !strings.Contains(number, `suggestedPresentationDelay="PT4S"`) {
+			t.Errorf("%s: the $Number$ document moved its delay off 2·d:\n%s", c.name, number)
+		}
+	}
+}
+
+// TestAPDTTimelineWithADelayIsAGolden pins the whole document of a PDT channel
+// whose clock may run 6 s behind the wall clock: SPD = 2·d + 6 s. It exists so
+// that make dashif-check sees a non-zero PresentationDelay (#1364).
+func TestAPDTTimelineWithADelayIsAGolden(t *testing.T) {
+	in := input(renderEpoch.Add(time.Minute))
+	in.PresentationDelay = 6 * time.Second
+	testgolden.Assert(t, "timeline.mpd", []byte(mustRenderTimeline(t, in)))
 }
 
 // TestATimelineRefreshesTwiceASegment: the timeline document lists a segment

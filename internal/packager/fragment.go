@@ -101,6 +101,16 @@ type MissingRecorder interface {
 	RecordMissing(event api.SegmentsMissing) error
 }
 
+// ResolvedRecorder is where the backstop's ruling is published: the newest
+// position of a track it ruled missing, as the resolved-through checkpoint
+// (api.Timeline.PublishResolved, #1343; positions produced are the
+// watermark's). It is asked of the MissingRecorder
+// structurally, for MissingRecorder's own reason, and *output.Writer publishes
+// it on an hls-program-date-time channel alone.
+type ResolvedRecorder interface {
+	RecordResolved(track api.TrackID, through int64)
+}
+
 // Options are the packager's dependencies.
 type Options struct {
 	// Writer is where segments land. The packager talks only to the writer: the
@@ -931,6 +941,55 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 	}
 	f.held, f.heldSeg, f.heldDTS, f.holding = sample, gu.Segment, dts, true
 	f.heldFilled = gu.Segment == f.filledSeg
+	return f.completeAtStatedEnd(gu)
+}
+
+// completeAtStatedEnd completes the open position on the held sample when the
+// source stated that sample's duration and it ends where the next position
+// begins, instead of holding it for the next position's first unit (#1266).
+//
+// The deadline is d·(N+1) plus timing.DeadlineGraceSegments·d, counted from
+// the position's end. A source that delivers whole segments — a puller of an
+// HLS origin, an encoder POSTing one fragment per segment — sends the next
+// position's first unit a whole segment after this position's last, so a
+// position that waited for it had only d past its end, not 2·d: a pull of
+// SVT's 3.2 s segments missed 47–60 % of its positions with every one of them
+// produced (#1245). Completed here, a whole-segment fragment arriving up to
+// 2·d after its end is in time, which is the bound the renderers, the fill and
+// the door's warning already state.
+//
+// On an inherited timeline alone, because that is where the position is the
+// source's own arithmetic: the door refuses a video fragment off d·N, so the
+// stated end is exactly where the next position decodes. The bytes are the
+// ones the next unit would have given: the stated duration is the step to it.
+func (f *fragmenter) completeAtStatedEnd(gu timing.GridUnit) error {
+	if !f.packager.inherited || gu.Unit.Duration <= 0 {
+		return nil
+	}
+	trackGrid, err := gu.Grid.Track(f.spec.Timescale)
+	if err != nil {
+		return nil
+	}
+	next := gu
+	next.Unit.DTS += gu.Unit.Duration
+	duration := f.gridDecodeTime(next) - f.gridDecodeTime(gu)
+	if f.heldDTS+duration < trackGrid.PresentationStart(f.heldSeg+1) {
+		return nil
+	}
+	open := f.openSeg
+	if err := f.emitHeld(duration, noNextUnit); err != nil {
+		if !archiveRefused(err) {
+			return err
+		}
+		f.abandon(open, err)
+		return nil
+	}
+	if err := f.closeSegment(); err != nil {
+		if !archiveRefused(err) {
+			return err
+		}
+		f.abandon(open, err)
+	}
 	return nil
 }
 
@@ -1173,15 +1232,27 @@ func (f *fragmenter) checkDeadline(now time.Time) error {
 		resolvedThrough = target
 	}
 
-	if resolvedThrough == noSegment || !spanOpenedThisCall {
-		// Either nothing newly overdue, or a span that was already open
-		// before this call grew further: both are silent. The span's own
-		// From is unchanged, so nothing needs re-stating — the extent is in
-		// f.expected, which the next open/close record (or the renderers'
-		// own live-edge extension) will read.
+	if resolvedThrough == noSegment {
 		return nil
 	}
-	return f.recordMissingSpan(resolvedThrough+1, now)
+	// A span this call opened is recorded once. One that was already open
+	// before this call and grew further is silent on the log: its From is
+	// unchanged, so nothing needs re-stating, and the extent is in f.expected,
+	// which the next open/close record (or the renderers' own live-edge
+	// extension) will read.
+	if spanOpenedThisCall {
+		if err := f.recordMissingSpan(resolvedThrough+1, now); err != nil {
+			return err
+		}
+	}
+	// After the row, so a renderer that reads the ruling finds the span it
+	// extends. On an hls-program-date-time channel this checkpoint is the
+	// extent: its renderers extend an open span to it rather than to a
+	// frontier on their own clock, which runs ahead of this one (#1343).
+	if recorder, ok := f.recorder().(ResolvedRecorder); ok {
+		recorder.RecordResolved(f.spec.ID, resolvedThrough)
+	}
+	return nil
 }
 
 // ruleSkipped opens a missing span over the positions between expected and the

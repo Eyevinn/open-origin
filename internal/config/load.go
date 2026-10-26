@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path"
 	"regexp"
@@ -87,6 +88,23 @@ type Source struct {
 // fail — but OpenDocument refuses it by name.
 func (s Source) Writable() Source {
 	s.writable = true
+	return s
+}
+
+// Held is s read at most once: every read after the first hands back the first
+// one's bytes or error. A chain held across a load is the chain that load read
+// whatever its files hold since, which is how the first read of an hls-pull
+// channel re-applies the running generation without reading the disk again
+// (#1248, B7 of its review).
+func (s Source) Held() Source {
+	read := s.read
+	var once sync.Once
+	var held []byte
+	var err error
+	s.read = func() ([]byte, error) {
+		once.Do(func() { held, err = read() })
+		return held, err
+	}
 	return s
 }
 
@@ -896,9 +914,22 @@ func checkDurations(cfg *Config, document cue.Value) error {
 		bounds = append(bounds, bound{"listeners.cmafIngest.readHeaderTimeout", door.ReadHeaderTimeout})
 	}
 	perChannel := func(prefix string, at cue.Path, channel ChannelConfig) {
+		written := func(field ...string) bool {
+			selectors := at.Selectors()
+			for _, f := range field {
+				selectors = append(selectors, cue.Str(f))
+			}
+			return document.LookupPath(cue.MakePath(selectors...)).Exists()
+		}
+		bounds = append(bounds, bound{prefix + "heartbeatInterval", channel.HeartbeatInterval})
+		// An hls-program-date-time channel may leave segmentDuration to its
+		// source (ADR-0015): absent, it is resolved at the first playlist read,
+		// and the layer that writes it is bounded here then.
+		unresolved := channel.SegmentDurationUnresolved() && !written("segmentDuration")
+		if !unresolved {
+			bounds = append(bounds, bound{prefix + "segmentDuration", channel.SegmentDuration})
+		}
 		bounds = append(bounds,
-			bound{prefix + "heartbeatInterval", channel.HeartbeatInterval},
-			bound{prefix + "segmentDuration", channel.SegmentDuration},
 			bound{prefix + "chunkDuration", channel.ChunkDuration},
 			bound{prefix + "window", channel.Window},
 		)
@@ -906,7 +937,7 @@ func checkDurations(cfg *Config, document cue.Value) error {
 		// written is bounded like window. The decoded field cannot tell a
 		// written "0s" from an absent one, so presence is read off the unified
 		// document, as checkListenerLatencies reads it.
-		if channel.HLSWindow != 0 || document.LookupPath(cue.MakePath(append(at.Selectors(), cue.Str("hlsWindow"))...)).Exists() {
+		if channel.HLSWindow != 0 || written("hlsWindow") {
 			bounds = append(bounds, bound{prefix + "hlsWindow", channel.HLSWindow})
 		}
 		// filler.lossTimeout is bounded here too, but only once the field it is
@@ -915,8 +946,9 @@ func checkDurations(cfg *Config, document cue.Value) error {
 		// that a timeout they never wrote is wrong. Its two siblings —
 		// hysteresis and maxDuration — are bounded in checkFiller instead,
 		// because zero is meaningful for both and the positive bound here would
-		// refuse the defaults.
-		if channel.SegmentDuration > 0 {
+		// refuse the defaults. On an unresolved grid it has no default, so it
+		// is there only when written, and is bounded then.
+		if channel.SegmentDuration > 0 || unresolved && written("filler", "lossTimeout") {
 			bounds = append(bounds, bound{prefix + "filler.lossTimeout", channel.Filler.LossTimeout})
 		}
 		for _, name := range channel.InputNames() {
@@ -1567,7 +1599,30 @@ func checkChannels(cfg *Config) error {
 				Msg: fmt.Sprintf("%q is a declared anchor source that this build does not implement; "+
 					"use one of: %s", channel.AnchorSource, strings.Join(SupportedAnchorSources, ", ")),
 			})
-		case channel.AnchorSource == AnchorCMAFIngestTfdt && !channel.DeclaresFormat():
+		case channel.AnchorSource == AnchorHLSProgramDateTime &&
+			(pulledInputs(channel) == 0 || pulledInputs(channel) != len(channel.Inputs)):
+			// The anchor reads each segment's EXT-X-PROGRAM-DATE-TIME, which only
+			// a pulled playlist carries (PRD F5, F8): a pushed input cannot
+			// supply one, and a channel with no input has nothing to read it from.
+			out.Fields = append(out.Fields, FieldError{
+				Path: prefix + "anchorSource",
+				Msg: fmt.Sprintf("%q places each segment by its playlist's EXT-X-PROGRAM-DATE-TIME, "+
+					"which only an %q input reads, so every input of this channel must be one and "+
+					"there must be at least one; make every input %q, or use %q",
+					channel.AnchorSource, ingest.TransportHLSPull, ingest.TransportHLSPull, AnchorArrivalTime),
+			})
+		case channel.AnchorSource == AnchorCMAFIngestTfdt && pulledInputs(channel) > 0:
+			// #1247 (lead, auto-accepted): this anchor is a CMAF-Ingest door's
+			// own tfdt, and a pulled source's raw tfdt is not wall-clock.
+			out.Fields = append(out.Fields, FieldError{
+				Path: prefix + "anchorSource",
+				Msg: fmt.Sprintf("%q anchors on a CMAF-Ingest encoder's own tfdt, and an %q input's "+
+					"tfdt is its origin's, shifted to wall-clock only by the playlist's "+
+					"EXT-X-PROGRAM-DATE-TIME; use %q, or %q",
+					channel.AnchorSource, ingest.TransportHLSPull, AnchorHLSProgramDateTime, AnchorArrivalTime),
+			})
+		case (channel.AnchorSource == AnchorCMAFIngestTfdt || channel.AnchorSource == AnchorHLSProgramDateTime) &&
+			!channel.DeclaresFormat():
 			// The grid of a channel on the inherited timeline is built from
 			// frameRate before its first fragment arrives, and nothing on that
 			// path estimates a rate from the stream (ING-14). So the rate has to
@@ -1584,7 +1639,9 @@ func checkChannels(cfg *Config) error {
 					channel.AnchorSource, AnchorArrivalTime),
 			})
 		}
-		if channel.ChunkDuration > channel.SegmentDuration {
+		// The rules below that read d skip an unresolved one (ADR-0015): the
+		// layer the first playlist read writes it in runs them all.
+		if channel.ChunkDuration > channel.SegmentDuration && !channel.SegmentDurationUnresolved() {
 			out.Fields = append(out.Fields, FieldError{
 				Path: prefix + "chunkDuration",
 				Msg: fmt.Sprintf("must not be longer than segmentDuration, got %s against %s",
@@ -1662,6 +1719,7 @@ func checkChannels(cfg *Config) error {
 		out.Fields = append(out.Fields, checkTracks(channel, prefix)...)
 		out.Fields = append(out.Fields, checkTrackNames(channel, prefix)...)
 		out.Fields = append(out.Fields, checkAddresses(channel, prefix)...)
+		out.Fields = append(out.Fields, checkPull(channel, prefix)...)
 		out.Fields = append(out.Fields, checkRouting(channel, string(id), prefix, paths, pairs, cfg.Listeners)...)
 		out.Fields = append(out.Fields, checkTransports(channel, prefix)...)
 		out.Fields = append(out.Fields, checkTimescales(channel, prefix, ingest.SourceTimescale)...)
@@ -2006,9 +2064,24 @@ func checkTracks(channel ChannelConfig, prefix string) []FieldError {
 			kinds[track.Kind]++
 		}
 
+		pulled := input.Address.Transport == ingest.TransportHLSPull
 		for i, track := range input.Tracks {
 			path := fmt.Sprintf("%sinputs.%s.tracks[%d]", prefix, name, i)
 
+			switch {
+			case pulled && track.Rendition == "":
+				out = append(out, FieldError{
+					Path: path + ".rendition",
+					Msg: fmt.Sprintf("must be set: input %s is %s, which binds each declared track to the "+
+						"rendition whose URI contains this substring", name, ingest.TransportHLSPull),
+				})
+			case !pulled && track.Rendition != "":
+				out = append(out, FieldError{
+					Path: path + ".rendition",
+					Msg: fmt.Sprintf("is an %s input's alone, and input %s is %s, which binds its tracks "+
+						"otherwise, so nothing would read it", ingest.TransportHLSPull, name, input.Address.Transport),
+				})
+			}
 			if carries, known := codecs[track.Codec]; track.Codec != "" && known && carries != track.Kind {
 				out = append(out, FieldError{
 					Path: path + ".codec",
@@ -2016,7 +2089,11 @@ func checkTracks(channel ChannelConfig, prefix string) []FieldError {
 						track.Codec, article(carries), track.Kind),
 				})
 			}
-			if kinds[track.Kind] > 1 && track.PID == nil {
+			// A transport that binds its tracks by name never reads a pid:
+			// CMAF-Ingest by the POST's path, hls-pull by the rendition's URI
+			// (#1247, the decision posted from #1245).
+			bindsByName := input.Address.Transport == ingest.TransportCMAFIngest || pulled
+			if kinds[track.Kind] > 1 && track.PID == nil && !bindsByName {
 				out = append(out, FieldError{
 					Path: path + ".pid",
 					Msg: fmt.Sprintf(
@@ -2660,6 +2737,91 @@ func checkTimescales(channel ChannelConfig, prefix string, timescale func(transp
 					"on different clocks cannot both be placed on its grid",
 				transport, scale, agreedOn, agreed),
 		})
+	}
+	return out
+}
+
+// pulledInputs counts a channel's hls-pull inputs, which the anchor rules in
+// checkChannels compare with its input count.
+func pulledInputs(channel ChannelConfig) int {
+	n := 0
+	for _, input := range channel.Inputs {
+		if input.Address.Transport == ingest.TransportHLSPull {
+			n++
+		}
+	}
+	return n
+}
+
+// checkPull refuses an hls-pull address the puller could not use (ING-15,
+// ADR-0015): a master playlist URL that is not absolute http or https, and an
+// allowHosts entry that is not a bare host. An entry is matched on the master's
+// scheme at any port, so a scheme, a port, a path or a wildcard in it is a rule
+// the operator believes in and the puller would not apply.
+//
+// A URL carrying userinfo is refused too (#1247, lead, auto-accepted): the URL
+// is folded into the config hash and may reach a log line as written, so a
+// credential in it would leave the process. No refusal of the URL repeats one,
+// malformed or not: it shows the URL with its user part removed, or, when the
+// URL did not parse or parsed as opaque ("user:pw@host" with no scheme reads
+// as scheme "user"), it shows none of it.
+//
+// An allowHosts entry may also be an IPv6 literal in brackets, "[::1]" (#1247,
+// lead, auto-accepted), matched against the URL's host without them.
+func checkPull(channel ChannelConfig, prefix string) []FieldError {
+	var out []FieldError
+	// ADR-0015 puts failover across two hls-pull inputs out of scope (ING-13;
+	// user, 2026-10-27, #1379): a channel takes at most one.
+	if pulledInputs(channel) > 1 {
+		out = append(out, FieldError{
+			Path: prefix + "inputs",
+			Msg: fmt.Sprintf("a channel takes at most one %q input, got %d: failover across two pulled "+
+				"origins is not implemented; keep one",
+				ingest.TransportHLSPull, pulledInputs(channel)),
+		})
+	}
+	for _, name := range channel.InputNames() {
+		address := channel.Inputs[name].Address
+		if address.Transport != ingest.TransportHLSPull {
+			continue
+		}
+		at := prefix + "inputs." + name + ".address."
+		switch u, err := url.Parse(address.URL); {
+		case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "":
+			shown := ""
+			if err == nil && u.Opaque == "" {
+				u.User = nil
+				shown = fmt.Sprintf(", got %q", u.String())
+			}
+			out = append(out, FieldError{
+				Path: at + "url",
+				Msg:  "must be an absolute http or https URL naming the master playlist" + shown,
+			})
+		case u.User != nil:
+			u.User = nil
+			out = append(out, FieldError{
+				Path: at + "url",
+				Msg: fmt.Sprintf("must not carry credentials, got %q with a user part: the URL is part of the "+
+					"config hash and may be logged, so a user or password in it would leave the node", u.String()),
+			})
+		}
+		for i, entry := range address.AllowHosts {
+			u, err := url.Parse("//" + entry)
+			bare := err == nil && entry != "" && u.Host == entry && !strings.Contains(entry, "*")
+			if bare && u.Hostname() != entry {
+				// Only a bracketed IPv6 literal, with nothing after the bracket.
+				addr, parseErr := netip.ParseAddr(u.Hostname())
+				bare = parseErr == nil && addr.Is6() && entry == "["+u.Hostname()+"]"
+			}
+			if !bare {
+				out = append(out, FieldError{
+					Path: fmt.Sprintf("%sallowHosts[%d]", at, i),
+					Msg: fmt.Sprintf("must be a bare host name or a bracketed IPv6 literal, got %q: an entry is "+
+						"matched on the master playlist's scheme at any port, so it carries no scheme, port, "+
+						"path or wildcard", entry),
+				})
+			}
+		}
 	}
 	return out
 }

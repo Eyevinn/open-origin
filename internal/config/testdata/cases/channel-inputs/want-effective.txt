@@ -47,6 +47,8 @@ preview: {
 }
 templates: {}
 channels: news: {
+	chunkDuration:     "1s"
+	heartbeatInterval: "5s"
 	inputs: {
 		hi: {
 			address: {
@@ -93,15 +95,13 @@ channels: news: {
 			role: "active"
 		}
 	}
-	segmentDuration:   "4s"
-	chunkDuration:     "1s"
-	window:            "5m"
-	heartbeatInterval: "5s"
-	thumbnails:        false
-	startPolicy:       "strict"
-	periodPolicy:      "configuration"
-	anchorSource:      "arrival-time"
-	carriage:          "out-of-band"
+	segmentDuration: "4s"
+	window:          "5m"
+	thumbnails:      false
+	startPolicy:     "strict"
+	periodPolicy:    "configuration"
+	anchorSource:    "arrival-time"
+	carriage:        "out-of-band"
 	filler: {
 		lossTimeout: "8s"
 		hysteresis:  "5s"

@@ -143,7 +143,7 @@ Three layers of authority, most-binding first:
   list once in `pkg/api/freeze_test.go` and once in `pkg/api/gen.go`; `make conventions` compares
   the two literals as single lines of source, so keep each on one line or the check stops
   checking.
-- **`docs/adr/`** — 14 accepted decisions. An ADR records *why*; a requirement records *what*.
+- **`docs/adr/`** — 15 accepted decisions. An ADR records *why*; a requirement records *what*.
   Write a new ADR when a change alters an architectural commitment or the shape of a frozen type —
   not for implementation choices inside one package.
 - **`CONTEXT.md`** — the shared vocabulary, with explicit *avoid* lists. Identifier names are
@@ -184,7 +184,9 @@ rule:
   **When `pkg/api` gets a consumer outside this repository, this rule tightens to the literal
   one** — a rename then breaks a build we cannot see.
 - **New frozen types have a per-milestone budget.** If your change wants a new frozen type, that
-  is a milestone-plan conversation first, not a PR.
+  is a milestone-plan conversation first, not a PR. So is a new method on a frozen interface, which,
+  unlike a field, breaks every implementer: it takes the user's decision, an ADR line, and the
+  signatures pin regenerated in the same commit (`api.Timeline.PublishResolved`, #1343, ADR-0015).
 
 Practical consequence: if your diff touches `pkg/api`, run `make generate` before `make check`,
 and expect the review to ask which requirement the shape was designed against.

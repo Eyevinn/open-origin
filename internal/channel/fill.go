@@ -7,7 +7,9 @@ import (
 	"slices"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/ingest"
 	"github.com/Eyevinn/fluxpackr/internal/packager"
+	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/slate"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -155,8 +157,10 @@ type slateState struct {
 
 	// closedIn is the Configuration whose span last closed, at through: a
 	// span of the same Configuration opened later is dated no lower
-	// (openFillerSpan).
+	// (openFillerSpan). closedAt is that through, kept once a later span
+	// moves through on (spanMoves).
 	closedIn api.ConfigID
+	closedAt int64
 
 	// from is the position the open span began at, which every track's
 	// overlay clock counts from (#563): the same instant FillerOpened names
@@ -176,7 +180,19 @@ type slateState struct {
 	// close covers (false). A track lost again before its row is written stays
 	// in the span, as it would have inside the hysteresis window.
 	leaving map[api.TrackID]bool
+
+	// steps is each track's forward PDT step waiting for its media (noteStep),
+	// and held the position the clock must reach before a span a step filled
+	// may close: a sibling track's step can still fill the same positions
+	// until their deadline (fillStep). The span's close clears it, so a span
+	// opened later, under another d, is never held by it.
+	steps map[api.TrackID]stepFill
+	held  int64
 }
+
+// stepFill is the positions [from, to) a forward PDT step skipped on a track,
+// to the position its media resumed at.
+type stepFill struct{ from, to int64 }
 
 // slateFill is one track's open fill.
 type slateFill struct {
@@ -193,6 +209,7 @@ func newSlateState() slateState {
 		covered:   map[api.TrackID]bool{},
 		named:     map[api.TrackID]bool{},
 		leaving:   map[api.TrackID]bool{},
+		steps:     map[api.TrackID]stepFill{},
 	}
 }
 
@@ -481,6 +498,94 @@ func (s *Sink) fillToMeet(track api.TrackID, resumed int64) error {
 		}
 	}
 	return nil
+}
+
+// noteStep keeps a forward PDT step an hls-pull input told (#1249): the k
+// positions its media skipped are the filler's, as ADR-0015 behaviour 1 says
+// (the user's decision of 2026-10-23 on #1249), and fillStep fills them when
+// the track's media lands at the stepped position. A backward step, a step that
+// is not a whole number of d (a tfdt reset under a continuous PDT), and a missing PDT fill
+// nothing: every other missing position keeps the packager's gap path.
+func (s *Sink) noteStep(fact ingest.PDTFact) {
+	d := s.segmentDuration()
+	if fact.Missing || fact.Step <= 0 || fact.Step%d != 0 {
+		return
+	}
+	s.slate.steps[fact.Track] = stepFill{from: fact.Position - int64(fact.Step/d), to: fact.Position}
+}
+
+// fillStep fills the positions a forward PDT step skipped on track, as its
+// first unit at the stepped position is pushed: fillToMeet's run, from the
+// step's first skipped position. The bounds a fill keeps hold (fillFrom, and
+// fillOpen's live-wins), so a position the ingest already wrote stays its own:
+// an audio segment that ended inside the first skipped position leaves that
+// position concealed, since a position is never half filler, and the positions
+// wholly inside the step are filled. A track already filling needs nothing,
+// since its fill meets the media anyway, and a unit that lands past the stepped
+// position means the step's media never came, which leaves the gap path.
+//
+// The track leaves the span as fillTracks releases one whose ingest is back,
+// and the span is held open until the clock passes the deadline of the last
+// skipped position, so a sibling track whose step arrives a load later joins
+// this span rather than opening one above its end (openFillerSpan's #1082
+// rule), which would name none of its filled positions.
+func (s *Sink) fillStep(track api.TrackID, at int64) error {
+	step, stepped := s.slate.steps[track]
+	if !stepped || at < step.to {
+		return nil
+	}
+	delete(s.slate.steps, track)
+	if _, filling := s.slate.fills[track]; filling || at != step.to || s.options.Slate == nil || s.detector == nil {
+		return nil
+	}
+	edge := timing.SegmentAt(s.current.grid.Config(), s.frontierAt(s.options.Clock.Now()))
+	open := &slateFill{next: max(step.from, s.fillFrom(track, edge))}
+	from := open.next
+	// A sibling's step can have opened the span above this step's first
+	// position: an audio track whose media straddles that position fills from
+	// the next one (#1344). fillFrom's floor (#603) would then leave this
+	// track's first skipped position to the backstop, a gap, where the step
+	// promised filler. The floor guards the overlay clock a filled video
+	// position carries, and audio's slate carries none, so while no video track
+	// is filled in the span the span starts at this track's first filled
+	// position instead: its row is dated below the opening one, and every read
+	// sorts it first.
+	floor := s.slate.from
+	lowered := s.slate.open && step.from < floor && s.spanMoves(step.from)
+	if lowered {
+		s.slate.from = step.from
+		from = max(step.from, s.fillFrom(track, edge))
+		open.next, s.slate.from = from, min(floor, from)
+	}
+	s.slate.fills[track] = open
+	err := s.fillToMeet(track, at)
+	delete(s.slate.fills, track)
+	if wrote, ok := s.slate.generated[track]; ok && wrote >= from && s.slate.open {
+		s.slate.leaving[track] = len(s.slate.fills) > 0
+		s.slate.held = max(s.slate.held, at+timing.DeadlineGraceSegments)
+	} else if lowered {
+		// Nothing delivered, so no row moved the span's start.
+		s.slate.from = floor
+	}
+	return err
+}
+
+// spanMoves is whether the open span's start can move down to position to: the
+// span this Configuration last closed ends at or below it, since a row below
+// that end sorts ahead of its close (#1082), and no video track is filled in
+// the open span or named by it, whose positions carry the overlay clock counted
+// from the start (elapsed).
+func (s *Sink) spanMoves(to int64) bool {
+	if s.slate.closedIn == s.current.configID && to < s.slate.closedAt {
+		return false
+	}
+	for _, track := range s.presentTracks() {
+		at, wrote := s.slate.generated[track.id]
+		if track.kind == paramsets.KindVideo && (s.slate.named[track.id] || wrote && at >= s.slate.from) {
+			return false
+		}
+	}
+	return true
 }
 
 // fillOpen is the loop both entries share: generate and deliver every position
@@ -942,7 +1047,7 @@ func (s *Sink) leaveFillerSpan(back []api.TrackID, now time.Time) error {
 	if err := s.writeLeaving(timing.SegmentAt(grid, now)); err != nil {
 		return err
 	}
-	if emptied && !timing.InstantOfSegment(grid, s.slate.through).After(now) {
+	if emptied && !timing.InstantOfSegment(grid, max(s.slate.through, s.slate.held)).After(now) {
 		return s.closeFillerSpan()
 	}
 	return nil
@@ -1000,7 +1105,8 @@ func (s *Sink) closeFillerSpan() error {
 	}
 	err := s.writeLeaving(math.MaxInt64)
 	clear(s.slate.leaving)
-	s.slate.open, s.slate.closedIn = false, s.current.configID
+	s.slate.open, s.slate.closedIn, s.slate.held = false, s.current.configID, 0
+	s.slate.closedAt = s.slate.through
 	return errors.Join(err, s.current.writer.PublishFiller(false,
 		timing.InstantOfSegment(s.current.grid.Config(), s.slate.through)))
 }

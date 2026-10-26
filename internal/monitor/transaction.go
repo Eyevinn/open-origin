@@ -277,8 +277,9 @@ type Transactions struct {
 	store     *config.Store
 	reconcile func(context.Context, *config.Config) []hub.ReconcileStep
 	resolve   func(*config.Config) (install, settle func(), warnings []config.FieldError, restart []string, err error)
-	windowFit func(*config.Config) []config.FieldError // Options.WindowFit, nil-safe through fit
-	sources   []config.Source                          // Options.Sources: the chain the dry run loads (#778)
+	load      func(...config.Source) (*config.Config, error) // Options.Load, config.Load when nil
+	windowFit func(*config.Config) []config.FieldError       // Options.WindowFit, nil-safe through fit
+	sources   []config.Source                                // Options.Sources: the chain the dry run loads (#778)
 	logger    *slog.Logger
 
 	// readiness is the node's drain flag, read under mu by Apply (#573) and by
@@ -346,6 +347,7 @@ func newTransactions(o Options) *Transactions {
 		store:     o.Store,
 		reconcile: o.Reconcile,
 		resolve:   o.Resolve,
+		load:      o.Load,
 		windowFit: o.WindowFit,
 		sources:   o.Sources,
 		logger:    o.Logger,
@@ -762,7 +764,11 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 	// back the caller's chain with the writable slot replaced, so a flags layer
 	// that contradicts the edit fails here exactly as it would on SIGHUP, and at
 	// the same field (config.Document.Sources).
-	next, err := config.Load(document.Sources()...)
+	load := config.Load
+	if t.load != nil {
+		load = t.load
+	}
+	next, err := load(document.Sources()...)
 	if err != nil {
 		var invalid *config.Error
 		if errors.As(err, &invalid) {

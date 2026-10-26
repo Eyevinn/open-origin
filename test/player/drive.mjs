@@ -13,15 +13,15 @@
 //
 //   node hack/player/drive.mjs --base-url http://127.0.0.1:8000 \
 //     --channel ladder --scenario abr-settle [--repeat 3] \
-//     [--player hls|dash|both] [--control http://127.0.0.1:9100] \
+//     [--player hls|dash|both] [--dash-mpd timeline|manifest] [--control URL] \
 //     [--expect-verdict measured-not-passed] [--soak-seconds N]
 //
 // Scenarios: abr-settle, forced-switch, kill-rendition, encoder-restart,
-// reconfiguration, dvr-seek, thumbnails. An unknown --scenario fails
+// reconfiguration, dvr-seek, thumbnails, pdt-step. An unknown --scenario fails
 // immediately with this list.
 //
 // --control protocol (only used by kill-rendition, encoder-restart,
-// reconfiguration, thumbnails; see README.md "Driving an origin mutation" for the full
+// reconfiguration, thumbnails, pdt-step; see README.md "Driving an origin mutation" for the full
 // specification with examples):
 //
 //   POST <control>/actions/cut-rendition        {"rendition": "lo"}
@@ -63,6 +63,7 @@ import {
   evaluateAbrSettle,
   evaluateDvrSeek,
   evaluateRecoveryAfterMutation,
+  evaluatePDTStepRecovery,
   evaluateReconfigurationRecovery,
   evaluateStablePlayback,
   evaluateRungStable,
@@ -116,8 +117,14 @@ function originDownHint() {
   }
 }
 
-function playerPageUrl(baseUrl, channel) {
-  return `${baseUrl.replace(/\/$/, "")}/?channel=${encodeURIComponent(channel)}`;
+// The DASH documents index.html can hand dash.js: timeline.mpd, its default,
+// or manifest.mpd, which a PDT channel serves as its SegmentTimeline (#1343)
+// and any other channel as $Number$.
+const DASH_MPDS = ["timeline", "manifest"];
+
+function playerPageUrl(baseUrl, channel, dashMpd = "timeline") {
+  const mpd = dashMpd === "timeline" ? "" : `&mpd=${encodeURIComponent(dashMpd)}`;
+  return `${baseUrl.replace(/\/$/, "")}/?channel=${encodeURIComponent(channel)}${mpd}`;
 }
 
 // Names why the player page cannot be loaded, or returns null if it can.
@@ -162,8 +169,11 @@ Options:
   --repeat N              repeat count for race-shaped evidence (default 3)
   --soak-seconds N        keep starting fresh attempts for at least N seconds
   --player hls|dash|both  restrict to one player (default both)
+  --dash-mpd timeline|manifest
+                          the DASH document dash.js loads (default timeline)
   --control URL           origin-mutation control endpoint (required for
-                          kill-rendition, encoder-restart, reconfiguration;
+                          kill-rendition, encoder-restart, reconfiguration,
+                          thumbnails, pdt-step;
                           see README.md for the exact protocol, including
                           the GET /leg-map it serves)
   --expect-verdict V      makes V (not "passed") the success condition --
@@ -177,6 +187,7 @@ function parseArgs(argv) {
     repeat: 3,
     soakSeconds: 0,
     player: "both",
+    dashMpd: "timeline",
     control: null,
     expectVerdict: null,
   };
@@ -206,6 +217,9 @@ function parseArgs(argv) {
       case "--player":
         args.player = next();
         break;
+      case "--dash-mpd":
+        args.dashMpd = next();
+        break;
       case "--control":
         args.control = next();
         break;
@@ -222,6 +236,7 @@ function parseArgs(argv) {
 function validateArgs(args) {
   if (!Number.isInteger(args.repeat) || args.repeat < 1) throw new Error("--repeat must be a positive integer");
   if (!Number.isFinite(args.soakSeconds) || args.soakSeconds < 0) throw new Error("--soak-seconds must be a non-negative number");
+  if (!DASH_MPDS.includes(args.dashMpd)) throw new Error(`--dash-mpd must be one of ${DASH_MPDS.join(", ")}, got ${args.dashMpd}`);
   if (args.expectVerdict != null) args.expectVerdict = validateExpectedVerdict(args.expectVerdict);
   return args;
 }
@@ -991,6 +1006,20 @@ async function runEncoderRestart(page, control, ctx) {
   });
 }
 
+// runPDTStep (#1356): the origin was started to step its PDT back at a set
+// media sequence, so the "mutation" is waiting for it. await-pdt-step answers
+// once every track told the step, and refuses if it was told before the
+// player was stably playing, so a step during startup is blocked, never
+// absorbed into the baseline. One step per origin: run it with --repeat 1.
+async function runPDTStep(page, control, ctx) {
+  return runRecoveryScenario(page, control, ctx, {
+    mutate: () => callControl(control, "await-pdt-step"),
+    restore: null,
+    freezeSeconds: 8,
+    recoveryEvaluator: (player, args) => evaluatePDTStepRecovery({ player, ...args }),
+  });
+}
+
 async function runReconfiguration(page, control, ctx) {
   // A ladder whose three heights are all *different from the starting
   // ladder's* (640x360 / 480x270 / 320x180, the harness's default), and all
@@ -1211,6 +1240,7 @@ const SCENARIO_RUNNERS = {
   reconfiguration: runReconfiguration,
   "dvr-seek": runDvrSeek,
   thumbnails: runThumbnails,
+  "pdt-step": runPDTStep,
 };
 
 // captureBaseline folds waitForPlaybackStarted's per-player blocked verdict
@@ -1252,7 +1282,7 @@ async function runOneAttempt(browser, args, attempt) {
     const preNavCapBps = args.scenario === "abr-settle" ? DEFAULT_CAP_BPS : null;
     if (preNavCapBps) await applyBandwidthCap(page, preNavCapBps);
 
-    await page.goto(playerPageUrl(args.baseUrl, args.channel), {
+    await page.goto(playerPageUrl(args.baseUrl, args.channel, args.dashMpd), {
       waitUntil: "domcontentloaded",
     });
     await page.waitForFunction(() => Boolean(window.fluxpackrHarness), { timeout: 15000 });
@@ -1308,7 +1338,7 @@ async function main() {
   // stack trace pointing into runOneAttempt for a condition that is not about
   // this file at all. `make conformance`'s curl guard and drive-safari.py's
   // preflight_reason are the same check for the same posture.
-  const pageUrl = playerPageUrl(args.baseUrl, args.channel);
+  const pageUrl = playerPageUrl(args.baseUrl, args.channel, args.dashMpd);
   const preflight = await preflightReason(pageUrl);
   if (preflight !== null) {
     process.stderr.write(`the player page is not loadable: ${preflight}\n${originDownHint()}`);

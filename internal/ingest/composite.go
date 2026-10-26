@@ -116,6 +116,16 @@ type InputSpec struct {
 	// the operator declares `anchorSource`, and the loader refuses the branches
 	// this build does not implement.
 	InheritedTimeline bool
+
+	// Renditions is each track's rendition substring, for an hls-pull input
+	// (ING-15): a track binds to the rendition whose URI contains it.
+	Renditions map[api.TrackID]string
+
+	// PlaylistEntries is the most segments an hls-pull input's media playlist
+	// may list: the channel's window over its d, plus the three of the
+	// live-edge rule (the user's bound, #1248), with d the loader's 1 s floor
+	// while the source's is unread. Zero bounds nothing.
+	PlaylistEntries int
 }
 
 // CompositeOptions are what a channel's source is built from.
@@ -204,6 +214,17 @@ type CompositeOptions struct {
 	// first of its track after a lost session (#471), so the timing stage can
 	// tell that stamp from every other discontinuity. Nil tells nothing.
 	Resumptions *Resumptions
+
+	// PDT is told every transition an hls-pull input's PDT makes on the
+	// hls-program-date-time anchor, for the channel's timeline (#1249). Nil
+	// tells nothing.
+	PDT *PDTFacts
+
+	// Frontier is the clock an hls-program-date-time channel judges its
+	// positions on, read from its inputs' playlists (#1342): their followers
+	// record into it, and the redundancy arbiter judges its legs' silence on it.
+	// Nil, every other channel's, is the wall clock.
+	Frontier *Frontier
 }
 
 // gridTicks is the channel's d in the timescale an input delivers in, or zero
@@ -295,6 +316,8 @@ func Composite(o CompositeOptions) func(context.Context) (<-chan api.MediaUnit, 
 		units := make(chan api.MediaUnit)
 		events := make(chan api.SourceEvent, eventBuffer)
 
+		// The arbiter, once built, for the inputs' PDT views (withPDTOf).
+		var arbitrating atomic.Pointer[arbiter]
 		legs := make([]leg, 0, len(o.Inputs))
 		for _, input := range o.Inputs {
 			// One api.IngestSource per input, from the transport's own
@@ -302,7 +325,7 @@ func Composite(o CompositeOptions) func(context.Context) (<-chan api.MediaUnit, 
 			// channels the interface hands out, which is what keeps the merge
 			// honest: there is no privileged path a branch this package
 			// happens to have written could take.
-			source, err := newSource(o, input, log)
+			source, err := newSource(o.withPDTOf(input, &arbitrating), input, log)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -326,6 +349,7 @@ func Composite(o CompositeOptions) func(context.Context) (<-chan api.MediaUnit, 
 		// newArbiter. It is driven from the merge's forwarders and the relays
 		// below, which is where a unit and an event arrive.
 		decide := newArbiter(o, events, log)
+		arbitrating.Store(decide)
 
 		// One goroutine owns both of the source's outputs. It runs the merge,
 		// closes the trunk output when the last unit forwarder has stopped,
@@ -363,6 +387,32 @@ func Composite(o CompositeOptions) func(context.Context) (<-chan api.MediaUnit, 
 
 		return units, events, nil
 	}
+}
+
+// withPDTOf is o as one input's branch is built with: its PDT is the input's
+// view of the channel's facts, which passes a fact on only while the input
+// carries the channel, so a hot standby's PDT step or missing PDT, for media
+// the channel never carried, is discarded as its units are (N3 of #1307's
+// review, #1249). Before the arbiter is built, and on a channel with no
+// standby, every input not declared a standby carries it.
+//
+// Its Frontier is the input's view of the channel's on the same terms: a
+// standby's origin, which may stand at another lag, never sets the clock the
+// carried media is judged on (#1342).
+func (o CompositeOptions) withPDTOf(input InputSpec, arbitrating *atomic.Pointer[arbiter]) CompositeOptions {
+	carrying := func() bool {
+		if decide := arbitrating.Load(); decide != nil {
+			return decide.carrying(input.Name)
+		}
+		return !input.Standby
+	}
+	if channel := o.PDT; channel != nil {
+		o.PDT = &PDTFacts{to: channel, carrying: carrying}
+	}
+	if channel := o.Frontier; channel != nil {
+		o.Frontier = &Frontier{to: channel, carrying: carrying}
+	}
+	return o
 }
 
 // leg is one started source as the merge sees it: the two channels
@@ -691,7 +741,7 @@ func (b *branch) run(ctx context.Context) {
 		b.emit(api.SourceEvent{
 			Kind:   api.SourceLost,
 			At:     b.options.Clock.Now(),
-			Detail: b.input.Address.String(),
+			Detail: eventDetail(b.input.Address, api.SourceLost),
 			Input:  b.input.Name,
 			Err:    &InputLost{Input: b.input.Name, Err: err},
 		})
@@ -763,7 +813,7 @@ func (b *branch) session(ctx context.Context) error {
 	}
 	b.bound = true
 	b.emit(api.SourceEvent{
-		Kind: kind, At: b.options.Clock.Now(), Detail: b.input.Address.String(), Input: b.input.Name,
+		Kind: kind, At: b.options.Clock.Now(), Detail: eventDetail(b.input.Address, kind), Input: b.input.Name,
 	})
 	b.log.Info("bound the input")
 
@@ -833,6 +883,8 @@ func doorEdge(transport string) string {
 		return CMAFIngestEdge
 	case TransportERTMP:
 		return ERTMPIngestEdge
+	case TransportHLSPull:
+		return HLSPullEdge
 	default:
 		return TSIngestEdge
 	}

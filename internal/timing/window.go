@@ -25,7 +25,9 @@ import (
 // behind until the backstop rules, which is up to DeadlineGraceSegments
 // positions. The bottom has dropped those segments already, so the window
 // carries them on top of the ceil(3T/d) a playlist has to list: 10.01s at
-// d = 2.002s, 10s at d = 2s, 30.03s at d = 6.006s.
+// d = 2.002s, 10s at d = 2s, 30.03s at d = 6.006s. On the hls-program-date-time
+// anchor the bottom is counted back from what the channel has closed instead
+// (#1343), so the lag its clock runs behind the wall clock is not taken out of it.
 func MinimumWindow(d time.Duration) time.Duration {
 	three := 3 * TargetDuration(d)
 	return ((three+d-1)/d + time.Duration(DeadlineGraceSegments)) * d

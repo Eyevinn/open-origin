@@ -83,6 +83,11 @@ type InProcess struct {
 	// fact moving once per segment cannot be a row.
 	produced map[packagedKey]int64
 
+	// resolved is the resolved-through checkpoint, keyed as produced is: the
+	// newest position the packager ruled on, on an hls-program-date-time
+	// channel alone (#1343). See packaged.go.
+	resolved map[packagedKey]int64
+
 	// bitrates is the measured segment bitrate per {channel, Configuration,
 	// track}: the same key the watermark uses, because it is the same kind of
 	// fact about the same thing. See bitrate.go for why a manifest states a
@@ -100,6 +105,7 @@ func New() *InProcess {
 		terms:        make(map[api.ChannelID]api.Term),
 		configOpened: make(map[configKey]time.Time),
 		produced:     make(map[packagedKey]int64),
+		resolved:     make(map[packagedKey]int64),
 		bitrates:     make(map[packagedKey]trackBitrate),
 		watchers:     make(map[int]chan Record),
 	}

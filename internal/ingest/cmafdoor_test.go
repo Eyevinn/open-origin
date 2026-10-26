@@ -1810,13 +1810,19 @@ func TestAWholeRequestDeadlineIsRefusedAndNotReportedAsALoss(t *testing.T) {
 	}
 }
 
-// The bound is per track: one track going quiet under a live one is an input
-// loss, and the report names the track that stopped (#235).
+// The bound is per track: one track going quiet under a live one is counted
+// once, named, and is not an input loss; the input is gone only when every
+// track is quiet (#1271, which rewrote #235's whole-input rule).
 //
 // §6.2 item 8 has an ingest source use a parallel connection per CMAF track, so
-// half an encoder failing is a shape this door actually meets — and a
-// session-wide bound would go on being re-armed by the healthy half for ever.
-func TestOneQuietTrackUnderALiveOneIsReportedOnTheIdleBound(t *testing.T) {
+// half an encoder failing is a shape this door actually meets. Under #235 it
+// was reported as the whole input gone, which on the bridge spike's
+// seven-track pulled ladder turned each late segment into a rebind, a no-init
+// refusal on every track and three to five positions of filler on every track.
+// The user's decision on #1246: the quiet track goes to filler alone, by the
+// channel's own starvation rule, and the input is gone only when every track
+// is idle.
+func TestOneQuietTrackUnderALiveOneIsCountedAndTheInputIsGoneOnlyWhenEveryTrackIs(t *testing.T) {
 	const idle = 8 * time.Second
 	door, refusals, clock := testIdleDoor(t, idle)
 	_, session := testBranch(t, door, clock, "/live/ch1", "v1080", "v720")
@@ -1826,7 +1832,119 @@ func TestOneQuietTrackUnderALiveOneIsReportedOnTheIdleBound(t *testing.T) {
 	post(t, door, "/live/ch1/v720", header, nil)
 
 	// v720 goes on delivering for a bound and a half; v1080 stopped at the
-	// header. A session-wide clock would never fire here.
+	// header.
+	sequence := uint32(0)
+	deliver := func(track string) {
+		t.Helper()
+		sequence++
+		if got := post(t, door, "/live/ch1/"+track,
+			testFragment(t, sequence, uint64(sequence)*3600, testVideoSamples(2, 3600), 512),
+			nil).StatusCode; got != 200 {
+			t.Fatalf("a fragment on %s was answered %d, want 200", track, got)
+		}
+	}
+	for range 3 {
+		clock.Advance(idle / 2)
+		deliver("v720")
+	}
+
+	waitForIdleCount(t, refusals, 1)
+	select {
+	case err := <-session.lost:
+		t.Fatalf("one quiet track under a live one reported the whole input gone: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	// Still one count however long the same silence goes on: it is one
+	// silence, and the next tick does not count it again.
+	for range 3 {
+		clock.Advance(idle / 2)
+		deliver("v720")
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedIdle); got != 1 {
+		t.Errorf("one track's one silence was counted %d times under %q, want 1: %v",
+			got, RefusedIdle, refusals.byWho)
+	}
+
+	// v1080 comes back, which re-arms its count, and then the whole encoder
+	// stops: now the input is gone, and both tracks' silences are counted.
+	deliver("v1080")
+	clock.Advance(idle + idle/4)
+
+	err := firstLoss(t, session)
+	if err == nil {
+		t.Fatal("an input whose every track stopped reported no loss")
+	}
+	if !strings.Contains(err.Error(), "encoder-a") {
+		t.Errorf("the loss does not name the input: %v", err)
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedIdle); got != 3 {
+		t.Errorf("the idle bound was counted %d times under %q, want 3 (v1080 twice, v720 "+
+			"once): %v", got, RefusedIdle, refusals.byWho)
+	}
+}
+
+// A read deadline on one track's open POST while another track delivers is
+// that track's silence alone (#1271): answered 408 and counted once, and not
+// counted again when the watchdog sees the same silence. The input is gone
+// only once the other track is quiet too.
+func TestAReadDeadlineOnOneTrackUnderALiveOneIsNotAnInputLoss(t *testing.T) {
+	const idle = 8 * time.Second
+	door, refusals, clock := testIdleDoor(t, idle)
+	_, session := testBranch(t, door, clock, "/live/ch1", "v1080", "v720")
+
+	header := encodeInit(t, testAVCInit(t, 90000))
+	if got := post(t, door, "/live/ch1/v720", header, nil).StatusCode; got != 200 {
+		t.Fatalf("the CMAF header on v720 was answered %d, want 200", got)
+	}
+
+	body := append(append([]byte{}, header...),
+		testFragment(t, 1, 0, testVideoSamples(2, 3600), 512)...)
+	request := httptest.NewRequest(http.MethodPost, "/live/ch1/v1080",
+		&wedgedWriter{from: bytes.NewReader(body[:len(body)-200])})
+	request.RemoteAddr = "10.1.2.3:44444"
+	recorder := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	door.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusRequestTimeout {
+		t.Errorf("a read deadline on one track was answered %d, want %d",
+			recorder.Code, http.StatusRequestTimeout)
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedIdle); got != 1 {
+		t.Errorf("the deadline was counted %d times under %q, want 1: %v",
+			got, RefusedIdle, refusals.byWho)
+	}
+	select {
+	case err := <-session.lost:
+		t.Fatalf("a read deadline on one track under a live one reported the whole input gone: %v",
+			err)
+	default:
+	}
+
+	// And then v720 goes quiet as well: the input is gone, v720's silence is
+	// counted, and v1080's, which the read deadline already counted, is not.
+	clock.Advance(idle + idle/4)
+	if err := firstLoss(t, session); err == nil {
+		t.Fatal("an input whose every track stopped reported no loss")
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedIdle); got != 2 {
+		t.Errorf("the idle bound was counted %d times under %q, want 2 (one per track's "+
+			"silence): %v", got, RefusedIdle, refusals.byWho)
+	}
+}
+
+// The other order of the same silence: the watchdog counts a quiet track
+// first, and then a POST on that track that never completes an item meets its
+// read deadline. It is one silence, so it is counted once (#1271). A chunked
+// track that stalls after part of its next fragment arrives this way.
+func TestAQuietTrackTheWatchdogCountedIsNotCountedAgainByItsReadDeadline(t *testing.T) {
+	const idle = 8 * time.Second
+	door, refusals, clock := testIdleDoor(t, idle)
+	_, session := testBranch(t, door, clock, "/live/ch1", "v1080", "v720")
+
+	header := encodeInit(t, testAVCInit(t, 90000))
+	post(t, door, "/live/ch1/v1080", header, nil)
+	post(t, door, "/live/ch1/v720", header, nil)
 	for i := range 3 {
 		clock.Advance(idle / 2)
 		if got := post(t, door, "/live/ch1/v720",
@@ -1835,20 +1953,43 @@ func TestOneQuietTrackUnderALiveOneIsReportedOnTheIdleBound(t *testing.T) {
 			t.Fatalf("a fragment on the live track was answered %d, want 200", got)
 		}
 	}
+	waitForIdleCount(t, refusals, 1)
 
-	err := firstLoss(t, session)
-	if err == nil {
-		t.Fatal("a track that stopped under a live one reported no loss")
-	}
-	if !strings.Contains(err.Error(), "v1080") {
-		t.Errorf("the loss does not name the quiet track: %v", err)
-	}
-	if strings.Contains(err.Error(), "v720") {
-		t.Errorf("the loss names the track that was still delivering: %v", err)
+	// Part of v1080's next fragment, and then nothing: no item completes, so
+	// the silence the watchdog counted is still the one this deadline ends.
+	fragment := testFragment(t, 1, 0, testVideoSamples(2, 3600), 512)
+	request := httptest.NewRequest(http.MethodPost, "/live/ch1/v1080",
+		&wedgedWriter{from: bytes.NewReader(fragment[:len(fragment)-200])})
+	request.RemoteAddr = "10.1.2.3:44444"
+	recorder := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	door.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusRequestTimeout {
+		t.Errorf("the read deadline was answered %d, want %d", recorder.Code, http.StatusRequestTimeout)
 	}
 	if got := refusals.count(TransportCMAFIngest, RefusedIdle); got != 1 {
-		t.Errorf("the idle bound was counted %d times under %q, want 1: %v",
+		t.Errorf("one silence seen by both clocks was counted %d times under %q, want 1: %v",
 			got, RefusedIdle, refusals.byWho)
+	}
+	select {
+	case err := <-session.lost:
+		t.Fatalf("a read deadline on one track under a live one reported the whole input gone: %v",
+			err)
+	default:
+	}
+}
+
+// waitForIdleCount waits for the door's idle count to reach want: the watchdog
+// reads the scripted clock's tick on its own goroutine.
+func waitForIdleCount(t *testing.T, refusals *recordingRefusals, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for refusals.count(TransportCMAFIngest, RefusedIdle) < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("the idle bound was counted %d times, want %d: %v",
+				refusals.count(TransportCMAFIngest, RefusedIdle), want, refusals.byWho)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

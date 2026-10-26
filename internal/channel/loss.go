@@ -171,6 +171,12 @@ type fillerPolicy struct {
 	// (#319, evaluate). Like Silence it is not the caller's to set: NewSink
 	// fills it in from its own deadline cadence.
 	Poll time.Duration
+
+	// SegmentGranular is the sink's own bit, copied in by NewSink. On such a
+	// channel a filled track's recovering run is broken by Down only once the
+	// gap reaches max(LossTimeout, Silence), the number its fill was entered
+	// at (#1299, evaluate).
+	SegmentGranular bool
 }
 
 // fillReporter is the slice of monitoring this file writes, declared here rather
@@ -309,7 +315,18 @@ func (d *lossDetector) evaluate(now time.Time, starved map[api.TrackID]bool) fil
 
 	for track := range d.core.Subjects() {
 		was := d.core.Verdict(track)
-		d.core.Decide(track, d.core.Down(track, starved[track]))
+		starve := starved[track]
+		// A filled track is always starved to presence, so Down broke its
+		// recovering run at the loss timeout, which a healthy delivery longer
+		// than it reaches every time: the fill never ended at k = 3 (#1299). On a
+		// segment-granular channel Down is gated at max(LossTimeout, Silence)
+		// instead, so the run breaks at Silence, through Decide's own Quiet,
+		// whatever the loss timeout. The entry, and every access-unit channel,
+		// are unchanged.
+		if was && d.policy.SegmentGranular && d.policy.Silence > 0 {
+			starve = starve && d.core.Quiet(track)
+		}
+		d.core.Decide(track, d.core.Down(track, starve))
 		if was && !d.core.Verdict(track) {
 			d.held[track] = d.core.Edge().Add(d.policy.Poll)
 		}

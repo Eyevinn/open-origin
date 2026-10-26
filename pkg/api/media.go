@@ -187,6 +187,19 @@ type MediaUnit struct {
 	// (the encoder's signal kept apart from the transport's detected breaks).
 	SignalledDiscontinuity bool
 
+	// Duration is how long the unit decodes for, in DTS's timescale, when its
+	// source states it, and zero when it does not. A CMAF fragment's trun
+	// states every sample's; a transport stream states none, so its units
+	// learn theirs only from the next unit's DTS. On an inherited timeline the
+	// packager completes a position on the unit whose stated end reaches the
+	// next position, rather than waiting for that position's first unit: a
+	// source that delivers whole segments would otherwise give each one only
+	// d past its end before the deadline (#1266).
+	//
+	// Designed against: ING-14 (the CMAF-Ingest door's timeline is the
+	// encoder's), PKG-5 (the deadline backstop counts from a position's end).
+	Duration int64
+
 	// ParamSets is non-nil exactly on the unit that opens a new parameter-set
 	// epoch, and nil on every other unit.
 	ParamSets *ParamSets

@@ -160,6 +160,8 @@ import (
 // three means a whole segment was produced by someone else while this track
 // produced nothing *and* it was more than a delivery behind — which is the
 // sentence missingLag already makes, with the one term this transport adds.
+// That holds at one segment per delivery; a pulled delivery of k segments
+// counts missingLag in deliveries instead (newPresence, #1289).
 const (
 	missingLag  = 2
 	granularLag = 1
@@ -175,9 +177,11 @@ type presence struct {
 
 	// lag is how far behind the leading edge a track has to fall before the
 	// relative clause reports it missing: missingLag, plus granularLag on a
-	// channel whose input delivers a whole segment at a time. It is a field
-	// rather than the constant read directly because that budget is a statement
-	// about the input's delivery shape, and the input is the sink's to know.
+	// channel whose input delivers a whole segment at a time, and missingLag
+	// deliveries plus granularLag when a delivery is k segments
+	// (newPresence). It is a field rather than the constant read
+	// directly because that budget is a statement about the input's delivery
+	// shape, and the input is the sink's to know.
 	lag int64
 
 	// at is the highest segment each declared track has reached. A track with no
@@ -292,12 +296,19 @@ type presence struct {
 // known to be openable: the writer records it as the Configuration's opening
 // condition, and a writer or a packager that then failed to build would have left a
 // metric claiming a channel is live that never was. announce is the second half.
+//
+// A delivery may carry more than one segment, as starvationThreshold's
+// source is for the silence clause: an hls-pull source whose EXTINF is
+// k = ceil(source / segment) grid positions (#1285). Each rendition has its own follower, so one runs a whole delivery,
+// k positions, ahead of another, and the lag is missingLag deliveries plus the
+// one granularLag: 2k + 1, which is the 3 above at k = 1 (#1289).
 func newPresence(report monitor.Reporter, tracks []trackSpec,
-	absent, filled map[api.TrackID]bool, opened time.Time, granular bool) *presence {
+	absent, filled map[api.TrackID]bool, opened time.Time, granular bool,
+	segment, source time.Duration) *presence {
 
 	lag := int64(missingLag)
 	if granular {
-		lag += granularLag
+		lag = missingLag*segmentsPerDelivery(segment, source) + granularLag
 	}
 
 	p := &presence{

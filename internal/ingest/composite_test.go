@@ -506,6 +506,9 @@ type recordingReporter struct {
 	rejections map[string]map[string]int
 	latency    map[string]time.Duration
 
+	// fetchFailures is FetchFailed per "input object reason" (#1248).
+	fetchFailures map[string]int
+
 	// The service-information reports, counted rather than accumulated: what
 	// serviceinfo_test.go asks is how often a repeating table is forwarded, and
 	// the last one forwarded is what says with what.
@@ -609,6 +612,15 @@ func (r *recordingReporter) IngestRate(input string, bits, packets float64, at t
 type rateReading struct {
 	bits, packets float64
 	at            time.Time
+}
+
+func (r *recordingReporter) FetchFailed(input, object, reason string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.fetchFailures == nil {
+		r.fetchFailures = map[string]int{}
+	}
+	r.fetchFailures[input+" "+object+" "+reason]++
 }
 
 func (r *recordingReporter) DialRejected(input, reason string) {

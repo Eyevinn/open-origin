@@ -173,12 +173,12 @@ func TestFilledPositionRefusesAThumbnailTrack(t *testing.T) {
 
 	for seg := spanFrom; seg < spanTo; seg++ {
 		if _, _, filled := filledPosition(events,
-			api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: iframeTrack}, seg, now); !filled {
+			api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: iframeTrack}, seg, now, nil, nil); !filled {
 			t.Fatalf("the I-frame track's position %d is not filled, so this test asserts nothing "+
 				"about the thumbnail track beside it", seg)
 		}
 		if target, _, filled := filledPosition(events,
-			api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: thumbnails}, seg, now); filled {
+			api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: thumbnails}, seg, now, nil, nil); filled {
 			t.Errorf("filledPosition answered the thumbnail track's position %d as filled (target %s): "+
 				"a sheet is never regenerated (ADR-0010)", seg, target.Track)
 		}

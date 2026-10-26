@@ -43,8 +43,8 @@ import (
 // tile is made from (#479). Twenty-four since #1090's three law targets, which
 // search a property over generated inputs rather than a parser over bytes, and
 // twenty-five since its fourth, law 1's, which landed with the fix it exposed
-// (#1239).
-const fuzzTargetFloor = 25
+// (#1239). Twenty-seven since FuzzHLSPullPlace, over hls-pull's PDT placement (#1335).
+const fuzzTargetFloor = 27
 
 // ingestFuzzTargets is every fuzz target in this package, named.
 //
@@ -58,6 +58,8 @@ var ingestFuzzTargets = []string{
 	"FuzzCMAFIngestPathAndAuth",
 	"FuzzERTMPSequenceHeader",
 	"FuzzERTMPVideoTag",
+	"FuzzHLSPlaylist",
+	"FuzzHLSPullPlace",
 	"FuzzParseStreamID",
 	"FuzzRTPDepacketize",
 }

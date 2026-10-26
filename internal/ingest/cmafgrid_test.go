@@ -765,6 +765,12 @@ func TestAnEditListPastTheDecodeTimeBoundIsRefused(t *testing.T) {
 // backstop. Behaviour is unchanged by decision; the door names it once per
 // input, with the lag and the bound, and says nothing for a feed at the bound or
 // for a channel on the arrival anchor, which absorbs the same delay.
+//
+// The lag is counted from the end of the earliest position the fragment
+// completes (#1266). A short fragment leaves its position open, so the next
+// one completes it on its first unit and the bound runs from that fragment's
+// tfdt; a whole-segment fragment completes its own position on its last
+// sample, so the bound runs from its own end, 2·d past it.
 func TestAFeedFurtherBehindThanTheDeadlineGraceIsNamedOnceOnTheInheritedAnchor(t *testing.T) {
 	const warning = "further behind the wall clock than this channel's anchor allows"
 	for _, row := range []struct {
@@ -772,10 +778,14 @@ func TestAFeedFurtherBehindThanTheDeadlineGraceIsNamedOnceOnTheInheritedAnchor(t
 		lag       time.Duration
 		inherited bool
 		warns     bool
+		samples   int
+		want      string
 	}{
-		{"three segments behind", 6 * time.Second, true, true},
-		{"exactly at the grace", 4 * time.Second, true, false},
-		{"an arrival-anchored channel three segments behind", 6 * time.Second, false, false},
+		{"three segments behind", 6 * time.Second, true, true, 2, "lagMs=6000 boundMs=4000"},
+		{"exactly at the grace", 4 * time.Second, true, false, 2, ""},
+		{"an arrival-anchored channel three segments behind", 6 * time.Second, false, false, 2, ""},
+		{"a whole segment 2·d after its end", 6 * time.Second, true, false, 50, ""},
+		{"a whole segment 2.5·d after its end", 7 * time.Second, true, true, 50, "lagMs=5000 boundMs=4000"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var logged bytes.Buffer
@@ -799,7 +809,7 @@ func TestAFeedFurtherBehindThanTheDeadlineGraceIsNamedOnceOnTheInheritedAnchor(t
 			body := encodeInit(t, testAVCInit(t, 90000))
 			for position := range uint64(3) {
 				body = append(body, testFragment(t, uint32(position+1),
-					base+position*uint64(testGridTicks), testVideoSamples(2, 3600), 48)...)
+					base+position*uint64(testGridTicks), testVideoSamples(row.samples, 3600), 48)...)
 			}
 			items, err := collect(body, defaultFragmentBudget)
 			if err != nil {
@@ -823,8 +833,75 @@ func TestAFeedFurtherBehindThanTheDeadlineGraceIsNamedOnceOnTheInheritedAnchor(t
 				t.Fatalf("the door warned %d times over a header and three fragments, want %d; logged:\n%s",
 					lines, want, logged.String())
 			}
-			if row.warns && !strings.Contains(logged.String(), "lagMs=6000 boundMs=4000") {
-				t.Errorf("the warning does not name a 6000 ms lag against a 4000 ms bound: %s", logged.String())
+			if row.warns && !strings.Contains(logged.String(), row.want) {
+				t.Errorf("the warning does not name %q: %s", row.want, logged.String())
+			}
+		})
+	}
+}
+
+// TestATrackBackFromAGapIsMeasuredAgainstItsOwnPosition is #1275. A track whose
+// last fragment left its position open, and that then goes quiet on the same
+// session, comes back with a fragment past that position: the deadline backstop
+// closed the open one during the gap, so the fragment completes nothing it was
+// late for and is measured against its own end. The WARN is said once per
+// input, so a false one would also hide the genuine one that follows, two
+// positions on, when the encoder falls three segments behind. A fragment late
+// for its own position after the gap is still named, with its own lag.
+func TestATrackBackFromAGapIsMeasuredAgainstItsOwnPosition(t *testing.T) {
+	const warning = "further behind the wall clock than this channel's anchor allows"
+	for _, row := range []struct {
+		name      string
+		positions []uint64
+		lags      []time.Duration
+		want      string
+	}{
+		{"on time after the gap, then three segments behind", []uint64{0, 1, 9, 10, 11},
+			[]time.Duration{0, 0, 0, 6 * time.Second, 6 * time.Second}, "lagMs=6000 boundMs=4000"},
+		{"2.5·d late for its own position after the gap", []uint64{0, 1, 9},
+			[]time.Duration{0, 0, 7 * time.Second}, "lagMs=5000 boundMs=4000"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var logged bytes.Buffer
+			session := &cmafSession{
+				branch: &branch{
+					options: CompositeOptions{SegmentDuration: 2 * time.Second, Timescale: timing.VideoTimescale},
+					log:     slog.New(slog.NewTextHandler(&logged, nil)),
+					said:    map[string]bool{},
+				},
+				tracks: map[api.TrackID]*cmafTrack{"v1080": {id: "v1080"}},
+				units:  make(chan api.MediaUnit, ingestUnitBuffer),
+				closed: make(chan struct{}),
+			}
+
+			base := wallclockTfdt(time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC), testGridTicks)
+			body := encodeInit(t, testAVCInit(t, 90000))
+			for i, position := range row.positions {
+				body = append(body, testFragment(t, uint32(i+1),
+					base+position*uint64(testGridTicks), testVideoSamples(2, 3600), 48)...)
+			}
+			items, err := collect(body, defaultFragmentBudget)
+			if err != nil {
+				t.Fatalf("reading the test stream: %v", err)
+			}
+			fragment := 0
+			for _, item := range items {
+				arrival := arrivalFor(int64(base), deliveredTimescale)
+				if item.Fragment != nil {
+					arrival = arrivalFor(int64(base+row.positions[fragment]*uint64(testGridTicks)), deliveredTimescale).
+						Add(row.lags[fragment])
+					fragment++
+				}
+				if err := session.deliver("v1080", item, arrival); err != nil {
+					t.Fatalf("delivering the test stream: %v", err)
+				}
+			}
+
+			if lines := strings.Count(logged.String(), warning); lines != 1 {
+				t.Fatalf("the door warned %d times, want 1; logged:\n%s", lines, logged.String())
+			}
+			if !strings.Contains(logged.String(), row.want) {
+				t.Errorf("the warning does not name the late fragment's %q: %s", row.want, logged.String())
 			}
 		})
 	}

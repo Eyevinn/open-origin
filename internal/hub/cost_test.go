@@ -379,9 +379,10 @@ func weightTable() string {
 		{"Channel with `thumbnails: true` — measured 2026-10-14 (`make calibrate-weights`)", "weightThumbnails", weightThumbnails},
 		{"Input over UDP", "weightInputUDP", weightInputUDP},
 		{"Input over RTP", "weightInputRTP", weightInputRTP},
-		{"Input over SRT — measured 2026-09-16 (`make calibrate-weights`)", "weightInputSRT", weightInputSRT},
-		{"Input over eRTMP — measured 2026-09-16 (`make calibrate-weights`)", "weightInputRTMP", weightInputRTMP},
-		{"Input over CMAF-Ingest — measured 2026-09-16 (`make calibrate-weights`)", "weightInputCMAFIngest", weightInputCMAFIngest},
+		{"Input over SRT — re-measured 2026-10-25 (`make calibrate-weights`, three sittings): RSS 1.0×, CPU 2.8–3.1× udp's, but on a twenty-channel arm losing media (#1352), so it stays 2 pending a re-sit", "weightInputSRT", weightInputSRT},
+		{"Input over eRTMP — measured 2026-10-25 (`make calibrate-weights`, three sittings): RSS 1.2×, CPU 0.7× udp's on the same media (#1347)", "weightInputRTMP", weightInputRTMP},
+		{"Input over CMAF-Ingest — measured 2026-10-24 (`make calibrate-weights`, three sittings): RSS 1.2×, CPU 0.9× udp's on the same media (#1320)", "weightInputCMAFIngest", weightInputCMAFIngest},
+		{"Input over hls-pull — tracks CMAF-Ingest's (#1283); measured beside it 2026-10-24: RSS 1.2×, CPU 1.0× udp's (#1320)", "weightInputHLSPull", weightInputHLSPull},
 		{"**The reference channel**: HD video, one audio track, one UDP input",
 			"ReferenceChannelUnits", ReferenceChannelUnits},
 	}

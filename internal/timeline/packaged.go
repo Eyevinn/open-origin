@@ -43,6 +43,20 @@ type packagedKey struct {
 // to restate what they know, and out-of-order completion across tracks is
 // ordinary. Only a stale term is refused, and it is refused the way an append is.
 func (t *InProcess) PublishPackaged(scope api.WriteScope, track api.TrackID, through int64) error {
+	return t.advance(t.produced, scope, track, through)
+}
+
+// PublishResolved advances a track's resolved-through checkpoint to through, the
+// newest grid position the packager's backstop has ruled missing (#1343).
+// It is the watermark's twin, with the watermark's rules: fenced, never
+// regressing, keyed by Configuration.
+func (t *InProcess) PublishResolved(scope api.WriteScope, track api.TrackID, through int64) error {
+	return t.advance(t.resolved, scope, track, through)
+}
+
+// advance is both checkpoints' write: fenced as an append is, and a lower or
+// equal position is no write.
+func (t *InProcess) advance(into map[packagedKey]int64, scope api.WriteScope, track api.TrackID, through int64) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -54,10 +68,10 @@ func (t *InProcess) PublishPackaged(scope api.WriteScope, track api.TrackID, thr
 	}
 
 	key := packagedKey{channel: scope.Channel, configID: scope.ConfigID, track: track}
-	if current, known := t.produced[key]; known && through <= current {
+	if current, known := into[key]; known && through <= current {
 		return nil
 	}
-	t.produced[key] = through
+	into[key] = through
 	return nil
 }
 
@@ -74,11 +88,23 @@ func (t *InProcess) PublishPackaged(scope api.WriteScope, track api.TrackID, thr
 // every manifest request, so handing out the live map would put a data race on
 // the delivery path — the same reason Records clones.
 func (t *InProcess) PackagedThrough(channel api.ChannelID, configID api.ConfigID) map[api.TrackID]int64 {
+	return t.checkpoint(t.produced, channel, configID)
+}
+
+// ResolvedThrough is one Configuration's resolved-through checkpoints, absent
+// per track as PackagedThrough's are: nil on every channel but an
+// hls-program-date-time one.
+func (t *InProcess) ResolvedThrough(channel api.ChannelID, configID api.ConfigID) map[api.TrackID]int64 {
+	return t.checkpoint(t.resolved, channel, configID)
+}
+
+// checkpoint is both checkpoints' read.
+func (t *InProcess) checkpoint(from map[packagedKey]int64, channel api.ChannelID, configID api.ConfigID) map[api.TrackID]int64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	var out map[api.TrackID]int64
-	for key, through := range t.produced {
+	for key, through := range from {
 		if key.channel != channel || key.configID != configID {
 			continue
 		}

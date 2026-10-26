@@ -11,6 +11,8 @@ import (
 	"time"
 
 	srt "github.com/datarhei/gosrt"
+	"github.com/datarhei/gosrt/circular"
+	"github.com/datarhei/gosrt/packet"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
@@ -235,23 +237,31 @@ func TestASixteenSixteenPayloadReachesTheDemuxWithNoNewFramingRule(t *testing.T)
 	}
 }
 
-// droppingConn is a connection that delivers payloads and reports whatever
-// TLPKTDROP count the test scripts, which is why the reader takes an interface:
-// loopback cannot be made to drop a packet as too late on demand.
+// droppingConn is a connection that delivers payloads under the sequence
+// numbers the test scripts, and reports whatever PktRecvDrop count it scripts,
+// which is why the reader takes an interface: loopback cannot be made to drop
+// a packet as too late on demand. No sequences is one after another from 0.
 type droppingConn struct {
-	payloads [][]byte
-	drops    []uint64
-	read     int
-	closed   bool
+	payloads  [][]byte
+	sequences []uint32
+	drops     []uint64
+	read      int
+	closed    bool
 }
 
-func (c *droppingConn) Read(p []byte) (int, error) {
+func (c *droppingConn) ReadPacket() (packet.Packet, error) {
 	if c.read >= len(c.payloads) {
-		return 0, fmt.Errorf("the peer went away: %w", srt.ErrClientClosed)
+		return nil, fmt.Errorf("the peer went away: %w", srt.ErrClientClosed)
 	}
-	n := copy(p, c.payloads[c.read])
+	p := packet.NewPacket(nil)
+	p.SetData(c.payloads[c.read])
+	sequence := uint32(c.read)
+	if c.read < len(c.sequences) {
+		sequence = c.sequences[c.read]
+	}
+	p.Header().PacketSequenceNumber = circular.New(sequence, packet.MAX_SEQUENCENUMBER)
 	c.read++
-	return n, nil
+	return p, nil
 }
 
 func (c *droppingConn) Stats(s *srt.Statistics) {
@@ -296,6 +306,7 @@ func (r *countingReport) InputActive(string, bool)                              
 func (r *countingReport) IngestRate(string, float64, float64, time.Time)                      { r.rates++ }
 func (r *countingReport) FormatChanged(api.TrackID, int)                                      {}
 func (r *countingReport) DialRejected(string, string)                                         {}
+func (r *countingReport) FetchFailed(string, string, string)                                  {}
 func (r *countingReport) SRTLatency(string, time.Duration)                                    {}
 func (r *countingReport) DTSRecurred(string, api.TrackID)                                     {}
 func (r *countingReport) ServiceObserved(uint16, string, string, time.Time)                   {}
@@ -316,10 +327,14 @@ func TestATooLatePacketIsACountedGapAndNeverAStall(t *testing.T) {
 		payload[off] = 0x47
 	}
 	conn := &droppingConn{
-		payloads: [][]byte{payload, payload, payload},
-		// Cumulative, as the library's counter is: nothing, then three
-		// packets given up on, then nothing more.
-		drops: []uint64{0, 3, 3},
+		payloads: [][]byte{payload, payload, payload, payload},
+		// Three packets given up on between the first two messages: the
+		// receiver delivers 10, then 14, and 11 to 13 never arrive.
+		sequences: []uint32{10, 14, 15, 16},
+		// And the library's PktRecvDrop climbing all the while, as it does
+		// for every retransmission that lands after its packet already did
+		// (#1352): none of those is a unit lost, so none is a drop here.
+		drops: []uint64{0, 5, 9, 40},
 	}
 	counting := &countingReport{}
 	reader := &srtReader{
@@ -332,7 +347,7 @@ func TestATooLatePacketIsACountedGapAndNeverAStall(t *testing.T) {
 		edge:   "ingest-demux",
 	}
 
-	for i := range 3 {
+	for i := range 4 {
 		got, _, err := reader.ReadDatagram(context.Background())
 		if err != nil {
 			t.Fatalf("read %d: %v", i, err)

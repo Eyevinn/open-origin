@@ -3,6 +3,7 @@ package ingest
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"math"
 	"math/big"
 	"strings"
@@ -77,6 +78,38 @@ func TestTheFirstUnitCarriesTheFragmentsTfdtVerbatimAndTheTrunGivesTheRest(t *te
 	}
 	if track.inexact {
 		t.Error("a 90 kHz track was converted inexactly, and the conversion is the identity")
+	}
+}
+
+// Every unit states its trun duration in the delivered timescale (#1266), as
+// the step to the next unit's decode time — across a fragment boundary too,
+// and at a rate 90 kHz cannot hold exactly (44.1 kHz), where a duration
+// rescaled on its own would land a tick away from the next unit. The packager
+// completes a position on that stated end, so it must be the next unit's DTS
+// to the tick.
+func TestEveryUnitStatesTheStepToTheNextUnitsDecodeTime(t *testing.T) {
+	for _, timescale := range []uint32{48000, 44100} {
+		t.Run(fmt.Sprint(timescale), func(t *testing.T) {
+			track := &cmafTrack{id: "a-main"}
+			body := encodeInit(t, testAACInit(t, timescale))
+			frames := []mp4.Sample{{Dur: 1024}, {Dur: 1024}, {Dur: 1024}}
+			body = append(body, testFragment(t, 1, 0, frames, 48)...)
+			body = append(body, testFragment(t, 2, 3*1024, frames, 48)...)
+			units := feed(t, track, body, time.Now())
+
+			if len(units) != 6 {
+				t.Fatalf("got %d units, want 6", len(units))
+			}
+			for i := range len(units) - 1 {
+				if got, want := units[i].DTS+units[i].Duration, units[i+1].DTS; got != want {
+					t.Errorf("unit %d decodes at %d for %d ticks, ending at %d, and the next unit "+
+						"decodes at %d", i, units[i].DTS, units[i].Duration, got, want)
+				}
+			}
+			if last := units[len(units)-1]; last.Duration <= 0 {
+				t.Errorf("the last unit states no duration (%d), and its trun states 1024", last.Duration)
+			}
+		})
 	}
 }
 

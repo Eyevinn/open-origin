@@ -33,12 +33,14 @@
 //     ConfigurationOpened in the same transaction as the append, not from a
 //     process-local cache.
 //
-// The packaged-through watermark (packaged.go) is the one thing here that is not
-// a row, and it is stated plainly rather than left to be discovered: it is a
-// checkpoint beside the log, updated in place, because it moves once per segment
-// and ADR-0004 fixes the log at a few rows per channel per day. It does not
-// weaken either property above — the log is still append-only and still fenced,
-// and the watermark is fenced by the same term — but a reader who takes
+// The packaged-through watermark and the resolved-through checkpoint beside it
+// (both packaged.go; the second only on an hls-program-date-time channel, #1343)
+// are the two things here that are not rows, and they are stated plainly rather
+// than left to be discovered: each is a checkpoint beside the log, updated in
+// place, because it moves once per segment and ADR-0004 fixes the log at a few
+// rows per channel per day. Neither weakens either property above — the log is
+// still append-only and still fenced, and both checkpoints are fenced by the
+// same term and never regress — but a reader who takes
 // "append-only" to describe this whole package will be surprised by it, which is
 // the kind of surprise a charter exists to prevent.
 //

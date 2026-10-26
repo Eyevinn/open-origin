@@ -2114,7 +2114,7 @@ tests:
   #    once on ch3 and is silent; a ts-ingest that moves in every window on ch1,
   #    and an ertmp-ingest that does on ch2, each fire after thirty minutes,
   #    one alert per channel and edge.
-  - name: "A28 4 the door edges ts-ingest and ertmp-ingest are in the rule's edge set"
+  - name: "A28 4 the door edges ts-ingest, ertmp-ingest and hls-pull are in the rule's edge set"
     interval: 15s
     input_series:
       - series: 'up{instance="n1",job="fluxpackr"}'
@@ -2125,6 +2125,8 @@ tests:
         values: '0+1x200'
       - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch3",edge="ts-ingest",track="v"}'
         values: '0x40 3x160'
+      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch4",edge="hls-pull",track="v"}'
+        values: '0+1x200'
     alert_rule_test:
       - {eval_time: 30m, alertname: FluxpackrMediaDiscardedContinuously, exp_alerts: []}
     promql_expr_test:
@@ -2134,4 +2136,6 @@ tests:
           - labels: 'ALERTS{alertname="FluxpackrMediaDiscardedContinuously",alertstate="firing",instance="n1",job="fluxpackr",channel="ch1",edge="ts-ingest",severity="ticket"}'
             value: 1
           - labels: 'ALERTS{alertname="FluxpackrMediaDiscardedContinuously",alertstate="firing",instance="n1",job="fluxpackr",channel="ch2",edge="ertmp-ingest",severity="ticket"}'
+            value: 1
+          - labels: 'ALERTS{alertname="FluxpackrMediaDiscardedContinuously",alertstate="firing",instance="n1",job="fluxpackr",channel="ch4",edge="hls-pull",severity="ticket"}'
             value: 1

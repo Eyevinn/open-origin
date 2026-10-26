@@ -36,7 +36,11 @@
 <script src="/vendor/hls.js/dist/hls.min.js"></script>
 <script src="/vendor/dashjs/dist/dash.all.min.js"></script>
 <script>
-const channel = new URLSearchParams(location.search).get('channel') || 'ladder';
+const params = new URLSearchParams(location.search);
+const channel = params.get('channel') || 'ladder';
+// dash.js loads timeline.mpd unless mpd= names manifest: a PDT channel's
+// manifest.mpd is its SegmentTimeline (#1343, drive.mjs --dash-mpd).
+const dashMpd = params.get('mpd') === 'manifest' ? 'manifest' : 'timeline';
 document.getElementById('ch').textContent = channel;
 
 // Stalls are the thing item 1 measures, so they are counted rather than watched.
@@ -214,7 +218,7 @@ let dashState = null;
   });
   player.on(dashjs.MediaPlayer.events.ERROR, (e) => log(`error ${JSON.stringify(e.error && e.error.code)}`, true));
   player.on(dashjs.MediaPlayer.events.PLAYBACK_STALLED, () => log('PLAYBACK_STALLED', true));
-  player.initialize(video, `/channels/${channel}/dash/timeline.mpd`, true);
+  player.initialize(video, `/channels/${channel}/dash/${dashMpd}.mpd`, true);
 
   setInterval(() => {
     let q = '—', h = '—';

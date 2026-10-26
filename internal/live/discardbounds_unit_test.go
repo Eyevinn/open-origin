@@ -212,6 +212,11 @@ func TestAReturnIsRequiredToDiscardOnlyWhereTheFillWroteAPositionItOwns(t *testi
 			interval(2, 28), api.FillerClosed{ConfigID: 1, To: at(30)}}, true},
 		{"returned under the Interval it left", []any{interval(1, 30), api.FillerOpened{ConfigID: 1, From: at(38)},
 			api.FillerClosed{ConfigID: 1, To: at(44)}}, true},
+		// The SRT outage arm (#1280): the return re-anchored at :02, before the
+		// fill's first position at :04, and owned it, so the span closed at its
+		// own start. A span of no positions wrote nothing.
+		{"an empty span, the anchor before its start (#1280)", []any{interval(1, 0), api.FillerOpened{ConfigID: 1, From: at(4)},
+			interval(2, 2), api.FillerClosed{ConfigID: 1, To: at(4)}}, false},
 		{"a track leaving the span is not its close", []any{interval(1, 30), api.FillerOpened{ConfigID: 1, From: at(38)},
 			api.FillerClosed{ConfigID: 1, To: at(42), Tracks: []api.TrackID{"a-main"}}, interval(2, 44),
 			api.FillerClosed{ConfigID: 1, To: at(44)}}, false},

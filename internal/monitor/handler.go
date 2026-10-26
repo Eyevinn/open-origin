@@ -126,6 +126,11 @@ type Options struct {
 	// Nil is a node with nothing to resolve.
 	Resolve func(*config.Config) (install, settle func(), warnings []config.FieldError, restart []string, err error)
 
+	// Load is how a transaction loads the chain it staged, so a generation it
+	// applies is loaded as a SIGHUP's is: the composition root applies the
+	// first reads of hls-pull channels there (#1248). Nil is config.Load.
+	Load func(...config.Source) (*config.Config, error)
+
 	// WindowFit says whether a generation's windows fit the tier this node
 	// started with: one finding per window that has to fit in RAM, or one for
 	// a spill quota smaller than the windows it has to hold, naming the field

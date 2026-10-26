@@ -91,8 +91,39 @@ return) — never moving `availabilityStartTime`; an outage the encoder's timest
 it. It is what turns a relative encoder feed into an absolute grid position. It does not follow a
 drifting encoder clock: the drift accumulates against the grid until the encoder's clock is fixed and
 the channel re-anchored (ADR-0008, 2026-10-12 addendum). Its cross-node determinism is in
-ADR-0002/0003.
+ADR-0002/0003. The **PDT anchor** is the exception: it holds no map at all.
 _Avoid_: "sync point", "start offset"
+
+**PDT anchor**:
+The `hls-program-date-time` anchor source, open only to a channel of **pull ingest**: each segment
+is placed by its own `EXT-X-PROGRAM-DATE-TIME`. A video segment lands at position PDT / d when its
+PDT is within the PDT text's printed resolution of a whole d and is refused as off the grid
+otherwise; an audio segment lands at its own PDT (ADR-0015, the #1314 amendment). No state decides
+a position: no offset, no last accepted position and no rejoin places a segment (the previous
+offset is kept only to tell a step), so every node places every segment the same way from the same
+playlist wherever it joined. A step in the PDT against the media's own decode times is told as an
+event and moves nothing, and a drift is outside its contract, never corrected.
+_Avoid_: "PDT offset" for what places a segment (the offset is only what a step is told by), "rejoin",
+"re-anchor" (the anchor never re-anchors)
+
+**Origin-edge clock**:
+The clock a channel on the PDT anchor judges its positions on, in place of the node's wall clock: the
+newest segment end its origin's playlists list, plus the time since it was first listed, never ahead
+of the wall clock and never more than a cap behind it (`ingest.Frontier`, #1342). It decides only when
+a position is due, for the follower's deadline, the packager's backstop, the fill and the silence
+clauses; it places nothing. Every other channel's clock is the wall clock, and so is this one's before
+its first playlist load and once no track's listed edge is younger than the cap plus 3·T.
+_Avoid_: "frontier" (the timing code's word for the wall clock's position less the deadline grace,
+the edge a renderer predicts from), "lag" (how far the clock runs behind is never published)
+
+**Resolved-through**:
+The newest grid position the packager's backstop has ruled missing on a track, published per
+Configuration and track beside the packaged-through watermark (`Timeline.PublishResolved`, #1343).
+What is closed is the newer of the two, and a renderer lists what is closed rather than predicting it
+from a clock; a ruling is never taken back, so no window end or gap mark retracts. Only a channel on
+the PDT anchor publishes it.
+_Avoid_: "ruled-through" (the decision's word for it; the code says resolved), "unresolved" (a
+segment duration not yet read from the first playlist)
 
 **Late return**:
 A source back on the timeline it left off on, but later than those timestamps say — typically a
@@ -205,6 +236,17 @@ A node-level contribution socket a connection arrives on — the SRT, Enhanced R
 listener, plus its admission limits — shared by every channel on the node. An **input** is what one
 channel declares; a connection is routed through a door to an input by a key it presents (an SRT
 `streamid`, an eRTMP `app` plus stream key, a CMAF-Ingest path prefix). UDP and RTP inputs have no
-door — each binds its own socket — and an SRT input in caller mode binds nothing.
+door — each binds its own socket — and an SRT input in caller mode binds nothing, nor does a
+**pull ingest**, which dials out.
 _Avoid_: "listener" when you mean a door (the delivery origin and the control plane are listeners
 too), "ingest endpoint", "port", "input" for the socket
+
+**Pull ingest**:
+An input the node fetches rather than one pushed to it: the `hls-pull` transport (ING-15), which names
+an HLS master playlist and pulls its declared tracks' media playlists and CMAF segments from the
+master's own host or from hosts its `allowHosts` names, and from nowhere else. Its segments share the
+CMAF-Ingest door's decode path, yet it has no door: nothing connects to the node. A channel takes at
+most one `hls-pull` input (user, 2026-10-26, #1379). The channel is held unbuilt until its first
+playlist read, which decides the declared tracks it builds and, unless one is written, its segment duration.
+_Avoid_: "relay" or "bridge" (the external rigs it replaced), "HLS ingest" unqualified (the node
+takes no HLS pushed to it), "poller"

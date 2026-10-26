@@ -71,11 +71,11 @@ templates: scrubbable: {
 }
 channels: {
 	news: {
-		thumbnails:        true
+		chunkDuration:     "500ms"
 		heartbeatInterval: "5s"
 		inputs: {}
 		segmentDuration: "2s"
-		chunkDuration:   "500ms"
+		thumbnails:      true
 		window:          "1m34s"
 		startPolicy:     "strict"
 		periodPolicy:    "configuration"
@@ -95,12 +95,12 @@ channels: {
 		switchBack: "manual"
 	}
 	sports: {
-		thumbnails:        true
-		template:          "scrubbable"
+		chunkDuration:     "500ms"
 		heartbeatInterval: "5s"
 		inputs: {}
 		segmentDuration: "2s"
-		chunkDuration:   "500ms"
+		template:        "scrubbable"
+		thumbnails:      true
 		window:          "1m34s"
 		startPolicy:     "strict"
 		periodPolicy:    "configuration"
@@ -120,12 +120,12 @@ channels: {
 		switchBack: "manual"
 	}
 	weather: {
-		thumbnails:        false
-		template:          "scrubbable"
+		chunkDuration:     "500ms"
 		heartbeatInterval: "5s"
 		inputs: {}
 		segmentDuration: "2s"
-		chunkDuration:   "500ms"
+		template:        "scrubbable"
+		thumbnails:      false
 		window:          "60s"
 		startPolicy:     "strict"
 		periodPolicy:    "configuration"

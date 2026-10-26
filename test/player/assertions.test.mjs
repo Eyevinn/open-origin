@@ -25,6 +25,7 @@ import {
   evaluateAbrSettle,
   evaluateDvrSeek,
   evaluateRecoveryAfterMutation,
+  evaluatePDTStepRecovery,
   evaluateStablePlayback,
   evaluateRungStable,
   classifyPageError,
@@ -74,7 +75,7 @@ function snap(overrides = {}) {
   };
 }
 
-test("SCENARIOS lists exactly the seven committed scenarios", () => {
+test("SCENARIOS lists exactly the eight committed scenarios", () => {
   assert.deepEqual(
     [...SCENARIOS].sort(),
     [
@@ -83,6 +84,7 @@ test("SCENARIOS lists exactly the seven committed scenarios", () => {
       "encoder-restart",
       "forced-switch",
       "kill-rendition",
+      "pdt-step",
       "reconfiguration",
       "thumbnails",
     ].sort(),
@@ -107,7 +109,7 @@ test("validateExpectedVerdict accepts only the shared verdict vocabulary", () =>
   assert.throws(() => validateExpectedVerdict("failed"), /--expect-verdict.*passed.*blocked-not-failed/);
 });
 
-test("only the four origin-mutating scenarios need --control", () => {
+test("only the five origin-side scenarios need --control", () => {
   for (const s of SCENARIOS) {
     assert.equal(needsControl(s), CONTROL_SCENARIOS.includes(s), s);
   }
@@ -115,6 +117,7 @@ test("only the four origin-mutating scenarios need --control", () => {
   assert.equal(needsControl("encoder-restart"), true);
   assert.equal(needsControl("reconfiguration"), true);
   assert.equal(needsControl("thumbnails"), true);
+  assert.equal(needsControl("pdt-step"), true);
   assert.equal(needsControl("abr-settle"), false);
   assert.equal(needsControl("forced-switch"), false);
   assert.equal(needsControl("dvr-seek"), false);
@@ -347,6 +350,25 @@ test("evaluateRecoveryAfterMutation passes once currentTime resumes advancing", 
   ];
   const outcome = evaluateRecoveryAfterMutation({ player: "hls", baseline, mutateSnapshot, samples, freezeSeconds: 8, timeoutSeconds: 40 });
   assert.equal(outcome.verdict, "passed");
+});
+
+// pdt-step (#1356): the recovery evaluator would pass a player that rebuffered
+// and resumed, so a stall across the step is held separately.
+test("evaluatePDTStepRecovery fails a player that stalled across the step, and passes one that did not", () => {
+  const baseline = snap({ at: 0 });
+  const mutateSnapshot = snap({ currentTime: 40, at: 1000 });
+  const samples = (waiting) => [
+    snap({ currentTime: 44, at: 5000, waiting }),
+    snap({ currentTime: 48, at: 9000, waiting }),
+    snap({ currentTime: 55, at: 16000, waiting }),
+  ];
+  const args = { player: "dash", baseline, mutateSnapshot, freezeSeconds: 8, timeoutSeconds: 40 };
+  assert.equal(evaluateRecoveryAfterMutation({ ...args, samples: samples(1) }).verdict, "passed");
+  const stalled = evaluatePDTStepRecovery({ ...args, samples: samples(1) });
+  assert.equal(stalled.verdict, "measured-not-passed");
+  assert.match(stalled.reason, /stalled since the post-startup baseline/);
+  assert.deepEqual(stalled.evidence.atStep, { waiting: 0, stalled: 0, error: 0, fatalErrors: 0 });
+  assert.equal(evaluatePDTStepRecovery({ ...args, samples: samples(0) }).verdict, "passed");
 });
 
 // Regression: measured directly against real Chrome (kill-rendition on

@@ -196,7 +196,11 @@ func (h *Hub) startChannel(ctx context.Context, id api.ChannelID, chCfg config.C
 	running, used := h.occupancyLocked()
 	h.mu.RUnlock()
 
-	var rejection *Rejection
+	rejection := awaitingFirstRead(chCfg)
+	if rejection != nil {
+		h.installChannel(ctx, id, chCfg, rejection, nil)
+		return
+	}
 	if err := admission.Admit(running, used, Weigh(chCfg)); err != nil {
 		if !errors.As(err, &rejection) {
 			// Admit returns nothing else. Refusing to guess keeps a future
@@ -241,7 +245,14 @@ func (h *Hub) installChannel(
 		if !h.put(id, NewRejectedChannel(options, rejection)) {
 			return
 		}
-		h.logger.Warn("channel not admitted",
+		// The planned hold-out of a channel waiting for its first read is the
+		// ordinary start of every hls-pull channel, not a fault: INFO, and every
+		// other rejection WARN (the user's N7 on #1248).
+		level := slog.LevelWarn
+		if rejection.Reason == ReasonAwaitingFirstRead {
+			level = slog.LevelInfo
+		}
+		h.logger.Log(ctx, level, "channel not admitted",
 			"channel", id, "reason", rejection.Reason, "detail", rejection.Detail)
 		return
 	}

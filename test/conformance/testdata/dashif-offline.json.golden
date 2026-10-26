@@ -90,6 +90,53 @@
           "result": "PASS"
         }
       ],
+      "document": "internal/dash/testdata/TestAPDTTimelineWithADelayIsAGolden/timeline.mpd.golden",
+      "sha256": "08df2d7c8033a65673460e6a39a37e3f2980bf8a9f6232af9990647bfad50bdc",
+      "verdict": "PASS"
+    },
+    {
+      "checks": [
+        {
+          "kind": "verdict",
+          "path": "$",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.BeforeMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.LiveMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "state",
+          "path": "$.Schematron.MPD.test[0]",
+          "result": "PASS"
+        }
+      ],
       "document": "internal/dash/testdata/TestAReconfigurationAppendsAPeriodRatherThanReplacingOne/manifest.mpd.golden",
       "sha256": "643d31cb0e7a34ca7cf7c932f181a295e5e57732de8097e405b135ac3383c514",
       "verdict": "PASS"
