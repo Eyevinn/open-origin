@@ -36,6 +36,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/preview"
+	"github.com/Eyevinn/fluxpackr/internal/schedule"
 	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/timeline"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
@@ -230,6 +231,10 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// Each hls-program-date-time channel's clock, which the origin reads its
 	// SegmentTimeline document's presentation delay from (#1357).
 	frontiers := channel.NewFrontiers()
+	// Each channel's planned schedule, built here because two things read one:
+	// the Programme producer appends from it, and /api/streams and the age gauge
+	// serve now/next and its last good read from it, on the clock above (#1294).
+	schedules := schedule.NewSchedules(logger)
 
 	// MON-4's preview: one table of IDR cells written by the channels and read by
 	// the control listener, and one decoder over it. Both are node-scoped and both
@@ -240,7 +245,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	previewer := newPreviewer(previews, clock, cfg.Preview)
 	metrics.RegisterPreview(previewer)
 
-	forget, release := channelForgets(segments, slates, health, previews, previewer, frontiers)
+	forget, release := channelForgets(segments, slates, health, previews, previewer, frontiers, schedules)
 	channels := hub.New(hub.Options{
 		Config: cfg,
 		Clock:  clock,
@@ -252,6 +257,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 			Logger:    logger,
 			Slates:    slates,
 			Frontiers: frontiers,
+			Schedules: schedules,
 			Preview:   previews,
 			// The same decoder, and so the same permit: a thumbnail tile and a
 			// /preview.jpg never decode at once (MON-4, #481).
@@ -268,6 +274,9 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 			// The origin's own lookup, so a thumbnail stage floors a jump at
 			// the window the image playlists list across (#1142).
 			LiveWindow: channelWindow(configs),
+			// Read by the channel's schedule poll loop, so a schedule edit
+			// applies with no restart (#1423).
+			LiveSchedule: channelSchedule(configs),
 		}),
 		// Beside the stages and from the same package, so what /api/streams
 		// says a channel is ingesting is what that channel's own sources say
@@ -295,6 +304,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// says about how full this node is, is what admission used to refuse the
 	// last channel it refused.
 	metrics.RegisterNode(channels, configs)
+	metrics.RegisterSchedules(channels, configs, schedules, clock)
 
 	// ADR-0011's writable document, resolved here because the precedence chain is
 	// this function's to know. A node with no writable source is an ordinary
@@ -370,6 +380,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		Health:          health,
 		Preview:         previewer,
 		Events:          events,
+		Schedules:       schedules,
 		Readiness:       readiness,
 		Metrics:         metrics,
 		Clock:           clock,
@@ -3072,6 +3083,18 @@ func channelPeriodPolicy(configs *config.Store) func(api.ChannelID) string {
 	}
 }
 
+// channelSchedule resolves a channel's schedule from the live snapshot, read by
+// its poll loop once per poll: schedule is a live field too (config.LiveFields).
+// A channel the snapshot no longer declares is not found, rather than on the
+// hourly default, since a reapply removing it is stopping it.
+func channelSchedule(configs *config.Store) func(api.ChannelID) (*config.Schedule, bool) {
+	return func(id api.ChannelID) (*config.Schedule, bool) {
+		cfg, _ := configs.Current()
+		channel, ok := cfg.Channels[id]
+		return channel.Schedule, ok
+	}
+}
+
 // removedSweepCadence is how often the node clock sweeps a removed channel's
 // namespaces. It is the store's 10 s partition floor, so a release lands at most
 // one partition after the window has passed the channel's last segment.
@@ -3084,7 +3107,8 @@ const removedSweepCadence = 10 * time.Second
 // health store and the preview table with its pipeline, so readiness, the
 // scrape and /api/streams stop reading a channel that is not there (#572); the
 // store marks it for release one window later (#568); and its slate generator
-// goes (#785). views are the health store, the preview cells and the decoder.
+// goes (#785). views are the health store, the preview cells, the decoder, the
+// hls-program-date-time frontiers (#1357) and the channel schedules (#1294).
 //
 // release is for a channel that failed or stopped and stays configured: it
 // keeps its health series, preview and slate, which say why and are rebuilt by

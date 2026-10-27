@@ -33,9 +33,13 @@ import (
 // prints a bare "not reproduced" success, and it runs only through
 // `make live-diagnose`, never under default `make live`.
 
+// waitForLiveBound is how long waitForLive waits for LIVE. The programme lane
+// places its fixture's boundary from it (programme_live_test.go).
+const waitForLiveBound = 30 * time.Second
+
 func waitForLive(t *testing.T, h *Harness, tracks ...string) {
 	t.Helper()
-	h.WaitFor(30*time.Second, "LIVE channel and declared track metrics", func() (bool, string, error) {
+	h.WaitFor(waitForLiveBound, "LIVE channel and declared track metrics", func() (bool, string, error) {
 		body, err := h.metrics()
 		text := string(body)
 		if err != nil {

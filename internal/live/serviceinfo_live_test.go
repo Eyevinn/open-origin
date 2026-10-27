@@ -11,7 +11,9 @@ import (
 	"time"
 )
 
-// MON-5 end to end: a real stream's service information reaching /api/streams.
+// MON-5 end to end: a real stream's service information reaching /api/streams,
+// and the channel's planned schedule, not the stream's EIT, as its now/next
+// (MON-5 as amended for epic #1291, #1294).
 //
 // **What is real here and what is not.** The SDT is real. ffmpeg's mpegts muxer
 // emits one every half second with no persuading — that is where "Service01" and
@@ -23,6 +25,8 @@ import (
 // still an end-to-end assertion — the section is reassembled by the running
 // node's demux from real transport packets off a real socket, not handed to a
 // parser — but the bytes were written by this file, and a reader should know it.
+// It is injected so that it can be ignored: the channel declares no schedule, so
+// its now/next is the hourly default's, whatever the EIT says.
 //
 // The five-second bound is the acceptance criterion's. It is generous against
 // the tables' own cadence — ffmpeg repeats an SDT every 500 ms and the injector
@@ -77,14 +81,28 @@ func TestServiceAndProgrammeReachTheStreamsAPI(t *testing.T) {
 		t.Error("a stream repeating its SDT twice a second is reported stale")
 	}
 
-	if seen.Programme.Now.Title != injectedNowTitle {
-		t.Errorf("now is %q, want %q", seen.Programme.Now.Title, injectedNowTitle)
+	// The hourly default's now/next, read off the block's own instants so an
+	// hour boundary between two reads cannot fail it: now is the UTC hour
+	// observed_at falls in, titled "ladder HH:00", and next is the hour after.
+	observed, err := time.Parse(time.RFC3339, seen.Programme.ObservedAt)
+	if err != nil {
+		t.Fatalf("observed_at %q: %v", seen.Programme.ObservedAt, err)
 	}
-	if seen.Programme.Next.Title != injectedNextTitle {
-		t.Errorf("next is %q, want %q", seen.Programme.Next.Title, injectedNextTitle)
+	hour := observed.UTC().Truncate(time.Hour)
+	for _, c := range []struct {
+		name  string
+		entry *programmeReadout
+		from  time.Time
+	}{{"now", seen.Programme.Now, hour}, {"next", seen.Programme.Next, hour.Add(time.Hour)}} {
+		want := fmt.Sprintf("ladder %02d:00", c.from.Hour())
+		if c.entry.Title != want || c.entry.Start != c.from.Format(time.RFC3339) {
+			t.Errorf("%s is %q from %s, want the hourly default's %q from %s (the EIT says %q, %q)",
+				c.name, c.entry.Title, c.entry.Start, want, c.from.Format(time.RFC3339),
+				injectedNowTitle, injectedNextTitle)
+		}
 	}
 	if seen.Programme.Stale {
-		t.Error("a stream repeating its EIT every second is reported stale")
+		t.Error("the hourly default is reported stale")
 	}
 
 	// MON-12 on the running node rather than on a handler in a test: the same
@@ -98,6 +116,10 @@ func TestServiceAndProgrammeReachTheStreamsAPI(t *testing.T) {
 		if strings.Contains(string(metrics), text) {
 			t.Errorf("%q reached /metrics; free text off the network is body content only", text)
 		}
+	}
+	// The hourly default reads nothing and is never old (#1294).
+	if age := `fluxpackr_schedule_age_seconds{channel="ladder"} 0`; !strings.Contains(string(metrics), age) {
+		t.Errorf("/metrics does not carry %s", age)
 	}
 }
 
@@ -126,10 +148,16 @@ type channelReadout struct {
 		Stale     bool   `json:"stale"`
 	} `json:"service"`
 	Programme *struct {
-		Now   *struct{ Title string } `json:"now"`
-		Next  *struct{ Title string } `json:"next"`
-		Stale bool                    `json:"stale"`
+		Now        *programmeReadout `json:"now"`
+		Next       *programmeReadout `json:"next"`
+		ObservedAt string            `json:"observed_at"`
+		Stale      bool              `json:"stale"`
 	} `json:"programme"`
+}
+
+type programmeReadout struct {
+	Title string `json:"title"`
+	Start string `json:"start"`
 }
 
 func streamsChannel(h *Harness, id string) (channelReadout, string, error) {

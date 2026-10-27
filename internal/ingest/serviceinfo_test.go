@@ -9,8 +9,10 @@ import (
 
 // The branch's half of DEMUX-6: what it forwards off a demux session, and how
 // often. The session is stubbed rather than fed a transport stream — what the
-// SDT and EIT bytes decode to is internal/demux/psi's question, asked there, and
-// what this asks is the one thing only this layer can get wrong.
+// SDT bytes decode to is internal/demux/psi's question, asked there, and what
+// this asks is the one thing only this layer can get wrong. The EIT the demux
+// also decodes is not read here: a channel's now/next is its schedule's
+// (internal/schedule, MON-5 as amended for epic #1291).
 
 func TestServiceInformationIsForwardedOncePerSectionAndNotOncePerDatagram(t *testing.T) {
 	recorder := &recordingReporter{}
@@ -19,10 +21,6 @@ func TestServiceInformationIsForwardedOncePerSectionAndNotOncePerDatagram(t *tes
 	first := time.Date(2026, time.September, 3, 12, 0, 0, 0, time.UTC)
 	source := &stubbedSession{
 		service: demux.ServiceInfo{ID: 1, Name: "Kanal Ett", Provider: "Eyevinn", At: first},
-		programmes: []demux.ProgrammeInfo{
-			{Title: "Nyheterna", Start: first.Add(-30 * time.Minute), Duration: time.Hour, At: first},
-			{Following: true, Title: "Vädret", At: first},
-		},
 	}
 
 	// A datagram carries seven transport packets and a branch reads thousands a
@@ -36,10 +34,6 @@ func TestServiceInformationIsForwardedOncePerSectionAndNotOncePerDatagram(t *tes
 
 	if recorder.services != 1 {
 		t.Errorf("100 passes over one SDT forwarded %d service reports, want 1", recorder.services)
-	}
-	if recorder.programmes != 2 {
-		t.Errorf("100 passes over one present/following pair forwarded %d reports, want 2",
-			recorder.programmes)
 	}
 	if recorder.service.Name != "Kanal Ett" || recorder.service.Provider != "Eyevinn" ||
 		recorder.service.ID != 1 || !recorder.service.At.Equal(first) {
@@ -73,20 +67,16 @@ func TestASessionThatHasHeardNothingForwardsNothing(t *testing.T) {
 
 	b.reportServiceInformation(&stubbedSession{})
 
-	if recorder.services != 0 || recorder.programmes != 0 {
-		t.Errorf("a session that has heard nothing forwarded %d service and %d programme reports",
-			recorder.services, recorder.programmes)
+	if recorder.services != 0 {
+		t.Errorf("a session that has heard nothing forwarded %d service reports", recorder.services)
 	}
 }
 
 type stubbedSession struct {
-	service    demux.ServiceInfo
-	known      bool
-	programmes []demux.ProgrammeInfo
+	service demux.ServiceInfo
+	known   bool
 }
 
 func (s *stubbedSession) ServiceInfo() (demux.ServiceInfo, bool) {
 	return s.service, s.known || !s.service.At.IsZero()
 }
-
-func (s *stubbedSession) Programmes() []demux.ProgrammeInfo { return s.programmes }

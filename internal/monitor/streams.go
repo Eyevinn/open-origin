@@ -10,6 +10,7 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/fluxpackr/internal/schedule"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -134,8 +135,9 @@ type channelState struct {
 	// and only one of them is an operator's problem.
 	Service *serviceBlock `json:"service,omitempty"`
 
-	// Programme is the EIT present/following readout, absent until an EIT has
-	// been read, for the same reason.
+	// Programme is now/next from the channel's planned schedule (MON-5, #1294),
+	// whatever its inputs carry. It is absent for an XMLTV schedule not yet read
+	// good, for the same reason.
 	Programme *programmeBlock `json:"programme,omitempty"`
 
 	ConfigHash string `json:"config_hash"`
@@ -279,12 +281,18 @@ type serviceBlock struct {
 	Stale bool `json:"stale"`
 }
 
-// programmeBlock is the EIT present/following readout.
+// programmeBlock is now/next from the channel's planned schedule.
 //
 // Both entries are omitted individually, which is what lets this block say the
-// one thing a schedule readout must be able to say: an EIT arrived, and nothing
-// it announced is on air now. A block with an ObservedAt and no Now is that
-// sentence; a channel that has never carried an EIT has no block at all.
+// one thing a schedule readout must be able to say: the schedule was read, and
+// it has nothing on air now — past an XMLTV file's last entry, both are. A block
+// with an ObservedAt and no Now is that sentence.
+//
+// ObservedAt is the schedule's last good read: for an XMLTV file, when a rewrite
+// of it was last read and parsed; for the hourly default, which reads nothing,
+// the snapshot's own instant. Stale says the read is older than twice the
+// file's refresh (decision, user, 2026-10-22, #1294); the hourly default is
+// never stale.
 type programmeBlock struct {
 	Now  *programmeEntry `json:"now,omitempty"`
 	Next *programmeEntry `json:"next,omitempty"`
@@ -293,28 +301,25 @@ type programmeBlock struct {
 	Stale      bool   `json:"stale"`
 }
 
-// programmeEntry is one event. Start and DurationMS are absent when the
-// multiplex did not state them — an event whose name is good and whose clock is
-// nonsense is still the answer to "what is on" (psi.Event), and a zero duration
-// rendered as a duration would be a programme of no length.
+// programmeEntry is one Programme: its title, start and length. A schedule
+// entry states all three.
 type programmeEntry struct {
 	Title      string `json:"title,omitempty"`
 	Start      string `json:"start,omitempty"`
 	DurationMS int64  `json:"duration_ms,omitempty"`
 }
 
-// serviceStaleAfter is how long a service or programme readout stands before it
-// is served with a stale flag.
+// serviceStaleAfter is how long a service readout stands before it is served
+// with a stale flag.
 //
 // It is a stated bound rather than a knob, for the reason the demux limits are
 // (internal/channel/stages.go): a bound an operator can raise is a bound an
 // operator can turn off, and this one exists to stop a dead stream's name
 // standing on a screen as current. The value is derived rather than picked. ETSI
-// TR 101 211 puts the maximum repetition interval of an SDT actual and an EIT
-// present/following actual at two seconds, so thirty is fifteen consecutive
-// repetitions missed — far past any jitter or single lost datagram, and well
-// inside the time an operator would take to notice the stream had changed under
-// them.
+// TR 101 211 puts the maximum repetition interval of an SDT actual at two
+// seconds, so thirty is fifteen consecutive repetitions missed — far past any
+// jitter or single lost datagram, and well inside the time an operator would
+// take to notice the stream had changed under them.
 const serviceStaleAfter = 30 * time.Second
 
 // rateStaleAfter is how long an input's arrival reading stands before it is
@@ -368,8 +373,9 @@ func (h *controlHandler) snapshot() streamsResponse {
 		Channels: make([]channelState, 0, len(states)),
 	}
 	for _, state := range states {
-		response.Channels = append(response.Channels,
-			renderChannel(state, contentOf(content, state.ID), cfg.Readiness))
+		channel := renderChannel(state, contentOf(content, state.ID), cfg.Readiness)
+		channel.Programme = renderProgramme(h.schedules, cfg, state.ID, at)
+		response.Channels = append(response.Channels, channel)
 	}
 	return response
 }
@@ -408,7 +414,6 @@ func renderChannel(state hub.State, content ContentHealth, policy config.Readine
 	rendered.Tracks = renderTracks(content)
 	rendered.Inputs = renderInputs(state, content)
 	rendered.Service = renderService(content)
-	rendered.Programme = renderProgramme(content)
 	return rendered
 }
 
@@ -527,81 +532,54 @@ func renderService(content ContentHealth) *serviceBlock {
 	}
 }
 
-// renderProgramme is the EIT present/following readout, rolled over onto the
-// snapshot's instant.
-func renderProgramme(content ContentHealth) *programmeBlock {
-	if content.Present == nil && content.Following == nil {
+// renderProgramme is the channel's planned schedule asked at the snapshot's
+// instant, or nil for a channel the configuration does not declare or whose
+// XMLTV file has not been read good yet.
+func renderProgramme(
+	schedules *schedule.Schedules, cfg *config.Config, id api.ChannelID, at time.Time,
+) *programmeBlock {
+	plan, source, observed, read := observedSchedule(schedules, cfg, id, at)
+	if !read {
 		return nil
 	}
-	now, next := rollOver(content.Present, content.Following, content.At)
-	observed := lastSpoken(content.Present, content.Following)
-
+	now, next := plan.NowNext(at)
 	return &programmeBlock{
-		Now:        renderEvent(now),
-		Next:       renderEvent(next),
+		Now:        renderEntry(now),
+		Next:       renderEntry(next),
 		ObservedAt: observed.UTC().Format(time.RFC3339),
-		Stale:      goneStale(observed, content.At),
+		// Stale past twice the file's refresh; the hourly default is never stale (decision, user, 2026-10-22, #1294).
+		Stale: source != nil && at.Sub(observed) > 2*source.XMLTV.Refresh.Duration(),
 	}
 }
 
-// rollOver is the rule that keeps a readout from claiming a finished programme
-// is on air.
-//
-// An EIT present/following table is a statement about the moment it was sent,
-// and a stream that stops repeating it — or repeats it unchanged through a
-// junction — leaves a "now" that has ended behind. Serving it anyway is the
-// failure this exists to prevent: an operator reading "now: Nyheterna" twenty
-// minutes after Nyheterna finished has been told something false by a surface
-// that had everything it needed to know better.
-//
-// So a finished present event is retired, and the following one takes its place
-// if its own window has opened. What is deliberately not done is to invent a
-// window: an event the multiplex gave no start for cannot be shown to have begun
-// and is never promoted, and one it gave no duration for never ends. Both are
-// the "did not state" that psi.Event is careful to keep distinct from zero.
-func rollOver(
-	present, following *ProgrammeReading, at time.Time,
-) (now, next *ProgrammeReading) {
-	now, next = present, following
-
-	if next != nil && next.Ended(at) {
-		next = nil
+// observedSchedule is channel id's planned schedule as cfg declares it, the
+// source cfg names for it, and when it was last read good as of at. read is
+// false for a channel cfg does not declare or whose XMLTV file has not been read
+// good yet. The monitor's two readers, /api/streams and the schedule age
+// metric, both ask through it.
+func observedSchedule(
+	schedules *schedule.Schedules, cfg *config.Config, id api.ChannelID, at time.Time,
+) (plan *schedule.Schedule, source *config.Schedule, observed time.Time, read bool) {
+	declared, known := cfg.Channels[id]
+	if !known {
+		return nil, nil, time.Time{}, false
 	}
-	if now != nil && !now.Ended(at) {
-		return now, next
-	}
-
-	now = nil
-	if next != nil && next.Started(at) {
-		now, next = next, nil
-	}
-	return now, next
+	plan = schedules.Lookup(id, declared.Schedule)
+	observed, read = plan.Observed(at)
+	return plan, declared.Schedule, observed, read
 }
 
-// renderEvent is one entry, or nil when there is nothing to say. A reading with
-// neither a title nor a start is a slot the multiplex emptied: the withdrawal is
-// carried as the block's instant moving, not as an entry with nothing in it.
-func renderEvent(p *ProgrammeReading) *programmeEntry {
-	if p == nil || (p.Title == "" && p.Start.IsZero()) {
+// renderEntry is one Programme, or nil when there is none. The title is a
+// file's free text, so it is bounded and stripped like a service name.
+func renderEntry(p *api.ProgrammeEntry) *programmeEntry {
+	if p == nil {
 		return nil
 	}
-	entry := &programmeEntry{Title: p.Title, DurationMS: p.Duration.Milliseconds()}
-	if !p.Start.IsZero() {
-		entry.Start = p.Start.UTC().Format(time.RFC3339)
+	return &programmeEntry{
+		Title:      sanitise(p.Title),
+		Start:      p.From.UTC().Format(time.RFC3339),
+		DurationMS: p.To.Sub(p.From).Milliseconds(),
 	}
-	return entry
-}
-
-// lastSpoken is the later of two observation instants — when the multiplex last
-// said anything about this service's schedule.
-func lastSpoken(present, following *ProgrammeReading) time.Time {
-	var latest time.Time
-	for _, reading := range []*ProgrammeReading{present, following} {
-		if reading != nil && reading.At.After(latest) {
-			latest = reading.At
-		}
-	}
-	return latest
 }
 
 // goneStale reports whether an observation has gone unrefreshed past the bound,

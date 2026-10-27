@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/bits"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
@@ -131,6 +133,26 @@ type WriterOptions struct {
 	// then DEGRADED at the same instant would record a transition that never
 	// happened.
 	State api.ChannelState
+
+	// Schedule is the channel's planned schedule (DEMUX-12). The writer appends
+	// the Programme on air when it opens and after each segment it completes, so
+	// a row lands within one segment of its From (#1293). Nil appends none.
+	Schedule Schedule
+
+	// Programmes are the Programmes the channel's log already holds a row for,
+	// which the writer does not append again: a generation opening inside a
+	// Programme the log has recorded (a Configuration change, a channel restart,
+	// a new term) adds no second row for it.
+	Programmes []api.ProgrammeID
+
+	// Logger is the channel's logger, which a Programme row the writer fails to
+	// append after a segment is logged on. Nil discards.
+	Logger *slog.Logger
+}
+
+// Schedule is the slice of internal/schedule's Schedule the writer reads.
+type Schedule interface {
+	NowNext(at time.Time) (now, next *api.ProgrammeEntry)
 }
 
 // Resumption is the window a resumed Configuration inherited from the run
@@ -196,8 +218,15 @@ type Writer struct {
 	checkpoints api.Timeline
 	resolved    bool
 	scope       api.WriteScope
+	schedule    Schedule
+	log         *slog.Logger // nil discards
+
+	// staleWarned and appendWarned say a failed Programme append of each kind
+	// has been logged: one by a superseded term, and any other.
+	staleWarned, appendWarned atomic.Bool
 
 	mu       sync.Mutex
+	recorded map[api.ProgrammeID]bool // the Programmes the log holds a row for
 	interval api.IntervalID
 	inits    map[api.TrackID]api.InitRef
 	opened   time.Time
@@ -330,6 +359,12 @@ func NewWriter(ctx context.Context, o WriterOptions) (*Writer, error) {
 		interval:    max(firstInterval, o.Interval),
 		inits:       make(map[api.TrackID]api.InitRef, len(o.Inits)),
 		measured:    make(map[api.TrackID]*trackBitrate, len(o.Inits)),
+		schedule:    o.Schedule,
+		log:         o.Logger,
+		recorded:    make(map[api.ProgrammeID]bool, len(o.Programmes)),
+	}
+	for _, id := range o.Programmes {
+		w.recorded[id] = true
 	}
 
 	if err := w.open(o); err != nil {
@@ -405,7 +440,10 @@ func (w *Writer) open(o WriterOptions) error {
 			Changed:   at,
 		},
 	}
-	return w.record(append(opening, w.adoptedHoles(o, at)...)...)
+	if err := w.record(append(opening, w.adoptedHoles(o, at)...)...); err != nil {
+		return err
+	}
+	return w.recordProgramme(w.onAir(at))
 }
 
 // seedPackaged states, for every track, that this Configuration has produced
@@ -731,6 +769,51 @@ func (w *Writer) RecordPDT(event api.TimelineEvent) error {
 	return w.record(event)
 }
 
+// RecordProgramme appends the Programme on air now, unless the log already
+// holds a row for it (DEMUX-12, #1293). Only the Programme on air: one that
+// started and ended while the channel was not writing gets no row, since no
+// media covers it, and one not yet started is never appended ahead of its From
+// (decisions on #1291 and #1293). The row is stamped at its From, through this
+// generation's fenced appender, so a superseded term's append is refused with
+// api.ErrStaleTerm (HA-3).
+//
+// The schedule answers from its last good read and never reads its file here
+// or in open, whatever lock the caller holds: its file is read by its poll loop
+// alone, so no segment completion waits on a read (#1402).
+func (w *Writer) RecordProgramme() error {
+	now := w.onAir(w.clk.Now())
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.closed {
+		return nil
+	}
+	return w.recordProgramme(now)
+}
+
+// onAir is the Programme the schedule has on air at at, or nil.
+func (w *Writer) onAir(at time.Time) *api.ProgrammeEntry {
+	if w.schedule == nil {
+		return nil
+	}
+	now, _ := w.schedule.NowNext(at)
+	return now
+}
+
+// recordProgramme appends now unless it is nil or already recorded. The
+// caller must hold w.mu.
+func (w *Writer) recordProgramme(now *api.ProgrammeEntry) error {
+	if now == nil || w.recorded[now.ProgrammeID] {
+		return nil
+	}
+	if err := w.record(*now); err != nil {
+		return err
+	}
+	w.recorded[now.ProgrammeID] = true
+	return nil
+}
+
 // record appends events to the timeline in the caller's order.
 //
 // The caller must hold w.mu, so the appended order is the recorded order.
@@ -1006,5 +1089,27 @@ func (s *segmentWriter) Complete() error {
 	// bytes — the deadline backstop completing a position that never flushed — is
 	// no measurement at all, which observe() drops rather than counts as a zero.
 	s.writer.observeBitrate(s.track, s.bytes)
+	// The segment is stored whatever the schedule's row does, so a failed
+	// append fails nothing here: the Programme stays unrecorded and the next
+	// segment tries again, and a stale term surfaces on the next append that
+	// reports one. The failure is logged once per kind (#1422).
+	if err := s.writer.RecordProgramme(); err != nil {
+		s.writer.warnProgramme(err)
+	}
 	return nil
+}
+
+// warnProgramme logs a failed Programme append once per kind of failure for the
+// writer's life, a superseded term or any other: the append is tried again after
+// every segment, so a line per try would be one per segment (decision, user,
+// 2026-10-27, #1422).
+func (w *Writer) warnProgramme(err error) {
+	warned := &w.appendWarned
+	if errors.Is(err, api.ErrStaleTerm) {
+		warned = &w.staleWarned
+	}
+	if warned.CompareAndSwap(false, true) && w.log != nil {
+		w.log.Warn("a Programme row could not be appended to the timeline; it is tried again after each segment",
+			"error", err)
+	}
 }

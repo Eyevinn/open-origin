@@ -158,10 +158,10 @@ insertion.
 _Avoid_: "playlist channel", "loop" (a FAST channel is a scheduled timeline presented live, not a static list)
 
 **Programme**:
-An EPG entry — a titled time-range on the channel wall-clock, ingested from EIT or external XMLTV
-(DEMUX-12) and recorded as a timeline overlay. Programmes are the unit that recording rules target and
-that recordings are trimmed to. A semantic overlay like an Event; distinct from a Configuration or
-Interval (which are about media format, not schedule).
+An EPG entry — a titled time-range on the channel wall-clock, read from the channel's XMLTV file or
+a generated hourly schedule (DEMUX-12) and recorded as a timeline overlay when it starts. Programmes
+are the unit that recording rules target and that recordings are trimmed to. A semantic overlay like
+an Event; distinct from a Configuration or Interval (which are about media format, not schedule).
 _Avoid_: "show", "asset" (a Programme is a schedule entry, not the media)
 _Avoid_ above all the American spelling: "program" is MPEG's word for a multiplexed set of elementary
 streams — `program_number`, a single-program transport stream — and that sense keeps it, unanglicised,

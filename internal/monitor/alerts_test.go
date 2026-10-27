@@ -20,6 +20,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/preview"
+	"github.com/Eyevinn/fluxpackr/internal/schedule"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -268,6 +269,14 @@ func exportedFamilies(t *testing.T) []*dto.MetricFamily {
 	}
 	metrics.RegisterNode(states, config.NewStore(cfg))
 
+	// The schedule age (#1294) has a series only for a channel the
+	// configuration declares, so it is registered over one that declares ch-a.
+	declared, err := declaring(map[api.ChannelID]string{channel: ""})()
+	if err != nil {
+		t.Fatalf("loading a configuration declaring %s: %v", channel, err)
+	}
+	metrics.RegisterSchedules(states, config.NewStore(declared), schedule.NewSchedules(nil), clock)
+
 	// #193's host-slew gauge, registered here for the reason the node gauges
 	// are: a collector this helper does not build is a collector both directions
 	// of this file are blind to. It needs a clock of its own and two scrapes,
@@ -298,7 +307,7 @@ func exportedFamilies(t *testing.T) []*dto.MetricFamily {
 	// commit that adds it.
 	assertEveryCollectorIsRegistered(t, metrics,
 		"RegisterHealth", "RegisterPreview", "RegisterChannels",
-		"RegisterNode", "RegisterNodeClock", "RegisterTLS")
+		"RegisterNode", "RegisterNodeClock", "RegisterTLS", "RegisterSchedules")
 
 	// The two request families have no series until something is served, and a
 	// gathered registry only reports families that have children. One request

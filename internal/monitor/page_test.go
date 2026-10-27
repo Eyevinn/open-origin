@@ -183,7 +183,12 @@ func TestThePageListsAChannelThatWasRefusedAndOneThatNeverHeartbeat(t *testing.T
 // programme readouts, and the event history.
 func TestTheDetailPageRendersEverythingAChannelPublishes(t *testing.T) {
 	events := timeline.New()
-	handler, deps := control(t, config.Load, scripted{{
+	handler, deps := control(t, declaring(map[api.ChannelID]string{
+		// The programme readout is the channel's schedule's (#1294).
+		"ch-a": xmltvSchedule(t, "15m",
+			xmltvEntry{"Rapport", nodeNow.Add(-5 * time.Minute), nodeNow.Add(25 * time.Minute)},
+			xmltvEntry{"Sportnytt", nodeNow.Add(25 * time.Minute), nodeNow.Add(40 * time.Minute)}),
+	}), scripted{{
 		ID: "ch-a", Lifecycle: hub.LifecycleRunning, Restarts: 2, ConfigHash: "a12f9c04",
 		Since:         pageEpoch,
 		LastHeartbeat: pageEpoch.Add(time.Hour), HeartbeatAge: 412 * time.Millisecond,
@@ -234,8 +239,6 @@ func TestTheDetailPageRendersEverythingAChannelPublishes(t *testing.T) {
 	reporter.IngestRate("primary", 4_812_400, 1478, now.Add(-800*time.Millisecond))
 	reporter.IngestRate("backup", 0, 0, now.Add(-38*time.Second))
 	reporter.ServiceObserved(1010, "SVT1 HD", "Sveriges Television", now.Add(-1200*time.Millisecond))
-	reporter.ProgrammeObserved(false, "Rapport", now.Add(-5*time.Minute), 30*time.Minute, now.Add(-1200*time.Millisecond))
-	reporter.ProgrammeObserved(true, "Sportnytt", now.Add(25*time.Minute), 15*time.Minute, now.Add(-1200*time.Millisecond))
 
 	appendEvents(t, events, "ch-a",
 		api.ConfigurationOpened{ConfigID: 1, Tracks: []api.TrackID{"v1080", "v360", "a-en"},
@@ -315,14 +318,15 @@ func TestThePreviewsRefusalsAreExplainedRatherThanShownAsABrokenImage(t *testing
 func TestAServiceNameCarryingMarkupRendersInert(t *testing.T) {
 	const hostile = `<script>alert('pwned')</script>`
 
-	handler, deps := control(t, config.Load, scripted{
+	handler, deps := control(t, declaring(map[api.ChannelID]string{
+		"ch-a": xmltvSchedule(t, "15m",
+			xmltvEntry{`</td><script>fetch('/api/config')</script>`, nodeNow, nodeNow.Add(time.Hour)}),
+	}), scripted{
 		{ID: "ch-a", Lifecycle: hub.LifecycleRunning, ConfigHash: "a12f9c04", Since: pageEpoch},
 	})
 	reporter := deps.Health.Channel("ch-a")
 	reporter.State(ChannelLive)
 	reporter.ServiceObserved(1010, hostile, `"><img src=x onerror=alert(1)>`, deps.Clock.Now())
-	reporter.ProgrammeObserved(false, `</td><script>fetch('/api/config')</script>`,
-		deps.Clock.Now(), time.Hour, deps.Clock.Now())
 
 	body := do(t, handler, http.MethodGet, "/?channel=ch-a", nil).Body.String()
 
@@ -397,7 +401,7 @@ func TestTheDetailOfARefusedChannelCarriesItsReason(t *testing.T) {
 		"not metered",
 		"No Configuration has opened on this channel",
 		"No SDT has been read",
-		"No EIT has been read",
+		"This channel's schedule has not been read yet",
 		"Nothing has happened on this channel",
 	} {
 		if !strings.Contains(body, want) {

@@ -139,6 +139,11 @@ channels: {
 			}
 			gopPolicy: "splice"
 		}
+		schedule: xmltv: {
+			file:    "/var/lib/fluxpackr/epg/ch-a.xml"
+			channel: "ch-a.example.com"
+			refresh: "5m"
+		}
 	}
 }
 `

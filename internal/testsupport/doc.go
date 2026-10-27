@@ -6,7 +6,7 @@
 // nothing from this module, so nothing it holds can ever close that cycle from
 // underneath.
 //
-// It owns three things, and the second arrived because the first's reason is
+// It owns four things, and the second arrived because the first's reason is
 // general. Wiring (#205) is the completeness guard over a package's own
 // composition root — every field of every option struct it assembles — written
 // for cmd/fluxpackr by #188 and moved here when internal/channel needed the
@@ -36,6 +36,11 @@
 // counts what it read of a retired Configuration's tail (#721), so a caller can
 // fail a run that never reached the case rather than pass one that checked less
 // (#816).
+//
+// The fourth is the wait for a schedule poll loop's first read (firstread.go,
+// #1434), which internal/channel, internal/monitor and internal/output each held
+// a copy of. It names the schedule by its Observed method, so it too imports
+// nothing from this module.
 //
 // Governed by: OPS-3, NFR-13, NFR-7; the M1 test-improvements proposal
 // (28-proposal-test-improvements.md, Phase 9.1). OPS-3 is the soak gate this

@@ -53,7 +53,7 @@
 <section class="service">
   <h2>service and programme</h2>
   <p class="empty">No SDT has been read on this channel's inputs.</p>
-  <p class="empty">No EIT has been read on this channel's inputs.</p>
+  <p class="empty">This channel's schedule has not been read yet.</p>
 </section>
 
 <section class="history">

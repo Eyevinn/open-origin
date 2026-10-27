@@ -537,13 +537,12 @@ type branch struct {
 	// counts each stream once.
 	reportedUnsupported int
 
-	// reportedService and reportedProgrammes are the instants of the last
-	// service-information facts forwarded, so a table repeating every two
-	// seconds is forwarded once per section rather than once per datagram. The
-	// instant is the comparison and not the content: an unchanged SDT
-	// re-announced is exactly the freshness evidence a staleness rule reads.
-	reportedService    time.Time
-	reportedProgrammes [2]time.Time
+	// reportedService is the instant of the last SDT forwarded, so a table
+	// repeating every two seconds is forwarded once per section rather than once
+	// per datagram. The instant is the comparison and not the content: an
+	// unchanged SDT re-announced is exactly the freshness evidence a staleness
+	// rule reads.
+	reportedService time.Time
 }
 
 func newBranch(o CompositeOptions, input InputSpec, log *slog.Logger, open dial) *branch {
@@ -1002,9 +1001,12 @@ func (b *branch) reportUnsupportedCodecs(source unsupportedCodecCounter) {
 // reason Reporter is declared in this package: it is the documentation of what a
 // branch reads off a session, and it is what lets the test drive one without a
 // transport stream.
+//
+// The demux's EIT present/following readout (Session.Programmes) is not read:
+// a channel's now/next comes from its planned schedule (internal/schedule,
+// MON-5 as amended for epic #1291).
 type serviceInformationSource interface {
 	ServiceInfo() (demux.ServiceInfo, bool)
-	Programmes() []demux.ProgrammeInfo
 }
 
 // reportServiceInformation forwards what the multiplex last published about this
@@ -1019,18 +1021,6 @@ func (b *branch) reportServiceInformation(source serviceInformationSource) {
 	if service, known := source.ServiceInfo(); known && service.At.After(b.reportedService) {
 		b.reportedService = service.At
 		b.report.ServiceObserved(service.ID, service.Name, service.Provider, service.At)
-	}
-	for _, programme := range source.Programmes() {
-		slot := 0
-		if programme.Following {
-			slot = 1
-		}
-		if !programme.At.After(b.reportedProgrammes[slot]) {
-			continue
-		}
-		b.reportedProgrammes[slot] = programme.At
-		b.report.ProgrammeObserved(
-			programme.Following, programme.Title, programme.Start, programme.Duration, programme.At)
 	}
 }
 

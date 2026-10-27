@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"context"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/packager"
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/preview"
+	"github.com/Eyevinn/fluxpackr/internal/schedule"
 	"github.com/Eyevinn/fluxpackr/internal/slate"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -99,6 +101,11 @@ type Options struct {
 	// from (#1357). Nil records none.
 	Frontiers *Frontiers
 
+	// Schedules is the node's table of channel schedules, which /api/streams
+	// reads now/next and the schedule's age from (#1294). Nil builds each
+	// channel's schedule anew on every build.
+	Schedules *schedule.Schedules
+
 	// Preview is the node's table of MON-4 IDR cells. Nil taps nothing, which is
 	// what every test that is not about the preview wants and what a node with
 	// the feature switched off runs as; the composition root hands over the same
@@ -120,6 +127,14 @@ type Options struct {
 	// read by its thumbnail stage each time it floors a jump
 	// (SinkOptions.LiveWindow). Nil floors at the window it was built with.
 	LiveWindow func(api.ChannelID) time.Duration
+
+	// LiveSchedule resolves a channel's schedule from the live configuration,
+	// read by its poll loop once per schedule.PollInterval, so an edit to it
+	// applies with no restart (config.LiveFields, #1423). A channel it does not
+	// find keeps its schedule: a reapply that removed it is stopping it, and a
+	// schedule installed now would outlive the table's Forget. Nil keeps the
+	// schedule the channel was built with.
+	LiveSchedule func(api.ChannelID) (*config.Schedule, bool)
 }
 
 // Slates is the node's table of channel slate generators: the one place a
@@ -379,6 +394,12 @@ func Stages(o Options) hub.Stages {
 			thumbnails = o.Thumbnails
 		}
 
+		// The channel's schedule, whose file only its poll loop reads: the sink asks
+		// it what is on air at every segment completion and is never the one left
+		// waiting on a slow or hung read (#1402). It follows the live
+		// configuration's source, which an edit moves with no restart (#1423).
+		plan := o.Schedules.Follow(stage.ID, stage.Config.Schedule)
+
 		sink := NewSink(SinkOptions{
 			Channel:           stage.ID,
 			Store:             o.Store,
@@ -410,6 +431,7 @@ func Stages(o Options) hub.Stages {
 			Resumed:           resumptions.Resumed,
 			PDT:               pdt,
 			Frontier:          frontier,
+			Schedule:          plan,
 		})
 		if report != nil {
 			// What the pipeline discards from the sink's input once the sink
@@ -419,7 +441,16 @@ func Stages(o Options) hub.Stages {
 				report.DroppedOn(monitor.EdgeSink, unit.TrackID, 1)
 			})
 		}
-		return source, sink.Drain
+		// The poll loop runs while the sink does and stops with it, at a stop, a
+		// restart or the node's shutdown. It is not waited for: a read that
+		// hangs must not hold the channel's stop.
+		drain := func(ctx context.Context, in <-chan api.MediaUnit, events <-chan api.SourceEvent) error {
+			polling, stop := context.WithCancel(ctx)
+			defer stop()
+			go plan.Run(polling, stage.Clock, o.LiveSchedule)
+			return sink.Drain(ctx, in, events)
+		}
+		return source, drain
 	}
 }
 

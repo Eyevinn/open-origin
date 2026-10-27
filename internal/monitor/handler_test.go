@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,7 +17,9 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/fluxpackr/internal/schedule"
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -387,7 +390,39 @@ func controlWith(
 	for _, adjust := range tune {
 		adjust(&options)
 	}
+	if options.Schedules == nil {
+		options.Schedules = schedule.NewSchedules(nil)
+	}
+	pollSchedules(t, cfg, channels, options.Schedules, deps.Clock)
 	return NewControlHandler(options), deps
+}
+
+// pollSchedules runs the XMLTV schedule's poll loop of each channel that has
+// run, on clock until the test ends, as its stage would, and waits for the
+// first read of each file that exists: the handler reads only what a poll loop
+// read (#1402). A rejected channel, and an admitted one whose stages never
+// started, has no poll loop, as on a node.
+func pollSchedules(
+	t *testing.T, cfg *config.Config, channels scripted, schedules *schedule.Schedules, clock *timing.ScriptedClock,
+) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	for _, state := range channels {
+		id := state.ID
+		declared, known := cfg.Channels[id]
+		if !known || declared.Schedule == nil ||
+			state.Lifecycle == hub.LifecycleRejected || state.Lifecycle == hub.LifecycleAdmitted {
+			continue
+		}
+		plan := schedules.For(id, declared.Schedule)
+		go plan.Run(ctx, clock)
+		if _, err := os.Stat(declared.Schedule.XMLTV.File); err != nil {
+			continue
+		}
+		testsupport.AwaitFirstRead(t, clock, fmt.Sprintf("channel %s's schedule file %s", id, declared.Schedule.XMLTV.File),
+			func() *schedule.Schedule { return plan })
+	}
 }
 
 // noWritableDocument is why the fixtures have no document to write: the same

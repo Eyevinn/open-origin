@@ -96,6 +96,9 @@ func TestTheConfigHashCoversEveryField(t *testing.T) {
 			// only struct in ChannelConfig, so the type is named rather than
 			// walked; a second one would fail here and be added beside it.
 			distinct.Set(reflect.ValueOf(distinctFiller()))
+		case reflect.Pointer:
+			// Schedule is the only pointer, named for Filler's reason.
+			distinct.Set(reflect.ValueOf(distinctSchedule()))
 		default:
 			t.Fatalf("ChannelConfig.%s is a %s, which this test does not know how to vary;\n"+
 				"teach it, then confirm Hash folds the field in", field.Name, field.Type)
@@ -145,6 +148,8 @@ func TestRestartHashCoversEveryFieldButTheLiveOnes(t *testing.T) {
 			distinct.Set(reflect.ValueOf(map[string]Input{"hi": distinctInput()}))
 		case reflect.Struct:
 			distinct.Set(reflect.ValueOf(distinctFiller()))
+		case reflect.Pointer:
+			distinct.Set(reflect.ValueOf(distinctSchedule()))
 		default:
 			t.Fatalf("ChannelConfig.%s is a %s, which this test does not know how to vary;\n"+
 				"teach it, then confirm RestartHash's treatment of the field is deliberate",
@@ -502,5 +507,122 @@ func TestPeriodPolicyIsAVocabularyTheEffectiveDocumentShows(t *testing.T) {
 
 	if !slices.Contains(LiveFields(), "periodPolicy") {
 		t.Errorf("LiveFields() = %v: periodPolicy applies from the next Interval with no restart", LiveFields())
+	}
+}
+
+// distinctSchedule is a #Schedule with every leaf set, so a leaf the hash
+// leaves out is one TestTheConfigHashCoversEveryScheduleLeaf can see.
+func distinctSchedule() *Schedule {
+	return &Schedule{XMLTV: XMLTVSchedule{
+		File:    "/var/lib/fluxpackr/epg/svt1.xml",
+		Channel: "svt1.svt.se",
+		Refresh: Duration(5 * time.Minute),
+	}}
+}
+
+// TestTheConfigHashCoversEveryScheduleLeaf is the leaf guard for schedule: a
+// hash that folded the file and not the XMLTV channel id would let an operator
+// point the channel at another feed's programmes with nothing reread.
+func TestTheConfigHashCoversEveryScheduleLeaf(t *testing.T) {
+	reference := ChannelConfig{Schedule: distinctSchedule()}.Hash()
+	variations := map[string]func(*XMLTVSchedule){
+		"file":    func(x *XMLTVSchedule) { x.File = "/var/lib/fluxpackr/epg/svt2.xml" },
+		"channel": func(x *XMLTVSchedule) { x.Channel = "svt2.svt.se" },
+		"refresh": func(x *XMLTVSchedule) { x.Refresh = Duration(time.Minute) },
+	}
+	if got, want := reflect.TypeFor[XMLTVSchedule]().NumField(), len(variations); got != want {
+		t.Fatalf("XMLTVSchedule has %d fields and %d variations here: teach this test the new one", got, want)
+	}
+	for leaf, vary := range variations {
+		schedule := distinctSchedule()
+		vary(&schedule.XMLTV)
+		if (ChannelConfig{Schedule: schedule}).Hash() == reference {
+			t.Errorf("changing schedule.xmltv.%s did not change the hash", leaf)
+		}
+	}
+}
+
+// TestAScheduleEditIsAnUpdateAndNotARestart is #1423's criterion 1, unit half:
+// adding a schedule, moving any of its leaves, and removing it each move Hash,
+// so reconcile sees the edit and hands the channel the new configuration, and
+// none moves RestartHash, so the channel is not restarted for it (decision,
+// user, 2026-10-27).
+func TestAScheduleEditIsAnUpdateAndNotARestart(t *testing.T) {
+	moved := distinctSchedule()
+	moved.XMLTV.File = "/var/lib/fluxpackr/epg/svt2.xml"
+	edits := []struct {
+		name          string
+		before, after *Schedule
+	}{
+		{"added", nil, distinctSchedule()},
+		{"moved", distinctSchedule(), moved},
+		{"removed", distinctSchedule(), nil},
+	}
+	for _, edit := range edits {
+		before := ChannelConfig{SegmentDuration: Duration(2 * time.Second), Schedule: edit.before}
+		after := before
+		after.Schedule = edit.after
+		if after.Hash() == before.Hash() {
+			t.Errorf("a schedule %s did not move Hash, so reconcile would call it unchanged", edit.name)
+		}
+		if after.RestartHash() != before.RestartHash() {
+			t.Errorf("a schedule %s moved RestartHash, so reconcile would restart the channel", edit.name)
+		}
+	}
+	if !slices.Contains(LiveFields(), "schedule") {
+		t.Errorf("LiveFields() = %v: a schedule edit applies with no restart", LiveFields())
+	}
+}
+
+// A channel's schedule.xmltv loads with its three leaves, and each one is
+// required: left out, the refusal names it. A relative file, a refresh that is
+// not positive and a block naming no source are refused too (#1292).
+func TestAScheduleLoadsAndEachOfItsLeavesIsRequired(t *testing.T) {
+	leaves := []string{`file: "/var/lib/fluxpackr/epg/svt1.xml"`, `channel: "svt1.svt.se"`, `refresh: "5m"`}
+	document := func(fields []string) string {
+		return "channels: svt1: schedule: xmltv: {" + strings.Join(fields, ", ") + "}"
+	}
+
+	cfg, err := Load(FromBytes("config.cue", []byte(document(leaves)+"\n")))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got, want := cfg.Channels["svt1"].Schedule, distinctSchedule(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("schedule = %+v, want %+v", got, want)
+	}
+
+	for i, leaf := range []string{"file", "channel", "refresh"} {
+		t.Run("without "+leaf, func(t *testing.T) {
+			kept := slices.Delete(slices.Clone(leaves), i, i+1)
+			refusals := fieldErrors(t, document(kept))
+			if _, ok := refusals["channels.svt1.schedule.xmltv."+leaf]; !ok {
+				t.Errorf("refusals = %v, want one naming channels.svt1.schedule.xmltv.%s", refusals, leaf)
+			}
+		})
+	}
+
+	for name, tc := range map[string]struct{ document, path string }{
+		"a relative file": {document([]string{`file: "epg/svt1.xml"`, leaves[1], leaves[2]}), "channels.svt1.schedule.xmltv.file"},
+		"a zero refresh":  {document([]string{leaves[0], leaves[1], `refresh: "0s"`}), "channels.svt1.schedule.xmltv.refresh"},
+		"an empty block":  {"channels: svt1: schedule: {}", "channels.svt1.schedule.xmltv.file"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			refusals := fieldErrors(t, tc.document)
+			if _, ok := refusals[tc.path]; !ok {
+				t.Errorf("refusals = %v, want one naming %s", refusals, tc.path)
+			}
+		})
+	}
+}
+
+// A channel that declares no schedule decodes none: the hourly default is
+// internal/schedule's, not a value the loader writes.
+func TestAChannelWithoutAScheduleDecodesNone(t *testing.T) {
+	cfg, err := Load(FromBytes("config.cue", []byte("channels: news: {}\n")))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.Channels["news"].Schedule; got != nil {
+		t.Errorf("schedule = %+v, want none", got)
 	}
 }

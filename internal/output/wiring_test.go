@@ -115,6 +115,8 @@ var deliberatelyZero = map[string]string{
 	"Writer.configuration": "assigned by w.open, on the next statement, which is what appends the " +
 		"ConfigurationOpened this field then keeps verbatim. It could not be in the literal: the " +
 		"event is not built until the writer exists to append it.",
+	"Writer.staleWarned":  "false: no failed Programme append of this kind has been logged yet (#1422).",
+	"Writer.appendWarned": "false: no failed Programme append of this kind has been logged yet (#1422).",
 
 	// --- boundServer (listeners.go): one literal per way of answering --------
 

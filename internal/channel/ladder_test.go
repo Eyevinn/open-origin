@@ -901,15 +901,13 @@ func (r *recordingStates) FillerExceeded(exceeded bool) {
 // ThumbnailFailed is dropped: no ladder test declares thumbnails.
 func (r *recordingStates) ThumbnailFailed(string, int) {}
 
-// The two DEMUX-6 readouts are dropped rather than recorded. They travel this
+// The DEMUX-6 readout is dropped rather than recorded. It travels this
 // interface because it is the seam a stage reports through, but no assertion in
-// this package is about them: what a service name does once it is reported is
+// this package is about it: what a service name does once it is reported is
 // internal/monitor's, and what a stream has to send for one to be reported is
-// internal/demux's. Recording them here would be a third place to keep in step
+// internal/demux's. Recording it here would be a third place to keep in step
 // with a fact neither of those two would consult.
 func (r *recordingStates) ServiceObserved(uint16, string, string, time.Time) {}
-
-func (r *recordingStates) ProgrammeObserved(bool, string, time.Time, time.Duration, time.Time) {}
 
 func (r *recordingStates) SegmentMissed(track api.TrackID, seg int64) {
 	if r.clk != nil && r.firstMissed.IsZero() {

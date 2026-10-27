@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Either side of Sweden's 2026 change back from CEST to CET: 03:00 +0200 on
+     25 October is 02:00 +0100. In local text "Efter" sorts before "Före"; in
+     UTC it starts half an hour after it. svt2's entry is another channel's. -->
+<tv>
+  <programme channel="svt1.svt.se" start="20261025013000 +0200" stop="20261025023000 +0200">
+    <title lang="sv">Nattsändning</title>
+    <title lang="en">Night broadcast</title>
+  </programme>
+  <programme channel="svt1.svt.se" start="20261025020000 +0100" stop="20261025030000 +0100">
+    <title lang="sv">Efter</title>
+  </programme>
+  <programme channel="svt2.svt.se" start="20261025020000 +0100" stop="20261025030000 +0100">
+    <title lang="sv">Annan kanal</title>
+  </programme>
+  <programme channel="svt1.svt.se" start="20261025023000 +0200" stop="20261025020000 +0100">
+    <title lang="sv">Före</title>
+  </programme>
+</tv>

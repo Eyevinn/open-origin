@@ -21,6 +21,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/monitor/ui"
 	"github.com/Eyevinn/fluxpackr/internal/preview"
+	"github.com/Eyevinn/fluxpackr/internal/schedule"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 )
 
@@ -160,6 +161,12 @@ type Options struct {
 	// table, which would read as "nothing happened".
 	Events ChannelEvents
 
+	// Schedules is the node's table of channel schedules, the one the
+	// Programme producer reads (schedule.Schedules), behind each channel's
+	// programme block (MON-5, #1294). Nil builds a channel's schedule anew on
+	// every snapshot, which an hourly default answers the same way.
+	Schedules *schedule.Schedules
+
 	Readiness *Readiness
 	Metrics   *Metrics
 	Clock     timing.Clock
@@ -270,6 +277,7 @@ func NewControlHandler(o Options) *ControlPlane {
 		health:       o.Health,
 		preview:      o.Preview,
 		events:       o.Events,
+		schedules:    o.Schedules,
 		readiness:    o.Readiness,
 		clock:        o.Clock,
 		logger:       o.Logger,
@@ -376,6 +384,7 @@ type controlHandler struct {
 	health    *Health
 	preview   *preview.Decoder
 	events    ChannelEvents
+	schedules *schedule.Schedules
 	readiness *Readiness
 
 	// auth is held for two things the middleware cannot give a handler: the

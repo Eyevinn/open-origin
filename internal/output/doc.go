@@ -36,11 +36,22 @@
 // what a boundary means; internal/store decides keys, tiers, and eviction. The
 // one position it materialises rather than fetches is a past filler span, which
 // nothing stored (ARC-2) and which filler.go regenerates from the log the same
-// way a manifest is rendered from it. Nor
-// does it own the control surface: /healthz, /readyz, /metrics and /api/* belong
-// to internal/monitor, and this package's contribution to SEC-1 is structural —
-// it hands each server its own handler, so a control route cannot reach the
-// public port by being registered in the wrong place.
+// way a manifest is rendered from it.
+//
+// The writer is also the Programme producer (DEMUX-12, #1293). It records the
+// Programme its channel's schedule has on air in the channel's timeline log, as
+// a row stamped at the Programme's From and appended through its generation's
+// fenced appender, when it opens and after each segment it completes, once per
+// ProgrammeID (RecordProgramme). It is here because the writer holds the fenced
+// appender and the segment completions. The schedule is not: it is
+// internal/schedule's, read through WriterOptions.Schedule and never as a file,
+// and the rows a log already holds are read back by internal/channel and handed
+// in as WriterOptions.Programmes.
+//
+// Nor does it own the control surface: /healthz, /readyz, /metrics and /api/*
+// belong to internal/monitor, and this package's contribution to SEC-1 is
+// structural — it hands each server its own handler, so a control route cannot
+// reach the public port by being registered in the wrong place.
 //
 // Nor does it own view time. A manifest is rendered at an instant the caller
 // states — api.ManifestInput.NowMS — and a renderer here reads no clock, which

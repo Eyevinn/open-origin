@@ -131,12 +131,12 @@ LIVE_PARALLEL ?= 4
 
 # The sender axis (#273): which senders `make live-senders` runs, how many times
 # its occasional-finding scenarios repeat each cell, where tsduck's generated
-# feeds live, and the six matrix scenarios it runs.
+# feeds live, and the seven matrix scenarios it runs.
 LIVE_SENDERS ?= ffmpeg,gstreamer,tsduck,ffmpeg-bframes
 LIVE_SENDER_REPEATS ?= 10
 LIVE_SENDER_FEEDS ?= $(LIVE_REPORT_DIR)/sender-feeds
 LIVE_SENDERS_TIMEOUT_SECONDS ?= 14400
-LIVE_MATRIX_RUN = ^(TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport|TestAWedgedSourceIsEndedByWhicheverClockIsShortest|TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel|TestANodeRestartRepublishesTheSameGridOnEveryTransport|TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor|TestAColdStartedChannelServesSlateAndAdoptsItsEncoder)$$
+LIVE_MATRIX_RUN = ^(TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport|TestAWedgedSourceIsEndedByWhicheverClockIsShortest|TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel|TestANodeRestartRepublishesTheSameGridOnEveryTransport|TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor|TestAColdStartedChannelServesSlateAndAdoptsItsEncoder|TestTheSameProgrammesOnEveryTransport)$$
 
 # Which H.264 encoder the live lane's generated feed uses. `auto` prefers
 # VideoToolbox where this ffmpeg has it — the hardware encoder on the Macs the

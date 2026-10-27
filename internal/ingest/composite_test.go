@@ -512,9 +512,8 @@ type recordingReporter struct {
 	// The service-information reports, counted rather than accumulated: what
 	// serviceinfo_test.go asks is how often a repeating table is forwarded, and
 	// the last one forwarded is what says with what.
-	services   int
-	programmes int
-	service    struct {
+	services int
+	service  struct {
 		ID             uint16
 		Name, Provider string
 		At             time.Time
@@ -526,12 +525,6 @@ func (r *recordingReporter) ServiceObserved(id uint16, name, provider string, at
 	defer r.mu.Unlock()
 	r.services++
 	r.service.ID, r.service.Name, r.service.Provider, r.service.At = id, name, provider, at
-}
-
-func (r *recordingReporter) ProgrammeObserved(_ bool, _ string, _ time.Time, _ time.Duration, _ time.Time) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.programmes++
 }
 
 func (r *recordingReporter) Reordered(input string, n int) {

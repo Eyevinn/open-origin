@@ -406,15 +406,6 @@ type Reporter interface {
 	// becomes a series is this package's decision, which is the whole of MON-12.
 	ServiceObserved(id uint16, name, provider string, at time.Time)
 
-	// ProgrammeObserved reports one half of the EIT present/following readout:
-	// the event on now (following false) or the one after it (MON-5, DEMUX-12).
-	//
-	// Two calls rather than one carrying a pair, because a multiplex sends two
-	// sections and they arrive separately. An empty title with a zero window is
-	// the multiplex withdrawing the slot — a fact with an instant, distinct from
-	// a slot it has never spoken about, which produces no call at all.
-	ProgrammeObserved(following bool, title string, start time.Time, window time.Duration, at time.Time)
-
 	// ThumbnailFailed counts n blank thumbnail tiles under one reason: a
 	// decode that failed, under preview's reasons, or a tile the stage's queue
 	// had no room for, under "queue" (PKG-12, #481). The stage reports every
@@ -635,22 +626,20 @@ type channelHealth struct {
 	// same channel and track (#579).
 	declared []api.TrackID
 
-	// service, present and following are what the multiplex publishes about this
-	// channel — the SDT's identity and names, and the two halves of the EIT
-	// present/following readout (DEMUX-6, MON-5).
+	// service is what the multiplex publishes about this channel — the SDT's
+	// identity and names (DEMUX-6, MON-5).
 	//
-	// Pointers, because "no SDT has ever arrived on this channel" and "an SDT
+	// A pointer, because "no SDT has ever arrived on this channel" and "an SDT
 	// arrived saying nothing" are different facts and only the second one has an
 	// instant. That is the same absent-beats-zero rule produced and refused are
 	// on, drawn one level up: a zero-valued struct here would surface as a
 	// present-and-empty block, which is precisely what /api/streams must not
 	// serve.
 	//
-	// Nothing expires them. How old is too old is a rendering decision, made
-	// against the instant each carries and the instant the snapshot was taken —
+	// Nothing expires it. How old is too old is a rendering decision, made
+	// against the instant it carries and the instant the snapshot was taken —
 	// never against a clock read while the response is being written.
-	service            *serviceReading
-	present, following *ProgrammeReading
+	service *serviceReading
 
 	// timeShiftDepth is the janitor's one channel-scoped series: the depth its
 	// retention arithmetic keeps the node to, which is not a reading of what
@@ -741,7 +730,7 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 // the bound, so a track that can never produce again would hold its channel
 // unhealthy for the life of the process and page A5 for it.
 //
-// The channel-scoped readings (state, anchor, the SDT and EIT readout, the
+// The channel-scoped readings (state, anchor, the SDT readout, the
 // transport edges' counters, every edge's depth) are not keyed by a track or an
 // input and are left alone. A stage edge's counters are, and get a zero for
 // each declared track (#768). The one exception is the thumbnail-failures
@@ -1227,17 +1216,15 @@ type ContentHealth struct {
 	Freshness map[api.TrackID]time.Duration
 
 	// At is the instant this reading was taken, on the injected clock. It is
-	// what the service and programme blocks are judged stale against, and what a
-	// finished programme's window is compared with — so every channel in one
-	// response is judged at one instant, and re-rendering the same snapshot
-	// twice cannot produce two answers (MON-5).
+	// what the service block is judged stale against, and what the programme
+	// block's schedule is asked at — so every channel in one response is judged
+	// at one instant, and re-rendering the same snapshot twice cannot produce
+	// two answers (MON-5).
 	At time.Time
 
 	// Service is what the multiplex last published about this channel's service,
-	// nil when no SDT has been read on any of its inputs. Present, Following are
-	// the two halves of the EIT readout, each nil until that half arrives.
-	Service            *serviceReading
-	Present, Following *ProgrammeReading
+	// nil when no SDT has been read on any of its inputs.
+	Service *serviceReading
 
 	// Declared is every track the channel's Configuration declares, with
 	// whether each is currently producing. It carries an entry from the moment a
@@ -1317,13 +1304,11 @@ func (h *Health) ContentAsOf(now time.Time) map[api.ChannelID]ContentHealth {
 			State:      channel.state,
 			StateSince: channel.stateSince,
 
-			At:        now,
-			Service:   channel.service,
-			Present:   channel.present,
-			Following: channel.following,
-			Declared:  maps.Clone(channel.missing),
-			Filled:    maps.Clone(channel.filled),
-			Inputs:    inputRates(channel.ingestRate),
+			At:       now,
+			Service:  channel.service,
+			Declared: maps.Clone(channel.missing),
+			Filled:   maps.Clone(channel.filled),
+			Inputs:   inputRates(channel.ingestRate),
 
 			SRTLatency: maps.Clone(channel.srtLatency),
 		}
@@ -1369,38 +1354,6 @@ type serviceReading struct {
 	At time.Time
 }
 
-// ProgrammeReading is one half of the EIT present/following readout: one event,
-// and when the multiplex said it (MON-5, DEMUX-12).
-//
-// A reading with no title is a slot the multiplex explicitly emptied, which is a
-// different fact from one it never filled — the second has no reading at all.
-type ProgrammeReading struct {
-	Title    string
-	Start    time.Time
-	Duration time.Duration
-	At       time.Time
-}
-
-// Ended reports whether this programme's window closed before the given instant.
-//
-// A zero Start or a zero Duration is never ended: the multiplex did not state
-// the window, and inventing an end for it would retire a programme that may well
-// still be on air (psi.Event says why the two zeroes mean "unknown" rather than
-// "instantaneous").
-func (p ProgrammeReading) Ended(at time.Time) bool {
-	if p.Start.IsZero() || p.Duration <= 0 {
-		return false
-	}
-	return !p.Start.Add(p.Duration).After(at)
-}
-
-// Started reports whether this programme's window had opened by the given
-// instant. A zero Start has not: an event with no stated start cannot be shown
-// to have begun, and promoting it would be a guess dressed as a readout.
-func (p ProgrammeReading) Started(at time.Time) bool {
-	return !p.Start.IsZero() && !p.Start.After(at)
-}
-
 func (r channelReporter) ServiceObserved(id uint16, name, provider string, at time.Time) {
 	r.edit(func(c *channelHealth) {
 		c.service = &serviceReading{
@@ -1409,19 +1362,6 @@ func (r channelReporter) ServiceObserved(id uint16, name, provider string, at ti
 			Provider: sanitise(provider),
 			At:       at,
 		}
-	})
-}
-
-func (r channelReporter) ProgrammeObserved(
-	following bool, title string, start time.Time, window time.Duration, at time.Time,
-) {
-	reading := &ProgrammeReading{Title: sanitise(title), Start: start, Duration: window, At: at}
-	r.edit(func(c *channelHealth) {
-		if following {
-			c.following = reading
-			return
-		}
-		c.present = reading
 	})
 }
 

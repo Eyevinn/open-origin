@@ -45,14 +45,15 @@
 // with config.OpenDocument's own sentence (ADR-0011, #143).
 //
 // What it does decide about the state it reports is how old a reading may be
-// before the node stops vouching for it. A service name and a now/next readout
-// arrive from a multiplex that may stop talking at any moment, and a surface
-// that served the last one forever would be reporting a fact it had no evidence
-// for; the staleness bound and the finished-programme rollover are stated in
-// streams.go, computed against the snapshot's own instant, and are this
-// package's alone (MON-5, DEMUX-6). The names themselves are bounded and
-// stripped of control characters on their way into the published state, and
-// never become a metric label (MON-12).
+// before the node stops vouching for it. A service name arrives from a
+// multiplex that may stop talking at any moment, and a now/next from a schedule
+// file its converter may stop rewriting, and a surface that served the last one
+// forever would be reporting a fact it had no evidence for; both staleness
+// bounds are stated in streams.go, computed against the snapshot's own instant,
+// and are this package's alone (MON-5, DEMUX-6). Now/next itself is the
+// channel's planned schedule's (internal/schedule), never its inputs' EIT. The
+// names themselves are bounded and stripped of control characters on their way
+// into the published state, and never become a metric label (MON-12).
 //
 // It also does not own request time — it is only where request time is read.
 // ?nowMS is parsed in exactly one function here, into api.ManifestInput.NowMS,

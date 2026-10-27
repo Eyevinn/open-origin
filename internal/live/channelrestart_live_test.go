@@ -229,6 +229,21 @@ func TestARestartedChannelAdmitsItsReconnectingEncoderOnEveryTransport(t *testin
 						"back from", arm.name, record.Logged.Format(time.RFC3339Nano))
 				}
 			}
+			// The restarted channel reads its log back before it records the
+			// Programme on air, so the restart adds no second row for it (#1293).
+			programmes := map[any]int{}
+			for _, record := range recordsOfType(timelineRecords(t, r.Harness), "programme.entry") {
+				programmes[record.Payload["programmeID"]]++
+			}
+			if len(programmes) == 0 {
+				t.Errorf("%s: the log holds no Programme; the hourly default records the one on air", arm.name)
+			}
+			for id, rows := range programmes {
+				if rows > 1 {
+					t.Errorf("%s: the log holds %d rows for Programme %v across one restart, want 1",
+						arm.name, rows, id)
+				}
+			}
 			covered := int((opened.Logged.Sub(t0) + d - 1) / d)
 			if len(gaps) > covered {
 				t.Errorf("%s: %d EXT-X-GAP positions after the restart, more than the %d positions the "+

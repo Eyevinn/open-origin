@@ -5,6 +5,8 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/fluxpackr/internal/schedule"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 )
 
 // The per-channel series are generated on scrape from the hub's snapshot rather
@@ -140,6 +142,58 @@ func (c *nodeCollector) Collect(out chan<- prometheus.Metric) {
 	// therefore all refused.
 	out <- prometheus.MustNewConstMetric(c.unitsUsed, prometheus.GaugeValue, float64(used))
 	out <- prometheus.MustNewConstMetric(c.unitsBudget, prometheus.GaugeValue, float64(cfg.Node.MaxUnits))
+}
+
+// scheduleCollector exports each channel's schedule age (MON-5, #1294): how long
+// ago its planned schedule was last read good, asked of the same table and on
+// the same clock /api/streams' programme block is. It is generated on scrape for
+// the reason the per-channel series above are, over the channels the hub runs and
+// the schedule the live configuration declares for each.
+type scheduleCollector struct {
+	channels  ChannelStates
+	configs   *config.Store
+	schedules *schedule.Schedules
+	clock     timing.Clock
+
+	age *prometheus.Desc
+}
+
+// RegisterSchedules installs the schedule-age gauge over the node's channel
+// snapshot, its configuration store, the table of schedules the Programme
+// producer reads, and the node's one clock. It is a separate call for the reason
+// RegisterNode is: all four are built after the metrics.
+func (m *Metrics) RegisterSchedules(
+	channels ChannelStates, configs *config.Store, schedules *schedule.Schedules, clock timing.Clock,
+) {
+	m.registry.MustRegister(&scheduleCollector{
+		channels:  channels,
+		configs:   configs,
+		schedules: schedules,
+		clock:     clock,
+		age: prometheus.NewDesc(
+			"fluxpackr_schedule_age_seconds",
+			"Seconds since the channel's planned schedule was last read good: when a rewrite of its XMLTV file was last read and parsed. 0 for the hourly default, which reads nothing. Absent for an XMLTV file not yet read good. /api/streams serves the programme block stale once this passes twice the file's refresh.",
+			[]string{"channel"}, nil,
+		),
+	})
+}
+
+// Describe delegates to Collect (prometheus.DescribeByCollect).
+func (c *scheduleCollector) Describe(out chan<- *prometheus.Desc) {
+	prometheus.DescribeByCollect(c, out)
+}
+
+func (c *scheduleCollector) Collect(out chan<- prometheus.Metric) {
+	cfg, _ := c.configs.Current()
+	at := c.clock.Now()
+	for _, state := range c.channels.Snapshot() {
+		_, _, observed, read := observedSchedule(c.schedules, cfg, state.ID, at)
+		if !read {
+			continue
+		}
+		out <- prometheus.MustNewConstMetric(
+			c.age, prometheus.GaugeValue, at.Sub(observed).Seconds(), string(state.ID))
+	}
 }
 
 // healthCollector turns the packager-health snapshot into series. It is a second

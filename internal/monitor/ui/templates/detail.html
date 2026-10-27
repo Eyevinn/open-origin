@@ -161,15 +161,15 @@ not exist is a 404 an operator has to read to learn nothing.
     <dt>now</dt>
     <dd>{{with .Now}}{{if .Title}}{{.Title}}{{else}}<span class="never">untitled</span>{{end}}
         {{if .Start}}<span class="dim">from {{stamp .Start}}</span>{{end}}
-        {{else}}<span class="never">nothing the multiplex announced is on air</span>{{end}}</dd>
+        {{else}}<span class="never">nothing the schedule holds is on air</span>{{end}}</dd>
     <dt>next</dt>
     <dd>{{with .Next}}{{if .Title}}{{.Title}}{{else}}<span class="never">untitled</span>{{end}}
         {{if .Start}}<span class="dim">from {{stamp .Start}}</span>{{end}}
-        {{else}}<span class="never">nothing announced</span>{{end}}</dd>
+        {{else}}<span class="never">nothing scheduled</span>{{end}}</dd>
     <dt>observed</dt><dd>{{stamp .ObservedAt}} ({{ago .ObservedAt $.Snapshot.Node.At}}){{if .Stale}} <span class="warn">stale</span>{{end}}</dd>
   </dl>
   {{- else}}
-  <p class="empty">No EIT has been read on this channel's inputs.</p>
+  <p class="empty">This channel's schedule has not been read yet.</p>
   {{- end}}
 </section>
 

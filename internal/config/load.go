@@ -951,6 +951,11 @@ func checkDurations(cfg *Config, document cue.Value) error {
 		if channel.SegmentDuration > 0 || unresolved && written("filler", "lossTimeout") {
 			bounds = append(bounds, bound{prefix + "filler.lossTimeout", channel.Filler.LossTimeout})
 		}
+		// A converter that rewrites its file every 0s states no age the
+		// schedule's staleness could be judged against.
+		if s := channel.Schedule; s != nil {
+			bounds = append(bounds, bound{prefix + "schedule.xmltv.refresh", s.XMLTV.Refresh})
+		}
 		for _, name := range channel.InputNames() {
 			// A caller's alone: a listener input's latency is refused where it
 			// is written (checkListenerLatencies), and absent it decodes as 0.

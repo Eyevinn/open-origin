@@ -170,9 +170,9 @@ and is logged as such (`internal/output/listeners.go:22`).
    `internal/hub/reconcile.go`). Every channel the generation removes or rebuilds is drained at
    once, before any channel is built, inside the one drain deadline
    (`internal/hub/reconcile.go:548-562` `stopChannels`; #493). A channel whose edit touches only
-   `window`, `hlsWindow` or `periodPolicy` is updated in place rather than restarted, a
-   `periodPolicy` edit taking effect from the next Interval (`internal/config/channel.go:595`
-   `LiveFields`; #1018, #1063). The reconcile does not inherit
+   `window`, `hlsWindow`, `periodPolicy` or `schedule` is updated in place rather than restarted, a
+   `periodPolicy` edit taking effect from the next Interval and a `schedule` edit at the channel's
+   next poll (`internal/config/channel.go:706` `LiveFields`; #1018, #1063, #1423). The reconcile does not inherit
    the request's cancellation, so a client that goes away does not cut the drains short
    (`internal/monitor/transaction.go:922`; #491).
 5. The same converge runs when the operator edits the file and sends SIGHUP
@@ -376,9 +376,9 @@ flowchart TB
 
 | Build unit | Implements (business area) | Depends on (internal) | Path |
 |---|---|---|---|
-| `cmd/fluxpackr` | composition root: constructs the clock, stores, listeners, doors, hub; signal loop | channel, config, hub, ingest, monitor, output, preview, store, timeline, timing, api; dash and hls by blank import | `cmd/fluxpackr/main.go`, `serve.go` |
+| `cmd/fluxpackr` | composition root: constructs the clock, stores, listeners, doors, hub; signal loop | channel, config, hub, ingest, monitor, output, preview, schedule, store, timeline, timing, api; dash and hls by blank import | `cmd/fluxpackr/main.go`, `serve.go` |
 | `pkg/api` | the contract set: 50 frozen types, the only surface an external adapter compiles against | none | `pkg/api/doc.go`, `pkg/api/freeze_test.go`, `docs/internal/interface-freeze.md` |
-| `internal/channel` | Generation | config, demux, hub, iframe, ingest, loss, monitor, output, packager, paramsets, preview, slate, timing, api | `internal/channel/` |
+| `internal/channel` | Generation | config, demux, hub, iframe, ingest, loss, monitor, output, packager, paramsets, preview, schedule, slate, timing, api | `internal/channel/` |
 | `internal/hub` | Supervision | config, ingest, timing, api | `internal/hub/` |
 | `internal/ingest` | Ingest — four transports, the producer seam, the merge, redundancy, the door limiter | demux, loss, paramsets, timing, api | `internal/ingest/udp.go`, `rtp.go`, `srt.go`, `ertmp.go`, `cmafingest.go`, `seam.go`, `composite.go`, `redundancy.go`, `limits.go`, `registry.go` |
 | `internal/loss` | Loss verdict | api | `internal/loss/detector.go` |
@@ -389,9 +389,10 @@ flowchart TB
 | `internal/slate` | Slate (AVC, HEVC video; AAC, AC-3, E-AC-3 silence) | paramsets, timing, api | `internal/slate/` |
 | `internal/store` | Archive (RAM ring, disk spill, partition janitor, reclaim, the filler refusal) | api | `internal/store/memory.go`, `spill.go`, `partition.go`, `reclaim.go`, `filler.go`, `resumption.go` |
 | `internal/timeline` | Timeline (in-process sink) | api | `internal/timeline/inproc.go` |
+| `internal/schedule` | a channel's planned schedule: XMLTV or the hourly default, now/next (epic #1291); the XMLTV poll loop and its follower | config, timing, api | `internal/schedule/schedule.go`, `xmltv.go` |
 | `internal/dash`, `internal/hls`, `internal/iframe` | Rendering | iframe, paramsets, preview (the tile and sheet size, `internal/dash/thumbnail.go:83-84`, `internal/hls/image.go:66`), timing, api | `internal/dash/`, `internal/hls/`, `internal/iframe/iframe.go` |
 | `internal/output` | Delivery edge: the public and control pair, the contribution doors, TLS, drain, origin routes | config, iframe, monitor, packager, paramsets, store, timing, api | `internal/output/listeners.go`, `origin.go`, `filler.go`, `acme.go`, `writer.go` |
-| `internal/monitor` | Node self-report and control surface | config, hub, iframe, ingest, packager, preview, timing, api, its own `ui` | `internal/monitor/handler.go`, `auth.go`, `transaction.go`, `streams.go`, `collectors.go`, `nodeclock.go` |
+| `internal/monitor` | Node self-report and control surface | config, hub, iframe, ingest, packager, preview, schedule, timing, api, its own `ui` | `internal/monitor/handler.go`, `auth.go`, `transaction.go`, `streams.go`, `collectors.go`, `nodeclock.go` |
 | `internal/config` | Configuration plane (CUE schema, loader, document writer, secret resolution) | iframe, ingest, timing, api | `internal/config/schema/*.cue`, `load.go`, `document.go`, `secret.go` |
 | `internal/preview` | preview picture decoder, and the picture half of the Thumbnail track: a tile decoded behind the same permit, scaled, three composed into a sheet | paramsets, timing, api | `internal/preview/decoder.go`, `scale.go`, `sheet.go` |
 | `internal/testgolden`, `testroutes`, `testsupport`, `live` | test harnesses only | none | `internal/testgolden/`, `internal/live/` |
@@ -457,6 +458,7 @@ One OS process. Every unit below is a goroutine or goroutine group inside it; ev
 | timeline watcher | `logTimeline` in `cmd/fluxpackr/serve.go:566` | channel start | one goroutine | logger | async | none | logs a marshal error and continues |
 | preview decoder | `internal/preview/decoder.go:90` | control request for `/preview.jpg`, and a thumbnail stage's tile, which takes the same permit (`cmd/fluxpackr/serve.go:247-249`, #481) | one node-wide decode permit | preview cells | sync on request | cadence 10s, deadline 2s, maxPixels 8912896 (`defaults.cue:116-120`), applied again on every reload (`decoder.go:251`, #534) | a decoder panic is A22 |
 | thumbnail stage, one per Configuration on a channel with `thumbnails: true` | `internal/channel/thumbnail.go:203` `start`, `:287` `run` | the Configuration opening, with an AVC or HEVC video track | one goroutine, fed by the sink through a queue one sheet's positions deep that it never waits on (`thumbnail.go:152`, `:217` `tap`) | the preview decoder, the store through the Configuration's writer | async | the decoder's deadline | a tile track whose picture the decode budget refuses opens no image track (`thumbnail.go:114`, #1158); a full queue or a failed decode leaves a blank tile, counted on `fluxpackr_thumbnail_failures_total` by reason; no media segment waits for it; a tile's decoder panic is A22 and one ERROR line (`deploy/alerts.yaml:532`, `thumbnail.go:347`; #481, #996, #1139); priced at admission as one unit (`internal/hub/cost.go:185`, #485) |
+| schedule poll loop, one per running channel with an XMLTV `schedule`, and its follower, one per running channel | `internal/schedule/schedule.go` `Schedule.Run`, started by its follower, `Followed.Run` in the same file, which the sink stage starts in `internal/channel/stages.go` | the channel's pipeline starting; stops with it | one goroutine; the follower is one more on every running channel, the hourly default's included, since that is how an added `schedule` is seen | the XMLTV file | async | polls every 30s (`schedule.PollInterval`); the follower reads the channel's `schedule` from the live configuration at the same cadence | a failed read or parse keeps the last good read; the WARN lines it logs, and when, are the user guide's (section 5, "The programme schedule"); a `schedule` edit is live (`config.LiveFields`), so it rebuilds nothing: the follower stops the loop and starts one on the new source; a hung read stalls only the loop inside it, and the sink, `/api/streams` and `/metrics` read the last good read, which ages; a loop stopped while its read hangs returns once the read does, so until then each stop leaves one goroutine behind: an edit's new loop reads its own file under its own lock, and a restart's waits on the hung loop's lock, a growth the restart-storm limit bounds (#1294, #1402, #1423) |
 | node clock sampler | `internal/monitor/nodeclock.go` | metric scrape | one per node | the wall and monotonic clocks | sync | absent until 60s of scrapes are in hand | publishes this host's own wall-versus-monotonic slew, so an operator can tell NTP here from a drifting encoder there; wired into no re-anchor decision on purpose |
 | ACME manager | `internal/output/acme.go:99` | a listener with `tls.mode: acme` | certmagic's own goroutines | ACME issuer, storage dir | async | `acmeObtainTimeout` at bind | bind fails if the first certificate cannot be obtained |
 

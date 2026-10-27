@@ -100,8 +100,6 @@ var deliberatelyZero = map[string]string{
 	"branch.reportedService": "the zero instant is \"no service information has been forwarded\", " +
 		"which is what makes the first SDT forwarded rather than deduplicated against a fact that " +
 		"does not exist.",
-	"branch.reportedProgrammes": "the zero instants, on reportedService's footing exactly — the " +
-		"present and following EIT events, one array entry each.",
 
 	// --- arbiter (redundancy.go): the standby group --------------------------
 

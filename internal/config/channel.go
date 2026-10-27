@@ -117,6 +117,33 @@ type ChannelConfig struct {
 	// preferred return is believed on is Filler.Hysteresis and not a field of
 	// its own (ING-13, m3-contribution AD-5).
 	SwitchBack string `json:"switchBack"`
+
+	// Schedule is where the channel's planned Programmes come from
+	// (DEMUX-12, internal/schedule), or nil for the generated hourly
+	// schedule every channel without one has.
+	Schedule *Schedule `json:"schedule,omitempty"`
+}
+
+// Schedule is one channel's planned-schedule source, decoded from the
+// schema's #Schedule. One source per channel and no fallback chain: XMLTV is
+// the only kind today, and an absent block is the hourly default.
+type Schedule struct {
+	XMLTV XMLTVSchedule `json:"xmltv"`
+}
+
+// XMLTVSchedule is an XMLTV file an operator's converter keeps rewritten.
+type XMLTVSchedule struct {
+	// File is the XMLTV document's absolute path.
+	File string `json:"file"`
+
+	// Channel is the XMLTV channel id whose <programme> entries are this
+	// channel's: a file may carry several channels.
+	Channel string `json:"channel"`
+
+	// Refresh is how often the converter rewrites File. It has no default,
+	// because the node cannot know it, and the schedule's staleness is judged
+	// against it.
+	Refresh Duration `json:"refresh"`
 }
 
 // Filler is one channel's slate policy, decoded from the schema's #Filler.
@@ -625,15 +652,17 @@ func (c ChannelConfig) Hash() string {
 // is the update case: nothing is torn down, and the channel's own record picks
 // up the new snapshot.
 //
-// LiveFields is the whole difference and it is three fields today — window,
-// hlsWindow and periodPolicy. A field belongs there only if every consumer
+// LiveFields is the whole difference and it is four fields today — window,
+// hlsWindow, periodPolicy and schedule. A field belongs there only if every consumer
 // resolves it from config.Store per use; window qualifies because all of its
 // consumers do (internal/output's channelWindow per request, internal/store's
 // Retention per sweep, the thumbnail stage's floor on each jump) and it is the
 // knob Phase 5 exists to make turnable,
 // hlsWindow because its one consumer, internal/output's HLS window lookup, does
-// too, and periodPolicy because its one consumer, the writer, reads it as each
-// Interval opens.
+// too, periodPolicy because its one consumer, the writer, reads it as each
+// Interval opens, and schedule because the channel's poll loop reads it at each
+// poll and /api/streams per request (internal/schedule's Followed; the
+// user's decision on #1423 that an EPG edit interrupts no media).
 //
 // **The name is not MediaHash**, which is what the structure outline asked for,
 // and the rename is the point rather than a preference. The question this
@@ -674,7 +703,7 @@ func (c ChannelConfig) EffectiveHLSWindow() time.Duration {
 // live snapshot, in the JSON spelling an operator sees. It is exported so the
 // test that pins RestartHash against Hash can state the difference as data
 // rather than as a second copy of the list.
-func LiveFields() []string { return []string{"window", "hlsWindow", "periodPolicy"} }
+func LiveFields() []string { return []string{"window", "hlsWindow", "periodPolicy", "schedule"} }
 
 func (c ChannelConfig) hash(includeLive bool) string {
 	if c.SegmentDurationUnresolved() {
@@ -728,6 +757,12 @@ func (c ChannelConfig) hash(includeLive bool) string {
 	if c.Thumbnails {
 		_, _ = fmt.Fprintf(digest, "thumbnails=%t\n", c.Thumbnails)
 	}
+	// The same for schedule: a channel on the hourly default keeps its hash. It
+	// is a live field (#1423), folded here rather than in the block above so
+	// that Hash keeps the value it had before it was one.
+	if includeLive && c.Schedule != nil {
+		_, _ = fmt.Fprintf(digest, "schedule=%s\n", c.Schedule.leaf())
+	}
 
 	// The inputs are folded in name order, and every leaf of every one of them:
 	// an address the hash ignored would be an operator moving a channel to a new
@@ -768,6 +803,11 @@ func (c ChannelConfig) hash(includeLive bool) string {
 		}
 	}
 	return hex.EncodeToString(digest.Sum(nil))[:configHashLength]
+}
+
+// leaf is a #Schedule as the config hash folds it: every field, by name.
+func (s *Schedule) leaf() string {
+	return fmt.Sprintf("xmltv{file=%q channel=%q refresh=%s}", s.XMLTV.File, s.XMLTV.Channel, s.XMLTV.Refresh)
 }
 
 // secretRefLeaf is a #SecretRef as the config hash folds it: both of its fields,

@@ -41,3 +41,16 @@ chosen by EPG-driven rules, deletable later, and presented as clean VOD.
   a pure time-ring.
 - A recording can be created over buffered-but-not-yet-purged content (retroactive), bounded by window
   depth.
+
+## Addendum (2026-10-27): EPG programmes come from the channel's schedule, not the EIT — #1418
+
+**Status:** accepted. Records the decision that amended DEMUX-12 (user, 2026-10-22; epic #1291);
+supersedes the words "from EIT or external XMLTV" under *Decision* and nothing else above.
+
+In-band EIT is not an EPG source. A channel's Programmes come from its planned schedule: the
+external XMLTV file its ChannelConfig names or, without one, a generated hourly schedule. The EIT
+was decided against because it is an input's, and a channel's schedule is the channel's and no
+input's: a channel shows the same Programmes whichever ingest carries it (PRD programme-schedule
+SC-1, #1294). internal/demux still decodes the EIT present/following table, and nothing reads it
+(#1294). The rest of this ADR stands: Programmes are timeline entities, one row per Programme
+appended at its start, and they are what recording rules target.

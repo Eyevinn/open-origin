@@ -247,7 +247,7 @@ import "time"
 	// who wants to look at the failed leg before trusting it again wants. No
 	// endpoint or field moves a running channel back: a DELETE then PUT of the
 	// channel, an edit to any of its fields but the live ones (window, hlsWindow,
-	// periodPolicy), or a node restart builds
+	// periodPolicy, schedule), or a node restart builds
 	// the group again on the active. "preferred" returns to the active as soon
 	// as it has been healthy for the filler hysteresis window.
 	//
@@ -274,12 +274,45 @@ import "time"
 	// exists to prevent, one level up.
 	switchBack: *"manual" | "preferred"
 
+	// schedule is where the channel's planned Programmes come from (DEMUX-12):
+	// one source and no fallback chain. Absent, the node generates an hourly
+	// schedule, one Programme per UTC hour titled "<channel> HH:00", so every
+	// channel has one. It is a live field, as window is: editing, adding or
+	// removing it restarts nothing, and the running channel reads the new
+	// source within one poll (decision, user, 2026-10-27, #1423).
+	schedule?: #Schedule
+
 	// Positivity of the durations above, and the relation between chunkDuration
 	// and segmentDuration — a chunk target longer than a segment can never be
 	// met, because the segment closes first — are checked by the loader rather
 	// than asserted here: CUE cannot compare duration strings without a hidden
 	// assertion whose failure names the assertion instead of the field, and the
 	// loader can say both things in the operator's words.
+}
+
+// #Schedule is a channel's planned-schedule source. XMLTV is the only kind, so
+// it is required: a block that names no source is a typo, not the hourly default.
+#Schedule: {
+	xmltv: #XMLTVSchedule
+}
+
+// #XMLTVSchedule is an XMLTV file the operator's converter keeps rewritten. The
+// node re-reads it when its modification time changes, polled every 30 s, and a
+// read that fails or does not parse keeps the schedule it last read.
+#XMLTVSchedule: {
+	// file is absolute for #SecretRef's reason: a relative path resolves against
+	// whatever directory the process happened to be started in. A file that does
+	// not exist yet is not refused: the schedule is empty until its first read.
+	file: =~"^/"
+
+	// channel is the XMLTV channel id whose <programme> entries are this
+	// channel's, since one file may carry several channels.
+	channel: string & !=""
+
+	// refresh is how often the converter rewrites the file. It is required and
+	// has no default: only the operator knows it, and the schedule's age is
+	// judged against it. The loader refuses one that is not positive.
+	refresh: #Duration
 }
 
 // #Filler is one channel's slate policy. It is a definition rather than an

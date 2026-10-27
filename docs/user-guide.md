@@ -793,6 +793,61 @@ Four player-facing limits to know before you rely on it:
   0.5 s, the bound section 8 describes, then answers 404 and counts as an `expired` hold (runbook
   section 7).
 
+### The programme schedule: `schedule`
+
+A channel's planned Programmes come from one source, its `schedule`, and from no other: the in-band
+TS EIT is not one, so a channel fed over CMAF-Ingest or RTMP has the same schedule as one fed over
+TS.
+`schedule: xmltv: {file: "/var/lib/fluxpackr/epg/svt1.xml", channel: "svt1.svt.se", refresh: "5m"}`
+reads the `<programme>` entries of XMLTV channel `channel` from `file`, which must be an absolute
+path. `refresh` is how often your converter rewrites the file; it has no default and must be
+positive, and the schedule's age is judged against it. The node checks the file's modification time
+every 30 s and re-reads it when it changed. A read that fails or does not parse keeps the schedule
+it last read and logs one WARN line, `the channel's schedule file could not be read`, naming the
+channel, the file and the error, once per rewrite of the file however many polls find it broken. A
+file that does not exist, or cannot be looked at, logs that line once for as long as it stays so,
+and again if it goes missing after a good read; it keeps the schedule last read (none before the
+first) and is read at the first poll after it appears. A file that parses but holds no programme for
+`channel` (a typo in the id, say, or a lone one with no `stop`) is read as an empty schedule and
+logs one WARN line, `the channel's schedule file holds no programme for its XMLTV channel`, naming
+`xmltvChannel`, once per rewrite. Times are `YYYYMMDDhhmmss`, read with their UTC offset
+(`20261025020000 +0100`), and one with none is UTC; the DTD's shorter forms (no seconds, a date
+alone) are not read. A fraction after the seconds (`20261022140000.5 +0000`) is accepted and kept in
+the start, but the Programme's id carries the whole second, the id a start on that second has. One
+`start` or `stop` of the channel's programmes that the node cannot read, or a `stop` not after its
+`start`, fails the whole file, which then counts as a read that does not parse; other channels'
+programmes are not read. A programme with no `stop` ends where the next one starts, and the last one
+with none is dropped; of two with the same start the first in the file is kept; of several
+`<title>`s (one per language) the first is used. Past the file's last entry the channel has no
+current or next Programme. With no `schedule`, the channel has an hourly one: a Programme per UTC
+hour titled `<channel> HH:00` (`svt1 14:00`). Each Programme's id is the channel and its start in
+UTC, `svt1/2026-10-22T14:00:00Z`. Adding, editing or removing `schedule` restarts nothing: a reload
+applies it in place, and the running channel reads the new source within one 30 s poll. Until it
+does, for up to one poll after a `schedule` is added or changed, `/api/streams` has no `programme`
+block for the channel and `fluxpackr_schedule_age_seconds` has no series for it, and the timeline
+still records from the old source. Once a `schedule` is removed, `/api/streams` shows the hourly
+default at once, while the timeline can still record a row from the old XMLTV file for up to one
+poll. Within one segment of its start, each Programme on air while the
+channel writes is recorded once on the channel's timeline as a `programme.entry` row stamped at its
+start, and the node logs it as a `timeline event` line with `type=programme.entry`. A row the
+timeline refuses is tried again after every segment, and logged as one WARN line,
+`a Programme row could not be appended to the timeline`, once per kind of failure (a superseded
+term, or any other) until the channel next opens its output. A Programme that starts and ends while
+the channel is not writing is not recorded. A row is never changed or taken back: a rewrite of the
+file that renames the Programme on air adds no row and leaves the recorded title, but one that moves
+its start gives it a new id, so the same air time is recorded a second time. A channel restart
+records no second row for the Programme on air, since it reads the rows back from the timeline; the
+timeline is in-process in this build, so a node restart records the Programme on air again.
+`/api/streams` and the channel's page serve the schedule's now and next as the channel's `programme`
+block: `observed_at` is when the file was last read good (the response's own instant for the hourly
+default), and `stale` turns true once that read is older than twice `refresh`. The hourly default is
+never stale, and a file not yet read good has no block. The file is read only while the channel
+runs, so a channel that has not run has no block, and a stopped, failed or restarting channel's
+block ages and goes stale with it. The same age is `fluxpackr_schedule_age_seconds` (runbook section
+7). On the channel's page a Programme with no title reads `untitled`, no current one
+`nothing the schedule holds is on air`, no next one `nothing scheduled`, a stale block is marked
+`stale`, and a channel with no block reads `This channel's schedule has not been read yet.`
+
 ### Colour in the manifests, and what you cannot configure
 
 There is no colour field in a channel document, and there is not going to be one. Everything both
@@ -1397,7 +1452,7 @@ once that leg has delivered for the filler hysteresis window; under `"manual"`, 
 stays on the standby until an operator restarts the channel. No endpoint or field moves a running
 channel back. A restart builds the group again and starts it on the active, and any of three things
 restarts a channel: `DELETE` then `PUT` of it through the API, an edit to any of its fields other
-than the live ones, `window`, `hlsWindow` and `periodPolicy` (which a reload applies in place), or a
+than the live ones, `window`, `hlsWindow`, `periodPolicy` and `schedule` (which a reload applies in place), or a
 node restart. Restart it once the active's encoder is delivering again. On the eRTMP, SRT and CMAF-Ingest doors the restart also
 disconnects the encoders, which have to reconnect (section 7, "A restart disconnects a door's
 encoder"). A standby that itself dies returns the channel to a healthy

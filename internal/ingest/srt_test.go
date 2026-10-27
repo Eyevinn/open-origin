@@ -299,18 +299,17 @@ func (r *countingReport) DroppedOn(edge string, track api.TrackID, n int) {
 	r.tracks[track] += n
 }
 
-func (r *countingReport) QueueDepth(string, int)                                              {}
-func (r *countingReport) Reordered(string, int)                                               {}
-func (r *countingReport) IngestJitter(string, time.Duration)                                  {}
-func (r *countingReport) InputActive(string, bool)                                            {}
-func (r *countingReport) IngestRate(string, float64, float64, time.Time)                      { r.rates++ }
-func (r *countingReport) FormatChanged(api.TrackID, int)                                      {}
-func (r *countingReport) DialRejected(string, string)                                         {}
-func (r *countingReport) FetchFailed(string, string, string)                                  {}
-func (r *countingReport) SRTLatency(string, time.Duration)                                    {}
-func (r *countingReport) DTSRecurred(string, api.TrackID)                                     {}
-func (r *countingReport) ServiceObserved(uint16, string, string, time.Time)                   {}
-func (r *countingReport) ProgrammeObserved(bool, string, time.Time, time.Duration, time.Time) {}
+func (r *countingReport) QueueDepth(string, int)                            {}
+func (r *countingReport) Reordered(string, int)                             {}
+func (r *countingReport) IngestJitter(string, time.Duration)                {}
+func (r *countingReport) InputActive(string, bool)                          {}
+func (r *countingReport) IngestRate(string, float64, float64, time.Time)    { r.rates++ }
+func (r *countingReport) FormatChanged(api.TrackID, int)                    {}
+func (r *countingReport) DialRejected(string, string)                       {}
+func (r *countingReport) FetchFailed(string, string, string)                {}
+func (r *countingReport) SRTLatency(string, time.Duration)                  {}
+func (r *countingReport) DTSRecurred(string, api.TrackID)                   {}
+func (r *countingReport) ServiceObserved(uint16, string, string, time.Time) {}
 
 // TestATooLatePacketIsACountedGapAndNeverAStall is ING-4's loss story below the
 // branch. TSBPD gives up on a packet it can no longer deliver inside its latency

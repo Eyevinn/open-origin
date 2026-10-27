@@ -19,15 +19,6 @@
         "observed_at": "2026-08-14T10:58:30Z",
         "stale": true
       },
-      "programme": {
-        "now": {
-          "title": "Nyheterna",
-          "start": "2026-08-14T10:50:00Z",
-          "duration_ms": 3600000
-        },
-        "observed_at": "2026-08-14T10:58:30Z",
-        "stale": true
-      },
       "config_hash": "a12f9c04",
       "since": "2026-08-14T11:02:03Z",
       "state_since": "2026-08-14T11:00:00Z"

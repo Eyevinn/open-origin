@@ -19,6 +19,20 @@
         "observed_at": "2026-08-14T10:59:58Z",
         "stale": false
       },
+      "programme": {
+        "now": {
+          "title": "ch-named 11:00",
+          "start": "2026-08-14T11:00:00Z",
+          "duration_ms": 3600000
+        },
+        "next": {
+          "title": "ch-named 12:00",
+          "start": "2026-08-14T12:00:00Z",
+          "duration_ms": 3600000
+        },
+        "observed_at": "2026-08-14T11:00:00Z",
+        "stale": false
+      },
       "config_hash": "a12f9c04",
       "since": "2026-08-14T11:02:03Z",
       "state_since": "2026-08-14T11:00:00Z"
@@ -47,7 +61,7 @@
           "start": "2026-08-14T11:15:00Z",
           "duration_ms": 900000
         },
-        "observed_at": "2026-08-14T10:59:59Z",
+        "observed_at": "2026-08-14T11:00:00Z",
         "stale": false
       },
       "config_hash": "a12f9c04",
@@ -60,6 +74,20 @@
       "state": "STOPPED",
       "healthy": false,
       "restarts": 0,
+      "programme": {
+        "now": {
+          "title": "ch-quiet 11:00",
+          "start": "2026-08-14T11:00:00Z",
+          "duration_ms": 3600000
+        },
+        "next": {
+          "title": "ch-quiet 12:00",
+          "start": "2026-08-14T12:00:00Z",
+          "duration_ms": 3600000
+        },
+        "observed_at": "2026-08-14T11:00:00Z",
+        "stale": false
+      },
       "config_hash": "a12f9c04",
       "since": "2026-08-14T11:02:03Z"
     }

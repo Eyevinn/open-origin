@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tv>
+  <channel id="ch-svt1"/>
+  <programme channel="ch-svt1" start="20261026040000 +0000" stop="20261026041500 +0000"><title>Sändningsuppehåll</title></programme>
+  <programme channel="ch-svt1" start="20261026041500 +0000" stop="20261026050000 +0000"><title>Landet runt</title></programme>
+  <programme channel="ch-svt1" start="20261026050000 +0000" stop="20261026090000 +0000"><title>Morgonstudion</title></programme>
+  <programme channel="ch-svt1" start="20261026090000 +0000" stop="20261026092000 +0000"><title>Hemmagympa med Sofia</title></programme>
+  <programme channel="ch-svt1" start="20261026092000 +0000" stop="20261026095000 +0000"><title>Sportspegeln</title></programme>
+  <programme channel="ch-svt1" start="20261026095000 +0000" stop="20261026103500 +0000"><title>Landet runt</title></programme>
+  <programme channel="ch-svt1" start="20261026103500 +0000" stop="20261026104000 +0000"><title>Anslagstavlan</title></programme>
+  <programme channel="ch-svt1" start="20261026104000 +0000" stop="20261026111000 +0000"><title>Svenska nyheter</title></programme>
+  <programme channel="ch-svt1" start="20261026111000 +0000" stop="20261026120000 +0000"><title>Gift vid första ögonkastet XL</title></programme>
+  <programme channel="ch-svt1" start="20261026120000 +0000" stop="20261026130000 +0000"><title>Spelet</title></programme>
+  <programme channel="ch-svt1" start="20261026130000 +0000" stop="20261026140000 +0000"><title>Husdrömmar</title></programme>
+  <programme channel="ch-svt1" start="20261026140000 +0000" stop="20261026150000 +0000"><title>Skärgårdsdoktorn</title></programme>
+  <programme channel="ch-svt1" start="20261026150000 +0000" stop="20261026170000 +0000"><title>Sverige Live</title></programme>
+  <programme channel="ch-svt1" start="20261026170000 +0000" stop="20261026171400 +0000"><title>Rapport</title></programme>
+  <programme channel="ch-svt1" start="20261026171400 +0000" stop="20261026172400 +0000"><title>Lokala nyheter</title></programme>
+  <programme channel="ch-svt1" start="20261026172400 +0000" stop="20261026173400 +0000"><title>Kulturnyheterna</title></programme>
+  <programme channel="ch-svt1" start="20261026173400 +0000" stop="20261026174100 +0000"><title>Sportnytt</title></programme>
+  <programme channel="ch-svt1" start="20261026174100 +0000" stop="20261026174700 +0000"><title>Sverige idag</title></programme>
+  <programme channel="ch-svt1" start="20261026174700 +0000" stop="20261026183000 +0000"><title>Sverige Live</title></programme>
+  <programme channel="ch-svt1" start="20261026183000 +0000" stop="20261026185500 +0000"><title>Rapport</title></programme>
+  <programme channel="ch-svt1" start="20261026185500 +0000" stop="20261026190000 +0000"><title>Lokala nyheter</title></programme>
+  <programme channel="ch-svt1" start="20261026190000 +0000" stop="20261026193000 +0000"><title>Jorden runt med tio barn</title></programme>
+  <programme channel="ch-svt1" start="20261026193000 +0000" stop="20261026200000 +0000"><title>Hjälp, vi har köpt ett franskt ruckel!</title></programme>
+  <programme channel="ch-svt1" start="20261026200000 +0000" stop="20261026210000 +0000"><title>Sexpredikanten</title></programme>
+  <programme channel="ch-svt1" start="20261026210000 +0000" stop="20261026211000 +0000"><title>Lokala nyheter</title></programme>
+  <programme channel="ch-svt1" start="20261026211000 +0000" stop="20261026215500 +0000"><title>Fotbollsstudion</title></programme>
+  <programme channel="ch-svt1" start="20261026215500 +0000" stop="20261026220000 +0000"><title>Rapport</title></programme>
+  <programme channel="ch-svt1" start="20261026220000 +0000" stop="20261026225000 +0000"><title>Kråkflickan</title></programme>
+  <programme channel="ch-svt1" start="20261026225000 +0000" stop="20261027004500 +0000"><title>Mash</title></programme>
+  <programme channel="ch-svt1" start="20261027004500 +0000" stop="20261027040000 +0000"><title>Sändningsuppehåll</title></programme>
+</tv>

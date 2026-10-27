@@ -342,6 +342,11 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	presence := newPresence(s.options.Report, s.options.Tracks, s.absent, s.detector.filled(),
 		s.frontierAt(opened), s.options.SegmentGranular, s.segmentDuration(), s.options.SourceSegment)
 
+	programmes, err := s.recordedProgrammes()
+	if err != nil {
+		return nil, err
+	}
+
 	writer, err := output.NewWriter(ctx, output.WriterOptions{
 		Channel:        s.options.Channel,
 		ConfigID:       configID,
@@ -359,9 +364,12 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		PeriodPolicy:   s.options.PeriodPolicy,
 		// The renderers list what the backstop ruled, on the anchor whose
 		// positions are ruled on the origin's live edge (#1343).
-		Resolved: s.frontier != nil,
-		State:    presence.State(),
-		Interval: next.interval,
+		Resolved:   s.frontier != nil,
+		State:      presence.State(),
+		Interval:   next.interval,
+		Schedule:   s.options.Schedule,
+		Programmes: programmes,
+		Logger:     s.channelLog(),
 	})
 	if err != nil {
 		return nil, err
@@ -2339,3 +2347,25 @@ func synthesiseTrack(track trackSpec, grid timing.Grid) (api.ParamSets, error) {
 // the default above. It is a constant so a typo reads as a compile error rather
 // than as a channel quietly synthesising AVC under an `hvc1` expectation.
 const hevcCodec = "hevc"
+
+// recordedProgrammes reads back the Programmes the channel's log already
+// holds a row for, which the generation's writer then skips (#1293): a
+// Configuration change, a channel restart or a new term opening inside a
+// Programme adds no second row for it. In the standalone profile a node
+// restart reads back nothing, since the log dies with the process.
+func (s *Sink) recordedProgrammes() ([]api.ProgrammeID, error) {
+	if s.options.Schedule == nil {
+		return nil, nil
+	}
+	events, err := s.options.Timeline.QueryChannel(s.options.Channel, time.Time{}, time.Time{})
+	if err != nil {
+		return nil, fmt.Errorf("channel: reading %s's Programmes back: %w", s.options.Channel, err)
+	}
+	var ids []api.ProgrammeID
+	for _, event := range events {
+		if programme, ok := event.(api.ProgrammeEntry); ok {
+			ids = append(ids, programme.ProgrammeID)
+		}
+	}
+	return ids, nil
+}

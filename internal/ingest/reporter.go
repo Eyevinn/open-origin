@@ -115,15 +115,6 @@ type Reporter interface {
 	// the primitives here are what keep this package from having an opinion
 	// about a screen.
 	ServiceObserved(id uint16, name, provider string, at time.Time)
-
-	// ProgrammeObserved reports one half of the EIT present/following readout:
-	// the event that is on now (following false) or the one after it.
-	//
-	// One half per call because that is how the multiplex sends it — two
-	// sections, separately, each with its own instant. An empty title with a
-	// zero window is the multiplex withdrawing the slot, which is a fact with an
-	// instant rather than an absence.
-	ProgrammeObserved(following bool, title string, start time.Time, window time.Duration, at time.Time)
 }
 
 // report is a Reporter that may be absent, so no call site needs a nil check.
@@ -215,13 +206,5 @@ func (r report) FormatChanged(track api.TrackID, n int) {
 func (r report) ServiceObserved(id uint16, name, provider string, at time.Time) {
 	if r.to != nil {
 		r.to.ServiceObserved(id, name, provider, at)
-	}
-}
-
-func (r report) ProgrammeObserved(
-	following bool, title string, start time.Time, window time.Duration, at time.Time,
-) {
-	if r.to != nil {
-		r.to.ProgrammeObserved(following, title, start, window, at)
 	}
 }

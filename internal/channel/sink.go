@@ -10,6 +10,7 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/ingest"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/preview"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
@@ -291,6 +292,11 @@ type SinkOptions struct {
 	// inputs' playlists (#1342). Nil, every other channel's, is the wall clock,
 	// and every call below then passes the tick's own instant through.
 	Frontier *ingest.Frontier
+
+	// Schedule is the channel's planned schedule, whose Programmes each
+	// generation's writer records (output.WriterOptions.Schedule, #1293). Nil
+	// records none.
+	Schedule output.Schedule
 
 	// Preview is MON-4's IDR tap: the single-slot cell this channel's newest
 	// random-access video unit is copied into on its way to the packager. Nil

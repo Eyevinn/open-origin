@@ -3,9 +3,11 @@ package live
 import (
 	"cmp"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 )
@@ -151,6 +153,26 @@ type scenarioSpec struct {
 	// interface so that an injector can arrive from a second address (#826).
 	InputHost    string
 	AllowSources []string
+
+	// Schedule is the absolute path of an XMLTV file the channel reads its
+	// planned Programmes from (scheduleField). Empty is the hourly default.
+	Schedule string
+}
+
+// matrixXMLTVChannel is the XMLTV channel id a generated schedule reads, and
+// matrixScheduleRefresh the refresh it declares: an hour, so the programme
+// block is never stale within a run (stale past twice the refresh).
+const (
+	matrixXMLTVChannel    = "ladder.fluxpackr.test"
+	matrixScheduleRefresh = "1h"
+)
+
+// scheduleField is the channel field that reads file as its schedule. It is a
+// field rather than a block, so a document the matrix does not generate (the
+// hls-pull arm's) can carry it as one more `channels: ladder:` line.
+func scheduleField(file string) string {
+	return fmt.Sprintf("schedule: xmltv: {file: %q, channel: %q, refresh: %q}",
+		file, matrixXMLTVChannel, matrixScheduleRefresh)
 }
 
 // matrixTrackNames is the one place a scenario's track names come from.
@@ -269,6 +291,9 @@ func scenarioDocument(s scenarioSpec) []byte {
 	if s.LossTimeout != "" {
 		fmt.Fprintf(&b, "\tfiller: lossTimeout: %q\n", s.LossTimeout)
 	}
+	if s.Schedule != "" {
+		b.WriteString("\t" + scheduleField(s.Schedule) + "\n")
+	}
 	b.WriteString("}\n")
 	return []byte(b.String())
 }
@@ -323,6 +348,7 @@ func TestEveryGeneratedScenarioDocumentLoads(t *testing.T) {
 		"no-idle":    {LossTimeout: "10s", SourceIdleTimeout: "0s", ReadTimeout: "5s"},
 		"plain":      {},
 		"allow":      {InputHost: "0.0.0.0", AllowSources: []string{"127.0.0.1", "10.0.0.4"}},
+		"schedule":   {Passphrase: true, Schedule: filepath.Join(segdir, "programmes.xml")},
 	}
 	for _, row := range matrixRows() {
 		transport, framing := row.transport, row.framing
@@ -367,6 +393,14 @@ func TestEveryGeneratedScenarioDocumentLoads(t *testing.T) {
 						t.Fatalf("a declared shape is missing its declaration: frameRate=%q video=%#v audio=%#v",
 							ladder.FrameRate, tracks[0], tracks[1])
 					}
+				}
+				if shape.Schedule == "" && ladder.Schedule != nil {
+					t.Fatalf("a shape that names no schedule declares one: %#v", ladder.Schedule)
+				}
+				if want := (config.XMLTVSchedule{File: shape.Schedule, Channel: matrixXMLTVChannel,
+					Refresh: config.Duration(time.Hour)}); shape.Schedule != "" &&
+					(ladder.Schedule == nil || ladder.Schedule.XMLTV != want) {
+					t.Fatalf("schedule = %#v, want XMLTV %#v", ladder.Schedule, want)
 				}
 				if shape.LossTimeout != "" && ladder.Filler.LossTimeout.String() != "10s" {
 					t.Fatalf("lossTimeout = %s, want the 10s the shape asked for", ladder.Filler.LossTimeout)

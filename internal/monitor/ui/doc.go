@@ -40,6 +40,6 @@
 // a ChannelConfig, and the one place this package renders one is the edit form's
 // textarea, which carries the operator's own CUE and never the effective
 // rendering. "Filler span" is what a
-// filled segment count is counting — never "gap". "Programme" is the EIT
-// present/following readout as /api/streams spells it.
+// filled segment count is counting — never "gap". "Programme" is the channel's
+// planned schedule's now/next as /api/streams spells it, never its inputs' EIT.
 package ui
