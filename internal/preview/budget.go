@@ -347,8 +347,7 @@ func decodedSegment(kind hevc.NaluType) bool {
 }
 
 // admitHEVCSPS measures the picture one HEVC sequence parameter set declares, and
-// refuses the two properties of it hi265 cannot reconstruct and the coding tree
-// block size it cannot bound.
+// refuses the two properties of it hi265 cannot reconstruct.
 //
 // There is no pre-parse walk in front of mp4ff here, and the AVC side's boundSPS
 // is why that is worth stating rather than leaving to be noticed. That walk exists
@@ -357,11 +356,19 @@ func decodedSegment(kind hevc.NaluType) bool {
 // HEVC parser has no field of that shape: every count it allocates from is either
 // narrowed to a byte on the way in (num_short_term_ref_pic_sets,
 // num_long_term_ref_pics, cpb_cnt_minus1), bounded explicitly against a constant
-// (num_negative_pics and num_positive_pics, hevc/sps.go:825-826 at v0.59.0), or read three
+// (num_negative_pics and num_positive_pics, hevc/sps.go:869-870 at v0.61.0), or read three
 // bits wide (sps_max_sub_layers_minus1) — and the palette-predictor loops in the
 // screen-content extension append one element per read and stop on the reader's
 // own error, so they are bounded by the length of the NAL unit. All of that was
-// read at the v0.56.0 floor and re-read at v0.59.0; a bump is checked the same way.
+// read at the v0.56.0 floor and re-read at v0.59.0 and v0.61.0; a bump is checked
+// the same way.
+//
+// The parse is also where the coding tree block is bounded. hi265 bounds neither
+// field CtbLog2SizeY is made of, and walks a prediction unit as large as the
+// block, so a set declaring 2^40 pins a core and one declaring 2^64 divides by
+// zero (#1226). mp4ff v0.61.0 refuses a CtbLog2SizeY outside Annex A's 4 to 6,
+// and a picture that is not a multiple of the minimum coding block, before
+// returning the set.
 //
 // The two numbers below are pic_width_in_luma_samples and
 // pic_height_in_luma_samples rather than SPS.ImageSize, which is the conformance
@@ -405,20 +412,6 @@ func (b Budget) admitHEVCSPS(nalu []byte) (*hevc.SPS, error) {
 		return nil, failed(ReasonUnsupported,
 			"the sequence parameter set declares chroma_format_idc %d; this node's HEVC decoder reconstructs 4:2:0 only",
 			sps.ChromaFormatIDC)
-	}
-
-	// The coding tree block size, which nothing in hi265 bounds and its cost grows
-	// with: intraModeMap.set walks every 4x4 cell of a prediction unit as large as
-	// the block, inside the picture or not, so a 2^40 block on a 96x4 picture pins a
-	// core long after the deadline has answered, and a 2^64 one divides by zero
-	// (#1226). Both fields are bytes, so the sum cannot overflow, and the diff is
-	// unsigned, so MinCbLog2SizeY never exceeds CtbLog2SizeY and needs no check of
-	// its own. ReasonBudget for the reason admitHEVCPPS's tile bound gives: the
-	// legal range, and everything past it is malformed.
-	if ctb := 3 + int(sps.Log2MinLumaCodingBlockSizeMinus3) + int(sps.Log2DiffMaxMinLumaCodingBlockSize); ctb < minCtbLog2 || ctb > maxCtbLog2 {
-		return nil, failed(ReasonBudget,
-			"the sequence parameter set declares CtbLog2SizeY %d; no HEVC profile permits a coding tree "+
-				"block outside %d to %d", ctb, minCtbLog2, maxCtbLog2)
 	}
 
 	width, height := uint64(sps.PicWidthInLumaSamples), uint64(sps.PicHeightInLumaSamples)
@@ -501,13 +494,6 @@ func admitHEVCPPS(nalu []byte, spsMap map[uint32]*hevc.SPS) error {
 const (
 	maxTileColumns = 20
 	maxTileRows    = 22
-)
-
-// The coding tree block range, ISO/IEC 23008-2 Annex A: every profile requires
-// CtbLog2SizeY in 4 to 6, so 16, 32 and 64 are the only legal sizes.
-const (
-	minCtbLog2 = 4
-	maxCtbLog2 = 6
 )
 
 // admitAVCSPS bounds one sequence parameter set and measures the picture it

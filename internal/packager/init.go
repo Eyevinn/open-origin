@@ -14,7 +14,7 @@ import (
 )
 
 // This is where mp4ff's mux half lives, and the wrapping is deliberate: an mp4ff
-// type never leaves this package (NFR-10). The floor is v0.59.0. What crosses in
+// type never leaves this package (NFR-10). The floor is v0.61.0. What crosses in
 // is api.ParamSets — raw records plus a CodecID — and what crosses out is bytes,
 // which is why the v0.52 to v0.55 rename of sei.CEA608 to sei.CTA608 could not
 // have broken anything outside this file.

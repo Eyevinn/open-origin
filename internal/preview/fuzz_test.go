@@ -178,7 +178,7 @@ func seedPreviewCorpus(f *testing.F) {
 	f.Add(false, []byte(nil), []byte(nil), []byte(nil), []byte(nil))
 
 	// The HEVC seeds, in the three shapes worth starting a mutation from: an
-	// access unit that decodes end to end, the same one with its sequence
+	// access unit that decodes end to end, the same one with its picture
 	// parameter set poisoned so that the mutator starts from bytes that reach the
 	// recover, and a real 10-bit set so that the named refusal is one flip away
 	// from everything around it.
@@ -189,7 +189,8 @@ func seedPreviewCorpus(f *testing.F) {
 	hevcRecordSet, hevcPayload := generatedHEVCIDR(f, 64, 64)
 	f.Add(true, hevcRecordSet[0], hevcRecordSet[1], hevcRecordSet[2], hevcPayload)
 	f.Add(true, hevcRecordSet[0], hevcRecordSet[1], hevcRecordSet[2], hevcPayload[:len(hevcPayload)/2])
-	f.Add(true, hevcRecordSet[0], craftedHEVCSPS(63, 64, 0, 1, 0, 1), hevcRecordSet[2], hevcPayload)
+	poisonedRecordSet, _ := poisonedHEVCIDR(f, 64, 64)
+	f.Add(true, poisonedRecordSet[0], poisonedRecordSet[1], poisonedRecordSet[2], hevcPayload)
 	f.Add(true, hevcRecordSet[0], hdr10HEVCSPS, hevcRecordSet[2], hevcPayload)
 
 	// #112's vector and its legal neighbour, seeded as picture parameter sets
@@ -249,9 +250,9 @@ const refusedDecodes = 10_000
 // this test logs never had a `panic` bucket in it, because no entry could produce
 // one — hi264 refuses hostile input rather than panicking on it — and the vacuity
 // guard below did not insist on the reason it could not have seen. The entry that
-// closed it is poisonedHEVCIDR: a conforming HEVC access unit with one sequence
-// parameter set field set so that hi265 reconstructs past the end of its own
-// frame. It is a real decoder panic over crafted bytes, not an
+// closed it is poisonedHEVCIDR: a conforming HEVC access unit with one picture
+// parameter set field set so that hi265 dequantizes at a negative QP. It is a
+// real decoder panic over crafted bytes, not an
 // injected one, which matters because an injected panic proves the recover
 // contains what a test hands it and says nothing about whether a bitstream can
 // reach the recover at all.

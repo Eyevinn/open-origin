@@ -89,18 +89,15 @@ func previewControlLogging(t *testing.T, cells *preview.Cells, log io.Writer) (h
 // cadence window, and after it while those bytes stay the newest) write none.
 // A new access unit that panics too is a second panic and a second line.
 //
-// The panic is hi265's own (internal/preview's poisonedHEVCIDR): a sequence
-// parameter set declaring a picture 63 samples wide over slices coded for 64,
-// so the last coding block is reconstructed past the end of hi265's frame.
+// The panic is hi265's own (internal/preview's poisonedHEVCIDR): a picture
+// parameter set whose init_qp_minus26 is -27, so hi265 dequantizes at a slice QP
+// of -1 and indexes its level-scale table at -1.
 func TestAPreviewDecodePanicIsLoggedOncePerPanic(t *testing.T) {
-	poisonedSPS := []byte{
-		0x42, 0x01, 0x01, 0x01, 0x40, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00,
-		0x00, 0x03, 0x00, 0x5d, 0xa0, 0x20, 0x01, 0x05, 0x96, 0xba, 0xbc, 0x20, 0x80,
-	}
+	poisonedPPS := []byte{0x44, 0x01, 0xc0, 0x60, 0xdc, 0x60, 0x29, 0x20}
 	records, payload := monitorTestHEVCIDR(t)
 	for i, record := range records {
-		if hevc.GetNaluType(record[0]) == hevc.NALU_SPS {
-			records[i] = poisonedSPS
+		if hevc.GetNaluType(record[0]) == hevc.NALU_PPS {
+			records[i] = poisonedPPS
 		}
 	}
 

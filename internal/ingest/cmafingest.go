@@ -863,9 +863,9 @@ const (
 // any depth inside any object an encoder posts.
 //
 // **`sgpd` and `sbgp` are refused because mp4ff v0.56.0 amplified through one
-// of them, and the fuzz target measured it.** go.mod now pins v0.59.0, whose
+// of them, and the fuzz target measured it.** go.mod now pins v0.61.0, whose
 // `DecodeSgpdSR` bounds `descriptionLength` against the bytes left in the box
-// (mp4/sgpd.go:60-67), so the refusal is defence in depth and no longer the
+// (mp4/sgpd.go:64-72), so the refusal is defence in depth and no longer the
 // only bound. At v0.56.0 `DecodeSgpdSR` read a
 // per-entry `description_length` as a uint32 and never bounds it against the
 // box it came out of, and `DecodeAlstSampleGroupEntry` then sizes two slices

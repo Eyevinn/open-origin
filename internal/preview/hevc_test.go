@@ -220,43 +220,41 @@ var fullRangeHEVCSPS = []byte{
 	0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03, 0x21,
 }
 
-// poisonedHEVCIDR is a real HEVC access unit whose sequence parameter set has
+// poisonedHEVCIDR is a real HEVC access unit whose picture parameter set has
 // been replaced by one that panics hi265, and it is the corpus entry #66 found
 // missing: the one input that reaches the decoding goroutine's recover with a
 // panic raised by a decoder rather than by a test.
 //
-// The poison is a picture one sample narrower than the slices were coded for, so
-// pic_width_in_luma_samples is not a multiple of MinCbSizeY. hi265 allocates its
-// frame from the declared width and reconstructs whole coding blocks into it, so
-// the last block writes past the end of the luma plane — an index out of range
-// in frame.SetLumaBlock (pkg/frame/frame.go:83), raised inside DecodeNALUs on the
-// first picture of the access unit. Narrower rather than wider, so that a budget
-// set at the clean picture's size admits it.
+// The poison is init_qp_minus26 = -27, one below the -26 that ISO/IEC 23008-2
+// 7.4.3.3.1 allows at eight bits, so SliceQpY is -1. hi265 dequantizes at that QP
+// without clipping it, and LevelScale[qp%6] is an index out of range in
+// transform.Dequantize, raised inside DecodeNALUs on the first coded residual.
+// The set is hi265's own generator's at QP -1, which differs from the clean
+// one in that field alone, so the slice header still parses as it was coded.
 //
-// It used to be a coding tree block of 2^64, which divided by zero; admitHEVCSPS
-// refuses that one now, with every size outside Annex A's 16 to 64 (#1226). The
-// width is the same kind of input: 7.4.3.2.1 requires it to be a multiple of
-// MinCbSizeY, so a bound on that would refuse this poison before hi265 in turn,
-// and the recover tests would need a third one.
+// It used to be a coding tree block of 2^64, which divided by zero, and then a
+// picture one sample narrower than its slices, which wrote past hi265's frame;
+// mp4ff v0.61.0 refuses both in the parse, before hi265 sees the set (#1226).
 //
-// Everything else about the set conforms, and that is the point of it: the
-// picture it declares is small enough to pass any budget these tests set, the
-// depth is eight and the chroma format 4:2:0, so nothing before hi265 has a
-// reason to refuse it. The pixel budget cannot catch this and is not supposed
-// to — a panic is what the recover is for, and the allocation bounds are for
-// what a recover cannot save a process from.
+// Everything else about the access unit conforms, and that is the point of it:
+// the picture it declares is small enough to pass any budget these tests set,
+// the depth is eight, the chroma format 4:2:0 and the set declares no tiles, so
+// nothing before hi265 has a reason to refuse it. The pixel budget cannot catch
+// this and is not supposed to — a panic is what the recover is for, and the
+// allocation bounds are for what a recover cannot save a process from.
 func poisonedHEVCIDR(t testing.TB, width, height int) (records [][]byte, payload []byte) {
 	t.Helper()
 
 	records, payload = generatedHEVCIDR(t, width, height)
-	for i, record := range records {
-		if hevc.GetNaluType(record[0]) == hevc.NALU_SPS {
-			records[i] = craftedHEVCSPS(uint(width)-1, uint(height), 0, 1, 0, 1)
-			return records, payload
-		}
+	sets, err := h265.GenerateVPSSPSPPS(h265.EncodeParams{Width: width, Height: height, QP: -1})
+	if err != nil {
+		t.Fatalf("generating the poisoned picture parameter set: %v", err)
 	}
-	t.Fatal("the generated HEVC epoch carries no sequence parameter set to poison")
-	return nil, nil
+	poisoned := hevc.ExtractNalusOfTypeFromByteStream(hevc.NALU_PPS, sets, true)
+	if len(poisoned) != 1 {
+		t.Fatalf("the generated triple carries %d picture parameter sets, want 1", len(poisoned))
+	}
+	return hevcRecords(t, records, poisoned[0]), payload
 }
 
 // hevcRecords replaces one parameter set of a generated HEVC epoch, leaving the
@@ -656,6 +654,9 @@ func TestAnHEVCPictureParameterSetCannotAskForMoreTilesThanAnyLevelPermits(t *te
 // prediction unit. Each refusal waits on a timeout of its own for that reason;
 // without the bound the 2^40 row is a goroutine that spins on.
 //
+// The bound is mp4ff's since v0.61.0, so the refusal is the parse's: `decode`,
+// naming CtbLog2SizeY. This test is what says so if a bump loses it.
+//
 // The legal half is Annex A's three sizes. Each is admitted and decoded without
 // error as a crafted set over the generated slices (coded at 16, so the 32 and
 // 64 rows prove admission rather than a correct picture), and each is admitted
@@ -695,9 +696,9 @@ func TestAnHEVCCodingTreeBlockOutsideAnnexAIsRefusedBeforeHi265(t *testing.T) {
 				if err == nil {
 					t.Fatalf("a coding tree block of %s decoded", illegal.size)
 				}
-				if got := reasonOf(t, err); got != ReasonBudget || !strings.Contains(err.Error(), "CtbLog2SizeY") {
+				if got := reasonOf(t, err); got != ReasonDecode || !strings.Contains(err.Error(), "CtbLog2SizeY") {
 					t.Fatalf("a coding tree block of %s was refused as %q, want %q naming CtbLog2SizeY: %v",
-						illegal.size, got, ReasonBudget, err)
+						illegal.size, got, ReasonDecode, err)
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatalf("a coding tree block of %s reached hi265, which has not come back", illegal.size)
@@ -742,9 +743,9 @@ func TestAnHEVCCodingTreeBlockOutsideAnnexAIsRefusedBeforeHi265(t *testing.T) {
 // and nothing about reachability: it leaves open the possibility that no
 // bitstream can reach the boundary at all, which is what #66 suspected of hi264
 // and what turns out to be false of hi265. These bytes are a conforming access
-// unit with one sequence-parameter-set field poisoned; they pass the codec gate,
-// the framing walk, the depth, chroma and coding-tree-block checks and the pixel
-// budget, and they raise an index out of range inside hi265's reconstruction.
+// unit with one picture-parameter-set field poisoned; they pass the codec gate,
+// the framing walk, the depth, chroma and tile checks and the pixel budget, and
+// they raise an index out of range inside hi265's reconstruction.
 //
 // What is asserted is the whole boundary: the panic becomes a counted failure
 // under ReasonPanic, no picture comes back, nothing escapes to the caller, and
