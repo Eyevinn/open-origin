@@ -16,6 +16,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Eyevinn/mp4ff/bits"
+	"github.com/Eyevinn/mp4ff/mp4"
 )
 
 // This file is the spill tier's three live scenarios, each asserting a
@@ -38,7 +41,10 @@ import (
 // because resumability was projected from an in-process log that a restart
 // empties).
 
-const livePackMagic uint64 = 0x31_4b_43_41_50_58_4c_46
+// livePackMagic is "FLXPACK2". A committed pack is its segments, a free box
+// holding the index and this footer, and an mfra last, whose mfro's final four
+// bytes give the mfra's size (internal/store/mfra.go).
+const livePackMagic uint64 = 0x32_4b_43_41_50_58_4c_46
 
 // livePartitionPositions is the grid's K at these templates' d = 2 s:
 // partitionDuration is max(10s, 5·d) (internal/store/partition.go), so a
@@ -52,6 +58,10 @@ type packFact struct {
 	Committed   bool    `json:"committed"`
 	FooterValid bool    `json:"footerValid"`
 	Segments    []int64 `json:"segments"`
+	// MfraEntries is the tfra entries in the pack's mfra, and SyncSamples how
+	// many of them point at a moof whose named sample is flagged sync.
+	MfraEntries int `json:"mfraEntries"`
+	SyncSamples int `json:"syncSamples"`
 }
 
 func inspectPacks(root string) ([]packFact, error) {
@@ -66,25 +76,64 @@ func inspectPacks(root string) ([]packFact, error) {
 			return nil, readErr
 		}
 		fact := packFact{Path: path, Size: int64(len(body))}
-		if len(body) >= 24 {
-			footer := body[len(body)-24:]
+		mfraAt := len(body)
+		if len(body) >= 16 && string(body[len(body)-12:len(body)-8]) == "mfro" {
+			mfraAt -= int(binary.BigEndian.Uint32(body[len(body)-4:]))
+		}
+		if footerAt := mfraAt - 24; mfraAt < len(body) && footerAt >= 0 {
+			footer := body[footerAt:mfraAt]
 			count := int(binary.LittleEndian.Uint32(footer[8:12]))
 			indexCRC := binary.LittleEndian.Uint32(footer[12:16])
 			offset := int(binary.LittleEndian.Uint64(footer[16:24]))
 			fact.Committed = binary.LittleEndian.Uint64(footer[:8]) == livePackMagic
-			if fact.Committed && offset >= 0 && offset+count*24 == len(body)-24 {
-				index := body[offset : len(body)-24]
+			if fact.Committed && offset >= 8 && offset+count*24 == footerAt {
+				index := body[offset:footerAt]
 				fact.FooterValid = crc32.Checksum(index, crc32.MakeTable(crc32.Castagnoli)) == indexCRC
 				if fact.FooterValid {
 					for at := 0; at < len(index); at += 24 {
 						fact.Segments = append(fact.Segments, int64(binary.LittleEndian.Uint64(index[at:at+8])))
 					}
+					fact.MfraEntries, fact.SyncSamples = mfraFacts(body[:offset-8], body[mfraAt:])
 				}
 			}
 		}
 		facts = append(facts, fact)
 	}
 	return facts, nil
+}
+
+// mfraFacts counts a pack's tfra entries, and the ones that point at a moof in
+// the media whose named sample is flagged sync.
+func mfraFacts(media, raw []byte) (entries, syncs int) {
+	box, err := mp4.DecodeBoxSR(0, bits.NewFixedSliceReader(raw))
+	mfra, isMfra := box.(*mp4.MfraBox)
+	if err != nil || !isMfra {
+		return 0, 0
+	}
+	for _, tfra := range mfra.Tfras {
+		for _, entry := range tfra.Entries {
+			entries++
+			at := int(entry.MoofOffset)
+			if at < 0 || at+8 > len(media) {
+				continue
+			}
+			decoded, decodeErr := mp4.DecodeBoxSR(0, bits.NewFixedSliceReader(media[at:]))
+			parsed, isMoof := decoded.(*mp4.MoofBox)
+			if decodeErr != nil || !isMoof || entry.TrafNumber < 1 || int(entry.TrafNumber) > len(parsed.Trafs) {
+				continue
+			}
+			traf := parsed.Trafs[entry.TrafNumber-1]
+			if entry.TrunNumber < 1 || int(entry.TrunNumber) > len(traf.Truns) {
+				continue
+			}
+			trun := traf.Truns[entry.TrunNumber-1]
+			if n := int(entry.SampleNumber); n >= 1 && n <= len(trun.Samples) && trun.HasSampleFlags() &&
+				!mp4.DecodeSampleFlags(trun.Samples[n-1].Flags).SampleIsNonSync {
+				syncs++
+			}
+		}
+	}
+	return entries, syncs
 }
 
 func packFiles(root string) ([]string, error) {
@@ -304,6 +353,15 @@ func TestSIGKILLMidRollDiscardsFooterlessBytesAndKeepsCommittedPacks(t *testing.
 		}
 		return false, fmt.Sprintf("facts=%+v openSizes=%v", facts, openSizes), err
 	})
+	// Every segment opens on an IDR (PKG-6), so the mfra of a committed video pack
+	// holds at least one entry per segment, and each names a sync sample in the
+	// moof it points at: the store's tfra (internal/store/mfra.go) read against
+	// the packager's real fragments rather than a test's.
+	if committed.SyncSamples < len(committed.Segments) || committed.SyncSamples != committed.MfraEntries {
+		dir := h.persistReport("mfra-mismatch", map[string]any{"committed": committed})
+		t.Fatalf("committed pack %s: %d of its %d mfra entries name a sync sample at a moof, over %d segments; "+
+			"evidence in %s", committed.Path, committed.SyncSamples, committed.MfraEntries, len(committed.Segments), dir)
+	}
 	positions, _, _ := mediaPositions(h, "v1080")
 	var selected Position
 	for _, position := range positions {
