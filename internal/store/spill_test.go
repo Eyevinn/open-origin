@@ -299,27 +299,39 @@ func TestAPartitionThatLeavesTheWindowIsUnlinked(t *testing.T) {
 // for (Decision 13). A pack whose footer never reached the volume reads as an
 // absent segment — not as an error an operator has to triage — because that is
 // what it is: bytes nothing ever committed to.
+//
+// The footer and the mfra are one write, and a crash can cut it anywhere. Cut
+// at the mfra, the footer is last in the file, where a FLXPACK1 pack's is; the
+// magic is what keeps that from reading as an older pack that committed.
 func TestATruncatedPackWithNoFooterIsDiscarded(t *testing.T) {
-	memStore, _, dir := spilling(t, 40*time.Second, 0, nil)
-	// Three partitions, not two: with the hot tail two deep, partition 0 has to
-	// have left the ring or Read never reaches the pack at all.
-	writeSegments(t, openSession(t, memStore, 0), 3*testPartition)
+	for name, cut := range map[string]int64{
+		"the footer and the mfra":  packFooterSize + mfraSize(nil),
+		"the mfra, footer is last": mfraSize(nil),
+		"the mfro's last byte":     1,
+	} {
+		t.Run(name, func(t *testing.T) {
+			memStore, _, dir := spilling(t, 40*time.Second, 0, nil)
+			// Three partitions, not two: with the hot tail two deep, partition 0 has to
+			// have left the ring or Read never reaches the pack at all.
+			writeSegments(t, openSession(t, memStore, 0), 3*testPartition)
 
-	pack := packPathIn(dir, 0)
-	info, err := os.Stat(pack)
-	if err != nil {
-		t.Fatalf("Stat(%s): %v", pack, err)
-	}
-	if err = os.Truncate(pack, info.Size()-packFooterSize); err != nil {
-		t.Fatalf("Truncate: %v", err)
-	}
+			pack := packPathIn(dir, 0)
+			info, err := os.Stat(pack)
+			if err != nil {
+				t.Fatalf("Stat(%s): %v", pack, err)
+			}
+			if err = os.Truncate(pack, info.Size()-cut); err != nil {
+				t.Fatalf("Truncate: %v", err)
+			}
 
-	_, _, err = memStore.Read(refFor(trackV0, 1), 0)
-	if !errors.Is(err, ErrNotFound) {
-		t.Fatalf("a pack with no footer = %v, want %v", err, ErrNotFound)
-	}
-	if errors.Is(err, ErrPackCorrupt) {
-		t.Error("a pack with no footer reported corruption; an uncommitted pack is absent, not broken")
+			_, _, err = memStore.Read(refFor(trackV0, 1), 0)
+			if !errors.Is(err, ErrNotFound) {
+				t.Fatalf("a pack with no footer = %v, want %v", err, ErrNotFound)
+			}
+			if errors.Is(err, ErrPackCorrupt) {
+				t.Error("a pack with no footer reported corruption; an uncommitted pack is absent, not broken")
+			}
+		})
 	}
 }
 
@@ -339,7 +351,7 @@ func TestACommittedPackThatDoesNotReadBackIsNotAMiss(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
-	indexStart := len(raw) - packFooterSize - testPartition*packEntrySize
+	indexStart := len(raw) - int(mfraSize(nil)) - packFooterSize - testPartition*packEntrySize
 	raw[indexStart] ^= 0xFF
 	if err = os.WriteFile(pack, raw, spillFileMode); err != nil {
 		t.Fatalf("WriteFile: %v", err)
@@ -407,20 +419,21 @@ func TestAFullQuotaRefusesThePackAndKeepsTheChannelPackaging(t *testing.T) {
 }
 
 // TestARollNeverCommitsPastTheQuota (#666): a pack's commit writes an index
-// entry per segment and a footer, and the quota was once asked only about the
-// segment bytes, so a pack filled to exactly the quota committed past it by
-// its index and footer. Put now charges each segment with the tail it adds:
-// a quota that holds the whole committed pack takes every segment, and one
-// byte less refuses the Put that would have pushed the commit over.
+// entry per segment, a footer and an mfra entry per sync sample, and the quota
+// was once asked only about the segment bytes, so a pack filled to exactly the
+// quota committed past it by its tail. Put now charges each segment with the
+// tail it adds: a quota that holds the whole committed pack takes every
+// segment, and one byte less refuses the Put that would have pushed the commit
+// over. The whole pack is measured from a run with no quota rather than
+// computed with packTail, the arithmetic under test.
 func TestARollNeverCommitsPastTheQuota(t *testing.T) {
-	const segment = 1000
-	data := make([]byte, segment)
 	ref := api.TrackRef{Channel: channelA, ConfigID: 1, Track: trackV0}
-	whole := int64(testPartition*segment) + packTail(testPartition)
-	for _, quota := range []int64{whole, whole - 1} {
+	roll := func(quota int64) (*Spill, *recordingReporter) {
 		reporter := newRecordingReporter()
 		spill := newSpillWith(t, t.TempDir(), time.Minute, quota, reporter)
 		for seg := range int64(testPartition) {
+			data := fmp4Segment(t, uint64(seg)*4*testDur,
+				[]testSample{{sync: true}, {sync: true}}, []testSample{{sync: true}, {sync: true}})
 			if err := spill.Put(ref, seg, data); err != nil {
 				t.Fatal(err)
 			}
@@ -429,6 +442,13 @@ func TestARollNeverCommitsPastTheQuota(t *testing.T) {
 		if err := spill.Put(ref, testPartition, nil); err != nil {
 			t.Fatal(err)
 		}
+		return spill, reporter
+	}
+
+	_, measured := roll(0)
+	whole := measured.residentBytes(trackV0)
+	for _, quota := range []int64{whole, whole - 1} {
+		spill, reporter := roll(quota)
 		if total := spill.quotaTotal(); total > quota {
 			t.Errorf("quota %d: the roll committed %d bytes, past the quota", quota, total)
 		}
@@ -465,9 +485,10 @@ func TestAPackIsSegmentsConcatenatedInGridOrder(t *testing.T) {
 	if got := raw[:len(want)]; string(got) != string(want) {
 		t.Errorf("the pack's media region = %q, want the segments concatenated: %q", got, want)
 	}
-	if got, wantSize := len(raw), len(want)+testPartition*packEntrySize+packFooterSize; got != wantSize {
-		t.Errorf("pack size = %d bytes, want %d — media, a fixed-width index and the footer, nothing else",
-			got, wantSize)
+	wantSize := len(want) + packFreeHeaderSize + testPartition*packEntrySize + packFooterSize + int(mfraSize(nil))
+	if got := len(raw); got != wantSize {
+		t.Errorf("pack size = %d bytes, want %d — media, a free box holding a fixed-width index and the "+
+			"footer, and an mfra with no entries (these segments are not MP4), nothing else", got, wantSize)
 	}
 	if written := reporter.packsWritten(); len(written) != 1 || written[0] != 0 {
 		t.Errorf("PackWritten = %v, want exactly partition 0 — one report per roll, not per segment", written)

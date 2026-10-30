@@ -54,3 +54,36 @@ Single-node runs RAM + ring-files; HA/multi-node adds the shared packed-object t
 - The **crash-loss window** is a first-class input to pack-granularity config (durability vs object
   count), with HA follower-backfill as the multi-node backstop.
 - The packed store doubles as a DASH-on-demand / HLS-byterange source and a TAMS facade backend.
+
+## Addendum (2026-10-30): the spill pack's `mfra`, as built
+
+**Status:** accepted. The local spill tier's packs (`internal/store/spill.go`, `mfra.go`) are the
+first packs built, and they carry half of the index this ADR asks for.
+
+**What a committed pack is.** The segments, as served; then the tier's own segment index and its
+commit footer, inside one `free` box; then an `mfra` as the last box in the file, closed by its
+`mfro`. The whole pack is a run of MP4 boxes, and a reader that knows MP4 and nothing of this tier
+finds the `mfra` from the file's last four bytes (ISO/IEC 14496-12 8.8.9 to 8.8.11). Packs committed
+before this, whose footer is last in the file, still read.
+
+**What the `mfra` lists.** The first sync sample of each track fragment (14496-12 A.11), with
+`moof_offset` counted from the pack's first byte. For audio that is every chunk; for video it is the
+chunks that open on an IDR, so each segment's first. A video chunk that opens on anything else is
+found by walking `moof` and `mdat` headers forward from the entry before it.
+
+**Decided against:**
+
+- **An entry for every `moof`.** 8.8.10 defines a `tfra` entry as a sync sample. Listing a chunk that
+  opens on a P-frame tells a reader that decoding can start there.
+- **A `sidx`.** It has to come before the fragments it indexes, and those were served live before the
+  pack existed. Adding one when the pack commits changes bytes a client already has, and a position
+  regenerated from the timeline is no longer the one served (ARC-3).
+- **Chunk lengths in the tier's own index.** Exact for every track, but readable only by this tier.
+- **The init ahead of each pack.** An init can change version inside a Configuration (TIME-6), so one
+  pack can span two, and the spill tier never receives inits. A reader that writes an init ahead of a
+  pack adds that init's length to every `moof_offset`.
+
+**What stays bespoke.** The segment index and the footer. `Get` needs grid position → byte range,
+and no standard box carries a grid position. The footer is also the commit record (the `mfro`, last,
+is how a reader finds it). So "no bespoke footer format" above is not met; the footer is wrapped in
+a `free` box so that it is at least a well-formed one.

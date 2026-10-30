@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"hash/crc32"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -58,11 +57,11 @@ func seedPreviousRun(t *testing.T, dir, channel, configID, track string, partiti
 }
 
 // seedCommittedPack writes what a previous process left on the volume when its
-// partition *rolled*: media, index and footer, in the layout packPath produces,
-// holding positions [partition*testPartition, +count).
+// partition *rolled*: media, index, footer and mfra, in the layout packPath
+// produces, holding positions [partition*testPartition, +count).
 //
-// The bytes are laid out with encodePackIndex and encodePackFooter rather than
-// by hand, which is the opposite choice from the paths around it and is
+// The bytes are laid out with encodePackTail rather than by hand, which is the
+// opposite choice from the paths around it and is
 // deliberate. The path is what the sweep matches, so spelling it out is what
 // keeps the test from agreeing with a wrong layout; the footer is what a
 // *reader* parses, and a hand-rolled copy of it here would test this file's
@@ -79,14 +78,13 @@ func seedCommittedPack(t *testing.T, dir, channel, configID, track string, parti
 		index = append(index, packEntry{seg: seg, offset: int64(len(media)), length: int64(len(body))})
 		media = append(media, body...)
 	}
-	encoded := encodePackIndex(index)
-	footer := encodePackFooter(len(index), crc32.Checksum(encoded, crc32.MakeTable(crc32.Castagnoli)), int64(len(media)))
+	encoded, commit := encodePackTail(index, int64(len(media)), nil)
 
 	path := filepath.Join(dir, channel, configID, track, strconv.FormatInt(partition, 10)+packSuffix)
 	if err := os.MkdirAll(filepath.Dir(path), spillDirMode); err != nil {
 		t.Fatalf("MkdirAll(%s): %v", filepath.Dir(path), err)
 	}
-	whole := append(append(media, encoded...), footer...)
+	whole := slices.Concat(media, encoded, commit)
 	if err := os.WriteFile(path, whole, spillFileMode); err != nil {
 		t.Fatalf("WriteFile(%s): %v", path, err)
 	}

@@ -249,7 +249,7 @@ func TestACorruptSpillPackIsCountedAndNamedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	// One bit of the index, which the footer's CRC covers.
-	body[len(body)-packFooterSize-1] ^= 0x01
+	body[len(body)-int(mfraSize(nil))-packFooterSize-1] ^= 0x01
 	if err := os.WriteFile(path, body, 0o644); err != nil {
 		t.Fatal(err)
 	}

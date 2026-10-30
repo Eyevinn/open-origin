@@ -49,9 +49,10 @@ const spillWindow = 40 * time.Second
 
 // spillQuota is deliberately below what spillWindow needs, which is the
 // misconfiguration the live run made by hand. One segment is 24 bytes here and a
-// committed pack is 264 (5 segments, a fixed-width index and the footer), so
+// committed pack is 296 (5 segments, a free box holding a fixed-width index and
+// the footer, and an mfra with no entries, since the segments are not MP4), so
 // this holds two packs where the window asks for five.
-const spillQuota = 530
+const spillQuota = 594
 
 // countingReporter is store.Reporter, hand-written, recording only the one
 // series an assertion here reads. All eight methods are implemented because the

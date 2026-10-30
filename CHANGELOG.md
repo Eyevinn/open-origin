@@ -47,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   startup
 - `/preview.jpg` answers 404 when the node runs no preview decoder and 422 for a picture it does not
   decode (10-bit, 4:2:2, MBAFF AVC), in place of 501 or 503
+- A `segdir` spill pack ends in an `mfra` listing each fragment's first sync sample, so standard MP4
+  readers can seek in it; packs written by earlier versions still read
 
 ### Fixed
 

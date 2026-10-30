@@ -21,9 +21,11 @@ import (
 
 // packQuota is two committed packs and not a byte more. A segment here is 4
 // bytes and a partition is 5 of them, so a committed pack is 20 bytes of media,
-// a 120-byte index and a 24-byte footer: 164. Two of those are 328, and 330
-// leaves no room for the first segment of the third partition.
-const packQuota = 330
+// the free box's 8-byte header, a 120-byte index, a 24-byte footer and a
+// 24-byte mfra with no entries, since these segments are not MP4: 196. Two of
+// those are 392, and 394 leaves no room for the first segment of the third
+// partition.
+const packQuota = 394
 
 // retainedFrom is RetainedFrom for the one track these tests write, with the
 // "no entry" case spelled out rather than folded into a zero — the distinction

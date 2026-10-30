@@ -43,6 +43,11 @@ import (
 // nothing is lost by a reader treating it as absent, and a crash mid-pack leaves
 // a file that needs no repair pass — only an unlink.
 //
+// A committed pack is the segments, then the index and the footer inside one
+// free box, then the mfra (mfra.go), so the whole file is a run of MP4 boxes
+// and the mfra is the last of them. A reader finds the footer by the size field
+// of the mfro, which ends the file.
+//
 // What this tier does *not* do, deliberately: it does not fsync per segment
 // (only per roll, twice — see commitLocked), it does not cache an index across
 // requests, and NewSpill does not scan segdir. The first is the durability
@@ -67,20 +72,31 @@ const (
 	spillDirMode  os.FileMode = 0o755
 )
 
-// packMagic is "FLXPACK1" read as a little-endian uint64. It is checked before
+// packMagic is "FLXPACK2" read as a little-endian uint64. It is checked before
 // anything else in a footer is believed, which is what makes "a file with no
 // footer" and "a file whose last 24 bytes happen to be segment media" the same
 // answer: not committed.
-const packMagic uint64 = 0x31_4b_43_41_50_58_4c_46
+//
+// packMagicV1, "FLXPACK1", is the footer a pack committed with before packs
+// carried an mfra: the same 24 bytes, last in the file, with the index right
+// after the media. A node upgraded mid-window still reads those packs, and a
+// distinct magic is what keeps a new pack whose mfra was cut short from reading
+// as an old pack that committed.
+const (
+	packMagic   uint64 = 0x32_4b_43_41_50_58_4c_46
+	packMagicV1 uint64 = 0x31_4b_43_41_50_58_4c_46
+)
 
 // packEntrySize and packFooterSize are fixed widths on purpose: a reader finds
 // the footer by seeking backwards from the end of the file, and finds an entry
 // by index arithmetic rather than by parsing forward through the media. A
 // variable-width index would make a reader's cost a function of how many
-// segments happen to precede the one it wants.
+// segments happen to precede the one it wants. packFreeHeaderSize is the free
+// box's header, which precedes the index.
 const (
-	packEntrySize  = 24 // seg int64, offset int64, length int64
-	packFooterSize = 24 // magic uint64, entries uint32, indexCRC uint32, indexOffset int64
+	packEntrySize      = 24 // seg int64, offset int64, length int64
+	packFooterSize     = 24 // magic uint64, entries uint32, indexCRC uint32, indexOffset int64
+	packFreeHeaderSize = 8
 )
 
 // packSuffix is the pack file's extension. It is not ".mp4" or ".m4s": a pack
@@ -300,6 +316,8 @@ type pack struct {
 	// begins.
 	written int64
 	index   []packEntry
+	// syncs is the mfra's entries, in the order the segments were written.
+	syncs []syncSample
 	// refused makes a refusal stick for the rest of the partition, and it has
 	// to: a quota fills partway through, and without this the next segment
 	// would find no open pack, create the same path again with O_TRUNC, and
@@ -399,7 +417,8 @@ func (s *Spill) Put(track api.TrackRef, seg int64, data []byte) error {
 		s.open[key] = created
 	}
 
-	tail := packTail(len(current.index)+1) - packTail(len(current.index))
+	syncs := append(current.syncs, syncSamples(data, current.written)...)
+	tail := packTail(len(current.index)+1, syncs) - packTail(len(current.index), current.syncs)
 	if s.quota > 0 && s.total+s.tails+int64(len(data))+tail > s.quota {
 		s.refuseLocked(track, key, current, fmt.Errorf("the %d-byte quota is full", s.quota))
 		return nil
@@ -408,6 +427,7 @@ func (s *Spill) Put(track api.TrackRef, seg int64, data []byte) error {
 		s.refuseLocked(track, key, current, err)
 		return nil
 	}
+	current.syncs = syncs
 	current.index = append(current.index, packEntry{seg: seg, offset: current.written, length: int64(len(data))})
 	current.written += int64(len(data))
 	s.total += int64(len(data))
@@ -415,12 +435,14 @@ func (s *Spill) Put(track api.TrackRef, seg int64, data []byte) error {
 	return nil
 }
 
-// packTail is the index and footer a pack of entries segments commits with.
-func packTail(entries int) int64 {
+// packTail is what a pack of entries segments and syncs mfra entries commits
+// with after its media: the free box holding the index and the footer, and the
+// mfra.
+func packTail(entries int, syncs []syncSample) int64 {
 	if entries == 0 {
 		return 0
 	}
-	return int64(entries*packEntrySize + packFooterSize)
+	return int64(packFreeHeaderSize+entries*packEntrySize+packFooterSize) + mfraSize(syncs)
 }
 
 // Get reads one segment back out of its pack. A pack that is absent, or present
@@ -983,20 +1005,21 @@ func (s *Spill) createLocked(track api.TrackRef, partition int64) (*pack, error)
 	return &pack{partition: partition, path: path, file: file}, nil
 }
 
-// commitLocked writes the index and the footer and closes the pack, which is
-// what makes every segment in it readable.
+// commitLocked writes the index, the footer and the mfra and closes the pack,
+// which is what makes every segment in it readable.
 //
 // It syncs twice, and the order is the property rather than the durability. The
-// first sync puts the data and the index on the volume; only then is the footer
-// written and synced. A crash between the two leaves a pack with no footer,
-// which Get already reads as absent — whereas a footer that reached the volume
-// ahead of the index it points at would be a pack that claims to be committed
-// and is not, and that is the one failure Get cannot tell from corruption.
+// first sync puts the data and the index on the volume; only then are the
+// footer and the mfra written and synced. A crash between the two leaves a pack
+// with no footer, which Get already reads as absent — whereas a footer that
+// reached the volume ahead of the index it points at would be a pack that
+// claims to be committed and is not, and that is the one failure Get cannot
+// tell from corruption. The mfra goes in the second write because its mfro is
+// how a reader finds the footer: a pack is committed once its last byte is.
 func (s *Spill) commitLocked(track api.TrackRef, key trackKey, p *pack) {
 	delete(s.open, key)
 
-	index := encodePackIndex(p.index)
-	footer := encodePackFooter(len(p.index), crc32.Checksum(index, crc32.MakeTable(crc32.Castagnoli)), p.written)
+	index, commit := encodePackTail(p.index, p.written, p.syncs)
 
 	if p.refused {
 		// Refused partway through: the file is already closed and unlinked and
@@ -1027,7 +1050,7 @@ func (s *Spill) commitLocked(track api.TrackRef, key trackKey, p *pack) {
 		s.refuseLocked(track, key, p, err)
 		return
 	}
-	if err := writeAndSync(p.file, footer); err != nil {
+	if err := writeAndSync(p.file, commit); err != nil {
 		s.refuseLocked(track, key, p, err)
 		return
 	}
@@ -1036,11 +1059,11 @@ func (s *Spill) commitLocked(track api.TrackRef, key trackKey, p *pack) {
 		return
 	}
 
-	s.tails -= packTail(len(p.index))
-	size := p.written + int64(len(index)+len(footer))
+	s.tails -= packTail(len(p.index), p.syncs)
+	size := p.written + int64(len(index)+len(commit))
 	// The segment bytes were already counted as they were written; only the
-	// index and the footer are new to the total here.
-	s.total += int64(len(index) + len(footer))
+	// index, the footer and the mfra are new to the total here.
+	s.total += int64(len(index) + len(commit))
 	s.resident[key] += size
 	if s.reporter != nil {
 		s.reporter.PackWritten(track, p.partition, size)
@@ -1080,12 +1103,13 @@ func (s *Spill) discardFileLocked(p *pack) {
 		return
 	}
 	s.total -= p.written
-	s.tails -= packTail(len(p.index))
+	s.tails -= packTail(len(p.index), p.syncs)
 	_ = p.file.Close()
 	_ = os.Remove(p.path)
 	p.file = nil
 	p.written = 0
 	p.index = nil
+	p.syncs = nil
 }
 
 // credit moves a namespace's resident total and the node total together, which
@@ -1258,6 +1282,21 @@ func encodePackIndex(entries []packEntry) []byte {
 	return out
 }
 
+// encodePackTail is what commitLocked appends after a pack's media, as its two
+// writes: the free box's header and the index, then the footer, which closes
+// the free box, and the mfra.
+func encodePackTail(entries []packEntry, media int64, syncs []syncSample) (index, commit []byte) {
+	encoded := encodePackIndex(entries)
+	index = make([]byte, packFreeHeaderSize, packFreeHeaderSize+len(encoded))
+	binary.BigEndian.PutUint32(index, uint32(packFreeHeaderSize+len(encoded)+packFooterSize))
+	copy(index[4:], "free")
+	index = append(index, encoded...)
+
+	crc := crc32.Checksum(encoded, crc32.MakeTable(crc32.Castagnoli))
+	commit = append(encodePackFooter(len(entries), crc, media+packFreeHeaderSize), encodeMfra(syncs)...)
+	return index, commit
+}
+
 // encodePackFooter is the commit record: the magic a reader checks before it
 // believes anything else, the entry count and CRC that let it validate the
 // index it is about to read, and where that index begins.
@@ -1274,6 +1313,10 @@ func encodePackFooter(entries int, indexCRC uint32, indexOffset int64) []byte {
 // pack committed", which is a different answer from the error: a pack with no
 // footer is (nil, false, nil) — absent, not broken — while a pack whose footer
 // is present and whose index does not match it is ErrPackCorrupt (Decision 13).
+//
+// It reads both layouts. The last 24 bytes are either a FLXPACK1 footer, or the
+// end of an mfra whose mfro, the final 16, gives the mfra's size and so where
+// the FLXPACK2 footer before it begins.
 func readPackIndex(file *os.File) ([]packEntry, bool, error) {
 	info, err := file.Stat()
 	if err != nil {
@@ -1288,7 +1331,19 @@ func readPackIndex(file *os.File) ([]packEntry, bool, error) {
 	if _, err = file.ReadAt(footer, size-packFooterSize); err != nil {
 		return nil, false, fmt.Errorf("reading the footer: %w: %w", err, ErrPackCorrupt)
 	}
-	if binary.LittleEndian.Uint64(footer) != packMagic {
+	footerAt, free, mfra, magic := size-packFooterSize, int64(0), int64(0), packMagicV1
+	mfro := footer[packFooterSize-mfroSize:]
+	if binary.BigEndian.Uint32(mfro) == mfroSize && string(mfro[4:8]) == "mfro" {
+		mfra = int64(binary.BigEndian.Uint32(mfro[12:]))
+		footerAt, free, magic = size-mfra-packFooterSize, packFreeHeaderSize, packMagic
+		if mfra < mfraHeaderSize+mfroSize || footerAt < 0 {
+			return nil, false, nil
+		}
+		if _, err = file.ReadAt(footer, footerAt); err != nil {
+			return nil, false, fmt.Errorf("reading the footer: %w: %w", err, ErrPackCorrupt)
+		}
+	}
+	if binary.LittleEndian.Uint64(footer) != magic {
 		return nil, false, nil
 	}
 
@@ -1298,21 +1353,35 @@ func readPackIndex(file *os.File) ([]packEntry, bool, error) {
 
 	// Past this point the footer is this file's own, so an arithmetic
 	// disagreement is corruption rather than an uncommitted pack. The check is
-	// exact — the file's length is fully determined by the three fields — which
-	// is what makes a truncated *committed* pack detectable at all.
-	if indexOffset < 0 || entries < 0 || indexOffset+entries*packEntrySize+packFooterSize != size {
+	// exact — the file's length is fully determined by the three fields and the
+	// mfro — which is what makes a truncated *committed* pack detectable at all.
+	if indexOffset < free || entries < 0 || indexOffset+entries*packEntrySize != footerAt {
 		return nil, false, fmt.Errorf(
 			"footer claims %d entries at offset %d in a %d-byte file: %w", entries, indexOffset, size, ErrPackCorrupt)
 	}
 
-	raw := make([]byte, entries*packEntrySize)
-	if _, err = file.ReadAt(raw, indexOffset); err != nil {
+	// The free box's header and the mfra's are read with the index, so a
+	// committed pack that is not a run of boxes says so here rather than in
+	// whichever reader of the mfra trips on it next.
+	raw := make([]byte, free+entries*packEntrySize+packFooterSize+min(mfra, mfraHeaderSize))
+	if _, err = file.ReadAt(raw, indexOffset-free); err != nil {
 		return nil, false, fmt.Errorf("reading %d index entries: %w: %w", entries, err, ErrPackCorrupt)
 	}
+	if free > 0 {
+		box := raw[len(raw)-mfraHeaderSize:]
+		freeSize := free + entries*packEntrySize + packFooterSize
+		if int64(binary.BigEndian.Uint32(raw)) != freeSize || string(raw[4:8]) != "free" ||
+			int64(binary.BigEndian.Uint32(box)) != mfra || string(box[4:8]) != "mfra" {
+			return nil, false, fmt.Errorf("the free box or the mfra around the footer is not the one committed: %w",
+				ErrPackCorrupt)
+		}
+	}
+	raw = raw[free : free+entries*packEntrySize]
 	if got := crc32.Checksum(raw, crc32.MakeTable(crc32.Castagnoli)); got != indexCRC {
 		return nil, false, fmt.Errorf("index checksum is %08x, the footer says %08x: %w", got, indexCRC, ErrPackCorrupt)
 	}
 
+	media := indexOffset - free
 	index := make([]packEntry, entries)
 	for i := range index {
 		at := int64(i) * packEntrySize
@@ -1321,9 +1390,9 @@ func readPackIndex(file *os.File) ([]packEntry, bool, error) {
 			offset: int64(binary.LittleEndian.Uint64(raw[at+8:])),
 			length: int64(binary.LittleEndian.Uint64(raw[at+16:])),
 		}
-		if index[i].offset < 0 || index[i].length < 0 || index[i].offset+index[i].length > indexOffset {
+		if index[i].offset < 0 || index[i].length < 0 || index[i].offset+index[i].length > media {
 			return nil, false, fmt.Errorf("index entry %d points at [%d,+%d) past the %d bytes of media: %w",
-				i, index[i].offset, index[i].length, indexOffset, ErrPackCorrupt)
+				i, index[i].offset, index[i].length, media, ErrPackCorrupt)
 		}
 	}
 	return index, true, nil
