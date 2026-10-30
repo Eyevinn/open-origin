@@ -4,11 +4,14 @@ package live
 
 import (
 	"fmt"
+	"math"
 	"net/url"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,6 +34,51 @@ const (
 	wrapSeconds  = 75
 	wrapBreak    = 1 << 32
 )
+
+// The jitter arm's frame arithmetic, from the encode's own -r 25 and -g 50.
+// wrapFrame is the frame the wrap falls in, counted from the feed's first PTS.
+// jitterSteadyPTSStart is where the steady arm starts its PTS: far enough from
+// 0 that a first PES drawn a millisecond early does not wrap backwards, and
+// near enough that its run never reaches 2^33.
+const (
+	wrapFrameDuration    = 40 * time.Millisecond
+	wrapGOP              = 50
+	wrapFrame            = int64(wrapAfter / wrapFrameDuration)
+	jitterSteadyPTSStart = 10
+)
+
+// jitteredRun is what one jittered arm of the wrap lane saw by its read: the
+// frames Intervals opened on near the wrap (openedNearWrap), its v1080 units
+// refused as implausible and dropped on the packager edge.
+type jitteredRun struct {
+	opened        []int64
+	implausible   float64
+	packagerDrops float64
+}
+
+// openedNearWrap is the frame, counted from the feed's first PTS, that each
+// Interval the node opened within one GOP of the wrap is anchored on, in order.
+// interval.opened's anchor is in the Configuration's timescale and may be
+// unwrapped past 2^33; the frame is read modulo 2^33 from --pts-start.
+func openedNearWrap(t *testing.T, h *Harness, ptsStart int) []int64 {
+	t.Helper()
+	const wrap = int64(1) << 33
+	var frames []int64
+	for _, record := range recordsOfType(timelineRecords(t, h), "interval.opened") {
+		anchor, _ := record.Payload["anchor"].(map[string]any)
+		pts, ok := anchor["pts"].(float64)
+		if !ok {
+			t.Fatalf("interval.opened carries no anchor PTS: %v", record.Payload)
+		}
+		ticks := int64(math.Round(pts*90000/float64(timing.VideoTimescale))) - int64(ptsStart)*90000
+		ticks = ((ticks%wrap)+wrap+wrap/2)%wrap - wrap/2
+		frame := int64(math.Round(float64(ticks) / (90000 * wrapFrameDuration.Seconds())))
+		if frame >= wrapFrame-wrapGOP && frame <= wrapFrame+wrapGOP {
+			frames = append(frames, frame)
+		}
+	}
+	return frames
+}
 
 // timelineSegmentDuration and timelineWindow are the segmentDuration and the
 // window the wrap and splice lanes' channel documents declare, and what the two
@@ -114,6 +162,16 @@ func listing(h *Harness, channel, track string) (string, []Position, time.Time, 
 //
 // The encode keeps libx264's B-frames, so the stream's PTS crosses the wrap
 // ahead of its DTS, which is the reordered case the unit tests build by hand.
+//
+// The jitter arm is criterion 3 of #1255: the same wrap with tsfeed's --jitter 1
+// on every PES. Jitter alone may open Intervals, wherever an IDR's offset
+// persists (decision 11 of #1254), so that arm counts nothing. It claims that
+// the wrap opens none: on the IDRs within one GOP of it, it opens exactly the
+// Intervals the steady arm opens, which sends the same file with the same draws
+// and starts its PTS where nothing wraps; it has exactly as many units refused
+// as implausible, and its packager drops differ from the steady arm's by less
+// than a position's units. The two arms' timestamps differ by one constant, so
+// the wrap is the only thing between them.
 func TestAPTSWrapKeepsOneInterval(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), "wrap.ts")
@@ -130,13 +188,64 @@ func TestAPTSWrapKeepsOneInterval(t *testing.T) {
 		t.Fatalf("generating the wrap encode: %v\n%s", err, out)
 	}
 
+	// What each jittered arm saw, compared once both are done. Before #1257 a
+	// misread wrap shows under jitter in what it costs rather than in an
+	// Interval, since no IDR after it opens one there: with the unwrap
+	// disabled, 194 to 202 v1080 units refused as implausible over two runs;
+	// misread by one frame, 103 more v1080 units dropped on the packager edge
+	// than the steady arm's; stalled silently past the wrap, 92 fewer (#1385's
+	// review). Since #1257 jitter loses no position on either arm. A wrap
+	// misread by a frame is a one-frame late step, re-anchored within a GOP
+	// (decision 32), mostly at the cost of a position: measured at unit level
+	// over 40 draws, it opens an Interval the steady arm does not in 18 mid-GOP
+	// (23 on the IDR), and loses a position in 34 (19), so one half or the other
+	// catches it in 34 (28). A wrap costs no position, so the
+	// packager drops may differ by less than one position's video units, a
+	// segment's frames on this grid; measured, healthy arms differed by 0 to 2.
+	var jittered struct {
+		sync.Mutex
+		runs map[string]jitteredRun
+	}
+	jittered.runs = map[string]jitteredRun{}
+	t.Cleanup(func() {
+		jitter, wrapped := jittered.runs["jitter"]
+		steady, held := jittered.runs["steady"]
+		if !wrapped || !held {
+			return // the arm that did not finish has said why
+		}
+		if !slices.Equal(jitter.opened, steady.opened) {
+			t.Errorf("with --jitter 1 the wrap opened Intervals on frames %v within one GOP of it (frame %d), "+
+				"where the steady arm, the same draws on no wrap, opened them on %v", jitter.opened, wrapFrame, steady.opened)
+		}
+		if jitter.implausible != steady.implausible {
+			t.Errorf("with --jitter 1 the wrap's feed had %.0f v1080 units refused as implausible, the steady arm %.0f",
+				jitter.implausible, steady.implausible)
+		}
+		position := float64(timelineSegmentDuration / wrapFrameDuration)
+		if math.Abs(jitter.packagerDrops-steady.packagerDrops) >= position {
+			t.Errorf("with --jitter 1 the wrap's feed lost %.0f v1080 units on the packager edge and the steady arm %.0f: "+
+				"a position's worth (%.0f units) or more, where a wrap must cost none", jitter.packagerDrops,
+				steady.packagerDrops, position)
+		}
+		if !t.Failed() {
+			t.Logf("with --jitter 1, against the steady arm: Intervals within one GOP of the wrap (frame %d) on %v and %v, "+
+				"implausible %.0f and %.0f, packager drops %.0f and %.0f",
+				wrapFrame, jitter.opened, steady.opened, jitter.implausible, steady.implausible,
+				jitter.packagerDrops, steady.packagerDrops)
+		}
+	})
+
 	for _, arm := range []struct {
-		channel string
-		broken  bool
-		want    int
+		channel  string
+		broken   bool
+		jitter   bool
+		ptsStart int
+		want     int
 	}{
-		{"wrap", false, 0},
-		{"broken", true, 1},
+		{"wrap", false, false, wrapPTSStart, 0},
+		{"broken", true, false, wrapPTSStart, 1},
+		{"jitter", false, true, wrapPTSStart, 0},
+		{"steady", false, true, jitterSteadyPTSStart, 0},
 	} {
 		t.Run(arm.channel, func(t *testing.T) {
 			t.Parallel()
@@ -144,7 +253,10 @@ func TestAPTSWrapKeepsOneInterval(t *testing.T) {
 			h := newHarnessFromBody(t, "wrap-"+arm.channel, []byte(document), feedChoice{coldStart: true})
 			args := []string{filepath.Join("..", "..", "hack", "tsfeed", "tsfeed.py"),
 				"--file", file, "--host", "127.0.0.1", "--port", fmt.Sprint(h.ports.Hi),
-				"--pts-start", strconv.Itoa(wrapPTSStart), "--plan", fmt.Sprintf("clean:%d", wrapSeconds)}
+				"--pts-start", strconv.Itoa(arm.ptsStart), "--plan", fmt.Sprintf("clean:%d", wrapSeconds)}
+			if arm.jitter {
+				args = append(args, "--jitter", "1")
+			}
 			if arm.broken {
 				h.expectsReanchorDiscards(boundedByEvents, "the break at the wrap is re-anchored, and the units "+
 					"no Interval can place, ahead of the next IDR or below its boundary, are discarded")
@@ -193,6 +305,27 @@ func TestAPTSWrapKeepsOneInterval(t *testing.T) {
 			readAt := started.Add(wrapAfter + 3*timelineSegmentDuration)
 			if full := live.Add(timelineWindow); full.After(readAt) {
 				readAt = full
+			}
+			if arm.jitter {
+				// On the clock and not on the window: before #1257, per-PES
+				// jitter loses positions on its own, wrap or no wrap (both
+				// jittered arms, in step), so a jittered playlist need never
+				// list a full one. By readAt every IDR within a GOP of the wrap has been
+				// judged, and a segment past it the Interval it opened, if any,
+				// is on the timeline.
+				time.Sleep(time.Until(readAt) + timelineSegmentDuration)
+				seen := jitteredRun{opened: openedNearWrap(t, h, arm.ptsStart)}
+				body, err := h.metrics()
+				if err != nil {
+					t.Fatalf("reading the metrics: %v\n%s", err, body)
+				}
+				values := ParseMetrics(body)
+				seen.implausible = values[`fluxpackr_pts_implausible_total{channel="`+arm.channel+`",track="v1080"}`]
+				seen.packagerDrops = values[`fluxpackr_dropped_units_total{channel="`+arm.channel+`",edge="packager",track="v1080"}`]
+				jittered.Lock()
+				jittered.runs[arm.channel] = seen
+				jittered.Unlock()
+				return
 			}
 			windowSegments := int(timelineWindow / timelineSegmentDuration)
 			margin := timelineSegmentDuration

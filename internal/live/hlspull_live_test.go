@@ -122,7 +122,7 @@ func TestAMissingSegmentCostsOnlyItsPosition(t *testing.T) {
 
 	tracks := []string{"v2000", "v1000", "a0", "a1"}
 	waitForLiveChannel(t, h, "capped", tracks...)
-	reanchors := pullMetricSum(t, h, `fluxpackr_reanchors_total{channel="capped"`)
+	reanchors := readReanchors(t, h, "capped")
 	// What each track had lost before the fault: a cold start on slate fills
 	// positions of its own.
 	lost := func(track string) float64 {
@@ -164,7 +164,7 @@ func TestAMissingSegmentCostsOnlyItsPosition(t *testing.T) {
 	if strings.Contains(log, "the input went away; rebinding") {
 		t.Error("a missing segment ended the input's session")
 	}
-	if after := pullMetricSum(t, h, `fluxpackr_reanchors_total{channel="capped"`); after != reanchors {
+	if after := readReanchors(t, h, "capped"); after != reanchors {
 		t.Errorf("the channel re-anchored %v times across the missing segment", after-reanchors)
 	}
 	for track, was := range before {
@@ -276,7 +276,7 @@ func TestAForwardPDTStepLeavesItsLengthFilled(t *testing.T) {
 		t.Fatalf("a step was told before the readings were taken, so they straddle it: %v", steps)
 	}
 	intervals := intervalsOpened(t, h, "capped")
-	reanchors := pullMetricSum(t, h, `fluxpackr_reanchors_total{channel="capped"`)
+	reanchors := readReanchors(t, h, "capped")
 
 	steps := waitForPDTSteps(t, h, "capped", tracks)
 	assertOneStepEach(t, steps, tracks, k*d)
@@ -333,7 +333,7 @@ func TestAForwardPDTStepLeavesItsLengthFilled(t *testing.T) {
 	if opened := intervalsOpened(t, h, "capped"); opened != intervals {
 		t.Errorf("the channel opened %d Intervals across a PDT step, want none", opened-intervals)
 	}
-	if after := pullMetricSum(t, h, `fluxpackr_reanchors_total{channel="capped"`); after != reanchors {
+	if after := readReanchors(t, h, "capped"); after != reanchors {
 		t.Errorf("the channel re-anchored %v times across a PDT step", after-reanchors)
 	}
 	h.Close()
@@ -758,13 +758,28 @@ func pullMetricSum(t *testing.T, h *Harness, prefix string) float64 {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sum, err := sumByPrefix(ParseMetrics(body), prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sum
+}
+
+// sumByPrefix sums the series whose text starts with prefix. It refuses a
+// prefix on fluxpackr_reanchors_total: the node sorts that series' labels, so
+// cause comes before channel and a channel-first prefix matches nothing, which
+// reads as zero re-anchors whatever the node did (#1457). Use reanchorsOf.
+func sumByPrefix(values map[string]float64, prefix string) (float64, error) {
+	if strings.HasPrefix(prefix, "fluxpackr_reanchors_total") {
+		return 0, fmt.Errorf("prefix %q cannot match the labelled series, use reanchorsOf", prefix)
+	}
 	sum := 0.0
-	for name, value := range ParseMetrics(body) {
+	for name, value := range values {
 		if strings.HasPrefix(name, prefix) {
 			sum += value
 		}
 	}
-	return sum
+	return sum, nil
 }
 
 // assertNoPullRefusals: a clean origin refuses nothing it serves.

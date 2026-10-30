@@ -295,7 +295,7 @@ func openWriter(t *testing.T, segments *store.Memory, events *timeline.InProcess
 			Ref:  api.InitRef{Track: "v720", Version: 1, ParamSets: sets},
 			Data: []byte(fmt.Sprintf("init-of-configuration-%d", id)),
 		}},
-		Classification: api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
+		Classification: api.ClassificationPolicy{JudgeFrames: 1, DriftTolerance: time.Second, Debounce: 8},
 		Anchor:         api.TimingAnchor{PTS: 0, At: anchor},
 		Resumed:        resumed,
 	})

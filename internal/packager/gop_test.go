@@ -1433,6 +1433,77 @@ type refusingConcealer struct{}
 
 func (refusingConcealer) Conceal(Concealment) ([]api.MediaUnit, error) { return nil, nil }
 
+// TestAPadOrSpliceTheGeneratorReturnsNothingForIsRecordedShort (#1412): a
+// generator that returns nothing for an audio tail leaves the position published
+// short. Pad: the slate cannot repeat an AAC frame (RepeatAVC refuses it).
+// Splice: a track the slate cannot fill, which refusingConcealer stands for. The
+// row states the answer actually applied, short, as pkg/api's
+// SegmentConcealed.Policy says, with the shortfall the media left: internal/hls
+// lists the position at nominal less it, and a pad or splice row would list it
+// whole over media that stops at the shortfall.
+func TestAPadOrSpliceTheGeneratorReturnsNothingForIsRecordedShort(t *testing.T) {
+	for _, tc := range []struct {
+		policy  Policy
+		conceal func(*testing.T) Concealer
+	}{
+		{PolicyPad, func(t *testing.T) Concealer { return newSlateConcealer(t) }},
+		{PolicySplice, func(*testing.T) Concealer { return refusingConcealer{} }},
+	} {
+		t.Run(string(tc.policy), func(t *testing.T) {
+			written := newRecordingWriter()
+			media, err := New(Options{
+				Writer:    written,
+				Tracks:    []TrackSpec{videoSpec(), audioSpec()},
+				Clock:     frozenClock{at: packagerEpoch},
+				Concealed: written,
+				GOPPolicy: tc.policy,
+				Conceal:   tc.conceal(t),
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			placed := placeOnTheGrid(t, readUnitFixture(t, healthyFixture))
+			for _, unit := range placed {
+				if err := media.Push(unit); err != nil {
+					t.Fatalf("Push: %v", err)
+				}
+			}
+			if err := media.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+
+			audio, err := placed[0].Grid.Track(timing.AudioTimescale)
+			if err != nil {
+				t.Fatalf("Track: %v", err)
+			}
+			rows := written.concealedOn("a-main")
+			if len(rows) == 0 {
+				t.Fatal("no audio position was concealed; the capture no longer leaves an audio tail")
+			}
+			for _, row := range rows {
+				body, complete := written.segment("a-main", row.Position)
+				if !complete {
+					t.Errorf("position %d has a row and was not completed", row.Position)
+					continue
+				}
+				samples := allSamples(t, body)
+				last := samples[len(samples)-1]
+				end := audio.PresentationStart(row.Position) + audio.SegmentDuration
+				tail := end - int64(last.DecodeTime) - int64(last.Dur)
+				if row.Policy != api.ConcealShort {
+					t.Errorf("position %d: policy %q over a tail the generator returned nothing for, want %q",
+						row.Position, row.Policy, api.ConcealShort)
+				}
+				want := time.Duration(tail) * time.Second / time.Duration(timing.AudioTimescale)
+				if row.Shortfall != want {
+					t.Errorf("position %d: shortfall %v, want the uncovered tail's %v (%d ticks)",
+						row.Position, row.Shortfall, want, tail)
+				}
+			}
+		})
+	}
+}
+
 // TestALostHeadTheGeneratorDeclinesIsMissingNotEmpty: under splice the position
 // is opened for the generator to fill, and "publish it short" of a position that
 // holds nothing is to publish nothing. The writer's BeginSegment created nothing
@@ -1677,12 +1748,24 @@ func TestALoneAnomalousTimestampStepDoesNotSilenceTheTrack(t *testing.T) {
 		{
 			// The other door into the same silence, and the wider one: a step that
 			// measures as zero on the track's *first* pair, where there is no
-			// previous duration to carry. emitHeld invents 1 to keep the sample,
-			// and a cadence of 1 tick makes every real frame a hole. Measured
-			// before the fix: one sample of one tick per position, for good.
+			// previous duration to carry. emitHeld used to invent 1 to keep the
+			// sample, and a cadence of 1 tick made every real frame a hole.
+			// Measured before #84's fix: one sample of one tick per position, for
+			// good. Since #1474 the repeat is dropped at the first pair, so the
+			// row proves that drop and no longer reaches emitHeld's zero step.
 			name: "a repeated decode time on the first step",
 			timestamps: func() []int64 {
 				return append([]int64{0}, nominal()...)
+			},
+		},
+		{
+			// Video and audio stepped back by one AAC frame: the stepped frame
+			// lands on its predecessor's decode time, and kept at its nominal
+			// duration it held the position one frame past its span (#1474).
+			name: "a repeated decode time mid-run",
+			timestamps: func() []int64 {
+				out := nominal()
+				return slices.Insert(out, 101, out[100])
 			},
 		},
 	} {
@@ -1728,6 +1811,11 @@ func TestALoneAnomalousTimestampStepDoesNotSilenceTheTrack(t *testing.T) {
 					t.Errorf("audio segment %d covers %d ticks of its %d-tick span with %d samples;\n"+
 						"  a position nothing was lost from holds all of it but its last frame —\n"+
 						"  one anomalous step is not a lost frame (#84)", seg, covered, span, samples)
+				}
+				if span := uint64(audio.SegmentDuration); covered >= span+aacFrameTicks {
+					t.Errorf("audio segment %d covers %d ticks of its %d-tick span with %d samples;\n"+
+						"  a frame repeating its predecessor's decode time is presented once (#1474)",
+						seg, covered, span, samples)
 				}
 				if samples < 93 {
 					t.Errorf("audio segment %d holds %d samples, want at least 93 — a 2 s position is 93.75 AAC frames",
@@ -2668,6 +2756,7 @@ func packageADriftingClock(t *testing.T, ppm float64) {
 	wallPerFrame := float64(videoStep) * float64(time.Second) / float64(timing.MPEG2TSTimescale) / (1 + ppm/1e6)
 	in := make(chan api.MediaUnit)
 	out, err := timing.Stage(t.Context(), in, timing.StageOptions{
+		Classification:    api.ClassificationPolicy{JudgeFrames: 1},
 		SegmentDuration:   2 * timing.VideoTimescale,
 		Timescale:         timing.VideoTimescale,
 		ChunkDuration:     500 * time.Millisecond,

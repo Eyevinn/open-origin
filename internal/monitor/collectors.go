@@ -242,6 +242,11 @@ type healthCollector struct {
 	packs          *prometheus.Desc
 	packsRefused   *prometheus.Desc
 	spillReadFails *prometheus.Desc
+
+	residual           *prometheus.Desc
+	frameNoise         *prometheus.Desc
+	jumpsWithinNoise   *prometheus.Desc
+	identityViolations *prometheus.Desc
 }
 
 func newHealthCollector(health *Health) *healthCollector {
@@ -309,7 +314,7 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		unanchorable: prometheus.NewDesc(
 			"fluxpackr_units_unanchorable_total",
-			"Units of a corroborated timeline shift the anchoring stage would not act on, because the track they arrived on cannot break the channel anchor and could not be given a map of its own either. It is not fluxpackr_pts_implausible_total and the two must not be read as one series: that counter says a track's timestamps disagree with when they arrived, which is a fact about the feed, while this one says they agree with each other — ADR-0008 corroborated them over the channel's debounce — and this node dropped the media anyway, which is a fact about the node. Two shapes reach it. One leg of a pre-encoded ladder whose encoder restarted alone is refused by design, because ADR-0012 will not let it move the grid under the renditions that still agree, and it recovers when its own timestamps come back. A track with no random-access point of its own — audio, always — is given a per-track anchor instead (#233) and reaches this only when that anchor cannot be built: a unit with no arrival stamp or a channel on an inherited timeline, a track with no settled offset of its own or from any video track, a zero shift, or a rescale residue past the A/V skew bound. That is a defect on this node, not an encoder to fix. The units are dropped, the channel keeps running, and the affected track's span is covered by the filler. Absent until the track's first refusal.",
+			"Units the anchoring stage dropped although their timestamps agree with each other, because the track they arrived on may not move the channel's map and could not be given a map of its own either: a corroborated timeline shift, or a video leg whose keyframes left the band. It is not fluxpackr_pts_implausible_total and the two must not be read as one series: that counter says a track's timestamps disagree with when they arrived, which is a fact about the feed, while this one says they agree with each other — ADR-0008 corroborated them over the channel's debounce — and this node dropped the media anyway, which is a fact about the node. Two shapes reach it. A video leg other than the channel's reference video whose timeline left the reference's map is refused by design, because only the reference moves the map (ADR-0012): an encoder restarted alone, or keyframes that, having opened the positions the map gives them, have not for a segment, more than half a frame early or a frame of the leg's own or more late; one WARN names the leg and it recovers, with one INFO, when its keyframes open their positions again. A track with no random-access point of its own — audio, always — is given a per-track anchor instead (#233) and reaches this only when that anchor cannot be built: a unit with no arrival stamp or a channel on an inherited timeline, a track with no settled offset of its own or from any video track, a zero shift, or a rescale residue past the A/V skew bound. That is a defect on this node, not an encoder to fix. The units are dropped, the channel keeps running, and the affected track's span is covered by the filler. Absent until the track's first refusal.",
 			[]string{"channel", "track"}, nil,
 		),
 		missed: prometheus.NewDesc(
@@ -346,6 +351,26 @@ func newHealthCollector(health *Health) *healthCollector {
 			"fluxpackr_av_drift_seconds",
 			"Absolute difference between the latest signed PTS-grid-minus-arrival skew of the reference audio and video tracks.",
 			[]string{"channel"}, nil,
+		),
+		residual: prometheus.NewDesc(
+			"fluxpackr_ingest_pts_residual_seconds",
+			"Each placed video frame's distance from the nearest slot on the grid's frame lattice, measured by the timing stage: side=\"early\" for a frame stamped before that slot, side=\"late\" for one after it or on it, so a clean feed fills side=\"late\"'s first bucket and nothing else. The lattice is the anchoring keyframe's, so a feed jittered by J reads up to 2J. Video tracks only, present at zero for each declared one from the channel's start; no source gives audio a lattice. A report and never a decision (epic #1254 decision 15). Being the distance to the nearest slot, it never exceeds half a frame (20 ms at 25 fps, 10 ms at 50), so a step is not visible in it. On arrival-time, a step on the reference video opens an Interval, counted on fluxpackr_reanchors_total{cause=\"timeline\"}, and one on another leg is judged against the band and refused when outside it, counted on fluxpackr_units_unanchorable_total (#1262); on an inherited timeline the encoder's timestamps are the positions and no step is judged (ING-14). A residual past 1 ms is noisier than RTMP's millisecond stamps (docs/runbook.md, Reading the input's shape).",
+			[]string{"channel", "track", "side"}, nil,
+		),
+		frameNoise: prometheus.NewDesc(
+			"fluxpackr_ingest_frame_noise_seconds",
+			"A video track's frame-to-frame timestamp noise σ, estimated from the moving range of its residuals (the root of an EWMA, weight 1/256, about ten seconds at 25 fps, of half the squared difference between consecutive residuals): a step moves it once and jitter on every frame. 0 before the first frame and on a clean feed. When 3σ reaches half a frame the cut rule can no longer tell jitter from a jump on the track, and the node logs a WARN as it does and another as it falls back; the alarm has no series of its own (#1259).",
+			[]string{"channel", "track"}, nil,
+		),
+		jumpsWithinNoise: prometheus.NewDesc(
+			"fluxpackr_ingest_jumps_within_noise_total",
+			"Jumps the timing stage judged on a video track that its noise band, 3σ/√N over the N frames judged, would have absorbed (epic #1254 decision 15's shadow counter). Each such jump still opened its Interval and is on fluxpackr_reanchors_total{cause=\"timeline\"}; this counts the evidence for gating on the band without changing a decision.",
+			[]string{"channel", "track"}, nil,
+		),
+		identityViolations: prometheus.NewDesc(
+			"fluxpackr_output_identity_violations_total",
+			"Positions the packager wrote that broke one of the output's identities with no timeline row recording why, each beside a WARN (#1259): identity=\"tfdt-chain\" is a position whose tfdt is not the previous position's plus its duration inside one Interval (TIME-3); identity=\"extinf-sum\" is a position whose media is more than one frame off the EXTINF its row states (RFC 8216 §4.3.2.1). A position GEN-8 completed short, padded or spliced, and a re-anchor, break the chain by design and are not counted. Every declared track, both identities, from zero; any increment is a packager defect.",
+			[]string{"channel", "track", "identity"}, nil,
 		),
 		inputActive: prometheus.NewDesc(
 			"fluxpackr_input_active",
@@ -584,6 +609,25 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 		}
 		if channel.hasAVDrift {
 			out <- prometheus.MustNewConstMetric(c.avDrift, prometheus.GaugeValue, channel.avDrift.Seconds(), name)
+		}
+		for track, histogram := range channel.residuals {
+			for side, label := range residualSides {
+				count, sum, buckets := histogram.side(side)
+				out <- prometheus.MustNewConstHistogram(c.residual, count, sum, buckets, name, string(track), label)
+			}
+		}
+		for track, sigma := range channel.frameNoise {
+			out <- prometheus.MustNewConstMetric(c.frameNoise, prometheus.GaugeValue, sigma.Seconds(), name, string(track))
+		}
+		for track, count := range channel.jumpsWithinNoise {
+			out <- prometheus.MustNewConstMetric(
+				c.jumpsWithinNoise, prometheus.CounterValue, float64(count), name, string(track))
+		}
+		for track, identities := range channel.identityViolations {
+			for identity, count := range identities {
+				out <- prometheus.MustNewConstMetric(
+					c.identityViolations, prometheus.CounterValue, float64(count), name, string(track), identity)
+			}
 		}
 		for input, rate := range channel.ingestRate {
 			out <- prometheus.MustNewConstMetric(c.ingestBitrate, prometheus.GaugeValue, rate.Bits, name, input)

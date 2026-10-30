@@ -706,6 +706,7 @@ func packageVideoUnits(t *testing.T, units []api.MediaUnit) (*captureWriter, int
 
 	in := make(chan api.MediaUnit)
 	out, err := timing.Stage(t.Context(), in, timing.StageOptions{
+		Classification:    api.ClassificationPolicy{JudgeFrames: 1},
 		SegmentDuration:   2 * timing.VideoTimescale,
 		Timescale:         timing.VideoTimescale,
 		ChunkDuration:     500 * time.Millisecond,

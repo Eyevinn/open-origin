@@ -143,6 +143,13 @@ func padsAgainstTheSetsInForce(t *testing.T, declared api.ParamSets, restart boo
 			t.Errorf("position %d decoded %d pictures from %d samples", seg, len(decoded), len(samples))
 		}
 	}
+
+	// The restart's audio follows the closed run's in one position, which then
+	// holds more than its span: the re-anchor's seam, recorded by its
+	// interval.opened row, so no output identity counts it (#1259).
+	if broken := run.states.identityViolations(); len(broken) != 0 {
+		t.Errorf("output identities broken with no row recording why: %v", broken)
+	}
 }
 
 // startDeclared640 is startDeclared at the size #371's channel declared, under

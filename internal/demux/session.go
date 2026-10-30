@@ -312,7 +312,11 @@ func (s *Session) Feed(pkt []byte, arrival time.Time, out *[]api.MediaUnit) erro
 	// the program's time base breaks, latched from whichever packet carries it
 	// for every declared track's next unit (latch). On any other PID it says only
 	// that this packet's continuity counter may jump, so it reaches no unit.
-	flagged := packet.ContainsAdaptationField(&tsPacket) && adaptationfield.IsDiscontinuous(&tsPacket)
+	// An adaptation_field_length of 0 is one stuffing byte and no flags byte
+	// (§2.4.3.4), but gots reads the flags from byte 5 regardless: that byte is
+	// then payload, read as a break the encoder never signalled (#1431).
+	flagged := packet.ContainsAdaptationField(&tsPacket) && adaptationfield.Length(&tsPacket) >= 1 &&
+		adaptationfield.IsDiscontinuous(&tsPacket)
 	if flagged && pid == s.pcrPID {
 		s.latch()
 	}
@@ -509,7 +513,10 @@ func (s *Session) latch() {
 // the clock jumped, which is what DEMUX-10 detects. The value itself is not
 // kept: the grid is anchored on arrival time, not on the PCR.
 func (s *Session) observePCR(pid int, pkt *packet.Packet, discontinuity bool) {
-	if pid != s.pcrPID || !packet.ContainsAdaptationField(pkt) || !adaptationfield.HasPCR(pkt) {
+	// Seven bytes hold the flags byte and the PCR; a shorter field's byte 5 is
+	// not a PCR flag (#1431, as at Feed's flagged).
+	if pid != s.pcrPID || !packet.ContainsAdaptationField(pkt) || adaptationfield.Length(pkt) < 7 ||
+		!adaptationfield.HasPCR(pkt) {
 		return
 	}
 	if discontinuity {

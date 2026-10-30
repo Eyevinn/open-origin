@@ -157,6 +157,7 @@ type ClassificationPolicy struct
 	DriftTolerance time.Duration `json:"driftTolerance"`
 	Debounce int `json:"debounce"`
 	InbandParamSets bool `json:"inbandParamSets,omitempty"`
+	JudgeFrames int `json:"judgeFrames"`
 
 type TimingAnchor struct
 	PTS int64 `json:"pts"`

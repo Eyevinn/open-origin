@@ -62,3 +62,19 @@ func readReanchors(t *testing.T, h *Harness, channel string) float64 {
 	}
 	return value
 }
+
+// A real scrape labels the series cause first, then channel (#1457): the sum
+// by labels sees it, and a prefix sum refuses to read it.
+func TestReanchorsSumSeesTheCauseLabelledSeries(t *testing.T) {
+	values := ParseMetrics([]byte(`# TYPE fluxpackr_reanchors_total counter
+fluxpackr_reanchors_total{cause="timeline",channel="capped"} 1
+fluxpackr_reanchors_total{cause="rebind",channel="capped"} 2
+fluxpackr_reanchors_total{cause="timeline",channel="other"} 4
+`))
+	if got := reanchorsOf(values, "capped"); got != 3 {
+		t.Errorf("reanchorsOf = %v, want 3", got)
+	}
+	if _, err := sumByPrefix(values, `fluxpackr_reanchors_total{channel="capped"`); err == nil {
+		t.Error("a channel-first prefix on fluxpackr_reanchors_total was accepted")
+	}
+}

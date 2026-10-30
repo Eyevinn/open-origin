@@ -79,3 +79,141 @@ refuse a rung whose pictures and timestamps move together while arrival does not
 may never leave a rendition more than 20 ms off the audio. Closed by decision D (user, 2026-10-16);
 #1107's decision comment of that day says where the prototype is parked. Still open: #1104, a 50 fps leg stepping alone by
 under one 25 fps frame, judged first.
+
+## Note (2026-10-26, #1257): the lip-sync bound is max(20 ms, half a frame)
+
+Appended, nothing above is rewritten. The cut rule (epic #1254) places a video IDR up to half a frame
+off its boundary in that boundary's position, and the packager presents the position from d·N, so its
+video moves by the IDR's offset against the audio (`normOf`). Half a frame is 20 ms at 25 fps and
+less above it, but 20.85 ms at 23.976 fps. The bound the note above states is therefore max(20 ms,
+half a frame): a departure below 25 fps only, by at most 0.85 ms. Decided as decision 28 on #1257
+(user, 2026-10-26); the timing contract (#1260) states it.
+
+## Note (2026-10-28, #1262): the reference leg alone moves the map; a leg outside the band is missing data
+
+Appended, nothing above is rewritten; it amends the note of 2026-10-16. The sibling veto that note
+describes is retired: it judged a leg's step by its siblings' latest units, so its verdict read
+which leg's units of one instant arrived first (#1104, #1106), and #1257's cut rule had added two
+paths (a judged jump, a late IDR repeating) that re-anchored the channel from any one leg with no
+sibling check at all. Decided by the user on #1262 (2026-10-28):
+
+- **Authority.** ReferenceVideo, the first video track the channel declares (decision 31 of epic
+  #1254), alone moves the channel's map, on every node and across restarts, being read from the
+  declaration and never from arrival. No other leg's step, restart or departure moves it, judged
+  first or last. After a fallback start the leg that anchored gives the map and no authority:
+  ReferenceVideo's first IDR is placed if it opens its position and re-anchors the channel once if
+  not. While ReferenceVideo is silent nothing hands over.
+- **The band.** A leg other than ReferenceVideo is outside the band when its keyframe is more than
+  half a frame early, or one of the leg's own frames or more late: early, the keyframe sits in the
+  position before (the cut rule's); late, the frame before it heads the position. The band is
+  asymmetric because the packager is: it moves a position's presentation by at most half a frame
+  (decision 28), so a keyframe placed in its boundary's position from further than that presents
+  before d·N and the packager refuses the position (TIME-4). Decision 2 of 2026-10-28 on PR #1449
+  had put the early edge at a frame too, and so widened the cut rule for such legs; that restarted
+  the channel, and the user revised it on #1262 the same day. A keyframe in a position its leg
+  opened on a sync sample is a scene cut, not this. On an inherited timeline the doors already
+  refuse a video segment off d·N by more than decision 4's band (`RefusedOffGrid`,
+  `RefusedPDTOffGrid`).
+- **Missing data.** A leg other than ReferenceVideo that was placed inside the band (one of its
+  keyframes opened its position, with the leg's frame before it in the position before) and is then
+  outside it for one segment duration is refused: its units counted on
+  `fluxpackr_units_unanchorable_total` (A26), one WARN naming it as it leaves, with its offset, and
+  one INFO as it returns, its positions covered by the filler, no other leg's touched. An encoder
+  restarted alone, its corroborated run refused, is named by the same WARN with no offset. What
+  the leg places before the keyframe that shows the departure is dropped once on the packager's
+  edge: nothing before that keyframe says the leg left. Late, that is the frames it stamps past a
+  boundary, at most ⌊offset / frame⌋; early, it is up to one position, as the first early keyframe
+  lands in a position the leg opened on a keyframe, as a scene cut does, and the GOP after it opens
+  the next position off a sync sample. Only what follows is refused, each unit in a
+  position that opened off a sync sample. A leg back within the segment, or put back by
+  ReferenceVideo moving the map within it, loses nothing to the hold, and ReferenceVideo moving the
+  map by less (its own jitter re-anchors it now and then, #1101) neither shows nor hides a
+  departure: a leg whose timeline goes on is judged on the new map against where its own last unit
+  sits on it. A cadence that does not divide d is still the channel's permanent defect (decision
+  2), and so is a rendition whose keyframes miss the grid from its first segment (PKG-6's phase
+  check; decision 1 of 2026-10-28 on PR #1449): it was never placed inside the band, and the band
+  does not judge it.
+
+Measured on the stage, head against base (13488d4a), positions lost being those over the channel's
+video span with no unit of the leg or a first unit that is not a sync sample: PR #1105's W probe,
+6,880 rows a shape. Legs stamped on their own millisecond clocks: positions lost 17,725 to 15,328,
+ReferenceVideo's 8,888 to 4,604 and its sibling's 8,837 to 10,724, Intervals 149,033 to 108,222,
+and no row whose Interval count depends on arrival order (2,116 pairs at base). Legs on one clock:
+lost 9,292 to 9,293, ReferenceVideo's 4,646 to 4,604 and its sibling's 4,646 to 4,689, Intervals
+108,176 to 108,222. No row places a keyframe where the packager cannot open its position (the
+TIME-4 condition), at base or here. The sibling's loss is what only ReferenceVideo moving the map
+costs: a sibling more than half a frame early on that map is refused, where base let the sibling
+move it. Legs stepping together (#1086) lose 120 to 120. #1107's lone +100 ms step, over each
+stepped leg's six rows (three arrival lags, both orders), costs a leg other than the reference 324
+positions against 342 at base, and costs the reference's two siblings 648, where base lost 342:
+ReferenceVideo stepping alone now moves the map, and the siblings it leaves 100 ms early are
+refused. A −30 ms step costs a leg other than the reference 324, as at base, now refused rather
+than lost to the packager, and costs ReferenceVideo 6 (324), its siblings 30 ms late still opening
+their positions.
+
+Recorded as measured alternatives, not built: a hand-over to the next declared leg after one silent
+segment of ReferenceVideo (it reads absence on each node's own clock, so two nodes, or a node and
+its restart, would choose differently; its gain is about one position); a one-sibling-frame deferral
+(b) and the current-cell veto (d) of the 2026-10-16 note. Lost positions still differ by arrival
+order around a ReferenceVideo re-anchor, always on a sibling, never on ReferenceVideo: on the W
+probe, 2,407 of 3,440 independent-clock pairs by up to seven positions a row, and 165 of 3,440
+one-clock pairs by up to four positions or by their refused count alone (none at base). A
+sibling's unit of that instant arriving before the reference's IDR is placed on the map it is
+leaving. The deferral is what would close it. A leg whose keyframes sit within its jitter of the
+band's edge (half a frame early, one of its frames late) leaves and returns every few segments, one
+WARN and one INFO each time (on 40 ms frames at ±1 ms: 1 to 6 pairs in 58 segments at 20 and
+21 ms early, 3 to 12 at 39 and 40 ms late), and between its departures loses the positions its
+out-of-band keyframes open off a sync sample to the packager, since one such keyframe alone is not
+a departure. No hysteresis is built (N5 of 2026-10-28 on #1262).
+
+## Note (2026-10-28, #1263): audio leading its video keeps a map of its own (#1109 accepted)
+
+Appended, nothing above is rewritten. At start, and after every re-anchor (which clears each
+track's last unit and Interval offset), an audio track has placed nothing on the anchor in force, so
+`anomalous` has no step to read and judges its first unit on that anchor alone. Ahead of its arrival, the margin is
+DriftTolerance from the track's Interval offset, which is 0 before it places: audio the anchor maps
+more than d/2 ahead of its arrival (a lead over its video of d/2 to 1.5·d, by where that anchor
+snapped) is held, its run corroborates, and since audio cannot move the channel's map, #233's
+per-track map is given to it. It loses about its lead of audio there and then sits that far behind
+its video on the grid: a viewer hears it that much before its picture. While the lead lasts, every
+re-anchor judges the audio again on where its own anchor snapped, so the offset can stay, clear or
+begin there; it ends for good only at a re-anchor after the lead has gone. On #1099's gap shape with the lead
+held through the run, the flagged return's re-anchor cleared the offset on 1,756 of the 4,912 rows
+that had it at d = 2 s and began it on 1,128 rows that had been in sync (848 and 848 at d = 1 s).
+At d = 2 s, leads of 1.5, 2 and 2.5 s, where held, lose 71, 94 and 118 AAC frames and sit 1.5, 2
+and 2.5 s off, measured at 16821cd5.
+
+Measured on the stage before anything was built (#1263's report, head against 16821cd5). Four
+candidates, each limited to the first Interval: the forward half widened to one segment plus
+DriftTolerance (A, and Aa for audio only), and no map without a step in the track's own timestamps,
+releasing the run on the channel's map (B, and Bf for a lead only). The families were #1261's seven sweeps at d = 1 s and 2 s, PR #1447's
+review families (#1439's and #1446's shapes), and four new ones: start (audio −4 to +4 s against its
+video, 6,480 shapes a d), far leads (−60 to +10 s, 440; the runner stopped at a 15 s lead on every tree, base included, so
+nothing past it is measured), a start lead followed by a restart or an audio-only step
+(4,140), and #1099's gap shape with A/V read (16,320). Aa and Bf are 0 worse on every existing family
+and on the start and far families, and fix every start lead they cover. No candidate is 0 worse on
+every probe: after the first break the leading audio has placed nothing on the new anchor, so it can
+be given the same map again, and a candidate that held it in sync until then steps it back one position
+there (Aa: 60 and 100 worse of 4,140 at d = 2 s and 1 s; 5 and 48 of 16,320 at the gap's return).
+B places audio arriving behind its video behind its arrival (1,090 and 2,080 of 6,480 worse at
+start). Dropping the first-Interval condition loses audio after every restart (after a start lead, 1,045 and 1,233 of 4,140 worse at d = 2 s, 362 and 1,076 at
+d = 1 s). Carrying the lead across a break is PR #1447's mechanism, closed unmerged.
+
+Decided by the user on #1263 (2026-10-28): the status quo, #1109 accepted as a known limit, since no
+candidate met the bar of 0 worse on every probe. Aa and the break-carry question are #1465, under epic
+#1461.
+
+Added 2026-10-28 (user, on #1256): the mirror, audio arriving more than half a segment behind its
+video, keeps a map of its own the same way and is accepted with #1109 (#1465 carries both directions).
+
+## Correction (2026-10-29, #1486): what the inherited doors refuse
+
+Appended, nothing above is rewritten. The 2026-10-28 note says that on an inherited timeline the doors
+refuse a video segment off d·N "by more than decision 4's band". Neither door judges a band.
+CMAF-Ingest refuses any video fragment whose boundary is not on d·N once rescaled to the delivered
+ticks, which floor, so only less than one delivered tick past N·d counts as on it (`RefusedOffGrid`,
+`internal/ingest/cmafingest.go:2192-2196`). HLS pull refuses a video segment whose PDT is further
+from a whole d than R, the PDT text's printed resolution plus one tick (`RefusedPDTOffGrid`,
+`internal/ingest/hlspull.go:1551-1557`; #1249, #1314). Decision 4's alignment on these anchors, twice
+the NTP error between two encoders, is what those refusals leave: disagreement inside them is not
+measured, as the user guide's section 5 says. Lines are at `8e2059b0`.

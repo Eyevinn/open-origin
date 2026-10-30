@@ -465,6 +465,31 @@ Configuration would open on the **in-band** copy. The lane that does measure tha
 `internal/live/ertmpadoption_live_test.go`: a publisher of this repository's own, announcing by a
 mid-publish `VideoExSequenceStart` and putting a parameter set in **no** access unit.
 
+**A timing fix keeps its own row, and the oracle gathers it** (*machine*: `make test`). The timing
+oracle (#1256) holds laws over shapes from `internal/testsupport/timingshapes`: 1b, 2, 5 and 6 and
+monotonic in `internal/timing/oracle_test.go`, beside the cut rule's bound; 3 and 7 in
+`internal/packager/identity_test.go`; 8 in `internal/hls/extinf_law_test.go`. Laws 1a and 4, which
+count lost positions, wait on #1480: their count cannot yet see a track that stops being placed.
+`make test` draws 1,000 shapes per law from a fixed seed, which the run logs; `ORACLE_SEED=<n>`
+replays another draw, and `make test ORACLE_SHAPES=100000` is the switch: 100,000 shapes per law and
+the bound's 122,353 shapes, with no test timeout, run before a timing behaviour change merges, its
+counts in the PR body. A law's domain is read off the shape's inputs, never off the run: laws 1b, 5
+and 8, which judge loss and sync, hold on what the input contract covers (the user guide's "Input
+requirements"; `timingshapes.Feed.Outside`), and laws 2, 3, 6 and 7 and monotonic, which judge the
+output's form, on every input (#1256, 2026-10-29). The fuzz declares the frame rate, so an
+undeclared rate reaches rate detection only on #1467's named shapes. A fixer proves its fix with a
+named row in its own test file, adds the row's shape to `timingshapes.Named` and lists the row in
+`oracleNamedRows`, so every law whose domain holds it runs over it. The defects the oracle found
+inside a domain are its expected-red list, `timingshapes.ExpectedRed`, which every law's package
+reads: #1451 under law 8, #1470 under law 5, #1477 under law 7 and #1482 under law 2. Each class is
+its open issue and an input predicate for its shapes, held, for a law over packaged output, under
+the one policy its issue names where it names one (#1477's `splice`). For each law it records, for
+the named shapes and the default seed's 1,000 and 100,000 draws, exactly what the law found broken
+on them: how many were red, how many violations (each a map gap, chain break, missing Boundary or
+EXTINF on one track) and a digest of them. Any move fails the law, so a fix rewrites or removes the
+class's entry in the same PR, and a worse break inside a member, or one traded between members, is
+a regression; another seed holds only that nothing outside every class is red.
+
 ## 7. Debugging playbook
 
 - **Is the channel alive?** `curl -s localhost:8080/api/streams | jq`, then
@@ -950,24 +975,51 @@ symmetric: ADR-0002's snap rounds an anchor *down*, so the extra segment explain
 
 The second guard is the stage stating the same rule from the second side, and it is the one that
 catches a tail arriving *inside* the tolerance as well. A unit that **continues the timeline the
-break abandoned**, within one segment of where that timeline stopped, that the **abandoned anchor
-explains better than the anchor in force**, is that Interval's tail and can no longer be placed.
-Both readings are durations on the track's own clock rather than grid positions, because a position
-only means something against the grid that defines it and two anchors need not share one.
+break abandoned**, within one segment of where that timeline stopped, that the **anchor in force
+places ahead of its own arrival**, and that the **abandoned anchor explains better than the anchor
+in force**, is that Interval's tail and can no longer be placed. Both readings are durations on the
+track's own clock rather than grid positions, because a position only means something against the
+grid that defines it and two anchors need not share one.
 
 Three bounds keep it from becoming the stranded track of the opposite mistake — keeping `lastPlaced`
 across a break, which strands a live audio track:
 
 1. It applies only until the track places something. The first unit of the new timeline is not a
    continuation of the old one, so it goes out, and the question is closed for the Interval.
-2. The abandoned anchor has to win the comparison. A break opened on accumulated drift alone
-   replaces the anchor under a timeline that never stepped, so *every* unit after it continues the
-   abandoned one — and the first bound alone would then drop the feed for ever.
-3. The window reaches one segment forward. A break is a step past one segment plus `DriftTolerance`;
-   a resumed timeline is always further from the abandoned one than the window reaches.
+2. The anchor in force has to place the unit ahead of its arrival, and the abandoned anchor has to
+   win the comparison. A break opened on accumulated drift alone replaces the anchor under a timeline
+   that never stepped, so *every* unit after it continues the abandoned one — and the first bound
+   alone would then drop the feed for ever. Such a break can come at `DriftTolerance` alone (#198),
+   and then the abandoned anchor, off by the tolerance, can explain the resuming feed better than the
+   new anchor's snap does: on a torn return, the audio after the video's IDR (#1102), and on a step of
+   about a second at a short GOP, the IDR the new anchor was taken from (#1121). A unit the anchor in
+   force places at or behind its arrival is never the tail: it opens no position the clock has not
+   reached, which is the whole of what the tail costs. ADR-0002 snaps the new anchor down onto the
+   resuming timeline, which puts the anchoring track's own units there; a track arriving ahead of it
+   is placed ahead by its lead and is still judged on the comparison. That is why a break on a splice
+   the encoder signalled inside the step tolerance (#1062), or on a misplaced IDR (#1073), sets no
+   timeline aside at all: the timeline continues, and audio leading its video would otherwise lose a
+   segment to the comparison. One more case is the tail whichever anchor explains it better: a unit
+   placed more than `DriftTolerance` ahead of its arrival, past the lead its track held over the
+   anchoring track in the closed Interval (#1137). The new encode's offset can put a retired tail
+   nearer the new map than the old; the lead keeps audio that led its video all along (#1099) out of
+   it. That gives `DriftTolerance` a second meaning: how far drift may go before a break, and how far
+   ahead, past its track's lead, a unit continuing the abandoned timeline may be placed before the
+   track places anything.
+3. The window reaches one segment forward. It is a bound on how long the question stays open, not
+   the test of which timeline a unit is on: a break can come at the tolerance alone, so a resumed
+   timeline can land inside it, and the second bound is what places it.
+
+**Whatever the tail rule drops, the move is announced on every track.** A re-anchor owes each track
+a Boundary, and the first unit each track emits on the new anchor carries it, whichever run that
+unit comes from (law 2). It used to ride only on the anchoring run's first emitted unit, so when
+the tail rule dropped that unit (#1121) the anchor moved with no Boundary at all, and the other
+tracks always reached the packager on a map none of their own units had opened. The sink opens one
+Interval per anchor however many tracks announce it.
 
 **What the third bound costs, stated rather than hidden.** On a channel whose video re-anchors while
-its audio timeline never breaks, both readings stay true for the rest of the run, and the window is
+its audio timeline never breaks, every audio unit continues the abandoned timeline and the second
+bound holds for it for the rest of the run, and the window is
 the only thing that ends it: one segment of audio is dropped there that the stage would otherwise
 have placed. ADR-0002 anchors on a video IDR, so the stage cannot re-anchor on that track and cannot
 do better; the bound is what keeps "cannot do better" from becoming "does nothing at all".
@@ -1090,8 +1142,9 @@ the outage costs nothing. A stamped unit that fails the anchor opens a run, and 
 (`internal/timing/stage.go`) keeps the whole run off the step arm, so later units are judged the
 same way. Without that, the next unit, one frame from the last one placed, released the run on the
 anchor it had just failed. The run then goes wherever a corroborated run goes. On the channel's
-video it re-anchors and opens an Interval. On a ladder leg that another video leg still agrees with,
-it is refused and counted on `fluxpackr_units_unanchorable_total` until it re-anchors. On audio,
+reference video it re-anchors and opens an Interval. On any other video leg it is refused and
+counted on `fluxpackr_units_unanchorable_total` until its keyframes open their positions again
+(#1262). On audio,
 the track is re-mapped alone (`reanchorTrack`) with no Interval. A return *ahead* of its arrival
 cannot reach this path: to get ahead by more than the tolerance its step would have to exceed the
 tolerance, and a step that large re-anchors on the step as it always did.
@@ -1194,5 +1247,7 @@ ADR-0008's and ADR-0012's 2026-10-16 notes and the user guide's "Known rough edg
   Such a `d` can mark a resume that moved nothing or miss one that moved. The common ones (`"2s"`,
   `"2.002s"`, `"1.001s"`, `"6s"`) are not affected; refusing the others at load would close it and is
   a separate change (#1084).
-- The issues the user deferred on 2026-10-16 (#1102, #1103, #1104, #1106, #1109) are listed in the
-  user guide's "Known rough edges"; #1107 is closed (ADR-0012's 2026-10-16 note).
+- The issues the user deferred on 2026-10-16 (#1102, #1103, #1104, #1106) are fixed, as the
+  user guide's "Known rough edges" says; #1107 is closed (ADR-0012's 2026-10-16 note). #1109 is an
+  accepted known limit (user, 2026-10-28, on #1263), stated in the user guide's "Known limits"
+  under Input requirements, with ADR-0012's note of 2026-10-28.

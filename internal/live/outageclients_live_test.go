@@ -5,7 +5,6 @@ package live
 import (
 	"fmt"
 	"net"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -192,9 +191,10 @@ func refusalReasons(body string) []string {
 // datagram onto an SRT connection it can drop and re-dial per cycle.
 //
 // The split is what makes the flap a *connection* flapping rather than an
-// encoder restarting. ffmpeg replays `capture.ts` with `-c copy`, so the
-// timestamps are continuous across every cycle and the channel's anchor
-// survives the whole flap; the SRT connection is this process's, so a cut is
+// encoder restarting. ffmpeg replays loopableCapture's copy of `capture.ts`
+// with `-c copy`, so the timestamps are continuous across every cycle and every
+// lap (#1394), and the channel's anchor survives the whole flap; the SRT
+// connection is this process's, so a cut is
 // one `Close` and a return is one `Dial` — which is also what makes the
 // attempt accounting exact, since every attempt the door sees is one this type
 // counted.
@@ -273,7 +273,7 @@ func newSRTFlapper(t *testing.T, h *Harness) *srtFlapper {
 	// under one encoder and not a splice of two.
 	h.feed = startProcess(t, "ffmpeg udp replay", "ffmpeg",
 		"-hide_banner", "-loglevel", "error", "-re", "-stream_loop", "-1",
-		"-i", filepath.Join("..", "channel", "testdata", "capture.ts"),
+		"-i", loopableCapture(t, t.TempDir()),
 		"-map", "0", "-c", "copy",
 		"-output_ts_offset", fmt.Sprintf("%.3f", srtRelayTimelineOffset.Seconds()),
 		"-f", "mpegts",

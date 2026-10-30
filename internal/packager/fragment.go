@@ -74,6 +74,10 @@ type Reporter interface {
 	// DroppedOn reports n units of a track this stage discarded, always on
 	// StageEdge (#768).
 	DroppedOn(edge string, track api.TrackID, n int)
+
+	// OutputIdentityViolated reports a position that broke one of the output's
+	// identities with no row recording why (identity.go, #1259).
+	OutputIdentityViolated(track api.TrackID, identity string)
 }
 
 // StageEdge is the fluxpackr_dropped_units_total edge the packager counts the
@@ -214,6 +218,9 @@ type Packager struct {
 	policy    Policy
 	conceal   Concealer
 	inherited bool
+
+	// intervals are the anchors the latest Intervals opened on (identity.go).
+	intervals intervalAnchors
 }
 
 // New builds the packager for one Configuration.
@@ -258,6 +265,7 @@ func New(o Options) (*Packager, error) {
 			spec: spec, packager: p, openSeg: noSegment, refusedSeg: noSegment,
 			expected: noSegment, missingFrom: noSegment, damagedSeg: noSegment,
 			reorderedSeg: noSegment, inbandSets: inband, filledSeg: noSegment, handover: noSegment,
+			chainSeg: noSegment,
 		}
 		if handover, stated := o.Handover[spec.ID]; stated {
 			p.tracks[spec.ID].handover = handover
@@ -302,6 +310,9 @@ func New(o Options) (*Packager, error) {
 // channel-level fact and reporting an unmapped PID is the demux's job (DEMUX-2),
 // so the packager ignores what it was not told to package.
 func (p *Packager) Push(gu timing.GridUnit) error {
+	if gu.Boundary {
+		p.intervals.note(gu.Anchor)
+	}
 	track, declared := p.tracks[gu.Unit.TrackID]
 	if !declared {
 		return nil
@@ -643,6 +654,30 @@ type fragmenter struct {
 	// position that opened late is short at its head as well as its tail (#70).
 	segStart int64
 
+	// segTFDT and segAnchor are the open segment's tfdt and the anchor its
+	// opener was placed on; chainSeg, chainEnd, chainShort and chainAnchor are
+	// the last position completed, where its media ended, the shortfall its row
+	// records, and its anchor, or chainSeg noSegment when there is none;
+	// chained says the open segment follows it on the same anchor, and
+	// chainFrom and prevShort are its end and shortfall. lastDur is the
+	// duration of the last sample added, and enteredBy that of the last sample
+	// before the open segment: the two steps that straddle its boundaries.
+	// segReanchored says a unit of the open segment came on an anchor an
+	// Interval opened on after its opener's. The output identities' inputs
+	// (identity.go).
+	segTFDT       int64
+	segAnchor     timing.Anchor
+	segReanchored bool
+	chainSeg      int64
+	chainEnd      int64
+	chainShort    int64
+	chainAnchor   timing.Anchor
+	chained       bool
+	chainFrom     int64
+	prevShort     int64
+	lastDur       int64
+	enteredBy     int64
+
 	// concealed is the segment.concealed row conceal settled for the open
 	// segment, held until the archive has accepted the completion — a row for
 	// bytes the archive then refused would describe a position the origin serves
@@ -759,8 +794,8 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		f.chunkTicks = timing.TicksIn(gu.Grid.ChunkDuration(), f.spec.Timescale)
 	}
 
-	if f.holding && dts < f.heldDTS && f.spec.Kind == paramsets.KindAudio {
-		// An audio unit decoding before the one already held: two maps of one
+	if f.holding && dts <= f.heldDTS && f.spec.Kind == paramsets.KindAudio {
+		// An audio unit decoding at or before the one already held: two maps of one
 		// timeline meeting inside a position, the later one behind the earlier
 		// (#264). A failover does this — the standby's audio is placed on a
 		// per-track anchor until its video breaks the channel's, and the two
@@ -772,14 +807,19 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		// quick encoder restart the same seam drops the new run's first audio,
 		// which nothing presented, so each is counted (#765).
 		//
+		// At the held one's time too: video and audio stepped back by a whole
+		// AAC frame, to within the clock's quantum, land the stepped frame on its
+		// predecessor's decode time, and kept at its nominal duration it held the
+		// position one frame past its EXTINF (#1474). Dropped, the step costs a
+		// step's worth of audio, as ADR-0008's #1156 correction states.
+		//
 		// Unit by unit for audio alone, because every audio unit is a sync
 		// sample and dropping one costs that frame alone. Video is below.
 		f.discarded()
 		return nil
 	}
 
-	if f.holding && f.heldSeg == gu.Segment &&
-		(dts < f.heldDTS || dts == f.heldDTS && f.spec.Kind != paramsets.KindAudio) {
+	if f.holding && f.heldSeg == gu.Segment && dts <= f.heldDTS {
 		// A video unit decoding before the one already held is the IDR of an
 		// Interval that re-anchored into the open position (#271, and #253
 		// before it): ADR-0002 snaps the new anchor down to the cell containing
@@ -796,8 +836,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		// held one does. Appended, the new GOP lay one frame late behind the
 		// old IDR — 51 samples, the last presented again by the next position,
 		// measured on SRT with libx264 -bf 3. Two pictures cannot decode at one
-		// instant; an audio frame repeating a decode time is #84's anomalous
-		// step instead, and keeps its predecessor's duration.
+		// instant; an audio frame repeating a decode time is dropped above.
 		//
 		// The cell is the closed Interval's — its chunks may already be out,
 		// and they cannot be un-written — so the new media for it is what goes.
@@ -941,6 +980,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 	}
 	f.held, f.heldSeg, f.heldDTS, f.holding = sample, gu.Segment, dts, true
 	f.heldFilled = gu.Segment == f.filledSeg
+	f.segReanchored = f.segReanchored || gu.Anchor != f.segAnchor && f.packager.intervals.opened(gu.Anchor)
 	return f.completeAtStatedEnd(gu)
 }
 
@@ -1358,7 +1398,7 @@ func (f *fragmenter) abandon(seg int64, cause error) {
 	f.resetChunk()
 	f.held, f.holding = mp4.FullSample{}, false
 	f.segEnd, f.segStart, f.segSamples, f.lastPayload, f.latestPayload, f.concealed = 0, 0, 0, nil, nil, nil
-	f.refusedSeg, f.damagedSeg = seg, noSegment
+	f.refusedSeg, f.damagedSeg, f.chainSeg = seg, noSegment, noSegment
 
 	if report := f.reporter(); report != nil {
 		report.SegmentRefused(f.spec.ID, seg, cause)
@@ -1435,10 +1475,26 @@ func (f *fragmenter) leadOf(gu timing.GridUnit) int64 {
 		return 0
 	}
 	lead := trackGrid.PresentationStart(gu.Segment) - f.gridDecodeTime(gu)
+	if lead < 0 && f.shifted(gu, lead) {
+		// An IDR the stage placed up to half a frame late (the cut rule, epic
+		// #1254 decision 10): its position is laid that much earlier, so it
+		// still decodes at d·N and normOf moves its presentation there too.
+		return lead
+	}
 	if lead < 0 || lead >= trackGrid.SegmentDuration {
 		return 0
 	}
 	return lead
+}
+
+// shifted reports whether ticks, an offset from d·N measured on a unit that
+// opens a video position on an arrival anchor, is one the cut rule moves the
+// position by: at most half a frame, either way (timing.Grid.WithinHalfFrame).
+// The stage places such an IDR in the position whose boundary it is nearest,
+// and an inherited timeline's positions are the encoder's, never moved.
+func (f *fragmenter) shifted(gu timing.GridUnit, ticks int64) bool {
+	return f.spec.Kind == paramsets.KindVideo && !f.packager.inherited &&
+		gu.Grid.WithinHalfFrame(ticks, f.spec.Timescale)
 }
 
 // normOf is the other half of landing a position's first picture at d·N, for
@@ -1465,16 +1521,27 @@ func (f *fragmenter) leadOf(gu timing.GridUnit) int64 {
 // its first picture o later against its audio, and is shown o earlier.
 //
 // Measured per position, as leadOf is, so an offset that changes at a boundary
-// neither overlaps two positions' presentation nor opens a gap between them. It
-// is zero off an inherited timeline, and a reading outside [0, d) is not one:
+// neither overlaps two positions' presentation nor opens a gap between them.
+// Off an inherited timeline it is the cut rule's offset of an IDR up to half a
+// frame off d·N (shifted), and zero otherwise. A reading outside [0, d) is not one:
 // audio and a non-reordering encoder measure zero, and a unit that is not a sync
 // sample opens nothing (loseHead).
 func (f *fragmenter) normOf(gu timing.GridUnit) int64 {
-	if !f.packager.inherited || !gu.Unit.RandomAccess {
+	if !gu.Unit.RandomAccess {
 		return 0
 	}
 	trackGrid, err := gu.Grid.Track(f.spec.Timescale)
 	if err != nil {
+		return 0
+	}
+	if !f.packager.inherited {
+		// On an arrival anchor, an IDR the stage placed up to half a frame off
+		// d·N, early or late (the cut rule, epic #1254 decision 10): the
+		// position presents that much later or earlier, so its first picture
+		// is at d·N and its timestamps are the source's (TIME-3).
+		if off := f.gridPresentationTime(gu) - trackGrid.PresentationStart(gu.Segment); f.shifted(gu, off) {
+			return off
+		}
 		return 0
 	}
 	norm := f.compositionOffset(gu)
@@ -1614,6 +1681,7 @@ func (f *fragmenter) addSample(sample mp4.FullSample, nextPresentation int64) er
 		f.latestStart, f.latestPayload = start, sample.Data
 	}
 	f.chunk = append(f.chunk, sample)
+	f.lastDur = int64(sample.Dur)
 	f.segSamples++
 	f.lastPayload = sample.Data
 
@@ -1736,7 +1804,7 @@ func (f *fragmenter) openSegment(gu timing.GridUnit, firstDTS int64) error {
 	}
 
 	start := trackGrid.PresentationStart(seg)
-	if pts := f.gridPresentationTime(gu); pts < start || pts >= start+trackGrid.SegmentDuration {
+	if pts := f.gridPresentationTime(gu) - f.normOf(gu); pts < start || pts >= start+trackGrid.SegmentDuration {
 		return fmt.Errorf(
 			"packager: track %s: segment %d's first sample presents at %d, outside [%d, %d) (TIME-4)",
 			f.spec.ID, seg, pts, start, start+trackGrid.SegmentDuration)
@@ -1747,10 +1815,12 @@ func (f *fragmenter) openSegment(gu timing.GridUnit, firstDTS int64) error {
 		return fmt.Errorf("packager: opening segment %d of %s: %w", seg, f.spec.ID, err)
 	}
 
+	f.openChain(gu)
 	f.writer, f.openSeg, f.wroteStyp = writer, seg, false
 	f.segTicks = trackGrid.SegmentDuration
 	f.frag = 0
 	f.tfdt = uint64(firstDTS)
+	f.segTFDT, f.segAnchor, f.enteredBy, f.segReanchored = firstDTS, gu.Anchor, f.lastDur, false
 	f.prft = producerReference(gu.Grid.Config().AvailabilityStart, f.tfdt, uint64(trackGrid.Timescale))
 	f.resetChunk()
 	f.segEnd, f.segStart, f.segSamples, f.lastPayload, f.latestPayload, f.concealed = 0, 0, 0, nil, nil, nil
@@ -1798,6 +1868,7 @@ func (f *fragmenter) closeSegment() error {
 	if err := f.writer.Complete(); err != nil {
 		return fmt.Errorf("packager: completing segment %d of %s: %w", f.openSeg, f.spec.ID, err)
 	}
+	f.checkCompleted()
 	if err := f.recordConcealed(); err != nil {
 		return err
 	}

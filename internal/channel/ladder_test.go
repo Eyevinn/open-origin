@@ -810,6 +810,23 @@ type recordingStates struct {
 	droppedMu     sync.Mutex
 	dropped       map[monitor.Edge]int
 	droppedTracks map[monitor.Edge]map[api.TrackID]int
+
+	// violations is every output identity a position broke, "track/identity"
+	// (#1259), under droppedMu for the same reason.
+	violations []string
+}
+
+func (r *recordingStates) OutputIdentityViolated(track api.TrackID, identity string) {
+	r.droppedMu.Lock()
+	defer r.droppedMu.Unlock()
+	r.violations = append(r.violations, string(track)+"/"+identity)
+}
+
+// identityViolations is what OutputIdentityViolated recorded.
+func (r *recordingStates) identityViolations() []string {
+	r.droppedMu.Lock()
+	defer r.droppedMu.Unlock()
+	return append([]string(nil), r.violations...)
 }
 
 func (r *recordingStates) Dropped(edge monitor.Edge, n int) {
@@ -866,6 +883,9 @@ func (r *recordingStates) Reanchored(uint64, timing.ReanchorCause)        {}
 func (r *recordingStates) IngestClockSkew(api.TrackID, time.Duration)     {}
 func (r *recordingStates) FormatAdopted(api.TrackID, monitor.Adoption)    {}
 func (r *recordingStates) AVDrift(time.Duration)                          {}
+func (r *recordingStates) PTSResidual(api.TrackID, time.Duration)         {}
+func (r *recordingStates) FrameNoise(api.TrackID, time.Duration)          {}
+func (r *recordingStates) JumpWithinNoise(api.TrackID)                    {}
 func (r *recordingStates) IngestJitter(string, time.Duration)             {}
 func (r *recordingStates) InputActive(string, bool)                       {}
 func (r *recordingStates) IngestRate(string, float64, float64, time.Time) {}

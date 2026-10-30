@@ -43,7 +43,7 @@ func TestANewConfigurationKeepsTheEpochAsItsAvailabilityStart(t *testing.T) {
 	t.Run("a rate change", func(t *testing.T) {
 		segments, events := store.NewMemory(store.Options{}), newTimeline(t)
 		options := sinkOptions(segments, events, sinkEpoch)
-		options.Classification = api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 3}
+		options.Classification = api.ClassificationPolicy{JudgeFrames: 1, DriftTolerance: time.Second, Debounce: 3}
 		sink := NewSink(options)
 
 		in := make(chan api.MediaUnit)

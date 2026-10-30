@@ -199,9 +199,15 @@ check: build test lint vet-tags api-deps api-freeze silence-check conventions do
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' ./cmd/fluxpackr
 
-## test: the whole test suite
+## test: the whole test suite. ORACLE_SHAPES is the timing oracle's switch
+## (epic #1254, decisions 10 and 23; #1256): unset, each law draws 1,000 shapes;
+## `make test ORACLE_SHAPES=100000` draws 100,000 per law and enumerates the cut
+## rule's bound, 122,353 shapes, with no test timeout. ORACLE_SEED replays a
+## draw (the seed is fixed and logged). Both reach go test as the environment.
+ORACLE_SHAPES ?=
+ORACLE_SEED   ?=
 test:
-	go test ./...
+	ORACLE_SHAPES=$(ORACLE_SHAPES) ORACLE_SEED=$(ORACLE_SEED) go test $(if $(ORACLE_SHAPES),-timeout 0) ./...
 
 ## golden: rewrite every golden fixture from the current output.
 ## This target always fails: -update rewrites expectations, so the run that

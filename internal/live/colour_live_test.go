@@ -80,8 +80,10 @@ import (
 //     these have them — drops the first two packets of every lap after the
 //     first, and the first of them is the lap's IDR (measured 2026-09-27 with
 //     ffprobe on the looped output: 594 packets of 600 over four laps of the
-//     HDR capture, no keyframe at 151, 301 or 451). capture.ts, which has no
-//     B-frames, loops cleanly, which is why srt-identity's -stream_loop is fine;
+//     HDR capture, no keyframe at 151, 301 or 451). capture.ts has no
+//     B-frames and keeps every IDR, but its audio outlasts its video and each
+//     lap lands 37 ms late, so the senders that loop it replay
+//     loopableCapture's copy, whose laps continue on the lattice (#1394);
 //   - tsfeed --loop and tsduck's --infinite rewind the timestamps at every lap,
 //     which is an encoder restart every four to six seconds;
 //   - tsfeed paces at a fixed 1.5 Mbit/s whatever the file was muxed at, and the

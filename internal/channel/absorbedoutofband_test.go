@@ -79,6 +79,7 @@ func TestAnEpochWhoseSamplesCarryNoSetsIsAbsorbedOnlyIfItCodesTheSameSlices(t *t
 				Tracks:  declaredFixtureTracks(),
 				Report:  counted,
 				Classification: api.ClassificationPolicy{
+					JudgeFrames:    1,
 					DriftTolerance: time.Second, Debounce: 8,
 				},
 			})

@@ -345,6 +345,7 @@ func TestARestartResumesItsConfigurationWhenOnlyTheBitrateMovedUnderBothCarriage
 				Channel: "ch-a",
 				Tracks:  declaredFixtureTracks(),
 				Classification: api.ClassificationPolicy{
+					JudgeFrames:    1,
 					DriftTolerance: time.Second, Debounce: 8,
 					InbandParamSets: carriage.inband,
 				},
@@ -408,6 +409,7 @@ func TestAnAbsorbedEpochLeavesTheConfigurationsRecordsAlone(t *testing.T) {
 				Channel: "ch-a",
 				Tracks:  declaredFixtureTracks(),
 				Classification: api.ClassificationPolicy{
+					JudgeFrames:    1,
 					DriftTolerance: time.Second, Debounce: 8,
 					InbandParamSets: carriage.inband,
 				},
@@ -489,6 +491,7 @@ func TestTheOutcomeCountedIsTheVerdictReached(t *testing.T) {
 				Tracks:  declaredFixtureTracks(),
 				Report:  counted,
 				Classification: api.ClassificationPolicy{
+					JudgeFrames:    1,
 					DriftTolerance: time.Second, Debounce: 8,
 				},
 			})

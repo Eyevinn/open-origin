@@ -295,6 +295,17 @@ func judgeGapsAcrossSpans(t *testing.T, h *Harness, observation spanObservation,
 	}
 }
 
+// lateReturns counts the returns every node this harness started held as later
+// than its drift tolerance and re-anchored on: the stage's one INFO line per
+// such return (#1432).
+func lateReturns(h *Harness) int {
+	count := 0
+	for _, process := range h.nodeProcesses() {
+		count += strings.Count(processText(process), "a track returned on its own timeline later than the drift tolerance")
+	}
+	return count
+}
+
 // TestAnHEVCChannelFillsAndRecoversTwentyTimes is the epic's headline live
 // criterion, and every clause of it is asserted from outside the process.
 func TestAnHEVCChannelFillsAndRecoversTwentyTimes(t *testing.T) {
@@ -412,16 +423,25 @@ func TestAnHEVCChannelFillsAndRecoversTwentyTimes(t *testing.T) {
 	// the reason is a property of the outage this lane produces rather than an
 	// omission. Cutting a tap under a running encoder returns PTS that continues
 	// the anchor already in force, so TIME-8 has nothing to re-anchor and no
-	// interval.closed row is ever written — the commoner of the two recoveries
+	// interval.closed row is written for it — the commoner of the two recoveries
 	// an operator sees, and the one M2's switchover scenario runs as its first
 	// arm for exactly that reason. assertBytesEitherSideOfEachReanchor fails a
 	// scenario with no boundaries in it, correctly: it is written for a lane that
 	// restarts an encoder, and calling it here would be asserting the presence of
 	// a discontinuity this lane exists to show does not happen.
+	//
+	// The one Interval a cut may open is declared (#1432): a return the node held
+	// as later than its drift tolerance whose IDR moves the map re-anchors by
+	// design (#253, ADR-0002), and the node says so in one line per such return.
+	// Each line allows one row, read from the node, never from a constant here;
+	// any other row is red.
 	assertHealthyPositionsAreWhole(t, h, records, hevcSegment, tracks...)
-	if boundaries := recordsOfType(records, "interval.closed"); len(boundaries) != 0 {
-		t.Errorf("twenty tap cuts under a running encoder produced %d interval.closed rows; "+
-			"a recovery that continues the encoder's own timeline has nothing to re-anchor", len(boundaries))
+	boundaries, late := recordsOfType(records, "interval.closed"), lateReturns(h)
+	t.Logf("%d interval.closed rows, %d returns the node held as late", len(boundaries), late)
+	if len(boundaries) != late {
+		t.Errorf("twenty tap cuts under a running encoder produced %d interval.closed rows and the node "+
+			"held %d returns as late; a recovery that continues the encoder's own timeline has nothing "+
+			"to re-anchor unless it came back late", len(boundaries), late)
 	}
 
 	positions, _, err := mediaPositions(h, "v720")

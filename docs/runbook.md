@@ -529,8 +529,9 @@ encoder, either its clock or its lookahead; nothing on this node changes the bou
 SRT, UDP or RTP whose session was lost and bound again, and which came back with its old timeline
 more than a segment plus the drift tolerance later than those timestamps say, is not placed at that
 lateness (#471). What the return costs instead depends on the track: on the channel's video, a new
-Interval ([A18](#a18-re-anchor-churn)); on one leg of a ladder whose other legs still agree, that
-leg's media dropped under [A26](#a26-media-this-node-could-not-anchor) until it re-anchors; on an
+Interval ([A18](#a18-re-anchor-churn)); on a ladder leg other than the channel's reference video, that
+leg's media dropped under [A26](#a26-media-this-node-could-not-anchor) until its keyframes open their
+positions again; on an
 audio track, a re-map of that track alone with no Interval. A return whose timestamps ran on through
 the outage keeps its anchor. The same lateness **inside one session** (a UDP or RTP sender that went
 silent without its socket failing, an eRTMP or arrival-anchored CMAF-Ingest session that stalled and
@@ -853,6 +854,14 @@ restarted, and only the gauge says that.
 **Why no `for:`.** The state is already the product of five restarts across ten minutes. The delay
 has been served.
 
+**The other way in: an input that cannot be packaged as configured.** Such a channel fails at once,
+with no restart, because the same chain against the same input would fail the same way. One is a
+keyframe interval that does not divide `segmentDuration` (TIME-9; the user guide's "Keyframe
+interval" row), refused on the third keyframe of an unbroken feed. The channel's failure reason in
+`/api/streams` (`reason`) names the track and both numbers, as in `track v720: GOP
+3s does not divide segmentDuration 2s`; set the encoder's keyframe interval to a divisor of
+`segmentDuration`, or `segmentDuration` to a multiple of it.
+
 **What to do.** Recovery is an operator act, by design: a permanently misconfigured channel and a
 transiently failing one have to look different in every signal, and retry-forever makes them
 identical. Fix the cause, then `SIGHUP` to re-admit. A failed channel's window is released one
@@ -960,6 +969,15 @@ away, after which the gauge reads near zero again and starts the next climb; one
 same at −60 s. A reading that climbs steadily is a drifting clock, and nothing in the node pulls it
 back for good: fix the encoder's clock, then restart the channel to re-anchor it.
 
+**NTP gives the position, not the frame.** The gauge reads arrival on this node's NTP-disciplined
+clock, and the anchor snaps a keyframe's arrival on that clock to the grid. NTP is good to about a
+millisecond (offsets of 19 µs and 140 µs measured on two machines for epic #1254's timing study,
+2026-10-21), so it settles which position the anchoring keyframe opens and nothing finer: a reading
+of a few milliseconds says nothing about a frame out of place. Where each frame sits against its
+slot is the encoder's timestamps, read on
+[Reading the input's shape](#reading-the-inputs-shape)'s series; the user guide's section 5, "Input
+requirements", states what each anchor source promises.
+
 **What it means on a channel whose anchor is the encoder's own timeline.** The 60 s clamp does not
 apply to a channel running on `anchorSource: cmaf-ingest-tfdt` — its grid position is the
 fragment's own `tfdt` over `d`, so there is no arrival-time claim for a unit to be implausible
@@ -981,6 +999,74 @@ The shipped rule is deliberately left unscoped: a delivery latency of thirty sec
 its own, and a rule whose expression silently drops channels is worse than one whose page says what
 it means where. [A25](#a25-anchor-not-deterministic) is the rule that reads that series as a
 condition.
+
+### Reading the input's shape
+
+Four series, one paragraph each below, say what a video track's timestamps look like before they cost
+anything. None of them is alarmed, and nothing in the node acts on them (epic #1254 decision 15).
+No residual rule ships either (the user's decision on #1259, 2026-10-27). A rule at the 1 ms line
+would fire on feeds the contract accepts, since an OBS-class sender's ±1 ms stamps read up to 2 ms
+against its own keyframe. A step is not visible in the residual, which is a frame's distance to the
+nearest frame slot and so never exceeds half a frame. A step shows elsewhere. On `arrival-time`, on
+the reference video the cut rule re-anchors on it, so [A18](#a18-re-anchor-churn) counts it on
+`fluxpackr_reanchors_total{cause="timeline"}`, and on another leg it is judged against the band and
+refused when outside it, on [A26](#a26-media-this-node-could-not-anchor) (#1262). On an inherited
+timeline the encoder's timestamps are the positions and no step is judged (ING-14), though the
+series still fills. The noise's half-frame line depends on the channel's frame rate, which no series
+carries. The line and the readings below are for a dashboard, or for a rule scoped to channels of
+one rate.
+
+**`fluxpackr_ingest_pts_residual_seconds{track,side}`** is each placed video frame's distance from
+the nearest slot on the frame lattice. `side="early"` is a frame stamped before that slot. `side="late"`
+is a frame after it or on it, so a clean feed fills `side="late"`'s `le="0.0005"` bucket and no
+other. The lattice is the anchoring keyframe's, and that keyframe carries the input's jitter too, so
+a feed jittered by ±J reads up to ±2J. The contract's line, with its source:
+
+| Line | 25 fps | 29.97 fps | 50 fps | 59.94 fps | Source |
+|---|---|---|---|---|---|
+| RTMP's quantisation band, 1 ms | `le="0.001"` | `le="0.001"` | `le="0.001"` | `le="0.001"` | FLV v10.1 stamps in whole milliseconds, each up to 0.5 ms off its frame, and the anchoring keyframe's stamp is rounded too, so an RTMP sender's residual reaches just under 1 ms without jitter |
+
+Half a frame is the series' ceiling, not a line in it: a frame more than half a frame after one slot
+is nearer the next and reads as early against it, so no residual exceeds half a frame (a tie at
+exactly half reads late). The 20 ms and 10 ms edges hold half a frame at 25 and 50 fps; at 29.97 and
+59.94 fps it falls between edges and reads at the next one up (decision 6 on #1259). The share of a
+track's frames past the 1 ms line:
+
+```promql
+1 - sum by (channel, track) (rate(fluxpackr_ingest_pts_residual_seconds_bucket{le="0.001"}[10m]))
+  / sum by (channel, track) (rate(fluxpackr_ingest_pts_residual_seconds_count[10m]))
+```
+
+Past 1 ms on a feed that is not RTMP, the encoder stamps its frames on a clock coarser than the
+frame, or a muxer between it and the node restamps them.
+
+**`fluxpackr_ingest_frame_noise_seconds{track}`** is σ of the residuals from frame to frame. It is
+estimated from the moving range of consecutive residuals, an EWMA with weight 1/256, about ten
+seconds at 25 fps (the estimator decision 15's numbers were measured with). A step moves it once
+and jitter moves it on every frame. It reads 0 on a clean feed, about 0.38 ms from OBS at 59.94 fps
+over RTMP, and about 0.036 ms from a capture camera. When `3 × σ` reaches half a frame (20 ms at 25
+fps, 16.68 ms at 29.97, 10 ms at 50, 8.34 ms at 59.94), the node logs `timing: the input's
+frame-to-frame noise reached half a frame` with the track, σ and half a frame, and logs `fell back
+below half a frame` when it drops back. Past that line the cut rule cannot tell this track's jitter
+from a jump, so its keyframes open Intervals at random. Fix the encoder's timestamping. Nothing on
+the node absorbs it.
+
+**`fluxpackr_ingest_jumps_within_noise_total{track}`** counts the jumps the node judged that the
+track's noise band, `3σ/√N` over the N frames judged, would have absorbed. Each one still opened its
+Interval and is on A18's counter. Compare the two counters over a window. Most of a channel's
+timeline re-anchors landing here means they are its jitter and not steps in its content. That is
+the evidence for gating on the band, which no build does yet.
+
+**`fluxpackr_output_identity_violations_total{track,identity}`** counts positions this node wrote
+that break one of the output's two identities with no timeline row recording why. It sits beside a
+WARN naming the track and the position. `identity="tfdt-chain"` is a position whose tfdt is not the
+previous position's plus its duration within one Interval (TIME-3). `identity="extinf-sum"` is a
+position whose media is more than one frame off the EXTINF its row states (RFC 8216 §4.3.2.1). GEN-8's
+short, padded and spliced positions and every re-anchor break the chain by design and are not
+counted. A padded or spliced position that opened late is listed at nominal and short by its head,
+which is accepted and also not counted. The series is exported from zero for every track and stays
+there. An increment is a packager defect, not an input fault: file an issue with the WARN line and
+the position's segment.
 
 ### A17 audio video drift
 
@@ -1067,7 +1153,9 @@ cause, one `EXT-X-DISCONTINUITY`, one position (of d) lost as `EXT-X-GAP`, where
 every later video position. On a millisecond-clock feed with jitter the counter moves more often than
 it did (10,629 against 6,820 in the measured set), on positions that were being lost anyway. A ladder
 leg that steps alone is no longer a re-anchor of the channel (#1105, ADR-0012). The user guide's
-"Known rough edges" lists what is still open and deferred (#1102, #1103, #1104, #1106, #1109).
+"Known rough edges" says the issues deferred on 2026-10-16 are fixed (#1102, #1103, #1104, #1106). Audio
+arriving well ahead of its video is an accepted known limit (#1109, user, 2026-10-28): the user guide's
+"Known limits" under [Input requirements](user-guide.md#input-requirements) states it.
 
 **A redundancy switch is not always a fault, and what it cost is not in this ticket.** What you see
 is a `SourceSwitched` row, an Interval only when the two legs' timestamps never met, and, for some
@@ -1173,23 +1261,40 @@ and count_over_time(fluxpackr_units_unanchorable_total[5m])
 No `for:`, **ticket**. The second reading is the counter's first appearance, which `increase()`
 cannot see: section [1](#the-first-increment-trap) argues it.
 
-**What it says, and why it is not [A8](#a8-implausible-timestamps).** The anchoring stage held a run
-of units, ADR-0008 corroborated them — their steps agree with each other, frame after frame, which is
-the one thing a corrupt timestamp essentially never reproduces — and this node dropped them anyway.
-A8 says *the feed's timestamps are wrong*. This says *the feed is fine and we could not use it*.
+**What it says, and why it is not [A8](#a8-implausible-timestamps).** The anchoring stage dropped
+units whose timestamps agree with each other: a run ADR-0008 corroborated — their steps agree frame
+after frame, which is the one thing a corrupt timestamp essentially never reproduces — or a ladder leg
+whose keyframes sit off the channel's map, each frame where the one before it said. A8 says *the
+feed's timestamps are wrong*. This says *the feed is consistent and we could not use it*.
 
 **Why zero tolerance and a five-minute window**, when A8 next to it allows ten in fifteen. Nothing
-fires this counter singly: the stage only reaches it after a run has been held to the evidence
-buffer's bound, so the smallest reading it can produce is a whole buffer of 256 units — about five
-seconds of audio, or ten seconds of video at 25 fps. There is no noise floor to clear, so any reading
-is the event, and five minutes is short enough that the second buffer has not yet been lost by the
-time the ticket is written.
+fires this counter singly: the stage reaches it after a run has been held to the evidence buffer's
+bound, a whole buffer of 256 units — about five seconds of audio, or ten seconds of video at 25 fps —
+or after a leg has sat outside the band for a whole segment, a segment of its frames at once and
+every frame after it. There is no noise floor to clear, so any reading is the event, and five
+minutes is short enough that the next segment has not yet been lost by the time the ticket is
+written.
 
-**The usual shape is a video track: one leg of a pre-encoded ladder whose encoder restarted while
-its siblings did not.** ADR-0012 will not let one leg move the grid under
-renditions that are still numbering correctly against it, so that leg produces nothing until it
-re-anchors — `DEGRADED` on the channel, a gap in that rendition's playlist, and the filler covering
-it. That is the design working, and the fix is upstream. A track with no random-access point of its
+**The usual shape is a video track: a ladder leg other than the channel's reference video whose
+timeline left the channel's map.** Only the reference video — the first video track the channel
+declares, by input name — moves the map, on every node and across restarts (ADR-0012's note of
+2026-10-28). Another leg whose encoder restarted alone, or whose keyframes, once they had opened
+their positions, sit more than half a frame early or a frame of the leg's own or more late against
+the map for a whole segment, does not move it: one WARN line,
+`a rendition's keyframes do not open the positions the channel's map gives them`, names the leg and
+the reference, and the offset when the leg's keyframes left the band (an encoder restarted alone is
+on another timeline, and its line carries none), and the leg's media is refused and counted here
+until its keyframes open their positions again, which one INFO line says. That is `DEGRADED` on the
+channel, a gap in that rendition's playlist, and the filler covering it; its siblings lose nothing.
+The media refused is what the packager would have dropped whole anyway, each unit in a position that
+opened off a sync sample. What the leg places before the keyframe that shows it left goes to the
+packager's edge once per departure, late at most ⌊offset / frame⌋ frames, early up to one position
+(`fluxpackr_dropped_units_total{edge="packager"}`, [A28](#a28-media-discarded-continuously)): nothing before
+that keyframe says the leg left. Only what follows is refused here. A rendition whose keyframes miss
+the grid from its first segment is not this: the channel stops as a permanent defect, naming the
+track (PKG-6). That is the design working, and the fix is upstream: the inputs of a channel must share the
+reference's clock. The same holds when the reference itself moves the map and the other legs stay
+where they were. A track with no random-access point of its
 own — audio, always — does not reach this counter: it is given a map of its own onto the same grid
 whenever its own timeline moves and the channel's does not, with no boundary and no other track
 disturbed. An **audio** track on this series is therefore a finding rather than a diagnosis. It
@@ -1198,9 +1303,11 @@ whose timeline is inherited (CMAF-Ingest, where arrival says nothing about posit
 no settled offset of its own or from any video track; a zero shift; or a residue no integer rescale
 between two timescales could clear. None of these should happen on a running channel.
 
-**What to do.** Identify the track from the label. A video track is one ladder leg restarting alone:
-look upstream at that encoder, and expect it to clear when the leg re-anchors. An audio track is a
-defect in this node: file it with the channel, the track and the window.
+**What to do.** Identify the track from the label, and the WARN line for its offset. A video track
+is a ladder leg off the reference's clock: look upstream at that encoder, or at the reference's, if
+the reference stepped, and expect it to clear when the leg's keyframes open their positions again
+(the INFO line). An audio track is a defect in this node: file it with the channel, the track and the
+window.
 
 ### A20 delivery server errors
 
@@ -1364,7 +1471,7 @@ Series that belong on a dashboard and not in a rule, with the reason.
 | `fluxpackr_dropped_units_total{edge="timing-reanchor"}` | The cost of a re-anchor that already happened, not a condition of its own (#645): media the anchoring stage discarded because no Interval could place it — what the pacer held ahead of the clock for the anchor it abandoned, units of the anchoring run ahead of its IDR, a closed Interval's tail arriving late, and audio mapping below the new anchor. It moves with `fluxpackr_reanchors_total`, by up to about one GOP of media plus the mux's audio lead each time, one segment on a feed whose GOP is the segment (#918; 0.26 s to 1.19 s of audio at an encoder restart, measured under #176), or with an audio track's own re-map (#233), which that counter does not count. One path measured past one position at a re-anchor, [below](#reading-a-stage-edge-per-track) (#889). A re-anchor that discarded nothing is the ordinary case on a feed delivered at its own pace; a climb without re-anchors to explain it is worth a ticket, and one that never stops is [A28](#a28-media-discarded-continuously)'s. The rule for re-anchors is [A18](#a18-re-anchor-churn). |
 | `fluxpackr_dropped_units_total{edge="timing"}` | What the anchoring stage discarded outside a re-anchor (#658). Three things move it. When a channel's pipeline ends, whether its input closed or a stop, a reload that rebuilds the channel, or the node's shutdown cancelled it, it counts what the stage still held and could not emit: the pacer's media ahead of the clock, any held evidence run, and units waiting for a first anchor that never came. At the first anchor it counts the partial GOP ahead of that IDR. And until the channel's first re-anchor it counts any unit that maps below the first anchor, which is mostly audio the mux delivered ahead of the first IDR at a channel's start, but can be a late unit at any time before that re-anchor. After a re-anchor that last case counts on `timing-reanchor` instead. So it moves at a channel's start, at a stop or reload, and rarely otherwise; a climb while the channel runs with none of these is worth a ticket, which [A28](#a28-media-discarded-continuously) raises when the climb does not stop. |
 | `fluxpackr_dropped_units_total{edge="sink"}` | What the channel's sink discarded (#658): a returning feed's media for a position the fill already wrote — the live-wins rule, at most two positions of media per return from filler, with one path measured past that [below](#reading-a-stage-edge-per-track) (#889) — media below a Configuration's handover, at a boundary whose handover was pushed, or at a channel restart (a reapply of any field but the live ones, `window`, `hlsWindow`, `periodPolicy` and `schedule`) whose returning feed lands in a position the stopped run already completed, which costs the positions it had completed, one or two (#923), units that arrived past a graceful stop's boundary, units still sent to the sink after its pipeline ended (a stop, a restart, a reload) that it never took (#885), which is less than one position of each track's media because the trunk is paced at the clock, a track's units from a format epoch no init can state until one that can arrives, what the channel held while it waited for every declared track to state its parameter sets when it is refused (`strict`) or its pipeline ends before the first Configuration opens, and, after a `degraded` start, every unit of the track it opened without, until that track's sets arrive (#764). Each moves with the event that explains it: a filler span closing, a `ConfigurationOpened` row, an `IntervalOpened` row, a stop, a corrupt parameter set on the input, a start refusal, or `fluxpackr_track_missing = 1` on the track a degraded start left out, beside which the count climbs at that track's unit rate. A climb with none of them is worth a ticket, which [A28](#a28-media-discarded-continuously) raises when the climb does not stop. |
-| `fluxpackr_dropped_units_total{edge="packager"}` | What the packager discarded (#658): the rest of a position cut short at a hole in the input or at a re-anchored IDR (GEN-8), a position whose head was lost, and a unit for a position the deadline backstop had already concluded, which a paced feed returning from a silence can still deliver: the stage held it ahead of a clock the silence stopped (#818). Each is beside a `segment.concealed` row or a missing span on the timeline, and the count is the media that decision cost. At a re-anchor it also counts the new run's media for the position the closed Interval still holds, video and audio: the audio is what decodes behind the old run's last frame there (#264), which at a quick encoder restart is the restarted encoder's first 0.2 to 0.7 s of audio, never presented (#765). It also counts a unit for a position the track has already settled while a later one is open, which the node logs once per position as `packager: refusing a unit for a position already settled` (#869). Two paths measured past one position at a re-anchor, [below](#reading-a-stage-edge-per-track) (#889). It moves with input loss and with re-anchors, so read it beside [A10](#a10-sustained-ingest-loss) and [A18](#a18-re-anchor-churn). |
+| `fluxpackr_dropped_units_total{edge="packager"}` | What the packager discarded (#658): the rest of a position cut short at a hole in the input or at a re-anchored IDR (GEN-8), a position whose head was lost, and a unit for a position the deadline backstop had already concluded, which a paced feed returning from a silence can still deliver: the stage held it ahead of a clock the silence stopped (#818). Each is beside a `segment.concealed` row or a missing span on the timeline, and the count is the media that decision cost. At a re-anchor it also counts the new run's media for the position the closed Interval still holds, video and audio: the audio is what decodes behind the old run's last frame there (#264), which at a quick encoder restart is the restarted encoder's first 0.2 to 0.7 s of audio, never presented (#765). It also counts a unit for a position the track has already settled while a later one is open, which the node logs once per position as `packager: refusing a unit for a position already settled` (#869). Since #1474 it also counts an audio frame that decodes at exactly its predecessor's tick, a duplicated or re-delivered frame (for example an identical-tfdt CMAF pair, an SRT or relay re-delivery, a `COPYTS=1` relay restart, or a bridge's refetch), so it can read +1 for each such event; an `hls-pull` input drops such repeats on its own edge first. Two paths measured past one position at a re-anchor, [below](#reading-a-stage-edge-per-track) (#889). It moves with input loss and with re-anchors, so read it beside [A10](#a10-sustained-ingest-loss) and [A18](#a18-re-anchor-churn). |
 | `fluxpackr_dropped_units_total{edge="cmaf-ingest"}` | What a CMAF-Ingest session had taken from the encoder and not handed to the channel when it closed (#658): the units in its buffer, which holds at most 1024; the rest of a batch the branch had already taken out of that buffer and not yet forwarded (#766); the rest of any fragment a POST was delivering into it; and, with no session close at all, a fragment read after the node began draining, discarded whole (#1147). So one stop can count more than 1024: up to a full buffer, plus a batch's unforwarded tail of up to about a buffer more, plus a fragment's remainder. That is the ceiling; at a pipeline end with the node up (a stop, a restart, a reload) what the live lanes hold this edge to is one position of each track's media, because a POST still open on the closed session delivers the encoder's next fragment into it, counted whole (#830), and a fragment is at most a segment. A session closes when its channel stops or restarts, when a restarted channel takes its route over (#556), or when its input is reported lost; the encoder's next POST reaches the successor, which asks for the header (412). On a redundant input it also counts the unit a leg's forwarder held at the cancel, and any the source still delivered before it closed (#887). On a redundant input it also counts, at a switch, what the leg taking over held and does not forward where the channel carried nothing for it: the media from the active's last unit to the switch when the legs' timestamps do not match or their sets differ, a cold start's pre-switch standby media, and a switch-back's video before the returning IDR (#920). It moves with one of those and never on its own. |
 | `fluxpackr_dropped_units_total{edge="ertmp-ingest"}` | What an Enhanced RTMP publish had handed its branch and the branch had not yet forwarded when the channel stopped, restarted or was rebuilt by a reload (#827): the rest of a batch the cancelled forward abandoned, which is non-empty only when the channel's trunk was not reading at that instant. A read off the publish delivers one access unit, so a stop counts at most one. Counted per track. Not `ingest-demux`, which [A10](#a10-sustained-ingest-loss) pages on, because a stop is not ingest loss. On a redundant input it also counts the unit a leg's forwarder held at the cancel, and any the source still delivered before it closed (#887). On a redundant input it also counts, at a switch, what the leg taking over held and does not forward where the channel carried nothing for it: the media from the active's last unit to the switch when the legs' timestamps do not match or their sets differ, a cold start's pre-switch standby media, and a switch-back's video before the returning IDR (#920). It moves with one of those events and never on its own. |
 | `fluxpackr_dropped_units_total{edge="hls-pull"}` | What an `hls-pull` input decoded and never offered (#1248): a segment whose fetch completed after its position's deadline, dropped whole, one whose deadline had passed before it was requested among them (#1286), a segment's units that repeat media its track already offered, after a backward PDT step (#1249) or an audio segment whose millisecond PDT rounds it early (#1314), and what its session still held when its channel stopped, restarted or was rebuilt. A segment the origin never served has no units and is counted on `fluxpackr_pull_fetch_failures_total` instead. Counted per track. A climb with the channel up is an origin, or a path to it, delivering segments later than the grace of two segment durations past their end, or a backward PDT step's overlap. On the `hls-program-date-time` anchor the grace is counted on the origin's own live edge, not the node's clock (ADR-0015's 2026-10-24 amendment, #1342), so an origin whose PDT runs behind the node's clock, or that stepped back, is late only once it stands more than min(3·T, window − 2·d) behind (12 s on SVT); past that, every segment is late and the channel stays on filler until the origin's PDT comes forward. |
@@ -1399,10 +1506,10 @@ encoder's next fragment, delivered whole into the closed session by a POST still
 #830), and a fragment is at most a segment. The live discard lanes size each pipeline end so
 (`internal/live/discardbounds_test.go`).
 
-**Four paths discard a little more than one event's figure** (#889). The figures above are counted
+**Three paths discard a little more than one event's figure** (#889). The figures above are counted
 in positions of each track's media: on that 25 fps and 48 kHz pair one position is 50 and 95
 units (94 frames start in it, and one more can run into it: a feed's first audio frame can present
-ahead of its IDR, #933), 145 summed, and two are 190 of the audio. These four paths were measured
+ahead of its IDR, #933), 145 summed, and two are 190 of the audio. These three paths were measured
 live past them. The cause was not root-caused, so read each as what one event measured there, not
 as a bound:
 
@@ -1412,8 +1519,6 @@ as a bound:
   145, up to 4 units past it.
 - An audio track returning alone onto a channel with no video (#233), `sink`: 207 against two
   positions' 190 of audio, 17 frames (363 ms) past them.
-- A transport-stream late return, `packager`: 82 video units against one position's 50, 32 frames
-  (1.28 s) past it.
 
 ### Reading a door's refusal reasons
 

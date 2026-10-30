@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -46,7 +47,7 @@ func fixtureLog() []TimelineEvent {
 		},
 		ConfigurationOpened{
 			ConfigID: 1, Grid: grid(480000, 25, 1), Tracks: []TrackID{"v0"}, Inits: inits(CodecAVC),
-			Classification: ClassificationPolicy{DriftTolerance: 200 * time.Millisecond, Debounce: 2},
+			Classification: ClassificationPolicy{JudgeFrames: 1, DriftTolerance: 200 * time.Millisecond, Debounce: 2},
 			Opened:         lockEpoch,
 		},
 		IntervalOpened{
@@ -71,7 +72,7 @@ func fixtureLog() []TimelineEvent {
 		},
 		ConfigurationOpened{
 			ConfigID: 2, Grid: grid(400000, 50, 1), Tracks: []TrackID{"v0"}, Inits: inits(CodecHEVC),
-			Classification: ClassificationPolicy{DriftTolerance: 200 * time.Millisecond, Debounce: 2},
+			Classification: ClassificationPolicy{JudgeFrames: 1, DriftTolerance: 200 * time.Millisecond, Debounce: 2},
 			Opened:         lockEpoch.Add(60 * time.Second),
 		},
 		IntervalOpened{
@@ -242,5 +243,33 @@ func TestABoundaryStampedAtItsConfigurationsInstantIsProjectedInAppendOrder(t *t
 	if _, err := TimingLockAt(unfloored, lockEpoch.Add(10*time.Second)); err == nil {
 		t.Fatal("a boundary stamped 112 ms before the Configuration that owns it was projected without complaint; " +
 			"the writer's floor exists because this log is unreadable, and the projection must go on saying so")
+	}
+}
+
+// TestAConfigurationLoggedWithoutJudgeFramesIsAdoptedJudgingOne is decision 25
+// on #1257: a ConfigurationOpened appended before JudgeFrames existed decodes
+// with 0, which the stage refuses. It was opened judging one frame, the derived
+// default, so the projection adopts 1, and an upgrade never refuses a timeline
+// already on disk.
+func TestAConfigurationLoggedWithoutJudgeFramesIsAdoptedJudgingOne(t *testing.T) {
+	logged := []byte(`{"configID":1,"grid":{"segmentDuration":480000,"timescale":240000,` +
+		`"frameRate":{"num":25,"den":1},"availabilityStart":"1970-01-01T00:00:00Z"},"tracks":["v0"],` +
+		`"inits":null,"classification":{"driftTolerance":200000000,"debounce":2},` +
+		`"opened":"2026-08-14T12:00:00Z"}`)
+	var opened ConfigurationOpened
+	if err := json.Unmarshal(logged, &opened); err != nil {
+		t.Fatal(err)
+	}
+	if opened.Classification.JudgeFrames != 0 {
+		t.Fatalf("the logged event decoded JudgeFrames %d, want the 0 it never stated",
+			opened.Classification.JudgeFrames)
+	}
+
+	lock, err := TimingLockAt([]TimelineEvent{opened}, lockEpoch.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lock.Classification.JudgeFrames; got != 1 {
+		t.Errorf("the lock adopted JudgeFrames %d, want 1", got)
 	}
 }

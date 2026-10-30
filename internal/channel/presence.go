@@ -605,6 +605,12 @@ func (w stallWatch) DroppedOn(edge monitor.Edge, track api.TrackID, n int) {
 	}
 }
 
+func (w stallWatch) OutputIdentityViolated(track api.TrackID, identity string) {
+	if w.report != nil {
+		w.report.OutputIdentityViolated(track, identity)
+	}
+}
+
 func (w stallWatch) SegmentMissed(track api.TrackID, seg int64) {
 	if w.report != nil {
 		w.report.SegmentMissed(track, seg)

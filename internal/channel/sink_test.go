@@ -408,7 +408,7 @@ func sinkOptions(segments *store.Memory, events *timeline.InProcess, at time.Tim
 		SegmentDuration: 2 * time.Second,
 		ChunkDuration:   500 * time.Millisecond,
 		Window:          60 * time.Second,
-		Classification:  api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
+		Classification:  api.ClassificationPolicy{JudgeFrames: 1, DriftTolerance: time.Second, Debounce: 8},
 	}
 }
 

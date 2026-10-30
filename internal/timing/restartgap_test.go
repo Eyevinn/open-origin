@@ -40,7 +40,7 @@ import (
 // than a minute opens no evidence run at all and the whole of this is
 // unreachable.
 func issue233Policy() api.ClassificationPolicy {
-	return api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8}
+	return api.ClassificationPolicy{JudgeFrames: 1, DriftTolerance: time.Second, Debounce: 8}
 }
 
 // restartFixture is one scripted run: a first session, an outage, and a second
@@ -115,8 +115,8 @@ type issue233Outcome struct {
 	// and useless.
 	worstFromEdge time.Duration
 
-	// boundaries is how many units of the returning stream, on either track,
-	// opened an Interval.
+	// boundaries is how many Intervals a unit of the returning stream, on
+	// either track, opened.
 	boundaries int
 }
 
@@ -136,10 +136,13 @@ func (f restartFixture) run(t *testing.T) issue233Outcome {
 			out.sent++
 		}
 	}
-	for _, placed := range runStage(t, units, options) {
-		if placed.Boundary && !placed.Unit.ArrivalTS.Before(seam) {
+	all := runStage(t, units, options)
+	for _, opened := range boundaryUnits(all) {
+		if !opened.Unit.ArrivalTS.Before(seam) {
 			out.boundaries++
 		}
+	}
+	for _, placed := range all {
 		if placed.Unit.TrackID != "a-main" || placed.Unit.ArrivalTS.Before(seam) {
 			continue
 		}
@@ -639,6 +642,13 @@ func (f jumpFixture) run(t *testing.T) (video, audio int, worstAV time.Duration)
 	return video, audio, worstAV
 }
 
+// lipSyncBound is the promise worstAV is held to, written as its number and not
+// as maxTrackAnchorAVSkew: no map more than max(20 ms, half a frame) off the
+// audio, 20 ms at these fixtures' 25 fps (the timing-contract PRD's law 5, the
+// user guide's "Input requirements"). Compared by the constant's name, widening
+// the constant widened every row with it (#1478).
+const lipSyncBound = 20 * time.Millisecond
+
 // worstAVOffset is the furthest the audio track was ever placed from where the
 // video track sits, in wall-clock terms.
 //
@@ -720,9 +730,9 @@ func TestOneFragmentOfForwardStepOnTheAudioTrackAloneIsAbsorbed(t *testing.T) {
 			" want none: the channel anchor is not the track's to move, but its own map is",
 			by, video, audio)
 	}
-	if worstAV > maxTrackAnchorAVSkew {
+	if worstAV > lipSyncBound {
 		t.Errorf("the audio track was placed %v from the video track, past the %v a second"+
-			" anchor may introduce", worstAV, maxTrackAnchorAVSkew)
+			" anchor may introduce", worstAV, lipSyncBound)
 	}
 	t.Logf("a %s forward step on the audio track alone cost nothing and left the tracks %v apart",
 		by, worstAV)
@@ -757,9 +767,9 @@ func TestTheSecondAnchorNeedsNoVideoToBeCorrect(t *testing.T) {
 		t.Fatalf("with the video half running, a 2s step cost %d video and %d audio units",
 			video, audio)
 	}
-	if worstAV > maxTrackAnchorAVSkew {
+	if worstAV > lipSyncBound {
 		t.Errorf("with the video half running the tracks ended %v apart, past %v",
-			worstAV, maxTrackAnchorAVSkew)
+			worstAV, lipSyncBound)
 	}
 
 	// The same track, with no video on the channel at all. The reading that
@@ -810,10 +820,10 @@ func TestAForwardStepIsJudgedTheSameWhereverTheAnchorSnapped(t *testing.T) {
 			t.Errorf("snap residue %v: a %v forward step cost %d video and %d audio units",
 				f.snapResidue(), by, video, audio)
 		}
-		if worstAV > maxTrackAnchorAVSkew {
+		if worstAV > lipSyncBound {
 			t.Errorf("snap residue %v: a %v forward step left the tracks %v apart, past the %v "+
 				"bound — a step past the tolerance is evidence wherever the channel started",
-				f.snapResidue(), by, worstAV, maxTrackAnchorAVSkew)
+				f.snapResidue(), by, worstAV, lipSyncBound)
 		}
 		t.Logf("snap residue %v: a %v forward step left the tracks %v apart",
 			f.snapResidue(), by, worstAV)
@@ -854,6 +864,12 @@ type orderingFixture struct {
 
 	// by is how far the audio timeline steps at audioStepsAt.
 	by time.Duration
+
+	// sibling, when set, is a second video leg of the same encoder beside the
+	// reference v720, restarting with it, whose units arrive siblingLate after
+	// the reference's. worstAV is then measured against the reference alone.
+	sibling     api.TrackID
+	siblingLate time.Duration
 }
 
 func (f orderingFixture) run(t *testing.T) (sent, placed, refused int, worstAV time.Duration) {
@@ -861,12 +877,18 @@ func (f orderingFixture) run(t *testing.T) (sent, placed, refused int, worstAV t
 	ticks := func(d time.Duration) int64 {
 		return int64(d) * MPEG2TSTimescale / int64(time.Second)
 	}
-	var all []api.MediaUnit
-	for _, tr := range []struct {
+	type track struct {
 		id    api.TrackID
 		step  int64
 		video bool
-	}{{"v720", videoStep, true}, {"a-main", audioStep, false}} {
+		late  time.Duration
+	}
+	tracks := []track{{"v720", videoStep, true, 0}, {"a-main", audioStep, false, 0}}
+	if f.sibling != "" {
+		tracks = append(tracks, track{f.sibling, videoStep, true, f.siblingLate})
+	}
+	var all []api.MediaUnit
+	for _, tr := range tracks {
 		for pts := int64(0); pts < ticks(f.total); pts += tr.step {
 			stamp := pts
 			switch {
@@ -880,8 +902,8 @@ func (f orderingFixture) run(t *testing.T) (sent, placed, refused int, worstAV t
 			}
 			all = append(all, api.MediaUnit{
 				TrackID: tr.id, PTS: stamp, DTS: stamp,
-				ArrivalTS: stageEpoch.Add(
-					time.Duration(pts) * time.Second / time.Duration(MPEG2TSTimescale)),
+				ArrivalTS: stageEpoch.Add(tr.late +
+					time.Duration(pts)*time.Second/time.Duration(MPEG2TSTimescale)),
 				RandomAccess: !tr.video || pts%(2*MPEG2TSTimescale) == 0,
 			})
 			if !tr.video {
@@ -900,14 +922,21 @@ func (f orderingFixture) run(t *testing.T) (sent, placed, refused int, worstAV t
 	options.PaceToArrival = true
 	options.Classification = issue233Policy()
 	options.Report = report
+	if f.sibling != "" {
+		options.Tracks[f.sibling] = Track{Timescale: VideoTimescale, Video: true}
+	}
 	out := runStage(t, all, options)
+	var measured []GridUnit
 	for _, unit := range out {
 		if unit.Unit.TrackID == "a-main" {
 			placed++
 		}
+		if unit.Unit.TrackID != f.sibling {
+			measured = append(measured, unit)
+		}
 	}
 	refused = len(report.implausible) + len(report.unanchorable)
-	return sent, placed, refused, worstAVOffset(t, out)
+	return sent, placed, refused, worstAVOffset(t, measured)
 }
 
 // TestAChannelReanchorUnderARepairedTrackRepairsItAgain is the ordering the
@@ -934,12 +963,36 @@ func TestAChannelReanchorUnderARepairedTrackRepairsItAgain(t *testing.T) {
 		t.Errorf("the audio track delivered %d of the %d units it sent across a step of its own "+
 			"and a channel re-anchor over it", placed, sent)
 	}
-	if worstAV > maxTrackAnchorAVSkew {
+	if worstAV > lipSyncBound {
 		t.Errorf("the tracks ended %v apart, past the %v a second anchor may introduce",
-			worstAV, maxTrackAnchorAVSkew)
+			worstAV, lipSyncBound)
 	}
 	t.Logf("the audio track stepped alone, the channel re-anchored over it, and the track kept "+
 		"all %d of its units %v from the video", placed, worstAV)
+}
+
+// TestARepairedTrackIsRestoredToTheReferenceLegsOffsetWhereASiblingSortsFirst
+// is #1455: the same ordering on a ladder whose reference, v720, does not sort
+// first by name. After the channel re-anchor the audio track has no reading of
+// its own, so it takes the offset the Interval gave a video leg, and only
+// ReferenceVideo holds the map (#1262, decision O1). v1080 sorts first and its
+// units arrive 100 ms after the reference's, so adopting its offset puts the
+// audio 100 ms off the reference, past the 20 ms bound.
+func TestARepairedTrackIsRestoredToTheReferenceLegsOffsetWhereASiblingSortsFirst(t *testing.T) {
+	sent, placed, refused, worstAV := orderingFixture{
+		audioStepsAt: 20 * time.Second, videoBreaksAt: 40 * time.Second,
+		total: 80 * time.Second, by: 2 * time.Second,
+		sibling: legHi, siblingLate: 100 * time.Millisecond,
+	}.run(t)
+	if refused != 0 || placed != sent {
+		t.Errorf("the audio track delivered %d of %d units and %d units were refused", placed, sent, refused)
+	}
+	if worstAV > lipSyncBound {
+		t.Errorf("the audio track ended %v from the reference leg, past the %v a second anchor "+
+			"may introduce: it took the offset of %s, which sorts first, not of ReferenceVideo",
+			worstAV, lipSyncBound, legHi)
+	}
+	t.Logf("the audio track kept all %d units, %v from the reference leg", placed, worstAV)
 }
 
 // TestARepairedTrackIsRepairedAgainWhenItsVideoIsGone is the live seam's own

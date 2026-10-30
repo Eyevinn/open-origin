@@ -168,13 +168,10 @@ the repository root. You do not need it for the quickstart; you will want it bef
   timing map moved, not when the feed ran straight on. The comparison is exact and assumes a segment
   duration that is a whole number of nanoseconds (after a 33-bit wrap, of 90 kHz ticks), which the
   common durations (2 s, 2.002 s, 1.001 s, 6 s) are, and 1.25125 s is not after a wrap (#1084).
-- **Open, left for later.** A torn return can discard a position of audio (#1102, draft PR #1108). An
-  IDR even one tick early loses its position, so ±1 ms jitter on a millisecond clock loses 30 to 60 %
-  of positions (#1103). A 50 fps leg stepping alone by under one 25 fps frame can still re-anchor the
-  channel (#1104). Independently jittered ladder legs keep losing positions until the sibling is
-  misplaced too (#1106). Audio that arrives 1.25 to 2 s ahead of its video at start plays about 2 s
-  off it until the next re-anchor (#1109). No per-rendition map is built for a video leg: lip-sync
-  comes first (#1107, decided).
+- **Open, left for later.** What an input must do, and the limits still open, are section 5's
+  [Input requirements](#input-requirements); #1102, #1103, #1104 and #1106 are fixed, and audio
+  arriving well ahead of its video is a known limit there (#1109). No per-rendition map is
+  built for a video leg: lip-sync comes first (#1107, decided).
 
 ## 3. Quickstart: your first live channel
 
@@ -547,6 +544,7 @@ point, and `(not a declared path)` otherwise. The query and the object name are 
 | Field or rule | Default | What it decides |
 |---|---|---|
 | `anchorSource: "cmaf-ingest-tfdt"` on the channel | `"arrival-time"` | builds the grid from the fragments' `tfdt`, which is what lets two nodes fed the same bytes produce the same segment boundaries. It costs a declaration — the whole media format, or the loader refuses the channel — and **`segmentDuration` has to be a whole multiple of the encoder's fragment duration**: a fragment's position *is* its `tfdt` over `d`, so a boundary that is not a multiple of `d` is not on the grid, and the door refuses it `off-grid` with a 400 and the arithmetic in the log line. Two-second fragments into a four-second grid means every second fragment refused |
+| the encoder's keyframe interval on `anchorSource: "arrival-time"`, on any door | — | `off-grid`'s counterpart for a feed the node anchors itself: it measures the encoder's IDR cadence, which is known once two consecutive keyframe intervals agree (on the third keyframe of an unbroken feed; a transport break restarts the count), and a cadence that does not divide `segmentDuration` fails the channel at once with both numbers in its reason ("GOP 3s does not divide segmentDuration 2s"), no restart, and runbook A14 pages. A scene-cut keyframe at an irregular place changes nothing, but any two consecutive keyframe intervals of equal length are a cadence: scene cuts that make two such intervals shorter than the GOP are judged like a `-g`, and refused if that interval does not divide `segmentDuration`. Fix the encoder's `-g`, or `segmentDuration`, and restart the channel (section 1) |
 | how late the encoder may deliver on that anchor | 2·`d` after the position's end | the packager gives a position up 2·`d` after it ends, and completes it on the sample whose `trun` duration reaches the next position, so a fragment that carries a whole segment has 2·`d` after its own end (#1266). This anchor cannot absorb a delivery delay because the position *is* the `tfdt`. An encoder whose fragments arrive later than that loses every audio position for as long as it runs — each closed short at the deadline, its real frames then refused (runbook A7) — and every video position gets a `missing` row. The door logs one warning per input naming the lag and the bound in milliseconds; the fix is on the encoder: its clock or its latency |
 | B-frames on that anchor | — | each video segment's first picture is presented at its grid start, so an encoder that gives its IDR a positive composition offset without an edit list has its video shown that much earlier against its audio. The door logs one warning naming the offset in milliseconds; turn on the encoder's edit list (`elst`) to keep its A/V sync |
 | ffmpeg's dash muxer on that anchor | — | stock ffmpeg's dash muxer always writes `tfdt` from 0, so it cannot feed `anchorSource: "cmaf-ingest-tfdt"` without a re-timer in front of it that puts its timeline on the wall clock: its first fragment is refused under `reason="tfdt-not-wallclock"` (#795) |
@@ -649,6 +647,114 @@ it arrives on: it is not counted, logged or metered. So leave port + 1 free of o
 RTP input there ignores the reports too, but a plain-UDP input there counts each one as a stray
 datagram on `ingest-demux` ("not a whole number of transport packets: 28 bytes"), on a channel
 whose own encoder is healthy.
+
+### Input requirements
+
+What your encoder's timestamps must do for the channel to lose nothing, and what each departure
+costs. No standard gives the two numbers that matter most (H.222.0's Annex D leaves a decoder's
+jitter budget out of scope, and RFC 8216 asks renditions for matching timestamps with no
+tolerance), so the node states its own. Decision numbers are epic #1254's.
+
+- **Jitter: half a frame.** Keyframe jitter up to half a frame of the channel's frame rate is
+  absorbed, less the jitter a previous jump was anchored on; anything beyond it is a step
+  (decision 12 in decision 18's words; "step" is decision 19's word). Inside that: an offset
+  under half a frame that persists past the frames judged is a jump, and opens an Interval on its
+  own keyframe (decisions 11 and 13). The frames judged are 1, so such a keyframe is held one frame while the frame after it
+  decides. That number is a field of the channel's classification policy, not a setting you write
+  (decisions 13 and 25).
+- **Renditions: per anchor source.** On `arrival-time`, the reference video sets the map and every
+  other video rendition must keep its keyframes inside the band against it: no more than half a frame
+  early, and less than one of that rendition's own frames late (#1262). On `cmaf-ingest-tfdt` and
+  `hls-program-date-time` the encoders' own timestamps place each segment, so renditions agree as
+  closely as their encoders' clocks do: within twice the NTP error between two encoders, and
+  frame-exact only from one encoder (decision 4).
+- **Video and audio: one timestamp alignment.** A step moves the video's and the audio's timestamps
+  together, as one encoder's would: a channel's inputs share a clock, GOP and timestamp alignment
+  (ADR-0012's amendment of 2026-10-04). Audio stepped apart from its video is outside the contract,
+  and its lip sync is not held to the bound below.
+
+The **reference video** is the channel's first declared video track, its inputs taken in name order
+(decision 31). It alone moves the channel's map, on every node and across restarts (ADR-0012's note of
+2026-10-28). At start the node waits for its keyframe for one `segmentDuration` or 256 held units,
+whichever ends first (about 2.6 s at 25 fps for two renditions and AAC), and otherwise anchors on
+the first keyframe it holds (#1390). The packager starts each position's picture at d·N by moving
+the position's presentation, so a keyframe placed off its boundary moves the video against the audio
+by up to half a frame, inside the lip-sync bound of max(20 ms, half a frame) (decision 28, ADR-0012's
+note of 2026-10-26).
+
+On `arrival-time` (MPEG-TS over UDP, RTP or SRT; Enhanced RTMP):
+
+| Clause | Value | Source | Enforcement |
+|---|---|---|---|
+| Jitter | half a frame, as above | decisions 10, 12, 18 | a keyframe within it opens its boundary's position. No decode time or frame duration is rewritten; the position's presentation moves by the keyframe's offset (above). A jump opens an Interval: one `EXT-X-DISCONTINUITY`, and a Period under `periodPolicy: "interval"` |
+| Millisecond stamps | up to 1 ms per stamp | FLV v10.1 stamps in whole milliseconds | inside the jitter clause at every broadcast rate (the runbook's [Reading the input's shape](runbook.md#reading-the-inputs-shape)) |
+| Drift of the encoder's clock against NTP | ±30 ppm | H.222.0 §2.4.2.2 | none: nothing is corrected for it (ADR-0008's 2026-10-12 addendum). `fluxpackr_ingest_clock_skew_seconds` reports it and runbook [A16](runbook.md#a16-ingest-clock-skew) tickets at 5 s. A fast clock skips about 30 s of programme every 30 s of lead (#1045, accepted); a slow one loses positions' tails past the packager's 2·d grace, 11–22 h in at 50 ppm (runbook A16) |
+| A steady timestamp rate off the declared one | accepted, at one Interval per keyframe | decisions 22, 27, 35; REQUIREMENTS.md's TIME-5 note | the channel stays on air (#1392). Each keyframe sits a little further from its slot than the last, a persisting offset, so each is a jump |
+| Step | a frame more than half a frame off the lattice, early or late | decisions 19, 20 | on the reference video, its keyframe opens a new Interval; on another rendition, the alignment row. An early step past half a frame and under a frame costs at most one position; a step of a frame or more can cost up to two segments of video (ADR-0008's input-contract addendum) |
+| Legal gap | any length, while the frame after it sits on the lattice | decision 19 (H.222.0 §2.7.4's PTS at least every 0.7 s is not required) | a gap, never a re-anchor. A gap long enough to be an outage is section 6's |
+| Keyframe interval | must divide `segmentDuration` | decision 2; TIME-9 | refused on the third keyframe of an unbroken feed: the channel fails and runbook A14 pages (the keyframe row in the CMAF-Ingest table above). A scene cut at an irregular place changes nothing |
+| Alignment between renditions | the band: no more than half a frame early, less than one of the rendition's own frames late; on a millisecond clock, the frame as the clock stamps it (33 ms at 29.97 fps) | #1262 (the user's decisions of 2026-10-28); the early edge is decision 28's; the millisecond reading is the user's of 2026-10-29 (#1476) | a rendition placed inside the band that stays outside it for one segment is refused until a keyframe opens its position again: one WARN out and one INFO back, its units on runbook [A26](runbook.md#a26-media-this-node-could-not-anchor), the channel `DEGRADED`, filler for its positions, no hysteresis. A rendition whose keyframes miss the grid from its first segment stops the channel (PKG-6) |
+| Epoch alignment | none asked of the encoder: the node maps the reference video's keyframe arrival, on its NTP clock, onto the grid | TIME-8 | NTP settles the position the anchoring keyframe opens; where each frame sits in it is the encoder's timestamps (runbook A16, "NTP gives the position, not the frame") |
+
+On `cmaf-ingest-tfdt` (CMAF-Ingest) and `hls-program-date-time` (HLS pull):
+
+| Clause | Value | Source | Enforcement |
+|---|---|---|---|
+| Jitter, steps, legal gaps | the encoder's timestamps are the positions | decision 16; ING-14 | the cut rule does not judge them |
+| Drift | as above, never corrected | ADR-0008's 2026-10-12 addendum | `fluxpackr_ingest_clock_skew_seconds` reads the delivery latency here, not the clock (runbook A16) |
+| Segment boundaries | a video segment on d·N | ING-14; #1249, #1314 | CMAF-Ingest refuses a fragment off it, `off-grid`; HLS pull refuses one off it by more than the PDT's printed resolution plus one tick, `pdt-off-grid` |
+| Alignment between renditions | twice the NTP error between two encoders; exact from one | decision 4 | the boundary refusals above; disagreement inside them is not measured |
+| Epoch alignment | timestamps on the Unix epoch | DASH-IF Live Media Ingest; TIME-1 | a first fragment off the wall clock is refused, `tfdt-not-wallclock` (#795); a segment with no PDT is refused, `pdt-missing` |
+
+**What real senders did** (captures of 2026-10-22, replayed through the stage:
+`docs/internal/timing-replay-2026-10-26.md`). OBS over RTMP at 59.94 fps truncates to the
+millisecond, so every other keyframe is 0.5 ms early: absorbed, 0 positions lost and no Interval,
+where the build before the cut rule lost 200 of 400. A capture camera declared 30 fps runs steadily
+off that rate: 0 lost, and an Interval at every keyframe, 299 per 10 minutes. No real source sampled
+showed random per-frame jitter; a synthetic ±1 ms on every frame loses 0 and opens 119 Intervals in
+300 positions.
+
+**The noise band is measured, not enforced** (decision 15). Section 7's "What the input looks like
+before it costs a position" names the series, and the runbook's
+[Reading the input's shape](runbook.md#reading-the-inputs-shape) the line to read each at. When three
+times a track's frame-to-frame noise reaches half a frame the node logs a WARN, and no alert rule
+ships for it (#1259). A jump inside a source's noise still opens its Interval today.
+
+**Known limits** (each the user's decision, with the issue that carries it):
+
+- A jittered rendition at a frame rate other than the grid's (a 50 fps leg on a 25 fps grid) measures
+  its keyframe interval in ticks, not frames, so whole-millisecond jitter can lock its GOP a
+  millisecond off and stop the channel as a GOP that does not divide `segmentDuration` (#1393;
+  reasoned from the code, not measured).
+- Audio re-mapped after an encoder restart can miss the lip-sync bound above until the next
+  re-anchor. A retired tail unit placed ahead of its video's offset leaves the resumed audio ahead of
+  its video, as before the epic (#1446). A retired tail unit placed inside the drift tolerance
+  becomes the re-map's reference, and leaves the resumed audio off its video (#1439, #1261's accepted
+  trade). How far, and how often, is measured in
+  `docs/internal/archive/timing-contract-limits-2026-10-29.md`.
+- Audio that arrives well ahead of its video can be given a map of its own, at start and again at
+  any re-anchor while the lead lasts. Each time, a lead of more than half a segment to one and a half
+  segments, by where that anchor snapped, takes the map: the audio loses about its lead there, and
+  then sits that far behind its video on the grid, so a viewer hears it that much before its
+  picture. Each re-anchor while the lead lasts can keep, clear or begin the offset; it ends for
+  good only at a re-anchor after the lead has gone (#1109, accepted on #1263; the frames lost are
+  measured in the same record, ADR-0012's note of 2026-10-28 has the candidates measured, and #1465
+  carries the next one). The mirror is accepted with it: audio that arrives more
+  than half a segment behind its video can be given a map of its own the same way, and a viewer then
+  hears it that much after its picture (user, 2026-10-28 on #1256; #1465).
+- Two nodes fed the same input write the same bytes with one encoder. Fed a ladder from several
+  encoders, they do so on the reference video's rendition only: another rendition can depend on the
+  order its units arrive in, and then differs by whole positions (measured in the same record);
+  ladders on independent clocks differed already before the epic (#1452 adds the lane).
+- Open in epic #1461: a rendition stamped 1–2 ms early against the reference at start loses its
+  first GOP, inside the band, and again at each reference re-anchor (#1451). That is the cost of the
+  reference alone moving the map (O1, #1262): before the epic (main at 8ea3583f) the anchor went to
+  whichever rendition arrived first, and some such shapes lost nothing (the timing oracle's counts
+  are in the same record); a rendition inside the band that arrives more than half a segment behind
+  its map loses units at each reference re-anchor (#1458, counted in the same record); a rendition
+  that starts about 3 s or more behind its map is held until the reference re-anchors, which fails a
+  `startPolicy: "strict"` start (#1459); the reference wait above is shorter than a segment on a
+  long-segment ladder (#1416).
 
 ### Scrubbing: the I-frame playlist you did not configure
 
@@ -1604,6 +1710,19 @@ the control listener to loopback with no token and reach it directly or over a p
 is the default, or put a proxy in front that authenticates you and sets the `Authorization` header.
 The 401 you get otherwise says so. `docs/runbook.md` section 10 is the full posture.
 
+**What the input looks like before it costs a position.** `/metrics` carries the shape of each video
+track's timestamps, measured and never acted on. `fluxpackr_ingest_pts_residual_seconds{track,side}`
+is a histogram of how far each frame sits from the nearest slot on the frame lattice, early or late,
+with bucket edges at 0.5, 1, 2, 5, 10, 20 and 40 ms. A clean feed fills the first bucket of `side="late"`, and a
+feed stamped on a millisecond clock fills the 1 ms one. `fluxpackr_ingest_frame_noise_seconds{track}`
+is the noise σ of those distances from frame to frame. When three times it reaches half a frame, the
+node logs a WARN that it can no longer tell jitter on that track from a jump, and another when it
+falls back. `fluxpackr_ingest_jumps_within_noise_total{track}` counts the jumps the node judged that
+this noise would have explained. `fluxpackr_output_identity_violations_total{track,identity}` counts
+positions written with a tfdt or an EXTINF that does not add up and no timeline row saying why; it
+stays at zero. The runbook's [Reading the input's shape](runbook.md#reading-the-inputs-shape)
+gives the line to read each one at, per frame rate.
+
 ### What `/api/streams` says about each input
 
 Every channel's entry carries an `inputs` block, one entry per input the channel **declares** — not
@@ -1737,7 +1856,8 @@ The metrics to alert on, in order of usefulness:
 - `fluxpackr_reanchors_total`, `fluxpackr_pts_implausible_total` — upstream encoder health (runbook
   A18, A8).
 - `fluxpackr_units_unanchorable_total` — media this node could not anchor although the timestamps
-  were sound; it says to look here, not upstream (runbook A26).
+  agree with each other: on a video track, a ladder leg off the reference video's clock, so look at
+  that encoder; on audio, a defect here (runbook A26).
 - `fluxpackr_spill_resident_bytes`, `fluxpackr_time_shift_depth_seconds` — the DVR tier (runbook
   A11, A12).
 

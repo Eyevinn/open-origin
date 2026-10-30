@@ -248,12 +248,16 @@ groups:
         annotations:
           summary: "{{ $labels.channel }}/{{ $labels.track }} lost media this node could not anchor"
           description: >-
-            The stage held a run, ADR-0008 corroborated it, and the track could
-            neither break the channel anchor nor be given a map of its own. The
-            timestamps are sound and this node dropped the media. On a video
-            track that is one ladder leg restarting alone, which ADR-0012 refuses
-            by design; on an audio track it is a defect here. The smallest
-            reading is a whole evidence buffer.
+            The track's timestamps agree with each other and this node dropped
+            the media: a run ADR-0008 corroborated that could neither break the
+            channel anchor nor be given a map of its own, or a ladder leg whose
+            keyframes, having opened the positions the channel's map gives them,
+            have not for a segment (more than half a frame early, or a frame of
+            the leg's own or more late). On a video track that is a leg other than the reference video
+            leaving the reference's map, which ADR-0012 refuses by design; the
+            WARN line naming the leg gives the offset its keyframes left at, and
+            an INFO line says when it returns. On an audio track it is a defect here. The smallest
+            reading is a whole evidence buffer or a segment of the leg's frames.
             The counter is absent until its first increment, and the rule
             reads that first one too (#391).
           runbook_url: "docs/runbook.md#a26-media-this-node-could-not-anchor"

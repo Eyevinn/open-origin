@@ -91,6 +91,15 @@ packets the node must latch the indicator from (#1124), since neither opens a un
 the video's next unit is still the one the default path flags. The rewrite is of the
 file, so a `--loop` makes the splice again on every pass.
 
+`--jitter MS` is an encoder stamping on a millisecond clock (#1255): every PES's PTS and DTS move by
+one integer drawn uniformly from [−MS, +MS] milliseconds, the same draw for both, so PTS − DTS is
+kept. The draw is clamped, never past ±MS, so each PID's decode stamp (DTS, else PTS) still moves
+forward. It is seeded by `--seed` on a generator of its own, so the corruption plan draws what it
+drew without it, and `--jitter 0`, the default, sends the file byte for byte. It is applied after
+`--pts-start` and `--signal-at`, on stamps compared modulo 2³³, so it stacks with both and across
+the wrap; `--ppm` changes only when datagrams leave, so it stacks with that too. Like the other
+rewrites it is of the file: a `--loop` replays the same draws.
+
 | Mode | What it damages |
 |---|---|
 | `clean` | nothing — the phase that proves recovery |
@@ -141,7 +150,10 @@ The degradation scenario kills one rendition's input while the others keep produ
 share one ffmpeg process, because that is what aligns their IDRs and the channel's alignment check
 polices it — so killing a leg means killing every leg, and the restart re-anchors all four tracks
 at once. Three separate encoders avoid that and introduce three independent IDR phases instead,
-which the channel is entitled to refuse to start on.
+which the channel is entitled to refuse to start on. A lane that wants separate encoders on
+purpose, each leg with its own timestamp offset and its own `setts` jitter, uses the two-encoder
+ladder in `internal/live/laddersenders_live_test.go` (#1255); its legs share the host clock, so it
+makes constant offset and independent jitter, never independent drift.
 
 `legrelay.py` avoids both. Point the leg under test at the relay's port instead of the node's, and
 stopping the relay stops exactly one input while every encoder and every IDR phase stays as it was:

@@ -159,6 +159,35 @@ func (g Grid) frameDuration() (int64, error) {
 	return product / g.cfg.FrameRate.Num, nil
 }
 
+// WithinHalfFrame reports whether ticks, counted in timescale, is at most half
+// of one video frame at the grid's rate, either way. It is the cut rule's one
+// threshold (epic #1254, decisions 10 and 12, from the grid's own frame
+// duration halved): a keyframe that close to a boundary opens that boundary's
+// position, and a keyframe whose offset moved that far is judged by the frames
+// after it. The comparison is exact, so a tie at half a frame is inside on any
+// timescale. False when the rate has no whole frame duration.
+func (g Grid) WithinHalfFrame(ticks, timescale int64) bool {
+	frame, err := g.frameDuration()
+	if err != nil || frame <= 0 || timescale <= 0 || magnitude(ticks) > timescale {
+		return false
+	}
+	return 2*magnitude(ticks)*g.cfg.Timescale <= frame*timescale
+}
+
+// offFrame is how far ticks, counted in timescale, is from a whole number of
+// video frames at the grid's rate, on a scale that compares exactly between two
+// calls with the same timescale. False when the rate has no whole frame
+// duration.
+func (g Grid) offFrame(ticks, timescale int64) (int64, bool) {
+	frame, err := g.frameDuration()
+	if err != nil || frame <= 0 || timescale <= 0 {
+		return 0, false
+	}
+	period := frame * timescale
+	r := (ticks*g.cfg.Timescale%period + period) % period
+	return min(r, period-r), true
+}
+
 // FramesPerSegment is how many whole video frames fit in a segment, and how many
 // timescale ticks are left over.
 //

@@ -272,7 +272,12 @@ func TestAnUnpackageableFormatEpochDoesNotRestartOrReplaceTheConfiguration(t *te
 	events := timeline.New()
 	t.Cleanup(func() { _ = events.Close() })
 
-	sink := NewSink(sinkOptions(segments, events, sinkEpoch))
+	// states holds the output identities to zero (#1259): the quarantined
+	// audio opens the next position late, and that position's row records it.
+	states := &recordingStates{}
+	options := sinkOptions(segments, events, sinkEpoch)
+	options.Report = states
+	sink := NewSink(options)
 	units := reconfigureUnits(sinkEpoch)
 	badASC := []byte{0x10, 0x90} // AAC-LC, 88.2 kHz, stereo
 	corrupted := false
@@ -326,6 +331,9 @@ func TestAnUnpackageableFormatEpochDoesNotRestartOrReplaceTheConfiguration(t *te
 	}
 	if got := storedSegmentsUnderConfig(t, segments, 1, "a-main"); len(got) < 2 {
 		t.Fatalf("the valid Configuration completed %d audio segments, want media on both sides of the refused epoch", len(got))
+	}
+	if broken := states.identityViolations(); len(broken) != 0 {
+		t.Errorf("output identities broken with no row recording why: %v", broken)
 	}
 }
 
@@ -389,6 +397,11 @@ func TestEveryUnitAnUnpackageableEpochDropsIsCounted(t *testing.T) {
 	// On the quarantined track's own series and no other (#768).
 	if got := states.droppedOnTracks(monitor.EdgeSink); len(got) != 1 || got["a-main"] != 1+quarantined {
 		t.Errorf("the sink's drops landed on %v, want all %d on a-main", got, 1+quarantined)
+	}
+	// The dropped audio opens the next position late; its row records the
+	// head, so neither output identity counts it (#1259).
+	if broken := states.identityViolations(); len(broken) != 0 {
+		t.Errorf("output identities broken with no row recording why: %v", broken)
 	}
 }
 

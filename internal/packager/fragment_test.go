@@ -1017,6 +1017,13 @@ type recordingReporter struct {
 	// droppedTracks is what was dropped per track, on the one edge this stage
 	// reports on (#768).
 	droppedTracks map[api.TrackID]int
+
+	// violations is every output identity a position broke (identity_test.go).
+	violations []string
+}
+
+func (r *recordingReporter) OutputIdentityViolated(track api.TrackID, identity string) {
+	r.violations = append(r.violations, fmt.Sprintf("%s/%s", track, identity))
 }
 
 func (r *recordingReporter) DroppedOn(edge string, track api.TrackID, n int) {

@@ -264,6 +264,15 @@ mid-stream leaves the set alone and the channel DEGRADED
 missing data is ADR-0012's, and both stand. Accepted by decision on 2026-10-15 in
 #1065.
 
+**DEMUX-10 (the step thresholds).** The row's "big discrepancy" is, on
+`arrival-time`: a frame more than half a frame of the grid's rate off
+the lattice is a step, early or late (`Grid.WithinHalfFrame`,
+`internal/timing/grid.go:169`; epic #1254, decisions 10, 19 and 20); an offset under
+half a frame that persists into the one frame judged is a jump (decisions 11, 13 and
+25); frames missing while the next sits on the lattice are a gap, never a step
+(decision 19). Every other threshold the stage judges a timestamp break by, and its
+source, is ADR-0008's input-contract addendum (2026-10-28, #1260).
+
 ### Internal Media Model (MEDIA)
 
 | ID | Pri | Requirement | Maps to |
@@ -284,7 +293,7 @@ missing data is ADR-0012's, and both stand. Accepted by decision on 2026-10-15 i
 | TIME-5 | P1 | **Drift / VFR handling**: detect fast/slow input clock from the **inter-frame timestamp step**; **small fluctuations → treat as constant frame-rate**: the encoder's clock is let lead or lag at any rate, no content is dropped or padded for drift (#560), and the skew is reported (runbook A16); a **too-large discrepancy → re-anchor (new Interval, same `configID`)** is **refused**: a clock past ±1000 ppm (#169) and a clock whose accumulated offset passes one segment duration `d` (#609) are no longer re-anchored, and a fast clock is not stopped at the pacer's 30 s lead cap but re-anchored there, on the gap its refused media leaves (`cause="timeline"`), after half a segment of refusals, skipping about 30 s of the programme every 30 s of lead, a defect tracked as #1045, while a slow one loses positions' tails past the `2·d` deadline grace (ADR-0008's 2026-10-12 addendum, runbook A16); and a **step settling at a new rate → new Configuration** (ADR-0008). Warn on GOP-length change. | dash24_7 GoPTracker |
 | TIME-6 | P1 | **Format adoption / new Configuration** for clean announced changes: a new **`configID`** namespace (subsuming `v{n}/`) + `minimumUpdatePeriod`; the old Configuration served one time-shift window. Pairs with inband paramset carriage (PKG-1) so SPS/PPS changes that *can* be absorbed inband do NOT start a new Configuration — only init-requiring changes (or a track add/remove) do (ADR-0004). | dash24_7 `-adopt` |
 | TIME-7 | P2 | Support a separate **MoQ media-time model** (UTC-modulo group IDs, integer ms) reusing the same grid formula. | moqlivemock `moqgroup.go` |
-| TIME-8 | P0 | **Timing anchor & re-anchor**: at interval start establish the inbound-PTS → wall-clock-grid map by **snapping a GOP-start IDR's NTP-wall-clock arrival to the grid** (ADR-0002), never by counting IDRs. On PCR discontinuity / PTS wrap / **encoder restart**, re-anchor via DEMUX-10 **without changing `availabilityStartTime`** and — because the timestamp sequence cannot be continued — **open a new Interval** (even within the same Configuration). The store enforces strictly-monotonic segment numbers per `{configID, track}` so a re-anchored interval **cannot overlap** the previous one (ADR-0004). Crux of mapping a real drifting/wrapping feed onto the grid; P0 for M1. | new (pairs with TIME-5) |
+| TIME-8 | P0 | **Timing anchor & re-anchor**: at interval start establish the inbound-PTS → wall-clock-grid map by **snapping a GOP-start IDR's NTP-wall-clock arrival to the grid** (ADR-0002), never by counting IDRs. After anchoring, a keyframe takes the nearest lattice slot: one within half a frame of a boundary opens that boundary's position, and an offset that persists into the frame after it is a jump that opens a new Interval on that keyframe (epic #1254, decisions 10–13); "never by counting IDRs" is about the anchor. Such a judged jump's map pins its keyframe to the position the cut rule placed it in, its nearest slot, so the published anchor instant moves by at most half a frame; every other Interval's map snaps arrival (decision 29). On PCR discontinuity / PTS wrap / **encoder restart**, re-anchor via DEMUX-10 **without changing `availabilityStartTime`** and — because the timestamp sequence cannot be continued — **open a new Interval** (even within the same Configuration). The store enforces strictly-monotonic segment numbers per `{configID, track}` so a re-anchored interval **cannot overlap** the previous one (ADR-0004). Crux of mapping a real drifting/wrapping feed onto the grid; P0 for M1. | new (pairs with TIME-5) |
 | TIME-9 | P0 | **Segment/chunk duration policy** (separate from GOP): define target **segment duration**, target **chunk/LL-part duration** (≤333 ms part target, PKG-9), and their relation to GOP length; define behavior when **GOP does not evenly divide** the wall-clock segment (split / pad / re-anchor). GPAC's strict segment-vs-chunk separation is the design reference. | new (GPAC lesson) |
 | TIME-10 | P0 | **Production clock model**: grid anchoring and `prft`/ProducerReferenceTime use the **wall clock** (host assumed **NTP-synced**; document the assumption and the failure mode if not); durations/timeouts use **monotonic** time. Tests inject the clock via `?nowMS` (formalize the wall-vs-monotonic split). | new (formalizes NFR-5) |
 
@@ -352,6 +361,23 @@ not a defect to fix now and it is noted as to be solved later (#1045, decided on
 2026-10-15). Trigger: A16's ticket, `fluxpackr_ingest_clock_skew_seconds` past +5 s,
 fires on the ahead side for a real source.
 
+The row's "small fluctuations" are, under epic #1254's cut rule, keyframe jitter up to
+half a frame, less the jitter a previous jump was anchored on (decisions 12 and 18);
+frames missing while the next still sits on the lattice are a gap at any length, and a
+frame more than half a frame off it is a step (decision 7 as decision 19 rewords it).
+The build departs from the row's "treat as constant frame-rate" for a source whose
+timestamps run steadily at a rate off the declared one: each keyframe sits a little
+further from its slot than the last, the frame after it as far, and that persisting
+offset is a jump (decision 11), so the source opens an Interval at every keyframe and
+loses no position. Measured: a capture camera declared 30 fps opens 299 Intervals in 10 minutes and loses
+no position (`docs/internal/timing-replay-2026-10-26.md`), and 29.97 fed into a channel
+declared 30 opens 299 too (`docs/internal/input-shape-replay-2026-10-27.md`).
+Accepted until rate tracking exists, by decision 22 (2026-10-26), the per-keyframe count
+by decisions 27 and 35; such a feed stays on air (#1392, 2026-10-26). An encoder clock
+drifting against NTP is not this: its timestamps stay on their own lattice and the skew
+gauge above reports it (decision 20). The whole input contract is `docs/user-guide.md`
+section 5, "Input requirements".
+
 **TIME-6.** The row, and DEMUX-10's "track-set change", start a new Configuration
 for a track add or remove. The track set is the declared set, so only a declared
 track that was absent at a degraded start does, when it arrives; a rendition lost
@@ -367,6 +393,20 @@ placed: a step that continues the timeline modulo 2^33 is a continuation and
 the Interval goes on; a step that does not is still a discontinuity and
 re-anchors (`unwrap`, `internal/timing/stage.go`). Decided on 2026-10-14 in #982 and built in #1061.
 
+**TIME-8 (which keyframe re-anchors, and the alignment promised).** The row's jump that
+opens a new Interval is read per channel, not per track: only `ReferenceVideo`, the
+first video track the channel declares with its inputs in name order (epic #1254,
+decision 31), moves the map, on every node and across restarts. Another rendition's
+step is judged against the band and, outside it for one segment, refused as missing
+data (#1262, decisions of 2026-10-28; ADR-0012's note of that date). The alignment
+between renditions is promised per anchor source (decision 4): on `arrival-time` the
+band, no more than half a frame early and less than one of the rendition's own frames
+late; on `cmaf-ingest-tfdt` and `hls-program-date-time` the encoders' own timestamps,
+within twice the NTP error between two encoders and exact from one. Two nodes write the
+same bytes for one encoder, and for a ladder from several encoders on the reference
+rendition only (the user's decision of 2026-10-28 on #1260; #1452). Stated for an
+operator in `docs/user-guide.md` section 5, "Input requirements".
+
 **TIME-9.** The row asks for a defined behaviour when a GOP does not divide the
 segment duration, and names split, pad or re-anchor. The build does none of the
 three: the grid never bends to the GOP (TIME-1), so such a feed is refused as a
@@ -374,7 +414,13 @@ permanent defect, and the channel fails with both numbers in its reason ("GOP
 1.92s does not divide segmentDuration 2s") rather than restarting into the same
 defect. Decided in `GOPDividesSegment` (`internal/timing/align.go`) and
 `internal/channel/defect.go`, stated for an operator in `docs/user-guide.md`
-section 1, and recorded here by decision on 2026-10-14 in #982.
+section 1, and recorded here by decision on 2026-10-14 in #982. Kept on
+2026-10-27 in #1258 (decision, user, on that issue): a 3 s GOP into a 2 s grid
+is refused, on its third keyframe of an unbroken feed (a transport break or a
+frame lost between keyframes restarts the measurement, `observeGOP`'s `torn` in
+`internal/timing/stage.go`), and runbook A14 pages, held by
+`internal/channel/gopoffgrid_test.go` and the live lane
+`TestANonDividingGOPIsRefused` (`internal/live/gop_live_test.go`).
 
 **TIME-10.** The row puts grid anchoring and `prft` on the wall clock. The build stamps
 `prft` from the grid: each segment's `prft` pairs the NTP form of `availabilityStartTime`
@@ -419,6 +465,20 @@ real numbers were around 893788121, and a `$Time$` URL is addressed by the `S@t`
 client reads (`segmentTimelineTemplate`, `internal/dash/timeline.go:259-277`). The
 `$Number$`-template MPD is unaffected, and is the default. Stated for an operator in
 `docs/user-guide.md` section 2.
+
+**PKG-6.** The row has a mismatch in alignment between renditions alarmed or refused, with no
+re-timing. On `arrival-time` the build places a rendition other than the reference video while
+its keyframes sit inside the band, no more than half a frame early and less than one of its own
+frames late, and refuses it only once it stays outside the band for one segment (#1262, the
+user's decisions of 2026-10-28; ADR-0012's note of that date). A rendition whose keyframes miss
+the grid from its first segment is never judged by the band: the row's reject stops the channel
+(`checkSegmentStart`, `internal/channel/sink.go:1090`). And the packager starts each
+position's picture at d·N by moving that position's presentation by its keyframe's offset, up to
+half a frame (`normOf`, `internal/packager/fragment.go:1529`): no decode time or frame duration is
+rewritten, but the video's presentation moves against the audio, inside the lip-sync bound of
+max(20 ms, half a frame).
+Decided as decision 28 on #1257 (user, 2026-10-26; ADR-0012's note of that date). Stated for an
+operator in `docs/user-guide.md` section 5, "Input requirements".
 
 ### Subtitles & Captions (SUB)
 

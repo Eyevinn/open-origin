@@ -165,13 +165,14 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 			// 2.000 is a player buffering the quarter second and starving
 			// (#70). The row on the timeline carries the shortfall, so the
 			// figure is stated from there — never from the bytes (ARC-3). Pad
-			// and splice stay nominal: the tail is covered, and a head the
-			// position opened late on is not told apart from the tail by the
-			// row, so a padded or spliced position that opened late is listed
-			// at nominal and is short by its head. A shortfall the size of the
-			// position is a position holding nothing, which the backstop
-			// records missing rather than the row conceals, so the grid's
-			// figure stands over it.
+			// and splice stay nominal: the tail is covered, since one whose
+			// generator returned nothing for it is recorded short (#1412),
+			// and a head the position opened late on is not told apart from
+			// the tail by the row, so a padded or spliced position that opened
+			// late is listed at nominal and is short by its head. A shortfall
+			// the size of the position is a position holding nothing, which
+			// the backstop records missing rather than the row conceals, so
+			// the grid's figure stands over it.
 			extinf := nominal
 			if short := run.short[seg].Seconds(); short > 0 && short < nominal {
 				extinf = nominal - short

@@ -1,7 +1,14 @@
 package timing
 
 import (
+	"bytes"
+	"fmt"
+	"log/slog"
+	"math"
+	"math/rand"
+	"slices"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,7 +58,7 @@ const ladderGOP = 50
 // trigger onto the plausibility clamp and these tests are about the gap between
 // the two thresholds.
 func ladderPolicy() api.ClassificationPolicy {
-	return api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8}
+	return api.ClassificationPolicy{JudgeFrames: 1, DriftTolerance: time.Second, Debounce: 8}
 }
 
 func ladderTracks() StageOptions {
@@ -290,9 +297,11 @@ func TestTheWholeLadderRestartingReanchorsTheChannel(t *testing.T) {
 func TestOneLegRestartingAloneNeverMovesTheGridUnderTheOthers(t *testing.T) {
 	const restartAt = 100
 
+	var logged bytes.Buffer
 	report := &recordingReporter{}
 	options := ladderTracks()
 	options.Report = report
+	options.Logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	// Small enough that the refusal happens inside the fixture rather than after
 	// it. The bound is what turns "held forever" into "this leg produces nothing",
 	// and a test that never reached it would be asserting on the holding.
@@ -347,6 +356,13 @@ func TestOneLegRestartingAloneNeverMovesTheGridUnderTheOthers(t *testing.T) {
 			t.Errorf("the stage refused a unit on %s; only the restarted leg may lose units", refused.track)
 		}
 	}
+
+	// One WARN names the leg (#1262, decision O3), with no offset: the run is
+	// on another timeline altogether, and its distance to a boundary of this
+	// map says nothing (decision 4 of 2026-10-28 on PR #1449).
+	if warned := linesNaming(logged.String(), leftBand, legLo); len(warned) != 1 || strings.Contains(warned[0], "offset=") {
+		t.Errorf("the restarted leg's refusal wrote %q, want one WARN naming v540 with no offset", warned)
+	}
 }
 
 // TestALoneAnomalyIsConcealedAndNeverBoundaryed is ADR-0008's first row, driven
@@ -354,12 +370,13 @@ func TestOneLegRestartingAloneNeverMovesTheGridUnderTheOthers(t *testing.T) {
 // jumped and the stream carried on exactly where it was, so there is nothing to
 // corroborate and no boundary to open.
 //
-// The unit itself is a lone timestamp outlier (#727): its one timestamp left the
-// timeline its neighbours agree on by more than DriftTolerance, which is a
-// corrupt timestamp, so it is counted implausible and dropped rather than placed
-// a position off. It used to be placed, and below the clamp that held its track
-// in the pacer behind it; repairing it from its neighbours instead would be
-// re-stamping it, which TIME-8 forbids.
+// The unit itself is a lone timestamp outlier (#727): its one timestamp left
+// the timeline its neighbours agree on by more than DriftTolerance, which is a
+// corrupt timestamp, so it is counted implausible and dropped rather than
+// placed a position off. It used to be placed, and below the clamp that held
+// its track in the pacer behind it; repairing it from its neighbours instead
+// would be re-stamping it, which this build never does (the build's choice,
+// epic #1254 decision 10).
 func TestALoneAnomalyIsConcealedAndNeverBoundaryed(t *testing.T) {
 	report := &recordingReporter{}
 	options := ladderTracks()
@@ -490,9 +507,12 @@ func TestASignalledStepInsideTheToleranceReanchors(t *testing.T) {
 
 // TestASignalledNextFrameIsConcealedAndADetectedStepIsJudgedByItsIDRs is
 // #1062's criterion 3: a signalled unit that is its track's next frame is
-// concealed, at a frame rate whose steps are a whole frame, at one whose
-// steps alternate by a tick, and at a step of 1.4 frames, within half of the
-// previous step of one frame (#1062's "one frame"); and the 100 ms step that re-anchors on its flag
+// concealed, at a frame rate whose steps are a whole frame and at one whose
+// steps alternate by a tick. A step of 1.4 frames, within half of the previous
+// step of one frame (#1062's "one frame"), is concealed where it lands, but it
+// leaves the next IDR 0.4 frames late and the frame after it as late, a shift
+// that persists: that IDR opens the Interval (epic #1254 decision 14, the jump
+// wins). And the 100 ms step that re-anchors on its flag
 // when signalled does not re-anchor on its flag when only the demuxer's loss
 // detection raised it (the case TestATransportFlagWithIntactTimingIsConcealed
 // pins at no step). Since #1077's decision it re-anchors on its IDRs instead:
@@ -525,7 +545,7 @@ func TestASignalledNextFrameIsConcealedAndADetectedStepIsJudgedByItsIDRs(t *test
 	}{
 		{"signalled, the next frame", videoOnly(), splice(frames, 2*ladderGOP+13, 0, true), -1},
 		{"signalled, the next frame at a fractional rate", fractional, fractionalUnits, -1},
-		{"signalled, a step of 1.4 frames", videoOnly(), splice(frames, 2*ladderGOP+13, videoStep*2/5, true), -1},
+		{"signalled, a step of 1.4 frames", videoOnly(), splice(frames, 2*ladderGOP+13, videoStep*2/5, true), 3 * ladderGOP},
 		{"detected, 100 ms", videoOnly(), detected, 3 * ladderGOP},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -645,16 +665,19 @@ func TestASignalledSpliceOnALadderOpensOneInterval(t *testing.T) {
 	}
 }
 
-// TestASignalledSpliceOnOneLegAloneIsConcealed is #1062's concealment of a
+// TestASignalledSpliceOnOneLegAloneIsRefusedNotReanchored is #1062's concealment of a
 // splice one ladder leg cannot break the anchor for: that leg alone steps
 // 100 ms and signals it, while the other legs and the audio stay on the
-// anchor's timeline. The flagged leg may not move the grid under the legs that
-// agree with it (ADR-0012), and no other video leg holds a signalled run that
-// could, so once its run holds an IDR it is concealed as before #1062: no
-// Interval opens and every unit of the leg is placed. Refused instead, the leg
-// lost its whole evidence buffer, 256 units (probe A5 of epic #1060's coverage
-// audit, #1113).
-func TestASignalledSpliceOnOneLegAloneIsConcealed(t *testing.T) {
+// anchor's timeline. The flagged leg is not the reference, so it may not move
+// the map (ADR-0012; #1262), and once its run holds an IDR it is concealed as
+// before #1062: no Interval opens, and its run is not refused as a whole
+// evidence buffer, 256 units (probe A5 of epic #1060's coverage audit, #1113).
+// 100 ms is more than a frame late, so its keyframes open no position on the
+// map: from the first that persists a segment, the leg is outside the band, and
+// its media is refused and counted on its own series, where it was placed into
+// positions the packager dropped whole. Nothing is lost silently, and no other
+// track loses a unit.
+func TestASignalledSpliceOnOneLegAloneIsRefusedNotReanchored(t *testing.T) {
 	const (
 		frames = 900
 		at     = 2*ladderGOP + 13
@@ -676,11 +699,22 @@ func TestASignalledSpliceOnOneLegAloneIsConcealed(t *testing.T) {
 	if boundaries := boundaryUnits(placed); len(boundaries) != 0 {
 		t.Fatalf("one leg's splice opened %d boundaries, want 0: %v", len(boundaries), describe(boundaries))
 	}
-	if got := placedOn(placed, legMid); got != frames {
-		t.Errorf("%s placed %d of %d units; a concealed splice is content", legMid, got, frames)
+	if got, refused := placedOn(placed, legMid), len(report.unanchorable); refused == 0 || got+refused != frames {
+		t.Errorf("%s placed %d and refused %d of %d units, want the rest refused once outside the band",
+			legMid, got, refused, frames)
 	}
-	if len(report.unanchorable) != 0 {
-		t.Errorf("%d units were refused as unanchorable, want none", len(report.unanchorable))
+	if got := placedOn(placed, legMid); got < at {
+		t.Errorf("%s placed %d units, want at least the %d before its splice", legMid, got, at)
+	}
+	for _, refused := range report.unanchorable {
+		if refused.track != legMid {
+			t.Errorf("a unit of %s was refused; only the leg outside the band may lose units", refused.track)
+		}
+	}
+	for _, leg := range []api.TrackID{legLo, legHi} {
+		if got := placedOn(placed, leg); got != frames {
+			t.Errorf("%s placed %d of %d units", leg, got, frames)
+		}
 	}
 }
 
@@ -884,8 +918,7 @@ func TestALadderWrappingAtDifferentUnitsKeepsOneInterval(t *testing.T) {
 		wrapAt = 113
 	)
 
-	skew := map[api.TrackID]int64{legHi: 1500, legLo: -3000}
-	units := wrapped(skewedLadder(frames, skew), ptsWrap-int64(wrapAt)*videoStep+audioStep)
+	units := wrapped(skewedLadder(frames, wrapSkew), ptsWrap-int64(wrapAt)*videoStep+wrapPast)
 
 	// The first unit of each track past the wrap, in arrival order.
 	first := map[api.TrackID]int{}
@@ -920,6 +953,16 @@ func TestALadderWrappingAtDifferentUnitsKeepsOneInterval(t *testing.T) {
 	assertUnwrapped(t, placed)
 }
 
+// wrapSkew and wrapPast are the wrap fixtures' mux phases and how far past the
+// rollover the unwrapped timeline sits at wrapAt: the audio frame before wrapAt
+// crosses first, v720 and v1080 at wrapAt, and v540, 19.4 ms behind, a frame
+// later. Every leg keeps inside the band of the map whichever of them gives it,
+// its keyframes opening their positions (#1262): v540 33 ms behind, as these
+// fixtures had it, sat in the position before and was refused.
+var wrapSkew = map[api.TrackID]int64{legHi: 1500, legLo: -1750}
+
+const wrapPast = 1720
+
 // wrapLadder is TestALadderWrappingAtDifferentUnitsKeepsOneInterval's fixture
 // with v540's units kept only where keep says so, by arrival since the start,
 // and the number kept.
@@ -928,10 +971,9 @@ func wrapLadder(keep func(arrival time.Duration) bool) ([]api.MediaUnit, int) {
 		frames = 500
 		wrapAt = 113 // 4.52 s in
 	)
-	skew := map[api.TrackID]int64{legHi: 1500, legLo: -3000}
 	var units []api.MediaUnit
 	kept := 0
-	for _, unit := range wrapped(skewedLadder(frames, skew), ptsWrap-int64(wrapAt)*videoStep+audioStep) {
+	for _, unit := range wrapped(skewedLadder(frames, wrapSkew), ptsWrap-int64(wrapAt)*videoStep+wrapPast) {
 		if unit.TrackID == legLo {
 			if !keep(unit.ArrivalTS.Sub(stageEpoch)) {
 				continue
@@ -1345,12 +1387,21 @@ func placedOn(placed []GridUnit, track api.TrackID) int {
 	return count
 }
 
+// boundaryUnits is, for each Interval the stage opened, the first unit in
+// output order that carries its Boundary. Every track's first unit on the new
+// anchor carries one (law 2), and those after the first are the same opening;
+// a track's second Boundary, or one on another anchor, is the next Interval's.
 func boundaryUnits(placed []GridUnit) []GridUnit {
 	var found []GridUnit
+	var marked map[api.TrackID]bool
 	for _, unit := range placed {
-		if unit.Boundary {
-			found = append(found, unit)
+		if !unit.Boundary {
+			continue
 		}
+		if len(found) == 0 || marked[unit.Unit.TrackID] || unit.Anchor != found[len(found)-1].Anchor {
+			found, marked = append(found, unit), map[api.TrackID]bool{}
+		}
+		marked[unit.Unit.TrackID] = true
 	}
 	return found
 }
@@ -1624,5 +1675,253 @@ func trackDeliversInFull(t *testing.T, sent []api.MediaUnit, placed []GridUnit, 
 	if got := placedOn(placed, track); int64(want-got) > budget {
 		t.Errorf("%s delivered %d of the %d units it sent, losing %d — more than the %d frames "+
 			"one segment's worth of seam can account for", track, got, want, want-got, budget)
+	}
+}
+
+// authorityLeg is one video leg of authorityLadder: double is a 50 fps leg
+// (GOP 100) beside 25 fps ones, stepped moves its timestamps from the step's
+// source instant on, and jitter, when set, is added to frame n's timestamps.
+type authorityLeg struct {
+	id      api.TrackID
+	double  bool
+	stepped bool
+	jitter  func(n int64) int64
+}
+
+// authorityLadder is 500 frames of 25 fps legs and audio, each unit arriving
+// at its source instant, with order deciding which leg's unit comes first
+// among the same instant's, and the audio after them. ms stamps every
+// timestamp on a 1 kHz clock, as an RTMP publish per rung does (#1106).
+func authorityLadder(legs []authorityLeg, step int64, ms bool, order []api.TrackID) []api.MediaUnit {
+	const frames, at = 500, 263 * videoStep
+	rank := map[api.TrackID]int{legAud: len(order)}
+	for i, id := range order {
+		rank[id] = i
+	}
+	stamp := func(v int64) int64 {
+		if ms {
+			return (v + 45) / 90 * 90
+		}
+		return v
+	}
+	arrival := func(src int64) time.Time {
+		return stageEpoch.Add(time.Duration(src) * time.Second / time.Duration(MPEG2TSTimescale))
+	}
+	var units []api.MediaUnit
+	for _, leg := range legs {
+		frame, gop := int64(videoStep), int64(ladderGOP)
+		if leg.double {
+			frame, gop = videoStep/2, 2*ladderGOP
+		}
+		for n := int64(0); n*frame < frames*videoStep; n++ {
+			src := n * frame
+			pts := src
+			if leg.stepped && src >= at {
+				pts += step
+			}
+			if leg.jitter != nil {
+				pts += leg.jitter(n)
+			}
+			pts = stamp(pts)
+			units = append(units, api.MediaUnit{TrackID: leg.id, PTS: pts, DTS: pts, RandomAccess: n%gop == 0,
+				ArrivalTS: arrival(src)})
+		}
+	}
+	for src := int64(0); src < frames*videoStep; src += audioStep {
+		units = append(units, api.MediaUnit{TrackID: legAud, PTS: stamp(src), DTS: stamp(src), RandomAccess: true,
+			ArrivalTS: arrival(src)})
+	}
+	slices.SortStableFunc(units, func(a, b api.MediaUnit) int {
+		if c := a.ArrivalTS.Compare(b.ArrivalTS); c != 0 {
+			return c
+		}
+		return rank[a.TrackID] - rank[b.TrackID]
+	})
+	return units
+}
+
+// arrivalOrders is every order of ids.
+func arrivalOrders(ids []api.TrackID) [][]api.TrackID {
+	if len(ids) <= 1 {
+		return [][]api.TrackID{slices.Clone(ids)}
+	}
+	var orders [][]api.TrackID
+	for i, first := range ids {
+		rest := append(slices.Clone(ids[:i]), ids[i+1:]...)
+		for _, order := range arrivalOrders(rest) {
+			orders = append(orders, append([]api.TrackID{first}, order...))
+		}
+	}
+	return orders
+}
+
+// TestOnlyTheReferenceLegMovesTheMapInEveryArrivalOrder is #1262's criterion 1
+// (epic #1254 decision 3; #1262's decisions O1 to O3 of 2026-10-28): only
+// ReferenceVideo, read from the declaration, moves the channel's map, and a
+// leg outside the band, its keyframes opening no position the map gives them,
+// is refused and counted on its own series, never arbitrated by its siblings.
+// Every row gives the same verdict under every order of the legs' units of
+// one instant (law 6), where the sibling veto read that order:
+//
+//   - #1100: one leg other than the reference stepping alone moves nothing,
+//     judged first or last; 100 ms off, it is refused, and the rest lose no
+//     position; 10 ms off, inside the band, nothing is refused or lost.
+//   - #1104: a 50 fps leg stepping alone by more than one of its frames and
+//     less than one 25 fps frame re-anchored the channel when its units came
+//     first, and the 25 fps reference lost positions.
+//   - #1086: legs stepping together, by 30 ms or by 100 ms, open one Interval
+//     on the reference's IDR, refuse nothing, and lose no later position.
+//   - The reference stepping alone opens one Interval, and its siblings,
+//     100 ms off the new map, are refused (decision O1).
+//   - The band's late edge is one of the leg's own frames, its early edge half
+//     a frame, the cut rule's (decision 2 of 2026-10-28 on PR #1449, as revised
+//     on #1262 the same day): on 40 ms frames a leg 30 ms late, or 15 ms early
+//     on the map the reference moved, is inside it and loses nothing; a frame
+//     late, or 30 ms early, it is outside and refused.
+//
+// #1106's legs stamped on their own millisecond clocks are
+// TestLegsOnTheirOwnMillisecondClocksGetOneVerdictInEveryOrder.
+func TestOnlyTheReferenceLegMovesTheMapInEveryArrivalOrder(t *testing.T) {
+	mixed := func(stepped ...api.TrackID) []authorityLeg {
+		return []authorityLeg{
+			{id: legHi, stepped: slices.Contains(stepped, legHi)},
+			{id: legLo, double: true, stepped: slices.Contains(stepped, legLo)},
+		}
+	}
+	three := func(stepped ...api.TrackID) []authorityLeg {
+		var legs []authorityLeg
+		for _, id := range []api.TrackID{legLo, legMid, legHi} {
+			legs = append(legs, authorityLeg{id: id, stepped: slices.Contains(stepped, id)})
+		}
+		return legs
+	}
+	for _, tc := range []struct {
+		name      string
+		legs      []authorityLeg
+		step      int64
+		ms        bool
+		intervals int
+		refused   []api.TrackID // the legs whose media is refused, outside the band
+		unharmed  []api.TrackID // the legs that lose no position
+	}{
+		{"#1100: one leg alone, 100 ms", three(legMid), 9000, false, 0, []api.TrackID{legMid}, []api.TrackID{legLo, legHi}},
+		{"#1100: one leg alone, 10 ms", three(legLo), 900, false, 0, nil, []api.TrackID{legLo, legMid, legHi}},
+		{"#1104: the 50 fps leg alone, 20 ms", mixed(legLo), 1800, false, 0, []api.TrackID{legLo}, []api.TrackID{legHi}},
+		{"#1104: the 50 fps leg alone, 25 ms", mixed(legLo), 2250, false, 0, []api.TrackID{legLo}, []api.TrackID{legHi}},
+		{"#1104: the 50 fps leg alone, 30 ms", mixed(legLo), 2700, false, 0, []api.TrackID{legLo}, []api.TrackID{legHi}},
+		{"#1104: the 50 fps leg alone, 35 ms", mixed(legLo), 3150, false, 0, []api.TrackID{legLo}, []api.TrackID{legHi}},
+		{"#1086: both legs, 30 ms", mixed(legHi, legLo), 2700, false, 1, nil, []api.TrackID{legHi, legLo}},
+		{"#1086: every leg, 100 ms", three(legLo, legMid, legHi), 9000, false, 1, nil, []api.TrackID{legLo, legMid, legHi}},
+		{"the reference alone, 100 ms", three(legHi), 9000, false, 1, []api.TrackID{legLo, legMid}, nil},
+		{"one leg alone, 30 ms late", three(legMid), 2700, false, 0, nil, []api.TrackID{legLo, legMid, legHi}},
+		{"one leg alone, a frame late", three(legMid), 3600, false, 0, []api.TrackID{legMid}, []api.TrackID{legLo, legHi}},
+		{"the reference alone, 15 ms: its siblings 15 ms early", three(legHi), 1350, false, 1, nil, []api.TrackID{legLo, legMid}},
+		// The early edge's tie: exactly half a frame early is inside, a tick
+		// further is outside.
+		{"the reference alone, 20 ms less a tick: its siblings inside", three(legHi), 1799, false, 1, nil,
+			[]api.TrackID{legLo, legMid}},
+		{"the reference alone, 20 ms: its siblings half a frame early, inside", three(legHi), 1800, false, 1, nil,
+			[]api.TrackID{legLo, legMid}},
+		{"the reference alone, 20 ms and a tick: its siblings outside", three(legHi), 1801, false, 1,
+			[]api.TrackID{legLo, legMid}, nil},
+		{"the reference alone, 30 ms: its siblings 30 ms early", three(legHi), 2700, false, 1, []api.TrackID{legLo, legMid}, nil},
+		{"the reference alone, a frame: its siblings a frame early", three(legHi), 3600, false, 1, []api.TrackID{legLo, legMid}, nil},
+	} {
+		var ids []api.TrackID
+		for _, leg := range tc.legs {
+			ids = append(ids, leg.id)
+		}
+		for _, order := range arrivalOrders(ids) {
+			t.Run(fmt.Sprintf("%s/%v first", tc.name, order), func(t *testing.T) {
+				report := &recordingReporter{}
+				options := ladderTracks()
+				for id := range options.Tracks {
+					if id != legAud && !slices.Contains(ids, id) {
+						delete(options.Tracks, id)
+					}
+				}
+				options.ReferenceVideo, options.ReferenceAudio, options.Report = legHi, legAud, report
+				placed := runStage(t, authorityLadder(tc.legs, tc.step, tc.ms, order), options)
+
+				after := int64(math.MinInt64)
+				if got := boundaryUnits(placed); len(got) != tc.intervals {
+					t.Errorf("opened %d Intervals, want %d: %v", len(got), tc.intervals, describe(got))
+				} else if len(got) > 0 {
+					after = got[0].Segment
+				}
+				refused := map[api.TrackID]bool{}
+				for _, unit := range report.unanchorable {
+					refused[unit.track] = true
+				}
+				for _, id := range ids {
+					if refused[id] != slices.Contains(tc.refused, id) {
+						t.Errorf("%s refused: %t, want %t", id, refused[id], !refused[id])
+					}
+				}
+				for _, id := range tc.unharmed {
+					heads := map[int64]bool{}
+					for _, gu := range placed {
+						if _, seen := heads[gu.Segment]; gu.Unit.TrackID == id && !seen {
+							heads[gu.Segment] = gu.Unit.RandomAccess
+						}
+					}
+					for segment, sync := range heads {
+						if segment > after && !sync {
+							t.Errorf("%s: position %d opens off an IDR", id, segment)
+						}
+					}
+					if got := lostPositions(placed, id); after == math.MinInt64 && got != 0 {
+						t.Errorf("%s lost %d positions, want 0", id, got)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestLegsOnTheirOwnMillisecondClocksGetOneVerdictInEveryOrder is #1106's
+// residual (#1262 criterion 1): two legs stamped independently on a 1 kHz
+// clock, one RTMP publish per rung, each frame of each leg ±1 ms on its own
+// draw from the third frame on, as PR #1105's W probe drew them. #1257's
+// nearest-slot placement took the half where an IDR stamped 1 ms early lost
+// its position; what was left was the sibling veto reading which leg's units
+// of one instant came first, so the same feed opened a different number of
+// Intervals and lost different positions in each order (W at 13488d4a: 2,681
+// of 6,880 row pairs). Only the reference moving the map, the channel's
+// Intervals, each leg's lost positions and its refused units are the same
+// whichever leg's units come first. The jitter itself is #1101's trade
+// (JudgeFrames one frame), not this row's.
+func TestLegsOnTheirOwnMillisecondClocksGetOneVerdictInEveryOrder(t *testing.T) {
+	independent := func(r *rand.Rand) func(n int64) int64 {
+		j := make([]int64, 1000)
+		for i := 3; i < len(j); i++ {
+			j[i] = (r.Int63n(3) - 1) * 90
+		}
+		return func(n int64) int64 { return j[n] }
+	}
+	for seed := int64(1); seed <= 3; seed++ {
+		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
+			r := rand.New(rand.NewSource(seed))
+			legs := []authorityLeg{{id: legHi, jitter: independent(r)}, {id: legLo, jitter: independent(r)}}
+			verdicts := map[string][]api.TrackID{}
+			for _, order := range arrivalOrders([]api.TrackID{legHi, legLo}) {
+				report := &recordingReporter{}
+				options := ladderTracks()
+				delete(options.Tracks, legMid)
+				options.ReferenceVideo, options.ReferenceAudio, options.Report = legHi, legAud, report
+				placed := runStage(t, authorityLadder(legs, 0, true, order), options)
+				refused := map[api.TrackID]int{}
+				for _, unit := range report.unanchorable {
+					refused[unit.track]++
+				}
+				verdict := fmt.Sprintf("%d Intervals; v1080 lost %d, refused %d; v540 lost %d, refused %d",
+					len(boundaryUnits(placed)), lostPositions(placed, legHi), refused[legHi],
+					lostPositions(placed, legLo), refused[legLo])
+				verdicts[verdict] = order
+			}
+			if len(verdicts) != 1 {
+				t.Errorf("the verdict depends on which leg's units come first: %v", verdicts)
+			}
+		})
 	}
 }

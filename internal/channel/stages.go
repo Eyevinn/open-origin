@@ -939,6 +939,10 @@ func classificationPolicy(cfg config.ChannelConfig) api.ClassificationPolicy {
 		// parameter-set epoch is definitive at all, so it has to reach a
 		// follower with the Configuration (PKG-1, HA-4).
 		InbandParamSets: cfg.Carriage == config.CarriageInband,
+		// One frame after a keyframe whose offset moved decides jump or
+		// jitter: the least that can tell them apart, and a hold of one frame
+		// (epic #1254, decision 13). Written as an explicit 1 (decision 25).
+		JudgeFrames: 1,
 	}
 }
 

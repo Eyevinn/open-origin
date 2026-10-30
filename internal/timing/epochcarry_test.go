@@ -148,6 +148,9 @@ func runEpochStage(t *testing.T, units []api.MediaUnit, options StageOptions, lo
 	for _, unit := range units {
 		in <- unit
 	}
+	// Read the loss timeout from a stage that reports nothing: newStage writes
+	// the noise gauge, and the running stage writes it to the same reporter.
+	options.Report = nil
 	shape, err := newStage(options)
 	if err != nil {
 		t.Fatalf("newStage: %v", err)
@@ -599,19 +602,32 @@ func restartUnit(feed []api.MediaUnit, track api.TrackID, nth int) int {
 }
 
 // refusedLegFeed is TestARefusedRunHandsItsParameterSetsToTheLegsNextUnit's
-// feed (#562): a ladder whose low leg's encoder restarts alone, refused while
-// its siblings agree, then released when their feed goes.
+// feed (#562): a ladder whose low leg's encoder restarts alone at frame
+// restartAt, refused while its siblings agree, and the siblings' encoder
+// restarting onto the leg's clock at frame siblingsGone, as the audio's feed
+// ends. The reference's re-anchors then place the leg's new timeline from its
+// first keyframe that opens its position (band, #1450). With its siblings
+// simply gone, nothing moves the map and the leg stays refused: only the
+// reference moves it (#1262).
 func refusedLegFeed(*testing.T) []api.MediaUnit {
-	const restartAt, siblingsGone, frames = 100, 160, 400
-	gone := stageEpoch.Add(time.Duration(int64(siblingsGone)*videoStep) * time.Second /
+	gone := stageEpoch.Add(time.Duration(int64(refusedLegSiblingsGone)*videoStep) * time.Second /
 		time.Duration(MPEG2TSTimescale))
 	var units []api.MediaUnit
-	for _, unit := range restartLadder(restartAt, frames, legLo) {
-		if unit.TrackID != legLo && !unit.ArrivalTS.Before(gone) {
+	for _, unit := range restartLadder(refusedLegRestartAt, 400, legLo) {
+		if unit.TrackID == legAud && !unit.ArrivalTS.Before(gone) {
 			continue
+		}
+		if unit.TrackID != legLo && !unit.ArrivalTS.Before(gone) {
+			unit.PTS -= refusedLegRestartAt * videoStep
+			unit.DTS = unit.PTS
+			unit.RandomAccess = unit.RandomAccess || unit.ArrivalTS.Equal(gone)
 		}
 		units = append(units, unit)
 	}
+	// The leg's own mux delivers each picture a moment after its siblings'
+	// do. An out-of-band epoch is Reconfigured on its first held unit
+	// (classify), and the order no longer decides whether it may move the map
+	// (canBreakAnchor, #1262).
 	slices.SortStableFunc(units, func(a, b api.MediaUnit) int {
 		if c := a.ArrivalTS.Compare(b.ArrivalTS); c != 0 {
 			return c
@@ -620,6 +636,10 @@ func refusedLegFeed(*testing.T) []api.MediaUnit {
 	})
 	return units
 }
+
+// refusedLegFeed's frames: where its low leg's encoder restarts, and where its
+// siblings' restarts onto the leg's clock.
+const refusedLegRestartAt, refusedLegSiblingsGone = 100, 160
 
 // burstThenOnTime is one video track whose first burst frames arrive factor
 // times faster than they play and the rest at their own instant, so a paced

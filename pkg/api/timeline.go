@@ -309,6 +309,14 @@ type ClassificationPolicy struct {
 	// (HA-4, ARC-3), and a field that appeared in every historical event's JSON
 	// would be a change to bytes already on disk.
 	InbandParamSets bool `json:"inbandParamSets,omitempty"`
+
+	// JudgeFrames is how many frames after a video keyframe whose offset from
+	// its track's lattice moved decide whether the move is a jump, which opens
+	// an Interval on that keyframe, or jitter on it alone (epic #1254,
+	// decisions 11 and 13). Derived as 1, not operator-facing; 1 to the frames
+	// left in the GOP, and 0 is refused. A Configuration logged before the
+	// field existed carries 0, which TimingLockAt adopts as 1 (decision 25).
+	JudgeFrames int `json:"judgeFrames"`
 }
 
 // TimingAnchor is the map from an Interval's inbound media PTS onto the
@@ -831,8 +839,9 @@ func (e SegmentsMissing) isTimelineEvent() {}
 // concealed short at its nominal duration minus Shortfall rather than at the
 // grid's figure, which advertised a quarter second of media as 2 s and starved
 // every player (#70); pad and splice leave the position full length and change
-// nothing. DASH's $Number$ template carries no per-segment duration and stays
-// nominal, which is legal for a short segment.
+// nothing, and a pad or splice whose generator returned nothing for the tail is
+// recorded as short (Policy). DASH's $Number$ template carries no per-segment
+// duration and stays nominal, which is legal for a short segment.
 //
 // Shortfall is a duration rather than the track-timescale tick count the
 // packager measured it as, for that same reason: a reading that needs the

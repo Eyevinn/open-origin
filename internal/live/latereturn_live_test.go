@@ -5,7 +5,6 @@ package live
 import (
 	"fmt"
 	"net"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -54,8 +53,6 @@ func TestASourceThatReturnsLateOnItsOwnTimelineReanchors(t *testing.T) {
 		"32 to 176 units in the runs that first counted it")
 	r.expectsTruncationDiscards(boundedByEvents, "the late return's IDR can land inside the position the old session left open: 34 units in "+
 		"the run that first counted it")
-	r.expectsDiscards("packager", "a late return's cut has measured past one position: v720 82 against 50 "+
-		"at one re-anchor (#889)")
 	r.expectsReanchorDiscards(boundedByEvents, "the late return is re-anchored, which is the lane's subject, and the units no Interval "+
 		"can place, below the new boundary or the closed Interval's tail, are discarded: 9 units "+
 		"in the run that first counted it (#645)")
@@ -248,7 +245,7 @@ func newLateSRTRelay(t *testing.T, h *Harness) *lateSRTRelay {
 
 	h.feed = startProcess(t, "ffmpeg udp replay", "ffmpeg",
 		"-hide_banner", "-loglevel", "error", "-re", "-stream_loop", "-1",
-		"-i", filepath.Join("..", "channel", "testdata", "capture.ts"),
+		"-i", loopableCapture(t, t.TempDir()),
 		"-map", "0", "-c", "copy", "-f", "mpegts",
 		fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", h.ports.Hi),
 		"-progress", "pipe:1", "-nostats")

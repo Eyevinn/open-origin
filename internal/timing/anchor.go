@@ -60,12 +60,12 @@ var ErrOffGrid = errors.New("timing: a fragment boundary is not on the channel's
 // preserves the A/V offset the encoder produced. Converting first would need one
 // anchor per timescale, and two anchors are two things that can disagree.
 type Anchor struct {
-	// PTS is the timestamp the anchored unit stated, untouched (TIME-8): the
-	// unit's own presentation timestamp under SnapToGrid, and the fragment's
-	// tfdt — a decode time — under InheritTimeline. Which of the two it is
-	// follows from the fact the anchor was derived from, and the arithmetic
-	// below reads it the same way either way: it is the origin the offsets are
-	// measured from.
+	// PTS is the timestamp the anchored unit stated, untouched (the build's
+	// choice, epic #1254 decision 10): the unit's own presentation timestamp
+	// under SnapToGrid, and the fragment's tfdt — a decode time — under
+	// InheritTimeline. Which of the two it is follows from the fact the anchor
+	// was derived from, and the arithmetic below reads it the same way either
+	// way: it is the origin the offsets are measured from.
 	PTS int64
 
 	// Timescale is the timescale PTS is counted in — 90000 for MPEG-2 TS.
@@ -197,12 +197,13 @@ func InheritedSegment(tfdt, d int64) (int64, error) {
 
 // GridTime maps a media timestamp onto the grid, in one track's timescale.
 //
-// It is the anchor's whole purpose: the offset from the anchored timestamp is the
-// encoder's own, rescaled into the track's units and added to the grid position
-// the anchor pinned. The source's PTS is never rewritten to grid time — TIME-8 —
-// the map is applied where a grid position is needed and nowhere else. It is
-// unwound across a 33-bit wrap before it gets here (the stage's unwrap), which
-// moves it by whole multiples of 2^33 and is no grid position.
+// It is the anchor's whole purpose: the offset from the anchored timestamp is
+// the encoder's own, rescaled into the track's units and added to the grid
+// position the anchor pinned. The source's PTS is never rewritten to grid time
+// (the build's choice, epic #1254 decision 10); the map is applied where a grid
+// position is needed and nowhere else. It is unwound across a 33-bit wrap
+// before it gets here (the stage's unwrap), which moves it by whole multiples
+// of 2^33 and is no grid position.
 func (a Anchor) GridTime(g Grid, pts int64, trackTimescale int64) int64 {
 	base := g.TicksSince(a.At, trackTimescale)
 	return base + Rescale(pts-a.PTS, a.Timescale, trackTimescale)
@@ -221,8 +222,9 @@ func (a Anchor) Published(g Grid) api.TimingAnchor {
 // PushPast restates a published anchor so that the Interval it opens takes its
 // grid numbering over strictly after occupied, without moving the map that
 // anchor describes: both halves advance by the same span, so PTS→grid is the
-// identical function afterwards and no media timestamp is rewritten (TIME-8) —
-// only where the numbering begins moves.
+// identical function afterwards and no media timestamp is rewritten (the
+// build's choice, epic #1254 decision 10) — only where the numbering begins
+// moves.
 //
 // It is ADR-0004's "pushed forward rather than overlapping" rule one identity
 // up. Two Configurations can hand over at one position — ADR-0002 snaps anchors
@@ -260,7 +262,7 @@ func PushPast(anchor api.TimingAnchor, grid api.GridConfig, occupied int64) api.
 // grid numbering over *at* position rather than where the stream put it —
 // PushPast's mirror, and it moves the map exactly as little: both halves step
 // back by the same span, so PTS→grid is the identical function afterwards and no
-// media timestamp is rewritten (TIME-8).
+// media timestamp is rewritten (the build's choice, epic #1254 decision 10).
 //
 // It exists for one caller. A restart that resumes its Configuration (#116) has
 // the previous run's media on the volume under the live namespace, and both

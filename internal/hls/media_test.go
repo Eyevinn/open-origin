@@ -683,6 +683,26 @@ func TestAShortConcealedPositionListsItsRealDuration(t *testing.T) {
 	}
 }
 
+// TestAPadItsGeneratorLeftShortListsItsRealDuration is #1412's half in this
+// renderer: an audio position pad was configured for and the generator returned
+// nothing for holds one AAC frame (1024 ticks at 48 kHz), and the packager's
+// row states the answer applied, short, with the 94976 ticks it lacks. It is
+// listed at nominal less that, one frame's 0.021 s.
+func TestAPadItsGeneratorLeftShortListsItsRealDuration(t *testing.T) {
+	in := oneTrack(viewInstant6s, "a-main")
+	in.Events = append(in.Events, api.SegmentConcealed{
+		ConfigID: 7, Track: "a-main", Position: firstSegment + 1,
+		Policy: api.ConcealShort, Shortfall: time.Duration(94976) * time.Second / 48000,
+		Concealed: renderEpoch.Add(4 * time.Second),
+	})
+
+	body := mustRender(t, in)
+	uri := "../7/a-main/" + decimal(int(firstSegment)+1) + ".m4s"
+	if got, want := extinfBefore(body, uri), "#EXTINF:0.021,"; got != want {
+		t.Errorf("%s is listed under %q, want %q:\n%s", uri, got, want, body)
+	}
+}
+
 // extinfBefore is the #EXTINF tag a URI is listed under: the nearest one above
 // it, since hls-m3u8 writes any per-segment tags between the two.
 func extinfBefore(body, uri string) string {

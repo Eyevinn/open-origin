@@ -25,6 +25,7 @@ var allowedLabelNames = []string{
 	"cause",     // why a re-anchor opened its Interval, timing.ReanchorCauses (#759)
 	"code",      // HTTP status code
 	"edge",      // a pipeline edge: ingest-demux or demux-trunk (NFR-3)
+	"identity",  // an output identity: tfdt-chain or extinf-sum (#1259)
 	"input",     // one of a channel's configured inputs
 	"kind",      // manifest, init or media (MON-2)
 	"lifecycle", // a channel's lifecycle state
@@ -33,6 +34,7 @@ var allowedLabelNames = []string{
 	"outcome",   // how a manifest hold or a format adoption ended
 	"protocol",  // DASH or HLS
 	"reason",    // a closed vocabulary of refusal and failure reasons
+	"side",      // a residual's side of its lattice slot: early or late (#1259)
 	"source",    // the anchor source pinning a channel's grid (ADR-0002)
 	"state",     // a channel's ChannelState
 	"track",     // one of a channel's configured tracks

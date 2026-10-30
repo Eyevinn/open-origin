@@ -355,6 +355,13 @@ func (f *fragmenter) conceal() error {
 	if err != nil {
 		return fmt.Errorf("packager: concealing segment %d of %s: %w", f.openSeg, f.spec.ID, err)
 	}
+	if len(units) == 0 {
+		// Nothing covered the tail, so the answer applied is short, and the
+		// row says so (#1412): internal/hls lists a pad or splice row at
+		// nominal, which would advertise the uncovered tail as media.
+		f.stageConcealed(PolicyShort, head+tail)
+		return nil
+	}
 
 	// The run is laid from the shortfall rather than from the units' own
 	// timestamps. A sample's decode time in a fragment is implicit — tfdt plus
@@ -393,11 +400,10 @@ func (f *fragmenter) conceal() error {
 }
 
 // stageConcealed settles the row for the open position: the shortfall the
-// arithmetic measured and the answer that was applied to it, both of which are
-// decided here and not when the frames land. A generator that then hands back
-// fewer frames than the span needed has published short, which is what the
-// seam's own contract says returning nothing means, and the row already says
-// the media stopped this far short.
+// arithmetic measured and the answer that was applied to it. A generator that
+// then hands back nothing has published short, which is what the seam's own
+// contract says returning nothing means, and conceal settles the row again as
+// short (#1412), since a pad or splice row is listed at nominal.
 //
 // Settled here, appended by recordConcealed once the archive has accepted the
 // completion. The two are apart because the row now renders — internal/hls

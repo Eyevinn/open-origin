@@ -103,6 +103,14 @@ func TimingLockAt(events []TimelineEvent, at time.Time) (TimingLock, error) {
 				Inits:          typed.Inits,
 				Classification: typed.Classification,
 			}
+			// A Configuration logged before JudgeFrames existed carries 0, which
+			// the stage refuses. Such a node judged no frame at all (there was no
+			// cut rule), so 0 restates nothing; an upgrade adopts the derived
+			// default, one frame, by choice rather than refusing a timeline
+			// already on disk (decision 25 on #1257).
+			if lock.Classification.JudgeFrames == 0 {
+				lock.Classification.JudgeFrames = 1
+			}
 			configured = true
 
 		case IntervalOpened:

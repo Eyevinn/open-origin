@@ -43,7 +43,7 @@ var sampleEvents = map[string]TimelineEvent{
 			ParamSets: ParamSets{Codec: CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68, 0xeb}}},
 			Bandwidth: 3_500_000,
 		}},
-		Classification: ClassificationPolicy{DriftTolerance: 150 * time.Millisecond, Debounce: 3},
+		Classification: ClassificationPolicy{JudgeFrames: 1, DriftTolerance: 150 * time.Millisecond, Debounce: 3},
 		Opened:         codecEpoch,
 	},
 	"IntervalOpened": IntervalOpened{

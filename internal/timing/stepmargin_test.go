@@ -17,9 +17,10 @@ import (
 // feeder pacing at that skew would deliver them at.
 //
 // This is the shape hack/tsfeed.py --ppm produces and the only shape that
-// reproduces a clock skew at all: drift is measured against arrival
-// (stage.go's drift), so a fast source clock is the same timestamps delivered
-// sooner in wall time and never a rewritten PTS (TIME-8).
+// reproduces a clock skew at all: drift is measured against arrival (stage.go's
+// drift), so a fast source clock is the same timestamps delivered sooner in
+// wall time and never a rewritten PTS (the build's choice, epic #1254 decision
+// 10).
 //
 // PTS runs reorderDelay frames ahead of DTS so that nothing here can be
 // measured on a presentation clock by accident.
@@ -85,7 +86,7 @@ func TestAStepPastTheDriftToleranceStillReanchors(t *testing.T) {
 	options := videoOnly()
 	options.PaceToArrival = true
 	options.Report = report
-	options.Classification = api.ClassificationPolicy{DriftTolerance: tolerance, Debounce: 3}
+	options.Classification = api.ClassificationPolicy{JudgeFrames: 1, DriftTolerance: tolerance, Debounce: 3}
 
 	boundaries := 0
 	for _, placed := range runStage(t, units, options) {
@@ -163,7 +164,7 @@ func unanchoredTrack(t *testing.T, tolerance time.Duration) (*stage, TrackGrid) 
 	t.Helper()
 
 	options := videoOnly()
-	options.Classification = api.ClassificationPolicy{DriftTolerance: tolerance, Debounce: 3}
+	options.Classification = api.ClassificationPolicy{JudgeFrames: 1, DriftTolerance: tolerance, Debounce: 3}
 	s, err := newStage(options)
 	if err != nil {
 		t.Fatalf("newStage: %v", err)

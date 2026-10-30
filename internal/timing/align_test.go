@@ -262,6 +262,135 @@ func TestAnIDRIntervalTornByALossIsNotACadence(t *testing.T) {
 	}
 }
 
+// TestAMillisecondJitteredCadenceLocksInWholeFrames is #1392: on a feed whose
+// timestamps are jittered by whole milliseconds (tsfeed --jitter 1, an encoder
+// on a millisecond clock), two IDR steps in a row a millisecond long agreed, so
+// the stage locked a cadence a millisecond off and PKG-6 refused it; and a
+// jittered frame step read as the track's frame tore honest IDR steps, so no
+// cadence locked at all. The cadence is counted in frames instead (decision 30
+// on #1257): the jittered 2 s GOP locks as 50 frames, and a GOP that truly does
+// not divide d, 48 frames, still locks as 1.92 s and is still refused.
+func TestAMillisecondJitteredCadenceLocksInWholeFrames(t *testing.T) {
+	const ms = MPEG2TSTimescale / 1000
+	for _, tc := range []struct {
+		name    string
+		gop     int
+		late    func(frame int) int // ms
+		want    int64
+		divides bool
+	}{
+		// Each GOP 0, 1 or 2 ms late: the IDRs' steps run +1, +1, -2 ms.
+		{"a GOP's offset", 50, func(frame int) int { return frame / 50 % 3 }, 2 * VideoTimescale, true},
+		// Each frame 0, 1 or 2 ms late: the frame steps run +1, +1, -2 ms.
+		{"a frame's offset", 50, func(frame int) int { return frame % 3 }, 2 * VideoTimescale, true},
+		{"a GOP that does not divide d", 48, func(frame int) int { return frame % 3 }, 48 * VideoTimescale / 25, false},
+	} {
+		var units []api.MediaUnit
+		for frame := range 1500 { // a minute at 25 fps
+			unit := videoUnit(frame, frame%tc.gop == 0)
+			unit.PTS += int64(tc.late(frame)) * ms
+			unit.DTS = unit.PTS
+			units = append(units, unit)
+		}
+		// Declared: a 2 ms frame step is past the rate fit's millisecond, and the
+		// rate is not what this test is about.
+		options := videoOnly()
+		options.FrameRate = api.Rational{Num: 25, Den: 1}
+		placed := runStage(t, units, options)
+		if len(placed) == 0 {
+			t.Fatalf("%s: the stage emitted nothing", tc.name)
+		}
+		for _, unit := range placed {
+			if unit.GOP != 0 && unit.GOP != tc.want {
+				t.Errorf("%s: a unit at dts %d carries a cadence of %d ticks, want %d",
+					tc.name, unit.Unit.DTS, unit.GOP, tc.want)
+				break
+			}
+		}
+		last := placed[len(placed)-1]
+		if last.GOP != tc.want {
+			t.Errorf("%s: the measured cadence is %d ticks, want %d", tc.name, last.GOP, tc.want)
+		}
+		if err := GOPDividesSegment(last.Grid, last.GOP); (err == nil) != tc.divides {
+			t.Errorf("%s: GOPDividesSegment = %v, want divides=%t", tc.name, err, tc.divides)
+		}
+	}
+}
+
+// TestAMillisecondClockLocksNoCadenceBeforeTheGrid is #1392 on an encoder with
+// a millisecond clock (the RTMP doors), rate undeclared: the rate fit builds
+// the grid only after 60 frames, so a 25-frame GOP at 29.97 fps has two IDR
+// steps before it, and both quantise to 834 ms. Taken in ticks, they locked
+// 0.834 s, which the held units carried and PKG-6 refused against d = 5.005 s.
+// The grid resets them, and the cadence is counted in its frames: 25 × 1001/30 ms.
+func TestAMillisecondClockLocksNoCadenceBeforeTheGrid(t *testing.T) {
+	const gop = 25
+	units := quantisedVideoUnits(1500)
+	for i := range units {
+		units[i].RandomAccess = i%gop == 0
+	}
+	options := StageOptions{
+		SegmentDuration: 5005 * VideoTimescale / 1000,
+		Timescale:       VideoTimescale,
+		SourceTimescale: millisecondTimescale,
+		ChunkDuration:   500 * time.Millisecond,
+		Classification:  api.ClassificationPolicy{JudgeFrames: 1},
+		Tracks:          map[api.TrackID]Track{"v720": {Timescale: VideoTimescale, Video: true}},
+		ReferenceVideo:  "v720",
+	}
+	placed := runStage(t, units, options)
+	if len(placed) == 0 {
+		t.Fatal("the stage emitted nothing")
+	}
+	want := int64(gop) * VideoTimescale * 1001 / 30000
+	for _, unit := range placed {
+		if unit.GOP != 0 && unit.GOP != want {
+			t.Errorf("a unit at dts %d carries a cadence of %d ticks, want %d", unit.Unit.DTS, unit.GOP, want)
+			break
+		}
+	}
+	if last := placed[len(placed)-1]; last.GOP != want {
+		t.Errorf("the measured cadence is %d ticks, want %d", last.GOP, want)
+	}
+}
+
+// TestAMillisecondClockCadenceIsCountedFromTheFirstFrame is the other side of
+// the row above (review r2 of #1395): the steps taken before the grid are not
+// thrown away but counted in its frames once it exists, so a short GOP on a
+// millisecond clock carries its cadence from the first placed unit, as it did
+// before #1392 wherever the quantised steps happened to be exact (GOP 30 is
+// 1001 ms). Thrown away, a GOP of 30 frames had none for its first 90 units,
+// and misplaced, blind while there is no cadence, missed a step there.
+func TestAMillisecondClockCadenceIsCountedFromTheFirstFrame(t *testing.T) {
+	for _, gop := range []int{25, 30} {
+		units := quantisedVideoUnits(600)
+		for i := range units {
+			units[i].RandomAccess = i%gop == 0
+		}
+		options := StageOptions{
+			SegmentDuration: 5005 * VideoTimescale / 1000,
+			Timescale:       VideoTimescale,
+			SourceTimescale: millisecondTimescale,
+			ChunkDuration:   500 * time.Millisecond,
+			Classification:  api.ClassificationPolicy{JudgeFrames: 1},
+			Tracks:          map[api.TrackID]Track{"v720": {Timescale: VideoTimescale, Video: true}},
+			ReferenceVideo:  "v720",
+		}
+		placed := runStage(t, units, options)
+		if len(placed) == 0 {
+			t.Fatalf("GOP %d: the stage emitted nothing", gop)
+		}
+		want := int64(gop) * VideoTimescale * 1001 / 30000
+		for _, unit := range placed {
+			if unit.GOP != want {
+				t.Errorf("GOP %d: the unit at dts %d carries a cadence of %d ticks, want %d",
+					gop, unit.Unit.DTS, unit.GOP, want)
+				break
+			}
+		}
+	}
+}
+
 // segmentDurationTable is the set of segment durations the whole-frames golden
 // below judges every broadcast rate against: the whole seconds an operator
 // actually types, their 1.001 counterparts, and the two half-second values that

@@ -479,7 +479,8 @@ func missingSpans(
 // its nominal 2 s is a player buffering a quarter second and starving.
 //
 // Only short contributes. A padded or spliced position has its tail covered
-// (GEN-8); a head it opened late on stays uncovered, and the row's one number
+// (GEN-8), since one whose generator returned nothing for it is recorded short
+// (#1412); a head it opened late on stays uncovered, and the row's one number
 // cannot say how much of the shortfall was which, so the document advertises
 // nominal and is over by that head.
 // Where two rows name one position the later by At is the answer the packager

@@ -149,12 +149,13 @@ def send_period(ppm=0.0):
     TIME-8 forbids anyway.
 
     The loop sleeps to an *absolute* target -- t0 + i*period -- so the error
-    does not accumulate the way a chain of relative sleeps would; what it can do
-    is fall behind and never catch up, because a late iteration is not paid back.
-    So a lane asserting a correction count computes the ppm it *realised* from
-    its own datagram count and elapsed time rather than from the number it asked
-    for. Measured: a 1500 s lane asked for 0 ppm realised +0.91, and one asked
-    for 500 realised +501.58.
+    does not accumulate the way a chain of relative sleeps would: a late
+    iteration skips the sleeps until it is back on the schedule. A lane still
+    computes the ppm it *realised* from its own datagram count and fitted send
+    rate (SendRate) rather than from the number it asked for, since a host too
+    busy to keep the schedule falls behind for good. Measured from the wall
+    elapsed, which reads a few ppm short (SendRate): a 1500 s lane asked for 0
+    ppm realised +0.91, and one asked for 500 realised +501.58.
 
     The clock both of those are on is `time.monotonic`, which on macOS is
     `mach_absolute_time` and is never slewed. The node's reading is not: it
@@ -166,6 +167,35 @@ def send_period(ppm=0.0):
     was.
     """
     return DGRAM / (MUXRATE_BPS / 8.0) / (1.0 + ppm / 1_000_000.0)
+
+
+class SendRate:
+    """The period the datagrams actually left at: the least-squares slope of
+    each one's send time on its index.
+
+    The run's wall elapsed is not that. It ends on the last sleep's overshoot,
+    1.5 to 3 ms on a macOS host, which over a 660 s run read 2.3 to 4.4 ppm
+    short of the rate the absolute schedule kept (#1420). A fit over every send
+    carries each one's lateness alike, so a stationary lateness moves its
+    intercept and not its slope.
+    """
+
+    def __init__(self):
+        self.n = self.si = self.st = self.sii = self.sit = 0.0
+
+    def add(self, i, t):
+        self.n += 1
+        self.si += i
+        self.st += t
+        self.sii += i * i
+        self.sit += i * t
+
+    def elapsed(self):
+        """Seconds the sends took at the fitted period, one period each."""
+        if self.n < 2:
+            return 0.0
+        slope = (self.n * self.sit - self.si * self.st) / (self.n * self.sii - self.si * self.si)
+        return slope * self.n
 
 
 # The PTS bits a `pts` flip may touch: 2**18 ticks is 2.9 s at 90 kHz and 2**31 is
@@ -253,6 +283,36 @@ def rebase_pts(data, start, shift=None):
             shift = start - read_pts(buf, off)
         write_pts(buf, off, read_pts(buf, off) + shift)
     return bytes(buf), shift
+
+
+# --jitter: sub-frame timestamp jitter, an encoder stamping on a millisecond clock
+# (FLV's integer milliseconds; ±1 ms measured on an RTMP camera, #1255). Every PES
+# draws one integer from [-ms, +ms] and its PTS and DTS both move by it, so PTS -
+# DTS is kept. The draw is clamped, never past ±ms, so each PID's decode stamp
+# (DTS, else PTS) still moves forward: a stream whose own steps exceed 2 ms never
+# needs it. Pacing is untouched, and stamps are compared modulo 2**33, so it
+# stacks with --pts-start across the wrap and with --ppm.
+def jitter_pts(data, ms, rng):
+    """`data` with every PES's PTS and DTS moved by one draw of whole milliseconds."""
+    buf = bytearray(data)
+    last = {}
+    for base in range(0, len(buf) - PKT + 1, PKT):
+        off = pts_offset(buf, base)
+        if off is None:
+            continue
+        pid = ((buf[base + 1] & 0x1F) << 8) | buf[base + 2]
+        dts = off + 5 if buf[off - 2] & 0x40 and off + 10 <= base + PKT else None
+        decode = read_pts(buf, dts if dts is not None else off)
+        draw = rng.randint(-ms, ms)
+        if pid in last:
+            # The decode stamp's step from this PID's last one, signed, and the
+            # smallest draw that keeps it positive.
+            step = (decode - last[pid] + PTS_WRAP // 2) % PTS_WRAP - PTS_WRAP // 2
+            draw = min(max(draw, -step // 90 + 1), ms)
+        for at in (off, dts) if dts is not None else (off,):
+            write_pts(buf, at, read_pts(buf, at) + draw * 90)
+        last[pid] = (decode + draw * 90) % PTS_WRAP
+    return bytes(buf)
 
 
 # --signal-at: an encoder's signalled splice (#1062). The discontinuity_indicator
@@ -535,6 +595,11 @@ def main():
                          "PID's last packet before that video PES start, and after the one "
                          "before it, that opens no PES: adaptation-only, or a continuation "
                          "carrying a PCR")
+    ap.add_argument("--jitter", type=int, default=0, metavar="MS",
+                    help="move every PES's PTS and DTS by one integer drawn uniformly from "
+                         "[-MS, +MS] milliseconds, seeded by --seed and clamped so decode "
+                         "order stays monotonic; applied after --pts-start and --signal-at "
+                         "(default 0: the file's stamps, byte for byte)")
     args = ap.parse_args()
 
     if args.rtp_loss_every < 0 or args.rtp_reorder_every < 0:
@@ -593,12 +658,23 @@ def main():
         what = "stepped, unsignalled," if args.unsignalled else "signalled a discontinuity"
         print(f"{what} on the {where} at byte {at} (video PTS {pts}); every PES timestamp from "
               f"it on moved by {ticks} ticks", file=sys.stderr, flush=True)
+    if args.jitter < 0:
+        ap.error("--jitter cannot be negative")
+    if args.jitter:
+        # Its own generator, so the corruption plan draws what it drew before.
+        jitter = random.Random(args.seed)
+        data = jitter_pts(data, args.jitter, jitter)
+        if spliced_data is not None:
+            spliced_data = jitter_pts(spliced_data, args.jitter, jitter)
+        print(f"jittered every PES timestamp by up to ±{args.jitter} ms (seed {args.seed})",
+              file=sys.stderr, flush=True)
     rng = random.Random(args.seed)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)
     dst = (args.host, args.port)
 
     period = send_period(args.ppm)
+    rate = SendRate()
     t0 = time.monotonic()
     sent = dropped = 0
     pos = 0
@@ -688,6 +764,7 @@ def main():
         i += 1
         target = t0 + i * period
         now = time.monotonic()
+        rate.add(i - 1, now - t0)
         if target > now:
             time.sleep(target - now)
 
@@ -695,7 +772,8 @@ def main():
         sock.sendto(packet, dst)
         sent += 1
     print(f"done: {sent} datagrams sent, {dropped} dropped, {rtp.lost} RTP sequence holes, "
-          f"{rtp.reordered} RTP packet pairs reordered, {time.monotonic()-t0:.3f}s",
+          f"{rtp.reordered} RTP packet pairs reordered, {time.monotonic()-t0:.3f}s wall, "
+          f"{rate.elapsed():.6f}s at the fitted send rate",
           file=sys.stderr, flush=True)
 
 

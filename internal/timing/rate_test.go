@@ -46,6 +46,7 @@ func TestAMillisecondQuantisedFeedLocksTheRateItIsNearest(t *testing.T) {
 	units := quantisedVideoUnits(4 * quantisedGOP)
 
 	options := StageOptions{
+		Classification: api.ClassificationPolicy{JudgeFrames: 1},
 		// 2.002 s, the only d a ×1001 cadence divides.
 		SegmentDuration: 480480,
 		Timescale:       VideoTimescale,
@@ -150,7 +151,7 @@ func TestARunThatSettledAtANewRateOpensAConfiguration(t *testing.T) {
 
 	logged := &strings.Builder{}
 	options := videoOnly()
-	options.Classification = api.ClassificationPolicy{DriftTolerance: 2 * time.Second, Debounce: 3}
+	options.Classification = api.ClassificationPolicy{JudgeFrames: 1, DriftTolerance: 2 * time.Second, Debounce: 3}
 	options.Logger = slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
 	placed := runStage(t, units, options)
@@ -239,6 +240,7 @@ func TestADeclaredFrameRateIsTakenAndAContradictionIsWarnedOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			logged := &strings.Builder{}
 			options := StageOptions{
+				Classification:  api.ClassificationPolicy{JudgeFrames: 1},
 				SegmentDuration: 480480,
 				Timescale:       VideoTimescale,
 				SourceTimescale: millisecondTimescale,
@@ -502,7 +504,7 @@ func TestASettledRateWhoseGridIsRefusedIsReported(t *testing.T) {
 
 	logged := &strings.Builder{}
 	options := videoOnly()
-	options.Classification = api.ClassificationPolicy{DriftTolerance: 2 * time.Second, Debounce: 3}
+	options.Classification = api.ClassificationPolicy{JudgeFrames: 1, DriftTolerance: 2 * time.Second, Debounce: 3}
 	options.Logger = slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
 	placed := runStage(t, units, options)

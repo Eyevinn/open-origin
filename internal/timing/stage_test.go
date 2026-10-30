@@ -40,7 +40,7 @@ func TestTheAnchorSnapsAGOPStartIDRsArrivalDownToTheGridBoundary(t *testing.T) {
 		t.Errorf("the anchor landed at %s, want the grid boundary %s", anchor.At, want)
 	}
 	if anchor.PTS != 126000 {
-		t.Errorf("the anchor's PTS is %d, want the unit's own 126000 — PTS is never rewritten (TIME-8)",
+		t.Errorf("the anchor's PTS is %d, want the unit's own 126000 — PTS is never rewritten (the build's choice, epic #1254 decision 10)",
 			anchor.PTS)
 	}
 
@@ -352,6 +352,7 @@ func TestAMixedRateLadderTakesTheAnchoringLegsRate(t *testing.T) {
 // being true.
 func TestAudioNeverFeedsTheVideoFrameRate(t *testing.T) {
 	options := StageOptions{
+		Classification:  api.ClassificationPolicy{JudgeFrames: 1},
 		SegmentDuration: 2 * VideoTimescale,
 		ChunkDuration:   500 * time.Millisecond,
 		Tracks: map[api.TrackID]Track{
@@ -665,6 +666,12 @@ type recordingReporter struct {
 	// droppedTracks the same per track (#768).
 	dropped       map[string]int
 	droppedTracks map[string]map[api.TrackID]int
+
+	// residuals, noise and withinNoise are the input's shape (#1259,
+	// residual_test.go).
+	residuals   map[api.TrackID][]time.Duration
+	noise       map[api.TrackID]time.Duration
+	withinNoise map[api.TrackID]int
 }
 
 var _ Reporter = (*recordingReporter)(nil)
@@ -810,6 +817,7 @@ func audioUnit(frame int) api.MediaUnit {
 
 func videoOnly() StageOptions {
 	return StageOptions{
+		Classification:  api.ClassificationPolicy{JudgeFrames: 1},
 		SegmentDuration: 2 * VideoTimescale,
 		ChunkDuration:   500 * time.Millisecond,
 		Tracks:          map[api.TrackID]Track{"v720": {Timescale: VideoTimescale, Video: true}},

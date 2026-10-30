@@ -1,6 +1,9 @@
 import os
 import random
+import socket
 import struct
+import subprocess
+import sys
 import unittest
 
 import sample
@@ -208,6 +211,24 @@ class TSFeedTest(unittest.TestCase):
         for ppm in (50, -50):
             realised = (nominal / tsfeed.send_period(ppm) - 1) * 1e6
             self.assertAlmostEqual(ppm, realised, places=6)
+
+    def test_the_realised_rate_is_the_send_rate_and_not_the_last_overshoot(self):
+        # #1420: a 660 s run at +30 ppm on the absolute schedule, each send a
+        # millisecond late, the last sleep overshooting by 3 ms more. The wall
+        # elapsed reads that overshoot as 4.5 ppm of shortfall; the fitted send
+        # rate reads the schedule the datagrams kept. A host that falls behind
+        # by 66 ms over the run, though, is a source 100 ppm slower, and the fit
+        # reads that too.
+        nominal, period = tsfeed.send_period(0), tsfeed.send_period(30)
+        n = round(660 / period)
+        for behind, want in ((0.0, 30.0), (0.066, 30.0 - 100.0)):
+            rate = tsfeed.SendRate()
+            for i in range(n):
+                rate.add(i, i * period + 0.001 + behind * i / n + (0.003 if i == n - 1 else 0))
+            realised = (n * nominal / rate.elapsed() - 1) * 1e6
+            self.assertAlmostEqual(want, realised, delta=0.1)
+        wall = (n * nominal / (n * period + 0.004) - 1) * 1e6
+        self.assertLess(wall, 26)
 
     def test_a_splice_starts_at_the_first_pat_at_or_after_the_position(self):
         # The transport-layer splice's whole correctness is where it starts. A
@@ -420,6 +441,131 @@ class DamageIDRTest(unittest.TestCase):
         self.assertEqual([0, 1], [i for i, _, _ in damaged])
         _, damaged = tsfeed.damage_idrs(data, 2, 5)
         self.assertEqual([2], [i for i, _, _ in damaged])
+
+
+TESTDATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "internal", "channel", "testdata")
+
+
+def capture(name):
+    with open(os.path.join(TESTDATA, name), "rb") as f:
+        return f.read()
+
+
+def pes_rows(data):
+    """(pid, stream_id, pts, dts or None) of each PES header in file order."""
+    rows = []
+    for base in range(0, len(data) - tsfeed.PKT + 1, tsfeed.PKT):
+        off = tsfeed.pts_offset(data, base)
+        if off is None:
+            continue
+        pid = ((data[base + 1] & 0x1F) << 8) | data[base + 2]
+        dts = tsfeed.read_pts(data, off + 5) if data[off - 2] & 0x40 and off + 10 <= base + tsfeed.PKT else None
+        rows.append((pid, data[off - 6], tsfeed.read_pts(data, off), dts))
+    return rows
+
+
+def signed(ticks):
+    """A 33-bit difference as the shorter way round the clock."""
+    return (ticks + tsfeed.PTS_WRAP // 2) % tsfeed.PTS_WRAP - tsfeed.PTS_WRAP // 2
+
+
+def video_steps(rows):
+    """Presentation-order PTS steps of the first video stream, modulo 2**33.
+
+    ptsdeltas.py's method (the timing study's): sort the PTS, take the steps. The
+    sort is on the unwrapped PTS, so a run across 2**33 sorts as it plays."""
+    pts = [pts for _, sid, pts, _ in rows if 0xE0 <= sid <= 0xEF]
+    unwrapped = pts[:1]
+    for a, b in zip(pts, pts[1:]):
+        unwrapped.append(unwrapped[-1] + signed(b - a))
+    order = sorted(unwrapped)
+    return [b - a for a, b in zip(order, order[1:])]
+
+
+class JitterTest(unittest.TestCase):
+    """--jitter (#1255, criterion 1 and the byte-level half of criterion 3)."""
+
+    def test_jitter_steps_a_clean_25fps_capture_by_40_ms_give_or_take_2(self):
+        data = capture("capture.ts")
+        clean, jittered = pes_rows(data), pes_rows(tsfeed.jitter_pts(data, 1, random.Random(20260820)))
+        self.assertEqual(set(video_steps(clean)), {3600}, "the capture is not a clean 25 fps one")
+        steps = video_steps(jittered)
+        self.assertTrue(all(3600 - 180 <= s <= 3600 + 180 for s in steps), sorted(set(steps)))
+        self.assertGreater(len(set(steps)), 1, "--jitter 1 moved no step")
+        # The residual against the clean lattice is the draw itself: whole
+        # milliseconds, every one of -1, 0 and +1 drawn, and zero-mean.
+        residual = [b[2] - a[2] for a, b in zip(clean, jittered)]
+        histogram = {r: residual.count(r) for r in set(residual)}
+        self.assertEqual(set(histogram), {-90, 0, 90}, histogram)
+        self.assertLess(abs(sum(residual) / len(residual)), 0.2 * 90, histogram)
+
+    def test_jitter_keeps_pts_minus_dts_and_decode_order(self):
+        data = capture("capture-bframes.ts")
+        clean, jittered = pes_rows(data), pes_rows(tsfeed.jitter_pts(data, 1, random.Random(7)))
+        with_dts = [(a, b) for a, b in zip(clean, jittered) if a[3] is not None]
+        self.assertGreater(len(with_dts), 100, "capture-bframes.ts carries no DTS to keep")
+        for a, b in with_dts:
+            self.assertEqual(a[2] - a[3], b[2] - b[3], f"PTS - DTS moved: {a} -> {b}")
+        self.assertTrue(any(a[2] != b[2] for a, b in with_dts), "--jitter 1 moved nothing")
+        for pid in {row[0] for row in jittered}:
+            decode = [dts if dts is not None else pts for p, _, pts, dts in jittered if p == pid]
+            self.assertTrue(all(b > a for a, b in zip(decode, decode[1:])), f"PID {pid:#x} decode order broke")
+
+    def test_the_draw_is_clamped_so_decode_order_stays_monotonic(self):
+        # Two PES on one PID 2 ms apart and a draw of ±5 ms: unclamped, the
+        # second could land before the first.
+        data = pes_packet(9000) + pes_packet(9180)
+        for seed in range(200):
+            first, second = (row[2] for row in pes_rows(tsfeed.jitter_pts(data, 5, random.Random(seed))))
+            self.assertGreater(second, first, f"seed {seed}")
+            self.assertLessEqual(abs(second - 9180), 5 * 90, f"seed {seed}: the clamp went past ±5 ms")
+
+    def test_jitter_0_is_the_file_byte_for_byte(self):
+        data = capture("capture.ts")
+        self.assertEqual(data, tsfeed.jitter_pts(data, 0, random.Random(1)))
+
+    def test_jitter_stacks_with_pts_start_across_the_wrap(self):
+        data = capture("capture.ts")
+        moved, _ = tsfeed.rebase_pts(data, tsfeed.PTS_WRAP - 2 * 90000)
+        rows = pes_rows(tsfeed.jitter_pts(moved, 1, random.Random(20260820)))
+        video = [pts for _, sid, pts, _ in rows if 0xE0 <= sid <= 0xEF]
+        self.assertTrue(any(b < a for a, b in zip(video, video[1:])), "the feed never crossed 2**33")
+        self.assertTrue(all(3600 - 180 <= s <= 3600 + 180 for s in video_steps(rows)))
+
+
+# The CLI end to end: what main() sends is the file at --jitter 0 and the
+# rewrites in their stated order otherwise, with --ppm changing only when.
+class JitterCLITest(unittest.TestCase):
+    def send(self, *extra):
+        receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        receiver.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+        receiver.bind(("127.0.0.1", 0))
+        self.addCleanup(receiver.close)
+        subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tsfeed.py"),
+                        "--file", os.path.join(TESTDATA, "capture.ts"), "--port", str(receiver.getsockname()[1]),
+                        "--plan", "clean:0.7", *extra], check=True, capture_output=True)
+        receiver.setblocking(False)
+        out = bytearray()
+        while True:
+            try:
+                out += receiver.recv(65536)
+            except BlockingIOError:
+                return bytes(out)
+
+    def test_main_applies_jitter_after_pts_start_and_leaves_jitter_0_alone(self):
+        data = capture("capture.ts")
+        plain, zero = self.send(), self.send("--jitter", "0")
+        self.assertGreater(len(plain), 50 * tsfeed.DGRAM)
+        n = min(len(plain), len(zero))
+        self.assertEqual(data[:n], plain[:n])
+        self.assertEqual(data[:n], zero[:n], "--jitter 0 changed a byte")
+
+        start = str((tsfeed.PTS_WRAP - 27000) / 90000)  # 0.3 s before the wrap
+        stacked = self.send("--jitter", "1", "--pts-start", start, "--ppm", "500")
+        moved, _ = tsfeed.rebase_pts(data, round(float(start) * 90000))
+        want = tsfeed.jitter_pts(moved, 1, random.Random(20260820))
+        self.assertGreater(len(stacked), 50 * tsfeed.DGRAM)
+        self.assertEqual(want[:len(stacked)], stacked)
 
 
 # sample.py is the other half of what `make tsfeed-check` covers, and the fd

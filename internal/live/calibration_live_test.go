@@ -302,7 +302,9 @@ func (r *calibrationRun) calibrationOutputs() []string {
 // outlasts its video, so each pass restarts the video 37 ms late and the IDRs
 // walk off the grid's position boundaries. Measured on the 1-channel udp arm
 // (#485): v720 DEGRADED twelve seconds in, its positions missing for minutes at
-// a time, and 13,688 units dropped at the packager edge over the arm.
+// a time, and 13,688 units dropped at the packager edge over the arm. The
+// senders that still loop the capture replay loopableCapture's copy, whose
+// laps continue on the lattice (#1394).
 //
 // **The CMAF-Ingest arm cannot share that feeder, and carries its media
 // anyway.** Interface 1 carries CMAF fragments over chunked POSTs, not a

@@ -291,11 +291,13 @@ type Reporter interface {
 
 	// UnitsUnanchorable reports a unit of a corroborated timeline shift the
 	// anchoring stage would not act on: the track it arrived on cannot break
-	// the channel anchor (ADR-0002 anchors on a GOP-start IDR, and ADR-0012
-	// will not let one leg of a ladder move the grid under the others) and
-	// could not be given a map of its own either. Non-zero means this node is
-	// dropping media whose timestamps are *sound* — which is the opposite
-	// reading from PTSImplausible's, and the reason the two are apart (#233).
+	// the channel anchor (ADR-0002 anchors on a GOP-start IDR, and only the
+	// reference video moves the map, ADR-0012) and could not be given a map
+	// of its own either. And a unit of a ladder leg outside the band, its
+	// keyframes opening no position the map gives them (#1262). Non-zero
+	// means this node is dropping media whose timestamps are *consistent* —
+	// which is the opposite reading from PTSImplausible's, and the reason the
+	// two are apart (#233).
 	UnitsUnanchorable(track api.TrackID, seg int64)
 
 	// SegmentMissed reports that a track's deadline backstop fired: the segment
@@ -316,6 +318,21 @@ type Reporter interface {
 	// AVDrift reports the absolute difference between reference audio and video
 	// PTS-grid-minus-arrival skew measured by the timing stage.
 	AVDrift(drift time.Duration)
+
+	// PTSResidual, FrameNoise and JumpWithinNoise are the input's shape on a
+	// video track, reported by the timing stage and never acted on (#1259,
+	// epic #1254 decision 15): a placed frame's signed distance from its
+	// lattice slot, the frame-to-frame noise σ of those distances, and a jump
+	// the stage judged that the noise band would have absorbed.
+	PTSResidual(track api.TrackID, residual time.Duration)
+	FrameNoise(track api.TrackID, sigma time.Duration)
+	JumpWithinNoise(track api.TrackID)
+
+	// OutputIdentityViolated reports a position the packager wrote that broke
+	// one of the output's identities with no timeline row recording why
+	// (#1259): its tfdt is not the previous one plus that position's duration,
+	// or its media is more than a frame off the EXTINF its row states.
+	OutputIdentityViolated(track api.TrackID, identity string)
 
 	// IngestJitter reports an RTP input's RFC 3550 interarrival estimate.
 	IngestJitter(input string, jitter time.Duration)
@@ -549,6 +566,16 @@ type channelHealth struct {
 	reanchors map[timing.ReanchorCause]int64
 	clockSkew map[api.TrackID]time.Duration
 
+	// residuals, frameNoise and jumpsWithinNoise are the input's shape on each
+	// declared video track (#1259), present at zero from the stage's first
+	// report (FrameNoise at 0), which is how a video track is told from an
+	// audio one here. identityViolations is every declared track's, at zero
+	// for each identity from Open (MON-11's first-increment trap).
+	residuals          map[api.TrackID]*residualHistogram
+	frameNoise         map[api.TrackID]time.Duration
+	jumpsWithinNoise   map[api.TrackID]int64
+	identityViolations map[api.TrackID]map[string]int64
+
 	// thumbnailFailures is per reason, channel-scoped like reanchors: a
 	// channel has one image track. Present from the stage's first report,
 	// which it makes at zero (ThumbnailFailed).
@@ -687,6 +714,11 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 			clockSkew:    map[api.TrackID]time.Duration{},
 			reanchors:    zeroCauses(),
 
+			residuals:          map[api.TrackID]*residualHistogram{},
+			frameNoise:         map[api.TrackID]time.Duration{},
+			jumpsWithinNoise:   map[api.TrackID]int64{},
+			identityViolations: map[api.TrackID]map[string]int64{},
+
 			thumbnailFailures: map[string]int64{},
 
 			ingestJitter:   map[string]time.Duration{},
@@ -753,6 +785,18 @@ func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string, t
 		retain(c.missing, tracks)
 		retain(c.clockSkew, tracks)
 		retain(c.adoptions, tracks)
+		retain(c.residuals, tracks)
+		retain(c.frameNoise, tracks)
+		retain(c.jumpsWithinNoise, tracks)
+		retain(c.identityViolations, tracks)
+		for _, track := range tracks {
+			if c.identityViolations[track] == nil {
+				c.identityViolations[track] = map[string]int64{}
+			}
+			for _, identity := range packager.Identities() {
+				c.identityViolations[track][identity] += 0
+			}
+		}
 		// A stage edge's series is one per declared track, always (#768).
 		// track="" is kept: only ts-ingest has one, its allowlist drops, which
 		// are no track's and are not cut by a reopen (#826).
@@ -937,6 +981,103 @@ func (r channelReporter) IngestClockSkew(track api.TrackID, skew time.Duration) 
 
 func (r channelReporter) AVDrift(drift time.Duration) {
 	r.edit(func(c *channelHealth) { c.avDrift, c.hasAVDrift = drift, true })
+}
+
+func (r channelReporter) PTSResidual(track api.TrackID, residual time.Duration) {
+	r.edit(func(c *channelHealth) { c.residualOf(track).observe(residual) })
+}
+
+func (r channelReporter) FrameNoise(track api.TrackID, sigma time.Duration) {
+	r.edit(func(c *channelHealth) {
+		c.residualOf(track)
+		c.frameNoise[track] = sigma
+	})
+}
+
+func (r channelReporter) JumpWithinNoise(track api.TrackID) {
+	r.edit(func(c *channelHealth) {
+		c.residualOf(track)
+		c.jumpsWithinNoise[track]++
+	})
+}
+
+func (r channelReporter) OutputIdentityViolated(track api.TrackID, identity string) {
+	r.edit(func(c *channelHealth) {
+		if c.identityViolations[track] == nil {
+			c.identityViolations[track] = map[string]int64{}
+		}
+		c.identityViolations[track][identity]++
+	})
+}
+
+// residualOf is a video track's residual histogram, made with its noise gauge
+// and shadow counter at zero the first time the stage reports on the track, and
+// kept across a supervised rebuild as every other series is.
+func (c *channelHealth) residualOf(track api.TrackID) *residualHistogram {
+	h := c.residuals[track]
+	if h == nil {
+		h = &residualHistogram{}
+		c.residuals[track] = h
+		c.frameNoise[track] += 0
+		c.jumpsWithinNoise[track] += 0
+	}
+	return h
+}
+
+// ResidualBuckets are fluxpackr_ingest_pts_residual_seconds's upper bounds, in
+// seconds (the user's decision of 2026-10-21 on #1259): the contract's 1 ms
+// (RTMP's millisecond stamps) and half a frame (10 ms at 50 fps, 20 ms at 25),
+// one frame at 25 fps (40 ms), and the edges between. The residual is the
+// distance to the nearest frame slot, so it never exceeds half a frame and a
+// step is not visible in it (docs/runbook.md, Reading the input's shape). Half
+// a frame at 29.97 and 59.94 fps falls between edges and is read at the next
+// one up (decision 6 on #1259).
+var ResidualBuckets = []float64{0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.04}
+
+// residualSides are the histogram's side label values: an early residual is
+// negative, and 0 is late, so a clean feed fills side="late"'s first bucket.
+var residualSides = [2]string{"early", "late"}
+
+// residualHistogram is one track's residual distribution, per side, held as
+// cumulative-ready bucket counts over ResidualBuckets.
+type residualHistogram struct {
+	buckets [2][]uint64
+	count   [2]uint64
+	sum     [2]float64
+}
+
+func (h *residualHistogram) observe(residual time.Duration) {
+	// 0 is late, as the band counts it: its edges are more than half a frame
+	// early and a frame or more late, so an offset of 0 sits on its late side
+	// (#1262; ADR-0012's note of 2026-10-28).
+	side := 1
+	if residual < 0 {
+		side, residual = 0, -residual
+	}
+	if h.buckets[side] == nil {
+		h.buckets[side] = make([]uint64, len(ResidualBuckets))
+	}
+	seconds := residual.Seconds()
+	for i, bound := range ResidualBuckets {
+		if seconds <= bound {
+			h.buckets[side][i]++
+		}
+	}
+	h.count[side]++
+	h.sum[side] += seconds
+}
+
+// side is one side's cumulative counts as the Prometheus client takes them.
+func (h *residualHistogram) side(side int) (count uint64, sum float64, buckets map[float64]uint64) {
+	buckets = make(map[float64]uint64, len(ResidualBuckets))
+	for i, bound := range ResidualBuckets {
+		if h.buckets[side] != nil {
+			buckets[bound] = h.buckets[side][i]
+		} else {
+			buckets[bound] = 0
+		}
+	}
+	return h.count[side], h.sum[side], buckets
 }
 
 func (r channelReporter) IngestJitter(input string, jitter time.Duration) {

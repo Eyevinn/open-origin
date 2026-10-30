@@ -132,7 +132,7 @@ func runHeldThroughSilence(t *testing.T, residual, lead time.Duration) heldThrou
 		},
 		ReferenceVideo: "v720",
 		ReferenceAudio: "a-main",
-		Classification: api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
+		Classification: api.ClassificationPolicy{JudgeFrames: 1, DriftTolerance: time.Second, Debounce: 8},
 		PaceToArrival:  true,
 		Resumed:        func(u api.MediaUnit) bool { return u.Discontinuity },
 	})

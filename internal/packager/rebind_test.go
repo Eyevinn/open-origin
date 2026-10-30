@@ -113,7 +113,7 @@ func runRebind(t *testing.T, units []api.MediaUnit, outage time.Duration) rebind
 			"a-main": {Timescale: timing.AudioTimescale},
 		},
 		ReferenceAudio: "a-main",
-		Classification: api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
+		Classification: api.ClassificationPolicy{JudgeFrames: 1, DriftTolerance: time.Second, Debounce: 8},
 		Resumed: func(unit api.MediaUnit) bool {
 			stamped := unit.Discontinuity && !unit.ArrivalTS.Before(seam)
 			if stamped {
@@ -156,6 +156,7 @@ func runRebind(t *testing.T, units []api.MediaUnit, outage time.Duration) rebind
 	}
 
 	outcome := rebindOutcome{anchors: map[timing.Anchor]bool{}}
+	opened := map[timing.Anchor]bool{}
 	poll := packagerEpoch.Add(time.Second)
 	for placed := range out {
 		if arrival := placed.Unit.ArrivalTS; arrival.After(clock.at) {
@@ -176,7 +177,10 @@ func runRebind(t *testing.T, units []api.MediaUnit, outage time.Duration) rebind
 			continue
 		}
 		outcome.returned++
-		if placed.Boundary {
+		// Every track's first unit on the new anchor carries its Boundary (the
+		// stage's law 2): one Interval per anchor they open.
+		if placed.Boundary && !opened[placed.Anchor] {
+			opened[placed.Anchor] = true
 			outcome.boundaries++
 		}
 	}

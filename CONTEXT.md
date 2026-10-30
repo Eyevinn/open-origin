@@ -76,7 +76,8 @@ the continuous grid, so the live timeline is unbroken. When harvested to a VOD a
 the real intervals are joined and the dead air removed. It is **not archived** — being a deterministic
 function of the Configuration, it is regenerated on demand (live edge, catch-up views), so the archive
 stores only real content. Distinct from a sub-segment glitch, which is concealed inside a segment.
-_Avoid_: "gap" (a filler span is filled, not a hole), "slate" (that is the *content*, not the span)
+_Avoid_: "gap" (a gap is frames a source never sent; a filler span is what the node fills), "slate"
+(that is the *content*, not the span)
 
 **Event**:
 A semantic, scheduled span of a channel (e.g. a football match) with its own start and stop. An
@@ -134,6 +135,46 @@ within one session (a silent UDP or RTP sender, a stalled Enhanced RTMP or arriv
 CMAF-Ingest session) is not a late return: nothing marks it, and it is placed on the anchor it left.
 _Avoid_: "late return" for a within-session stall; "restart" (an encoder restart is a new clock, a
 late return the same clock arriving late)
+
+**Reference video**:
+The first video track a channel declares, its inputs taken in name order. On `arrival-time` it alone
+moves the channel's timing anchor, on every node and across restarts, and every other video rendition
+is judged against the **band** it sets; it is read from the declaration, never from arrival (TIME-8).
+_Avoid_: "the anchoring leg" (after a fallback start another leg anchors, with no authority),
+"master", "primary"
+
+**Jitter**:
+A keyframe's offset from its slot on the frame lattice, no more than half a frame of the grid's rate,
+that does not last into the frame after it. Absorbed: the keyframe opens its boundary's position, and
+no Interval opens (TIME-8, DEMUX-10).
+_Avoid_: "noise" for one offset (the noise is σ over a track's offsets, frame to frame), "drift" (a
+clock's rate off NTP)
+
+**Jump**:
+An offset under half a frame that lasts into the frame judged after its keyframe. It opens a new
+Interval on that keyframe (TIME-8).
+_Avoid_: "step" (past half a frame), "jitter" (an offset that does not last)
+
+**Step**:
+A frame more than half a frame off the lattice, early or late. On the **reference video** its keyframe
+opens a new Interval; on another rendition it is judged against the **band** (DEMUX-10).
+Not the PDT anchor's step, a PDT moved against the media's decode times, nor the packager's decode
+step from one sample to the next.
+_Avoid_: "jump" (under half a frame), "gap" (frames missing is not a step)
+
+**Gap**:
+Frames a source never sent, while the frame after them sits on the lattice. Never a step and never a
+re-anchor; one long enough to be an outage is filled as a **filler span** (DEMUX-10).
+_Avoid_: "hole" (the timing oracle's field name for it; a hole in a playlist is a missing segment)
+
+**Band**:
+On `arrival-time`, how far a rendition other than the **reference video** may sit from the
+reference's map: its keyframes no more than half a frame early and less than one of its own frames
+late. One placed inside it and then outside it for one segment is refused as missing data, its
+positions filled, the channel's other renditions untouched (TIME-8; ADR-0012).
+Not the noise band, 3σ of a track's frame-to-frame noise (decision 15), nor the band of positions
+a long `lossTimeout` leaves marked `EXT-X-GAP`.
+_Avoid_: "tolerance" (the drift tolerance is half a segment), "sibling veto" (retired)
 
 **Timing lock**:
 The complete set of deterministic timing parameters a node must use to produce byte-identical output:

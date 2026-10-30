@@ -1,6 +1,6 @@
 # Discontinuity detection & classification: conceal / re-anchor / reconfigure
 
-**Status:** accepted — feeds ADR-0004; refines DEMUX-10, TIME-3/5/8, GEN-8 — amended by #959 (2026-10-12): a source clock's drift is not corrected, and TIME-5's re-anchor clause is refused — corrected by #1031 (2026-10-14): a fast clock is re-anchored at the lead cap, not stopped — noted by #1065 (2026-10-16): the debounce and the skip at the lead cap are accepted departures, and the costs of the timing epic (#1060) — corrected by the #1060 coverage audit (2026-10-16): the two-boundary cost of a corrupted SPS, the PMT's part in classification, and followers' adoption of the policy — corrected by #1156 (2026-10-19): a hidden step can cost more than one segment
+**Status:** accepted — feeds ADR-0004; refines DEMUX-10, TIME-3/5/8, GEN-8 — amended by #959 (2026-10-12): a source clock's drift is not corrected, and TIME-5's re-anchor clause is refused — corrected by #1031 (2026-10-14): a fast clock is re-anchored at the lead cap, not stopped — noted by #1065 (2026-10-16): the debounce and the skip at the lead cap are accepted departures, and the costs of the timing epic (#1060) — corrected by the #1060 coverage audit (2026-10-16): the two-boundary cost of a corrupted SPS, the PMT's part in classification, and followers' adoption of the policy — corrected by #1156 (2026-10-19): a hidden step can cost more than one segment — noted by #1260 (2026-10-28): the input contract's thresholds and their sources — corrected by #1486 (2026-10-29): the lip-sync row's source
 
 > **Note, 2026-10-02.** This ADR is appended to, not rewritten. Its "drift is absorbed (drop/pad,
 > TIME-5)" under *Frame-rate specifics* names a mechanism the tree no longer has; the addendum at the
@@ -290,3 +290,112 @@ step that lands in the previous position costs the misplaced position only. Meas
 one frame after a position's start lost up to two segments of video and one of audio, and -100 ms at
 12.04 s lost the misplaced position only (some rows one run). The decision stands, since GEN-8 forbids
 emitting the corrupt segment. Appended, nothing above is rewritten.
+
+Note (2026-10-29, #1474): read "decoding behind" above as "decoding at or behind": an audio unit decoding at the held one's time is now dropped too.
+
+## Note (2026-10-27, #1261): the tail of a closed Interval, and the Boundary on every track
+
+A unit that continues the timeline a break abandoned, within one segment, is that Interval's tail
+only if the anchor in force places it **ahead of its own arrival** and the abandoned anchor explains it
+better (`stranded`, `internal/timing/stage.go`). Without the first condition, a break at the drift
+tolerance alone (#198) let the abandoned anchor win for the resuming feed's own media: a torn return's
+audio lost the first position beside its video (#1102), and a step of about a second at a short GOP
+lost the IDR the new anchor was taken from, which moved the anchor with no Boundary (#1121). A unit
+placed at or behind its arrival opens no position the clock has not reached, which is the whole of
+what the tail costs. The exemption for a splice the encoder signalled inside the step tolerance and
+for a misplaced IDR stays: audio arriving ahead of its video is placed ahead by its lead, and without
+the exemption a signalled splice lost a segment of it (520 of 46,080 shapes, PR #1108 review r3).
+
+A unit placed more than DriftTolerance ahead of its arrival, past the lead its track held over the
+anchoring track in the closed Interval, is the tail whichever anchor explains it better (#1137, the
+user's decision of 2026-10-27): a new encode's offset can put a retired tail nearer the new map than the
+old, and placed, it opens a position the clock has not reached. The lead keeps audio that led its video
+all along out of it (#1099). DriftTolerance so has a second meaning: how far drift may go before a
+break, and how far ahead, past its track's lead, a unit continuing the abandoned timeline may be placed
+before the track places anything. What stays placed is a
+tail whose first unit lands inside the tolerance (204 of r2's 20,160 shapes at d = 2 s, 152 at d = 1 s):
+once the track has placed it, the question is closed for the Interval.
+
+And the anchor never moves without a Boundary on each track's first emitted unit on it (TIME-8): the
+Boundary is owed to every track when the anchor moves and rides forward to whichever unit of the track
+goes out first. The sink opens one Interval per anchor however many tracks carry it. Appended,
+nothing above is rewritten.
+
+## Addendum (2026-10-28, #1260): the input contract
+
+Appended, nothing above is rewritten. Epic #1254 states what an encoder's timestamps must do as a
+contract: for an operator in the user guide's section 5, "Input requirements", and as REQUIREMENTS.md's
+TIME-5, TIME-8 and DEMUX-10 notes. This addendum lists the thresholds the timing stage judges an input
+by, each with the decision that sets it, so that none is a value nobody chose, and answers #1125's S4 to
+S7. Lines are at `8413b138`. Each threshold has a source, given in the table, and none is an operator
+setting (`classificationPolicy`, `internal/channel/stages.go:924-947`).
+
+| Threshold | Value | Where | Source |
+|---|---|---|---|
+| Jitter and step (the cut rule) | half a frame at the grid's rate, a tie inside | `Grid.WithinHalfFrame`, `internal/timing/grid.go:169-175` | epic #1254 decisions 10 and 12 (in decision 18's words), 16, 19, 20 |
+| Frames judged | 1, from 1 to the frames left in the GOP; 0 refused | `stages.go:945`; `internal/timing/stage.go:975-980` | decisions 13 and 25 |
+| Drift tolerance | half a segment | `stages.go:932` | the 2026-10-02 addendum as amended (#609), the #1114 correction, the #1261 note's second meaning |
+| Debounce | 8 frames | `stages.go:936` | this ADR's Debounce section asks for N; 8 is M1's, argued at that line (about 320 ms at 25 fps) |
+| Evidence buffer | 256 units a track | `defaultMaxSuspect`, `stage.go:468` | argued at that line (a debounce plus one GOP's wait at 25 fps); runbook A26 reads it |
+| Plausibility clamp | 60 s | `stage.go:450` | runbook A16, "Where both numbers come from" |
+| Lead cap | 30 s | `defaultMaxLead`, `stage.go:484` | the 2026-10-14 correction (#1031); its skip accepted as #1045 |
+| Timestamps that disagree | PTS and DTS a segment or more apart | `offsetImplausible`, `stage.go:2116` | #727 (user, 2026-10-07) |
+| Keyframe interval | divides d, measured once two consecutive intervals agree | `observeGOP`, `stage.go:1707` | decision 2; REQUIREMENTS.md's TIME-9 note (#1258) |
+| Lip-sync | max(20 ms, half a frame) | the packager's `normOf`, `internal/packager/fragment.go:1525`; `maxTrackAnchorAVSkew`, `stage.go:3422` | ADR-0012's 2026-10-04 amendment and 2026-10-26 note (decision 28) |
+| The band | a keyframe more than half a frame early, or one of the leg's own frames or more late, for one segment | `band`, `stage.go:4654`; `noteBand`, `:4747`; `outsideBand`, `:4718`, on the paths `band` is not asked on (#1450) | #1262 (user, 2026-10-28); ADR-0012's note of that day |
+| Waiting for the reference video | one segment or 256 held units, whichever ends first | `chooseAnchor`, `stage.go:1242-1247` | #1390 (user, 2026-10-27); the longer wait is #1416 |
+
+**#1125's S4, the misplaced-IDR thresholds** (`misplaced`, `stage.go:1972-2011`; `noteOpening`,
+`:2050-2095`). Named: each is the cut rule's half a frame or the locked cadence, and there is no
+other number. An IDR is on the lattice within half its track's frame of a whole GOP from the anchor
+(`onLattice`, `:2003-2006`; decision 10). An IDR one locked cadence after its position's opener, to
+within `WithinHalfFrame`, is judged (`unclaimed` and `next`, `:1989-1997`; #1384, #1410), and only
+where that cadence divides d (`again`, `next`; decision 2). The frame an opener's gap is measured in
+is the median step of the track's placed window, not the smallest one S4 named, and a gap counts
+past half that frame (`:2073-2085`; #1384). `repeats` takes a step equal to the cadence (`:2007-2008`;
+#1097). The sibling veto at half a frame is retired: `misplaced` judges the timeline, and only the
+reference video's misplaced IDR moves the map (`realign`, `:2026`; #1262).
+
+**S5, the d/4 refresh around an `interval` Period.** Named: a re-anchor's Period is marked a takeover
+(`internal/dash/period.go:183`), so it takes the Configuration handover's cadence, d/4 for two
+refreshes either side, argued at `internal/dash/number.go:33-57` (a client has to hold the document
+that first carries the Period before it can fetch across it; the two refreshes are m3-contribution
+AD-8). The CDN cost is stated where the operator opts in (user guide section 2, the
+`timeline.mpd` bullet).
+
+**S6, `SameMap`'s exact comparison** (`internal/timing/anchor.go:324-341`). Named: exact, because two
+nodes replaying one log must agree (HA-4), and a tolerance would be a number no source gives. Its
+cost, a d that is not a whole number of nanoseconds or, after a wrap, of 90 kHz ticks (1.25125 s), is a
+stated limit (user guide section 2, "A restart marks only a moved timeline"; developer guide 8.16).
+
+**S7, the filler floor and its exception** (`internal/channel/fill.go`). Named: a new filler span
+opens no lower than the end of the span this Configuration last closed (`fill.go:964-974`, #1082's
+fix), and the cost is stated there: a lagging track's positions below it are filled with no row over
+them, so a read cannot regenerate them, and none is a gap. On a stop or a reconfiguration
+`closeFillerSpan` dates its rows up to a position ahead of the clock (`fill.go:1092-1095`, #1078,
+#1082). No decision has accepted that exception against #1082's "stamp at or behind the clock"; it
+goes to epic #1461 with #1125's other items.
+
+**The cost of an early step just past half a frame.** The #1156 correction says a step under one frame
+costs the misplaced position, and the bounded check of 2026-10-26 found an early step just past half
+a frame losing up to three (decision 21). #1384 brought it to one: such a step opens an Interval and
+loses at most one position, on or off the step's IDR, before and after the cadence locks, under ±1 ms
+and one-tick jitter (`TestAnEarlyStepPastHalfAFrameLosesAtMostOnePosition`,
+`internal/timing/stepboundary_test.go:1387`), and at a GOP of d/2 (#1410, `:1533`). #1408 had taken
+the one-frame late class from three positions to two, and #1410 (PR #1415) dropped `next`'s
+sub-frame-only condition, which moved 29 one-frame rows from two lost to one, a GOP earlier, with the
+same Intervals. #1156's upper bound stands: a step of a frame or more can still cost up to two
+segments of video and one of audio.
+
+The #1065 note's open list is closed or owned: #1102 by #1261, #1103 by #1257, #1104 and #1106 by
+#1262, and #1109 is task #1263's.
+
+## Correction (2026-10-29, #1486): the lip-sync row's source
+
+Appended, nothing above is rewritten. The addendum's Lip-sync row gives max(20 ms, half a frame) at
+`maxTrackAnchorAVSkew` (`internal/timing/stage.go:3422`), but that constant is a flat 20 ms: a residue
+bound on how far a per-track anchor may leave a track from its Interval's offset once applied, and not
+the lip-sync bound. What holds max(20 ms, half a frame) is law 5 of the timing oracle (`lipSync` and
+`lipSyncHolds`, `internal/timing/oracle_test.go`), over the packager's `normOf`
+(`internal/packager/fragment.go:1529`), which moves a position's presentation by up to half a frame.
+The row's value and its sources stand. Lines are at `8e2059b0`.

@@ -1,0 +1,292 @@
+//go:build live
+
+package live
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// This file is the two-encoder ladder (#1255): one ffmpeg per rendition, so the
+// legs are stamped by separate encoders rather than fanned out of one, which is
+// every other ladder lane's sender (startFeedWithSizes). Each leg has its own
+// constant timestamp offset and its own millisecond jitter. The legs share the
+// host clock, so the rig makes constant offset and independent jitter, not
+// independent drift: no lane built on it may claim two crystals diverging.
+//
+// Each leg's offset and jitter are on its video timestamps. The offset is
+// -output_ts_offset, so a leg carrying the audio track moves its audio too. Every
+// leg sets -avoid_negative_ts disabled: by default a leg carrying AAC starts its
+// video 1024 samples late, 21.3 ms at 48 kHz, so that the audio's priming
+// starts at the muxer's origin (measured 2026-10-26: 127920 against 126000), and
+// that would be an offset nobody set. The
+// jitter is ffmpeg's setts bitstream filter, and two facts about it decide its
+// expression, measured on 2026-10-26 (#1255's checks):
+//
+//   - The filter sees the encoder's time base, not milliseconds: on libx264 at
+//     25 fps, TS+90 moves a PTS by 90 frames. The leg sets the encoder's time
+//     base to 1/1000, so one unit is one millisecond, as on an RTMP clock.
+//   - random(0) keeps its state in the expression's variable 0, which starts at
+//     0 in every process, so two legs with the same expression jitter in step.
+//     Each leg stores its own seed there on its first packet.
+//
+// The draw is floor(random*(2J+1))-J, uniform over the 2J+1 integers in
+// [-J, +J] as tsfeed's --jitter is. round(random*2J-J) is not: at J=1 it draws 0
+// half the time. One draw serves PTS and DTS, which the harness's encoders keep
+// equal: neither puts B-frames in (videoEncoderArgs).
+
+// ladderLeg is one rendition of the two-encoder ladder.
+type ladderLeg struct {
+	// input is the channel input the leg publishes into and the tap it passes
+	// on the way: "hi", "mid" or "lo".
+	input string
+	// size is the leg's coded size, as ffmpeg's -s:v takes it.
+	size string
+	// audio puts the channel's audio track on this leg as well.
+	audio bool
+	// offset moves every timestamp of the leg, in whole milliseconds.
+	offset time.Duration
+	// jitter is the most a video timestamp moves either way, in milliseconds,
+	// drawn per packet; 0 is none.
+	jitter int
+	// seed starts the leg's jitter. Each leg needs its own, or the legs
+	// jitter together.
+	seed int
+	// step moves the leg's timestamps, in whole milliseconds, from its
+	// stepAt'th video packet on: a timeline step mid-run; 0 is none.
+	step   time.Duration
+	stepAt int
+}
+
+// ladderLegPort is the relay port each input's tap listens on, so a leg's
+// datagrams pass its tap and the lane can read what the leg stamped.
+func (h *Harness) ladderLegPort(input string) int {
+	switch input {
+	case "hi":
+		return h.ports.RelayHi
+	case "mid":
+		return h.ports.RelayMid
+	case "lo":
+		return h.ports.RelayLo
+	}
+	h.t.Fatalf("no ladder input %q: hi, mid or lo", input)
+	return 0
+}
+
+// startLadderSenders starts one ffmpeg per leg, then waits for each to encode. It
+// is for a harness started with feedChoice.coldStart, which starts no feed of
+// its own. The first leg is h.feed, so the harness's diagnostics carry its log;
+// the rest stop with the test.
+func (h *Harness) startLadderSenders(legs ...ladderLeg) {
+	h.t.Helper()
+	processes := make([]*Process, len(legs))
+	for i, leg := range legs {
+		args := []string{"-hide_banner", "-loglevel", "error", "-re",
+			"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25"}
+		if leg.audio {
+			args = append(args, "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000", "-map", "0:v", "-map", "1:a")
+		}
+		args = append(args, "-s:v", leg.size)
+		args = append(args, h.videoEncoder()...)
+		if leg.jitter > 0 || leg.step != 0 {
+			ts := "TS"
+			if leg.jitter > 0 {
+				ts = fmt.Sprintf(`0*if(eq(N\,0)\,st(0\,%d)\,0)+TS+floor(random(0)*(2*%d+1))-%d`, leg.seed, leg.jitter, leg.jitter)
+			}
+			if leg.step != 0 {
+				ts += fmt.Sprintf(`+if(gte(N\,%d)\,%d\,0)`, leg.stepAt, leg.step.Milliseconds())
+			}
+			args = append(args, "-enc_time_base:v", "1:1000", "-bsf:v", "setts=ts="+ts)
+		}
+		if leg.audio {
+			args = append(args, "-c:a", "aac", "-b:a", "96k")
+		}
+		if leg.offset != 0 {
+			args = append(args, "-output_ts_offset", strconv.FormatFloat(leg.offset.Seconds(), 'f', -1, 64))
+		}
+		args = append(args, "-avoid_negative_ts", "disabled", "-f", "mpegts", fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", h.ladderLegPort(leg.input)),
+			"-progress", "pipe:1", "-nostats")
+		process := startProcess(h.t, "ffmpeg ladder "+leg.input, "ffmpeg", args...)
+		if i == 0 && h.feed == nil {
+			h.feed = process
+		} else {
+			h.t.Cleanup(func() { stopProcess(process) })
+		}
+		processes[i] = process
+		h.t.Logf("ladder leg %s: %s, offset %s, jitter ±%d ms, seed %d, step %s at video packet %d",
+			leg.input, leg.size, leg.offset, leg.jitter, leg.seed, leg.step, leg.stepAt)
+	}
+	for i, process := range processes {
+		h.WaitFor(15*time.Second, "ladder leg "+legs[i].input+" encoding", func() (bool, string, error) {
+			log := processText(process)
+			return strings.Contains(log, "frame="), log, nil
+		})
+	}
+}
+
+// videoPTS is every video PES PTS this tap has read, in arrival order.
+func (t *udpPTSTap) videoPTS() []int64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var pts []int64
+	for _, observation := range t.media {
+		if observation.Kind == "video" {
+			pts = append(pts, int64(observation.PTS90k))
+		}
+	}
+	return pts
+}
+
+// legOffset is one leg's realised offset from a reference leg, read from the
+// PTS each tap saw, frame by frame.
+type legOffset struct {
+	frames   int
+	mean     time.Duration
+	min, max time.Duration
+	distinct int // how many different per-frame offsets there were
+}
+
+// ladderOffset is a leg's realised offset from the reference leg, logged as the
+// rig's own record of it. It is read from PTS and never from arrival: two
+// ffmpeg processes started one after the other differ by the exec calls between
+// them, tens of milliseconds, the size of the offsets this rig sets.
+//
+// Frames are paired by their number on each leg's own 25 fps lattice from its
+// first PTS, which holds while offset and jitter stay under half a frame of
+// each other and does not need either leg's tap to have seen every frame.
+func (h *Harness) ladderOffset(reference, leg string, frame time.Duration) legOffset {
+	h.t.Helper()
+	ticks := func(n int64) time.Duration { return time.Duration(n) * time.Second / 90000 }
+	number := func(pts []int64) map[int64]int64 {
+		numbered := map[int64]int64{}
+		for _, p := range pts {
+			numbered[int64(math.Round(float64(ticks(p-pts[0]))/float64(frame)))] = p
+		}
+		return numbered
+	}
+	ref, other := h.taps[reference].videoPTS(), h.taps[leg].videoPTS()
+	if len(ref) == 0 || len(other) == 0 {
+		h.t.Fatalf("no video PTS on the %s tap (%d) or the %s tap (%d)", reference, len(ref), leg, len(other))
+	}
+	refFrames, otherFrames := number(ref), number(other)
+	var result legOffset
+	var sum time.Duration
+	seen := map[time.Duration]bool{}
+	for n, p := range otherFrames {
+		r, ok := refFrames[n]
+		if !ok {
+			continue
+		}
+		d := ticks(p - r)
+		if result.frames == 0 || d < result.min {
+			result.min = d
+		}
+		if result.frames == 0 || d > result.max {
+			result.max = d
+		}
+		seen[d] = true
+		sum += d
+		result.frames++
+	}
+	if result.frames == 0 {
+		h.t.Fatalf("the %s and %s taps share no frame number", reference, leg)
+	}
+	result.mean = sum / time.Duration(result.frames)
+	result.distinct = len(seen)
+	h.t.Logf("ladder leg %s: realised offset %s from %s (per frame %s to %s, %d distinct) over %d frames, read from PTS",
+		leg, result.mean, reference, result.min, result.max, result.distinct, result.frames)
+	return result
+}
+
+// twoLegLadderDocument is the ladder template's hi and lo inputs alone: two
+// renditions, the audio on hi.
+const twoLegLadderDocument = `listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: twoencoders: {
+	inputs: {
+		hi: {address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}, tracks: [{name: "v1080", kind: "video", bandwidth: 3000000}, {name: "a-main", kind: "audio", bandwidth: 128000, language: "en"}]}
+		lo: {address: {transport: "udp", host: "127.0.0.1", port: @INPUT_LO_PORT@}, tracks: [{name: "v540", kind: "video", bandwidth: 900000}]}
+	}
+	segmentDuration: "2s"
+	chunkDuration: "500ms"
+	window: "20s"
+	startPolicy: "strict"
+}
+`
+
+// TestTwoEncoderLadderLegsKeepTheirOwnOffset is criterion 2 of #1255: the rig
+// starts two encoders into one channel, the lo leg 30 ms late, each jittering
+// ±1 ms on its own seed, and each leg's realised offset is read back from what
+// it stamped. Late and not early, #1104's shape: an early leg's IDR lands in the
+// position before its boundary.
+//
+// The hi leg starts first, and lo only once the channel has placed hi's video.
+// Started together, the exec race let lo's IDR arrive first in four of six runs;
+// a channel anchored on the first IDR it saw then left hi 30 ms early on lo's
+// map, past half a frame, and lost every hi position (#1390). It now anchors on
+// ReferenceVideo's IDR, v1080's here, when that arrives within a segment of the
+// first (TestALadderAnchorsOnItsReferenceLegWhicheverArrivesFirst); the
+// staggered start is kept, so this lane's anchor does not rest on that rule.
+// Both legs stamp from their own start, so lo's later start moves its arrival
+// and not its PTS against hi's: the map and the offset read back are as if
+// started together. So the teardown sweep holds the node to losing nothing on
+// either leg.
+//
+// The offset holds to its jitter: every frame within ±2 ms of 30 ms (each leg
+// ±1), and the mean within half a millisecond, where 250 frames put the
+// standard error of two independent ±1 ms draws near 0.07 ms. And the jitter is
+// the legs' own: with one seed the per-frame offset would be one value, and two
+// independent draws make up to five.
+func TestTwoEncoderLadderLegsKeepTheirOwnOffset(t *testing.T) {
+	t.Parallel()
+	const (
+		offset = 30 * time.Millisecond
+		jitter = 1
+		frame  = 40 * time.Millisecond
+		frames = 250
+	)
+	h := newHarnessFromBody(t, "twoencoders", []byte(twoLegLadderDocument), feedChoice{coldStart: true})
+	h.startLadderSenders(ladderLeg{input: "hi", size: "640x360", audio: true, jitter: jitter, seed: 1255})
+	h.WaitFor(15*time.Second, "the channel placing the hi leg's video, so it anchored on hi", func() (bool, string, error) {
+		body, err := h.metrics()
+		if err != nil {
+			return false, err.Error(), nil
+		}
+		_, placed := ParseMetrics(body)[`fluxpackr_ingest_clock_skew_seconds{channel="twoencoders",track="v1080"}`]
+		return placed, string(body), nil
+	})
+	h.startLadderSenders(ladderLeg{input: "lo", size: "320x180", offset: offset, jitter: jitter, seed: 1104})
+	waitForLiveChannel(t, h, "twoencoders", "v1080", "v540", "a-main")
+	h.WaitFor(frames*frame+10*time.Second, fmt.Sprintf("%d frames through both taps", frames), func() (bool, string, error) {
+		hi, lo := len(h.taps["hi"].videoPTS()), len(h.taps["lo"].videoPTS())
+		return hi >= frames && lo >= frames, fmt.Sprintf("hi=%d lo=%d", hi, lo), nil
+	})
+	if hi, okHi := h.taps["hi"].returnedAt(); okHi {
+		if lo, okLo := h.taps["lo"].returnedAt(); okLo {
+			t.Logf("the legs' first datagrams arrived %s apart, the exec skew the offset is not read from", lo.Sub(hi))
+		}
+	}
+
+	realised := h.ladderOffset("hi", "lo", frame)
+	spread := 2 * jitter * time.Millisecond
+	if realised.frames < frames-10 {
+		t.Errorf("only %d frames paired across the legs, want about %d", realised.frames, frames)
+	}
+	if realised.min < offset-spread || realised.max > offset+spread {
+		t.Errorf("the lo leg's per-frame offset ran %s to %s, want %s ± %s", realised.min, realised.max, offset, spread)
+	}
+	if d := realised.mean - offset; d < -time.Millisecond/2 || d > time.Millisecond/2 {
+		t.Errorf("the lo leg's mean offset is %s, want %s within 0.5 ms", realised.mean, offset)
+	}
+	if realised.distinct < 3 {
+		t.Errorf("the lo leg's per-frame offset took %d values: the legs did not jitter independently", realised.distinct)
+	}
+}

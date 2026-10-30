@@ -46,7 +46,7 @@ func TestASettledFrameRateMintsAConfigurationAndNoInterval(t *testing.T) {
 	// Three, so the resumed run is judged inside one GOP rather than after
 	// eight frames of the new rate — the shape ADR-0008's debounce has on a
 	// change the encoder made deliberately.
-	options.Classification = api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 3}
+	options.Classification = api.ClassificationPolicy{JudgeFrames: 1, DriftTolerance: time.Second, Debounce: 3}
 	sink := NewSink(options)
 
 	in := make(chan api.MediaUnit)

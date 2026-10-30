@@ -17,7 +17,7 @@ import (
 
 // lateReturnPolicy is the threshold set internal/channel derives for d = 2 s.
 func lateReturnPolicy() api.ClassificationPolicy {
-	return api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8}
+	return api.ClassificationPolicy{JudgeFrames: 1, DriftTolerance: time.Second, Debounce: 8}
 }
 
 func lateReturnOptions(audio bool) StageOptions {

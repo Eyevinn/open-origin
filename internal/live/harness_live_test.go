@@ -1457,7 +1457,7 @@ func (h *Harness) startSRTIdentityFeed() {
 
 	h.feed = startProcess(h.t, "ffmpeg srt+udp replay", "ffmpeg",
 		"-hide_banner", "-loglevel", "error", "-re", "-stream_loop", "-1",
-		"-i", filepath.Join("..", "channel", "testdata", "capture.ts"),
+		"-i", loopableCapture(h.t, h.t.TempDir()),
 		"-map", "0", "-c", "copy", "-f", "mpegts",
 		fmt.Sprintf("srt://127.0.0.1:%d?mode=caller&latency=120000&streamid=%s&pkt_size=1316",
 			h.ports.SRT, srtIdentityStreamID),
