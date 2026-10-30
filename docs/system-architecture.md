@@ -578,7 +578,8 @@ storing a second copy.
 
 ### Open questions
 - Pack granularity per track class (video 1–5 min vs audio/text 1 h?) and the pack index format
-  (footer vs sidecar) — prototype against MinIO and S3 lifecycle behavior; if the TAMS adapter is
+  (footer vs sidecar; the local spill pack's answer is a footer plus an `mfra` last, ADR-0009's
+  2026-10-30 addendum) — prototype against MinIO and S3 lifecycle behavior; if the TAMS adapter is
   enabled, align TAMS flow-segment granularity to pack boundaries (§5.1).
 - Origin shim vs packager-proxies-misses for the hot/warm URL namespace (and CDN failover config).
 - HLS deep-DVR policy: delta-update playlists vs bounded catch-up playlists — device matrix decides.
