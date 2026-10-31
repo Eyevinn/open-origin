@@ -940,6 +940,10 @@ func checkDurations(cfg *Config, document cue.Value) error {
 		if channel.HLSWindow != 0 || written("hlsWindow") {
 			bounds = append(bounds, bound{prefix + "hlsWindow", channel.HLSWindow})
 		}
+		// presentationDelay likewise: absent, it is derived.
+		if channel.PresentationDelay != 0 || written("presentationDelay") {
+			bounds = append(bounds, bound{prefix + "presentationDelay", channel.PresentationDelay})
+		}
 		// filler.lossTimeout is bounded here too, but only once the field it is
 		// derived from is sound: its default is twice segmentDuration, so a zero
 		// grid makes it zero as well, and reporting both would tell an operator
@@ -1709,6 +1713,27 @@ func checkChannels(cfg *Config) error {
 			if hls := time.Duration(channel.HLSWindow); hls > 0 && hls < least {
 				short("hlsWindow", "hlsWindow", channel.HLSWindow)
 			}
+			if delay := time.Duration(channel.PresentationDelay); delay > 0 && delay < 2*d {
+				out.Fields = append(out.Fields, FieldError{
+					Path: prefix + "presentationDelay",
+					Msg: fmt.Sprintf("must be at least %s, twice segmentDuration, got %s: a position is "+
+						"closed up to 2·d after it starts, and a $Number$ client told to sit closer asks "+
+						"for positions that do not exist yet", 2*d, channel.PresentationDelay),
+				})
+			}
+		}
+		// A $Number$ document's timeShiftBufferDepth is the window cut down to
+		// whole segments, and it is never raised to the delay as the timeline
+		// document's is (#39), so the delay stops one segment short of window.
+		// On an unresolved d the bound is window until the first read writes d.
+		if most := channel.Window - channel.SegmentDuration; channel.PresentationDelay > most {
+			out.Fields = append(out.Fields, FieldError{
+				Path: prefix + "presentationDelay",
+				Msg: fmt.Sprintf("must be at most window less one segmentDuration, %s, got %s: a "+
+					"$Number$ document's timeShiftBufferDepth is the window cut down to whole segments, "+
+					"and dash.js sits at whichever of the delay and that depth is shorter",
+					most, channel.PresentationDelay),
+			})
 		}
 		if channel.HLSWindow > channel.Window {
 			out.Fields = append(out.Fields, FieldError{

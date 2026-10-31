@@ -508,6 +508,8 @@ type recordingReporter struct {
 
 	// fetchFailures is FetchFailed per "input object reason" (#1248).
 	fetchFailures map[string]int
+	// hedges is Hedged per "input object outcome".
+	hedges map[string]int
 
 	// The service-information reports, counted rather than accumulated: what
 	// serviceinfo_test.go asks is how often a repeating table is forwarded, and
@@ -614,6 +616,15 @@ func (r *recordingReporter) FetchFailed(input, object, reason string) {
 		r.fetchFailures = map[string]int{}
 	}
 	r.fetchFailures[input+" "+object+" "+reason]++
+}
+
+func (r *recordingReporter) Hedged(input, object, outcome string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.hedges == nil {
+		r.hedges = map[string]int{}
+	}
+	r.hedges[input+" "+object+" "+outcome]++
 }
 
 func (r *recordingReporter) DialRejected(input, reason string) {

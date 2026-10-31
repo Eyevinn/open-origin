@@ -215,13 +215,12 @@ type ManifestInput struct {
 	// golden and every adapter compiled before this field existed.
 	ResolvedThrough map[ConfigID]map[TrackID]int64
 
-	// PresentationDelay is what a SegmentTimeline document adds to its 2·d
-	// @suggestedPresentationDelay: on an hls-program-date-time channel, the
-	// cap its origin-edge clock may run behind the wall clock, min(3·T,
-	// window − 2·d) at the largest EXT-X-TARGETDURATION T its playlists
-	// list, and zero until one is listed. It is a bound read from the
-	// origin's T, not a lag: it does not follow how far behind the channel
-	// runs (#1357, ADR-0015). Zero, every other channel's, leaves 2·d.
+	// PresentationDelay is what a DASH document adds to its 2·d
+	// @suggestedPresentationDelay: a channel's written presentationDelay less
+	// 2·d, or else on an hls-program-date-time channel the largest
+	// EXT-X-TARGETDURATION T its playlists list, zero until one is listed.
+	// Neither is a lag: it does not follow how far behind the channel runs
+	// (ADR-0015). Zero, every other channel's, leaves 2·d.
 	PresentationDelay time.Duration
 
 	// RetainedFrom is the oldest grid position each track's bytes are still

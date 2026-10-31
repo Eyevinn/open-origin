@@ -307,6 +307,7 @@ func (r *countingReport) IngestRate(string, float64, float64, time.Time)    { r.
 func (r *countingReport) FormatChanged(api.TrackID, int)                    {}
 func (r *countingReport) DialRejected(string, string)                       {}
 func (r *countingReport) FetchFailed(string, string, string)                {}
+func (r *countingReport) Hedged(string, string, string)                     {}
 func (r *countingReport) SRTLatency(string, time.Duration)                  {}
 func (r *countingReport) DTSRecurred(string, api.TrackID)                   {}
 func (r *countingReport) ServiceObserved(uint16, string, string, time.Time) {}

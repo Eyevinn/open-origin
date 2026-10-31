@@ -93,6 +93,11 @@ type Reporter interface {
 	// rejection is not (#272).
 	FetchFailed(input, object, reason string)
 
+	// Hedged reports one hls-pull request with no headers after T/2 that was
+	// sent again on a new connection (ADR-0015): object is FetchedPlaylist or
+	// FetchedSegment, outcome one of the Hedge* words.
+	Hedged(input, object, outcome string)
+
 	// SRTLatency reports the TSBPD delay an SRT connection negotiated, once
 	// per connection and in either mode (#272).
 	SRTLatency(input string, latency time.Duration)
@@ -188,6 +193,12 @@ func (r report) DialRejected(input, reason string) {
 func (r report) FetchFailed(input, object, reason string) {
 	if r.to != nil {
 		r.to.FetchFailed(input, object, reason)
+	}
+}
+
+func (r report) Hedged(input, object, outcome string) {
+	if r.to != nil {
+		r.to.Hedged(input, object, outcome)
 	}
 }
 

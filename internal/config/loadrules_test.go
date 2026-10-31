@@ -221,6 +221,45 @@ channels: c: {template: "t", hlsWindow: "30s"}`, "must not be longer than window
 	}
 }
 
+// presentationDelay, when written, is the DASH documents' delay (the user,
+// 2026-10-31): refused below 2·d, where a $Number$ client asks for positions not
+// yet closed, and above window less one segment, past the $Number$ document's
+// timeShiftBufferDepth, which is the window cut down to whole segments. Either
+// bound itself loads, and an unset one is never refused: it is derived.
+func TestAPresentationDelayOutsideItsBoundsIsRefused(t *testing.T) {
+	for _, each := range []struct {
+		name     string
+		document string
+		want     string // a fragment of the refusal, or empty when it loads
+	}{
+		{"unset", `channels: c: {segmentDuration: "2s"}`, ""},
+		{"at 2·d", `channels: c: {segmentDuration: "2s", presentationDelay: "4s"}`, ""},
+		{"below 2·d", `channels: c: {segmentDuration: "2s", presentationDelay: "3.9s"}`,
+			"must be at least 4s, twice segmentDuration, got 3.9s"},
+		{"written as zero", `channels: c: {segmentDuration: "2s", presentationDelay: "0s"}`,
+			"must be a positive duration, got 0s"},
+		{"window less one segment", `channels: c: {segmentDuration: "2s", window: "60s", presentationDelay: "58s"}`, ""},
+		{"equal to window", `channels: c: {segmentDuration: "2s", window: "60s", presentationDelay: "60s"}`,
+			"must be at most window less one segmentDuration, 58s, got 1m0s"},
+		{"below a template's 2·d", `templates: t: {segmentDuration: "3.2s"}
+channels: c: {template: "t", presentationDelay: "6s"}`, "must be at least 6.4s"},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			errs := fieldErrors(t, each.document)
+			msg, refused := errs["channels.c.presentationDelay"]
+			if want := each.want != ""; refused != want {
+				t.Fatalf("refused = %v, want %v: %v", refused, want, errs)
+			}
+			if refused && !strings.Contains(msg, each.want) {
+				t.Errorf("the refusal = %q, want it to contain %q", msg, each.want)
+			}
+			if !refused && len(errs) != 0 {
+				t.Errorf("an accepted presentationDelay came with other errors: %v", errs)
+			}
+		})
+	}
+}
+
 // An unset hlsWindow lists DefaultHLSWindowSegments segments, clamped to
 // window, and a written one is what it says (#1018). /api/config is the CUE
 // rendering, and the default is computed in Go, so it shows hlsWindow only when

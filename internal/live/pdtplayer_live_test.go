@@ -28,8 +28,12 @@ const pdtPlayerStepAt = 60
 // TestPlayersRideABackwardPDTStepOnTheSegmentTimeline is #1356: dash.js plays
 // a PDT channel's manifest.mpd, which #1343 made the SegmentTimeline document,
 // across a backward PDT step of two segments (TestABackwardPDTStepDropsOnlyTheOverlap's
-// origin), and neither stalls, freezes nor asks for a segment the node does not
-// have. On $Number$ dash.js addresses positions off its own wall clock, which
+// origin): it may rebuffer across the step, then plays clean and speeds back
+// to its delay with liveCatchup, and neither freezes nor asks for a segment
+// the node does not have. The rebuffering is the cost of the 2·d + T delay
+// (ADR-0015's 2026-10-31 amendment), which leaves less buffer than the step
+// stands the edge still for. On
+// $Number$ dash.js addresses positions off its own wall clock, which
 // on this anchor runs ahead of what the channel has closed by the origin's
 // lag, and further by the step.
 //

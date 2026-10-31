@@ -151,7 +151,7 @@ func TestALaggedPDTChannelsDocumentsAreDrawnFromWhatIsClosed(t *testing.T) {
 	origin, err := NewOrigin(OriginOptions{
 		Store: c.segments, Timeline: c.events, Clock: timing.NewScriptedClock(originEpoch),
 		Window:            func(api.ChannelID) time.Duration { return window },
-		PresentationDelay: func(api.ChannelID) time.Duration { return pdtCap },
+		PresentationDelay: func(api.ChannelID) time.Duration { return pdtDelay },
 	})
 	if err != nil {
 		t.Fatalf("NewOrigin: %v", err)

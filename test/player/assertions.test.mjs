@@ -26,6 +26,7 @@ import {
   evaluateDvrSeek,
   evaluateRecoveryAfterMutation,
   evaluatePDTStepRecovery,
+  CATCH_UP_DRIFT_SECONDS,
   evaluateStablePlayback,
   evaluateRungStable,
   classifyPageError,
@@ -352,23 +353,54 @@ test("evaluateRecoveryAfterMutation passes once currentTime resumes advancing", 
   assert.equal(outcome.verdict, "passed");
 });
 
-// pdt-step (#1356): the recovery evaluator would pass a player that rebuffered
-// and resumed, so a stall across the step is held separately.
-test("evaluatePDTStepRecovery fails a player that stalled across the step, and passes one that did not", () => {
-  const baseline = snap({ at: 0 });
-  const mutateSnapshot = snap({ currentTime: 40, at: 1000 });
-  const samples = (waiting) => [
-    snap({ currentTime: 44, at: 5000, waiting }),
-    snap({ currentTime: 48, at: 9000, waiting }),
-    snap({ currentTime: 55, at: 16000, waiting }),
-  ];
-  const args = { player: "dash", baseline, mutateSnapshot, freezeSeconds: 8, timeoutSeconds: 40 };
-  assert.equal(evaluateRecoveryAfterMutation({ ...args, samples: samples(1) }).verdict, "passed");
-  const stalled = evaluatePDTStepRecovery({ ...args, samples: samples(1) });
-  assert.equal(stalled.verdict, "measured-not-passed");
-  assert.match(stalled.reason, /stalled since the post-startup baseline/);
-  assert.deepEqual(stalled.evidence.atStep, { waiting: 0, stalled: 0, error: 0, fatalErrors: 0 });
-  assert.equal(evaluatePDTStepRecovery({ ...args, samples: samples(0) }).verdict, "passed");
+// pdt-step (#1356; ADR-0015's 2026-10-31 amendment): rebuffering across the
+// step is the accepted cost, however many `waiting` events it fires. The step
+// is at 1 s and currentTime 40; dash.js at its 5 s target unless a case says
+// otherwise.
+const pdtStep = { player: "dash", baseline: snap({ at: 0 }), mutateSnapshot: snap({ currentTime: 40, at: 1000 }), freezeSeconds: 8, timeoutSeconds: 40 };
+const onTarget = { liveLatency: 5, targetLatency: 5 };
+const afterStep = (rows, last = {}) =>
+  rows.map(([at, currentTime, waiting], i) => snap({ at, currentTime, waiting, ...onTarget, ...(i === rows.length - 1 ? last : {}) }));
+
+test("evaluatePDTStepRecovery passes a player that rebuffered across the step and then played a freeze window of media", () => {
+  assert.equal(evaluatePDTStepRecovery({ ...pdtStep, samples: afterStep([[3000, 42, 0], [6000, 44, 0], [16000, 55, 0]]) }).verdict, "passed");
+  // Two waiting events, the last at currentTime 44: 11 s of media by the end.
+  assert.equal(evaluatePDTStepRecovery({ ...pdtStep, samples: afterStep([[3000, 42, 1], [6000, 44, 2], [16000, 55, 2]]) }).verdict, "passed");
+});
+
+test("evaluatePDTStepRecovery counts clean play in media seconds from where the last stall began", () => {
+  // The last stall began at currentTime 50: 5 s of media by the end, pending inside the timeout...
+  const rows = [[3000, 42, 1], [6000, 44, 1], [12000, 50, 2], [16000, 55, 2]];
+  assert.equal(evaluatePDTStepRecovery({ ...pdtStep, samples: afterStep(rows) }).verdict, null);
+  // ...and failed past it.
+  const late = evaluatePDTStepRecovery({ ...pdtStep, timeoutSeconds: 15, samples: afterStep(rows) });
+  assert.equal(late.verdict, "measured-not-passed");
+  assert.match(late.reason, /still stalling 15s after the PDT step/);
+  // A stall between the step and the first sample begins at that sample (42), not at the step (40).
+  assert.equal(evaluatePDTStepRecovery({ ...pdtStep, samples: afterStep([[3000, 42, 1], [6000, 44, 1], [16000, 49.5, 1]]) }).verdict, null);
+  // A playhead that sat through the rebuffer has played nothing: 10 s on the clock, 2 s of media.
+  assert.equal(evaluatePDTStepRecovery({ ...pdtStep, samples: afterStep([[3000, 42, 1], [6000, 43, 2], [16000, 45, 2]]) }).verdict, null);
+});
+
+test("evaluatePDTStepRecovery fails a stall in the steady play before the step", () => {
+  const before = evaluatePDTStepRecovery({ ...pdtStep, mutateSnapshot: snap({ currentTime: 40, at: 1000, waiting: 1 }),
+    samples: afterStep([[3000, 42, 1], [6000, 44, 1], [16000, 55, 1]]) });
+  assert.equal(before.verdict, "measured-not-passed");
+  assert.match(before.reason, /before the PDT step/);
+});
+
+test("evaluatePDTStepRecovery holds dash.js behind its target to speeding up, and to reporting its latency", () => {
+  const rows = [[3000, 42, 1], [6000, 44, 2], [16000, 55, 2]];
+  const lagging = evaluatePDTStepRecovery({ ...pdtStep, samples: afterStep(rows, { liveLatency: 7, playbackRate: 1 }) });
+  assert.equal(lagging.verdict, "measured-not-passed");
+  assert.match(lagging.reason, /2\.0s behind its target delay and not speeding up/);
+  assert.equal(evaluatePDTStepRecovery({ ...pdtStep, samples: afterStep(rows, { liveLatency: 7, playbackRate: 1.04 }) }).verdict, "passed");
+  assert.equal(evaluatePDTStepRecovery({ ...pdtStep, samples: afterStep(rows, { liveLatency: 5 + CATCH_UP_DRIFT_SECONDS, playbackRate: 1 }) }).verdict, "passed");
+  const silent = evaluatePDTStepRecovery({ ...pdtStep, samples: afterStep(rows, { liveLatency: null, targetLatency: null }) });
+  assert.equal(silent.verdict, "measured-not-passed");
+  assert.match(silent.reason, /reported no live latency/);
+  // hls.js reports none and is held to the stall counters alone.
+  assert.equal(evaluatePDTStepRecovery({ ...pdtStep, player: "hls", samples: afterStep(rows, { liveLatency: undefined, targetLatency: undefined }) }).verdict, "passed");
 });
 
 // Regression: measured directly against real Chrome (kill-rendition on

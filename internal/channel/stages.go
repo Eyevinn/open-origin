@@ -233,8 +233,8 @@ func (s *Slates) Forget(id api.ChannelID) {
 }
 
 // Frontiers is the node's table of each hls-program-date-time channel's
-// Frontier, so the delivery origin states the delay the same clock's cap
-// bounds (api.ManifestInput.PresentationDelay, #1357). A channel built with no
+// Frontier, so the delivery origin states a delay from the playlists' T when
+// the channel's presentationDelay is unwritten (api.ManifestInput.PresentationDelay). A channel built with no
 // Frontier has no entry, and a nil table holds nothing.
 type Frontiers struct {
 	mu   sync.Mutex
@@ -260,8 +260,8 @@ func (t *Frontiers) set(id api.ChannelID, frontier *ingest.Frontier) {
 	t.held[id] = frontier
 }
 
-// PresentationDelay is the channel's Frontier.Cap, zero for a channel with
-// none.
+// PresentationDelay is the channel's Frontier.Target, zero for a channel
+// with none.
 func (t *Frontiers) PresentationDelay(id api.ChannelID) time.Duration {
 	if t == nil {
 		return 0
@@ -269,7 +269,7 @@ func (t *Frontiers) PresentationDelay(id api.ChannelID) time.Duration {
 	t.mu.Lock()
 	frontier := t.held[id]
 	t.mu.Unlock()
-	return frontier.Cap()
+	return frontier.Target()
 }
 
 // Forget drops a channel's entry, for a channel a reapply removed.

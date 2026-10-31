@@ -231,6 +231,7 @@ type healthCollector struct {
 	recurrences   *prometheus.Desc
 	dialRejected  *prometheus.Desc
 	fetchFailed   *prometheus.Desc
+	hedged        *prometheus.Desc
 	srtLatency    *prometheus.Desc
 	formatChanges *prometheus.Desc
 	adoptions     *prometheus.Desc
@@ -411,6 +412,11 @@ func newHealthCollector(health *Health) *healthCollector {
 			"fluxpackr_pull_fetch_failures_total",
 			"Requests an hls-pull input made that the origin did not serve, by input, by object and by reason (ADR-0015). It is not fluxpackr_ingest_refusals_total and the two must not be summed: that series counts what this node turned away, this one what the origin failed to serve, and the fix is on the origin's side. object is playlist, for a master or a media playlist, or segment, for a media segment or the EXT-X-MAP header it needs. reason is a closed set: http-5xx for a 5xx answer, http-4xx for any other answer that is not a success, timeout for a request not done within its bound — a segment still in time has its position's deadline alone (#1325); a playlist has the whole within the target duration (#1327), and a segment already past its deadline has its response headers within half the target duration and the whole within it — and connect for no answer at all — DNS, a refused or reset connection, TLS. A segment is retried every half target duration until its position's deadline, so one segment the origin never serves moves it by one or more; one whose deadline passed before its first request is requested once and moves it by at most one (#1286). It counts every failed request but one: a segment lying wholly on media its track already offered, a backward PDT step's overlap, given up at its deadline is not counted for the attempt that gives it up, since its units would have been dropped as overlap anyway; its earlier failed attempts are (#1361). Absent until the input's first failed request.",
 			[]string{"channel", "input", "object", "reason"}, nil,
+		),
+		hedged: prometheus.NewDesc(
+			"fluxpackr_pull_hedges_total",
+			"Requests an hls-pull input sent again on a new connection because the first had no response headers after half the target duration, by input, by object and by outcome, which of the two answered (ADR-0015). The first request keeps its own bound and the first of the two to succeed is used. object is playlist or segment; outcome is fresh (the new connection's), shared (the first, late) or neither (both failed, and the first one's failure is on fluxpackr_pull_fetch_failures_total). fresh climbing is requests hung on the shared connection that a new one served; neither climbing is the origin or the object, which a new connection does not help.",
+			[]string{"channel", "input", "object", "outcome"}, nil,
 		),
 		dialRejected: prometheus.NewDesc(
 			"fluxpackr_ingest_dial_rejections_total",
@@ -664,6 +670,12 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 			for failure, count := range failures {
 				out <- prometheus.MustNewConstMetric(c.fetchFailed, prometheus.CounterValue,
 					float64(count), name, input, failure.object, failure.reason)
+			}
+		}
+		for input, hedges := range channel.hedges {
+			for outcome, count := range hedges {
+				out <- prometheus.MustNewConstMetric(c.hedged, prometheus.CounterValue,
+					float64(count), name, input, outcome.object, outcome.outcome)
 			}
 		}
 		for input, latency := range channel.srtLatency {

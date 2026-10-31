@@ -47,8 +47,8 @@ const (
 
 	// ReconcileUpdate is a channel whose ChannelConfig changed only in fields it
 	// re-reads from the live snapshot (config.LiveFields). The goroutine is not
-	// touched: window and hlsWindow are already in effect, because the origin
-	// resolves both per request, and the store's janitor and the thumbnail
+	// touched: window, hlsWindow and presentationDelay are already in effect,
+	// because the origin resolves them per request, and the store's janitor and the thumbnail
 	// stage resolve window per sweep and per jump, and periodPolicy takes effect from the next Interval the writer
 	// opens. The only thing left to do is record the new hash so /api/streams stops
 	// reporting the old one.

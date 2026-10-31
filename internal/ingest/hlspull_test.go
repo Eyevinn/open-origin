@@ -296,6 +296,197 @@ func TestAFailedRequestIsCountedUnderTheClassOfItsFailure(t *testing.T) {
 	}
 }
 
+// TestAFailedRequestNamesWhereItStoppedAndOnWhichConnection: the detail a fetch
+// failure logs says whether the request never got a connection, waited for
+// headers or was reading the body, and the remote and local address of the
+// connection it used, so that failures meeting on one local address are
+// one connection's and ones meeting on a remote address are one edge's.
+func TestAFailedRequestNamesWhereItStoppedAndOnWhichConnection(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/headers":
+			<-release
+		case "/body":
+			w.Header().Set("Content-Length", "10")
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			<-release
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	p, err := newPuller(Address{Transport: TransportHLSPull, URL: server.URL + "/master.m3u8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close()
+	remote := strings.TrimPrefix(server.URL, "http://")
+	for _, c := range []struct{ path, stage, conn string }{
+		{"/headers", "awaiting headers", "connection new"},
+		{"/body", "reading the body", "connection new"},
+	} {
+		at, _ := url.Parse(server.URL + c.path)
+		_, err := p.get(t.Context(), at, FetchedSegment, 0, time.Now().Add(200*time.Millisecond), RefusedFragmentTooLarge)
+		var failed *errFetchFailed
+		if !errors.As(err, &failed) {
+			t.Fatalf("%s: got %v, want a fetch failure", c.path, err)
+		}
+		for _, want := range []string{"(" + c.stage + ")", "via " + remote + " from 127.0.0.1:", c.conn} {
+			if !strings.Contains(failed.detail, want) {
+				t.Errorf("%s: detail %q lacks %q", c.path, failed.detail, want)
+			}
+		}
+	}
+
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	at, _ := url.Parse(closed.URL + "/0.m4s")
+	gone, err := newPuller(Address{Transport: TransportHLSPull, URL: closed.URL + "/master.m3u8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = gone.get(t.Context(), at, FetchedSegment, time.Second, time.Now().Add(time.Second), RefusedFragmentTooLarge)
+	var failed *errFetchFailed
+	if !errors.As(err, &failed) || !strings.Contains(failed.detail, "(no connection yet)") {
+		t.Errorf("a closed server: got %v, want a failure before any connection", err)
+	}
+}
+
+// TestARequestWithNoHeadersAfterHalfTIsSentAgainOnANewConnection: a request
+// hung on its headers on the shared connection is sent again on a new one,
+// which answers it, even past a redirect; one answered in time is sent once;
+// one the origin answers late with a failure fails at once, as unhedged; and
+// when both hang, the shared one's failure is the one returned.
+func TestARequestWithNoHeadersAfterHalfTIsSentAgainOnANewConnection(t *testing.T) {
+	release := make(chan struct{})
+	var mu sync.Mutex
+	seen := map[string][]string{} // path → the remote address of each request
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen[r.URL.Path] = append(seen[r.URL.Path], r.RemoteAddr)
+		first := len(seen[r.URL.Path]) == 1
+		mu.Unlock()
+		switch {
+		case r.URL.Path == "/moved":
+			http.Redirect(w, r, "/hop", http.StatusFound)
+			return
+		case r.URL.Path == "/refused" && first:
+			time.Sleep(150 * time.Millisecond)
+			http.NotFound(w, r)
+			return
+		case r.URL.Path == "/refused":
+			<-r.Context().Done()
+			return
+		}
+		if r.URL.Path == "/both" || ((r.URL.Path == "/first" || r.URL.Path == "/hop") && first) {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		_, _ = io.WriteString(w, r.URL.Path)
+	}))
+	// HTTP/2, as the origin speaks it: on the shared client every request
+	// would ride the one connection.
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	defer close(release)
+	p, err := newPuller(Address{Transport: TransportHLSPull, URL: server.URL + "/master.m3u8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close()
+	// The test server's client transport, which trusts its certificate and
+	// speaks HTTP/2 to it, keeping each of the puller's own settings.
+	shared := server.Client().Transport.(*http.Transport).Clone()
+	fresh := shared.Clone()
+	fresh.DisableKeepAlives = p.fresh.Transport.(*http.Transport).DisableKeepAlives
+	p.transport, p.client.Transport, p.fresh.Transport = shared, shared, fresh
+
+	// T/2 on a scripted clock: run steps it once hedged has asked for its
+	// cadence and the first request has reached the origin at path, unless no
+	// path is given and the request answers first.
+	const half = time.Hour // never reached on the wall clock inside a deadline
+	clock := timing.NewScriptedClock(time.Date(2026, 10, 30, 20, 0, 0, 0, time.UTC))
+	arrived := func(path string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(seen[path]) > 0
+	}
+	run := func(at *url.URL, deadline time.Duration, path string) ([]byte, hedge, error) {
+		type result struct {
+			body []byte
+			h    hedge
+			err  error
+		}
+		done := make(chan result, 1)
+		go func() {
+			body, h, err := p.hedged(t.Context(), request{target: at, object: FetchedSegment,
+				deadline: time.Now().Add(deadline), tooLarge: RefusedFragmentTooLarge}, half, clock)
+			done <- result{body, h, err}
+		}()
+		if path != "" {
+			for until := time.Now().Add(deadline); clock.Tickers() == 0 || !arrived(path); time.Sleep(time.Millisecond) {
+				if time.Now().After(until) {
+					t.Errorf("%s: no hedge cadence on the scripted clock by the deadline", path)
+					break
+				}
+			}
+			clock.Advance(half)
+		}
+		r := <-done
+		return r.body, r.h, r.err
+	}
+
+	for _, c := range []struct {
+		path, won string
+		requests  int
+	}{
+		{"/first", HedgeFresh, 2},
+		{"/answered", "", 1},
+		{"/hop", HedgeFresh, 2}, // reached through /moved: the redirect is not the answer
+	} {
+		at, _ := url.Parse(server.URL + c.path)
+		if c.path == "/hop" {
+			at, _ = url.Parse(server.URL + "/moved")
+		}
+		body, h, err := run(at, 2*time.Second, map[bool]string{true: c.path}[c.won != ""])
+		mu.Lock()
+		addresses := seen[c.path]
+		mu.Unlock()
+		if err != nil || string(body) != c.path || h.won != c.won || h.sent != (c.won != "") || len(addresses) != c.requests {
+			t.Errorf("%s: got %q, %+v, %v after %d requests, want %q answered by %q after %d", c.path, body, h, err,
+				len(addresses), c.path, c.won, c.requests)
+		}
+		if c.requests == 2 && len(addresses) == 2 && addresses[0] == addresses[1] {
+			t.Errorf("%s: the hedge was sent on the hung request's connection %s", c.path, addresses[0])
+		}
+	}
+
+	at, _ := url.Parse(server.URL + "/refused")
+	began := time.Now()
+	_, h, err := run(at, 2*time.Second, "/refused")
+	var answered *errFetchFailed
+	if !errors.As(err, &answered) || answered.reason != FetchHTTP4xx || h.won != HedgeNeither || time.Since(began) > time.Second {
+		t.Errorf("answered late with a 404: got %v, %+v after %v, want the 404 at once", err, h, time.Since(began))
+	}
+
+	at, _ = url.Parse(server.URL + "/both")
+	_, h, err = run(at, 300*time.Millisecond, "/both")
+	var failed *errFetchFailed
+	if !errors.As(err, &failed) || failed.reason != FetchTimeout || h.won != HedgeNeither {
+		t.Errorf("both hung: got %v, %+v, want the shared request's timeout and neither answering", err, h)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if first, both := seen["/first"], seen["/both"]; len(first) == 2 && len(both) == 2 && first[1] == both[1] {
+		t.Errorf("a hedge was sent on an earlier hedge's connection %s", first[1])
+	}
+}
+
 // TestTheCapSelectsTracksAndEveryDeclaredTrackBindsToOneRendition: the
 // selection (ADR-0015), and the first read's two binding refusals.
 func TestTheCapSelectsTracksAndEveryDeclaredTrackBindsToOneRendition(t *testing.T) {

@@ -52,7 +52,6 @@ func renderTimeline(in api.ManifestInput) ([]byte, string, error) {
 
 	spans := periods(in, lock, now)
 	document := newDocument(in, fmt.Sprintf("cfg-%d-timeline", lock.ConfigID), now, spans)
-	delayPastTheCap(document, in)
 	coverThePresentationDelay(document, timing.SegmentDuration(spans[0].Grid))
 	refreshTwiceASegment(document, timing.SegmentDuration(in.Grid))
 	document.Periods, err = listedPeriods(in, lock, spans, now)
@@ -65,26 +64,6 @@ func renderTimeline(in api.ManifestInput) ([]byte, string, error) {
 		return nil, "", fmt.Errorf("dash: encoding the timeline MPD for configuration %d: %w", lock.ConfigID, err)
 	}
 	return []byte(body), contentType, nil
-}
-
-// delayPastTheCap adds api.ManifestInput.PresentationDelay to the 2·d
-// @suggestedPresentationDelay: on an hls-program-date-time channel, the cap its
-// origin-edge clock may run behind the wall clock, so SPD = 2·d + cap (the
-// user's 2026-10-26 decision on #1357).
-//
-// dash.js keeps its latency target on the wall clock, while this document lists
-// only what is closed, which on that anchor runs behind the wall clock by the
-// lag. At 2·d it was left 1.4 to 3.9 s of buffer (#1356's lane), and a backward
-// step of 2·d stands the edge still for longer than that, so it stalled. The
-// delay is a fixed bound from the origin's T, never the lag itself (the
-// 2026-10-25 ruling). coverThePresentationDelay keeps @timeShiftBufferDepth at
-// least this deep, which in steady state it already is: the depth is the window
-// plus the lag, and the cap is at most window − 2·d.
-func delayPastTheCap(document *mpd.MPD, in api.ManifestInput) {
-	if in.PresentationDelay > 0 {
-		delay := time.Duration(*document.SuggestedPresentationDelay) + in.PresentationDelay
-		document.SuggestedPresentationDelay = mpd.Ptr(mpd.Duration(delay))
-	}
 }
 
 // coverThePresentationDelay raises @timeShiftBufferDepth to

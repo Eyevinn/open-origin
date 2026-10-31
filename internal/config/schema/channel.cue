@@ -153,6 +153,18 @@ import "time"
 	// + 2)·d, and above window.
 	hlsWindow?: #Duration
 
+	// presentationDelay is the @suggestedPresentationDelay of the channel's DASH
+	// documents: how far behind the live edge a player is told to sit. Unset, it
+	// is derived: 2·d, plus the playlists' target duration T on an
+	// hls-program-date-time channel (10.4 s on SVT's 3.2 s segments under a 4 s
+	// T; ADR-0015's 2026-10-31 amendment). Like window, a reload applies it to
+	// the next manifest without a restart, but a player fixes its delay when it
+	// loads, so only a player that loads after the edit sits at the new one. It
+	// is refused below 2·d, where a $Number$ client would ask for positions not
+	// yet closed, and above window less one segmentDuration, since a $Number$
+	// document's timeShiftBufferDepth is window cut down to whole segments.
+	presentationDelay?: #Duration
+
 	// thumbnails opts the channel into PKG-12's tiled-JPEG image track (ADR-0010):
 	// thumbnails decoded from the channel's video IDRs and published beside its
 	// renditions for scrub-bar preview. It is off by default because the decode is
@@ -247,7 +259,7 @@ import "time"
 	// who wants to look at the failed leg before trusting it again wants. No
 	// endpoint or field moves a running channel back: a DELETE then PUT of the
 	// channel, an edit to any of its fields but the live ones (window, hlsWindow,
-	// periodPolicy, schedule), or a node restart builds
+	// presentationDelay, periodPolicy, schedule), or a node restart builds
 	// the group again on the active. "preferred" returns to the active as soon
 	// as it has been healthy for the filler hysteresis window.
 	//

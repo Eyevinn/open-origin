@@ -170,7 +170,7 @@ and is logged as such (`internal/output/listeners.go:22`).
    `internal/hub/reconcile.go`). Every channel the generation removes or rebuilds is drained at
    once, before any channel is built, inside the one drain deadline
    (`internal/hub/reconcile.go:548-562` `stopChannels`; #493). A channel whose edit touches only
-   `window`, `hlsWindow`, `periodPolicy` or `schedule` is updated in place rather than restarted, a
+   `window`, `hlsWindow`, `presentationDelay`, `periodPolicy` or `schedule` is updated in place rather than restarted, a
    `periodPolicy` edit taking effect from the next Interval and a `schedule` edit at the channel's
    next poll (`internal/config/channel.go:706` `LiveFields`; #1018, #1063, #1423). The reconcile does not inherit
    the request's cancellation, so a client that goes away does not cut the drains short

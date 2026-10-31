@@ -2,11 +2,13 @@
 
 **Status:** accepted — adds ING-15; amends ADR-0002 (its 2026-10-21 addendum adds
 `hls-program-date-time` to the anchor hierarchy); refines ING-11, ING-12, MEDIA-2, GEN-4, GEN-7,
-MON-11; shares ING-14's decode path; amended 2026-10-23 (#1314: the PDT anchor is stateless per
+MON-11; shares ING-14's decode path; amended 2026-10-22 (#1285: an hls-pull input's silence
+threshold is d/2 + 2·k·d), 2026-10-23 (#1314: the PDT anchor is stateless per
 segment), 2026-10-24 (#1342: positions are judged on the origin's live edge, which moves PKG-5's
 backstop on this anchor and adds ADR-0002's 2026-10-24 addendum), 2026-10-25 (#1343: the renderers
 list what is closed, and DASH `manifest.mpd` is the SegmentTimeline document on this anchor) and
-2026-10-26 (#1357: that document's delay is 2·d plus the cap)
+2026-10-26 (#1357: that document's delay is 2·d plus the cap) and 2026-10-31 (that delay is
+2·d + T instead)
 
 Every input the node had was pushed to it: UDP, RTP, SRT, Enhanced RTMP and CMAF-Ingest. An HLS or
 CMAF origin, the most common shape a broadcaster publishes, could reach the node only through an
@@ -199,6 +201,14 @@ refuse nearly all of them.
   alone (user, 2026-10-23, #1327; the bridge's bound). A dead origin's second attempt comes at
   T + T/2, 6 s on SVT, not T/2 + T/2, and idle detection, checked before each load, lands up to
   T/2 later.
+- **A request with no headers after T/2 is hedged** (user, 2026-10-30, after the hls-pull
+  pre-trials): an in-time segment's or a playlist's request is sent again on a new connection beside
+  the first, which keeps the bound above; the first to succeed is used, the other cancelled, and
+  `fluxpackr_pull_hedges_total{object,outcome}` and an info line name which answered. A failure the
+  origin answered on the first request stands at once.
+  In 4h53m without it, every logged failure was one request waiting for headers on the shared, reused
+  HTTP/2 connection while the other tracks on it were served: 7 segments given up, 6 filler events.
+  The 5 h run with it had 24 hedges, 7 answered on the new connection, and no outage.
 - **The 2·d grace from a segment's end extends to `hls-pull`** (user, 2026-10-21, from #1266). Its
   units carry their duration, from the sample table and checked against `EXTINF`, so a position
   completes on its own last sample and a whole-segment fragment has 2·d past its end: 6.4 s on SVT.
@@ -506,7 +516,8 @@ whole positions (2026-10-24), and chose this (2026-10-25):
   wall clock, and no document can bound that by what is closed. So on this anchor `manifest.mpd` is
   the SegmentTimeline document `timeline.mpd` serves, which lists only what is closed. Every other
   anchor keeps `$Number$`.
-- **Its delay is 2·d plus the cap** (the user, 2026-10-26, #1357). dash.js on this document asked for
+- **Its delay is 2·d plus the cap** (the user, 2026-10-26, #1357; superseded by the 2026-10-31
+  amendment below, which makes it 2·d + T). dash.js on this document asked for
   nothing past the last S element, but it keeps its latency on the wall clock, so at 2·d it held
   1.4 to 3.9 s of buffer and stalled across a 2·d backward step (#1356's lane). The document's
   `@suggestedPresentationDelay` is 2·d + cap, the cap being the Frontier's min(3·T, window − 2·d) at
@@ -524,3 +535,45 @@ whole positions (2026-10-24), and chose this (2026-10-25):
 - **Not changed.** `api.TimingLockAt` and `@publishTime` still take the view instant. Neither is an
   edge. A reconfiguration on a lagged channel opens its Configuration when its media arrives, so the
   positions it retires were closed before it opened. That is reasoned, not tested.
+
+## Amendment (2026-10-31): the SegmentTimeline document's delay is 2·d + T (first T/2)
+
+The user wants an hls-pull channel's DASH latency near the push anchors', whose delay is 2·d. The
+cap that #1357 added was sized for backward PDT steps. A 5 h probe of SVT's playlists on air
+(2026-10-31, 04:20Z–09:20Z, 5,625 segments) saw none, forward or backward, and no hole. What a player
+waits on is the origin's listing lag: after a segment's end SVT listed it within 2.3 s at p50, 2.7 s
+at p90 and 3.3 s at p99, with a tail of episodes up to 16.5 s.
+
+- **The delay is 2·d + T/2** (the user, 2026-10-31). 2·d is the push anchors' delay. T/2 is what
+  pulling adds to it: after an unchanged load the follower reloads at T/2, so a node may see a listed
+  segment up to T/2 later. On SVT (d 3.2 s, T 4 s) it is 8.4 s, down from 18.4 s, and leaves 4.9 s
+  after a segment's end for listing and fetch. `api.ManifestInput.PresentationDelay` now carries T/2,
+  read from `ingest.Frontier.HalfTarget`, the largest listed T halved. It is still a bound from T
+  that never follows the lag. Before the first listing it is zero, as before.
+- **What it costs.** A listing later than that margin, or a backward step that stands the edge
+  still for longer, stalls a dash.js player once. On the probe's tail a player at this delay would
+  have stalled about five times an hour. dash.js 4.7.4 returns to its delay after a stall only with
+  `liveCatchup` on, which it turns on by itself only for a low-latency stream
+  (`availabilityTimeComplete=false`). Without it each stall adds to the player's delay for good.
+  This document makes no low-latency claim and carries no `ServiceDescription` (the user, 2026-10-31).
+  The repository's two dash.js pages, the field-trial portal and the player lane, turn
+  `liveCatchup` on at 0.95–1.05× (the user, 2026-10-31). dash.js's default 0.5–1.5× sped a push
+  channel's player to 1.26× and ran its d of buffer dry. A player elsewhere needs the same setting.
+  The player lane on a backward step of 2·d now lets dash.js rebuffer across the step, and then
+  holds it to a whole freeze window of clean play and to speeding up, where #1357 held it to no
+  stall at all. One episode there fired `waiting` twice while the edge stood still.
+- **HLS is unchanged.** Its players hold back three target durations from the newest listed segment,
+  which RFC 8216bis sets as the least `HOLD-BACK` may be. hls.js keeps its defaults.
+- **Later the same day: 2·d + T** (the user, 2026-10-31). The 24 h trial at 7070b0e7 served 8.4 s,
+  and its portal's dash.js stalled 10 times in its first 3 minutes, for 0.02 to 0.41 s each, while the
+  node counted no fetch failure. The user raised the delay to 2·d + T: 10.4 s on SVT, 6.2 s after a
+  segment's end. `ingest.Frontier.HalfTarget` became `Target`, the largest listed T. The rest of this
+  amendment stands, with T in place of T/2.
+- **An operator can set it per channel** (the user, 2026-10-31). A channel's `presentationDelay`, when
+  written, is the whole `@suggestedPresentationDelay` of both of its DASH documents, on every anchor,
+  in place of the derived 2·d (+ T on this anchor). It is a live field like `hlsWindow`: a reload
+  reaches the next manifest with no restart, and a player picks it up when it next loads. The loader
+  refuses it below 2·d and above `window` less one segment, since a `$Number$` document's
+  `@timeShiftBufferDepth` is the window cut down to whole segments and is never raised to the delay
+  (#39). `api.ManifestInput.PresentationDelay` now carries it, less
+  2·d, to the `$Number$` document too, so a push channel's delay is no longer 2·d unconditionally.

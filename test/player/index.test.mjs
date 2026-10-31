@@ -58,3 +58,11 @@ test("100 % bars and no picture are not the slate", () => {
   assert.equal(isSlate(full), false);
   assert.equal(isSlate(null), false);
 });
+
+// dash.js's liveCatchup runs only in low-latency mode unless the page turns it on (the
+// user, 2026-10-31): without it a stall adds to the player's delay for good. At
+// 0.95–1.05×, since its default ±0.5 drained a push channel's buffer and stalled it.
+test("the dash.js player turns liveCatchup on, gently", () => {
+  const settings = lift(/^ {2}player\.updateSettings\(\{ streaming: .*\);$/m);
+  assert.match(settings, /liveCatchup: \{ enabled: true, playbackRate: \{ min: -0\.05, max: 0\.05 \} \}/);
+});

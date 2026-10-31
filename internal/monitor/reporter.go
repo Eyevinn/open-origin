@@ -374,6 +374,11 @@ type Reporter interface {
 	// vocabularies (MON-12).
 	FetchFailed(input, object, reason string)
 
+	// Hedged reports one hls-pull request with no headers after T/2 that was
+	// sent again on a new connection (ADR-0015). object and answered are
+	// internal/ingest's closed vocabularies (MON-12).
+	Hedged(input, object, outcome string)
+
 	// SRTLatency reports the TSBPD delay one SRT input's connection negotiated,
 	// once per connection (#272). It is the larger of the two ends' values, so
 	// it can differ from what this node configured.
@@ -608,6 +613,10 @@ type channelHealth struct {
 	// input's first failed request (FetchFailed, #1248).
 	fetchFailures map[string]map[fetchFailure]int64
 
+	// hedges is per input, then per object and outcome, absent until the input's
+	// first hedged request (Hedged).
+	hedges map[string]map[hedgeOutcome]int64
+
 	// A format change is detected by one input's demux session on one track.
 	// Keeping that scope identifies which independently encoded ladder leg moved.
 	formatChanges map[api.TrackID]int64
@@ -726,6 +735,7 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 			ingestRate:     map[string]InputRate{},
 			dialRejections: map[string]map[string]int64{},
 			fetchFailures:  map[string]map[fetchFailure]int64{},
+			hedges:         map[string]map[hedgeOutcome]int64{},
 			srtLatency:     map[string]time.Duration{},
 			reordered:      map[string]int64{},
 			dtsRecurrences: map[string]map[api.TrackID]int64{},
@@ -813,6 +823,7 @@ func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string, t
 		retain(c.ingestRate, inputs)
 		retain(c.dialRejections, inputs)
 		retain(c.fetchFailures, inputs)
+		retain(c.hedges, inputs)
 		retain(c.srtLatency, inputs)
 		retain(c.dtsRecurrences, inputs)
 		for _, byTrack := range c.dtsRecurrences {
@@ -1122,6 +1133,19 @@ func (r channelReporter) FetchFailed(input, object, reason string) {
 			c.fetchFailures[input] = map[fetchFailure]int64{}
 		}
 		c.fetchFailures[input][fetchFailure{object, reason}]++
+	})
+}
+
+// hedgeOutcome is one series of fluxpackr_pull_hedges_total under its input:
+// the object and which request answered.
+type hedgeOutcome struct{ object, outcome string }
+
+func (r channelReporter) Hedged(input, object, outcome string) {
+	r.edit(func(c *channelHealth) {
+		if c.hedges[input] == nil {
+			c.hedges[input] = map[hedgeOutcome]int64{}
+		}
+		c.hedges[input][hedgeOutcome{object, outcome}]++
 	})
 }
 

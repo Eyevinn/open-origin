@@ -205,6 +205,24 @@ func TestAWrittenSegmentDurationOrLossTimeoutIsBoundedAtLoadOnTheProgramDateTime
 	}
 }
 
+// TestAPresentationDelayIsBoundedOnTheDTheFirstReadWrites: on an unresolved d
+// the 2·d floor cannot be judged at load, so a written presentationDelay loads;
+// the first read's layer writes d, and the same load then refuses it, which
+// refuses the read (firstReads.keep) and keeps the channel waiting.
+func TestAPresentationDelayIsBoundedOnTheDTheFirstReadWrites(t *testing.T) {
+	edit := FromBytes("edit.cue", []byte(`channels: news: presentationDelay: "5s"`))
+	if _, err := Load(FromBytes("config.cue", []byte(pullChannel)), edit); err != nil {
+		t.Fatalf("a presentationDelay on an unresolved d was refused at load: %v", err)
+	}
+	read := FromFields("first read", map[string]any{
+		"channels": map[string]any{"news": map[string]any{"segmentDuration": "3.2s"}},
+	})
+	got := refusals(t, FromBytes("config.cue", []byte(pullChannel)), edit, read)
+	if !strings.Contains(got["channels.news.presentationDelay"], "must be at least 6.4s") {
+		t.Errorf("5s on the 3.2s the first read wrote was not refused: %v", got)
+	}
+}
+
 // TestTheFirstReadDerivesWhatTheSchemaDerivesFromD: the schema's half of
 // criterion 3. A template is not a channel, so nothing refuses its transport,
 // and it shows what decodes: no d, no lossTimeout default and no thumbnail

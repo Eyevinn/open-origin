@@ -84,6 +84,11 @@ type ChannelConfig struct {
 	// or zero for the default EffectiveHLSWindow derives (#1018).
 	HLSWindow Duration `json:"hlsWindow,omitempty"`
 
+	// PresentationDelay is the DASH documents' @suggestedPresentationDelay, or
+	// zero for the derived one: 2·d, plus the playlists' T on an
+	// hls-program-date-time channel (ADR-0015's 2026-10-31 amendment).
+	PresentationDelay Duration `json:"presentationDelay,omitempty"`
+
 	// Thumbnails opts the channel into PKG-12's tiled-JPEG image track
 	// (ADR-0010). False is the default and the ordinary case.
 	Thumbnails bool `json:"thumbnails"`
@@ -652,14 +657,14 @@ func (c ChannelConfig) Hash() string {
 // is the update case: nothing is torn down, and the channel's own record picks
 // up the new snapshot.
 //
-// LiveFields is the whole difference and it is four fields today — window,
-// hlsWindow, periodPolicy and schedule. A field belongs there only if every consumer
+// LiveFields is the whole difference and it is five fields today — window,
+// hlsWindow, presentationDelay, periodPolicy and schedule. A field belongs there only if every consumer
 // resolves it from config.Store per use; window qualifies because all of its
 // consumers do (internal/output's channelWindow per request, internal/store's
 // Retention per sweep, the thumbnail stage's floor on each jump) and it is the
 // knob Phase 5 exists to make turnable,
-// hlsWindow because its one consumer, internal/output's HLS window lookup, does
-// too, periodPolicy because its one consumer, the writer, reads it as each
+// hlsWindow and presentationDelay because their one consumer each, internal/output's
+// HLS window and DASH delay lookups, does too, periodPolicy because its one consumer, the writer, reads it as each
 // Interval opens, and schedule because the channel's poll loop reads it at each
 // poll and /api/streams per request (internal/schedule's Followed; the
 // user's decision on #1423 that an EPG edit interrupts no media).
@@ -703,7 +708,9 @@ func (c ChannelConfig) EffectiveHLSWindow() time.Duration {
 // live snapshot, in the JSON spelling an operator sees. It is exported so the
 // test that pins RestartHash against Hash can state the difference as data
 // rather than as a second copy of the list.
-func LiveFields() []string { return []string{"window", "hlsWindow", "periodPolicy", "schedule"} }
+func LiveFields() []string {
+	return []string{"window", "hlsWindow", "presentationDelay", "periodPolicy", "schedule"}
+}
 
 func (c ChannelConfig) hash(includeLive bool) string {
 	if c.SegmentDurationUnresolved() {
@@ -735,6 +742,9 @@ func (c ChannelConfig) hash(includeLive bool) string {
 		// not write it keeps the hash it had before the field existed.
 		if c.HLSWindow != 0 {
 			_, _ = fmt.Fprintf(digest, "hlsWindow=%s\n", c.HLSWindow)
+		}
+		if c.PresentationDelay != 0 {
+			_, _ = fmt.Fprintf(digest, "presentationDelay=%s\n", c.PresentationDelay)
 		}
 		// The same, for a value other than the default.
 		if c.PeriodPolicy != "" && c.PeriodPolicy != api.PeriodPerConfiguration {

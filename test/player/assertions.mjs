@@ -958,26 +958,74 @@ export function evaluateRecoveryAfterMutation({
 //
 // evaluatePDTStepRecovery is evaluateRecoveryAfterMutation with the stall
 // counters held as well. A backward PDT step stands the channel's live edge
-// still for the step's length (ADR-0015), and the question is whether a player
-// on the channel's SegmentTimeline rides that out without rebuffering. A freeze
-// is the recovery evaluator's to see; a `waiting` or `stalled` event since the
-// post-startup baseline, in the steady play before the step or across it, is a
-// stall the player showed, however soon it resumed, so it fails the attempt,
-// as forced-switch's unchanged counters do. The counters at the step say which.
-export function evaluatePDTStepRecovery({ baseline, mutateSnapshot, ...args }) {
+// still for the step's length (ADR-0015). A PDT channel's delay is 2·d + T
+// (ADR-0015's 2026-10-31 amendment), which leaves less buffer than a step of
+// 2·d stands still for, so a player may rebuffer on the way through it: the
+// user accepted that cost on 2026-10-31. One episode can fire `waiting` more
+// than once while the edge stands still (#1356's lane, 3cdf0f97: twice, 3.5 s
+// apart), so the episode is not counted. What fails the attempt is a stall in
+// the steady play before the step, a player that has not played a whole freeze
+// window of media since its last stall began by the end, and a dash.js player
+// that reports no live latency or is left behind its target delay without
+// playing faster, which is its liveCatchup not working.
+//
+// Play is media seconds (currentTime), so the rebuffer itself never counts as
+// clean. "Behind" is more than CATCH_UP_DRIFT_SECONDS behind: dash.js speeds up
+// at about 0.02 s of drift at 0.95–1.05×, so half a second is past its own
+// threshold and clear of sampling noise. hls.js reports no latency and is held
+// to the stall counters alone.
+export const CATCH_UP_DRIFT_SECONDS = 0.5;
+
+export function evaluatePDTStepRecovery({ player, baseline, mutateSnapshot, samples, freezeSeconds = 8, timeoutSeconds = 40, ...args }) {
   return evaluateRecoveryAfterMutation({
+    player,
     baseline,
     mutateSnapshot,
+    samples,
+    freezeSeconds,
+    timeoutSeconds,
     ...args,
-    validateRecovery: ({ last }) =>
-      newStallSinceBaseline(baseline, last)
-        ? {
-            verdict: "measured-not-passed",
-            status: "failed",
-            reason: "the player stalled since the post-startup baseline (before or across the PDT step): its waiting/stalled counters moved",
-            evidence: { baseline: stallCounters(baseline), atStep: stallCounters(mutateSnapshot), last: stallCounters(last) },
-          }
-        : null,
+    validateRecovery: ({ last, elapsedTotal }) => {
+      const evidence = {
+        baseline: stallCounters(baseline),
+        atStep: stallCounters(mutateSnapshot),
+        last: stallCounters(last),
+        liveLatency: last.liveLatency,
+        targetLatency: last.targetLatency,
+        playbackRate: last.playbackRate,
+      };
+      const failed = (reason) => ({ verdict: "measured-not-passed", status: "failed", reason, evidence });
+      if (newStallSinceBaseline(baseline, mutateSnapshot)) {
+        return failed("the player stalled in the steady play before the PDT step: its waiting/stalled counters moved");
+      }
+      // The first observation with the last one's counters: where the last
+      // stall began, or the step if there was none since it.
+      const seen = [mutateSnapshot, ...samples];
+      let lastStall = mutateSnapshot;
+      for (let i = seen.length - 1; i >= 0; i--) {
+        if (newStallSinceBaseline(seen[i], last)) {
+          lastStall = seen[i + 1];
+          break;
+        }
+      }
+      const played = advancedSeconds(lastStall, last);
+      if (played < freezeSeconds) {
+        if (elapsedTotal < timeoutSeconds) {
+          return { verdict: null, status: "pending", reason: `${played.toFixed(1)}s of media played since the last stall, short of ${freezeSeconds}s` };
+        }
+        return failed(`the player was still stalling ${timeoutSeconds}s after the PDT step: ${played.toFixed(1)}s of media played since its last stall, short of ${freezeSeconds}s`);
+      }
+      if (player === "dash") {
+        if (!Number.isFinite(last.liveLatency) || !Number.isFinite(last.targetLatency)) {
+          return failed("dash.js reported no live latency or target, so its liveCatchup cannot be judged");
+        }
+        const drift = last.liveLatency - last.targetLatency;
+        if (drift > CATCH_UP_DRIFT_SECONDS && !(last.playbackRate > 1)) {
+          return failed(`the player is ${drift.toFixed(1)}s behind its target delay and not speeding up: playbackRate ${last.playbackRate}`);
+        }
+      }
+      return null;
+    },
   });
 }
 

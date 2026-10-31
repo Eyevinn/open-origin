@@ -13,14 +13,14 @@ import (
 )
 
 // An hls-program-date-time channel's manifest.mpd is a SegmentTimeline document
-// whose suggestedPresentationDelay is 2·d plus its Frontier's cap (ADR-0015, the
-// 2026-10-25 amendment; the user's decision of 2026-10-26 on #1357). The cap
-// reaches the origin through two lines of serve: the table the channel's stage
-// records its Frontier in (channel.Options.Frontiers), and the lookup the origin
-// reads it from (output.OriginOptions.PresentationDelay). The player lane is
-// opt-in and never reads the delay, so with either line gone the delay falls back
-// to 2·d and dash.js stalls across a backward step again (#1356) with every gate
-// green. This test runs serve itself, and so asserts neither literal.
+// whose suggestedPresentationDelay is 2·d plus its playlists' T (ADR-0015's
+// 2026-10-31 amendment, the user's decision, replacing #1357's 2·d plus the
+// cap). The T reaches the origin through two lines of serve: the
+// table the channel's stage records its Frontier in (channel.Options.Frontiers),
+// and the lookup the origin reads it from (output.OriginOptions.PresentationDelay).
+// The player lane is opt-in and never reads the delay, so with either line gone
+// the delay falls back to 2·d, which leaves no room for the origin's listing lag,
+// with every gate green. This test runs serve itself, and so asserts neither literal.
 
 // pdtOrigin lists one rendition of 2 s segments, the newest of which ended just
 // now, so that the playlist's T is 2 s and the channel's d resolves to 2 s.
@@ -45,11 +45,10 @@ func pdtOrigin(t *testing.T) *httptest.Server {
 	return origin
 }
 
-// TestAPDTChannelsManifestStatesItsFrontiersCapAsItsPresentationDelay: window 30 s
-// at d = 2 s and T = 2 s gives a cap of min(3·T, window - 2·d) = 6 s, so the
-// delay is 2·2 s + 6 s. Not PT4S, 2·d alone, which is what an origin handed no
-// Frontier states.
-func TestAPDTChannelsManifestStatesItsFrontiersCapAsItsPresentationDelay(t *testing.T) {
+// TestAPDTChannelsManifestStatesItsTargetPastTwoSegments: d = 2 s and T = 2 s,
+// so the delay is 2·2 s + 2 s. Not PT4S, 2·d alone, which is what an origin
+// handed no Frontier states.
+func TestAPDTChannelsManifestStatesItsTargetPastTwoSegments(t *testing.T) {
 	origin := pdtOrigin(t)
 	public := fmt.Sprintf("127.0.0.1:%d", freePort(t))
 	log := &lockedLog{}
@@ -96,9 +95,9 @@ channels: news: {
 		body, _ := io.ReadAll(response.Body)
 		_ = response.Body.Close()
 		last = fmt.Sprintf("%d %s", response.StatusCode, body)
-		if strings.Contains(last, `suggestedPresentationDelay="PT10S"`) {
+		if strings.Contains(last, `suggestedPresentationDelay="PT6S"`) {
 			return
 		}
 	}
-	t.Errorf("no manifest.mpd of the channel carried suggestedPresentationDelay=\"PT10S\" (2·d + cap) in 15s; last:\n%s\n%s", last, log)
+	t.Errorf("no manifest.mpd of the channel carried suggestedPresentationDelay=\"PT6S\" (2·d + T) in 15s; last:\n%s\n%s", last, log)
 }

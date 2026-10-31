@@ -148,11 +148,14 @@ func (f *Frontier) cap(target time.Duration) time.Duration {
 	return max(limit, 0)
 }
 
-// Cap is the largest cap over the tracks listed so far, zero before the first
-// listing and on a nil Frontier: what a PDT channel's SegmentTimeline document
-// adds to its 2·d presentation delay (api.ManifestInput.PresentationDelay,
-// #1357). It is a bound from the playlists' T, so it does not follow the lag.
-func (f *Frontier) Cap() time.Duration {
+// Target is the largest T over the tracks listed so far, zero before the
+// first listing and on a nil Frontier: what a PDT channel's SegmentTimeline
+// document adds to its 2·d presentation delay (api.ManifestInput.PresentationDelay;
+// the user, 2026-10-31, in place of #1357's cap). It covers the follower's
+// reload pace, at most T/2 after an unchanged load, and T/2 more, which the
+// trial at T/2 alone showed a player needed. It is a bound from the playlists'
+// T, so it does not follow the lag.
+func (f *Frontier) Target() time.Duration {
 	if f == nil {
 		return 0
 	}
@@ -160,7 +163,7 @@ func (f *Frontier) Cap() time.Duration {
 	defer f.mu.Unlock()
 	var largest time.Duration
 	for _, l := range f.listed {
-		largest = max(largest, f.cap(l.target))
+		largest = max(largest, l.target)
 	}
 	return largest
 }

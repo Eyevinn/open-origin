@@ -200,10 +200,10 @@ type OriginOptions struct {
 	// sheet spans about 30 s, so a shorter image playlist would hold one or none.
 	HLSWindow func(api.ChannelID) time.Duration
 
-	// PresentationDelay resolves what an hls-program-date-time channel's
-	// SegmentTimeline document adds to its 2·d presentation delay: its
-	// Frontier's cap (api.ManifestInput.PresentationDelay, #1357). It is read
-	// on that anchor alone. Nil, or zero, leaves 2·d.
+	// PresentationDelay resolves what a channel's DASH documents add to their
+	// 2·d presentation delay (api.ManifestInput.PresentationDelay): a written
+	// presentationDelay less 2·d, or on an hls-program-date-time channel its
+	// playlists' T. Nil, or zero, leaves 2·d.
 	PresentationDelay func(api.ChannelID) time.Duration
 
 	// Slate resolves a channel's filler source: the generator a past filler
@@ -806,9 +806,9 @@ func (o *Origin) projectedInput(
 			// lists only that (#1343, the user's 2026-10-25).
 			protocol = protocolDASHTimeline
 		}
-		if o.delay != nil {
-			delay = o.delay(channel)
-		}
+	}
+	if o.delay != nil {
+		delay = o.delay(channel)
 	}
 
 	in := api.ManifestInput{
@@ -821,8 +821,8 @@ func (o *Origin) projectedInput(
 		Events:          events,
 		PackagedThrough: packaged,
 		ResolvedThrough: resolved,
-		// The SegmentTimeline document's delay past 2·d on this anchor alone
-		// (#1357); zero on every other.
+		// The DASH documents' delay past 2·d: a written presentationDelay's,
+		// or T on the PDT anchor; zero otherwise.
 		PresentationDelay: delay,
 		// And the measurement for the same Configuration, for a third reason of
 		// the same kind: a peak measured on the previous ladder describes tracks

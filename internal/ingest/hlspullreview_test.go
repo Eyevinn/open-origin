@@ -93,8 +93,10 @@ func TestAnHLSPullInputDeliversAWholeSegmentAtATime(t *testing.T) {
 // the user's decision on #1325 revises it: a segment still in time is waited
 // for until its position's deadline and no shorter. An origin whose headers
 // come past T/2, or whose body streams past it, inside the deadline is
-// delivered on one request with no failure counted; one that never answers is
-// one request, given up at the deadline itself and counted once as a timeout.
+// delivered with no failure counted; one that never answers is given up at the
+// deadline itself and counted once as a timeout. Headers not come by T/2 draw
+// one hedge on a new connection beside the first (the user's decision of
+// 2026-10-30), so those two are two requests and the streaming body one.
 func TestEachAttemptIsBoundedByItsPositionsDeadlineAlone(t *testing.T) {
 	const target = 400 * time.Millisecond
 	var mu sync.Mutex
@@ -144,8 +146,13 @@ func TestEachAttemptIsBoundedByItsPositionsDeadlineAlone(t *testing.T) {
 	if want := map[string]int{"origin segment timeout": 1}; fmt.Sprint(reporter.fetchFailures) != fmt.Sprint(want) {
 		t.Errorf("fetch failures %v, want only the dead request's %v", reporter.fetchFailures, want)
 	}
-	if want := map[string]int{"/dead": 1, "/late-headers": 1, "/slow-body": 1}; fmt.Sprint(requests) != fmt.Sprint(want) {
-		t.Errorf("requests %v, want one each: %v", requests, want)
+	if want := map[string]int{"/dead": 2, "/late-headers": 2, "/slow-body": 1}; fmt.Sprint(requests) != fmt.Sprint(want) {
+		t.Errorf("requests %v, want a hedge for each request with no headers by T/2: %v", requests, want)
+	}
+	// The late headers answer on the first request before the hedge's own, and
+	// the dead request on neither: each hedge is counted under its answer.
+	if want := map[string]int{"origin segment neither": 1, "origin segment shared": 1}; fmt.Sprint(reporter.hedges) != fmt.Sprint(want) {
+		t.Errorf("hedges %v, want %v", reporter.hedges, want)
 	}
 }
 

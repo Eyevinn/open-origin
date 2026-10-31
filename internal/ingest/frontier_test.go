@@ -99,29 +99,29 @@ func TestTheFrontierIsNeverAheadOfTheWallClockNorMoreThanTheCapBehind(t *testing
 	}
 }
 
-// TestTheFrontiersCapIsTheLargestOverItsListedTracks is what a PDT channel's
-// SegmentTimeline document adds to its 2·d delay (#1357): zero before any
-// listing, then the largest min(3·T, window − 2·d) over the tracks listed,
-// whatever the lag, and read the same through an input's view.
-func TestTheFrontiersCapIsTheLargestOverItsListedTracks(t *testing.T) {
+// TestTheFrontiersTargetIsTheLargestOverItsListedTracks is what a PDT channel's
+// SegmentTimeline document adds to its 2·d delay (the user, 2026-10-31): zero
+// before any listing, then the largest T over the tracks listed, whatever the
+// lag and however narrow the window.
+func TestTheFrontiersTargetIsTheLargestOverItsListedTracks(t *testing.T) {
 	var none *Frontier
-	if got := none.Cap(); got != 0 {
-		t.Errorf("a nil Frontier's cap is %v, want 0", got)
+	if got := none.Target(); got != 0 {
+		t.Errorf("a nil Frontier's T is %v, want 0", got)
 	}
 	f := NewFrontier(edgeWindow, edgeD)
-	if got := f.Cap(); got != 0 {
-		t.Errorf("before any listing the cap is %v, want 0", got)
+	if got := f.Target(); got != 0 {
+		t.Errorf("before any listing T is %v, want 0", got)
 	}
 	now := edgeAt(20)
 	f.Listed("a", now, edgeTarget, now)
 	f.Listed("v", now.Add(-10*time.Second), 4*time.Second, now)
-	if got, want := f.Cap(), 12*time.Second; got != want {
-		t.Errorf("with T = 2s and 4s listed the cap is %v, want 3·4s = %v", got, want)
+	if got, want := f.Target(), 4*time.Second; got != want {
+		t.Errorf("with T = 2s and 4s listed T is %v, want %v", got, want)
 	}
-	narrow := NewFrontier(9*time.Second, edgeD)
+	narrow := NewFrontier(3*time.Second, edgeD)
 	narrow.Listed("v", now, 4*time.Second, now)
-	if got, want := narrow.Cap(), 9*time.Second-2*edgeD; got != want {
-		t.Errorf("in a 9s window the cap is %v, want window − 2·d = %v", got, want)
+	if got, want := narrow.Target(), 4*time.Second; got != want {
+		t.Errorf("in a 3s window T is %v, want %v: the window does not bound it", got, want)
 	}
 }
 

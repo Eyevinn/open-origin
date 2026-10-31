@@ -34,8 +34,8 @@ type pdtChannel struct {
 	base     int64
 }
 
-// pdtCap is the delay pdtFixture's origin is told its Frontier's cap is.
-const pdtCap = 6 * time.Second
+// pdtDelay is the delay pdtFixture's origin is told to add to 2·d.
+const pdtDelay = 6 * time.Second
 
 func pdtFixture(t *testing.T) pdtChannel { return pdtFixtureOf(t, false) }
 
@@ -86,8 +86,9 @@ func pdtFixtureOf(t *testing.T, thumbs bool) pdtChannel {
 		Timeline: events,
 		Clock:    timing.NewScriptedClock(originEpoch),
 		Window:   func(api.ChannelID) time.Duration { return timing.MinimumWindow(2 * time.Second) },
-		// The Frontier's cap at T = 2 s, min(3·T, window − 2·d) (#1357).
-		PresentationDelay: func(api.ChannelID) time.Duration { return pdtCap },
+		// A delay the origin adds to 2·d, as it does T on a PDT channel; 6 s is
+		// arbitrary, distinct from 2·d so the sum shows.
+		PresentationDelay: func(api.ChannelID) time.Duration { return pdtDelay },
 	})
 	if err != nil {
 		t.Fatalf("NewOrigin: %v", err)
@@ -227,14 +228,16 @@ func TestAPDTChannelsDASHManifestIsASegmentTimeline(t *testing.T) {
 		t.Errorf("a PDT channel's manifest.mpd is not a SegmentTimeline document:\n%s", manifest)
 	}
 
-	// SPD = 2·d + cap, the user's 2026-10-26 decision on #1357.
+	// SPD = 2·d plus the delay the origin is handed.
 	if want := `suggestedPresentationDelay="PT10S"`; !strings.Contains(string(manifest), want) {
-		t.Errorf("a PDT channel's manifest.mpd does not carry %s, 2·d plus the cap:\n%s", want, manifest)
+		t.Errorf("a PDT channel's manifest.mpd does not carry %s, 2·d plus the delay:\n%s", want, manifest)
 	}
 
+	// A channel on another anchor keeps $Number$, and 2·d while it is handed no
+	// delay: serve hands it one only when its presentationDelay is written
+	// (channelPresentationDelay), and then both documents carry it
+	// (TestAWrittenPresentationDelayReachesBothDASHDocumentsOnAPushChannel).
 	other, _ := fixture(t)
-	// A delay the origin is handed reaches no channel on another anchor.
-	other.delay = func(api.ChannelID) time.Duration { return pdtCap }
 	otherAt := millis(originEpoch.Add(6 * time.Second))
 	number, _ := get(t, other, "/channels/ch-a/dash/manifest.mpd?nowMS="+otherAt)
 	if !strings.Contains(string(number), "$Number$") {

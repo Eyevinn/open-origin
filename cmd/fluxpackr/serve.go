@@ -229,7 +229,8 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// and the origin below regenerates a past one with it (channel.Slates).
 	slates := channel.NewSlates(logger)
 	// Each hls-program-date-time channel's clock, which the origin reads its
-	// SegmentTimeline document's presentation delay from (#1357).
+	// derived presentation delay, 2·d + T, from when no presentationDelay is
+	// written (channelPresentationDelay).
 	frontiers := channel.NewFrontiers()
 	// Each channel's planned schedule, built here because two things read one:
 	// the Programme producer appends from it, and /api/streams and the age gauge
@@ -3012,7 +3013,7 @@ func newOrigin(segments api.SegmentStore, events output.ChannelTimeline, clock t
 		Clock:             clock,
 		Window:            channelWindow(configs),
 		HLSWindow:         channelHLSWindow(configs),
-		PresentationDelay: frontiers.PresentationDelay,
+		PresentationDelay: channelPresentationDelay(configs, frontiers),
 		Slate:             channelSlate(configs, slates),
 		Metrics:           metrics,
 		Logger:            logger,
@@ -3069,6 +3070,22 @@ func channelHLSWindow(configs *config.Store) func(api.ChannelID) time.Duration {
 	return func(id api.ChannelID) time.Duration {
 		cfg, _ := configs.Current()
 		return cfg.Channels[id].EffectiveHLSWindow()
+	}
+}
+
+// channelPresentationDelay resolves what a channel's DASH documents add to their
+// 2·d @suggestedPresentationDelay: a written presentationDelay less 2·d, from the
+// live snapshot per request for channelWindow's reason (presentationDelay is a
+// live field too), and otherwise an hls-program-date-time channel's T from its
+// Frontier, zero on every other channel.
+func channelPresentationDelay(configs *config.Store, frontiers *channel.Frontiers) func(api.ChannelID) time.Duration {
+	return func(id api.ChannelID) time.Duration {
+		cfg, _ := configs.Current()
+		declared := cfg.Channels[id]
+		if declared.PresentationDelay > 0 {
+			return declared.PresentationDelay.Duration() - 2*declared.SegmentDuration.Duration()
+		}
+		return frontiers.PresentationDelay(id)
 	}
 }
 

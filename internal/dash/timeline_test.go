@@ -351,21 +351,21 @@ func TestATimelineDepthCoversItsPresentationDelay(t *testing.T) {
 	}
 }
 
-// TestAPDTTimelineDelaysPastTheFrontiersCap: on an hls-program-date-time
-// channel the SegmentTimeline document suggests 2·d plus the cap its clock may
-// run behind the wall clock (#1357), so dash.js, which holds its latency on the
-// wall clock, keeps more buffer than a backward step stands the edge still for.
-// Its depth covers that delay in a channel's first 2·d as well as later. The
-// $Number$ document and every channel with no delay keep 2·d.
-func TestAPDTTimelineDelaysPastTheFrontiersCap(t *testing.T) {
+// TestBothDocumentsDelayPastTwoSegments: each DASH document suggests 2·d plus
+// the delay it is handed: a channel's written presentationDelay less 2·d, or T
+// on an hls-program-date-time channel, so dash.js, which holds its latency on
+// the wall clock, keeps room for the origin's listing lag. The timeline
+// document's depth covers that delay in a channel's first 2·d as well as later.
+// Every channel with no delay keeps 2·d.
+func TestBothDocumentsDelayPastTwoSegments(t *testing.T) {
 	for _, c := range []struct {
 		name       string
 		age, delay time.Duration
 		spd, depth string
 	}{
 		{"no delay", time.Minute, 0, "PT4S", "PT1M"},
-		{"a 6s cap, a minute old", time.Minute, 6 * time.Second, "PT10S", "PT1M"},
-		{"a 6s cap, one segment old", 2 * time.Second, 6 * time.Second, "PT10S", "PT10S"},
+		{"a 6s delay, a minute old", time.Minute, 6 * time.Second, "PT10S", "PT1M"},
+		{"a 6s delay, one segment old", 2 * time.Second, 6 * time.Second, "PT10S", "PT10S"},
 	} {
 		in := input(renderEpoch.Add(c.age))
 		in.PresentationDelay = c.delay
@@ -376,8 +376,8 @@ func TestAPDTTimelineDelaysPastTheFrontiersCap(t *testing.T) {
 		if want := `timeShiftBufferDepth="` + c.depth + `"`; !strings.Contains(tl, want) {
 			t.Errorf("%s: the timeline document does not carry %s:\n%s", c.name, want, tl)
 		}
-		if number := mustRender(t, in); !strings.Contains(number, `suggestedPresentationDelay="PT4S"`) {
-			t.Errorf("%s: the $Number$ document moved its delay off 2·d:\n%s", c.name, number)
+		if number := mustRender(t, in); !strings.Contains(number, `suggestedPresentationDelay="`+c.spd+`"`) {
+			t.Errorf("%s: the $Number$ document does not carry the delay %s:\n%s", c.name, c.spd, number)
 		}
 	}
 }

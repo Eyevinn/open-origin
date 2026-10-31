@@ -1,7 +1,8 @@
 # Missing data: don't serve, signal, track — and multi-input ABR
 
 **Status:** accepted — refines MEDIA-3, PKG-4/5/6, GEN-7, OUT-1, MON-11, ARC-3; supersedes the
-per-rendition-loss "alias" idea floated during grilling
+per-rendition-loss "alias" idea floated during grilling; amended 2026-10-28 (#1449: only
+ReferenceVideo moves the map, and a leg outside the band is refused)
 
 ## Multi-input ABR
 

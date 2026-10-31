@@ -9,6 +9,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
@@ -49,9 +50,13 @@ import (
 //     deadline has its headers within T/2 and the whole within T (#1286,
 //     below). A playlist request has the whole of it within T and no bound on
 //     its headers alone, the bridge's bound (the user's decision on #1327).
-//     Before T is known, every request is bounded by the CMAF-Ingest door's
-//     sourceIdleTimeout, 8 s unless a door says otherwise, and a failure retried
-//     after the branch's redial delay (decision 9).
+//     Either, with no headers after T/2, is sent again on a new connection
+//     beside the first, the first to succeed used and the other cancelled and
+//     logged: a hung request on the shared connection otherwise costs its
+//     position (the user's decision of 2026-10-30, after the hls-pull
+//     pre-trials). Before T is known, every request is bounded by the
+//     CMAF-Ingest door's sourceIdleTimeout, 8 s unless a door says otherwise,
+//     and a failure retried after the branch's redial delay (decision 9).
 //   - A position's deadline is d·(N+1) plus the 2·d grace on the
 //     hls-program-date-time anchor, N from the segment's PDT. Elsewhere, or with
 //     no PDT, it is the instant the segment was first listed plus 2·EXTINF, on
@@ -269,6 +274,14 @@ const (
 	pullUserAgent = "fluxpackr"
 )
 
+// What fluxpackr_pull_hedges_total counts a hedged request under, its outcome:
+// which of its two requests answered, a closed set (ADR-0015).
+const (
+	HedgeFresh   = "fresh"   // the one sent again on a new connection
+	HedgeShared  = "shared"  // the first, on the shared connection, late
+	HedgeNeither = "neither" // both failed: the first one's failure is counted
+)
+
 // pullRequestBound is decision 9's bound on a request made before the
 // playlist's target duration is known: listeners.cmafIngest.sourceIdleTimeout's
 // schema default, "the one configured bound for an input said nothing".
@@ -356,12 +369,14 @@ func (r hostRule) check(u *url.URL) error {
 	return nil
 }
 
-// puller is one input's HTTP side: the client, its rule and its master.
+// puller is one input's HTTP side: the client, its rule and its master. fresh
+// is the client a hedge is sent on: a new connection for every request.
 type puller struct {
 	master    *url.URL
 	rule      hostRule
 	transport *http.Transport
 	client    *http.Client
+	fresh     *http.Client
 }
 
 func newPuller(address Address) (*puller, error) {
@@ -373,18 +388,102 @@ func newPuller(address Address) (*puller, error) {
 	rule := newHostRule(master, address.AllowHosts)
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil // decision 8: the rule judges the host connected to
-	return &puller{master: master, rule: rule, transport: transport, client: &http.Client{
-		Transport: transport,
-		CheckRedirect: func(next *http.Request, via []*http.Request) error {
-			if len(via) >= maxRedirects {
-				return fmt.Errorf("stopped after %d redirects", len(via))
-			}
-			return rule.check(next.URL)
-		},
-	}}, nil
+	redirect := func(next *http.Request, via []*http.Request) error {
+		if len(via) >= maxRedirects {
+			return fmt.Errorf("stopped after %d redirects", len(via))
+		}
+		return rule.check(next.URL)
+	}
+	fresh := transport.Clone()
+	fresh.DisableKeepAlives = true
+	return &puller{master: master, rule: rule, transport: transport,
+		client: &http.Client{Transport: transport, CheckRedirect: redirect},
+		fresh:  &http.Client{Transport: fresh, CheckRedirect: redirect}}, nil
 }
 
 func (p *puller) close() { p.transport.CloseIdleConnections() }
+
+// hedge is what hedged did: whether it sent the request again, which request
+// answered (one of the Hedge* words), and how long after the hedge was sent.
+type hedge struct {
+	sent bool
+	won  string
+	took time.Duration
+}
+
+// request is one object asked of the origin: where it is, which object it is,
+// its response headers within headers (no bound of their own when zero), the
+// whole of it by deadline, and the reason a body over defaultFragmentBudget is
+// refused under.
+type request struct {
+	target   *url.URL
+	object   string
+	headers  time.Duration
+	deadline time.Time
+	tooLarge string
+}
+
+// hedged is the request on the shared connection, and, when the response's
+// headers have not come after the clock's after, the same request sent again on
+// a new connection beside it: the first to succeed is used and the other
+// cancelled. The shared one's failure is returned when both fail, or at once
+// when the origin answered it with one. A request with a headers bound of its
+// own, or a zero after, is not hedged.
+func (p *puller) hedged(ctx context.Context, ask request, after time.Duration, clock timing.Scheduler) (
+	[]byte, hedge, error) {
+
+	if after <= 0 || ask.headers > 0 {
+		body, err := p.send(ctx, p.client, ask, nil)
+		return body, hedge{}, err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		body  []byte
+		err   error
+		fresh bool
+	}
+	results := make(chan result, 2)
+	answered := make(chan struct{})
+	var once sync.Once
+	go func() {
+		body, err := p.send(ctx, p.client, ask, func() { once.Do(func() { close(answered) }) })
+		results <- result{body: body, err: err}
+	}()
+	ticker := clock.NewTicker(after)
+	defer ticker.Stop()
+	select {
+	case r := <-results:
+		return r.body, hedge{}, r.err
+	case <-answered:
+		r := <-results
+		return r.body, hedge{}, r.err
+	case <-ticker.Ticks():
+	}
+	sent := clock.Now()
+	go func() {
+		body, err := p.send(ctx, p.fresh, ask, nil)
+		results <- result{body: body, err: err, fresh: true}
+	}()
+	var shared error
+	for range 2 {
+		r := <-results
+		if r.err == nil {
+			return r.body, hedge{sent: true, won: map[bool]string{true: HedgeFresh, false: HedgeShared}[r.fresh],
+				took: clock.Since(sent)}, nil
+		}
+		if !r.fresh {
+			shared = r.err
+			select {
+			case <-answered:
+				// The origin answered the shared request, late: its failure stands, as unhedged.
+				return nil, hedge{sent: true, won: HedgeNeither, took: clock.Since(sent)}, shared
+			default:
+			}
+		}
+	}
+	return nil, hedge{sent: true, won: HedgeNeither, took: clock.Since(sent)}, shared
+}
 
 // resolve is a playlist's reference against the playlist that named it.
 func resolve(base *url.URL, reference string) (*url.URL, error) {
@@ -401,6 +500,15 @@ func resolve(base *url.URL, reference string) (*url.URL, error) {
 // defaultFragmentBudget bytes, refused as tooLarge past it.
 func (p *puller) get(ctx context.Context, target *url.URL, object string, headers time.Duration,
 	deadline time.Time, tooLarge string) ([]byte, error) {
+
+	return p.send(ctx, p.client, request{target: target, object: object, headers: headers, deadline: deadline,
+		tooLarge: tooLarge}, nil)
+}
+
+// send is the request on client, calling answered, when it is not nil, once the
+// final response's headers have come.
+func (p *puller) send(ctx context.Context, client *http.Client, ask request, answered func()) ([]byte, error) {
+	target, object, headers, deadline, tooLarge := ask.target, ask.object, ask.headers, ask.deadline, ask.tooLarge
 
 	if err := p.rule.check(target); err != nil {
 		return nil, err
@@ -421,16 +529,35 @@ func (p *puller) get(ctx context.Context, target *url.URL, object string, header
 	}
 	request.Header.Set("User-Agent", pullUserAgent)
 	shown := shownURI(target)
+	var path atomic.Pointer[string]
+	var headersAt atomic.Bool
+	request = request.WithContext(httptrace.WithClientTrace(bounded, &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			via := fmt.Sprintf("%s from %s, connection %s", info.Conn.RemoteAddr(), info.Conn.LocalAddr(),
+				map[bool]string{true: "reused", false: "new"}[info.Reused])
+			path.Store(&via)
+		},
+		GotFirstResponseByte: func() { headersAt.Store(true) },
+	}))
+	// failed names where the request stopped and on which connection, so that failures that meet on
+	// one local address are one connection's and ones that meet on a remote address are one edge's.
 	failed := func(err error) error {
 		var timeout net.Error
 		reason := FetchConnect
 		if late.Load() || errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout()) {
 			reason = FetchTimeout
 		}
-		return &errFetchFailed{object: object, reason: reason, detail: "GET " + shown + ": " + reason}
+		stage, via := "no connection yet", ""
+		if at := path.Load(); at != nil {
+			stage, via = "awaiting headers", " via "+*at
+			if headersAt.Load() {
+				stage = "reading the body"
+			}
+		}
+		return &errFetchFailed{object: object, reason: reason, detail: "GET " + shown + ": " + reason + " (" + stage + ")" + via}
 	}
 
-	response, err := p.client.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -443,6 +570,9 @@ func (p *puller) get(ctx context.Context, target *url.URL, object string, header
 		return nil, failed(err)
 	}
 	defer func() { _ = response.Body.Close() }()
+	if answered != nil {
+		answered() // the final response's, not a redirect hop's
+	}
 	if !stop() && late.Load() {
 		return nil, failed(context.DeadlineExceeded)
 	}
@@ -1023,13 +1153,32 @@ func (s *hlsSession) follow(ctx context.Context, f *follower) {
 	}
 }
 
+// half is T/2, zero before T is known: a failed request's wait, a late
+// request's headers bound, an empty load's next one, and when a request with no
+// headers is hedged.
+func (f *follower) half() time.Duration { return f.target / 2 }
+
 // retry is how long a failed request waits: T/2 once T is known, the
 // branch's redial delay before (decisions 4 and 9).
 func (f *follower) retry() time.Duration {
 	if f.target > 0 {
-		return f.target / 2
+		return f.half()
 	}
 	return redialDelay
+}
+
+// hedgeSaid counts a request sent again on a new connection on
+// fluxpackr_pull_hedges_total and logs which one answered and how long after:
+// whether a hung request is its connection's or its object's.
+func (f *follower) hedgeSaid(h hedge, target *url.URL, object string) {
+	if !h.sent {
+		return
+	}
+	b := f.s.branch
+	b.report.Hedged(b.input.Name, object, h.won)
+	b.log.Info("an hls-pull request had no headers after T/2 and was sent again on a new connection",
+		"channel", string(b.options.Channel), "input", b.input.Name, "track", string(f.track), "object", object,
+		"url", shownURI(target), "answered", h.won, "after", h.took.Round(time.Millisecond))
 }
 
 // bounds is a request's past its deadline: its headers within T/2 and the whole
@@ -1037,7 +1186,7 @@ func (f *follower) retry() time.Duration {
 // playlist request uses the whole alone (#1327).
 func (f *follower) bounds() (headers, whole time.Duration) {
 	if f.target > 0 {
-		return f.target / 2, f.target
+		return f.half(), f.target
 	}
 	return requestBound(), requestBound()
 }
@@ -1049,7 +1198,9 @@ func (f *follower) step(ctx context.Context) time.Duration {
 	f.idle()
 	began := s.branch.options.Clock.Now()
 	_, whole := f.bounds()
-	body, err := s.puller.get(ctx, f.playlist, FetchedPlaylist, 0, began.Add(whole), RefusedPlaylistTooLarge)
+	body, h, err := s.puller.hedged(ctx, request{target: f.playlist, object: FetchedPlaylist,
+		deadline: began.Add(whole), tooLarge: RefusedPlaylistTooLarge}, f.half(), s.branch.options.Clock)
+	f.hedgeSaid(h, f.playlist, FetchedPlaylist)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.failed(f.track, err)
@@ -1123,7 +1274,7 @@ func (f *follower) step(ctx context.Context) time.Duration {
 		}
 	}
 	if !fetched || len(segments) == 0 {
-		return f.target / 2
+		return f.half()
 	}
 	newest := segments[len(segments)-1]
 	if newest.ProgramDateTime.IsZero() {
@@ -1354,7 +1505,9 @@ func (f *follower) fetch(ctx context.Context, target *url.URL, deadline time.Tim
 		by = now.Add(whole)
 	}
 	for {
-		body, err := s.puller.get(ctx, target, FetchedSegment, headers, by, RefusedFragmentTooLarge)
+		body, h, err := s.puller.hedged(ctx, request{target: target, object: FetchedSegment, headers: headers,
+			deadline: by, tooLarge: RefusedFragmentTooLarge}, f.half(), clock)
+		f.hedgeSaid(h, target, FetchedSegment)
 		if err == nil {
 			return body, true
 		}

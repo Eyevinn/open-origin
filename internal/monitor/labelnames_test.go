@@ -31,7 +31,7 @@ var allowedLabelNames = []string{
 	"lifecycle", // a channel's lifecycle state
 	"listener",  // a TLS listener by its configured name (MON-8, NS NFR-6)
 	"object",    // what an hls-pull request fetched: playlist or segment (ADR-0015)
-	"outcome",   // how a manifest hold or a format adoption ended
+	"outcome",   // how a manifest hold, a format adoption or an hls-pull hedge ended
 	"protocol",  // DASH or HLS
 	"reason",    // a closed vocabulary of refusal and failure reasons
 	"side",      // a residual's side of its lattice slot: early or late (#1259)

@@ -35,6 +35,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pkg/api`: `MediaUnit.SignalledDiscontinuity`, `IntervalOpened.PeriodPolicy`, and the
   `PeriodPerConfiguration` and `PeriodPerInterval` constants
 - An ERROR line names each recovered `/preview.jpg` or thumbnail decoder panic
+- An `hls-pull` input pulls an HLS CMAF origin's ladder itself (`url`, `maxBandwidth`,
+  `allowHosts`, a track's `rendition`), at most one per channel; the channel is held out as
+  `awaiting_first_read` until its first read of the origin is applied, and fetch failures count on
+  `fluxpackr_pull_fetch_failures_total`
+- `anchorSource: "hls-program-date-time"` places each segment by its `EXT-X-PROGRAM-DATE-TIME`, so
+  two nodes pulling one origin publish the same positions; `segmentDuration` may be left to the
+  source, and an off-grid or missing PDT is a gap (`pdt-off-grid`, `pdt-missing`)
+- `schedule: xmltv: {file, channel, refresh}` gives a channel a planned programme schedule, by
+  default hourly (`<channel> HH:00`); each programme is recorded on the timeline at its start,
+  `fluxpackr_schedule_age_seconds` reports the last read's age, and an edit restarts no channel
+- Know-your-input readings per video track: `fluxpackr_ingest_pts_residual_seconds`,
+  `fluxpackr_ingest_frame_noise_seconds` and `fluxpackr_ingest_jumps_within_noise_total`; a broken
+  tfdt chain or EXTINF sum logs a WARN and counts on `fluxpackr_output_identity_violations_total`
+- `fluxpackr_ingest_dts_recurrences_total` counts a DTS that recurs inside the redundancy merge's
+  window
+- `pkg/api`: the `PDTOffsetChanged` and `PDTMissing` events, `Classification.JudgeFrames`,
+  `ManifestInput.ResolvedThrough` and `PresentationDelay`, and `Timeline.PublishResolved`
 
 ### Changed
 
@@ -42,11 +59,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HLS media and I-frame playlists list `hlsWindow` of the channel's `window`, by default 15
   segments; a segment older than that but inside `window` is still served
 - A 33-bit PTS wrap continues the Interval instead of re-anchoring the channel
-- A TS `discontinuity_indicator` re-anchors the channel when the step across it is not one frame
+- A TS `discontinuity_indicator` on the PCR PID re-anchors the channel when the step across it is
+  not one frame; on any other PID it is only an expected continuity-counter jump
 - A mid-run IDR cadence that no longer divides `segmentDuration` fails the channel, as it does at
   startup
 - `/preview.jpg` answers 404 when the node runs no preview decoder and 422 for a picture it does not
   decode (10-bit, 4:2:2, MBAFF AVC), in place of 501 or 503
+- `/api/streams` and the operator page take `programme.now` and `next` from the channel's
+  schedule, not from the input's EIT
+- A keyframe up to half a frame off its segment boundary opens that segment instead of losing the
+  position; source timestamps are not rewritten
+- Only the first declared video track moves the channel's timing map; a leg that leaves it mid-run
+  is refused, filled as missing, counted on `fluxpackr_units_unanchorable_total` and logged once,
+  and the channel goes DEGRADED
+- A CMAF-Ingest channel weighs 1 against the node's admission budget, not 2
+- On SRT, `fluxpackr_dropped_units_total{edge="ingest-demux"}` counts sequence gaps, not duplicates
 - An HEVC input whose SPS declares a coding tree block outside 16 to 64, or a picture size that is
   not a multiple of its minimum coding block, is refused at ingest like any SPS that does not parse
 - A `segdir` spill pack ends in an `mfra` listing each fragment's first sync sample, so standard MP4
@@ -63,6 +90,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (about 26 minutes at 6 Mbit/s)
 - A duplicate TS packet (same continuity counter, same bytes) is dropped, not fed to the PES twice
 - On a PMT PID shared by several programs, only the PAT-selected program's PMT is followed
+- A `segmentDuration` whose positions would begin at no whole nanosecond is refused at load,
+  naming the nearest writable one
+- `/preview.jpg` refuses an HEVC stream whose coding tree block is outside 16 to 64 instead of
+  hanging the decoder
+- An audio frame that repeats its predecessor's decode time is dropped
 
 ### Security
 

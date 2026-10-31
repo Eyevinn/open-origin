@@ -183,7 +183,9 @@ let dashState = null;
 
   if (!window.dashjs) { log('dash.js failed to load', true); dashState = { unsupported: true }; return; }
   const player = dashjs.MediaPlayer().create();
-  player.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: true } } } });
+  // dash.js's liveCatchup returns the player to the MPD's delay after a stall, at 0.95–1.05×
+  // (the user, 2026-10-31): its default ±0.5 drained a push channel's d of buffer and stalled it.
+  player.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: true } }, liveCatchup: { enabled: true, playbackRate: { min: -0.05, max: 0.05 } } } });
   player.on(dashjs.MediaPlayer.events.FRAGMENT_LOADING_STARTED, () => {
     fragments.count++; fragments.lastAt = performance.now();
   });
@@ -397,6 +399,11 @@ function dashSnapshot() {
   try {
     auto = player.getSettings().streaming.abr.autoSwitchBitrate.video;
   } catch (_) { /* before init */ }
+  let liveLatency = null, targetLatency = null;
+  try {
+    liveLatency = player.getCurrentLiveLatency();
+    targetLatency = player.getTargetLiveDelay();
+  } catch (_) { /* before init */ }
   return {
     quality,
     qualityHeight: height,
@@ -406,6 +413,8 @@ function dashSnapshot() {
     decodedHeight: video.videoHeight,
     currentTime: video.currentTime,
     playbackRate: video.playbackRate,
+    liveLatency,
+    targetLatency,
     bufferAhead: Number(buffered(video)),
     readyState: video.readyState,
     networkState: video.networkState,

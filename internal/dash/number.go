@@ -110,7 +110,10 @@ func newDocument(in api.ManifestInput, id string, now time.Time, spans []periodS
 	document.MinimumUpdatePeriod = mpd.Ptr(mpd.Duration(updatePeriod(spans, now, segment)))
 	document.MinBufferTime = mpd.Ptr(mpd.Duration(segment))
 	document.TimeShiftBufferDepth = mpd.Ptr(mpd.Duration(timeShiftBufferDepth(in, spans, now)))
-	document.SuggestedPresentationDelay = mpd.Ptr(mpd.Duration(2 * segment))
+	// 2·d plus api.ManifestInput.PresentationDelay: a channel's written
+	// presentationDelay less 2·d, or on an hls-program-date-time channel T
+	// (ADR-0015's 2026-10-31 amendment), zero otherwise.
+	document.SuggestedPresentationDelay = mpd.Ptr(mpd.Duration(2*segment + in.PresentationDelay))
 	document.UTCTimings = []*mpd.DescriptorType{
 		// A client that anchors on its own clock computes a different live edge
 		// from the same MPD, which on a wall-clock grid is the difference between

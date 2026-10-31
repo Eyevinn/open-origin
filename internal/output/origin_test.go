@@ -1699,3 +1699,28 @@ func listedHLSSegments(t *testing.T, origin *Origin, path string) []int64 {
 	}
 	return positions
 }
+
+// TestAWrittenPresentationDelayReachesBothDASHDocumentsOnAPushChannel: the
+// delay the origin is handed past 2·d is a channel's written presentationDelay
+// less 2·d on every anchor, not only T on the PDT one, so an arrival-time
+// channel's $Number$ manifest.mpd and its timeline.mpd both suggest it.
+func TestAWrittenPresentationDelayReachesBothDASHDocumentsOnAPushChannel(t *testing.T) {
+	_, channel := fixture(t)
+	origin, err := NewOrigin(OriginOptions{
+		Store:             channel.segments,
+		Timeline:          channel.events,
+		Clock:             timing.NewScriptedClock(originEpoch),
+		Window:            func(api.ChannelID) time.Duration { return 60 * time.Second },
+		PresentationDelay: func(api.ChannelID) time.Duration { return 3 * time.Second },
+	})
+	if err != nil {
+		t.Fatalf("NewOrigin: %v", err)
+	}
+	at := "?nowMS=" + millis(originEpoch.Add(6*time.Second))
+	for _, path := range []string{"/channels/ch-a/dash/manifest.mpd", "/channels/ch-a/dash/timeline.mpd"} {
+		body, response := get(t, origin, path+at)
+		if response.Code != http.StatusOK || !strings.Contains(string(body), `suggestedPresentationDelay="PT7S"`) {
+			t.Errorf("GET %s = %d, want 200 suggesting 2·2s + 3s = PT7S:\n%s", path, response.Code, body)
+		}
+	}
+}

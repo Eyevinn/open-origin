@@ -509,6 +509,31 @@ func TestAnSRTCallersRejectedDialsAndNegotiatedLatencyAreExportedPerInput(t *tes
 	}
 }
 
+// TestAnHLSPullInputsHedgedRequestsAreExportedPerObjectAndAnswer: absent
+// until an input's first hedge, then counted per object and per outcome, which
+// request answered.
+func TestAnHLSPullInputsHedgedRequestsAreExportedPerObjectAndOutcome(t *testing.T) {
+	health := NewHealth(timing.NewScriptedClock(healthEpoch))
+	reporter := health.Channel("ch-a")
+
+	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_pull_hedges_total") {
+		t.Fatalf("the series is exported before any hedge:\n%s", exported)
+	}
+	reporter.Hedged("main", "segment", "fresh")
+	reporter.Hedged("main", "segment", "fresh")
+	reporter.Hedged("main", "playlist", "neither")
+
+	exported := scrape(t, health)
+	for _, want := range []string{
+		`fluxpackr_pull_hedges_total{channel="ch-a",input="main",object="segment",outcome="fresh"} 2`,
+		`fluxpackr_pull_hedges_total{channel="ch-a",input="main",object="playlist",outcome="neither"} 1`,
+	} {
+		if !strings.Contains(exported, want) {
+			t.Errorf("missing %q:\n%s", want, exported)
+		}
+	}
+}
+
 // TestADTSRecurrenceIsCountedPerInputAndTrackAndAbsentUntilTheFirst is
 // #1096's series: absent until the merge's first reading, then counted per
 // input and track, under help text that says it is an assumption under stress
