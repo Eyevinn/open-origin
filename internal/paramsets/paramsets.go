@@ -16,7 +16,7 @@ import (
 )
 
 // This is the parse half of the mp4ff wrap, and the wrapping is deliberate: an
-// mp4ff type never leaves this package (NFR-10). The floor is v0.59.0. What
+// mp4ff type never leaves this package (NFR-10). The floor is v0.61.0. What
 // crosses in is api.ParamSets — raw records plus a CodecID — and what crosses
 // out is strings, integers and the records themselves, which is why the v0.52 to
 // v0.55 rename of sei.CEA608 to sei.CTA608 could not have broken anything
@@ -269,8 +269,12 @@ const maxCodedDimension = 32768
 // and the release that bounded four other malformed-bitstream allocations left
 // these alone. Re-read at v0.59.0: since v0.58.0 the AVC parser refuses a crop
 // that leaves no sample (avc/sps.go:282-292), so for AVC this is the second
-// check; the HEVC pair is unchanged at hevc/sps.go:596-597 and :387. The lines
-// are named so the next bump is checked the same way.
+// check; the HEVC pair is unchanged at hevc/sps.go:596-597 and :387. Re-read at
+// v0.61.0: avc/sps.go is unchanged, and the HEVC pair only moved, to
+// hevc/sps.go:640-641 and :393. The check v0.61.0 added refuses a picture side
+// of zero or one that is not a multiple of the minimum coding block, so it
+// bounds neither a crop nor a side from above. The lines are named so the next
+// bump is checked the same way.
 //
 // What makes this worth an error rather than a clamp is where the numbers land.
 // int(underflowed uint) is negative on a 64-bit platform, and these two integers
