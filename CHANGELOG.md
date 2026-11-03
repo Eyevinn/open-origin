@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   discontinuities, and a DVR window that spills to disk and survives `SIGKILL`
 - Always-on channels: input-loss detection, switchover to an AVC or HEVC video and AAC or Dolby
   audio slate on the same grid, cold start on slate, and a partial-GOP policy
-- `/readyz`, a bearer-guarded control listener, a read-only operator page, SDT/EIT service
+- `/readyz`, a bearer-guarded control listener, an operator console, SDT/EIT service
   information in `/api/streams`, alert rules in `deploy/alerts.yaml`, and a graceful drain
 - `thumbnails: true` writes a channel's scrub-bar thumbnails: a 3x1 sheet of display-aspect JPEG
   tiles every three tiles, from its lowest-resolution AVC or HEVC rendition, listed as a DASH
@@ -50,6 +50,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tfdt chain or EXTINF sum logs a WARN and counts on `fluxpackr_output_identity_violations_total`
 - `fluxpackr_ingest_dts_recurrences_total` counts a DTS that recurs inside the redundancy merge's
   window
+- `GET /channels/{channel}/programmes` lists a channel's recorded, airing and next programmes within
+  its `window`, and `/channels/{channel}/programmes/{from}/…` serves the channel's DASH and HLS
+  documents over one programme, rebased to zero: an HLS EVENT playlist that closes with
+  `EXT-X-ENDLIST` and a DASH MPD that turns static at the programme's end plus `2·d`; no media is
+  served past its end, and an off-grid end is trimmed where it falls
+- `presentationDelay` sets a channel's DASH `@suggestedPresentationDelay`, between `2·d` and
+  `window` less one `segmentDuration`, and a reload applies it; unset, it is `2·d`, plus the
+  playlists' target duration on an `hls-program-date-time` channel
+- `prometheus: {url}` names the Prometheus server the operator console draws its trends from
+- The operator console on the control listener shows each channel's status, picture, inputs,
+  tracks, programme timeline, recent events and trends, plays it through `/origin/*` (DASH or
+  HLS), and edits a channel's or template's CUE through `GET /api/config/channels/{id}`,
+  `GET /api/config/templates/{id}` and the `evaluated` read beside each
+- Console routes under `/api`: `/channels/{id}/events`, `/channels/{id}/schedule`,
+  `/channels/{id}/catchup`, `/channels/{id}/series` and `/node/series` (trends, queried from
+  `prometheus.url`)
+- `fluxpackr_pull_hedges_total{channel,input,object,outcome}` counts an `hls-pull` request sent
+  again on a new connection when the first has no response headers after half the target
+  duration; a failed fetch's log line names its stage and its connection
 - `pkg/api`: the `PDTOffsetChanged` and `PDTMissing` events, `Classification.JudgeFrames`,
   `ManifestInput.ResolvedThrough` and `PresentationDelay`, and `Timeline.PublishResolved`
 
@@ -78,6 +97,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not a multiple of its minimum coding block, is refused at ingest like any SPS that does not parse
 - A `segdir` spill pack ends in an `mfra` listing each fragment's first sync sample, so standard MP4
   readers can seek in it; packs written by earlier versions still read
+- An unset `window` is `"4h"` on a node running with a disk tier (`node.segdir`) and `"60s"`
+  without one, so an hourly programme stays playable from its start
+- A config edit through `/api/config` changes a member in the top-level field that declares it,
+  refuses one declared in two, and a delete removes the emptied field; a `prometheus.url` with a
+  query or fragment is refused
+- The operator page is a client console: `GET /` serves it and the form routes
+  `POST /config/channels/{id}` and `POST /config/templates/{id}` are gone, as is `/ui.css`; it edits
+  through the `/api` routes
 
 ### Fixed
 

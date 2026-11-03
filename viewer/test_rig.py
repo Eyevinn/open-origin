@@ -1,0 +1,174 @@
+"""rig.py's schedule, the title drawtext reads, the cue it writes and its port refusal (#1601)."""
+import os
+import re
+import socket
+import subprocess
+import tempfile
+import unittest
+
+import rig
+
+
+class Schedule(unittest.TestCase):
+    def test_programmes_sit_on_the_grid_back_to_back(self):
+        progs = rig.schedule(1_800_000_123.4, hours=1)
+        self.assertEqual(len(progs), 12)
+        self.assertEqual(progs[0]["start"] % rig.PROGRAMME_SECONDS, 0)
+        self.assertLessEqual(progs[0]["start"], 1_800_000_123.4)
+        self.assertLess(1_800_000_123.4, progs[0]["end"])
+        for a, b in zip(progs, progs[1:]):
+            self.assertEqual(a["end"], b["start"])
+            self.assertNotEqual(a["title"], b["title"])
+
+    def test_the_title_turns_at_the_programme_end(self):
+        progs = rig.schedule(1_800_000_000, hours=1)
+        end = progs[0]["end"]
+        self.assertEqual(rig.airing(progs, end - 0.001), progs[0]["title"])
+        self.assertEqual(rig.airing(progs, end), progs[1]["title"])
+        self.assertEqual(rig.airing(progs, progs[-1]["end"]), "")
+
+    def test_the_xmltv_names_each_programme_in_utc_seconds(self):
+        progs = rig.schedule(1_800_000_000, hours=1)
+        doc = rig.xmltv(progs, "test.fluxpackr.test")
+        rows = re.findall(r'<programme channel="test.fluxpackr.test" start="(\d{14}) \+0000" '
+                          r'stop="(\d{14}) \+0000"><title>([^<]+)</title>', doc)
+        self.assertEqual(len(rows), 12)
+        self.assertEqual(rows[0][2], progs[0]["title"])
+        self.assertEqual(rows[0][1], rows[1][0])
+
+
+class Cue(unittest.TestCase):
+    def test_the_quota_holds_every_declared_track_for_the_window(self):
+        doc = rig.cue("/run", svt1=True)
+        declared = sum(int(b) for b in re.findall(r"bandwidth: (\d+)", doc))
+        mib = int(re.search(r'segdirQuota: "(\d+)MiB"', doc).group(1))
+        self.assertGreaterEqual(mib * 8 * 1024 * 1024, declared * rig.WINDOW_HOURS * 3600)
+        self.assertLess((mib - 1) * 8 * 1024 * 1024, declared * rig.WINDOW_HOURS * 3600)
+
+    def test_svt1_and_prometheus_only_when_asked(self):
+        bare = rig.cue("/run", prometheus=False, svt1=False)
+        self.assertNotIn("svt1", bare)
+        self.assertNotIn("prometheus", bare)
+        full = rig.cue("/run", prometheus=True, svt1=True)
+        self.assertIn('svt1: {', full)
+        self.assertIn('prometheus: url: "http://127.0.0.1:18593"', full)
+
+    def test_svt1s_tracks_are_svt1_pull_cues(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "..", "fieldtrial", "svt1-pull.cue")) as f:
+            pull = f.read()
+        for name, kind, bandwidth, rendition, fmt in rig.SVT1_TRACKS:
+            row = re.search(r'\{name: "%s", kind: "%s", bandwidth: ([\d_]+), (.*)\}' % (name, kind), pull)
+            self.assertIsNotNone(row, name)
+            self.assertEqual(int(row.group(1).replace("_", "")), bandwidth)
+            self.assertIn(f'rendition: "{rendition}"', row.group(2))
+            self.assertIn(fmt, row.group(2))
+
+    def test_the_cue_is_balanced(self):
+        doc = rig.cue("/run", prometheus=True)
+        self.assertEqual(doc.count("{"), doc.count("}"))
+
+
+class Feed(unittest.TestCase):
+    def test_every_leg_reaches_its_port_and_the_title_file_is_drawn(self):
+        argv = rig.feed("/run/title.txt")
+        graph = argv[argv.index("-filter_complex") + 1]
+        self.assertIn("textfile='/run/title.txt':reload=1", graph)
+        self.assertIn("setpts=RTCTIME,drawtext", graph)
+        self.assertEqual(argv.count("-readrate_initial_burst"), 2)
+        self.assertEqual(argv[argv.index("-readrate_initial_burst") + 1], "0")
+        for leg in rig.UDP:
+            self.assertIn(f"udp://127.0.0.1:{rig.PORTS[leg]}?pkt_size=1316", argv)
+
+    def test_every_leg_carries_the_audio_so_their_timestamps_agree(self):
+        argv = rig.feed("/run/title.txt")
+        outputs = " ".join(argv[argv.index("-filter_complex") + 2:]).split("-f mpegts ")
+        self.assertEqual(len(outputs), len(rig.UDP) + 1)
+        for leg in outputs[:-1]:
+            self.assertIn("-map 1:a", leg)
+
+    def test_each_leg_is_held_to_its_declared_bandwidth(self):
+        argv = rig.feed("/run/title.txt")
+        outputs = " ".join(argv[argv.index("-filter_complex") + 2:]).split("-f mpegts ")
+        for leg, out in zip(rig.UDP, outputs):
+            self.assertIn(f"-maxrate {rig.TEST_TRACKS[leg][0][2]}", out)
+
+
+class Write(unittest.TestCase):
+    def test_a_written_file_is_readable_by_other_users(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "prometheus.yml")
+            rig.write(path, "x")
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o644)
+            self.assertEqual(os.listdir(d), ["prometheus.yml"])
+
+
+class Ports(unittest.TestCase):
+    def test_a_held_port_is_refused_before_anything_starts(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            s.listen()
+            port = s.getsockname()[1]
+            with self.assertRaises(SystemExit) as e:
+                rig.refuse_held_ports({"control": port})
+            self.assertIn(f"control {port}", str(e.exception))
+
+    def test_a_held_udp_leg_is_refused(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+            with self.assertRaises(SystemExit):
+                rig.refuse_held_ports({"hi": port})
+
+    def test_a_wildcard_listener_is_refused(self):
+        with socket.socket() as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(("0.0.0.0", 0))
+            s.listen()
+            port = s.getsockname()[1]
+            with self.assertRaises(SystemExit):
+                rig.refuse_held_ports({"prometheus": port})
+
+    def test_a_wildcard_udp_socket_is_refused(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.bind(("0.0.0.0", 0))
+            port = s.getsockname()[1]
+            with self.assertRaises(SystemExit):
+                rig.refuse_held_ports({"hi": port})
+
+    def test_a_closed_connection_in_time_wait_is_not_a_held_port(self):
+        with socket.socket() as srv:
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind(("127.0.0.1", 0))
+            srv.listen()
+            port = srv.getsockname()[1]
+            cli = socket.create_connection(("127.0.0.1", port))
+            conn, _ = srv.accept()
+            conn.close()  # the server closes first, so its end waits in TIME_WAIT
+            cli.close()
+        rig.refuse_held_ports({"viewer": port})
+
+    def test_free_ports_pass(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        rig.refuse_held_ports({"control": port})
+
+
+@unittest.skipUnless(subprocess.run(["sh", "-c", "command -v ffmpeg"], capture_output=True).returncode == 0,
+                     "no ffmpeg")
+class Drawtext(unittest.TestCase):
+    def test_the_filter_graph_parses(self):
+        argv = rig.feed("/dev/null")
+        graph = argv[argv.index("-filter_complex") + 1]
+        filters = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True).stdout
+        if not re.search(r"\bdrawtext\b", filters):
+            self.skipTest("this ffmpeg has no drawtext")
+        r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                            "testsrc2=size=1280x720:rate=25", "-filter_complex", graph,
+                            *[a for leg in rig.UDP for a in ("-map", f"[{leg}]", "-frames:v", "2", "-f", "null", "-")]], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

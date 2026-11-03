@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "fluxpackr business areas, as built at e9b4591",
+    "title": "fluxpackr business areas, as built at a43dc33",
     "quality_profile": "showcase",
     "viewBox": [
       1360,
@@ -15,7 +15,7 @@
       "type": "backend",
       "label": "Ingest",
       "sublabel": "internal/ingest",
-      "tag": "four transports",
+      "tag": "five pushed, one pulled",
       "pos": [
         60,
         62
@@ -128,7 +128,7 @@
       "type": "cloud",
       "label": "Delivery edge",
       "sublabel": "internal/output",
-      "tag": "pair + doors",
+      "tag": "pair, doors, programmes",
       "pos": [
         400,
         431
@@ -184,7 +184,7 @@
       "id": "monitor",
       "type": "frontend",
       "label": "Node self-report",
-      "sublabel": "internal/monitor",
+      "sublabel": "internal/monitor, console",
       "pos": [
         740,
         554
@@ -202,6 +202,21 @@
       "pos": [
         1080,
         554
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "schedule",
+      "type": "backend",
+      "label": "Schedule",
+      "sublabel": "internal/schedule",
+      "tag": "XMLTV or hourly",
+      "pos": [
+        60,
+        308
       ],
       "size": [
         180,
@@ -403,6 +418,14 @@
       "to": "config",
       "label": "the one mutating surface",
       "variant": "security"
+    },
+    {
+      "id": "schedule-to-timeline",
+      "from": "schedule",
+      "to": "timeline",
+      "label": "Programme rows",
+      "fromSide": "right",
+      "toSide": "left"
     }
   ],
   "cards": [
@@ -421,15 +444,15 @@
       "items": [
         "A door is a node-level socket a connection arrives on, owned by the delivery edge",
         "An input is what a channel declares; a connection routes to one by streamid, app + key, or path prefix",
-        "UDP and RTP have no door; SRT in caller mode binds nothing"
+        "UDP and RTP have no door; SRT in caller mode binds nothing; an hls-pull input is dialled by the node"
       ]
     },
     {
       "dot": "amber",
       "title": "Two axes kept apart",
       "items": [
-        "Lifecycle — running, restarting, stopped, failed — is Supervision's",
-        "Health — LIVE, DEGRADED, FILLER — is Generation's",
+        "Lifecycle \u2014 running, restarting, stopped, failed \u2014 is Supervision's",
+        "Health \u2014 LIVE, DEGRADED, FILLER \u2014 is Generation's",
         "A channel can be running and degraded at once"
       ]
     }

@@ -61,6 +61,31 @@ yet list airing, and only while the list's last recorded programme ends at that 
 node writes a programme's row at the first segment it completes after the start (user,
 2026-11-02). A reload that fails asks again a second later.
 
+## The laptop rig
+
+`rig.py` brings up what the page and the console need on one laptop, from a tree with `./fluxpackr`
+built (`make build`) and `hack/player`'s modules installed (#1601):
+
+```sh
+./hack/viewer/rig.py             # Ctrl-C stops every process and the container it started
+open http://127.0.0.1:18592/     # the viewer page; the console is http://127.0.0.1:18591/
+```
+
+- `test`: a local ffmpeg feed in three renditions (720p, 540p, 360p), with the UTC wall clock to the
+  millisecond and the airing programme's title drawn in the middle of the picture, on an XMLTV
+  schedule of 5 min programmes on the wall clock's grid. ffmpeg needs `drawtext` (Homebrew's
+  `ffmpeg-full` has it). The clock is the wall clock when the frame is drawn (`RTCTIME`), and the
+  title turns on the programme's boundary by that clock, so it reads the same in a recording as live.
+- `svt1`: SVT1 pulled by the node, its 360p and 720p renditions and Swedish audio, on SVT's own
+  schedule through `hack/fieldtrial/svt-eit.py`. `--no-svt1` leaves it out.
+- Both keep a 2 h window on disk, 8,482 MiB at most (`segdirQuota`, the declared bandwidths times
+  the window), under `--out` (default `$TMPDIR/fluxpackr-laptop-rig`).
+- With Docker and the console lane's pinned Prometheus image pulled, a Prometheus scrapes the
+  control port every 5 s and the console draws trends; without, the rig says so and runs on.
+- Every listener is on 127.0.0.1: ports 18590 (delivery), 18591 (control, the console), 18592 (the
+  page), 18593 (Prometheus) and UDP 18571 to 18573 (the feed). A port already held is refused before
+  anything starts.
+
 ## What it reads
 
 | Page | From | Route |
@@ -109,7 +134,8 @@ and `/api/streams`. Every other path is 404 and reaches no listener.
 
 ## Tests
 
-- `make viewer-check` (in `make check`): `test_serve.py`, what the proxy serves, forwards and refuses.
+- `make viewer-check` (in `make check`): `test_serve.py`, what the proxy serves, forwards and refuses;
+  `test_rig.py`, the rig's schedule, title, cue, feed graph and port refusal.
 - `make player-driver-check` (needs Node): `viewer.test.mjs`, the URL each button plays, where it
   starts, which rows are greyed out, the guide's scale, ticks and targets, the addresses, when the
   guide is due again (a list behind its schedule included), the dash.js settings per mode, what

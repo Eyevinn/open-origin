@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "fluxpackr deployment at e2ba869: one process, and everything outside it",
+    "title": "fluxpackr deployment at a43dc33: one process, and everything outside it",
     "quality_profile": "showcase",
     "viewBox": [
       1360,
@@ -115,7 +115,7 @@
       "id": "control",
       "type": "cloud",
       "label": "Control listener",
-      "sublabel": "host 127.0.0.1, :8080",
+      "sublabel": "host 127.0.0.1, :8080, console",
       "tag": "bearer off loopback",
       "pos": [
         420,
@@ -185,12 +185,40 @@
         190,
         74
       ]
+    },
+    {
+      "id": "pull",
+      "type": "backend",
+      "label": "hls-pull inputs",
+      "sublabel": "the node dials out",
+      "pos": [
+        820,
+        77
+      ],
+      "size": [
+        200,
+        74
+      ]
+    },
+    {
+      "id": "origin",
+      "type": "external",
+      "label": "HLS origin",
+      "sublabel": "master host + allowHosts",
+      "pos": [
+        1120,
+        77
+      ],
+      "size": [
+        190,
+        74
+      ]
     }
   ],
   "boundaries": [
     {
       "kind": "region",
-      "label": "fluxpackr node — one process, one static binary",
+      "label": "fluxpackr node \u2014 one process, one static binary",
       "wraps": [
         "doors",
         "socket",
@@ -198,7 +226,8 @@
         "control",
         "ring",
         "segdir",
-        "tlsdir"
+        "tlsdir",
+        "pull"
       ],
       "pad": 34
     }
@@ -229,13 +258,13 @@
       "id": "prom-control",
       "from": "prom",
       "to": "control",
-      "label": "scrapes /metrics"
+      "label": "/metrics, query_range"
     },
     {
       "id": "op-control",
       "from": "operator",
       "to": "control",
-      "label": "reads and edits the document",
+      "label": "console, and the document",
       "variant": "security"
     },
     {
@@ -258,6 +287,13 @@
       "to": "postgres",
       "label": "validated, warned, never dialled",
       "variant": "dashed"
+    },
+    {
+      "id": "pull-origin",
+      "from": "pull",
+      "to": "origin",
+      "label": "playlists, segments",
+      "variant": "emphasis"
     }
   ],
   "cards": [

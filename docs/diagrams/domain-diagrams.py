@@ -15,7 +15,7 @@ DRAWN_AT origin/main and moves DRAWN_AT.
 import argparse, itertools, os, re, subprocess, sys
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "domain-diagrams.html")
-DRAWN_AT = "e9b4591"
+DRAWN_AT = "a43dc33"
 # CONTEXT.md entries, by the bolded name that opens each.
 TERMS = ("Wall-clock grid", "Configuration", "ChannelConfig", "Timing anchor", "Timing lock",
          "Interval", "Handover", "Retired Configuration", "Filler span", "Event", "Programme", "Door")
@@ -629,7 +629,8 @@ def main():
                 '<p>The map from an interval\'s inbound PTS to a grid position. It turns a relative encoder clock '
                 'into an absolute position. It is set again only when it breaks: an outage the encoder\'s '
                 'timestamps run through keeps it. It does not follow a drifting clock: the drift accumulates '
-                'against the grid until the encoder\'s clock is fixed and the channel re-anchored.</p>'
+                'against the grid until the encoder\'s clock is fixed and the channel re-anchored. The <b>PDT anchor</b> of a '
+                'pull-ingest channel is the exception: it holds no map at all.</p>'
                 + figure(fig_anchor(), 'The restarted encoder\'s PTS fell back to 900 000. '
                          'That break cannot be carried by the old anchor, so the second run gets its own. The grid '
                          'underneath does not move. Together with the configuration\'s grid parameters, the '
@@ -680,7 +681,7 @@ def main():
                          'continuous grid. A harvested VOD asset drops it. The archive never stores it, because it is '
                          'a deterministic function of the configuration. A sub-segment glitch is different: it is '
                          'concealed inside one segment and is not a span.')
-                + avoid("gap", "slate (that is the content, not the span)")),
+                + avoid("gap (a gap is frames a source never sent; a filler span is what the node fills)", "slate (that is the content, not the span)")),
         section("door", "Door", "",
                 '<p>A node-level contribution socket: the SRT, Enhanced RTMP or CMAF-Ingest listener plus its '
                 'admission limits, shared by every channel on the node. An <b>input</b> is what one channel '
@@ -689,7 +690,7 @@ def main():
                          '<code>streamid</code> exactly, eRTMP matches the pair (<code>app</code>, stream key), and '
                          'CMAF-Ingest matches a path prefix because the encoder appends track and fragment to it. '
                          'UDP and RTP inputs have no door. Neither does an SRT input in caller mode, which dials its '
-                         'peer.')
+                         'peer, nor a pull ingest (<code>hls-pull</code>), which dials out.')
                 + avoid("listener (meaning a door)", "ingest endpoint", "port", "input (meaning the socket)")),
     ]
     nav = "".join(f'<a href="#{i}">{n}</a>' for i, n in [
