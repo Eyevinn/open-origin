@@ -85,7 +85,7 @@ func TestEveryLiveTemplateRendersToAValidConfiguration(t *testing.T) {
 		t.Fatal("no live templates found")
 	}
 	segdir := t.TempDir()
-	values := map[string]string{"CONTROL_PORT": "18080", "PUBLIC_PORT": "18081", "INPUT_HI_PORT": "15000", "INPUT_MID_PORT": "15001", "INPUT_LO_PORT": "15002", "SEGDIR": strconv.Quote(segdir), "MULTICAST_GROUP": "239.192.0.77", "MULTICAST_INTERFACE": "en0", "SRT_PORT": "15003", "RTMP_PORT": "11935", "CMAF_INGEST_PORT": "18082", "INPUT_STANDBY_PORT": "15004"}
+	values := map[string]string{"CONTROL_PORT": "18080", "PUBLIC_PORT": "18081", "INPUT_HI_PORT": "15000", "INPUT_MID_PORT": "15001", "INPUT_LO_PORT": "15002", "SEGDIR": strconv.Quote(segdir), "MULTICAST_GROUP": "239.192.0.77", "MULTICAST_INTERFACE": "en0", "SRT_PORT": "15003", "RTMP_PORT": "11935", "CMAF_INGEST_PORT": "18082", "INPUT_STANDBY_PORT": "15004", "PROMETHEUS_PORT": "19090"}
 	for _, name := range templates {
 		t.Run(filepath.Base(name), func(t *testing.T) {
 			body, err := os.ReadFile(name)
@@ -651,6 +651,15 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 			t.Fatalf("cmaf-ingest auth mode = %q, want none: the lane drives the door without a "+
 				"credential, and mode (a) is what a plaintext contribution door is",
 				door.Auth.Mode)
+		}
+	case "console.cue.tmpl":
+		// The console lane cuts the lo leg and needs it to be the whole of one
+		// channel and none of the other, and the trends to ask the container.
+		if cut := cfg.Channels["cut"].Inputs; len(cut) != 1 || cut["lo"].Address.Port != 15002 || len(ladder.Inputs) != 2 {
+			t.Fatalf("console.cue.tmpl inputs: cut %#v, ladder %d; want cut on lo alone and ladder on two", cut, len(ladder.Inputs))
+		}
+		if cfg.Prometheus == nil || cfg.Prometheus.URL != "http://127.0.0.1:19090" {
+			t.Fatalf("console.cue.tmpl prometheus = %#v, want the rendered PROMETHEUS_PORT", cfg.Prometheus)
 		}
 	case "filler.cue.tmpl", "filler-deadline.cue.tmpl":
 		// Video and audio on two separate inputs is the whole partial-loss

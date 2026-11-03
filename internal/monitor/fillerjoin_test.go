@@ -28,7 +28,7 @@ func TestATrackJoiningAFillerSpanReadsAsAJoin(t *testing.T) {
 		"filler closed on configuration 1",
 		"filler opened on configuration 1: the generator took over from the ingest",
 	} {
-		if got := describe(events[i], joins[i]).Detail; !strings.HasPrefix(got, want) {
+		if got := describe(events[i], joins[i]); !strings.HasPrefix(got, want) {
 			t.Errorf("row %d reads %q, want it to begin %q", i, got, want)
 		}
 	}
@@ -54,7 +54,7 @@ func TestATrackLeavingAnOpenFillerSpanReadsAsLeaving(t *testing.T) {
 		"v1080 joined the filler span on configuration 1",
 		"filler closed on configuration 1",
 	} {
-		if got := describe(events[i], joins[i]).Detail; !strings.HasPrefix(got, want) {
+		if got := describe(events[i], joins[i]); !strings.HasPrefix(got, want) {
 			t.Errorf("row %d reads %q, want it to begin %q", i, got, want)
 		}
 	}

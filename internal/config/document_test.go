@@ -761,3 +761,98 @@ channels: {
 		t.Errorf("DeclaredTemplate(slow) = %v, %v", declared, err)
 	}
 }
+
+// TestAMemberIsEditedInTheTopLevelFieldThatDeclaresIt is #1544. CUE unifies
+// `channels: ladder: {...}` and `channels: cut: {...}` (the user guide's
+// one-per-line style) and the loader runs both, so the editor reads, replaces and
+// deletes a member in the field that holds it, adds a new one to the first field,
+// and refuses only a member declared in more than one field, which has no single
+// place to write: it used to find only the first field, so `cut` read as
+// undeclared and a PUT of it appended a second declaration.
+func TestAMemberIsEditedInTheTopLevelFieldThatDeclaresIt(t *testing.T) {
+	const split = "channels: ladder: window: \"60s\"\n" +
+		"// the cut channel\n" +
+		"channels: cut: window: \"30s\"\n" +
+		"channels: both: window: \"1s\"\n" +
+		"channels: both: heartbeatInterval: \"2s\"\n" +
+		"channels: {pair: window: \"2s\", mate: window: \"3s\"}\n"
+	doc, err := OpenDocument(FromFile(writeConfigFile(t, split)))
+	if err != nil {
+		t.Fatalf("opening the document: %v", err)
+	}
+
+	// Read, in the second field.
+	if body, declared, err := doc.DeclaredChannel("cut"); !declared || err != nil || !strings.Contains(string(body), `"30s"`) {
+		t.Fatalf("DeclaredChannel(cut) = %q, %v, %v; want the second field's declaration", body, declared, err)
+	}
+	// Replace, in place: still one declaration of cut, and ladder untouched.
+	if err := doc.StageChannel("cut", []byte(`{window: "10s"}`)); err != nil {
+		t.Fatalf("StageChannel(cut): %v", err)
+	}
+	rendered, err := doc.Render()
+	if err != nil {
+		t.Fatalf("rendering: %v", err)
+	}
+	if got := strings.Count(string(rendered), "cut:"); got != 1 {
+		t.Errorf("cut is declared %d times after a PUT of it, want 1 (a second declaration was appended):\n%s", got, rendered)
+	}
+	if body, _, _ := doc.DeclaredChannel("cut"); !strings.Contains(string(body), `"10s"`) {
+		t.Errorf("the replaced cut reads %q, want window 10s", body)
+	}
+	if body, _, _ := doc.DeclaredChannel("ladder"); !strings.Contains(string(body), `"60s"`) {
+		t.Errorf("ladder reads %q after cut was replaced, want it untouched", body)
+	}
+
+	// A new member goes into the first top-level field.
+	if err := doc.StageChannel("fresh", []byte(`{window: "5s"}`)); err != nil {
+		t.Fatalf("StageChannel(fresh): %v", err)
+	}
+	if first, _ := structAt(doc.file.Decls, "channels"); indexOfField(first.Elts, "fresh") < 0 {
+		t.Errorf("a new channel was not added to the first channels field")
+	}
+
+	// Delete, in the second field.
+	if err := doc.DeleteChannel("cut"); err != nil {
+		t.Fatalf("DeleteChannel(cut): %v", err)
+	}
+	if _, declared, _ := doc.DeclaredChannel("cut"); declared {
+		t.Error("cut is still declared after its delete")
+	}
+	// In this style the top-level field is the member's declaration, so the
+	// delete takes the field and its comment with it and leaves no `channels: {}`.
+	if gone, _ := doc.Render(); strings.Contains(string(gone), "channels: {}") || strings.Contains(string(gone), "the cut channel") {
+		t.Errorf("deleting cut left its emptied field or its comment behind:\n%s", gone)
+	}
+	// A later field that still declares another member stays: deleting one of two
+	// members must not take the other with it.
+	if err := doc.DeleteChannel("pair"); err != nil {
+		t.Fatalf("DeleteChannel(pair): %v", err)
+	}
+	if _, declared, _ := doc.DeclaredChannel("pair"); declared {
+		t.Error("pair is still declared after its delete")
+	}
+	if _, declared, _ := doc.DeclaredChannel("mate"); !declared {
+		t.Error("deleting pair deleted mate, which shares its top-level field")
+	}
+
+	// A member in two fields is refused in all three directions, with a sentence
+	// that names the split, and nothing is staged.
+	before, _ := doc.Render()
+	says := func(err error) bool {
+		var invalid *Error
+		return errors.As(err, &invalid) && len(invalid.Fields) == 1 &&
+			strings.Contains(invalid.Fields[0].Msg, "declares channels.both in 2 top-level channels fields")
+	}
+	if body, declared, err := doc.DeclaredChannel("both"); declared || body != nil || !says(err) {
+		t.Errorf("DeclaredChannel(both) = %q, %v, %v; want the split refused", body, declared, err)
+	}
+	if err := doc.StageChannel("both", []byte(`{window: "9s"}`)); !says(err) {
+		t.Errorf("StageChannel(both) = %v; want the split refused", err)
+	}
+	if err := doc.DeleteChannel("both"); !says(err) {
+		t.Errorf("DeleteChannel(both) = %v; want the split refused", err)
+	}
+	if after, _ := doc.Render(); string(after) != string(before) {
+		t.Errorf("a refused edit changed the document:\n%s\nwant:\n%s", after, before)
+	}
+}

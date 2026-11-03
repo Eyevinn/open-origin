@@ -1,0 +1,187 @@
+{
+  "channel": "ch-a",
+  "from": "2026-08-14T10:00:00Z",
+  "to": "2026-08-14T11:00:00Z",
+  "step": 15,
+  "series": [
+    {
+      "name": "freshness",
+      "query": "max by (track) (fluxpackr_segment_freshness_seconds{channel=\"ch-a\"})",
+      "lines": [
+        {
+          "label": "a-en",
+          "points": [
+            [
+              1786701600,
+              0.25
+            ],
+            [
+              1786701615,
+              0.75
+            ]
+          ]
+        },
+        {
+          "label": "v720",
+          "points": [
+            [
+              1786701600,
+              1.5
+            ],
+            [
+              1786701615,
+              2
+            ],
+            [
+              1786701630,
+              0.5
+            ],
+            [
+              1786701660,
+              1
+            ],
+            [
+              1786701690,
+              3.25
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "produced",
+      "query": "max by (track) (rate(fluxpackr_segments_produced_total{channel=\"ch-a\"}[60s]))",
+      "lines": []
+    },
+    {
+      "name": "missed",
+      "query": "max by (track) (rate(fluxpackr_segments_missed_deadline_total{channel=\"ch-a\"}[60s]))",
+      "lines": []
+    },
+    {
+      "name": "filled",
+      "query": "max by (track) (rate(fluxpackr_segments_filled_total{channel=\"ch-a\"}[60s]))",
+      "lines": []
+    },
+    {
+      "name": "refused",
+      "query": "max by (track) (rate(fluxpackr_segments_refused_total{channel=\"ch-a\"}[60s]))",
+      "lines": []
+    },
+    {
+      "name": "missing",
+      "query": "max by (track) (fluxpackr_track_missing{channel=\"ch-a\"})",
+      "lines": []
+    },
+    {
+      "name": "bitrate",
+      "query": "max by (input) (fluxpackr_ingest_bitrate_bps{channel=\"ch-a\"})",
+      "lines": []
+    },
+    {
+      "name": "datagrams",
+      "query": "max by (input) (fluxpackr_ingest_datagrams_per_second{channel=\"ch-a\"})",
+      "lines": []
+    },
+    {
+      "name": "jitter",
+      "query": "max by (input) (fluxpackr_ingest_jitter_seconds{channel=\"ch-a\"})",
+      "lines": []
+    },
+    {
+      "name": "reordered",
+      "query": "max by (input) (rate(fluxpackr_ingest_reordered_packets_total{channel=\"ch-a\"}[60s]))",
+      "lines": []
+    },
+    {
+      "name": "srtlatency",
+      "query": "max by (input) (fluxpackr_ingest_srt_latency_seconds{channel=\"ch-a\"})",
+      "lines": []
+    },
+    {
+      "name": "pullfailures",
+      "query": "max by (reason) (sum without (input, object) (rate(fluxpackr_pull_fetch_failures_total{channel=\"ch-a\"}[60s])))",
+      "lines": []
+    },
+    {
+      "name": "pullhedges",
+      "query": "max by (outcome) (sum without (input, object) (rate(fluxpackr_pull_hedges_total{channel=\"ch-a\"}[60s])))",
+      "lines": []
+    },
+    {
+      "name": "active",
+      "query": "max by (input) (fluxpackr_input_active{channel=\"ch-a\"})",
+      "lines": []
+    },
+    {
+      "name": "reanchors",
+      "query": "60 * max by (cause) (rate(fluxpackr_reanchors_total{channel=\"ch-a\"}[60s]))",
+      "lines": []
+    },
+    {
+      "name": "avdrift",
+      "query": "max(fluxpackr_av_drift_seconds{channel=\"ch-a\"})",
+      "lines": []
+    },
+    {
+      "name": "unanchorable",
+      "query": "max by (track) (rate(fluxpackr_units_unanchorable_total{channel=\"ch-a\"}[60s]))",
+      "lines": []
+    },
+    {
+      "name": "implausible",
+      "query": "max by (track) (rate(fluxpackr_pts_implausible_total{channel=\"ch-a\"}[60s]))",
+      "lines": []
+    },
+    {
+      "name": "clockskew",
+      "query": "max by (track) (fluxpackr_ingest_clock_skew_seconds{channel=\"ch-a\"})",
+      "lines": []
+    },
+    {
+      "name": "dropped",
+      "query": "max by (edge) (sum without (track) (rate(fluxpackr_dropped_units_total{channel=\"ch-a\"}[60s])))",
+      "lines": []
+    },
+    {
+      "name": "queue",
+      "query": "max by (edge) (fluxpackr_queue_depth{channel=\"ch-a\"})",
+      "lines": []
+    },
+    {
+      "name": "resident",
+      "query": "max by (track) (fluxpackr_partition_resident_segments{channel=\"ch-a\"})",
+      "lines": []
+    },
+    {
+      "name": "evictions",
+      "query": "max by (track) (rate(fluxpackr_partition_evictions_total{channel=\"ch-a\"}[60s]))",
+      "lines": []
+    },
+    {
+      "name": "spillpacks",
+      "query": "60 * max by (track) (rate(fluxpackr_spill_packs_total{channel=\"ch-a\"}[60s]))",
+      "lines": []
+    },
+    {
+      "name": "spillrefused",
+      "query": "60 * max by (track) (rate(fluxpackr_spill_packs_refused_total{channel=\"ch-a\"}[60s]))",
+      "lines": []
+    },
+    {
+      "name": "spillreadfailures",
+      "query": "max by (track) (rate(fluxpackr_spill_read_failures_total{channel=\"ch-a\"}[60s]))",
+      "lines": []
+    },
+    {
+      "name": "spillbytes",
+      "query": "max by (track) (fluxpackr_spill_resident_bytes{channel=\"ch-a\"})",
+      "lines": []
+    },
+    {
+      "name": "timeshift",
+      "query": "max(fluxpackr_time_shift_depth_seconds{channel=\"ch-a\"})",
+      "lines": []
+    }
+  ]
+}

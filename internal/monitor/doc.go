@@ -2,21 +2,29 @@
 // one way an operator may change it: /healthz, /readyz, /metrics,
 // /preview.jpg, the /api/* control surface — its read half and its mutating
 // half — and the operator page over all of it, plus the Prometheus collectors
-// behind them (MON-1, MON-2, MON-3, MON-4, MON-6, MON-9, MON-14). Everything
-// it serves is mounted on the control listener and nowhere else (SEC-1).
+// behind them (MON-1, MON-2, MON-3, MON-4, MON-6, MON-9, MON-14, MON-16).
+// Everything it serves is mounted on the control listener and nowhere else
+// (SEC-1).
 //
-// The page and /api/streams are rendered from one snapshot() call: the body and
-// the page are two encodings of one value, so a field on one and not the other
-// is a template that fails to execute rather than a surface that has drifted.
-// The HTML encoding lives in internal/monitor/ui; the value, and every rule
-// about what it says, lives here.
+// The page is the operator console (internal/monitor/ui), a client of these
+// routes rendered in the browser: it reads /api/streams, a channel's events,
+// schedule and catch-up routes, the channel and node series routes, and
+// GET /api/config with the evaluated read of a member, and, through /origin/*,
+// the delivery origin's programmes route and the player's documents. It edits
+// through the /api transactions with If-Match, and has no route of its own that
+// changes anything (#1512); the value it shows, and every rule about what it
+// says, lives here.
 //
-// The page edits too, as of #144: two POST routes on its own prefix, each a form
-// decode in front of the same transaction the /api routes call (form.go, AD-5).
-// They are on the page's prefix and not under /api so the two surfaces are
-// legible apart in a log, and they are POSTs because an HTML form has no other
-// verb — a method override would have put a dispatch in front of what the route
-// walk can see.
+// Two things reach past the node's own state, and each is a seam. The series
+// routes (series.go, prometheus.go) are this package's one outbound call: a
+// query_range to the Prometheus server prometheus.url names, with fixed PromQL
+// templates the browser picks by name and never writes. The node keeps no
+// history of its own, and a Prometheus that is unreachable, slow or too young
+// is a 200 whose body says why, never a 5xx, so an open console cannot raise
+// A21 (MON-16). /origin/* (origin.go) mounts the delivery origin's own handler
+// on the control listener, behind the same guard, for the console's player;
+// its requests count in the delivery metrics like any viewer's and, being
+// control requests too, in fluxpackr_control_requests_total.
 //
 // It does not own any state it reports, and it owns no state it changes. It
 // reads the hub's channel snapshots and never writes them; the configuration it
@@ -56,15 +64,17 @@
 // into the published state, and never become a metric label (MON-12).
 //
 // It also does not own request time — it is only where request time is read.
-// ?nowMS is parsed in exactly one function here, into api.ManifestInput.NowMS,
-// and nothing below a handler learns request time exists (OUT-6, NFR-5). M0
-// mounts no manifest route, so the reader has tests for callers and a structural
-// test that no second one appears; the pipeline's own clock stays
-// constructor-injected, which is what keeps a request from moving a channel's
-// grid.
+// ?nowMS is parsed in exactly one function here, ViewTime, and nothing below a
+// handler learns request time exists (OUT-6, NFR-5). Its readers are the
+// delivery origin's routes (internal/output, into api.ManifestInput.NowMS) and
+// the console's catch-up route here, which the console pins to the node's own
+// instant so the programmes it joins it with are read at the same moment. A
+// structural test that no second parser appears holds the narrowness; the
+// pipeline's own clock stays constructor-injected, which is what keeps a
+// request from moving a channel's grid.
 //
 // Governed by: MON-1, MON-2, MON-3, MON-4, MON-5, MON-6, MON-7, MON-9, MON-10,
-// MON-12, MON-14, SEC-1, NFR-13, OPS-5;
+// MON-12, MON-14, MON-16, SEC-1, NFR-13, OPS-5;
 // ADR-0011, ADR-0013.
 //
 // Vocabulary (CONTEXT.md): what /api/streams reports per channel is a

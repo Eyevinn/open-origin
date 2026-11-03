@@ -368,11 +368,6 @@ func awaitRunning(t *testing.T, channels *hub.Hub, want int) {
 //
 // 428 is the answer, and it is not 401, so
 // TestEveryControlRouteAnswersWithTheToken still passes with no exemption.
-//
-// The page's two POST routes are walked here as well. A form arrives as a body
-// like any other, so the walk's empty POST builds a put of nothing with no
-// hidden if_match field — and Apply refuses that on the precondition, before any
-// staging, exactly as it refuses the API's.
 func TestTheRouteWalksOwnRequestsTouchNothing(t *testing.T) {
 	node := newMutableNode(t, operatorDocument)
 	handler := node.handler(t)
@@ -385,7 +380,9 @@ func TestTheRouteWalksOwnRequestsTouchNothing(t *testing.T) {
 
 	walked := 0
 	for _, route := range routes {
-		if route.Method == http.MethodGet || route.Pattern == "/api/config/validate" {
+		// HEAD /origin/* reads, as its GET does (auth_test.go's declared map).
+		read := route.Method == http.MethodHead && route.Pattern == "/origin/*"
+		if route.Method == http.MethodGet || read || route.Pattern == "/api/config/validate" {
 			continue
 		}
 		walked++
@@ -399,11 +396,10 @@ func TestTheRouteWalksOwnRequestsTouchNothing(t *testing.T) {
 			t.Errorf("%s answered 401, which breaks the walk's other half", route)
 		}
 	}
-	// Seven since #144: MON-9's five API transactions and MON-3's two page
-	// forms, which reach the same Apply through a form decoder and are therefore
-	// under the same trap and protected by the same answer (form.go).
-	if walked != 7 {
-		t.Errorf("the walk found %d mutating routes, want 7; this test is not seeing them", walked)
+	// MON-9's five API transactions. It was seven from #144 until #1512 removed
+	// MON-3's two page forms; the console saves through these five.
+	if walked != 5 {
+		t.Errorf("the walk found %d mutating routes, want 5; this test is not seeing them", walked)
 	}
 
 	if after := node.file(t); !bytes.Equal(before, after) {

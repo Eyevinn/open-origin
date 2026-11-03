@@ -7,9 +7,24 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
-// How the history page reads SegmentsMissing rows (#721): a closed span written
+// How the event history reads SegmentsMissing rows (#721): a closed span written
 // twice reads once and names the Configuration whose positions they are, so a
-// retired Configuration's tail does not read as its successor's outage.
+// retired Configuration's tail does not read as its successor's outage. Read
+// through the events route the console's recent-events list asks (#1509),
+// since the classic page that first printed them is gone (#1512).
+
+// missingRows appends events to the fixture channel and answers the sentences
+// the events route gives them, oldest first.
+func missingRows(t *testing.T, written ...api.TimelineEvent) []string {
+	t.Helper()
+	handler, _, events := eventsFixture(t, "")
+	appendEvents(t, events, "ch-a", written...)
+	var texts []string
+	for _, record := range getEvents(t, handler, "").Events {
+		texts = append(texts, record.Text)
+	}
+	return texts
+}
 
 // TestAClosedMissingSpanReadsOnceAndNamesItsConfiguration: a closed missing span
 // is two identical rows on the log, written with a successor's opening rows when
@@ -18,29 +33,25 @@ import (
 // new Configuration's outage. A span recorded open and then amended is two
 // facts and reads as two rows.
 func TestAClosedMissingSpanReadsOnceAndNamesItsConfiguration(t *testing.T) {
-	at := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
+	at := nodeNow.Add(-10 * time.Second)
 	tail := api.SegmentsMissing{ConfigID: 1, Track: "v720", From: 603, To: 610, Detected: at}
-	events := []api.TimelineEvent{
+	details := missingRows(t,
 		api.ConfigurationOpened{ConfigID: 2, Opened: at},
 		tail, tail,
 		api.SegmentsMissing{ConfigID: 2, Track: "a-main", From: 700, To: 701, Detected: at.Add(time.Second)},
 		api.SegmentsMissing{ConfigID: 2, Track: "a-main", From: 700, To: 703, Detected: at.Add(3 * time.Second)},
-	}
-	var details []string
-	for _, entry := range historyEntries(events) {
-		details = append(details, entry.Detail)
-	}
+	)
 	want := []string{
-		"track a-main of configuration 2 produced nothing for positions [700, 703)",
-		"track a-main of configuration 2 produced nothing for positions [700, 701)",
 		"track v720 of configuration 1 produced nothing for positions [603, 610)",
+		"track a-main of configuration 2 produced nothing for positions [700, 701)",
+		"track a-main of configuration 2 produced nothing for positions [700, 703)",
 	}
 	if len(details) != 4 {
 		t.Fatalf("the history reads %d rows, want 4 (the closed span once):\n%q", len(details), details)
 	}
 	for i, w := range want {
-		if details[i] != w {
-			t.Errorf("row %d reads %q, want %q", i, details[i], w)
+		if details[i+1] != w {
+			t.Errorf("row %d reads %q, want %q", i+1, details[i+1], w)
 		}
 	}
 }
@@ -50,11 +61,11 @@ func TestAClosedMissingSpanReadsOnceAndNamesItsConfiguration(t *testing.T) {
 // says which sheets are not listed rather than that the track produced nothing.
 func TestAnImageTracksResumeFloorReadsAsOne(t *testing.T) {
 	floor := api.SegmentsMissing{ConfigID: 1, Track: "v720-thumbs", From: 60, To: 71,
-		Detected: time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)}
-	entries := historyEntries([]api.TimelineEvent{floor, floor})
+		Detected: nodeNow.Add(-10 * time.Second)}
+	entries := missingRows(t, floor, floor)
 	want := "image track v720-thumbs of configuration 1 lists no sheet below position 71: " +
 		"when this run resumed, a sheet in [60, 71) was neither on the volume nor one it would write"
-	if len(entries) != 1 || entries[0].Detail != want {
-		t.Errorf("the image track's floor reads %+v, want one row %q", entries, want)
+	if len(entries) != 1 || entries[0] != want {
+		t.Errorf("the image track's floor reads %q, want one row %q", entries, want)
 	}
 }

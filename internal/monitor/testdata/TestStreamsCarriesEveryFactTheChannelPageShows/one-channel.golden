@@ -1,0 +1,89 @@
+{
+  "node": {
+    "role": "all-in-one",
+    "ha_profile": "standalone",
+    "generation": 1,
+    "at": "2026-08-14T11:01:35Z"
+  },
+  "channels": [
+    {
+      "id": "ch-a",
+      "lifecycle": "running",
+      "state": "DEGRADED",
+      "healthy": false,
+      "restarts": 2,
+      "freshness_seconds": {
+        "a-en": 14,
+        "v1080": 0.9
+      },
+      "heartbeat_age_ms": 412,
+      "tracks": [
+        {
+          "id": "a-en",
+          "producing": false,
+          "filled": 2
+        },
+        {
+          "id": "v1080",
+          "producing": true
+        },
+        {
+          "id": "v360",
+          "producing": false
+        }
+      ],
+      "inputs": [
+        {
+          "name": "backup",
+          "transport": "udp",
+          "endpoint": "udp://239.0.0.7:5000",
+          "timeline_inherited": true,
+          "bits_per_second": 0,
+          "datagrams_per_second": 0,
+          "observed_at": "2026-08-14T11:00:57Z",
+          "stale": true
+        },
+        {
+          "name": "contribution",
+          "transport": "cmaf-ingest",
+          "endpoint": "cmaf-ingest:///live/ch-a",
+          "timeline_inherited": true
+        },
+        {
+          "name": "primary",
+          "transport": "srt",
+          "endpoint": "srt://ch-a/primary",
+          "timeline_inherited": true,
+          "bits_per_second": 4812400,
+          "datagrams_per_second": 1478,
+          "observed_at": "2026-08-14T11:01:34Z",
+          "stale": false
+        }
+      ],
+      "service": {
+        "service_id": 1010,
+        "name": "SVT1 HD",
+        "provider": "Sveriges Television",
+        "observed_at": "2026-08-14T11:01:33Z",
+        "stale": false
+      },
+      "programme": {
+        "now": {
+          "title": "Rapport",
+          "start": "2026-08-14T10:55:00Z",
+          "duration_ms": 1800000
+        },
+        "next": {
+          "title": "Sportnytt",
+          "start": "2026-08-14T11:25:00Z",
+          "duration_ms": 900000
+        },
+        "observed_at": "2026-08-14T11:00:00Z",
+        "stale": false
+      },
+      "config_hash": "a12f9c04",
+      "since": "2026-08-14T11:02:03Z",
+      "state_since": "2026-08-14T11:00:00Z"
+    }
+  ]
+}

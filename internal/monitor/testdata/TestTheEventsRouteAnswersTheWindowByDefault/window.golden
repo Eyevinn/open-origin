@@ -1,0 +1,172 @@
+{
+  "channel": "ch-a",
+  "from": "2026-08-14T10:59:00Z",
+  "to": "2026-08-14T11:00:00Z",
+  "in_force": {
+    "programme": {
+      "at": "2026-08-14T10:58:30Z",
+      "kind": "programme",
+      "type": "programme.entry",
+      "event": {
+        "programmeID": "ch-a/2026-08-14T10:58:30Z",
+        "from": "2026-08-14T10:58:30Z",
+        "to": "2026-08-14T10:59:20Z",
+        "title": "Rapport"
+      },
+      "text": "programme \"Rapport\" from 2026-08-14T10:58:30Z to 2026-08-14T10:59:20Z"
+    },
+    "state": {
+      "at": "2026-08-14T10:58:00Z",
+      "kind": "state",
+      "type": "state.change",
+      "event": {
+        "channelID": "ch-a",
+        "state": "DEGRADED",
+        "reason": "the a-en input stopped arriving",
+        "changed": "2026-08-14T10:58:00Z"
+      },
+      "text": "state DEGRADED: the a-en input stopped arriving"
+    },
+    "filler": [
+      {
+        "at": "2026-08-14T10:58:00Z",
+        "kind": "filler",
+        "type": "filler.opened",
+        "event": {
+          "configID": 1,
+          "from": "2026-08-14T10:58:00Z",
+          "tracks": [
+            "a-en"
+          ]
+        },
+        "text": "filler opened on configuration 1: the generator took over from the ingest"
+      }
+    ]
+  },
+  "events": [
+    {
+      "at": "2026-08-14T10:59:05Z",
+      "kind": "filler",
+      "type": "filler.opened",
+      "event": {
+        "configID": 1,
+        "from": "2026-08-14T10:59:05Z",
+        "tracks": [
+          "v720"
+        ]
+      },
+      "text": "filler opened on configuration 1: the generator took over from the ingest"
+    },
+    {
+      "at": "2026-08-14T10:59:05Z",
+      "kind": "state",
+      "type": "state.change",
+      "event": {
+        "channelID": "ch-a",
+        "state": "FILLER",
+        "reason": "every input stopped arriving",
+        "changed": "2026-08-14T10:59:05Z"
+      },
+      "text": "state FILLER: every input stopped arriving"
+    },
+    {
+      "at": "2026-08-14T10:59:20Z",
+      "kind": "programme",
+      "type": "programme.entry",
+      "event": {
+        "programmeID": "ch-a/2026-08-14T10:59:20Z",
+        "from": "2026-08-14T10:59:20Z",
+        "to": "2026-08-14T11:20:00Z",
+        "title": "Sportnytt"
+      },
+      "text": "programme \"Sportnytt\" from 2026-08-14T10:59:20Z to 2026-08-14T11:20:00Z"
+    },
+    {
+      "at": "2026-08-14T10:59:30Z",
+      "kind": "interval",
+      "type": "interval.closed",
+      "event": {
+        "configID": 1,
+        "intervalID": 1,
+        "reason": "anchor-broken",
+        "closed": "2026-08-14T10:59:30Z"
+      },
+      "text": "interval 1 closed under configuration 1: anchor-broken"
+    },
+    {
+      "at": "2026-08-14T10:59:31Z",
+      "kind": "interval",
+      "type": "interval.opened",
+      "event": {
+        "configID": 1,
+        "intervalID": 2,
+        "anchor": {
+          "pts": 0,
+          "at": "0001-01-01T00:00:00Z"
+        },
+        "opened": "2026-08-14T10:59:31Z"
+      },
+      "text": "interval 2 opened under configuration 1: the channel anchored its PTS onto the grid"
+    },
+    {
+      "at": "2026-08-14T10:59:40Z",
+      "kind": "filler",
+      "type": "filler.closed",
+      "event": {
+        "configID": 1,
+        "to": "2026-08-14T10:59:40Z",
+        "tracks": [
+          "v720"
+        ]
+      },
+      "text": "v720 left the filler span on configuration 1: the ingest took them back while the span stays open for the others"
+    },
+    {
+      "at": "2026-08-14T10:59:45Z",
+      "kind": "filler",
+      "type": "filler.opened",
+      "event": {
+        "configID": 1,
+        "from": "2026-08-14T10:59:45Z",
+        "tracks": [
+          "v720"
+        ]
+      },
+      "text": "v720 joined the filler span on configuration 1: the generator took them over too"
+    },
+    {
+      "at": "2026-08-14T10:59:52Z",
+      "kind": "filler",
+      "type": "filler.closed",
+      "event": {
+        "configID": 1,
+        "to": "2026-08-14T10:59:52Z"
+      },
+      "text": "filler closed on configuration 1: the ingest took the last filled track back"
+    },
+    {
+      "at": "2026-08-14T10:59:52Z",
+      "kind": "state",
+      "type": "state.change",
+      "event": {
+        "channelID": "ch-a",
+        "state": "LIVE",
+        "changed": "2026-08-14T10:59:52Z"
+      },
+      "text": "state LIVE"
+    },
+    {
+      "at": "2026-08-14T10:59:52Z",
+      "kind": "missing",
+      "type": "segments.missing",
+      "event": {
+        "configID": 1,
+        "track": "a-en",
+        "from": 100,
+        "to": 106,
+        "detected": "2026-08-14T10:59:52Z"
+      },
+      "text": "track a-en of configuration 1 produced nothing for positions [100, 106)"
+    }
+  ]
+}

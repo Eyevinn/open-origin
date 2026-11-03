@@ -234,12 +234,6 @@ type inputState struct {
 	*arrivalReading
 }
 
-// Metered reports whether this input has an arrival reading. It is a method
-// because the page template cannot name an unexported embedded field, and
-// reading one of the promoted fields without asking first is a nil dereference
-// rather than a zero.
-func (i inputState) Metered() bool { return i.arrivalReading != nil }
-
 // arrivalReading is what last arrived on an input (MON-3).
 //
 // The two rates travel with the instant they were measured at and with the
@@ -337,11 +331,9 @@ func (h *controlHandler) getStreams(w http.ResponseWriter, _ *http.Request) {
 	h.writeJSON(w, http.StatusOK, h.snapshot())
 }
 
-// snapshot is the node's read-only picture of itself, and it is deliberately one
-// function with two callers: /api/streams marshals it, and the page MON-3 asks
-// for renders it (page.go). The body and the page are two encodings of one
-// value, so a field that appears on one and not the other is a template that
-// does not compile rather than a surface that has quietly drifted.
+// snapshot is the node's read-only picture of itself: /api/streams marshals it,
+// and the console MON-3 asks for renders that body in the browser, so the page
+// cannot show a fact the body does not carry.
 //
 // The clock is read exactly once, here, and handed to the health store rather
 // than read again inside it. Everything downstream that needs "now" — a
@@ -600,24 +592,6 @@ func contentOf(content map[api.ChannelID]ContentHealth, id api.ChannelID) Conten
 		reading.State = ChannelStopped
 	}
 	return reading
-}
-
-// snapshotInstant is when the snapshot was read, parsed back out of the node
-// block for the renderers that need to subtract from it.
-//
-// Parsed rather than carried alongside as a time.Time, deliberately: the string
-// in the body is what an operator reading the JSON sees, so anything the page
-// computes is computed from the same value, to the same second, and a page that
-// disagreed with the body about the instant would be a page rendered from
-// something other than this snapshot. A malformed value cannot occur — this
-// package writes it — and yields the zero instant, which renders as "unknown"
-// rather than as a wildly wrong age.
-func (s streamsResponse) snapshotInstant() time.Time {
-	at, err := time.Parse(time.RFC3339, s.Node.At)
-	if err != nil {
-		return time.Time{}
-	}
-	return at
 }
 
 // notReady reports what is holding readiness down, or an empty string when this

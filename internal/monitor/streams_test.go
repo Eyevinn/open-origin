@@ -275,6 +275,59 @@ func TestStreamsNamesEveryDeclaredInputAndWhatItIsOn(t *testing.T) {
 	}
 }
 
+// TestStreamsCarriesEveryFactTheChannelPageShows is the console channel page's
+// channel as /api/streams writes it. It is the one body with a declared track
+// set, metered and unmetered inputs, a service and a programme together, so
+// the channel page (ui/app/channel.test.mjs) reads every fact it shows from
+// what the server writes rather than from a hand-written fixture (#1508), as
+// the server-rendered detail page did until #1512 removed it.
+func TestStreamsCarriesEveryFactTheChannelPageShows(t *testing.T) {
+	handler, deps := control(t, declaring(map[api.ChannelID]string{
+		"ch-a": xmltvSchedule(t, "15m",
+			xmltvEntry{"Rapport", nodeNow.Add(-5 * time.Minute), nodeNow.Add(25 * time.Minute)},
+			xmltvEntry{"Sportnytt", nodeNow.Add(25 * time.Minute), nodeNow.Add(40 * time.Minute)}),
+	}), scripted{{
+		ID: "ch-a", Lifecycle: hub.LifecycleRunning, Restarts: 2, ConfigHash: "a12f9c04",
+		Since:         stateEpoch,
+		LastHeartbeat: stateEpoch.Add(time.Hour), HeartbeatAge: 412 * time.Millisecond,
+		Inputs: []hub.InputDescription{
+			{Name: "primary", SourceInfo: api.SourceInfo{
+				Transport: "srt", Endpoint: "srt://ch-a/primary", TimelineInherited: true}},
+			{Name: "backup", SourceInfo: api.SourceInfo{
+				Transport: "udp", Endpoint: "udp://239.0.0.7:5000", TimelineInherited: true}},
+			{Name: "contribution", SourceInfo: api.SourceInfo{
+				Transport: "cmaf-ingest", Endpoint: "cmaf-ingest:///live/ch-a",
+				TimelineInherited: true}},
+		},
+	}})
+
+	reporter := deps.Health.Channel("ch-a")
+	reporter.State(ChannelDegraded)
+	deps.Clock.Advance(95 * time.Second)
+	now := deps.Clock.Now()
+
+	// v360 is declared and has never produced; a-en's last segment came from
+	// the generator, twice.
+	reporter.SegmentProduced("v1080", 1, now.Add(-900*time.Millisecond))
+	reporter.SegmentProduced("a-en", 1, now.Add(-14*time.Second))
+	reporter.TrackMissing("v1080", false)
+	reporter.TrackMissing("a-en", true)
+	reporter.TrackMissing("v360", true)
+	reporter.SegmentFilled("a-en", 7)
+	reporter.SegmentFilled("a-en", 8)
+	// primary is metered and current, backup metered and stale, contribution
+	// not metered at all.
+	reporter.IngestRate("primary", 4_812_400, 1478, now.Add(-800*time.Millisecond))
+	reporter.IngestRate("backup", 0, 0, now.Add(-38*time.Second))
+	reporter.ServiceObserved(1010, "SVT1 HD", "Sveriges Television", now.Add(-1200*time.Millisecond))
+
+	response := do(t, handler, http.MethodGet, "/api/streams", nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("/api/streams = %d, want %d: %s", response.Code, http.StatusOK, response.Body)
+	}
+	testgolden.Assert(t, "one-channel", response.Body.Bytes())
+}
+
 // TestStreamsCarriesTheNodeFacts is where the accepted-but-inert HA profile
 // becomes visible to monitoring: a node fact, so an alert can fire on it without
 // walking the channel list.

@@ -640,12 +640,16 @@ No `for:`, **ticket**.
 
 The arm sits inside the sum because `code` children are born on their first request, and the `rate()`
 is filtered to `> 0` so an idle child does not hide it. 503 is excluded (section
-[1](#the-503-trap)). No control handler has a legitimate 5xx: caller mistakes are 4xx. Six of the
-seven 5xx paths are the node failing at its own configuration document (no writable document, 503;
-read, render, stage or write failing, 500): a read-only or full disk, or a changed permission. The
-seventh, `"%q is not a transaction this node has"`, is a route added without its transaction arm, a
-programming fault. **What to do:** the logs; [A22](#a22-thumbnail-decoder-panic) is the
-preview-specific rule.
+[1](#the-503-trap)). No control handler has a legitimate 5xx: caller mistakes are 4xx, and the
+console's trends routes answer a Prometheus that is down, slow or too young as a 200 with the
+reason, so an open console raises nothing while Prometheus is down. The 5xx paths include the node
+failing at its own configuration document (read, render, stage or write failing, 500): a read-only
+or full disk, or a changed permission; the timeline unreadable (500 on the events and catch-up
+routes); a programming fault, such as a route added without its transaction arm, `"%q is not a
+transaction this node has"`, or a response that cannot be encoded (`internal error`, `evaluated: …`);
+and a 5xx the delivery origin answers under `/origin/*`, which counts here as on its own listener. **What to do:** the logs; for an origin 5xx, follow
+[A20](#a20-delivery-server-errors); [A22](#a22-thumbnail-decoder-panic) is the preview-specific
+rule.
 
 ### A22 thumbnail decoder panic
 
@@ -995,7 +999,9 @@ sized. Raise `maxUnits` if CPU and RSS have headroom, or move a heavy channel (A
 
 **The control listener is separate by type (SEC-1).** No configuration gives the public and control
 listeners one port; `/metrics`, `/healthz`, `/readyz` and `/api/*` exist only on control, and a
-negative test holds it. The public listener serves players only.
+negative test holds it. The public listener serves players only. The control listener also serves
+the delivery origin under `/origin/*`, for the console's player and its programme list, behind the
+same guard as the rest of it; those requests count in the delivery metrics like any viewer's.
 
 **Every port a node may open.** No two share a port on one interface: the loader refuses the second.
 An empty host, `0.0.0.0` and `::` collide with every host on their port, and `localhost` is
@@ -1006,7 +1012,7 @@ port (80 unless `challengePort` is set) is checked too.
 
 | Socket | Field | Default | Protocol | What guards it |
 |---|---|---|---|---|
-| Delivery origin | `listeners.public` | every interface, `8081` | TCP; TLS if `tls` is set | nothing; it serves players only |
+| Delivery origin | `listeners.public` | every interface, `8081` | TCP; TLS if `tls` is set | nothing; it serves players only. The control listener serves the same origin under `/origin/*`, behind the control listener's guard |
 | Control | `listeners.control` | `127.0.0.1:8080` | TCP; TLS if `tls` is set | a bearer token (`auth.tokenRef`), required off loopback (MON-10) |
 | SRT door | `listeners.srt` | absent | UDP | a passphrase, the door's or each listener input's; required off loopback |
 | Enhanced RTMP door | `listeners.rtmp` | absent | TCP; RTMPS if `tls` is set | a stream key, each input's `streamKeyRef` or the door's |
@@ -1026,9 +1032,10 @@ CMAF-Ingest. Two eRTMP inputs on one app with one key value are refused.
 **Reaching the UI.** The control token is a bearer token: no browser prompts for it, and there is no
 login page, cookie or `?token=`. Open the UI behind a proxy that authenticates the human and sets
 `Authorization`, or on a tokenless loopback node over a port-forward. One middleware guards the whole
-router but its two probes (AD-1). The forms carry the current `ETag` as `if_match`, which a
-cross-site POST cannot know, and `Sec-Fetch-Site` is a second lock. `Origin` is not compared with
-`Host`, which a proxy rewrites. The 401 body is a constant.
+router but its two probes (AD-1). The console edits only through the `PUT` and `DELETE`
+transactions, each with the current `ETag` in an `If-Match` header: a cross-site page cannot send
+either without a CORS preflight, which the node never answers, and cannot know the tag. `Origin` is
+not compared with `Host`, which a proxy rewrites. The 401 body is a constant.
 
 **Probe `/readyz` with no header.** Anyone gets `200 ready`, `503 not ready` or `503 draining`; the
 reason naming channels needs the token. A wrong token is treated as none and logged as `control
@@ -1057,7 +1064,7 @@ least 2. It slows one address; randomness stops many.
 that is broken is refused (422; the reload logs `configuration rejected` and `keeping the current
 configuration`). An edit that leaves a reference that has since gone bad on disk is applied with a
 WARN, `the edit left unchanged something the next start will refuse`, held under `warnings` in
-`GET /api/config` and on the operator page: **a deadline, not a pass**, since the next start refuses
+`GET /api/config` and in the console's banner: **a deadline, not a pass**, since the next start refuses
 it. SRT input keys and eRTMP stream keys rotated behind an unchanged reference apply on reload and
 close the old sessions (`key rotated, session closed`): that is how a leaked key is revoked live.
 The SRT door's passphrase, the CMAF-Ingest credential, the control token and a static TLS pair apply

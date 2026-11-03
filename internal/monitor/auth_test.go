@@ -37,13 +37,14 @@ func TestEveryControlRouteButTheProbesIsGuarded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("walking the control router: %v", err)
 	}
-	// Sixteen at this tip: nine read routes, MON-9's five mutations and MON-3's
-	// two page forms (#144). The
-	// floor is a sanity check on the walk itself — a router that answered with
-	// an empty tree would pass every assertion below it by checking nothing —
-	// so it moves up when routes are added and is never lowered to make a
-	// change fit.
-	if len(routes) < 16 {
+	// Twenty at this tip: fourteen read routes, the origin's HEAD and MON-9's
+	// five mutations. The floor is a sanity check on the walk itself — a
+	// router that answered with an empty tree would pass every assertion below
+	// it by checking nothing — so it moves up when routes are added and is
+	// never lowered to make a change fit. It moved down once, from 22, when
+	// #1512 removed four routes: the classic page, its stylesheet and its two
+	// form POSTs, and added the two GETs the console's editor reads.
+	if len(routes) < 20 {
 		t.Fatalf("the control router walked to only %d routes (%v); the walk is not seeing the tree",
 			len(routes), routes)
 	}
@@ -87,6 +88,80 @@ func TestEveryControlRouteAnswersWithTheToken(t *testing.T) {
 		if got := request(t, handler, route, theToken).Code; got == http.StatusUnauthorized {
 			t.Errorf("%s with the configured token = %d, want anything but %d",
 				route, got, http.StatusUnauthorized)
+		}
+	}
+}
+
+// TestEveryNonGetControlRouteIsOneOfTheDeclaredMutations is what
+// TestTheOperatorSurfaceMutatesNothingButTheConfigDryRun became when MON-9
+// landed, and it is the same property with one clause changed.
+//
+// Before M3 the property was "nothing on this listener mutates but the dry
+// run", and the comment there said this list "is where its routes have to be
+// declared" when ADR-0011's transactional mutation path arrived. It has
+// arrived, so the list is declared — below, as data — and the property is now
+// "nothing on this listener mutates but these". A sixth mutating route, or an
+// eighth non-GET of any kind, still fails here on the commit that adds it.
+//
+// The walk is over *every* registered route rather than over the ones the
+// console added, because the failure being guarded against is a route
+// appearing anywhere on the control listener. It is the walk the guard test
+// above asserts the guard over, for the same reason (internal/testroutes).
+// It moved here from page_test.go when #1512 removed the page and its two
+// form POSTs, which were on this list until then.
+func TestEveryNonGetControlRouteIsOneOfTheDeclaredMutations(t *testing.T) {
+	handler, _ := control(t, config.Load, nil)
+
+	// POST /api/config/validate changes nothing — it runs the same config.Load
+	// the signal handler runs and reports what would happen — but it is a POST
+	// because the document is a body, so it is on this list as a dry run rather
+	// than as a mutation.
+	//
+	// The five below are MON-9's transactions (handler.go, transaction.go), and
+	// naming them here is deliberate friction: adding a mutating control route
+	// means editing a test that says what the rule is, rather than widening a
+	// rule by accident. The console edits through these five and no route of
+	// its own (#1512).
+	declared := map[testroutes.Route]string{
+		{Method: http.MethodPost, Pattern: "/api/config/validate"}:         "the dry run: validates, changes nothing",
+		{Method: http.MethodPut, Pattern: "/api/config"}:                   "MON-9: replace the whole document",
+		{Method: http.MethodPut, Pattern: "/api/config/channels/{id}"}:     "MON-9: stage one channel",
+		{Method: http.MethodDelete, Pattern: "/api/config/channels/{id}"}:  "MON-9: remove one channel",
+		{Method: http.MethodPut, Pattern: "/api/config/templates/{id}"}:    "MON-9: stage one template",
+		{Method: http.MethodDelete, Pattern: "/api/config/templates/{id}"}: "MON-9: remove one template",
+
+		// The delivery origin through the control port, for the console's
+		// player (#1511). HEAD is what the public listener answers on every
+		// delivery URL, and it changes nothing.
+		{Method: http.MethodHead, Pattern: "/origin/*"}: "the origin's HEAD, for the console's player",
+	}
+
+	routes, err := testroutes.Of(handler)
+	if err != nil {
+		t.Fatalf("walking the control router: %v", err)
+	}
+	// The guard test's floor, for its reason.
+	if len(routes) < 20 {
+		t.Fatalf("the control router walked to only %d routes (%v); the walk is not seeing the tree",
+			len(routes), routes)
+	}
+
+	seen := make(map[testroutes.Route]bool, len(declared))
+	for _, route := range routes {
+		if _, ok := declared[route]; ok {
+			seen[route] = true
+			continue
+		}
+		if route.Method != http.MethodGet {
+			t.Errorf("%s is registered on the control listener and is neither a GET nor one of the "+
+				"declared mutations; every route that changes this node has to be named in this test",
+				route)
+		}
+	}
+	for route, why := range declared {
+		if !seen[route] {
+			t.Errorf("%s is declared here (%s) but is not registered; a rule about a route that does "+
+				"not exist protects nothing", route, why)
 		}
 	}
 }

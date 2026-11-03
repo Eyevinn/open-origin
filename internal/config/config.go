@@ -37,6 +37,11 @@ type Config struct {
 	// process.
 	Preview PreviewConfig `json:"preview"`
 
+	// Prometheus is the server the operator console's trends query (MON-16),
+	// nil when the document names none. internal/monitor reads it off the
+	// current generation per request, so a reload repoints it.
+	Prometheus *PrometheusConfig `json:"prometheus,omitempty"`
+
 	// Templates are the reusable ChannelConfigs channels were built from
 	// (ADR-0011). They are already applied to Channels below, and what still
 	// reads them is load.go's per-channel validation loop, which bounds a
@@ -446,6 +451,11 @@ type ReadinessConfig struct {
 	// content state alone cannot see a channel wedged in LIVE while producing
 	// nothing, which is the failure MON-14 exists to catch.
 	FreshnessBound Duration `json:"freshnessBound"`
+}
+
+// PrometheusConfig is #Prometheus.
+type PrometheusConfig struct {
+	URL string `json:"url"`
 }
 
 // PreviewConfig is what /preview.jpg is allowed to cost (MON-4). Every field is a

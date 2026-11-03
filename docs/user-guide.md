@@ -34,7 +34,7 @@ mid-run, and the channel stays failed until the encoder is fixed and the channel
 - Colour signalling read from the bitstream, never configured (section 5).
 - ABR ladders without transcoding, encoder restarts and format changes mid-stream, time-shift backed
   by a RAM ring and a disk spill tier.
-- Validation, live reload, editing over the API or the operator page, graceful drain, health and
+- Validation, live reload, editing over the API or the operator console, graceful drain, health and
   readiness, and `fluxpackr_segment_freshness_seconds`, the metric that says a channel is alive.
 - Slate for AVC, HEVC, AAC and two Dolby shapes (section 6.8), cold start on slate (6.5), and a
   `gopPolicy` for broken GOPs (6.7).
@@ -218,6 +218,7 @@ argues each default.
 | `preview.cadence` | `"10s"` | at most one `/preview.jpg` decode per channel per period |
 | `preview.deadline` | `"2s"` | one preview or tile decode, permit wait included; overruns count as `budget` |
 | `preview.maxPixels` | `8912896` (4096×2176) | the largest picture a preview or tile decodes |
+| `prometheus.url` | none | the Prometheus server the operator console's trends query (MON-16): an absolute http or https URL with no credential, query or fragment in it; a path prefix is kept (`http://proxy/prometheus/`). Unset, the console says it draws no trends; reload |
 | `logging.handler` | `"text"` | `"json"` for a log shipper; restart |
 | `logging.level` | `"info"` | overridden by `-log-level`; reload |
 | `logging.utc` | `true` | local time breaks lining up two nodes' logs; restart |
@@ -624,7 +625,7 @@ delivered for one `lossTimeout`.
 
 | Port | Purpose | Endpoints |
 |---|---|---|
-| `:8080` (control) | operators only; `/healthz` and `/readyz`'s status to anyone (the `/readyz` reason needs the token) | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/config`, `POST /api/config/validate`, `PUT /api/config`, `PUT\|DELETE /api/config/channels/{id}`, `PUT\|DELETE /api/config/templates/{id}`, `/` (the UI), `/ui.css`, `/preview.jpg`, `POST /config/channels/{id}`, `POST /config/templates/{id}` (the UI's own forms) |
+| `:8080` (control) | operators only; `/healthz` and `/readyz`'s status to anyone (the `/readyz` reason needs the token) | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/channels/{id}/events?from=&to=` (one channel's timeline events in `[from, to)`, RFC 3339, and what was in force at `from`; by default the channel's `window` ending now; a span over 12 h is a 400), `/api/channels/{id}/series?name=&name=…&from=&to=` (the console's trends, any of 28 series in five groups: `freshness`, `produced`, `missed`, `filled`, `refused`, `missing`; `bitrate`, `datagrams`, `jitter`, `reordered`, `srtlatency`, `pullfailures`, `pullhedges`, `active`; `reanchors`, `avdrift`, `unanchorable`, `implausible`, `clockskew`; `dropped`, `queue`; `resident`, `evictions`, `spillpacks`, `spillrefused`, `spillreadfailures`, `spillbytes`, `timeshift`; queried from `prometheus.url` across every node it scrapes that runs the channel, each line the highest node's; by default the hour ending now, at 240 points and no finer than the scrape interval; another name, or a span over 24 h, is a 400; a Prometheus that is unreachable, slower than 5 s or holding fewer than two samples of the channel in the last 5 m is a 200 whose `error` says why, with no series and no `step`, never a 5xx, so an open console raises no [A21](runbook.md#a21-control-listener-errors)), `/api/channels/{id}/schedule?from=&to=` (every entry of the channel's planned schedule that overlaps `[from, to)`, as the feed plans them, of two with the same start the first in the file, one that overlaps another listed beside it, each whole, with its title, from and to; by default the 12 h from now; a span over 12 h is a 400; a schedule file not read yet answers no entries), `/api/channels/{id}/catchup` (each programme `/channels/{id}/programmes` lists as recorded or airing, with the timeline's counts over its span, the airing one's to now: `filler_seconds`, `segments_missing`, `segments_concealed` and `reanchors`; the console's health column), `/api/node/series?name=&name=…&from=&to=` (the overview's node trends, any of `units`, `delivery`, `deliveryp95`, `deliveryp95all`, `holds`, `control`, `controlp95`, `refusals`, `previews`, `previewfailures`, `previewp95`, `tlsexpiry`, `tlsrenewals`, `slew`, `cpu`, `rss` and `goroutines`, from `prometheus.url` with one line per scraped instance, since the node cannot tell which target is itself; otherwise on the channel series route's terms), `/api/config`, `POST /api/config/validate`, `PUT /api/config`, `PUT\|DELETE /api/config/channels/{id}`, `PUT\|DELETE /api/config/templates/{id}`, `GET /api/config/channels/{id}` and `/templates/{id}` (one member's own CUE text and the `ETag` to save it against), `GET /api/config/channels/{id}/evaluated` and `/templates/{id}/evaluated` (each field of the member declared as an expression, the value the node runs for it, and the text declared, under the member read's `ETag`), `/` (the operator console) and `/app/*` (its modules), `/origin/*` (GET and HEAD: the delivery origin's routes, for the console's player; counted in the delivery metrics like any viewer, and also in `fluxpackr_control_requests_total`, so an origin 5xx served there counts toward [A20](runbook.md#a20-delivery-server-errors) and also fires [A21](runbook.md#a21-control-listener-errors)), `/preview.jpg` |
 | `:8081` (public) | players/CDN only | `/channels/{ch}/hls/index.m3u8`, `/channels/{ch}/hls/{track}.m3u8`, `/channels/{ch}/dash/manifest.mpd`, `/channels/{ch}/dash/timeline.mpd`, `/channels/{ch}/{configID}/{track}/init-{v}.mp4`, `…/{number}.m4s`, `…/time/{time}.m4s`, `…/{number}.jpg`, `/channels/{ch}/programmes`, `/channels/{ch}/programmes/{from}/…` (one programme's documents) |
 
 - **Gzip is negotiated for the four documents only** (`Vary: Accept-Encoding`); segments are never
@@ -638,7 +639,58 @@ delivered for one `lossTimeout`.
 the node applies the whole document or nothing and answers with the per-channel plan. A stale tag is
 a 412 with the current one. An answer may carry `warnings` (path and message, never a value: a
 reference the next start will refuse, a rotated key closing a session, a window the tier cannot hold)
-and `takes_effect_on_restart`; `GET /api/config` and the operator page's banner hold both.
+and `takes_effect_on_restart`; `GET /api/config` and the console's banner hold both. The console's
+editor (a channel page's **Edit** button, or `#/edit/{id}`) opens as a drawer beside the page, and the
+player keeps playing under it. It reads the channel's and its template's own text from
+`GET /api/config/channels/{id}` and `/templates/{id}`, never the effective rendering, which would
+copy the template into the channel on save; under each, a field written as an expression shows the
+value the node runs for it. Save is the `PUT` and validates: a refusal shows its reason and each
+field and keeps your edit.
+
+**The console opens on the overview**, which refreshes every 5 s. A line over the cards counts the
+channels and how many are `LIVE`, `DEGRADED`, `FILLER` and `STOPPED` (a zero is muted), beside the
+node's own time. The Node panel draws four sparklines over the trends' span, one line per scraped
+node: units used against the budget, delivery 5xx, delivery p95 and CPU; **all node trends** opens
+the rest. A card shows a channel's thumbnail, its state, its lifecycle unless it is `running`, and
+its programme on now. A channel that is not `LIVE` comes first, then the rest by id; a click opens
+it. The header's switcher lists the channels in the cards' order with each one's state, and **All
+channels** returns to the overview; Enter, Space or the down arrow opens it.
+
+**A channel's page reads top to bottom.** The header holds the state, its reason, now and next, and
+**Edit**. Below it come the player, the timeline, the trends, and four folded sections that stay
+open or shut as you left them in this browser: **Programme and service**, **Inputs and tracks**,
+**Recent events** (the newest 40 of the last 12 h) and **Details** (lifecycle, content state,
+readiness, restarts, config hash, heartbeat, reason). Each section's summary line says what is in
+it and flags a stale schedule or input, or a track not producing. The timeline runs 6 h either side
+of now, or 1 h either side with its **±1h** button (kept per browser). It draws the programmes,
+the content state up to now, the filler spans, one mark per event (near ones merge into a count)
+and the planned schedule ahead. A channel with nothing in force when the window opens starts at
+its first event.
+
+**The console's player plays HLS or DASH**, one at a time behind a toggle. HLS seeks back the
+channel's `hlsWindow`; DASH, through dash.js 5.2.1 on `timeline.mpd`, seeks back the MPD's
+`timeShiftBufferDepth`. Both start muted so the browser autoplays them. Scrolled out of view, the
+picture docks in the bottom-right corner (bottom-left while the editor is open) and plays on; it
+returns when its place scrolls back. Out of view means no part of the picture's place shows below
+the console's header. The trends' span is 1 m,
+15 m (the default), 1 h or 12 h, kept per browser. The timeline's event marks show only while the
+pointer is over the timeline. A sparkline with no point over the span is not drawn: an hls-pull
+input is not metered, so its channel has no bitrate sparkline. Missed deadlines and delivery 5xx
+are the exception. Their counters exist only after the first missed deadline or 5xx, so until then
+each is drawn as a flat zero line. The segdir sparkline is one line, every track's bytes summed.
+A Prometheus that is unreachable, slow or too young to chart the channel is named where the chart
+would be, with the reason, and raises no alert; without `prometheus.url` the console says it draws
+no trends.
+
+**The console plays a channel's past programmes back as catch-up.** The Programme and service
+section's table holds every programme `GET /channels/{id}/programmes` lists over the channel's
+`window`, then the planned ones of the next 12 h. A programme reads `recorded`, `recording now`, `outside the window` (its start is
+before now − `window`, so no document is served for it) or `planned`. Health counts what the
+timeline holds over the programme's span: seconds of filler, missing segments, concealed segments
+and re-anchors, or `clean`. **▶ Play**, on a recorded or airing programme or on one on the timeline,
+plays it in the player's catch-up mode from its start, over its own HLS or DASH documents; **Back to
+live** returns. Catch-up keeps nothing: `recorded` says a programme aired inside the window, and one
+whose start leaves the window while it plays says so once its document answers 404.
 
 **A restart disconnects a door's encoder.** Any channel restart (a plan's, a `DELETE`/`PUT`, a
 supervisor's, a manual switch-back) closes eRTMP, SRT-listener and CMAF-Ingest connections; the

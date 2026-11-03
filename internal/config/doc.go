@@ -24,7 +24,7 @@
 // chain to validate it through, and internal/monitor decides what an If-Match
 // means and when to call WriteDocument. Load itself never writes.
 //
-// Governed by: MON-7, MON-9, OPS-5, NFR-10, HA-1; ADR-0011, ADR-0013.
+// Governed by: MON-7, MON-9, MON-16, OPS-5, NFR-10, HA-1; ADR-0011, ADR-0013.
 //
 // Vocabulary (CONTEXT.md): "ChannelConfig" is the operator-authored, control-plane
 // document — never "configuration" unqualified, never "profile", never

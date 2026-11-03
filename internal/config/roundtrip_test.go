@@ -96,6 +96,7 @@ preview: {
 	deadline:  "3s"
 	maxPixels: 2097152
 }
+prometheus: url: "http://prometheus.example.com:9090"
 templates: {
 	fast: heartbeatInterval: "2s"
 }

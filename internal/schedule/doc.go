@@ -1,6 +1,6 @@
 // Package schedule owns a channel's planned schedule: reading it from the
 // source the channel's ChannelConfig names, and answering which Programme is on
-// now and which is next. A source is an XMLTV file, re-read when
+// now and which is next, and which entries it plans (Entries). A source is an XMLTV file, re-read when
 // its modification time changes (polled every PollInterval) and kept at its last
 // good read when a read fails or does not parse, which logs one WARN line per
 // file stamp (decision, user, 2026-10-26); a channel that names none has a

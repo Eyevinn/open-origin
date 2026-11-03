@@ -13,8 +13,8 @@ import (
 
 // What a configuration generation could not apply, held at the control
 // plane's edge (#775, beside #671's warnings): window-fit findings and the
-// takes_effect_on_restart list, as the page, GET /api/config, a PUT and the
-// dry run show them. Options.WindowFit stands in for the composition root's
+// takes_effect_on_restart list, as GET /api/config (which the console's banner
+// draws), a PUT and the dry run show them. Options.WindowFit stands in for the composition root's
 // check here.
 //
 // cmd/fluxpackr/heldfindings_test.go (same basename) runs the real check
@@ -24,9 +24,10 @@ import (
 // edge, with Options.WindowFit standing in for the composition root's check
 // (cmd/fluxpackr's heldfindings_test.go runs the real one). Beside #671's
 // warnings the node holds the running generation's window-fit findings and its
-// takes_effect_on_restart list: a save and a reload set them, the page and
-// GET /api/config show them, a PUT and the dry run answer them, the dry run
-// moves nothing, and a generation with none of them clears them.
+// takes_effect_on_restart list: a save and a reload set them,
+// GET /api/config shows them, a PUT and the dry run answer them, a refused
+// PUT and the dry run move nothing, and a generation with none of them clears
+// them.
 func TestEverythingAGenerationCouldNotApplyIsHeld(t *testing.T) {
 	node := newMutableNode(t, operatorDocument)
 	finding := config.FieldError{Path: "channels.sports.window", Msg: "this window does not fit the tier"}
@@ -37,7 +38,7 @@ func TestEverythingAGenerationCouldNotApplyIsHeld(t *testing.T) {
 		return nil
 	}
 	const restartField = "listeners.srt.passphraseRef"
-	read := func(when string) (warnings []config.FieldError, restart []string, page string) {
+	read := func(when string) (warnings []config.FieldError, restart []string) {
 		t.Helper()
 		response := node.send(t, http.MethodGet, "/api/config", nil)
 		var held struct {
@@ -47,22 +48,32 @@ func TestEverythingAGenerationCouldNotApplyIsHeld(t *testing.T) {
 		if err := json.Unmarshal(response.Body.Bytes(), &held); err != nil {
 			t.Fatalf("%s: decoding GET /api/config: %v\n%s", when, err, response.Body)
 		}
-		return held.Warnings, held.TakesEffectOnRestart, node.send(t, http.MethodGet, "/", nil).Body.String()
+		return held.Warnings, held.TakesEffectOnRestart
 	}
+	// The console's save: the channel's own text, PUT with the tag it read.
 	save := func(window string) {
 		t.Helper()
-		_, form := formOf(t, node, "/?channel=sports&edit=channel")
-		form.Set("document", `{heartbeatInterval: "1h", window: "`+window+`"}`)
-		if response := node.post(t, "/config/channels/sports", form); response.Code != http.StatusSeeOther {
-			t.Fatalf("the form save = %d, want %d: %s", response.Code, http.StatusSeeOther, response.Body)
+		response := node.send(t, http.MethodPut, "/api/config/channels/sports",
+			[]byte(`{heartbeatInterval: "1h", window: "`+window+`"}`), "If-Match", node.etag(t))
+		if response.Code != http.StatusOK {
+			t.Fatalf("the save = %d, want %d: %s", response.Code, http.StatusOK, response.Body)
 		}
 	}
 
 	save("600s")
-	if warnings, _, page := read("after a save past the fit"); !slices.Contains(warnings, finding) ||
-		!strings.Contains(page, finding.Path) || !strings.Contains(page, finding.Msg) {
-		t.Errorf("after a save past the fit: GET /api/config warnings = %v, the page shows it = %t",
-			warnings, strings.Contains(page, finding.Msg))
+	if warnings, _ := read("after a save past the fit"); !slices.Contains(warnings, finding) {
+		t.Errorf("after a save past the fit: GET /api/config warnings = %v", warnings)
+	}
+
+	// A refused transaction applies no generation, so it does not move what
+	// the running one was applied with: an operator's mistyped save in the
+	// console must not empty its banner (#671; #1512 review).
+	if refused := node.send(t, http.MethodPut, "/api/config/channels/sports",
+		[]byte(`{heartbeatInterval: "0s"}`), "If-Match", node.etag(t)); refused.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("the refused PUT = %d, want %d: %s", refused.Code, http.StatusUnprocessableEntity, refused.Body)
+	}
+	if warnings, _ := read("after a refused PUT"); !slices.Contains(warnings, finding) {
+		t.Errorf("after a refused PUT: GET /api/config warnings = %v, want %v still held", warnings, finding)
 	}
 
 	put := node.send(t, http.MethodPut, "/api/config/channels/sports",
@@ -81,7 +92,7 @@ func TestEverythingAGenerationCouldNotApplyIsHeld(t *testing.T) {
 		dry.Body.String(), finding.Msg) {
 		t.Errorf("the dry run of a candidate that fits answers the finding:\n%s", dry.Body)
 	}
-	if warnings, _, _ := read("after a dry run that fits"); !slices.Contains(warnings, finding) {
+	if warnings, _ := read("after a dry run that fits"); !slices.Contains(warnings, finding) {
 		t.Errorf("a dry run moved what the running generation holds: %v", warnings)
 	}
 
@@ -94,15 +105,13 @@ func TestEverythingAGenerationCouldNotApplyIsHeld(t *testing.T) {
 		adopt(config.OpenDocument(node.sources...))
 		return nil, []string{restartField}
 	})
-	if warnings, restart, page := read("after a reload"); !slices.Contains(warnings, finding) ||
-		!slices.Equal(restart, []string{restartField}) || !strings.Contains(page, restartField) {
-		t.Errorf("after a reload: warnings = %v, takes_effect_on_restart = %q, the page names %s = %t",
-			warnings, restart, restartField, strings.Contains(page, restartField))
+	if warnings, restart := read("after a reload"); !slices.Contains(warnings, finding) ||
+		!slices.Equal(restart, []string{restartField}) {
+		t.Errorf("after a reload: warnings = %v, takes_effect_on_restart = %q", warnings, restart)
 	}
 
 	save("60s")
-	if warnings, restart, page := read("after a save with none"); len(warnings) != 0 || len(restart) != 0 ||
-		strings.Contains(page, finding.Msg) || strings.Contains(page, restartField) {
+	if warnings, restart := read("after a save with none"); len(warnings) != 0 || len(restart) != 0 {
 		t.Errorf("a generation with none of them did not clear them: warnings = %v, takes_effect_on_restart = %q",
 			warnings, restart)
 	}

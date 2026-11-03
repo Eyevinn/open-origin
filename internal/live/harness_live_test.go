@@ -67,6 +67,11 @@ type Ports struct {
 	Standby, RelayStandby int
 
 	SRT, RTMP, CMAFIngest int
+
+	// Prometheus is the host port the console lane publishes its Prometheus
+	// container on (#1513). Docker binds it, never the node, so it is in no
+	// nodeOwnedPorts list: the lane yields it itself before docker run.
+	Prometheus int
 }
 
 type Process struct {
@@ -364,10 +369,11 @@ func reservePorts(t *testing.T) *portReservation {
 	t.Helper()
 	portHandover.Lock()
 	defer portHandover.Unlock()
-	r := &portReservation{tcp: make(map[int]net.Listener, 4), udp: make(map[int]*net.UDPConn, 10), sinks: map[int]chan struct{}{}}
-	// Four stream ports: control, public, and the two TCP contribution doors.
-	stream := make([]int, 0, 4)
-	for range 4 {
+	r := &portReservation{tcp: make(map[int]net.Listener, 5), udp: make(map[int]*net.UDPConn, 10), sinks: map[int]chan struct{}{}}
+	// Five stream ports: control, public, the two TCP contribution doors and
+	// the console lane's Prometheus.
+	stream := make([]int, 0, 5)
+	for range 5 {
 		listener, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -406,7 +412,7 @@ func reservePorts(t *testing.T) *portReservation {
 		RelayHi: datagram[0], Hi: datagram[1], Mid: datagram[2], Lo: datagram[3],
 		RelayMid: datagram[4], RelayLo: datagram[5],
 		Standby: datagram[6], RelayStandby: datagram[7],
-		SRT: datagram[8], RTMP: stream[2], CMAFIngest: stream[3],
+		SRT: datagram[8], RTMP: stream[2], CMAFIngest: stream[3], Prometheus: stream[4],
 	}
 	return r
 }
@@ -689,7 +695,7 @@ func newHarnessFromBody(t *testing.T, template string, body []byte, choice feedC
 		h.nodePorts = h.nodeOwnedPorts(body)
 		h.controlBase = fmt.Sprintf("http://127.0.0.1:%d", h.ports.Control)
 		h.publicBase = fmt.Sprintf("http://127.0.0.1:%d", h.ports.Public)
-		replacements := map[string]string{"CONTROL_PORT": fmt.Sprint(h.ports.Control), "PUBLIC_PORT": fmt.Sprint(h.ports.Public), "INPUT_HI_PORT": fmt.Sprint(h.ports.Hi), "INPUT_MID_PORT": fmt.Sprint(h.ports.Mid), "INPUT_LO_PORT": fmt.Sprint(h.ports.Lo), "SEGDIR": strconv.Quote(h.tmp), "MULTICAST_GROUP": h.multicastGroup, "MULTICAST_INTERFACE": h.multicastInterface, "SRT_PORT": fmt.Sprint(h.ports.SRT), "RTMP_PORT": fmt.Sprint(h.ports.RTMP), "CMAF_INGEST_PORT": fmt.Sprint(h.ports.CMAFIngest), "INPUT_STANDBY_PORT": fmt.Sprint(h.ports.Standby)}
+		replacements := map[string]string{"CONTROL_PORT": fmt.Sprint(h.ports.Control), "PUBLIC_PORT": fmt.Sprint(h.ports.Public), "INPUT_HI_PORT": fmt.Sprint(h.ports.Hi), "INPUT_MID_PORT": fmt.Sprint(h.ports.Mid), "INPUT_LO_PORT": fmt.Sprint(h.ports.Lo), "SEGDIR": strconv.Quote(h.tmp), "MULTICAST_GROUP": h.multicastGroup, "MULTICAST_INTERFACE": h.multicastInterface, "SRT_PORT": fmt.Sprint(h.ports.SRT), "RTMP_PORT": fmt.Sprint(h.ports.RTMP), "CMAF_INGEST_PORT": fmt.Sprint(h.ports.CMAFIngest), "INPUT_STANDBY_PORT": fmt.Sprint(h.ports.Standby), "PROMETHEUS_PORT": fmt.Sprint(h.ports.Prometheus)}
 		rendered, renderErr := RenderTemplate(body, replacements)
 		if renderErr != nil {
 			t.Fatal(renderErr)

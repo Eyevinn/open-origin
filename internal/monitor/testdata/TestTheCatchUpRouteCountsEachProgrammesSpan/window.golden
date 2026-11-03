@@ -1,0 +1,24 @@
+{
+  "channel": "ch-a",
+  "at": "2026-08-14T11:00:00Z",
+  "programmes": [
+    {
+      "title": "Rapport",
+      "from": "2026-08-14T10:58:30Z",
+      "to": "2026-08-14T10:59:20Z",
+      "filler_seconds": 50,
+      "segments_missing": 5,
+      "segments_concealed": 0,
+      "reanchors": 0
+    },
+    {
+      "title": "Sportnytt",
+      "from": "2026-08-14T10:59:20Z",
+      "to": "2026-08-14T11:20:00Z",
+      "filler_seconds": 32,
+      "segments_missing": 17,
+      "segments_concealed": 1,
+      "reanchors": 1
+    }
+  ]
+}

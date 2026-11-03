@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -83,6 +84,16 @@ func (s *Schedule) NowNext(at time.Time) (now, next *api.ProgrammeEntry) {
 		}
 	}
 	return now, next
+}
+
+// Entries is the schedule as of at, ordered by From, every entry NowNext
+// chooses among: overlapping ones included, the same-start rule already
+// applied. For an XMLTV file it is the whole last good read; the hourly default
+// holds only two hours per instant, the hour at at and the next, so a caller
+// wanting a longer span asks again later on. It is a copy, so no caller can
+// alias the published read.
+func (s *Schedule) Entries(at time.Time) []api.ProgrammeEntry {
+	return slices.Clone(s.entriesAt(at))
 }
 
 // entriesAt is the schedule as of at, ordered by From: for an XMLTV file, its

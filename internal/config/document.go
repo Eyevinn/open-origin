@@ -388,11 +388,10 @@ func (d *Document) DeclaredTemplate(name string) ([]byte, bool, error) {
 // StageChannel accepts back unchanged — the two are one round trip, which is
 // what an editor needs and what roundtrip_test asserts.
 func (d *Document) declared(section, name string) ([]byte, bool, error) {
-	parent, ok := structAt(d.file.Decls, section)
-	if !ok {
-		return nil, false, nil
+	parent, idx, err := d.locate(section, name)
+	if err != nil {
+		return nil, false, err
 	}
-	idx := indexOfField(parent.Elts, name)
 	if idx < 0 {
 		return nil, false, nil
 	}
@@ -412,30 +411,93 @@ func (d *Document) stage(section, name string, partial []byte) error {
 	if err != nil {
 		return err
 	}
-	parent, err := d.section(section)
+	parent, idx, err := d.locate(section, name)
 	if err != nil {
 		return err
 	}
 	field := &ast.Field{Label: ast.NewStringLabel(name), Value: body}
-	if idx := indexOfField(parent.Elts, name); idx >= 0 {
+	if idx >= 0 {
 		parent.Elts[idx] = field
 		return nil
+	}
+	// A new member goes into the first top-level field of the section.
+	parent, err = d.section(section)
+	if err != nil {
+		return err
 	}
 	parent.Elts = append(parent.Elts, field)
 	return nil
 }
 
 func (d *Document) remove(section, name string) error {
-	parent, ok := structAt(d.file.Decls, section)
-	if !ok {
-		return fmt.Errorf("config: %s declares no %s", d.name, section)
+	parent, idx, err := d.locate(section, name)
+	if err != nil {
+		return err
 	}
-	idx := indexOfField(parent.Elts, name)
 	if idx < 0 {
+		if _, ok := structAt(d.file.Decls, section); !ok {
+			return fmt.Errorf("config: %s declares no %s", d.name, section)
+		}
 		return fmt.Errorf("config: %s declares no %s.%s", d.name, section, name)
 	}
 	parent.Elts = slices.Delete(parent.Elts, idx, idx+1)
+	if len(parent.Elts) > 0 {
+		return nil
+	}
+	// In the one-per-line style the top-level field is the member's declaration,
+	// so an emptied field goes, with its comment, when the section has another
+	// one. The only field of a section stays as `channels: {}`: that is the
+	// section emptied, not debris.
+	fields, at := 0, -1
+	for i, decl := range d.file.Decls {
+		if f, ok := decl.(*ast.Field); ok {
+			if key, ok := fieldKey(f); ok && key == section {
+				fields++
+				if f.Value == ast.Expr(parent) {
+					at = i
+				}
+			}
+		}
+	}
+	if fields > 1 && at >= 0 {
+		d.file.Decls = slices.Delete(d.file.Decls, at, at+1)
+	}
 	return nil
+}
+
+// locate finds the struct, among the document's top-level fields named section,
+// that declares the member, and the member's index in it; idx is -1 when none
+// does. CUE unifies a section written as several top-level fields
+// (`channels: a: {...}` then `channels: b: {...}`) and the loader runs it, so the
+// editor must find a member wherever it is, not only in the first field, or a
+// PUT of a later member would append a second declaration of it (#1544). A
+// member declared in more than one of them has no single place to read or
+// replace and is refused: a *Error, which the transaction answers at 422.
+func (d *Document) locate(section, name string) (parent *ast.StructLit, idx int, err error) {
+	idx, in := -1, 0
+	for _, decl := range d.file.Decls {
+		f, ok := decl.(*ast.Field)
+		if !ok {
+			continue
+		}
+		if key, ok := fieldKey(f); !ok || key != section {
+			continue
+		}
+		body, ok := f.Value.(*ast.StructLit)
+		if !ok {
+			continue
+		}
+		if i := indexOfField(body.Elts, name); i >= 0 {
+			parent, idx = body, i
+			in++
+		}
+	}
+	if in > 1 {
+		return nil, -1, &Error{Fields: []FieldError{{Path: section + "." + name, Msg: fmt.Sprintf(
+			"%s declares %s.%s in %d top-level %s fields, and the editor edits one declaration: "+
+				"merge them into one to edit here", d.path, section, name, in, section)}}}
+	}
+	return parent, idx, nil
 }
 
 // section returns the named top-level struct, declaring it if the document has

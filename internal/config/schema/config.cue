@@ -31,6 +31,11 @@ import "time"
 	// resource.
 	preview: #Preview
 
+	// prometheus is the server the operator console draws a channel's trends
+	// from (MON-16). It is node-scoped for preview's reason, and optional:
+	// absent, the console's trends panel says no server is configured.
+	prometheus?: #Prometheus
+
 	// templates are reusable ChannelConfigs (ADR-0011). A channel names one and
 	// gets its fields underneath its own.
 	templates: [string]: #ChannelTemplate
@@ -39,6 +44,14 @@ import "time"
 	// key is the id: it appears in storage keys, in /api/streams, and in every
 	// per-channel metric, so it is the name and not a label beside one.
 	channels: [string]: #ChannelConfig
+}
+
+#Prometheus: {
+	// url is the server's base, an absolute http or https URL with a host and
+	// no user or password in it: GET /api/config shows the effective document,
+	// so a credential here would leave the node. The loader refuses any other
+	// without repeating it (checkPrometheus). A reload applies it.
+	url: string
 }
 
 // #Duration is CUE's duration string ("30s", "1h30m"), so a timeout reads the

@@ -33,8 +33,8 @@ import (
 // outside the document (Options.Resolve), write the file atomically, swap the
 // snapshot and install what was resolved, converge the running channels, settle
 // what was resolved, answer with the plan. The routes in handler.go are body decoders in front of it, and
-// MON-3's page forms (#144) are a second set of decoders in front of the same
-// function — one transaction implementation, one audit line, one lock.
+// the operator console (#1512) saves through those routes — one transaction
+// implementation, one audit line, one lock.
 //
 // Two properties do not come for free from the machinery underneath, and both
 // are why this type holds a mutex of its own.
@@ -109,10 +109,9 @@ const (
 )
 
 // TransactionRequest is one mutating request with the transport taken off it.
-// It carries no *http.Request on purpose: MON-3's forms post to page routes
-// (AD-5) because an HTML form cannot issue a PUT without script, and those
-// handlers have to be able to build one of these from a form the same way the
-// API handlers build one from a method, a path parameter and a body.
+// It carries no *http.Request on purpose: the transaction is about the edit and
+// not the transport, and a request refused before it became a transaction
+// (handler.go transact, an oversized body) is built the same way.
 type TransactionRequest struct {
 	Action TransactionAction
 
@@ -188,9 +187,8 @@ type PlanStep struct {
 // could handle differently. A second channel for failures would mean two ways
 // to say "refused" and two chances to render only one of them.
 type TransactionResult struct {
-	// Status is the HTTP status. The page handlers in #144 read it as a
-	// verdict rather than writing it, which is why it is a status and not a
-	// bool: 412, 409 and 422 are three different things to tell an operator.
+	// Status is the HTTP status, and a status rather than a bool because
+	// 412, 409 and 422 are three different things to tell an operator.
 	Status int `json:"-"`
 
 	// ETag is the tag of the generation this answer describes — the new one
@@ -599,32 +597,48 @@ func (t *Transactions) Writable() (path, refusal string) {
 }
 
 // Declared is the text of one channel's or template's declaration as the
-// operator wrote it, or the sentence to print where the form would have been.
+// operator wrote it, with the tag a save of it is pinned against: what
+// GET /api/config/channels/{id} and /templates/{id} answer, for the console's
+// editor (#1512), and the body PUT takes back unchanged.
 //
-// It exists for MON-3's forms, which prefill from the document and never from
-// the snapshot: /api/streams reports lifecycle, heartbeat age and a config
-// *hash*, none of which is a field an operator edits, and the effective
-// rendering has already merged every template into the channels that named it —
-// so a form built from either would offer a template-shaped channel with no
-// template and sever the link on save (config.Document's opening comment).
+// It answers the document and never the snapshot: /api/streams reports
+// lifecycle, heartbeat age and a config *hash*, none of which is a field an
+// operator edits, and the effective rendering has already merged every template
+// into the channels that named it — so an editor built from either would offer
+// a template-shaped channel with no template and sever the link on save
+// (config.Document's opening comment).
 //
-// It takes the action rather than a section name so that what the form reads
-// back and what the form posts are the same value: a page that could ask for a
-// channel and post a template would be a second spelling of the same pair.
+// It takes the action rather than a section name so that what the editor reads
+// back and what it saves are the same value: a route that could read a channel
+// and save a template would be a second spelling of the same pair.
 //
 // It takes mu, unlike Writable, because it reads the syntax tree rather than the
 // pointer to it — and that tree is a transaction's scratch space, staged into
-// and unstaged again inside Apply. A read outside the lock could render a
-// rejected edit that the transaction was about to take back. The cost is that
-// opening the form waits behind a transaction in flight, which is the same bound
-// Apply is under and is not a cost /readyz pays.
-func (t *Transactions) Declared(action TransactionAction, id string) (body []byte, refusal string) {
+// and unstaged again inside Apply. A read outside the lock could answer a
+// rejected edit that the transaction was about to take back. The tag is read
+// under the same lock, so the text and its tag are one reading. The cost is that
+// the read waits behind a transaction in flight, which is the same bound Apply
+// is under and is not a cost /readyz pays.
+//
+// A result whose Status is not 200 is a refusal in Apply's shape: 503 for a
+// node with no document it may write, 404 for a member the document does not
+// declare, 422 for one it declares in more than one top-level field, which the
+// editor has no single place to read.
+func (t *Transactions) Declared(action TransactionAction, id string) (body []byte, result TransactionResult) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	cfg, generation := t.store.Current()
+	result = TransactionResult{Status: http.StatusOK, Generation: generation, ETag: cfg.ETag(generation)}
+	refuse := func(status int, refusal string) ([]byte, TransactionResult) {
+		result.Status, result.Refusal = status, refusal
+		return nil, result
+	}
+
 	writable := t.writable.Load()
 	if writable.document == nil {
-		return nil, "this node has no configuration document it may write: " + writable.refusal
+		return refuse(http.StatusServiceUnavailable,
+			"this node has no configuration document it may write: "+writable.refusal)
 	}
 
 	var declared bool
@@ -635,20 +649,27 @@ func (t *Transactions) Declared(action TransactionAction, id string) (body []byt
 	case PutTemplate, DeleteTemplate:
 		body, declared, err = writable.document.DeclaredTemplate(id)
 	default:
-		return nil, fmt.Sprintf("monitor: %q names nothing this node edits a piece at a time", action)
+		return refuse(http.StatusInternalServerError,
+			fmt.Sprintf("monitor: %q names nothing this node edits a piece at a time", action))
 	}
+	var invalid *config.Error
 	switch {
+	case errors.As(err, &invalid) && len(invalid.Fields) > 0:
+		// A member declared in more than one top-level field, which PUT and
+		// DELETE answer at 422 as well.
+		return refuse(http.StatusUnprocessableEntity, invalid.Fields[0].Msg)
 	case err != nil:
-		return nil, "the writable configuration document could not be read: " + err.Error()
+		return refuse(http.StatusInternalServerError,
+			"the writable configuration document could not be read: "+err.Error())
 	case !declared:
-		// Not a failure. A node can run a channel that arrived from another
-		// layer of the precedence chain, and editing it here would write a
-		// second declaration of it into a file that never had one.
-		return nil, fmt.Sprintf("%s does not declare %s, so there is nothing here to edit; "+
+		// Not the node's failure. A node can run a channel that arrived from
+		// another layer of the precedence chain, and editing it here would write
+		// a second declaration of it into a file that never had one.
+		return refuse(http.StatusNotFound, fmt.Sprintf("%s does not declare %s, so there is nothing here to edit; "+
 			"it reaches this node from another layer of the precedence chain",
-			writable.document.Path(), strings.TrimSpace(TransactionRequest{Action: action, ID: id}.target()))
+			writable.document.Path(), strings.TrimSpace(TransactionRequest{Action: action, ID: id}.target())))
 	}
-	return body, ""
+	return body, result
 }
 
 // Apply runs one transaction and answers with the plan or the refusal.
@@ -1015,12 +1036,26 @@ type writeDeadlineKey struct{}
 // through a mutating route has no extender.
 func (t *Transactions) extendWriteDeadline(ctx context.Context, next *config.Config) {
 	extend, _ := ctx.Value(writeDeadlineKey{}).(func(time.Duration))
-	if extend == nil || t.bound == nil {
+	if extend == nil {
 		return
 	}
-	if write := t.bound.Listeners.Control.WriteTimeout.Duration(); write > 0 {
-		extend(next.Listeners.DrainTimeout.Duration() + write)
+	if by, moves := t.afterWait(next.Listeners.DrainTimeout.Duration()); moves {
+		extend(by)
 	}
+}
+
+// afterWait is how far from now an answer's write deadline is moved when the
+// answer may wait up to wait before it has anything to write: the wait, then
+// the control listener's own writeTimeout, which otherwise runs from when the
+// request was read. moves is false for a listener with no writeTimeout, which
+// has no deadline to move. The mutating routes (#771) and the series routes
+// both move theirs by it.
+func (t *Transactions) afterWait(wait time.Duration) (by time.Duration, moves bool) {
+	if t.bound == nil {
+		return 0, false
+	}
+	write := t.bound.Listeners.Control.WriteTimeout.Duration()
+	return wait + write, write > 0
 }
 
 // audit is MON-9's record of a transaction and MON-10's record of who made it,

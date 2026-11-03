@@ -5,7 +5,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -25,13 +24,17 @@ import (
 // are, so it passes the variable-name pattern.
 const pastedSecret = "K7QJ2XWZPM4RT6HBN3QF"
 
+// readableSecret names the variable the console subtests' channel c declares
+// before the paste, so the declaration it reads back is a real one.
+const readableSecret = "FLUXPACKR_TEST_READABLE_KEY"
+
 // TestAPastedSecretReachesNoAnswerLogLineOrPage takes the paste through every
 // position a start reads (readAtStart, which TestEverySecretAStartReadsIs
 // ReadByALiveGeneration holds to the schema, the TLS keyRefs included) and
 // every way a generation reaches a running node: SIGHUP, PUT and the dry run,
-// and the edit form's refusal for the positions a channel declares. Each is
+// and the console's save for the positions a channel declares. Each is
 // refused naming the field, and no part of the paste is in the answer, the
-// node's log or the page.
+// node's log or the declared text the console reads back.
 func TestAPastedSecretReachesNoAnswerLogLineOrPage(t *testing.T) {
 	t.Setenv(pastedSecret, "")
 	unsetForTest(t, pastedSecret)
@@ -54,37 +57,39 @@ func TestAPastedSecretReachesNoAnswerLogLineOrPage(t *testing.T) {
 			})
 		}
 
-		// The form edits one channel, so it reaches the positions a channel
-		// declares; the node runs the door the channel's input needs.
-		door, channel, _ := strings.Cut(declared, "channels: c: ")
+		// The console edits one channel, so it reaches the positions a channel
+		// declares; the node runs the door the channel's input needs, and
+		// declares c with a reference it can read, so the console has a
+		// declaration to read back. Its save is the PUT of that channel's own
+		// text (edit.js, #1512), and what the operator typed stays in their
+		// browser: the node answers the refusal and never the document, and the
+		// declared text it reads back is still the readable reference.
+		_, channel, _ := strings.Cut(declared, "channels: c: ")
 		if !strings.HasPrefix(position, "channels.") {
 			continue
 		}
-		t.Run(position+"/form", func(t *testing.T) {
-			node := newReapplyNode(t, reapplyRig{document: reapplyDocument + door + "\n", burst: true})
-			ifMatch := node.request(t, http.MethodGet, "/api/config", "").Header.Get("If-Match")
-			form := url.Values{"document": {channel}, "if_match": {ifMatch}}
-			request := httptest.NewRequest(http.MethodPost, "/config/channels/c", strings.NewReader(form.Encode()))
-			request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			request.Header.Set("Sec-Fetch-Site", "same-origin")
+		readable := strings.ReplaceAll(fmt.Sprintf(c.document, fmt.Sprintf("env: %q", readableSecret)), "@CERT@", cert)
+		t.Run(position+"/console", func(t *testing.T) {
+			t.Setenv(readableSecret, "a-readable-key-0123456789")
+			node := newReapplyNode(t, reapplyRig{document: reapplyDocument + readable + "\n", burst: true})
 			before := len(node.log.String())
 			response := httptest.NewRecorder()
-			node.control.ServeHTTP(response, request)
+			node.control.ServeHTTP(response, node.request(t, http.MethodPut, "/api/config/channels/c", channel))
 			if response.Code != http.StatusUnprocessableEntity {
-				t.Fatalf("the form = %d, want %d: %s", response.Code, http.StatusUnprocessableEntity, response.Body)
+				t.Fatalf("the console's save = %d, want %d: %s", response.Code, http.StatusUnprocessableEntity, response.Body)
 			}
 			if generation := node.configs.Generation(); generation != 1 {
-				t.Fatalf("the form applied generation %d", generation)
+				t.Fatalf("the console's save applied generation %d", generation)
 			}
-			// The textarea gives the operator back what they typed (#507), which
-			// is theirs to correct; the rest of the page is the node's.
-			page, typed, cut := strings.Cut(response.Body.String(), "<textarea")
-			_, rest, closed := strings.Cut(typed, "</textarea>")
-			if !cut || !closed || !strings.Contains(page, "Not saved") {
-				t.Fatalf("the refused form has no refusal and textarea:\n%s", response.Body)
+			read := httptest.NewRecorder()
+			node.control.ServeHTTP(read, httptest.NewRequest(http.MethodGet, "/api/config/channels/c", nil))
+			if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), readableSecret) {
+				t.Fatalf("the console's read-back = %d, want 200 and the declared reference to %s:\n%s",
+					read.Code, readableSecret, read.Body)
 			}
-			requireNamesNotValue(t, page, c.field, unsetVariable(pastedSecret))
-			requireNoPartOfThePaste(t, page+rest+node.log.String()[before:])
+			said := response.Body.String()
+			requireNamesNotValue(t, said, c.field, unsetVariable(pastedSecret))
+			requireNoPartOfThePaste(t, said+read.Body.String()+node.log.String()[before:])
 		})
 	}
 }

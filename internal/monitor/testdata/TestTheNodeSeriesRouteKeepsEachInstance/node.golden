@@ -1,0 +1,148 @@
+{
+  "from": "2026-08-14T10:00:00Z",
+  "to": "2026-08-14T11:00:00Z",
+  "step": 15,
+  "series": [
+    {
+      "name": "units",
+      "query": "label_replace(max by (instance) (fluxpackr_node_units_used), \"line\", \"used\", \"\", \"\") or label_replace(max by (instance) (fluxpackr_node_units_budget), \"line\", \"budget\", \"\", \"\")",
+      "lines": [
+        {
+          "instance": "node-a:9090",
+          "label": "budget",
+          "points": [
+            [
+              1786701600,
+              700
+            ],
+            [
+              1786701615,
+              700
+            ]
+          ]
+        },
+        {
+          "instance": "node-a:9090",
+          "label": "used",
+          "points": [
+            [
+              1786701600,
+              340
+            ]
+          ]
+        },
+        {
+          "instance": "node-b:9090",
+          "label": "used",
+          "points": [
+            [
+              1786701600,
+              120
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "delivery",
+      "query": "sum by (instance, code) (rate(fluxpackr_delivery_requests_total[60s]))",
+      "lines": [
+        {
+          "instance": "node-a:9090",
+          "label": "200",
+          "points": [
+            [
+              1786701600,
+              42
+            ]
+          ]
+        },
+        {
+          "instance": "node-a:9090",
+          "label": "503",
+          "points": [
+            [
+              1786701600,
+              0.5
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "deliveryp95",
+      "query": "histogram_quantile(0.95, sum by (instance, kind, le) (rate(fluxpackr_delivery_request_duration_milliseconds_bucket[60s])))",
+      "lines": []
+    },
+    {
+      "name": "deliveryp95all",
+      "query": "histogram_quantile(0.95, sum by (instance, le) (rate(fluxpackr_delivery_request_duration_milliseconds_bucket[60s])))",
+      "lines": []
+    },
+    {
+      "name": "holds",
+      "query": "sum by (instance, outcome) (rate(fluxpackr_delivery_manifest_holds_total[60s]))",
+      "lines": []
+    },
+    {
+      "name": "control",
+      "query": "sum by (instance, code) (rate(fluxpackr_control_requests_total[60s]))",
+      "lines": []
+    },
+    {
+      "name": "controlp95",
+      "query": "histogram_quantile(0.95, sum by (instance, le) (rate(fluxpackr_control_request_duration_milliseconds_bucket[60s])))",
+      "lines": []
+    },
+    {
+      "name": "refusals",
+      "query": "sum by (instance, reason) (rate(fluxpackr_ingest_refusals_total[60s]))",
+      "lines": []
+    },
+    {
+      "name": "previews",
+      "query": "sum by (instance) (rate(fluxpackr_preview_decodes_total[60s]))",
+      "lines": []
+    },
+    {
+      "name": "previewfailures",
+      "query": "sum by (instance, reason) (rate(fluxpackr_preview_failures_total[60s]))",
+      "lines": []
+    },
+    {
+      "name": "previewp95",
+      "query": "histogram_quantile(0.95, sum by (instance, le) (rate(fluxpackr_preview_decode_duration_milliseconds_bucket[60s])))",
+      "lines": []
+    },
+    {
+      "name": "tlsexpiry",
+      "query": "max by (instance, listener) ((fluxpackr_tls_certificate_expiry_seconds - time()) / 86400)",
+      "lines": []
+    },
+    {
+      "name": "tlsrenewals",
+      "query": "sum by (instance) (rate(fluxpackr_tls_renewal_failures_total[60s]))",
+      "lines": []
+    },
+    {
+      "name": "slew",
+      "query": "max by (instance) (fluxpackr_node_clock_slew_ppm)",
+      "lines": []
+    },
+    {
+      "name": "cpu",
+      "query": "max by (instance) (rate(process_cpu_seconds_total[60s])) and on (instance) fluxpackr_node_units_budget",
+      "lines": []
+    },
+    {
+      "name": "rss",
+      "query": "max by (instance) (process_resident_memory_bytes) and on (instance) fluxpackr_node_units_budget",
+      "lines": []
+    },
+    {
+      "name": "goroutines",
+      "query": "max by (instance) (go_goroutines) and on (instance) fluxpackr_node_units_budget",
+      "lines": []
+    }
+  ]
+}

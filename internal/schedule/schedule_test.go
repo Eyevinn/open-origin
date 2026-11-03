@@ -158,6 +158,34 @@ func TestPastTheLastXMLTVEntryThereIsNoNowAndNoNext(t *testing.T) {
 	}
 }
 
+// Entries is every entry of the last good read, nested ones included and the
+// same-start rule applied (Film kept over Trailer, the first in the file), and
+// a copy: writing to it changes nothing NowNext answers (#1559).
+func TestEntriesIsEveryPlannedEntryAndACopy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "svt1.xml")
+	programme := func(start, stop, title string) string {
+		return `<programme channel="svt1.svt.se" start="20261022` + start + `00 +0000" stop="20261022` + stop +
+			`00 +0000"><title>` + title + `</title></programme>`
+	}
+	writeXMLTV(t, path, utc("2026-10-22T13:00:00Z"), "<tv>"+programme("1400", "1600", "Film")+
+		programme("1400", "1405", "Trailer")+programme("1430", "1440", "Inner")+"</tv>")
+	s := New("svt1", xmltvSchedule(path))
+	s.poll(utc("2026-10-22T13:00:00Z"))
+
+	entries := s.Entries(utc("2026-10-22T14:35:00Z"))
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Title+" "+e.From.Format("1504")+"–"+e.To.Format("1504"))
+	}
+	if want := "Film 1400–1600, Inner 1430–1440"; strings.Join(got, ", ") != want {
+		t.Fatalf("Entries = %q, want %s", got, want)
+	}
+	entries[1].Title = "written by a caller"
+	if now, _ := s.NowNext(utc("2026-10-22T14:35:00Z")); now == nil || now.Title != "Inner" {
+		t.Errorf("after a caller wrote to Entries' answer, NowNext's now = %v, want Inner", now)
+	}
+}
+
 // Observed is the last good read's instant: the poll that read a rewrite, kept
 // through polls that find the file unchanged, broken or gone, so a file its
 // converter stopped rewriting ages (#1294). The hourly default is observed at

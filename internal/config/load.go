@@ -233,6 +233,9 @@ func Load(sources ...Source) (*Config, error) {
 	if err := checkNode(cfg); err != nil {
 		return nil, err
 	}
+	if err := checkPrometheus(cfg); err != nil {
+		return nil, err
+	}
 	if err := checkReadiness(cfg); err != nil {
 		return nil, err
 	}
@@ -724,32 +727,6 @@ func isSecretRef(alternatives []string) bool {
 var secretRefRules = map[string][2]string{
 	"env":  {`=~"^[A-Z_][A-Z0-9_]*$"`, "is not an environment variable name: must match ^[A-Z_][A-Z0-9_]*$"},
 	"file": {`=~"^/"`, `is not an absolute path: must start with "/"`},
-}
-
-// secretRefPatterns is each branch's pattern, compiled from its bound in
-// secretRefRules so that the two cannot disagree.
-var secretRefPatterns = func() map[string]*regexp.Regexp {
-	patterns := map[string]*regexp.Regexp{}
-	for branch, rule := range secretRefRules {
-		pattern, err := strconv.Unquote(strings.TrimPrefix(rule[0], "=~"))
-		if err != nil {
-			panic("config: secretRefRules[" + branch + "] is not a quoted =~ bound")
-		}
-		patterns[branch] = regexp.MustCompile(pattern)
-	}
-	return patterns
-}()
-
-// IsSecretReference reports whether value passes the pattern of the #SecretRef
-// branch whose one field is branch, env or file: whether {branch: value} is a
-// reference, rather than what a value failing the pattern often is, the secret
-// itself (#507). A branch the schema does not have is never a reference.
-//
-// It is exported for the operator form's half of the same refusal to echo a
-// credential (internal/monitor's redactSecrets, #575), so both read one pattern.
-func IsSecretReference(branch, value string) bool {
-	pattern, ok := secretRefPatterns[branch]
-	return ok && pattern.MatchString(value)
 }
 
 // anyElement stands, in a secretRefPositions path, for a key the operator
@@ -1541,6 +1518,28 @@ func checkNode(cfg *Config) error {
 		return nil
 	}
 	return out
+}
+
+// checkPrometheus refuses a prometheus.url that is not an absolute http or https
+// URL with a host, or that carries a user or password, a query or a fragment.
+// The refusal names the field and never the value: a SIGHUP's refusal is logged
+// and a transaction's is answered, and a credential in either would leave the
+// node. The console's trends build each call from the URL's path (a prefix is
+// kept), so a query or fragment would be dropped silently and the document
+// would say something the node does not do (lead decision, #1510).
+func checkPrometheus(cfg *Config) error {
+	if cfg.Prometheus == nil {
+		return nil
+	}
+	u, err := url.Parse(cfg.Prometheus.URL)
+	if err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil &&
+		!strings.ContainsAny(cfg.Prometheus.URL, "?#") {
+		return nil
+	}
+	return &Error{Fields: []FieldError{{
+		Path: "prometheus.url",
+		Msg:  "must be an absolute http or https URL naming a host, with no user or password, query or fragment in it",
+	}}}
 }
 
 // checkReadiness bounds the readiness policy against the grids it will be applied

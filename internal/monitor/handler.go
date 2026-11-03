@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -156,9 +157,9 @@ type Options struct {
 	Preview *preview.Decoder
 
 	// Events is the read half of the node's timeline, behind the per-channel
-	// event history MON-3 asks for (page.go). Nil is a node that keeps no
-	// timeline: the history section says so rather than rendering an empty
-	// table, which would read as "nothing happened".
+	// event history MON-3 asks for (events.go). Nil is a node that keeps no
+	// timeline: the events route says so rather than answering an empty list,
+	// which would read as "nothing happened".
 	Events ChannelEvents
 
 	// Schedules is the node's table of channel schedules, the one the
@@ -166,6 +167,18 @@ type Options struct {
 	// programme block (MON-5, #1294). Nil builds a channel's schedule anew on
 	// every snapshot, which an hourly default answers the same way.
 	Schedules *schedule.Schedules
+
+	// Origin is the public listener's delivery origin, which the console's
+	// player reaches through this port at /origin/ (#1511). It is a handler
+	// and not the origin's type because internal/output imports this package
+	// (tls.go).
+	Origin http.Handler
+
+	// Prometheus is the client the console's series route queries a
+	// Prometheus server with (#1510). The server's address is not here: it is
+	// prometheus.url, read off Store per request, so a reload repoints it.
+	// Nil is http.DefaultClient; a test passes its own.
+	Prometheus *http.Client
 
 	Readiness *Readiness
 	Metrics   *Metrics
@@ -195,7 +208,7 @@ type Options struct {
 // cannot survive being exported — are unreachable through this type. What is
 // forwarded is serving it and walking it.
 //
-// Walking it is why the route-tree walks in auth_test.go and page_test.go can
+// Walking it is why the route-tree walks in auth_test.go can
 // assert "every control route is guarded" over the tree rather than over a list
 // somebody remembered to extend (internal/testroutes). The walk needs Routes
 // and Middlewares and nothing else, and those two are exactly what is
@@ -278,6 +291,8 @@ func NewControlHandler(o Options) *ControlPlane {
 		preview:      o.Preview,
 		events:       o.Events,
 		schedules:    o.Schedules,
+		origin:       o.Origin,
+		prometheus:   o.Prometheus,
 		readiness:    o.Readiness,
 		clock:        o.Clock,
 		logger:       o.Logger,
@@ -311,30 +326,25 @@ func NewControlHandler(o Options) *ControlPlane {
 
 		guarded.Get("/preview.jpg", h.previewJPEG)
 
-		// MON-3's page and its one stylesheet. Both are GET and both are inside
-		// the group: a page that told an unauthenticated caller which channels
-		// this node runs would be the control plane's inventory on the open
-		// internet (SEC-1, MON-10).
-		guarded.Get("/", h.page)
-		guarded.Get(ui.StylesheetPath, h.stylesheet)
+		// The operator console and its modules (console.go), MON-3's page. Both
+		// are GET and both are inside the group: a page that told an
+		// unauthenticated caller which channels this node runs would be the
+		// control plane's inventory on the open internet (SEC-1, MON-10). It
+		// edits the configuration through the /api routes below and has no
+		// route of its own that changes anything (#1512).
+		guarded.Get("/", h.console)
+		guarded.Get(ui.AppPrefix+"*", h.consoleAsset)
 
-		// MON-3's second half: the page's own forms, on the page's own prefix
-		// and not under /api, so the two surfaces stay legible apart in a log
-		// and in the route walk (AD-5). Each handler is a form decode in front
-		// of the same transaction the /api routes call — there is no second
-		// staging path, no second write and no second audit line (form.go).
-		//
-		// POST and only POST. An HTML form cannot issue PUT or DELETE without
-		// script, and a _method override would have put a dispatch in front of
-		// what auth_test.go's walk can see: the walk would prove the guard over
-		// one POST while several verbs travelled inside it.
-		guarded.With(extendsWriteDeadline).Post("/config/channels/{id}", h.saveChannel)
-		guarded.With(extendsWriteDeadline).Post("/config/templates/{id}", h.saveTemplate)
+		// The delivery origin, for the console's player (origin.go). Get and
+		// Head, never Mount, for /metrics' reason below.
+		guarded.Get("/origin/*", h.originRoute)
+		guarded.Head("/origin/*", h.originRoute)
+
 		// Get and not Handle. chi's Handle registers a pattern for *every*
 		// method, so /metrics answered a POST, a PUT and a DELETE identically —
 		// harmless, because promhttp reads a registry and writes nothing, and
 		// still a mutating verb the control listener accepted. It was found by
-		// the route walk in page_test.go, which asserts that nothing on this
+		// the route walk in auth_test.go, which asserts that nothing on this
 		// listener but the configuration dry run is anything but a GET; a
 		// scrape is a GET.
 		guarded.Get("/metrics", promhttp.HandlerFor(o.Metrics.Registry(), promhttp.HandlerOpts{
@@ -347,17 +357,30 @@ func NewControlHandler(o Options) *ControlPlane {
 			control.Get("/config", h.getConfig)
 			control.Post("/config/validate", h.validateConfig)
 			control.Get("/streams", h.getStreams)
+			control.Get("/channels/{id}/events", h.eventsRoute)     // events.go
+			control.Get("/channels/{id}/schedule", h.scheduleRoute) // schedule.go
+			control.Get("/channels/{id}/catchup", h.catchUpRoute)   // catchup.go
+			control.Get("/channels/{id}/series", h.seriesRoute)     // series.go
+			control.Get("/node/series", h.nodeSeriesRoute)          // series.go
+
+			// One member's own declaration and the tag to save it against, for
+			// the console's editor (#1512): the read direction of the two PUTs
+			// below, so what it reads is what they take back.
+			control.Get("/config/channels/{id}", h.getDeclared(PutChannel))
+			control.Get("/config/templates/{id}", h.getDeclared(PutTemplate))
+			// What each of its fields declared as an expression evaluates to, as
+			// the node runs it now (#1547).
+			control.Get("/config/channels/{id}/evaluated", h.getEvaluated(PutChannel))
+			control.Get("/config/templates/{id}/evaluated", h.getEvaluated(PutTemplate))
 
 			// MON-9's mutating half, and every one of its routes is registered
 			// here rather than anywhere else — the route-tree walks in
-			// auth_test.go and page_test.go both read this group, so a mutating
-			// route mounted outside it fails on the commit that adds it.
+			// auth_test.go both read this group, so a mutating route mounted
+			// outside it fails on the commit that adds it.
 			//
 			// Each handler is a body decode and a call to one transaction
 			// (transaction.go). None of them stages, writes or reconciles
-			// anything itself, which is what lets #144's page forms be a second
-			// decoder over the same function instead of a second implementation
-			// (AD-5).
+			// anything itself (AD-5).
 			//
 			// {id} is a path parameter and never a metric label: channel ids are
 			// operator free text and MON-12 bounds every series. The control
@@ -385,7 +408,11 @@ type controlHandler struct {
 	preview   *preview.Decoder
 	events    ChannelEvents
 	schedules *schedule.Schedules
+	origin    http.Handler
 	readiness *Readiness
+
+	// prometheus is Options.Prometheus, the series route's client.
+	prometheus *http.Client
 
 	// auth is held for two things the middleware cannot give a handler: the
 	// *name* of the credential a request arrived with, which is what the audit
@@ -395,11 +422,15 @@ type controlHandler struct {
 	auth *Auth
 
 	// transactions is MON-9's one transaction, shared by the five mutating
-	// routes and — from #144 — by the page's forms.
+	// routes, and the declared text the console's editor reads (#1512).
 	transactions *Transactions
 
-	// clock is read in exactly one place — snapshot() — and handed down from
-	// there, so every instant in one response comes from one reading (NFR-5).
+	// clock is read once per response — in snapshot(); for a request that
+	// names no to, in eventsSpan (events.go) and seriesSpan (series.go); for
+	// one that names no from, in scheduleRoute (schedule.go); and through
+	// ViewTime for one that names no nowMS, in catchUpRoute (catchup.go) —
+	// and handed down from there, so every instant in one response comes from
+	// one reading (NFR-5).
 	clock  timing.Clock
 	logger *slog.Logger
 }
@@ -523,6 +554,114 @@ func (h *controlHandler) getConfig(w http.ResponseWriter, _ *http.Request) {
 		Warnings:             warnings,
 		TakesEffectOnRestart: restart,
 	})
+}
+
+// getDeclared is GET /api/config/channels/{id} and /templates/{id}: the
+// member's own CUE text as the document declares it, as text/plain, with the
+// ETag a PUT of it is pinned against (Transactions.Declared). A refusal is
+// written the way the mutating routes write one, with the tag on it.
+func (h *controlHandler) getDeclared(action TransactionAction) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, result := h.transactions.Declared(action, chi.URLParam(r, "id"))
+		if result.Status != http.StatusOK {
+			h.writeTransaction(w, result)
+			return
+		}
+		w.Header().Set("ETag", result.ETag)
+		writeText(w, http.StatusOK, string(body))
+	}
+}
+
+// evaluatedResponse is GET /api/config/{channels,templates}/{id}/evaluated: each
+// field of the member's declaration whose text is not a literal, in the order
+// declared, beside the value the node runs for it.
+type evaluatedResponse struct {
+	Fields []evaluatedField `json:"fields"`
+}
+
+// evaluatedField is one such field: its path in the member (keys joined by a
+// dot, a list's element as [i]), the value as JSON text, and the text declared.
+type evaluatedField struct {
+	Path       string `json:"path"`
+	Value      string `json:"value"`
+	Expression string `json:"expression"`
+}
+
+// getEvaluated answers, for the console's editor, what each field of a member
+// that is declared as an expression evaluates to as the node runs it now
+// (#1547, #1550's visual spec §10): the member's declared text, as getDeclared
+// reads it, and the value at the same path in the effective configuration. A
+// field with no value there, an optional one left unset, is not listed. It
+// refuses as getDeclared does, and answers the same ETag, so the editor can
+// tell that both reads saw one generation. It takes what Declared takes, the
+// action, and reads the section from it.
+func (h *controlHandler) getEvaluated(action TransactionAction) http.HandlerFunc {
+	section := "channels"
+	if action == PutTemplate {
+		section = "templates"
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := chi.URLParam(r, "id")
+		body, result := h.transactions.Declared(action, id)
+		if result.Status != http.StatusOK {
+			h.writeTransaction(w, result)
+			return
+		}
+		expressions, err := config.Expressions(body)
+		cfg, generation := h.store.Current()
+		var effective map[string]map[string]any
+		if err == nil {
+			decoder := json.NewDecoder(bytes.NewReader(cfg.EffectiveJSON()))
+			decoder.UseNumber()
+			err = decoder.Decode(&effective)
+		}
+		switch {
+		case err != nil:
+			writeText(w, http.StatusInternalServerError, "evaluated: the declaration could not be read: "+err.Error()+"\n")
+			return
+		case generation != result.Generation:
+			writeText(w, http.StatusServiceUnavailable,
+				"evaluated: the configuration was reloaded while it was read; ask again\n")
+			return
+		}
+		answer := evaluatedResponse{Fields: []evaluatedField{}}
+		for _, expression := range expressions {
+			value, path, found := effective[section][id], "", true
+			for _, key := range expression.Path {
+				switch held := value.(type) {
+				case map[string]any:
+					value, found = held[key]
+					path += "." + key
+				case []any:
+					i, err := strconv.Atoi(key)
+					found = err == nil && i >= 0 && i < len(held)
+					if found {
+						value = held[i]
+					}
+					path += "[" + key + "]"
+				default:
+					found = false
+				}
+				if !found {
+					break
+				}
+			}
+			if !found {
+				continue
+			}
+			var text bytes.Buffer
+			encoder := json.NewEncoder(&text)
+			encoder.SetEscapeHTML(false)
+			if err := encoder.Encode(value); err != nil {
+				writeText(w, http.StatusInternalServerError, "evaluated: "+err.Error()+"\n")
+				return
+			}
+			answer.Fields = append(answer.Fields, evaluatedField{Path: strings.TrimPrefix(path, "."),
+				Value: strings.TrimSpace(text.String()), Expression: expression.Text})
+		}
+		w.Header().Set("ETag", result.ETag)
+		h.writeJSON(w, http.StatusOK, answer)
+	}
 }
 
 // The five mutating routes. Each is a body decode and a call to Apply: the

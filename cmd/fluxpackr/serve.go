@@ -368,6 +368,13 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	}
 	resolve := resolveGeneration(keyring, rtmpKeys, burst, level, previewer, configs, restartOnly)
 
+	// Built before the control plane, which serves it to the console's player
+	// beside the public listener (#1511).
+	origin, err := newOrigin(segments, events, clock, configs, slates, frontiers, schedules, metrics, logger)
+	if err != nil {
+		return err
+	}
+
 	control := monitor.NewControlHandler(monitor.Options{
 		Store:           configs,
 		Document:        document,
@@ -383,6 +390,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		Clock:           clock,
 		Logger:          logger,
 		Auth:            controlAuth,
+		Origin:          origin,
 		// The converge the signal path runs, and literally the same function: a
 		// transaction that built its own would be a second place deciding what a
 		// reapply means, and the two would answer differently the first time
@@ -406,11 +414,6 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		// it judged (#775).
 		WindowFit: windowFit(cfg.Node),
 	})
-
-	origin, err := newOrigin(segments, events, clock, configs, slates, frontiers, schedules, metrics, logger)
-	if err != nil {
-		return err
-	}
 
 	// The CMAF-Ingest door's handler, built here for the same reason and with
 	// the same failure: a document whose credential cannot be read fails the

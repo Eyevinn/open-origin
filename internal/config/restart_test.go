@@ -126,15 +126,16 @@ func TestEveryReloadedFieldIsAField(t *testing.T) {
 	}
 }
 
-// TestRestartRequiredDoesNotReportTheSectionsReadLive pins the two sections the
-// node re-reads per generation or per request: a change under either is not a
+// TestRestartRequiredDoesNotReportTheSectionsReadLive pins the three sections
+// the node re-reads per generation or per request: a change under any is not a
 // restart, so deleting one from readLive turns this red.
 func TestRestartRequiredDoesNotReportTheSectionsReadLive(t *testing.T) {
 	bound, next := &Config{}, &Config{}
 	next.Readiness.FreshnessBound = Duration(7)
 	next.Preview.MaxPixels = 7
+	next.Prometheus = &PrometheusConfig{URL: "http://prometheus:9090"}
 	if got := RestartRequired(bound, next); len(got) != 0 {
-		t.Errorf("a readiness or preview change is named %v; both are read live", got)
+		t.Errorf("a readiness, preview or prometheus change is named %v; all three are read live", got)
 	}
 }
 

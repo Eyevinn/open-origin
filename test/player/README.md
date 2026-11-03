@@ -542,6 +542,32 @@ vague error being removed here, so loopback goes direct; a non-loopback `--base-
 system's proxy settings, the way the browser being driven would. `drive.mjs` needs no equivalent:
 Node's `fetch` (undici) ignores the system proxy unless a dispatcher is set explicitly.
 
+## `console.mjs` — the operator console, driven
+
+```bash
+make live-player RUN='^TestPlayersDriveTheOperatorConsole$$'
+```
+
+`internal/live`'s `TestPlayersDriveTheOperatorConsole` starts a node of two channels
+(`hack/live/console.cue.tmpl`), Prometheus in Docker scraping its control port every 5 s, and cuts one channel to filler; then
+`console.mjs` drives Chrome through the console on the control port and prints one JSON object of
+checks: the overview's fleet line, node panel and two cards with the cut one apart; the channel
+page's layout, its folded sections and their summaries, and an open section kept over a reload; the
+sparklines and all trends drawn from Prometheus; the player over HLS and then DASH, each playing,
+each bar spanning its own window to within one segment (the HLS window after watching longer than it, the
+`timeShiftBufferDepth` read off the channel's `timeline.mpd` before and after the bar, which grows on a channel younger than its window), the `live` caption at the bar's end, a
+seek back, the LIVE button back to the edge, and the mute state kept across the switch; unmute; the
+timeline's filler span; and the edit drawer opened by `#/edit/{id}` with the player playing on under
+it unremounted, the evaluated value of the cut channel's `window` (an expression of a hidden
+`_windowSeconds`), an edit applied and one refused with its field errors. It is a file of its own and not a `drive.mjs`
+scenario because the console has no `window.fluxpackrHarness`: only the Chrome launch is shared.
+
+The lane skips, with the command that fixes it, when Docker is missing, its daemon is down, or the
+pinned image (`consolePrometheusImage` in `console_live_test.go`) is not pulled. On Docker Desktop
+the container reaches the node's loopback control port through `host.docker.internal`; elsewhere it
+runs on the host's network. The container is named `fluxpackr-live-prometheus-<pid>-<port>` and
+removed at teardown. `--out` keeps a screenshot of each view, which the lane copies into its report.
+
 ## Testing the drivers without a browser
 
 ```bash

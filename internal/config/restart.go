@@ -65,6 +65,9 @@ var readLive = map[string]string{
 	// Read per request off the current snapshot (internal/monitor's /readyz and
 	// /api/streams, MON-14).
 	"readiness": "internal/monitor's /readyz",
+	// Read per request off the current generation (internal/monitor's series
+	// route, #1510), so an operator repoints trends without a restart.
+	"prometheus": "internal/monitor's series route",
 	// A channel is compared by ChannelConfig.Hash and RestartHash, per channel
 	// (internal/hub's plan), and a template is already applied to the channels.
 	"channels":  "ChannelConfig.RestartHash",

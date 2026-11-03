@@ -187,12 +187,13 @@ PKG ?= ./...
 RUN ?=
 GO_TEST_RUN = $(if $(RUN),-run '$(RUN)',)
 
-.PHONY: check build test golden race cover vet-tags conventions doc-refs prbody-check conformance-verdict-check tsfeed-check fieldtrial-check viewer-check alerts-test handover-facts lint vulncheck api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
+.PHONY: check build test golden race cover vet-tags conventions doc-refs prbody-check conformance-verdict-check tsfeed-check fieldtrial-check alerts-test handover-facts lint vulncheck api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose console-check viewer-check player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
 
 ## check: build, test, lint, the tagged-file type check, the two pkg/api gates,
 ## the convention greps, the doc-reference check, the PR-body and
-## conformance-verdict tests and the alert-rule tests — the one command CI runs
-check: build test lint vet-tags api-deps api-freeze silence-check conventions doc-refs prbody-check conformance-verdict-check tsfeed-check fieldtrial-check viewer-check alerts-test
+## conformance-verdict tests, the console's and viewer's JS tests and the
+## alert-rule tests — the one command CI runs
+check: build test lint vet-tags api-deps api-freeze silence-check conventions doc-refs prbody-check conformance-verdict-check tsfeed-check fieldtrial-check console-check viewer-check alerts-test
 
 ## build: the single static pure-Go binary. Version identity comes from
 ## runtime/debug.ReadBuildInfo inside the binary, so nothing is stamped here.
@@ -800,6 +801,19 @@ live-diagnose: build
 		LIVE_DIAG_DURATION=$(LIVE_DIAG_DURATION) \
 		go test -tags live -count=1 -v ./internal/live \
 		-run '^TestReproducesOpenEveryPositionMarkedFinding$$'
+
+## console-check: the operator console's JS tests under Node, with no npm and
+## no browser. make expands the file list, so Node gets names rather than a
+## glob (which needs Node 21) and Node 18 runs them; a new *.test.mjs is in.
+## app/package.json says the .js files are ES modules, which a Node without
+## module detection (before 20.19 and 22.12) would otherwise load as CommonJS;
+## it is not embedded and names no dependency.
+console-check:
+	@command -v node >/dev/null || { echo "make console-check needs Node 18 or later (node --test)"; exit 1; }
+	@test -n "$(CONSOLE_TESTS)" || { echo "make console-check found no internal/monitor/ui/app/*.test.mjs; a bare node --test would test the whole tree"; exit 1; }
+	node --test $(CONSOLE_TESTS)
+
+CONSOLE_TESTS = $(wildcard internal/monitor/ui/app/*.test.mjs)
 
 ## player-driver-check: hack/player's assertion state machine and Safari
 ## WebDriver client, and hack/viewer's page logic, without a browser. NEEDS Node/npm/hack/player/node_modules

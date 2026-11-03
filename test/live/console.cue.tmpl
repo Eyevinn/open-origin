@@ -1,0 +1,44 @@
+// The operator console lane's node (TestPlayersDriveTheOperatorConsole,
+// #1513): two channels, so the overview has a card to set apart, and a
+// Prometheus the trends ask.
+//
+// ladder is filler.cue.tmpl's shape on the hi and mid legs, and stays LIVE: the
+// console's player plays it. cut is the lo leg alone, which the lane cuts, so
+// the whole channel goes to filler and the timeline bar draws the span. The
+// harness feeds each leg video and audio; each channel declares what it reads.
+//
+// Prometheus runs in Docker on @PROMETHEUS_PORT@ and scrapes this node's control
+// port through Docker Desktop's host.docker.internal, which reaches the Mac's
+// loopback, so the control plane stays on 127.0.0.1 with no token as in every
+// template.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+prometheus: url: "http://127.0.0.1:@PROMETHEUS_PORT@"
+// One channels struct, not a `channels:` line per channel: the editor edits a
+// member in the one top-level field that declares it (#1544).
+channels: {
+	ladder: {
+		inputs: {
+			hi: {address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}, tracks: [{name: "v1080", kind: "video", bandwidth: 3000000}, {name: "a-main", kind: "audio", bandwidth: 128000, language: "en"}]}
+			mid: {address: {transport: "udp", host: "127.0.0.1", port: @INPUT_MID_PORT@}, tracks: [{name: "v720", kind: "video", bandwidth: 1800000}]}
+		}
+		segmentDuration: "2s"
+		chunkDuration:   "500ms"
+		window:          "60s"
+		startPolicy:     "strict"
+	}
+	// cut's window is an expression, so the editor's drawer has a value to show
+	// it evaluates to (#1547), and the lane edits the hidden field it reads.
+	cut: {
+		inputs: lo: {address: {transport: "udp", host: "127.0.0.1", port: @INPUT_LO_PORT@}, tracks: [{name: "v540", kind: "video", bandwidth: 900000}]}
+		segmentDuration: "2s"
+		chunkDuration:   "500ms"
+		_windowSeconds:  60
+		window:          "\(_windowSeconds)s"
+		startPolicy:     "strict"
+	}
+}
