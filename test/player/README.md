@@ -18,9 +18,9 @@ Python 3 only for the server — no packages, no virtualenv.
 npm ci --prefix hack/player
 ```
 
-installs exactly `hls.js@1.5.20`, `dashjs@4.7.4`, and `playwright@1.61.0` from
+installs exactly `hls.js@1.5.20`, `dashjs@5.2.1`, and `playwright@1.61.0` from
 `package-lock.json`. `serve.py` serves the first two out of `node_modules` under `/vendor/...`
-(`/vendor/hls.js/dist/hls.min.js`, `/vendor/dashjs/dist/dash.all.min.js`), and `index.html` loads
+(`/vendor/hls.js/dist/hls.min.js`, `/vendor/dashjs/dist/modern/umd/dash.all.min.js`), and `index.html` loads
 them from there rather than jsDelivr — a player run no longer needs network access beyond the
 origin under test, and the exact bytes under test are the ones the lockfile names, not whatever a
 CDN is currently serving.
@@ -168,10 +168,12 @@ await page.evaluate(() => window.fluxpackrHarness.snapshot());
 // { hls: { level, levelHeight, levels, auto, currentTime, playbackRate, bufferAhead,
 //          readyState, networkState, waiting, stalled, error, fatalErrors,
 //          fragmentRequests, lastFragmentRequestAt, seekable,
+//          ended, duration, firstPlayingTime, startedLive,
 //          framesPresented, frameHash, hashUnchangedFor, slate, audioLevel },
 //   dash: { quality, qualityHeight, qualities, auto, currentTime, playbackRate, bufferAhead,
 //           readyState, networkState, waiting, stalled, error, fatalErrors,
 //           fragmentRequests, lastFragmentRequestAt, seekable,
+//           ended, duration, firstPlayingTime, startedLive,
 //           framesPresented, frameHash, hashUnchangedFor, slate, audioLevel },
 //   at, visibilityState }
 ```
@@ -256,7 +258,7 @@ Two things that decide whether such a run measures anything:
   top) rather than silently. `kill-rendition` never uses that constant: it derives a cap from the
   ladder actually being served (`deriveCapBps` in `assertions.mjs`).
 
-## `drive.mjs` — a pinned Chrome driver with eight committed scenarios
+## `drive.mjs` — a pinned Chrome driver with ten committed scenarios
 
 ```bash
 node hack/player/drive.mjs --base-url http://127.0.0.1:8000 --channel ladder \
@@ -274,20 +276,32 @@ node hack/player/drive.mjs --help
 
 Launches `{channel: 'chrome'}` — the system-installed Google Chrome, never Playwright's bundled
 Chromium (see "Pinned dependencies" above) — with `--autoplay-policy=no-user-gesture-required
---mute-audio`, navigates to the page, and drives one of eight scenarios:
+--mute-audio`, navigates to the page, and drives one of ten scenarios:
 `abr-settle`, `forced-switch`, `kill-rendition`, `encoder-restart`, `reconfiguration`, `dvr-seek`,
-`thumbnails`, `pdt-step`. An unknown `--scenario` fails immediately, printing that exact list rather
+`thumbnails`, `pdt-step`, `play-programme`, `start-over`. An unknown `--scenario` fails immediately, printing that exact list rather
 than a stack trace.
 
 dash.js loads `dash/timeline.mpd` unless `--dash-mpd manifest` (the page's `mpd=manifest`) hands it
 `dash/manifest.mpd`, which an `hls-program-date-time` channel serves as its SegmentTimeline (#1343).
+
+`play-programme` and `start-over` (#1505) play one programme from its start through the page's
+`programme=<from>`, which loads `/channels/{channel}/programmes/{from}/…` instead of the live
+documents and starts both players at 0 (hls.js `startPosition: 0`, dash.js a start time of 0). Each
+attempt reads `GET /channels/{channel}/programmes` and picks its programme there (`pickProgramme`):
+`play-programme` the newest recorded one closed two segments, `start-over` the airing one once two
+of its segments are packaged and at least one is left. Both hold each player to `ended` with
+`currentTime` within half a segment of the programme's length, first played within a segment of 0, in
+no less wall-clock time than that takes (`evaluateProgrammeEnded`). The page's `startedLive` says
+whether the first document a player loaded was open: a start-over that found it closed is
+`blocked-not-failed`, a recorded programme still open is `measured-not-passed`
+(`TestPlayersPlayAProgramme`, `TestPlayersStartOverAProgramme`).
 
 `pdt-step` (#1356) plays an hls-pull channel whose origin was started to step its PDT back: once the
 player plays stably it calls `await-pdt-step`, then holds the player to the recovery evaluator and
 to unchanged stall counters (`evaluatePDTStepRecovery`). The origin steps once, so it runs with
 `--repeat 1` (`TestPlayersRideABackwardPDTStepOnTheSegmentTimeline`).
 
-`thumbnails` (#485) asks dash.js 4.7.4's `provideThumbnail(time, cb)` — through the page's
+`thumbnails` (#485) asks dash.js 5.2.1's `provideThumbnail(time, cb)` — through the page's
 `fluxpackrHarness.dash.thumbnailAt(presentationTime)`, which hands dash.js the DVR-relative offset
 it takes — at three points across the Period being played, and holds each answer to the tile the point's
 presentation time owes on the node's absolute sheet grid, within one cadence, with the sheet served
@@ -432,7 +446,7 @@ unreachable endpoint means the mapping is unresolved; `kill-rendition` then repo
 
 ## Known library defect: dash.js startup null-dereference
 
-dash.js 4.7.4 (the version `package-lock.json` pins) can throw an uncaught exception during its own
+dash.js 4.7.4 (the version `package-lock.json` pinned before #1532) can throw an uncaught exception during its own
 startup, before it has parsed a manifest or fetched a single segment:
 
 ```

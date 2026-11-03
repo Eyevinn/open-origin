@@ -77,7 +77,7 @@ spelled `>= N+1`, because `increase()` extrapolates upward and the arm reads an 
 | Segment duration `d` | 2 s | `channel.segmentDuration`, schema default |
 | Loss timeout | 4 s = 2·`d` | `filler.lossTimeout`, derived from the grid |
 | Hysteresis | 5 s | `filler.hysteresis`, schema default |
-| Live window | 60 s; 94 s with `thumbnails: true` | `channel.window`, schema default |
+| Live window | 60 s; 94 s with `thumbnails: true`; 4 h on a node started with `node.segdir` | `channel.window`, schema default |
 | Restart storm limit | 5 restarts in 10 m | `node.restart.maxIn` / `node.restart.window` |
 
 A5's 12 s and the availability recording rule are 6·`d`: on a 6 s grid multiply them by three. No
@@ -622,7 +622,7 @@ A ratio, because the audience volume swings by orders of magnitude, and 1 % is a
 viewers; the origin has no legitimate 5xx. 404 is excluded: a position marked `EXT-X-GAP` answers 404
 by design, and [A6](#a6-unfillable-deadline-misses) measures holes at the source. No first-increment
 arm: a ratio held ten minutes keeps counting after a child's first scrape. **What to do:** the node's
-logs, narrowed by `kind` (`manifest`, `init`, `media`, `image`).
+logs, narrowed by `kind` (`manifest`, `init`, `media`, `image`, `programmes`).
 
 ### A21 control listener errors
 

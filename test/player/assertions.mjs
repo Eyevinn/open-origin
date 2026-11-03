@@ -35,6 +35,9 @@ export const SCENARIOS = Object.freeze([
   "dvr-seek",
   "thumbnails",
   "pdt-step",
+  "play-programme",
+  "start-over",
+  "start-over-behind",
 ]);
 
 // The verification ledger vocabulary. The driver emits the first four while
@@ -1152,6 +1155,171 @@ export function thumbnailFraction(judged) {
 }
 
 // --- control refusal --------------------------------------------------
+
+// --- a programme played to its end (#1505) -----------------------------
+//
+// play-programme plays a recorded programme and start-over the airing one, each
+// from its start through the page's programme= (index.html), and both are held
+// to the same end: the player's `ended`, with currentTime within half a segment of the
+// programme's length (#1505, Sources). Which programme is the driver's: the
+// origin's programme list names it, and nothing else does.
+
+// The programme scenarios and the pick each plays (pickProgramme's kind).
+export const PROGRAMME_SCENARIOS = Object.freeze({
+  "play-programme": "recorded",
+  "start-over": "airing",
+  "start-over-behind": "behind",
+});
+
+// pickProgramme answers which programme of the origin's list (GET
+// /channels/{channel}/programmes) a programme scenario plays at nowMs, or how
+// long to wait before asking again.
+//
+// recorded is the newest playable recorded programme whose end is two segments
+// past: one for its last position to complete and one for the document to be
+// rendered closed, so the player is handed a document that has already ended.
+//
+// airing is the airing programme once two segments of it are packaged, which
+// leaves a started player a segment of buffer ahead at 1x, and no later than one
+// segment before its end, so the player loads it while its document is still
+// open. Outside that the wait is to the next moment it holds: the same
+// programme's second segment, or the next programme's.
+//
+// behind is the airing programme between four and two segments before its end
+// (#1532): a player started then plays from the start at least the programme's
+// length less four segments behind the live edge, which the lane's programme
+// length puts further behind than dash.js buffers
+// (internal/live/programmeplayer_live_test.go), and two segments leave it time
+// to load the document while it is still open. Outside that the wait is to the
+// same programme's four segments before its end, or the next programme's.
+export function pickProgramme(list, kind, nowMs, segmentSeconds = SEGMENT_DURATION_SECONDS) {
+  const d = segmentSeconds * 1000;
+  const state = kind === "behind" ? "airing" : kind;
+  const spans = (list || [])
+    .filter((p) => p.playable && p.state === state)
+    .map((p) => ({ ...p, fromMs: Date.parse(p.from), toMs: Date.parse(p.to) }));
+  if (kind === "recorded") {
+    const ended = spans.filter((p) => p.toMs <= nowMs - 2 * d).sort((a, b) => b.fromMs - a.fromMs);
+    if (ended.length === 0) return { waitMs: d, reason: "no recorded programme has been closed two segments" };
+    return { programme: programmeOf(ended[0], d) };
+  }
+  const airing = spans[0];
+  if (!airing) return { waitMs: d, reason: "no programme is airing" };
+  if (kind === "behind") {
+    const left = airing.toMs - nowMs;
+    if (left > 4 * d) return { waitMs: left - 4 * d, reason: "the airing programme is more than four segments from its end" };
+    if (left < 2 * d) {
+      return { waitMs: left + (airing.toMs - airing.fromMs) - 4 * d, reason: "the airing programme ends within two segments" };
+    }
+    return { programme: programmeOf(airing, d) };
+  }
+  const elapsed = nowMs - airing.fromMs;
+  if (elapsed < 2 * d) return { waitMs: 2 * d - elapsed, reason: "the airing programme has fewer than two segments" };
+  if (airing.toMs - nowMs < d) return { waitMs: airing.toMs - nowMs + 2 * d, reason: "the airing programme ends within a segment" };
+  return { programme: programmeOf(airing, d) };
+}
+
+// programmeOf is the pick a player is judged against. Its length is what the
+// documents state: from the start of the position holding From, which an
+// off-grid From keeps, to To (decisions, user, 2026-11-02, #1577); the grid is
+// epoch-anchored (ADR-0002), and on an on-grid From it is To − From.
+function programmeOf(p, d) {
+  const startMs = Math.floor(p.fromMs / d) * d;
+  return { from: p.from, to: p.to, state: p.state, title: p.title, lengthSeconds: (p.toMs - startMs) / 1000 };
+}
+
+// evaluateProgrammeEnded judges one player across one programme: it first
+// played within one segment of the programme's start, the first document it
+// loaded was open exactly when the programme was airing, it fired `ended` with
+// currentTime within half a segment of the programme's length (one whole
+// segment lost at the end is a fail, #1525), and it took the
+// wall-clock time that playing that far takes, less a segment, so a jump to the
+// end is not a pass. A fatal error fails it whatever came after (trap 3).
+//
+// A start-over whose document had already closed when the player loaded it
+// measured a recorded programme instead, which is the driver's timing and not
+// the player's: blocked-not-failed. A recorded programme whose document was
+// still open is the origin's: measured-not-passed.
+export function evaluateProgrammeEnded({
+  baseline,
+  samples,
+  programme,
+  segmentSeconds = SEGMENT_DURATION_SECONDS,
+  timeoutSeconds = programme.lengthSeconds + 4 * segmentSeconds,
+}) {
+  if (samples.length === 0) return { verdict: null, status: "pending", reason: "no samples yet" };
+  const last = samples[samples.length - 1];
+  const length = programme.lengthSeconds;
+  const evidence = {
+    programme,
+    startedLive: baseline.startedLive,
+    firstPlayingTime: baseline.firstPlayingTime,
+    currentTime: last.currentTime,
+    duration: last.duration,
+    ended: last.ended,
+  };
+  const failed = (reason) => ({ verdict: "measured-not-passed", status: "failed", reason, evidence });
+  if (samples.some((sample) => fatalSinceBaseline(baseline, sample))) {
+    return failed("fatal error while playing the programme");
+  }
+  const airing = programme.state === "airing";
+  if (baseline.startedLive == null) {
+    return inconclusiveHarnessVerdict("the page recorded no first document for this player", evidence);
+  }
+  if (baseline.startedLive !== airing) {
+    if (airing) {
+      return blockedNotFailedVerdict("the airing programme's document had closed before the player loaded it", evidence);
+    }
+    return failed("a recorded programme's document was still open");
+  }
+  if (!(baseline.firstPlayingTime <= segmentSeconds)) {
+    return failed(`the player first played at ${baseline.firstPlayingTime}s, not within a segment of the programme's start`);
+  }
+  // One that first played at the start and then jumped towards the live edge
+  // before the baseline (dash.js 4.7.4 on timeline.mpd, #1532) is not playing
+  // the programme from its start either, and "played" below would be measured
+  // from where it landed.
+  if (!(baseline.currentTime <= segmentSeconds)) {
+    return failed(`the player was at ${baseline.currentTime}s once playing, not within a segment of the programme's start`);
+  }
+  const endedAt = samples.find((sample) => sample.ended);
+  if (endedAt) {
+    const played = elapsedSeconds(baseline, endedAt);
+    const owed = length - baseline.currentTime - segmentSeconds;
+    evidence.endedAt = endedAt.currentTime;
+    evidence.playedSeconds = played;
+    if (Math.abs(endedAt.currentTime - length) > segmentSeconds / 2) {
+      return failed(`ended at ${endedAt.currentTime}s, not within half a segment of the programme's ${length}s`);
+    }
+    // No track's media runs past the programme's stated end (decision, user,
+    // 2026-11-02, #1532), and endOfStream raises the element's duration to the
+    // furthest media buffered, so an ended duration past the length is media
+    // past To: the last audio frame's phase (up to 16 ms on a 2 s grid) or a
+    // position past it. Media past the end is what traps dash.js 5.2.1 paused
+    // half a second short once it ends the stream early.
+    evidence.endedDuration = endedAt.duration;
+    if (endedAt.duration > length) {
+      return failed(`ended with duration ${endedAt.duration}s: media runs past the programme's ${length}s`);
+    }
+    // The same duration a quarter segment short is media that stops before
+    // the end (#1577): a programme whose To is off the grid ended To mod d
+    // short, at least 1 s on a 2 s grid, which half a segment of currentTime
+    // admits. A whole programme ends short by at most its last audio frame
+    // (21 ms) or, on B-frames, the frames between two anchors (120 ms at
+    // -bf 3, 25 fps), both well inside d/4.
+    if (endedAt.duration < length - segmentSeconds / 4) {
+      return failed(`ended with duration ${endedAt.duration}s: media stops short of the programme's ${length}s`);
+    }
+    if (played < owed) {
+      return failed(`ended ${played}s after it started at ${baseline.currentTime}s, too soon to have played to ${length}s`);
+    }
+    return { verdict: "passed", status: "settled", reason: "played the programme from its start and fired ended at its length", evidence };
+  }
+  if (elapsedSeconds(baseline, last) < timeoutSeconds) {
+    return { verdict: null, status: "pending", reason: "the player has not fired ended" };
+  }
+  return failed(`no ended within ${timeoutSeconds}s`);
+}
 
 // A scenario that needs a mutation it cannot perform reports blocked-not-
 // failed, never passed — whether --control was never supplied, the endpoint

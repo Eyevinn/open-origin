@@ -101,15 +101,11 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	start := watchStart(signals, readiness)
 	defer start.end()
 
-	sources, err := flags.sources()
-	if err != nil {
-		return err
-	}
 	// The first reads of hls-pull channels, applied at every load from here on
 	// (firstread.go). The startup's has none to apply yet, and is the
 	// generation the node runs from here.
 	reads := newFirstReads()
-	cfg, err := reads.load(sources...)
+	cfg, sources, err := startLoad(flags, reads.load)
 	if err != nil {
 		return err
 	}
@@ -411,7 +407,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		WindowFit: windowFit(cfg.Node),
 	})
 
-	origin, err := newOrigin(segments, events, clock, configs, slates, frontiers, metrics, logger)
+	origin, err := newOrigin(segments, events, clock, configs, slates, frontiers, schedules, metrics, logger)
 	if err != nil {
 		return err
 	}
@@ -786,7 +782,33 @@ func (s supervision) reapply() {
 // only a restart applies.
 func (s supervision) reload(adopt func(*config.Document, error)) (warnings []config.FieldError, restart []string) {
 	sources, err := s.flags.sources()
-	return s.apply(sources, err, adopt)
+	return s.apply(onRunningTier(sources, s.node), err, adopt)
+}
+
+// startLoad is the start's load: the generation the node runs from, and the
+// chain it was loaded from, which the control plane's document and dry run read
+// and every later load extends with the tier this load opened (onRunningTier).
+// serve and the test rig (newReapplyNode) both load through it, so a test sees
+// serve's own line (#1531).
+func startLoad(flags *serveFlags, load func(...config.Source) (*config.Config, error)) (*config.Config, []config.Source, error) {
+	sources, err := flags.sources()
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg, err := load(sources...)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cfg, onRunningTier(sources, cfg.Node), nil
+}
+
+// onRunningTier is a chain loaded for the disk tier this process opened at start
+// from node, which a reload does not reopen: an unset window defaults from that
+// tier and not from the node.segdir the chain's file names, so a reload that adds
+// a segdir leaves a defaulted window at "60s" until the restart (#1523, the
+// user's 2026-11-02 decision). Every load after the start's goes through it.
+func onRunningTier(sources []config.Source, node config.NodeConfig) []config.Source {
+	return append(sources, config.RunningTier(node.Spills()))
 }
 
 // reapplyHeld is reload on the chain the running generation was loaded from,
@@ -3004,8 +3026,8 @@ func announceUnserved(door output.IngestDoor, transport string, logger *slog.Log
 }
 
 func newOrigin(segments api.SegmentStore, events output.ChannelTimeline, clock timing.Scheduler,
-	configs *config.Store, slates *channel.Slates, frontiers *channel.Frontiers, metrics *monitor.Metrics,
-	logger *slog.Logger) (*output.Origin, error) {
+	configs *config.Store, slates *channel.Slates, frontiers *channel.Frontiers, schedules *schedule.Schedules,
+	metrics *monitor.Metrics, logger *slog.Logger) (*output.Origin, error) {
 
 	return output.NewOrigin(output.OriginOptions{
 		Store:             segments,
@@ -3014,10 +3036,27 @@ func newOrigin(segments api.SegmentStore, events output.ChannelTimeline, clock t
 		Window:            channelWindow(configs),
 		HLSWindow:         channelHLSWindow(configs),
 		PresentationDelay: channelPresentationDelay(configs, frontiers),
+		Next:              channelNext(configs, schedules),
 		Slate:             channelSlate(configs, slates),
 		Metrics:           metrics,
 		Logger:            logger,
 	})
+}
+
+// channelNext resolves the programme a channel's schedule starts next, from
+// the schedule its live snapshot declares, as /api/streams reads it
+// (internal/monitor's observedSchedule). A channel this node does not declare
+// has none.
+func channelNext(configs *config.Store, schedules *schedule.Schedules) func(api.ChannelID, time.Time) *api.ProgrammeEntry {
+	return func(id api.ChannelID, at time.Time) *api.ProgrammeEntry {
+		cfg, _ := configs.Current()
+		declared, ok := cfg.Channels[id]
+		if !ok {
+			return nil
+		}
+		_, next := schedules.Lookup(id, declared.Schedule).NowNext(at)
+		return next
+	}
 }
 
 // channelSlate resolves what a past filler span is regenerated from: the

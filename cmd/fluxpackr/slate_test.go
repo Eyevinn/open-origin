@@ -58,7 +58,7 @@ func TestANodeStartedFromAConfigFileServesAPastFillerSpan(t *testing.T) {
 
 	origin, err := newOrigin(store.NewMemory(store.Options{}), events,
 		timing.NewScriptedClock(spanEpoch.Add(30*time.Second)),
-		configs, channel.NewSlates(nil), nil, nil, nil)
+		configs, channel.NewSlates(nil), nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("newOrigin: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestTheOriginRegeneratesWithTheChannelsOwnGenerator(t *testing.T) {
 func TestTheAdvertisedWindowIsTheChannelsOwn(t *testing.T) {
 	now := spanEpoch.Add(10 * time.Minute)
 	origin, err := newOrigin(store.NewMemory(store.Options{}), fillerSpanOn(t),
-		timing.NewScriptedClock(now), loadNode(t), channel.NewSlates(nil), nil, nil, nil)
+		timing.NewScriptedClock(now), loadNode(t), channel.NewSlates(nil), nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("newOrigin: %v", err)
 	}

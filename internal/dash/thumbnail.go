@@ -59,6 +59,11 @@ type sheetAddressing func(span periodSpan, track api.TrackID) *mpd.SegmentTempla
 func renderThumbnailSet(
 	in api.ManifestInput, span periodSpan, address sheetAddressing,
 ) (*mpd.AdaptationSetType, error) {
+	if !in.Window.To.IsZero() {
+		// A programme's document carries no thumbnails (epic #1500's Skipped),
+		// as its HLS ladder names no image stream (#1501).
+		return nil, nil
+	}
 	var ref *api.InitRef
 	for _, candidate := range span.Inits {
 		if _, kind := iframe.ParentOf(candidate.Track); kind == iframe.KindThumbnail && (ref == nil || candidate.Track < ref.Track) {

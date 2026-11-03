@@ -341,11 +341,7 @@ func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 	}
 	path := writeConfig(t, rig.document)
 	flags := &serveFlags{configPath: path}
-	sources, err := flags.sources()
-	if err != nil {
-		t.Fatalf("resolving the sources: %v", err)
-	}
-	cfg, err := config.Load(sources...)
+	cfg, sources, err := startLoad(flags, config.Load) // serve's own start load
 	if err != nil {
 		t.Fatalf("loading the fixture document: %v", err)
 	}

@@ -67,7 +67,8 @@ import (
 // cannot quietly fall behind the tags.
 const mediaPlaylistVersion uint8 = 6
 
-// renderMedia renders one track's sliding live window.
+// renderMedia renders one track's sliding live window, or a programme's closed
+// one (closed).
 func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 	lock, err := project(in)
 	if err != nil {
@@ -88,9 +89,28 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 
 	parent := parentOf(ref.Track)
 	chain := configurations(in, lock, viewInstant(in))
-	runs, seq := mediaRuns(in, listable(chain, ref.Track), ref.Track, parent)
+	programme := !in.Window.To.IsZero()
+	runs, seq := mediaRuns(in, documentSpans(in, chain, ref.Track), ref.Track, parent)
 	if len(runs) == 0 {
 		return nil, "", fmt.Errorf("hls: %s has no segment to list yet: %w", ref.Track, api.ErrNothingListed)
+	}
+
+	// A live window's runs are on the grid in force (listable's one-grid
+	// rule), so every figure below is stated on in.Grid. A programme keeps
+	// every grid its [From, To) spans (decision, user 2026-11-02, #1501), so
+	// each run's boundaries are stated on its own grid and the target is the
+	// largest d listed. If d rises while a programme airs, the target rises
+	// with it once: the user's accepted deviation from RFC 8216 §6.2.1.
+	gridOf := func(run mediaRun) api.GridConfig {
+		if programme {
+			return run.span.Grid
+		}
+		return in.Grid
+	}
+	breaksOn := func(run mediaRun) map[int64]bool {
+		on := in
+		on.Grid = gridOf(run)
+		return discontinuities(on, chain)
 	}
 
 	count := uint(0)
@@ -120,7 +140,10 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 	// wall-clock instant on every rendition (PKG-6) — and it holds across a
 	// Configuration boundary because a Configuration's positions stop exactly
 	// where its successor's begin (see configuration.go). It has to be set before
-	// the first append: the library numbers appended segments from it.
+	// the first append: the library numbers appended segments from it. A
+	// programme across a d change is the one exception: its numbering counts on
+	// through the handover (decision, user 2026-11-02, #1501), so past it a
+	// media sequence number is not the grid position, alike on every rendition.
 	playlist.SeqNo = uint64(seq)
 
 	// TARGETDURATION comes from d rather than from the segments in this window, and
@@ -135,7 +158,11 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 	// handover, in either direction, beside EXT-X-MEDIA-SEQUENCE's jump: that is
 	// the documented limit of #538, and the user guide's section 5 says to make the
 	// change in a maintenance window.
-	playlist.SetTargetDuration(targetDuration(in.Grid))
+	target := uint(0)
+	for _, run := range runs {
+		target = max(target, targetDuration(gridOf(run)))
+	}
+	playlist.SetTargetDuration(target)
 
 	// The document's own EXT-X-MAP is the init of whichever Configuration owns
 	// the first segment listed, and each Configuration after it states its own on
@@ -151,11 +178,13 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 	playlist.SetDefaultMap(inForce, 0, 0)
 	iframesOnly := parent != ref.Track
 
-	breaks := discontinuities(in, chain)
-	playlist.DiscontinuitySeq = discontinuitySeq(breaks, seq)
+	playlist.DiscontinuitySeq = discontinuitySeq(breaksOn(runs[0]), seq)
 
-	dated := false
-	for _, run := range runs {
+	for i, run := range runs {
+		breaks := breaksOn(run)
+		// A run on another grid than the one before it may not begin where
+		// that one ended, so it is dated as the first segment is.
+		dated := i > 0 && timing.SegmentDuration(gridOf(run)) == timing.SegmentDuration(gridOf(runs[i-1]))
 		nominal := float64(run.span.Grid.SegmentDuration) / float64(run.span.Grid.Timescale)
 		initPath := initURI(run.span.ConfigID, run.init)
 		for seg := run.listed.First; seg <= run.listed.Last; seg++ {
@@ -176,6 +205,11 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 			extinf := nominal
 			if short := run.short[seg].Seconds(); short > 0 && short < nominal {
 				extinf = nominal - short
+			}
+			// A programme's position holding an off-grid To is served trimmed
+			// at To (#1577), so it is listed for what it presents.
+			if to := in.Window.To; !to.IsZero() && timing.InstantOfSegment(run.span.Grid, seg+1).After(to) {
+				extinf = min(extinf, to.Sub(timing.InstantOfSegment(run.span.Grid, seg)).Seconds())
 			}
 			if err := playlist.Append(segmentURI(run.span.ConfigID, ref.Track, seg), extinf, ""); err != nil {
 				return nil, "", fmt.Errorf("hls: listing segment %d of %s: %w", seg, ref.Track, err)
@@ -232,10 +266,11 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 				continue
 			}
 			dated = true
-			// EXT-X-PROGRAM-DATE-TIME on the first segment and nowhere else.
-			// Every later segment's date is the previous one plus its EXTINF,
-			// and on a wall-clock grid that derivation is exact — so repeating
-			// the tag would restate a fact the client already has.
+			// EXT-X-PROGRAM-DATE-TIME on the first segment, and on a
+			// programme's first segment after a d change. Every later segment's
+			// date is the previous one plus its EXTINF, and on one wall-clock
+			// grid that derivation is exact — so repeating the tag would restate
+			// a fact the client already has.
 			if err := playlist.SetProgramDateTime(timing.InstantOfSegment(run.span.Grid, seg)); err != nil {
 				return nil, "", fmt.Errorf("hls: dating segment %d of %s: %w", seg, ref.Track, err)
 			}
@@ -250,11 +285,53 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 		playlist.SetIframeOnly()
 	}
 
+	// A programme's playlist is an EVENT playlist, the start-over one, and it
+	// closes by appending EXT-X-ENDLIST once it has ended and is wholly
+	// accounted for: RFC 8216 §6.2.1 lets a server add ENDLIST between reloads
+	// and no other tag, so it is never retyped VOD (decision, user 2026-11-02,
+	// #1501). RebaseToZero changes nothing here: a playlist carries no
+	// presentation offset, and EXT-X-PROGRAM-DATE-TIME stays as the one
+	// wall-clock link the viewer has (decision, user 2026-10-30, #1501).
+	if !in.Window.To.IsZero() {
+		playlist.MediaType = m3u8.EVENT
+		if closed(in, runs, chain, ref.Track) {
+			playlist.Close()
+		}
+	}
+
 	// The version the tags need, floored at the one whose EXT-X-TARGETDURATION
 	// rounding targetDuration states: an I-frame playlist's tags alone need
 	// only 5 (mediaPlaylistVersion, #607).
 	playlist.SetVersion(max(minVersion(playlist), mediaPlaylistVersion))
 	return []byte(playlist.String()), contentType, nil
+}
+
+// closed reports whether runs are a whole programme: the window's To is at or
+// before the view instant, and the run listed last reaches the last position
+// below To, packaged or ruled missing. Until it does the document stays the
+// open start-over playlist, because a playlist carrying ENDLIST is not
+// reloaded and one closed in the packaging lag after To would stay a segment short for the
+// player that got it (lead decision 2026-11-02, #1501). The newest run is the
+// only one PackagedThrough trims, and one it trimmed to nothing is not listed,
+// so a run listed last that stops short of To, whichever Configuration it is,
+// is that same "not yet".
+//
+// A retired run listed last is listed to its bound, with no watermark of its
+// own, so it counts as packaged only once the in-force watermark (track's) is
+// at or past the in-force handover: a retired writer stops at the handover, so
+// the new grid's first position packaged is the first fact that the old run
+// is finished (lead decision 2026-11-02 on #1502, review-1520-r3 B2). An
+// unclaimed watermark keeps PackagedThrough's meaning: nobody is claiming.
+func closed(in api.ManifestInput, runs []mediaRun, chain []timing.ConfigSpan, track api.TrackID) bool {
+	if in.Window.To.IsZero() || in.Window.To.After(viewInstant(in)) {
+		return false
+	}
+	last := runs[len(runs)-1]
+	if last.listed.Last != positionPast(last.span.Grid, in.Window.To)-1 {
+		return false
+	}
+	watermark, claimed := in.PackagedThrough[track]
+	return last.span.Current || !claimed || watermark >= chain[len(chain)-1].Handover
 }
 
 // parentOf is the track whose rows judge track's positions: its own, or for a
@@ -280,7 +357,7 @@ func parentOf(track api.TrackID) api.TrackID {
 // instant, which is whether renderMedia has a document to give for it.
 func lists(in api.ManifestInput, lock api.TimingLock, track api.TrackID) bool {
 	chain := configurations(in, lock, viewInstant(in))
-	runs, _ := mediaRuns(in, listable(chain, track), track, parentOf(track))
+	runs, _ := mediaRuns(in, documentSpans(in, chain, track), track, parentOf(track))
 	return len(runs) > 0
 }
 
@@ -354,13 +431,12 @@ func mediaRuns(
 	in api.ManifestInput, spans []timing.ConfigSpan, track, judged api.TrackID,
 ) ([]mediaRun, int64) {
 	edge := viewInstant(in)
-	if !in.Window.To.IsZero() && in.Window.To.Before(edge) {
-		edge = in.Window.To
-	}
-
 	runs := make([]mediaRun, 0, len(spans))
 	for _, config := range spans {
 		listed := timing.SegmentRun{First: 0, Last: timing.SegmentAt(config.Grid, edge) - 1}
+		if !in.Window.To.IsZero() {
+			listed.Last = min(listed.Last, positionPast(config.Grid, in.Window.To)-1)
+		}
 		if !in.Window.From.IsZero() {
 			listed.First = timing.SegmentAt(config.Grid, in.Window.From)
 		}

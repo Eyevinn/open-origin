@@ -6,6 +6,7 @@ import (
 
 	"github.com/Eyevinn/dash-mpd/mpd"
 
+	"github.com/Eyevinn/fluxpackr/internal/iframe"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -51,12 +52,15 @@ func renderTimeline(in api.ManifestInput) ([]byte, string, error) {
 	}
 
 	spans := periods(in, lock, now)
-	document := newDocument(in, fmt.Sprintf("cfg-%d-timeline", lock.ConfigID), now, spans)
+	document := newDocument(in, fmt.Sprintf("cfg-%d-timeline", documentConfig(lock, in, spans)), now, spans)
 	coverThePresentationDelay(document, timing.SegmentDuration(spans[0].Grid))
 	refreshTwiceASegment(document, timing.SegmentDuration(in.Grid))
 	document.Periods, err = listedPeriods(in, lock, spans, now)
 	if err != nil {
 		return nil, "", err
+	}
+	if closed(in, spans, now) {
+		static(document, in, spans, now, true)
 	}
 
 	body, err := document.WriteToString("  ", true)
@@ -233,11 +237,6 @@ func listsEverywhere(period *mpd.Period) bool {
 // Below, it is the Period's handover and not its start: a Period may begin
 // before its first segment, and the run says where the content is.
 func timelineWindow(in api.ManifestInput, span periodSpan, now time.Time) timing.SegmentRun {
-	edge := now
-	if !in.Window.To.IsZero() && in.Window.To.Before(edge) {
-		edge = in.Window.To
-	}
-
 	first := int64(0)
 	if !in.Window.From.IsZero() {
 		first = timing.SegmentAt(span.Grid, in.Window.From)
@@ -249,7 +248,10 @@ func timelineWindow(in api.ManifestInput, span periodSpan, now time.Time) timing
 		first = 0
 	}
 
-	last := timing.SegmentAt(span.Grid, edge) - 1
+	last := timing.SegmentAt(span.Grid, now) - 1
+	if !in.Window.To.IsZero() {
+		last = min(last, positionPast(span.Grid, in.Window.To)-1)
+	}
 	if span.Bounded() && span.Bound-1 < last {
 		last = span.Bound - 1
 	}
@@ -334,15 +336,119 @@ func segmentTimelineTemplate(
 	//
 	// The Period in force is the exception that gate already lives with: its
 	// floor empties its run only when the node has let go of everything it wrote.
-	if span.floored || span.Current {
-		window.First = timing.RetainedFrom(in, span.ConfigSpan, ref.Track, window)
-	}
-	gaps := timing.MissingSegments(in, span.ConfigID, span.Grid, ref.Track, window)
-	if span.Current {
-		window.Last = timing.PackagedThrough(in, ref.Track, window, gaps)
-	}
+	window, gaps := trackRun(in, span, ref.Track, window)
 	template.SegmentTimeline = buildSegmentTimeline(window, span.Grid.SegmentDuration, gaps)
+	if !in.Window.To.IsZero() && window.Last >= window.First && !gaps[window.Last] {
+		endAtTo(template.SegmentTimeline, span.Grid, window.Last, in.Window.To)
+	}
 	return template, nil
+}
+
+// endAtTo states a programme's position holding an off-grid To for what it
+// presents, To less its start, as the origin serves it trimmed (#1577): the
+// last S, split off its run, is shortened. A last position ending by To is
+// left as it is.
+func endAtTo(timeline *mpd.SegmentTimelineType, grid api.GridConfig, last int64, to time.Time) {
+	held := timing.TicksIn(to.Sub(timing.InstantOfSegment(grid, last)), grid.Timescale)
+	if len(timeline.S) == 0 || held >= grid.SegmentDuration {
+		return
+	}
+	s := timeline.S[len(timeline.S)-1]
+	if s.R > 0 {
+		s.R--
+		t := uint64(last) * uint64(grid.SegmentDuration)
+		s = &mpd.S{T: &t}
+		timeline.S = append(timeline.S, s)
+	}
+	s.D = uint64(held)
+}
+
+// trackRun is window narrowed to one track's evidence, as above, and the
+// positions in it recorded missing.
+func trackRun(in api.ManifestInput, span periodSpan, track api.TrackID, window timing.SegmentRun) (timing.SegmentRun, map[int64]bool) {
+	if span.floored || span.Current {
+		window.First = timing.RetainedFrom(in, span.ConfigSpan, track, window)
+	}
+	gaps := timing.MissingSegments(in, span.ConfigID, span.Grid, track, window)
+	if span.Current {
+		window.Last = timing.PackagedThrough(in, track, window, gaps)
+	}
+	return window, gaps
+}
+
+// closed reports whether a programme's documents end (static says when they
+// turn static): To is at or
+// before the view instant, and every track of the last Period runs to the last
+// position below To, packaged or ruled missing. Until then both documents stay
+// the start-over dynamic one, because a static MPD is never re-fetched: one
+// served in the packaging lag after To is a SegmentTimeline short of the
+// programme, or a $Number$ template naming positions not yet written, for the
+// player that got it (lead decision 2026-11-02, #1502). Only the Period in
+// force is trimmed by the watermark; a retired last Period, which a
+// Configuration taking over at or after To's position leaves, is finished
+// once handedOver says so. A track that is not a Representation (an I-frame or
+// thumbnail track) is not judged.
+func closed(in api.ManifestInput, spans []periodSpan, now time.Time) bool {
+	if in.Window.To.IsZero() || in.Window.To.After(now) {
+		return false
+	}
+	last := spans[len(spans)-1]
+	if !last.Current && !handedOver(in, last) {
+		return false
+	}
+	end := programmeEnd(in, last) - 1
+	for track := range last.Inits {
+		if _, kind := iframe.ParentOf(track); kind != iframe.KindNone {
+			continue
+		}
+		if run, _ := trackRun(in, last, track, timelineWindow(in, last, now)); run.Last < end {
+			return false
+		}
+	}
+	return true
+}
+
+// programmeEnd is the first position of span's grid past the programme: the
+// one after To's (positionPast), or a retired span's bound where that comes
+// first, which it does when the takeover is off the successor's grid
+// (timing.BoundOn rounds down).
+func programmeEnd(in api.ManifestInput, span periodSpan) int64 {
+	end := positionPast(span.Grid, in.Window.To)
+	if span.Bounded() && span.Bound < end {
+		return span.Bound
+	}
+	return end
+}
+
+// positionPast is the first position of grid that starts at or past to: a
+// programme's positions are the ones below it, so one whose To is off the grid
+// ends on the position holding To, listed and served trimmed at To (decision,
+// user, 2026-11-02, #1577).
+func positionPast(grid api.GridConfig, to time.Time) int64 {
+	end := timing.SegmentAt(grid, to)
+	if timing.InstantOfSegment(grid, end).Before(to) {
+		end++
+	}
+	return end
+}
+
+// handedOver reports whether packaging has moved past a retired span: every
+// Representation track of the Configuration in force has a watermark at or
+// past the position the span hands over at, on the grid in force. A retired
+// span's run is the log's prediction, and in.PackagedThrough is about the
+// Configuration in force alone, on its own grid. The writer before is closed
+// before the one in force opens (internal/channel's commitReconfigure), so the
+// new Configuration packaging its first position is the first fact that the old
+// run is finished (lead decision 2026-11-02, #1502). A track with no entry
+// claims nothing, as everywhere else.
+func handedOver(in api.ManifestInput, span periodSpan) bool {
+	at := timing.SegmentAt(in.Grid, timing.InstantOfSegment(span.Grid, span.Bound))
+	for track, through := range in.PackagedThrough {
+		if _, kind := iframe.ParentOf(track); kind == iframe.KindNone && through < at {
+			return false
+		}
+	}
+	return true
 }
 
 // buildSegmentTimeline walks the listed run once, opening a new S element on

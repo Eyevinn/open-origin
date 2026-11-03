@@ -151,7 +151,7 @@ func renderImage(in api.ManifestInput, lock api.TimingLock, ref api.InitRef) ([]
 	}
 
 	chain := configurations(in, lock, viewInstant(in))
-	media, _ := mediaRuns(in, listable(chain, ref.Track), ref.Track, ref.Track)
+	media, _ := mediaRuns(in, listable(chain, ref.Track, true), ref.Track, ref.Track)
 	runs := sheetsOf(in, media, ref.Track)
 	if len(runs) == 0 {
 		return nil, "", fmt.Errorf("hls: %s has no complete sheet to list yet: %w", ref.Track, api.ErrNothingListed)

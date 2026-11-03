@@ -52,6 +52,8 @@ import (
 //	GET /channels/{channel}/{configID}/{track}/{number}.m4s
 //	GET /channels/{channel}/{configID}/{track}/time/{time}.m4s
 //	GET /channels/{channel}/{configID}/{track}/{number}.jpg
+//	GET /channels/{channel}/programmes
+//	GET /channels/{channel}/programmes/{from}/…
 //
 // The .jpg route is a thumbnail track's, and only its: a sheet is the one object
 // that is not CMAF, so a thumbnail track has no init and no .m4s address, and a
@@ -206,6 +208,11 @@ type OriginOptions struct {
 	// playlists' T. Nil, or zero, leaves 2·d.
 	PresentationDelay func(api.ChannelID) time.Duration
 
+	// Next resolves the programme a channel's schedule starts next after an
+	// instant, which the programme list ends with (OUT-12). Nil, or a nil
+	// answer, lists none.
+	Next func(api.ChannelID, time.Time) *api.ProgrammeEntry
+
 	// Slate resolves a channel's filler source: the generator a past filler
 	// span is regenerated with, and the chunk cadence it was packaged at
 	// (filler.go). Nil, or a nil generator, means this node regenerates
@@ -243,6 +250,7 @@ type Origin struct {
 	window   func(api.ChannelID) time.Duration
 	hls      func(api.ChannelID) time.Duration
 	delay    func(api.ChannelID) time.Duration
+	next     func(api.ChannelID, time.Time) *api.ProgrammeEntry
 	slate    func(api.ChannelID) SlateSource
 	logger   *slog.Logger
 	metrics  *monitor.Metrics
@@ -304,6 +312,7 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 		window:     o.Window,
 		hls:        o.HLSWindow,
 		delay:      o.PresentationDelay,
+		next:       o.Next,
 		slate:      o.Slate,
 		logger:     logger,
 		metrics:    o.Metrics,
@@ -311,7 +320,7 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 	}
 
 	router := chi.NewRouter()
-	router.Route("/channels/{channel}", func(channel chi.Router) {
+	routes := func(channel chi.Router) {
 		channel.Group(func(manifests chi.Router) {
 			if o.Metrics != nil {
 				manifests.Use(o.Metrics.Delivery(o.Clock, monitor.KindManifest, api.ProtocolDASH))
@@ -371,6 +380,22 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 			}
 			both(sheets, "/{configID}/{track}/{number}.jpg", origin.serveSheet)
 		})
+	}
+	router.Route("/channels/{channel}", func(channel chi.Router) {
+		routes(channel)
+		// A programme's documents are the channel's route tree mounted again
+		// under its start (OUT-12): every renderer writes ../{configID}/{track}/…
+		// URIs, which then resolve under this prefix to the same media bytes, at
+		// the cost of a second URL for them. The documents resolve the
+		// programme (serveManifest), and a segment does only to stop at its end
+		// (stream, programmeEnd, #1532); otherwise it is served as a live one is.
+		channel.Route("/programmes/{from}", routes)
+		channel.Group(func(list chi.Router) {
+			if o.Metrics != nil {
+				list.Use(o.Metrics.Delivery(o.Clock, monitor.KindProgrammes, ""))
+			}
+			both(list, "/programmes", origin.serveProgrammes)
+		})
 	})
 
 	// An unmatched path and a wrong method are origin errors like any other, so
@@ -410,7 +435,18 @@ func (o *Origin) serveManifest(protocol api.Protocol) http.HandlerFunc {
 			return
 		}
 
-		input, err := o.manifestInput(channel, protocol, track, nowMS)
+		programme, err := o.programmeWindow(channel, chi.URLParam(r, "from"), nowMS)
+		if err != nil {
+			o.programmeRefused(w, channel, err)
+			return
+		}
+		// One input function for the first render and the hold's, so a
+		// programme's re-render keeps the programme's window.
+		inputAt := func(nowMS int64) (api.ManifestInput, error) {
+			return o.manifestInput(channel, protocol, track, nowMS, programme)
+		}
+
+		input, err := inputAt(nowMS)
 		if err != nil {
 			// A channel with no Configuration in force at the view instant has no
 			// manifest, and that is a 404 rather than a 500: it is the same answer
@@ -434,7 +470,7 @@ func (o *Origin) serveManifest(protocol api.Protocol) http.HandlerFunc {
 		if errors.Is(err, api.ErrNothingListed) && !monitor.ViewTimePinned(r) {
 			body, contentType, err = o.holdManifest(r.Context(), protocol, input.Grid, err,
 				func() ([]byte, string, error) {
-					again, err := o.manifestInput(channel, protocol, track, o.clk.Now().UnixMilli())
+					again, err := inputAt(o.clk.Now().UnixMilli())
 					if err != nil {
 						return nil, "", err
 					}
@@ -709,12 +745,29 @@ func (o *Origin) manifestFailed(
 // The projection is api.TimingLockAt over the channel's events, which is the same
 // projection a follower runs to adopt a leader's grid. Same events plus same
 // instant give the same lock, so a manifest is reproducible from the log alone.
+//
+// It is over programme's window in place of the live one, unless programme is
+// the zero Window (OUT-12). The window is set before the floors are read,
+// because it decides which Configurations are listed.
 func (o *Origin) manifestInput(
-	channel api.ChannelID, protocol api.Protocol, track api.TrackID, nowMS int64,
+	channel api.ChannelID, protocol api.Protocol, track api.TrackID, nowMS int64, programme api.Window,
 ) (api.ManifestInput, error) {
-	in, lock, err := o.projectedInput(channel, protocol, track, nowMS)
+	isProgramme := !programme.From.IsZero()
+	narrowed := track
+	if isProgramme {
+		// A programme's tracks are judged over its own Configurations
+		// (programmeInits), not over the one in force at the view instant.
+		narrowed = ""
+	}
+	in, lock, err := o.projectedInput(channel, protocol, narrowed, nowMS)
 	if err != nil {
 		return api.ManifestInput{}, err
+	}
+	if isProgramme {
+		in.Window = programme
+		if err := programmeInits(&in, lock, track); err != nil {
+			return api.ManifestInput{}, fmt.Errorf("output: %s: %w", channel, err)
+		}
 	}
 	// The floor is read for the Configuration the projection landed on and for
 	// the same reason as the watermark: segment numbers live in a
@@ -988,6 +1041,9 @@ func (o *Origin) serveInit(w http.ResponseWriter, r *http.Request) {
 // to, and the store's blocking read is what turns that into chunked transfer with
 // no poll loop (OUT-3, OUT-7). Announcing a length would mean waiting for the
 // segment to complete, which is exactly the latency the chunking exists to avoid.
+// The one exception is a programme's last position where it is cut at the
+// programme's end (#1532, #1577: audio, and video at an off-grid To), which
+// stream reads whole to cut (endAt) and answers with its length.
 func (o *Origin) serveMedia(w http.ResponseWriter, r *http.Request) {
 	ref, ok := o.trackRef(w, r)
 	if !ok {
@@ -1109,6 +1165,12 @@ func (o *Origin) serveSheet(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusNotFound, "no such sheet\n")
 		return
 	}
+	// A programme's paths serve no sheet starting at or past its stated end
+	// (decision, user, 2026-11-03, #1577), as stream serves no position there.
+	if end, _, programme := o.programmeEnd(r, ref); programme && sheet*span >= end {
+		writeText(w, http.StatusNotFound, "no such sheet in this programme\n")
+		return
+	}
 	reader, _, err := o.store.Read(ref, timing.SheetPosition(grid, sheet))
 	if err != nil {
 		// Evicted, never written and not yet written are one answer, as for a
@@ -1157,6 +1219,15 @@ func (o *Origin) stream(w http.ResponseWriter, r *http.Request, ref api.TrackRef
 		writeText(w, http.StatusNotFound, "a thumbnail track is served as .jpg sheets\n")
 		return
 	}
+	// A programme's paths serve no media past its stated end (programmeEnd).
+	end, ticks, programme := o.programmeEnd(r, ref)
+	if programme && seg >= end {
+		writeText(w, http.StatusNotFound, "no such segment in this programme\n")
+		return
+	}
+	trim := programme && ticks > 0 && seg == end-1 && r.Method != http.MethodHead
+	_, derived := iframe.ParentOf(ref.Track)
+	shorten := derived == iframe.KindIFrame
 	reader, _, err := o.store.Read(ref, seg)
 	if err != nil {
 		// Only a store that never held the position regenerates (#746 (a)). A
@@ -1174,11 +1245,7 @@ func (o *Origin) stream(w http.ResponseWriter, r *http.Request, ref api.TrackRef
 				// there is no writer still appending to something that was
 				// computed — so it goes out with a length, which is the one way a
 				// regenerated segment's response differs from a stored one's.
-				w.Header().Set("Content-Type", "video/mp4")
-				w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-				w.Header().Set("Cache-Control", "public, max-age=3600")
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(body)
+				writeWhole(w, body, trim, ticks, shorten)
 				return
 			}
 		}
@@ -1191,7 +1258,37 @@ func (o *Origin) stream(w http.ResponseWriter, r *http.Request, ref api.TrackRef
 		writeText(w, http.StatusNotFound, "no such segment\n")
 		return
 	}
+	if trim {
+		// The trimmed segment is whole before a byte of it goes out, so this
+		// one position waits for its writer instead of streaming.
+		body, err := io.ReadAll(io.NewSectionReader(reader, 0, maxSegmentBytes))
+		if err != nil {
+			writeText(w, http.StatusNotFound, "no such segment\n")
+			return
+		}
+		writeWhole(w, body, trim, ticks, shorten)
+		return
+	}
 	copyStored(w, r, reader, "video/mp4")
+}
+
+// writeWhole answers with a whole media segment and its length, less the
+// samples presented past ticks when trim says so, an I-frame track's one sample
+// shortened at ticks instead (endAt).
+func writeWhole(w http.ResponseWriter, body []byte, trim bool, ticks uint64, shorten bool) {
+	if trim {
+		trimmed, err := endAt(body, ticks, shorten)
+		if err != nil {
+			writeText(w, http.StatusInternalServerError, "the programme's last segment could not be ended at its end\n")
+			return
+		}
+		body = trimmed
+	}
+	w.Header().Set("Content-Type", "video/mp4")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
 }
 
 // copyStored answers with a stored object, streaming it as it grows: a media
@@ -1214,7 +1311,11 @@ func copyStored(w http.ResponseWriter, r *http.Request, reader io.ReaderAt, cont
 		// streamed precisely because it may still be growing. So this response
 		// states exactly what a GET would, which is what RFC 9110 9.3.2 asks
 		// for, and the store read above has already answered the only question
-		// a HEAD is really asking -- whether the segment is there.
+		// a HEAD is really asking -- whether the segment is there. The one GET
+		// it does not match is a programme's last position where it is cut
+		// (audio, and video at an off-grid To), which stream answers whole and
+		// with a length (#1532, #1577): a HEAD there still answers at once, with
+		// no length, rather than wait for the position to complete.
 		return
 	}
 

@@ -173,6 +173,59 @@ channels: c: {template: "t", thumbnails: false}`, time.Minute, "60s"},
 	}
 }
 
+// On a node running with a disk tier, an unset window is 4h (#1523, the user's
+// 2026-11-02 decisions): on a channel, through a template, and on the template
+// itself, above the thumbnail minimum, and /api/config shows it. The tier that
+// decides is the running one when the chain carries it, else the document's
+// node.segdir, so a reload that adds a segdir to a RAM-only node keeps "60s",
+// and one that drops it from a spilling node keeps 4h. A written window is kept.
+func TestASpillingNodesUnsetWindowIsFourHours(t *testing.T) {
+	const segdir = `node: {segdir: "/var/lib/fluxpackr/segments", segdirQuota: "64GiB"}` + "\n"
+	ram, spills := false, true
+	for _, each := range []struct {
+		name     string
+		document string
+		running  *bool // the RunningTier layer, nil for none
+		want     time.Duration
+		shown    string // as /api/config writes it
+	}{
+		{"a segdir document", segdir + `channels: c: {}`, nil, 4 * time.Hour, "4h0m0s"},
+		{"a segdir document, the tier running", segdir + `channels: c: {}`, &spills, 4 * time.Hour, "4h0m0s"},
+		{"through a template", segdir + `templates: t: {}
+channels: c: template: "t"`, nil, 4 * time.Hour, "4h0m0s"},
+		{"with thumbnails on", segdir + `channels: c: {segmentDuration: "2s", thumbnails: true}`, nil, 4 * time.Hour, "4h0m0s"},
+		{"written", segdir + `channels: c: window: "60s"`, nil, time.Minute, "60s"},
+		{"a RAM-only document", `channels: c: {}`, nil, time.Minute, "60s"},
+		{"a segdir document on a RAM-only node", segdir + `channels: c: {}`, &ram, time.Minute, "60s"},
+		{"a RAM-only document on a spilling node", `channels: c: {}`, &spills, 4 * time.Hour, "4h0m0s"},
+		{"thumbnails on a RAM-only node", segdir + `channels: c: {segmentDuration: "2s", thumbnails: true}`, &ram,
+			94 * time.Second, "1m34s"},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			sources := []Source{FromBytes("config.cue", []byte(each.document+"\n"))}
+			if each.running != nil {
+				sources = append(sources, RunningTier(*each.running))
+			}
+			cfg, err := Load(sources...)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got := time.Duration(cfg.Channels["c"].Window); got != each.want {
+				t.Errorf("window = %s, want %s", got, each.want)
+			}
+			var shown struct {
+				Channels map[string]struct{ Window string }
+			}
+			if err := json.Unmarshal(cfg.EffectiveJSON(), &shown); err != nil {
+				t.Fatalf("/api/config: %v", err)
+			}
+			if got := shown.Channels["c"].Window; got != each.shown {
+				t.Errorf("/api/config shows window %q, want %q", got, each.shown)
+			}
+		})
+	}
+}
+
 // hlsWindow is what the HLS media playlist lists when it is written (#1018),
 // so it takes window's RFC 8216 §6.2.2 bound, and it lists no more than the
 // node keeps, so it is refused above window. Either bound itself loads, and an

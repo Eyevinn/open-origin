@@ -122,7 +122,7 @@ fetch from it directly. The repo ships a small proxy that puts a player page and
 HTTP origin:
 
 ```sh
-npm ci --prefix hack/player                     # one-time: pins hls.js 1.5.20 + dash.js 4.7.4 locally
+npm ci --prefix hack/player                     # one-time: pins hls.js 1.5.20 + dash.js 5.2.1 locally
 ./hack/player/serve.py --origin http://127.0.0.1:8081 --port 8000
 open 'http://127.0.0.1:8000/?channel=demo'          # hls.js and dash.js side by side
 open 'http://127.0.0.1:8000/native.html?channel=demo'   # Safari's built-in HLS engine
@@ -133,6 +133,13 @@ The page gives each player a rendition-switch button row and a live counter of `
 
 This same setup is what `make player-check` and `make safari-check` drive against a channel you
 started; they start none of it for you.
+
+To list a node's programmes and play one live, from its start or recorded, run
+`./hack/viewer/serve.py --delivery http://127.0.0.1:8081 --control http://127.0.0.1:8080` (its
+README has the rest). Its proxy holds and forwards no control credential, so that a page served
+from it never carries a secret. A node with a control bearer token therefore refuses the page's
+channel list (`/api/streams`) and the page says so: point `--control` at a node without a token,
+the loopback default.
 
 ## 5. Configuring channels
 
@@ -153,7 +160,7 @@ channels: demo: {
   }
   segmentDuration: "2s"      // a whole number of frames; the IDR cadence must divide it
   chunkDuration:   "500ms"   // sub-segment chunks readable at the live edge
-  window:          "60s"     // the depth the node keeps and DASH advertises; sizes the RAM ring
+  window:          "60s"     // the depth the node keeps and DASH advertises; sizes the RAM ring (unset: 4h with node.segdir)
 }
 ```
 
@@ -194,7 +201,7 @@ argues each default.
 | Field | Default | What it decides |
 |---|---|---|
 | `chunkDuration` | `"500ms"` | the CMAF chunk target, readable at the live edge; at most `segmentDuration` |
-| `window` | `"60s"` | the depth the node keeps and DASH advertises (`timeShiftBufferDepth`). At least ⌈3 × target ÷ `segmentDuration`⌉ + 2 segments (RFC 8216 §6.2.2): `"10s"` at `"2s"`. With `thumbnails: true` the floor and default are higher, in whole image sheets: `"94s"` at `"2s"`, `"121.6s"` at `"3.2s"`. A shorter one is refused, naming the figure |
+| `window` | `"60s"`; `"4h"` on a node running with `node.segdir` | the depth the node keeps and DASH advertises (`timeShiftBufferDepth`). The 4h default follows the disk tier the node started with, not the document: a reload that adds `node.segdir` keeps `"60s"` until the restart. At least ⌈3 × target ÷ `segmentDuration`⌉ + 2 segments (RFC 8216 §6.2.2): `"10s"` at `"2s"`. With `thumbnails: true` the floor and default are higher, in whole image sheets: `"94s"` at `"2s"`, `"121.6s"` at `"3.2s"`. A shorter one is refused, naming the figure |
 | `hlsWindow` | 15 × `segmentDuration`, at most `window` | how much of `window` the HLS playlists list; older segments in `window` still serve by URL. A reload applies it. **Raise it in a maintenance window**: the media sequence moves back, which RFC 8216 forbids. Lowering is safe |
 | `presentationDelay` | 2 × `segmentDuration`, plus the playlists' target duration on an `hls-program-date-time` channel | the DASH documents' `suggestedPresentationDelay`: how far behind the live edge a player sits. At least 2 × `segmentDuration`, at most `window` less one `segmentDuration`. A reload applies it to the next manifest; a player picks it up when it next loads |
 | `heartbeatInterval` | `"5s"` | the cadence of `heartbeat_age_ms` and `fluxpackr_channel_heartbeat_age_seconds` |
@@ -618,7 +625,7 @@ delivered for one `lossTimeout`.
 | Port | Purpose | Endpoints |
 |---|---|---|
 | `:8080` (control) | operators only; `/healthz` and `/readyz`'s status to anyone (the `/readyz` reason needs the token) | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/config`, `POST /api/config/validate`, `PUT /api/config`, `PUT\|DELETE /api/config/channels/{id}`, `PUT\|DELETE /api/config/templates/{id}`, `/` (the UI), `/ui.css`, `/preview.jpg`, `POST /config/channels/{id}`, `POST /config/templates/{id}` (the UI's own forms) |
-| `:8081` (public) | players/CDN only | `/channels/{ch}/hls/index.m3u8`, `/channels/{ch}/hls/{track}.m3u8`, `/channels/{ch}/dash/manifest.mpd`, `/channels/{ch}/dash/timeline.mpd`, `/channels/{ch}/{configID}/{track}/init-{v}.mp4`, `…/{number}.m4s`, `…/time/{time}.m4s`, `…/{number}.jpg` |
+| `:8081` (public) | players/CDN only | `/channels/{ch}/hls/index.m3u8`, `/channels/{ch}/hls/{track}.m3u8`, `/channels/{ch}/dash/manifest.mpd`, `/channels/{ch}/dash/timeline.mpd`, `/channels/{ch}/{configID}/{track}/init-{v}.mp4`, `…/{number}.m4s`, `…/time/{time}.m4s`, `…/{number}.jpg`, `/channels/{ch}/programmes`, `/channels/{ch}/programmes/{from}/…` (one programme's documents) |
 
 - **Gzip is negotiated for the four documents only** (`Vary: Accept-Encoding`); segments are never
   compressed, to keep them range-addressable. Configure a CDN the same way: by content type.
@@ -650,6 +657,64 @@ transaction; delete is a button, never a link.
 default, or a proxy that authenticates you and sets `Authorization` (runbook § 10). `/metrics` also
 carries the shape of each input's timestamps: runbook
 [Reading the input's shape](runbook.md#reading-the-inputs-shape).
+
+### The programme routes on the public listener
+
+`GET /channels/{ch}/programmes` lists the channel's Programmes overlapping its window and the
+schedule's next; `/channels/{ch}/programmes/{from}/…` serves the channel's routes over one
+Programme, from its start (`from` as the list spells it; `?nowMS` pins the instant, as for live).
+Six behaviours differ from
+what a player, a CDN or a script expects, each a decision and not an accident:
+
+- **A closed programme's HLS playlist is `EVENT` + `ENDLIST`, never `VOD`.** RFC 8216 §6.2.1 lets a
+  server add `ENDLIST` between reloads and never retype the playlist, so a player already playing
+  the airing programme's playlist is never handed a retyped one. Expect `EVENT` from a playlist that
+  ends; do not key a CDN rule or a check on `VOD` (#1501).
+- **A programme's DASH documents keep `@minimumUpdatePeriod` until they turn static.** DASH-IF's
+  timing model (§13.6.4) asks a closing MPD to drop it, and this node does not meet that. dash.js
+  never ends a one-Period dynamic SegmentTimeline MPD that has none, so the node keeps it. The cost:
+  a dash.js older than 5.2.1 keeps polling, meets the static switch, ignores it and ends at the last
+  position it had requested, cutting a viewer who started behind the live edge (dash.js #4591; PR
+  #5077, released in 5.2.1, applies the final static MPD). Use dash.js 5.2.1 or later for
+  start-over (#1532).
+- **They turn static at To + 2·d, not at To** (`d` the segment duration). The last position completes
+  at To, and dash.js before 5.2.1 ends on what its last dynamic document listed, so the document stays
+  dynamic for a player to refresh once onto the end and one more segment to ask for the last
+  position. The switch also waits for the last position to be packaged, so To + 2·d is the earliest.
+  Between To and then an ended programme's MPD is `dynamic` and refreshes like every manifest
+  (`no-cache`) (#1525, #1529).
+- **`manifest.mpd` does not signal a programme's end before it turns static.** DASH-IF IOP 4.3
+  §4.6.4 has a dynamic MPD signal its end with `@mediaPresentationDuration`. `timeline.mpd` does from
+  the moment the programme closes; `manifest.mpd` states it only in the static document at To + 2·d,
+  so a player learns the end up to 2·d later there. The reason is dash.js 5.2.1 on a `$Number$` MPD:
+  an update stating the end while a last position is still being fetched ends the stream early, and
+  `ended` may then never fire. It is a race: 3 of 21 behind-the-edge start-overs (#1587).
+- **The list keeps the last row per ProgrammeID.** The node writes one row per Programme, so should a
+  second row for an ID ever appear, the last replaces the first rather than listing the Programme
+  twice, and its documents render over the last row (#1563).
+- **`playable: true` means the programme is inside the window, not that its documents answer 200.**
+  The window's floor is `now − window`, not the segment store's first position, so two nodes with
+  different retention agree on what is playable (HA-4). While nothing in a Programme's span is
+  complete, its documents answer as the live route does. In its first segment, a request without
+  `?nowMS` is held up to 1.5·d + 0.5 s (3.5 s at d = 2 s) and answers once that segment is complete;
+  with `?nowMS` it is 404 `nothing is complete yet that this manifest could list` at once. A
+  Programme lying wholly between `now − window` and the store's first position (a store younger than
+  its timeline, or an HA peer) answers that 404 for as long as it is playable: retrying does not help,
+  and another node's store may hold it.
+- **Apple's `mediastreamvalidator` reports the multivariant's peak bitrate on a closed programme.**
+  With msv 1.24.5, a closed programme's multivariant gets three level-1 errors, "Measured peak bitrate
+  compared to multivariant playlist declared value exceeds error tolerance": each rendition, with its
+  audio, measured 22 to 35 % under its declared `BANDWIDTH`. A variant's `BANDWIDTH` is the larger of
+  the operator's declared `bandwidth` (a nominal when none is declared) and the measured peak, on a
+  programme as on live, so a declaration above what the feed delivers stays in it. The test rig
+  declares more than its feed sends. msv compares the measured peak with the declared value on a
+  closed playlist only, and drew nothing on the live multivariant of the same node. A node whose
+  declared `bandwidth` is within msv's tolerance of its delivered peak should not get the message. The node keeps it (user,
+  2026-11-02): closed documents are meant to pass what live ones pass, and this is the one msv
+  finding they do not.
+
+OUT-12 holds the rules, `internal/output/programmes.go` the list, `internal/hls/programme_test.go` and
+`internal/dash/programme_test.go` the documents.
 
 ### What `/api/streams` says about each input
 
@@ -733,5 +798,8 @@ The metrics to alert on, in order:
   is held up to 1.5·`d` + 0.5 s, so a CDN needs a longer origin read timeout.
 
 If viewers seek, configure `node.segdir` and a `segdirQuota` the volume holds **before** the deploy.
+On a node with `node.segdir`, a channel that leaves `window` unset keeps 4 h: size `segdirQuota` for
+4 h of every such channel's ladder, or write `window`. A quota too small is a warning and refused
+packs, never a refused start.
 Drain one node at a time, never kill: runbook [section 13](runbook.md#13-draining-a-node). Developer
 guide §8.8 to §8.11 are the mechanism.

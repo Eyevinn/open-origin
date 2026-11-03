@@ -17,8 +17,9 @@
 //     [--expect-verdict measured-not-passed] [--soak-seconds N]
 //
 // Scenarios: abr-settle, forced-switch, kill-rendition, encoder-restart,
-// reconfiguration, dvr-seek, thumbnails, pdt-step. An unknown --scenario fails
-// immediately with this list.
+// reconfiguration, dvr-seek, thumbnails, pdt-step, play-programme, start-over,
+// start-over-behind.
+// An unknown --scenario fails immediately with this list.
 //
 // --control protocol (only used by kill-rendition, encoder-restart,
 // reconfiguration, thumbnails, pdt-step; see README.md "Driving an origin mutation" for the full
@@ -83,6 +84,10 @@ import {
   judgeThumbnail,
   evaluateThumbnailPoints,
   thumbnailFraction,
+  PROGRAMME_SCENARIOS,
+  SEGMENT_DURATION_SECONDS,
+  pickProgramme,
+  evaluateProgrammeEnded,
 } from "./assertions.mjs";
 
 // README.md's originally-recorded figure (~2.2 Mbit/s) is tuned to one
@@ -122,9 +127,38 @@ function originDownHint() {
 // and any other channel as $Number$.
 const DASH_MPDS = ["timeline", "manifest"];
 
-function playerPageUrl(baseUrl, channel, dashMpd = "timeline") {
+function playerPageUrl(baseUrl, channel, dashMpd = "timeline", programme = null) {
   const mpd = dashMpd === "timeline" ? "" : `&mpd=${encodeURIComponent(dashMpd)}`;
-  return `${baseUrl.replace(/\/$/, "")}/?channel=${encodeURIComponent(channel)}${mpd}`;
+  const from = programme ? `&programme=${encodeURIComponent(programme.from)}` : "";
+  return `${baseUrl.replace(/\/$/, "")}/?channel=${encodeURIComponent(channel)}${mpd}${from}`;
+}
+
+// chooseProgramme asks the origin's programme list, through the proxy, for the
+// programme a programme scenario plays (assertions.mjs's pickProgramme), and
+// waits as it says until one is due. Asked once per attempt, so each attempt
+// plays a programme inside the window at the time it starts. A list that names
+// none within timeoutMs is a reason, not a throw: the attempt is then blocked.
+async function chooseProgramme(args, kind, timeoutMs = 60000) {
+  const url = `${args.baseUrl.replace(/\/$/, "")}/channels/${encodeURIComponent(args.channel)}/programmes`;
+  const deadline = Date.now() + timeoutMs;
+  let reason = "the programme list was never read";
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) reason = `GET ${url} answered ${res.status}`;
+      else {
+        const pick = pickProgramme(await res.json(), kind, Date.now());
+        if (pick.programme) return { programme: pick.programme };
+        reason = pick.reason;
+        await sleep(Math.min(pick.waitMs, deadline - Date.now()));
+        continue;
+      }
+    } catch (err) {
+      reason = `GET ${url} failed: ${err.message}`;
+    }
+    await sleep(1000);
+  }
+  return { reason: `no ${kind} programme to play within ${timeoutMs}ms: ${reason}` };
 }
 
 // Names why the player page cannot be loaded, or returns null if it can.
@@ -1232,6 +1266,21 @@ async function runThumbnails(page, control, ctx) {
   return results;
 }
 
+// runProgramme plays the attempt's programme (ctx.programme) to its end on every
+// active player at once, judged by evaluateProgrammeEnded.
+async function runProgramme(page, control, ctx) {
+  const { results, active } = partitionStartupPlayers(ctx.baseline, ctx.players);
+  if (active.length === 0) return results;
+  const timeoutSeconds = ctx.programme.lengthSeconds + 4 * SEGMENT_DURATION_SECONDS;
+  const decided = await pollAllPlayers(page, active, {
+    timeoutMs: timeoutSeconds * 1000 + 5000,
+    evaluateOutcome: (player, samples) =>
+      evaluateProgrammeEnded({ baseline: perPlayer(ctx.baseline, player), samples, programme: ctx.programme, timeoutSeconds }),
+  });
+  for (const player of active) results[player] = { ...decided[player].outcome, samples: decided[player].samples };
+  return results;
+}
+
 const SCENARIO_RUNNERS = {
   "abr-settle": runAbrSettle,
   "forced-switch": runForcedSwitch,
@@ -1241,6 +1290,9 @@ const SCENARIO_RUNNERS = {
   "dvr-seek": runDvrSeek,
   thumbnails: runThumbnails,
   "pdt-step": runPDTStep,
+  "play-programme": runProgramme,
+  "start-over": runProgramme,
+  "start-over-behind": runProgramme,
 };
 
 // captureBaseline folds waitForPlaybackStarted's per-player blocked verdict
@@ -1282,7 +1334,15 @@ async function runOneAttempt(browser, args, attempt) {
     const preNavCapBps = args.scenario === "abr-settle" ? DEFAULT_CAP_BPS : null;
     if (preNavCapBps) await applyBandwidthCap(page, preNavCapBps);
 
-    await page.goto(playerPageUrl(args.baseUrl, args.channel, args.dashMpd), {
+    let programme = null;
+    const kind = PROGRAMME_SCENARIOS[args.scenario];
+    if (kind) {
+      const chosen = await chooseProgramme(args, kind);
+      if (!chosen.programme) return { attempt, preNavCapBps, baseline: null, outcome: bothBlocked(playersToRun(args.player), chosen.reason) };
+      programme = chosen.programme;
+    }
+
+    await page.goto(playerPageUrl(args.baseUrl, args.channel, args.dashMpd, programme), {
       waitUntil: "domcontentloaded",
     });
     await page.waitForFunction(() => Boolean(window.fluxpackrHarness), { timeout: 15000 });
@@ -1290,9 +1350,9 @@ async function runOneAttempt(browser, args, attempt) {
     const baseline = await captureBaseline(page, pageErrors);
     const players = playersToRun(args.player);
     const runner = SCENARIO_RUNNERS[args.scenario];
-    const ctx = { players, baseline, control: args.control, baseUrl: args.baseUrl, channel: args.channel, attempt };
+    const ctx = { players, baseline, control: args.control, baseUrl: args.baseUrl, channel: args.channel, attempt, programme };
     const outcome = await runner(page, args.control, ctx);
-    return { attempt, preNavCapBps, baseline, outcome };
+    return { attempt, preNavCapBps, baseline, programme, outcome };
   } finally {
     await context.close();
   }

@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Serve the viewer page (#1504), and proxy what it reads, from one HTTP origin.
+
+  ./hack/viewer/serve.py [--delivery http://127.0.0.1:8081] [--control http://127.0.0.1:8080] [--port 8001]
+  open http://127.0.0.1:8001/
+
+GET /, /index.html, /viewer.mjs
+                    the page, and its logic as a module
+GET /vendor/hls.js/dist/hls.min.js, /vendor/dashjs/dist/modern/umd/dash.all.min.js
+                    the two players hack/player pins, from its node_modules
+GET /channels/*     proxied from the delivery listener: the programme list, the live
+                    and programme documents, and their media
+GET /api/streams    proxied from the control listener: the channel list
+
+Every other path is 404. The proxy is hack/player/serve.py's, reused as the field-trial portal
+reuses it (hack/fieldtrial/serve.py), and like the portal's it holds no credential: it forwards
+only range, accept, accept-encoding and user-agent. Python 3 stdlib only.
+"""
+import argparse
+import functools
+import importlib.util
+import os
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _player_serve():
+    spec = importlib.util.spec_from_file_location("player_serve", os.path.join(HERE, "..", "player", "serve.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+player = _player_serve()
+PLAYER_DIR = player.HERE
+PAGES = {"/": "/index.html", "/index.html": "/index.html", "/viewer.mjs": "/viewer.mjs"}
+VENDOR = {"/vendor/hls.js/dist/hls.min.js", "/vendor/dashjs/dist/modern/umd/dash.all.min.js"}
+
+
+class Handler(player.Handler):
+    server_version = "fluxpackr-viewer"
+    # A module script must be served as JavaScript, whatever this Python's mimetypes says.
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".mjs": "text/javascript"}
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path in PAGES:
+            # A kept-alive connection is one handler: a player request before
+            # this one left its directory on hack/player.
+            self.directory = HERE
+            self.path = PAGES[path]
+            SimpleHTTPRequestHandler.do_GET(self)
+        elif path in VENDOR:
+            # hack/player's handler maps /vendor/ onto its node_modules, and says
+            # how to install them when they are missing.
+            self.directory = PLAYER_DIR
+            player.Handler.do_GET(self)
+        elif path.startswith("/channels/"):
+            self.proxy(self.server.delivery)
+        elif path == "/api/streams":
+            self.proxy(self.server.control)
+        else:
+            self.send_error(404)
+
+    def do_HEAD(self):
+        self.send_error(405)
+
+    def log_message(self, fmt, *args):
+        pass
+
+
+def make_server(bind, port, delivery, control):
+    server = ThreadingHTTPServer((bind, port), functools.partial(Handler, directory=HERE))
+    server.daemon_threads = True
+    server.delivery, server.control = delivery.rstrip("/"), control.rstrip("/")
+    return server
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--delivery", default="http://127.0.0.1:8081", help="the node's delivery listener")
+    ap.add_argument("--control", default="http://127.0.0.1:8080",
+                    help="the node's control listener, for /api/streams; it is sent no credential")
+    ap.add_argument("--bind", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8001)
+    args = ap.parse_args()
+
+    server = make_server(args.bind, args.port, args.delivery, args.control)
+    print(f"viewer  http://{args.bind}:{args.port}/  (delivery {server.delivery}, control {server.control})",
+          flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

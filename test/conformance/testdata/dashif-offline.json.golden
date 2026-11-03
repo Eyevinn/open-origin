@@ -66,6 +66,102 @@
         },
         {
           "kind": "verdict",
+          "path": "$.MPEG-DASH Common.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "state",
+          "path": "$.Schematron.MPD.test[0]",
+          "result": "PASS"
+        }
+      ],
+      "document": "internal/dash/testdata/TestAClosedProgrammeIsAStaticMPD/manifest.mpd.golden",
+      "sha256": "12e874fa04b8f21b51c01d695f9c50f05a0159c5f784b51c946c665166847e32",
+      "unreachable": {
+        "outcomes": [
+          "$.MPEG-DASH Common.LiveMPD verdict"
+        ],
+        "reason": "a static MPD is not a live manifest, so no LiveMPD hook runs"
+      },
+      "verdict": "PASS"
+    },
+    {
+      "checks": [
+        {
+          "kind": "verdict",
+          "path": "$",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.BeforeMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "state",
+          "path": "$.Schematron.MPD.test[0]",
+          "result": "PASS"
+        }
+      ],
+      "document": "internal/dash/testdata/TestAClosedProgrammeIsAStaticMPD/timeline.mpd.golden",
+      "sha256": "0564385a8501250c7ed0caa126050f9992d9f57d1e5f4e58964ffb012edb0a4d",
+      "unreachable": {
+        "outcomes": [
+          "$.MPEG-DASH Common.LiveMPD verdict"
+        ],
+        "reason": "a static MPD is not a live manifest, so no LiveMPD hook runs"
+      },
+      "verdict": "PASS"
+    },
+    {
+      "checks": [
+        {
+          "kind": "verdict",
+          "path": "$",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.BeforeMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
           "path": "$.MPEG-DASH Common.LiveMPD",
           "result": "PASS"
         },
@@ -92,6 +188,100 @@
       ],
       "document": "internal/dash/testdata/TestAPDTTimelineWithADelayIsAGolden/timeline.mpd.golden",
       "sha256": "08df2d7c8033a65673460e6a39a37e3f2980bf8a9f6232af9990647bfad50bdc",
+      "verdict": "PASS"
+    },
+    {
+      "checks": [
+        {
+          "kind": "verdict",
+          "path": "$",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.BeforeMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.LiveMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "state",
+          "path": "$.Schematron.MPD.test[0]",
+          "result": "PASS"
+        }
+      ],
+      "document": "internal/dash/testdata/TestAProgrammeJustAfterToIsAGolden/manifest.mpd.golden",
+      "sha256": "6b8e437441e3dd9b2c554a9b8540796cf370597f131f467ce5fda525bf349d9a",
+      "verdict": "PASS"
+    },
+    {
+      "checks": [
+        {
+          "kind": "verdict",
+          "path": "$",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.BeforeMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.LiveMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "state",
+          "path": "$.Schematron.MPD.test[0]",
+          "result": "PASS"
+        }
+      ],
+      "document": "internal/dash/testdata/TestAProgrammeJustAfterToIsAGolden/timeline.mpd.golden",
+      "sha256": "d0a886881022f3bdca1daf57943ec8837b8862738705fb1f7d49bcf44c3b4641",
       "verdict": "PASS"
     },
     {
@@ -468,6 +658,196 @@
       ],
       "document": "internal/dash/testdata/TestAnIntervalPolicyAppendsAPeriodPerInterval/timeline.mpd.golden",
       "sha256": "baac0c4eb0e2310650d9c49d17120f587ff21f52e3c9e1dfba1133daede98766",
+      "verdict": "PASS"
+    },
+    {
+      "checks": [
+        {
+          "kind": "verdict",
+          "path": "$",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.BeforeMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.LiveMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "state",
+          "path": "$.Schematron.MPD.test[0]",
+          "result": "PASS"
+        }
+      ],
+      "document": "internal/dash/testdata/TestAnOffGridProgrammeIsAGolden/ended/manifest.mpd.golden",
+      "sha256": "e751d6d5db63cb659dbd6a25d3c0553cf2669fee4ec4563337f074e69c30e1f0",
+      "verdict": "PASS"
+    },
+    {
+      "checks": [
+        {
+          "kind": "verdict",
+          "path": "$",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.BeforeMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.LiveMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "state",
+          "path": "$.Schematron.MPD.test[0]",
+          "result": "PASS"
+        }
+      ],
+      "document": "internal/dash/testdata/TestAnOffGridProgrammeIsAGolden/ended/timeline.mpd.golden",
+      "sha256": "ab84f74b384a6387f76e0b7f631124114e9cec35f5992474947f72dc7534f7a6",
+      "verdict": "PASS"
+    },
+    {
+      "checks": [
+        {
+          "kind": "verdict",
+          "path": "$",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.BeforeMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "state",
+          "path": "$.Schematron.MPD.test[0]",
+          "result": "PASS"
+        }
+      ],
+      "document": "internal/dash/testdata/TestAnOffGridProgrammeIsAGolden/static/manifest.mpd.golden",
+      "sha256": "e707a4608fe5693cb292a9c4b7dff3040211e696830ef432332b6e7adfac1e39",
+      "unreachable": {
+        "outcomes": [
+          "$.MPEG-DASH Common.LiveMPD verdict"
+        ],
+        "reason": "a static MPD is not a live manifest, so no LiveMPD hook runs"
+      },
+      "verdict": "PASS"
+    },
+    {
+      "checks": [
+        {
+          "kind": "verdict",
+          "path": "$",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.BeforeMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "state",
+          "path": "$.Schematron.MPD.test[0]",
+          "result": "PASS"
+        }
+      ],
+      "document": "internal/dash/testdata/TestAnOffGridProgrammeIsAGolden/static/timeline.mpd.golden",
+      "sha256": "cfdb86f9873bd3717cac11912243929b019869923fca859f123cfc48cac36cec",
+      "unreachable": {
+        "outcomes": [
+          "$.MPEG-DASH Common.LiveMPD verdict"
+        ],
+        "reason": "a static MPD is not a live manifest, so no LiveMPD hook runs"
+      },
       "verdict": "PASS"
     },
     {

@@ -169,8 +169,15 @@ func (s *Spill) RecordConfiguration(channel api.ChannelID, opened api.Configurat
 // read answers the read's own error. Both are logged by internal/channel and
 // neither refuses the open.
 func (s *Spill) ConfigurationRecord(channel api.ChannelID) (api.ConfigurationOpened, bool, error) {
-	path := filepath.Join(s.dir, pathComponent(string(channel)), configurationRecordName)
-	body, err := os.ReadFile(path) //nolint:gosec // the path is s.dir plus a sanitised channel id, not request input
+	return ReadConfigurationRecord(s.dir, channel)
+}
+
+// ReadConfigurationRecord is ConfigurationRecord over a segdir named by path,
+// for a reader that holds no Spill: it reads the one file and opens nothing
+// else, where NewSpill would create the directory (hack/packextract, #1538).
+func ReadConfigurationRecord(segdir string, channel api.ChannelID) (api.ConfigurationOpened, bool, error) {
+	path := filepath.Join(segdir, pathComponent(string(channel)), configurationRecordName)
+	body, err := os.ReadFile(path) //nolint:gosec // the path is the segdir plus a sanitised channel id, not request input
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return api.ConfigurationOpened{}, false, nil

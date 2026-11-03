@@ -61,8 +61,20 @@ test("100 % bars and no picture are not the slate", () => {
 
 // dash.js's liveCatchup runs only in low-latency mode unless the page turns it on (the
 // user, 2026-10-31): without it a stall adds to the player's delay for good. At
-// 0.95–1.05×, since its default ±0.5 drained a push channel's buffer and stalled it.
-test("the dash.js player turns liveCatchup on, gently", () => {
+// 0.95–1.05×, since its default ±0.5 drained a push channel's buffer and stalled it. Off on a
+// programme (#1532): liveCatchup seeks a player more than 12 s behind back to the live edge,
+// which is where a start-over viewer is not.
+test("the dash.js player turns liveCatchup on, gently, except on a programme", () => {
   const settings = lift(/^ {2}player\.updateSettings\(\{ streaming: .*\);$/m);
-  assert.match(settings, /liveCatchup: \{ enabled: true, playbackRate: \{ min: -0\.05, max: 0\.05 \} \}/);
+  assert.match(settings, /liveCatchup: \{ enabled: !programme, playbackRate: \{ min: -0\.05, max: 0\.05 \} \}/);
+});
+
+// A programme is the page's programme= (#1505): both players load the
+// programme's documents and start at its start, whatever their default.
+test("programme= loads a programme's documents from its start", () => {
+  const documents = lift(/^const documents = .*;$/m);
+  assert.match(documents, /`\/channels\/\$\{channel\}\/programmes\/\$\{programme\}`/);
+  assert.match(lift(/^ {2}const hls = new Hls\(.*\);$/m), /programme \? \{ startPosition: 0 \} : \{\}/);
+  assert.match(lift(/^ {2}player\.initialize\(.*\);$/m), /`\$\{documents\}\/dash\/\$\{dashMpd\}\.mpd`, true, programme \? 0 : NaN/);
+  assert.match(lift(/^ {2}hls\.loadSource\(.*\);$/m), /`\$\{documents\}\/hls\/index\.m3u8`/);
 });

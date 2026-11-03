@@ -184,7 +184,7 @@ states both numbers. The rest are recorded here because nothing in the build fai
 | Google Chrome | 141, and 151 for the last two sessions | Playwright-driven player runs |
 | Playwright | 1.61.0 (node) | player automation |
 | hls.js | 1.5.20 | pinned in `hack/player/index.html` |
-| dash.js | 4.7.4 | pinned in `hack/player/index.html`, and in `hack/fieldtrial/portal.html`, which loads it from jsDelivr with the SRI hash of the npm-locked file |
+| dash.js | 5.2.1 | pinned in `hack/player/index.html` (#1532). `hack/fieldtrial/portal.html` stays on 4.7.4, which it loads from jsDelivr with the SRI hash of the file the npm lock pinned before |
 | `mp4ff` | v0.61.0 | writes the boxes **and** reads them back in the manual probes, and derives the `ftyp`/`styp` brands; NFR-10's floor |
 | `hi264` | v0.12.1 | the AVC slate: an IDR coded against the live SPS/PPS, P_Skip runs, the burnt-in text overlay (`internal/slate/avc.go`, `repeat.go`) |
 | `hi265` | v0.6.1 | the HEVC slate. Pinned before a backend imports it, so the surface it is planned against is asserted at compile time in `internal/slate/hi265floor_test.go`; it codes a P-skip against a weighted-prediction PPS (#111), and it has no text overlay of its own (GEN-5 composes one from `hi264/pkg/yuv`) |

@@ -151,6 +151,12 @@ class UnreachableOutcomeTest(unittest.TestCase):
         self.assertEqual(["$.MPEG-DASH Common.LiveMPD verdict"], unreachable.get("outcomes"))
         self.assertIn("PT0.5S", unreachable.get("reason", ""))
 
+    def test_a_static_document_exempts_the_live_verdict_as_static(self):
+        static = mpd("PT1S").replace(b'type="dynamic"', b'type="static"')
+        unreachable = dashif.unreachable_outcomes(static) or {}
+        self.assertEqual(["$.MPEG-DASH Common.LiveMPD verdict"], unreachable.get("outcomes"))
+        self.assertIn("static MPD", unreachable.get("reason", ""))
+
     def test_a_whole_second_update_period_exempts_nothing(self):
         self.assertIsNone(dashif.unreachable_outcomes(mpd("PT1S")))
 

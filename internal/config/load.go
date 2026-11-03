@@ -76,6 +76,10 @@ type Source struct {
 	// not of the schema: which file a node owns is not something the document
 	// can say about itself without the question becoming circular.
 	writable bool
+
+	// spills is set only by RunningTier: a layer of no fields that says whether
+	// the node runs with a disk tier, which defaultWindows reads (#1523).
+	spills *bool
 }
 
 // Writable marks a file source as the one the node may write back, returning a
@@ -106,6 +110,17 @@ func (s Source) Held() Source {
 		return held, err
 	}
 	return s
+}
+
+// RunningTier is the disk tier the node runs with, as a layer that sets no
+// field: true when it opened a spill tier at start. defaultWindows defaults an
+// unwritten window from it (#1523, the user's 2026-11-02 decision), and a chain
+// without one takes the document's own node.segdir, which is the tier a node
+// starting on that document opens. A running node adds it to every chain it
+// loads after the start, because node.segdir takes effect only on restart: a
+// reload that adds a segdir leaves its defaulted windows at "60s" until then.
+func RunningTier(spills bool) Source {
+	return Source{name: "running tier", spills: &spills}
 }
 
 // FromFile reads a CUE document from disk. The path is what appears in error
@@ -196,7 +211,7 @@ func Load(sources ...Source) (*Config, error) {
 		return nil, err
 	}
 
-	unified := schema.Unify(thumbnailWindows(schema, document))
+	unified := schema.Unify(defaultWindows(schema, document, spilling(sources, document)))
 	if err := unified.Validate(cue.Concrete(true)); err != nil {
 		return nil, validationError(selectBranches(schema, document, err))
 	}
@@ -318,6 +333,9 @@ func readLayers(sources []Source) ([]*ast.File, error) {
 	layers = append(layers, parsed)
 
 	for _, s := range sources {
+		if s.spills != nil {
+			continue
+		}
 		doc, readErr := s.read()
 		if readErr != nil {
 			// Not a *Error: a source that cannot be read has no field to blame,
@@ -1693,7 +1711,7 @@ func checkChannels(cfg *Config) error {
 			}
 			// A thumbnails channel's image playlist lists whole sheets of the
 			// window (#1018), so its window takes the same bound on the sheet
-			// grid (#1162); unset, thumbnailWindows wrote that minimum already.
+			// grid (#1162); unset, defaultWindows wrote that minimum already.
 			sheets := timing.MinimumThumbnailWindow(d)
 			if time.Duration(channel.Window) < least {
 				short("window", "the window", channel.Window)
@@ -2613,19 +2631,40 @@ func checkTransportsDeclared(document cue.Value) error {
 	return out
 }
 
-// thumbnailWindows writes window on every channel and template that turns
-// thumbnails on and leaves window unwritten: timing.MinimumThumbnailWindow of its
-// segmentDuration, the least window whose image playlist lists three target
-// durations, in place of the schema's "60s", which checkChannels would refuse
-// (#1162, decided 2026-10-19). A written window is kept, and refused there when
-// it is below the minimum.
+// diskTierWindow is window on a channel or template that leaves it unwritten on
+// a node running with a disk tier (#1523, decided by the user 2026-11-02): an
+// hourly programme stays playable from its start for four hours. RAM holds the
+// same two-partition hot tail whatever window is (store/partition.go), so only
+// the spill tier and what manifests advertise grow with it. A RAM-only node keeps
+// the schema's "60s", since its ring is the whole window.
+const diskTierWindow = 4 * time.Hour
+
+// spilling reports whether the node this chain is loaded for runs with a disk
+// tier: the last RunningTier layer's word, else the document's node.segdir,
+// which checkNode keeps paired with segdirQuota.
+func spilling(sources []Source, document cue.Value) bool {
+	for _, s := range slices.Backward(sources) {
+		if s.spills != nil {
+			return *s.spills
+		}
+	}
+	return document.LookupPath(cue.ParsePath("node.segdir")).Exists()
+}
+
+// defaultWindows writes window on every channel and template that leaves it
+// unwritten and whose default the schema's "60s" is not: diskTierWindow on a
+// node that spills (#1523), and with thumbnails on at least
+// timing.MinimumThumbnailWindow of its segmentDuration, the least window whose
+// image playlist lists three target durations, which checkChannels would refuse
+// "60s" below (#1162, decided 2026-10-19). A written window is kept, and refused
+// there when it is below the minimum.
 //
 // It reads the document before the schema is unified with it, for the reason
 // checkListenerLatencies reads presence: once unified, the default and a written
 // "60s" are the same value. thumbnails and segmentDuration are read unified, so
-// their own defaults count; one that does not decode leaves window alone, for
-// validation to report.
-func thumbnailWindows(schema, document cue.Value) cue.Value {
+// their own defaults count; one that does not decode leaves the thumbnail
+// minimum out, for validation to report.
+func defaultWindows(schema, document cue.Value, spills bool) cue.Value {
 	defaulted := schema.Unify(document)
 	for _, kind := range []string{"templates", "channels"} {
 		entries, _ := document.LookupPath(cue.ParsePath(kind)).Fields()
@@ -2635,13 +2674,18 @@ func thumbnailWindows(schema, document cue.Value) cue.Value {
 			if document.LookupPath(window).Exists() {
 				continue
 			}
+			var least time.Duration
+			if spills {
+				least = diskTierWindow
+			}
 			on, _ := defaulted.LookupPath(at).LookupPath(cue.ParsePath("thumbnails")).Bool()
 			written, _ := defaulted.LookupPath(at).LookupPath(cue.ParsePath("segmentDuration")).String()
-			d, err := time.ParseDuration(written)
-			if !on || err != nil || d <= 0 {
-				continue
+			if d, err := time.ParseDuration(written); on && err == nil && d > 0 {
+				least = max(least, timing.MinimumThumbnailWindow(d))
 			}
-			document = document.FillPath(window, timing.MinimumThumbnailWindow(d).String())
+			if least > 0 {
+				document = document.FillPath(window, least.String())
+			}
 		}
 	}
 	return document

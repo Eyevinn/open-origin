@@ -36,7 +36,10 @@
 // what a boundary means; internal/store decides keys, tiers, and eviction. The
 // one position it materialises rather than fetches is a past filler span, which
 // nothing stored (ARC-2) and which filler.go regenerates from the log the same
-// way a manifest is rendered from it.
+// way a manifest is rendered from it. The one position it serves other than as
+// stored or regenerated is a programme path's last, cut at the programme's end
+// (ADR-0016, origin.go's stream); a stored one stays
+// whole in the store.
 //
 // The writer is also the Programme producer (DEMUX-12, #1293). It records the
 // Programme its channel's schedule has on air in the channel's timeline log, as

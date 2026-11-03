@@ -3,7 +3,7 @@
   "private": true,
   "description": "Pinned browser-side dependencies for hack/player's driven verification. See README.md.",
   "dependencies": {
-    "dashjs": "4.7.4",
+    "dashjs": "5.2.1",
     "hls.js": "1.5.20",
     "playwright": "1.61.0"
   }

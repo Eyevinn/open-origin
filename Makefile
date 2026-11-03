@@ -187,12 +187,12 @@ PKG ?= ./...
 RUN ?=
 GO_TEST_RUN = $(if $(RUN),-run '$(RUN)',)
 
-.PHONY: check build test golden race cover vet-tags conventions doc-refs prbody-check conformance-verdict-check tsfeed-check fieldtrial-check alerts-test handover-facts lint vulncheck api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
+.PHONY: check build test golden race cover vet-tags conventions doc-refs prbody-check conformance-verdict-check tsfeed-check fieldtrial-check viewer-check alerts-test handover-facts lint vulncheck api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
 
 ## check: build, test, lint, the tagged-file type check, the two pkg/api gates,
 ## the convention greps, the doc-reference check, the PR-body and
 ## conformance-verdict tests and the alert-rule tests — the one command CI runs
-check: build test lint vet-tags api-deps api-freeze silence-check conventions doc-refs prbody-check conformance-verdict-check tsfeed-check fieldtrial-check alerts-test
+check: build test lint vet-tags api-deps api-freeze silence-check conventions doc-refs prbody-check conformance-verdict-check tsfeed-check fieldtrial-check viewer-check alerts-test
 
 ## build: the single static pure-Go binary. Version identity comes from
 ## runtime/debug.ReadBuildInfo inside the binary, so nothing is stamped here.
@@ -542,6 +542,11 @@ tsfeed-check:
 fieldtrial-check:
 	python3 -m unittest discover -s hack/fieldtrial -p 'test_*.py'
 
+## viewer-check: hack/viewer's proxy (#1504), stdlib only. Its page logic,
+## viewer.test.mjs, needs Node and runs in player-driver-check.
+viewer-check:
+	python3 -m unittest discover -s hack/viewer -p 'test_*.py'
+
 ## alerts-test: evaluate deploy/alerts.yaml against the cases in
 ## deploy/alerts_test.yaml with promtool (#394). internal/monitor/alerts_test.go
 ## checks that every rule names a real series and a real runbook section, and
@@ -797,7 +802,7 @@ live-diagnose: build
 		-run '^TestReproducesOpenEveryPositionMarkedFinding$$'
 
 ## player-driver-check: hack/player's assertion state machine and Safari
-## WebDriver client, without a browser. NEEDS Node/npm/hack/player/node_modules
+## WebDriver client, and hack/viewer's page logic, without a browser. NEEDS Node/npm/hack/player/node_modules
 ## (npm ci --prefix hack/player); it never launches Chrome or Safari.
 ## Two discovery forms on purpose: unittest discovers the directory (-s),
 ## node --test takes a quoted glob — the reasons are in the runbook.
@@ -805,7 +810,7 @@ player-driver-check:
 	@command -v node >/dev/null || { echo "make player-driver-check needs Node; see hack/player/README.md"; exit 1; }
 	@command -v npm >/dev/null || { echo "make player-driver-check needs npm; see hack/player/README.md"; exit 1; }
 	@test -d hack/player/node_modules || { echo "hack/player/node_modules is missing; run: npm ci --prefix hack/player"; exit 1; }
-	node --test 'hack/player/*.test.mjs'
+	node --test 'hack/player/*.test.mjs' 'hack/viewer/*.test.mjs'
 	python3 -m unittest discover -s hack/player -p 'test_*.py'
 
 ## player-check: drive real Chrome through one scenario against an origin the

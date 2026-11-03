@@ -81,10 +81,13 @@ func renderNumber(in api.ManifestInput) ([]byte, string, error) {
 	if _, err := listedPeriods(in, lock, spans, now); err != nil {
 		return nil, "", err
 	}
-	document := newDocument(in, fmt.Sprintf("cfg-%d", lock.ConfigID), now, spans)
+	document := newDocument(in, fmt.Sprintf("cfg-%d", documentConfig(lock, in, spans)), now, spans)
 	sheets := numberedSheets(in, now)
 	if err := renderPeriods(document, in, spans, segmentTemplate, sheets); err != nil {
 		return nil, "", err
+	}
+	if closed(in, spans, now) {
+		static(document, in, spans, now, false)
 	}
 
 	body, err := document.WriteToString("  ", true)
@@ -105,7 +108,7 @@ func newDocument(in api.ManifestInput, id string, now time.Time, spans []periodS
 	document := mpd.NewMPD(mpd.DYNAMIC_TYPE)
 	document.Profiles = mpd.ListOfProfilesType(liveProfile)
 	document.Id = id
-	document.AvailabilityStartTime = mpd.DateTime(instant(in.Grid.AvailabilityStart))
+	document.AvailabilityStartTime = mpd.DateTime(instant(availabilityStart(in, spans)))
 	document.PublishTime = mpd.DateTime(instant(now))
 	document.MinimumUpdatePeriod = mpd.Ptr(mpd.Duration(updatePeriod(spans, now, segment)))
 	document.MinBufferTime = mpd.Ptr(mpd.Duration(segment))
@@ -121,6 +124,78 @@ func newDocument(in api.ManifestInput, id string, now time.Time, spans []periodS
 		mpd.NewDescriptor("urn:mpeg:dash:utc:http-iso:2014", "https://time.akamai.com/?iso", ""),
 	}
 	return document
+}
+
+// documentConfig is the Configuration a document's MPD@id names: the one in
+// force, or on a programme's document the one covering From, which no later
+// update changes, so the id survives the switch to static (ISO/IEC 23009-1
+// §5.4: MPD@id is the same in an MPD and its update).
+func documentConfig(lock api.TimingLock, in api.ManifestInput, spans []periodSpan) api.ConfigID {
+	if in.Window.To.IsZero() {
+		return lock.ConfigID
+	}
+	return spans[0].ConfigID
+}
+
+// availabilityStart is the instant a document's Periods count from: the grid's
+// origin, or on a programme's document (Window.To set) the start of From's
+// position, so a player's timeline runs from zero and the start-over document
+// already states the one static it turns into, as a Period's @start may not
+// move between updates (internal/timing/projection.go). programmePeriods has
+// raised the first Period to From's position, so it starts at 0 and its
+// @startNumber and @presentationTimeOffset are From's (segmentTemplate). It is
+// every programme's, whatever Window.RebaseToZero says: a static MPD's
+// timeline runs from 0, and its start-over document must already say so.
+func availabilityStart(in api.ManifestInput, spans []periodSpan) time.Time {
+	if in.Window.To.IsZero() {
+		return in.Grid.AvailabilityStart
+	}
+	return timing.InstantOfSegment(spans[0].Grid, spans[0].start)
+}
+
+// static turns a closed programme's document static (ISO/IEC 23009-1 §5.3.1.2):
+// @mediaPresentationDuration is the programme's listed run, from the start of
+// From's position to To, or to a retired span's bound where that comes first
+// (programmeEnd). It is To − From on an on-grid From; an off-grid From keeps
+// the position holding it (decision, user, 2026-11-02, #1577). The update,
+// buffer-depth, delay and clock fields a client only reads on a dynamic
+// document go. availabilityStartTime stays: it is the start-over document's,
+// which the static one replaces at the same URL.
+//
+// Until To + 2·d the document stays dynamic (#1525). 2·d is the longest
+// @minimumUpdatePeriod either document states, d (newDocument;
+// refreshTwiceASegment halves timeline.mpd's), for a player to refresh once
+// onto the end, plus d to ask for the last position before the refresh that
+// returns static (lead decision 2026-11-02, #1525). It counts from To, the
+// first instant the last position can be packaged: a packaging lag past To
+// shortens it by as much.
+//
+// In that span only timeline.mpd (signalEnd) states the end (DASH-IF IOP 4.3
+// §4.6.4). manifest.mpd states none until it is static (decision, user,
+// 2026-11-03, #1587): a closed programme's last positions are listed once
+// reached, not complete (timing.PackagedThrough), so a player may still be
+// fetching them when the first document stating the end arrives. dash.js
+// 5.2.1 then counts a $Number$ track complete with its last position not yet
+// appended (BufferController._checkIfBufferingCompleted, maximumIndex − 1) and
+// may then never fire `ended`: a race, 3 of 21 behind-the-edge start-overs. On a dynamic SegmentTimeline dash.js does not act on the end,
+// so timeline.mpd keeps it.
+func static(document *mpd.MPD, in api.ManifestInput, spans []periodSpan, now time.Time, signalEnd bool) {
+	dynamic := now.Before(in.Window.To.Add(2 * timing.SegmentDuration(in.Grid)))
+	if dynamic && !signalEnd {
+		return
+	}
+	last := spans[len(spans)-1]
+	end := timing.InstantOfSegment(last.Grid, programmeEnd(in, last))
+	if end.After(in.Window.To) {
+		end = in.Window.To
+	}
+	document.MediaPresentationDuration = mpd.Ptr(mpd.Duration(end.Sub(availabilityStart(in, spans))))
+	if dynamic {
+		return
+	}
+	document.Type = mpd.Ptr(mpd.STATIC_TYPE)
+	document.MinimumUpdatePeriod, document.TimeShiftBufferDepth = nil, nil
+	document.SuggestedPresentationDelay, document.UTCTimings = nil, nil
 }
 
 // updatePeriod is the cadence the document tells a client to re-fetch at: d,
@@ -177,7 +252,11 @@ func renderPeriods(
 		if span.interval != 0 {
 			period.Id = fmt.Sprintf("cfg-%d-i%d", span.ConfigID, span.interval)
 		}
-		period.Start = mpd.Ptr(mpd.Duration(timing.InstantOfSegment(span.Grid, span.start).Sub(span.Grid.AvailabilityStart)))
+		origin := span.Grid.AvailabilityStart
+		if !in.Window.To.IsZero() {
+			origin = availabilityStart(in, spans)
+		}
+		period.Start = mpd.Ptr(mpd.Duration(timing.InstantOfSegment(span.Grid, span.start).Sub(origin)))
 
 		for _, group := range adaptationSets(span.Inits) {
 			set, err := renderAdaptationSet(in, span, group, buildTemplate)
@@ -310,19 +389,17 @@ func timeShiftBufferDepth(in api.ManifestInput, spans []periodSpan, now time.Tim
 	if in.Window.From.IsZero() {
 		return quantum
 	}
-	upper := now
-	if !in.Window.To.IsZero() {
-		upper = in.Window.To
-	}
-
+	// The view instant and not To is the top of it: a programme still airing is
+	// seekable back to From (decision, user 2026-10-30, #1502), and a closed
+	// one is static and states no depth at all.
 	first := timelineWindow(in, oldest, now).First
 	if floor, claimed := worstRetainedFrom(in, oldest); claimed && floor > first {
 		first = floor
 	}
 	if first <= timing.SegmentAt(oldest.Grid, in.Window.From) {
-		return max(upper.Sub(in.Window.From), quantum)
+		return max(now.Sub(in.Window.From), quantum)
 	}
-	return max(upper.Sub(timing.InstantOfSegment(oldest.Grid, first)).Truncate(quantum), quantum)
+	return max(now.Sub(timing.InstantOfSegment(oldest.Grid, first)).Truncate(quantum), quantum)
 }
 
 // heldFrom is the index of the oldest Period its own namespace still holds

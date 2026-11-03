@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // These are #576. window is the one sizing field a running channel takes live, so a
@@ -165,6 +166,52 @@ func TestAReloadThatAddsASegdirToARAMOnlyNodeStillWarnsAboutRAM(t *testing.T) {
 			}
 			if quota := quotaWarnings(node.log.String()); len(quota) != 0 {
 				t.Errorf("the node judged a spill tier it never opened:\n%s", strings.Join(quota, ""))
+			}
+		})
+	}
+}
+
+// unsetWindowDocument is a RAM-only node whose channel a leaves its window unset,
+// and addsASegdir is the edit that gives that node a segdir it will not open
+// until it restarts.
+const unsetWindowDocument = reapplyDocument + `
+channels: a: inputs: hi: {
+	address: {transport: "udp", host: "239.0.0.1", port: 5000}
+	tracks: [{name: "v1", kind: "video", bandwidth: 20_000_000, pid: 256}]
+}
+`
+const addsASegdir = `node: {segdir: "/var/lib/fluxpackr/segments", segdirQuota: "4GiB"}` + "\n"
+
+// The dry run of that edit reads the chain serve's start load built, and so
+// defaults a's window from the tier the node opened: it names no RAM warning
+// for a 4h ring the reload would not grow (#1531).
+func TestTheDryRunOfAddingASegdirToARAMOnlyNodeKeepsTheDefaultedWindow(t *testing.T) {
+	node := newReapplyNode(t, reapplyRig{document: unsetWindowDocument})
+	answered := httptest.NewRecorder()
+	node.control.ServeHTTP(answered, node.request(t, http.MethodPost, "/api/config/validate",
+		unsetWindowDocument+addsASegdir))
+	if answered.Code != http.StatusOK {
+		t.Fatalf("the dry run = %d, want %d: %s", answered.Code, http.StatusOK, answered.Body)
+	}
+	if strings.Contains(answered.Body.String(), "fit in RAM") {
+		t.Errorf("the dry run warned about RAM for a 60 s window:\n%s", answered.Body)
+	}
+}
+
+// The same reload with a's window unset (#1523, the user's 2026-11-02 decision):
+// an unset window is 4h on a node running with a disk tier, and the tier that
+// decides is the one this node opened, so the generation keeps "60s" and the
+// RAM-only ring does not grow to 4h before the restart that opens the segdir.
+func TestAReloadThatAddsASegdirToARAMOnlyNodeKeepsItsDefaultedWindow(t *testing.T) {
+	for _, arrival := range generationArrivals {
+		t.Run(arrival, func(t *testing.T) {
+			node := reloadWindowWarnNode(t, arrival, unsetWindowDocument, unsetWindowDocument+addsASegdir)
+			next, _ := node.configs.Current()
+			if got := time.Duration(next.Channels["a"].Window); got != time.Minute {
+				t.Errorf("window = %s, want 1m0s: the node opened no disk tier, and a reload does not open one", got)
+			}
+			if warnings := ramWarnings(node.log.String()); len(warnings) != 0 {
+				t.Errorf("a 60 s window warned about RAM:\n%s", strings.Join(warnings, ""))
 			}
 		})
 	}

@@ -1,6 +1,7 @@
 package dash
 
 import (
+	"maps"
 	"slices"
 	"time"
 
@@ -108,6 +109,9 @@ func periods(in api.ManifestInput, lock api.TimingLock, now time.Time) []periodS
 	if len(spans) > len(listed) {
 		spans = boundIntervals(in, spans)
 	}
+	if !in.Window.To.IsZero() {
+		spans = programmePeriods(in, spans)
+	}
 	if len(spans) > 0 {
 		held := heldFrom(in, spans)
 		for i := range spans[:held+1] {
@@ -185,6 +189,35 @@ func intervalPeriods(in api.ManifestInput, first periodSpan, now time.Time) []pe
 		before = start
 	}
 	return spans
+}
+
+// programmePeriods is a programme's Periods (Window.To set): a Period with no
+// position starting below To is not the programme's (the cut internal/output's
+// programmeInits makes), and every Period starts no
+// earlier than From's position, so the first one starts at From and the
+// document rebases to it (availabilityStart). A start raised to From is not a
+// takeover in this document. The filter is here and not in timing.Listed,
+// which internal/output reads retention floors by (lead decision 2026-11-02).
+//
+// in.Inits is the programme's ladder, the renditions every Configuration
+// overlapping [From, To) carries (decision, user 2026-11-02, #1503). The Period
+// in force describes it already; a retired Period renders its own row's inits,
+// so it is narrowed to the same tracks here.
+func programmePeriods(in api.ManifestInput, spans []periodSpan) []periodSpan {
+	spans = slices.DeleteFunc(spans, func(s periodSpan) bool {
+		return s.start >= positionPast(s.Grid, in.Window.To)
+	})
+	for i, span := range spans {
+		if from := timing.SegmentAt(span.Grid, in.Window.From); span.start < from {
+			spans[i].start, spans[i].takeover = from, false
+		}
+		spans[i].Inits = maps.Clone(span.Inits)
+		maps.DeleteFunc(spans[i].Inits, func(track api.TrackID, _ api.InitRef) bool {
+			_, carried := in.Inits[track]
+			return !carried
+		})
+	}
+	return slices.DeleteFunc(spans, func(s periodSpan) bool { return len(s.Inits) == 0 })
 }
 
 // boundIntervals bounds every Period by the start of the one after it, by the

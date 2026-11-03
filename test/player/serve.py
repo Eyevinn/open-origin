@@ -77,8 +77,9 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
         super().end_headers()
 
-    def proxy(self):
-        url = self.server.origin + self.path
+    def proxy(self, origin=None):
+        # origin is the listener to fetch from; the player's own is the server's.
+        url = (origin if origin is not None else self.server.origin) + self.path
         request = urllib.request.Request(url, method="GET")
         # Range matters for a byte-range playlist and costs nothing otherwise.
         for header in ("range", "accept", "accept-encoding", "user-agent"):

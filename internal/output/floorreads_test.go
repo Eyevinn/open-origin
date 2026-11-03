@@ -90,7 +90,7 @@ func TestTheOriginReadsAFloorForEveryConfigurationTheDocumentLists(t *testing.T)
 	segments := newCountingStore(map[api.ConfigID]map[api.TrackID]int64{1: {"v720": firstSegment + 5}})
 	view := originEpoch.Add(100 * time.Second)
 	log := configurationLog([]api.ConfigID{1, 2, 3}, map[api.ConfigID]bool{2: true})
-	in, err := originOver(t, segments, log, view, time.Minute).manifestInput("ch-a", api.ProtocolDASH, "", view.UnixMilli())
+	in, err := originOver(t, segments, log, view, time.Minute).manifestInput("ch-a", api.ProtocolDASH, "", view.UnixMilli(), api.Window{})
 	if err != nil {
 		t.Fatalf("manifestInput: %v", err)
 	}
@@ -128,7 +128,7 @@ func TestAnUndeclaredChannelReadsNoFloor(t *testing.T) {
 	}
 	view := originEpoch.Add(40 * 30 * time.Second)
 	origin := originOver(t, segments, configurationLog(ids, nil), view, 0)
-	if _, err := origin.manifestInput("ch-a", api.ProtocolDASH, "", view.UnixMilli()); !errors.Is(err, errNotDeclared) {
+	if _, err := origin.manifestInput("ch-a", api.ProtocolDASH, "", view.UnixMilli(), api.Window{}); !errors.Is(err, errNotDeclared) {
 		t.Fatalf("an undeclared channel's manifest input = %v, want %v", err, errNotDeclared)
 	}
 	if len(segments.reads) != 0 {
@@ -147,7 +147,7 @@ func TestAManifestReadsFloorsForWhatItListsOnly(t *testing.T) {
 	}
 	view := originEpoch.Add(40 * 30 * time.Second)
 	origin := originOver(t, segments, configurationLog(ids, nil), view, time.Minute)
-	if _, err := origin.manifestInput("ch-a", api.ProtocolDASH, "", view.UnixMilli()); err != nil {
+	if _, err := origin.manifestInput("ch-a", api.ProtocolDASH, "", view.UnixMilli(), api.Window{}); err != nil {
 		t.Fatalf("manifestInput: %v", err)
 	}
 	if total := len(segments.reads); total > 3 {

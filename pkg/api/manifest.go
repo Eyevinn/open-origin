@@ -45,7 +45,9 @@ var ErrNothingListed = errors.New("api: nothing is complete yet that this manife
 // trim-to-programme sets them to a ProgrammeEntry's span; and reset-to-zero adds
 // RebaseToZero, which a renderer implements as presentationTimeOffset or an edit
 // list. All four are manifest operations over one stored byte set — none of them
-// rewrites media, which is what makes common-copy retrieval possible (ARC-5).
+// rewrites media, which is what makes common-copy retrieval possible (ARC-5),
+// with one exception: a programme path serves its last position cut at the
+// programme's end (ADR-0016).
 //
 // Stability: frozen
 //
@@ -67,6 +69,12 @@ type Window struct {
 	// RebaseToZero renders presentation times relative to From rather than to
 	// the grid's availability start — the reset-to-zero of ARC-4, expressed as
 	// presentationTimeOffset or an edit list by the renderer that needs it.
+	//
+	// A DASH document whose To is set is rebased to zero whatever this says
+	// (decision, user 2026-11-02, #1502): once To has passed it turns static at
+	// the same URL, a static MPD's timeline runs from zero, and the start-over
+	// document it replaces must already state the same Periods. HLS, which
+	// carries no presentation offset, ignores it (#1501).
 	RebaseToZero bool
 }
 

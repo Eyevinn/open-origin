@@ -1,0 +1,632 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fluxpackr viewer</title>
+<style>
+  :root { --bg: #0f1012; --panel: #1a1b1f; --line: #2a2c31; --text: #e8e8ea; --muted: #8b8d94;
+          --live: #e5484d; --startover: #f5a524; --recorded: #4c8dff; --name: 160px; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 0; background: var(--bg); color: var(--text); }
+  button, select { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line);
+                   border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  button:hover, select:hover { border-color: var(--muted); }
+  select { font-size: 12px; color: var(--muted); }
+  header { display: flex; gap: 12px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+  .brand { font-weight: 600; flex: 1; }
+  #status { color: var(--live); min-height: 1.2em; padding: 4px 16px 0; }
+  h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0; padding: 12px 16px 4px; }
+
+  /* The guide: one row per channel, time across, a now line. */
+  #guide-bar { display: flex; gap: 8px; align-items: center; padding: 8px 16px; color: var(--muted); }
+  #guide-scroll { overflow-x: auto; margin: 0 16px 16px; border: 1px solid var(--line); border-radius: 6px; }
+  #grid { position: relative; }
+  .row { display: flex; border-bottom: 1px solid var(--line); }
+  .row:last-of-type { border-bottom: 0; }
+  .name { position: sticky; left: 0; z-index: 2; width: var(--name); flex: none; padding: 8px 12px;
+          background: var(--bg); border-right: 1px solid var(--line); }
+  .name small { display: block; color: var(--startover); font-size: 11px; }
+  .lane { position: relative; height: 56px; flex: none; }
+  .ticks .lane { height: 24px; }
+  .ticks .name { padding: 0; }
+  .tick { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--line); padding: 3px 4px;
+          font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .block { position: absolute; top: 6px; bottom: 6px; padding: 4px 6px; border: 1px solid var(--line);
+           border-radius: 4px; background: var(--panel); overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+           text-align: left; font-size: 12px; }
+  .block small { display: block; color: var(--muted); font-size: 11px; }
+  .block.airing { border-color: var(--live); box-shadow: inset 3px 0 var(--live); }
+  .block.recorded:hover, .block.airing:hover { border-color: var(--text); }
+  .block.gone { cursor: default; color: var(--muted);
+                background: repeating-linear-gradient(45deg, var(--panel) 0 6px, var(--bg) 6px 12px); }
+  .block.next { cursor: default; color: var(--muted); background: transparent; border-style: dashed; }
+  .nowline { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--live); z-index: 1; pointer-events: none; }
+
+  /* The watch page: the player and its bar, the channel's programmes beside it, the debug tab under it. */
+  #watch { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); }
+  #stage { padding: 16px; }
+  #back { margin-bottom: 12px; }
+  #tabs { display: none; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 4px 12px 10px; }
+  .tab { white-space: nowrap; }
+  .tab.on { border-color: var(--text); }
+  .tab .now { color: var(--muted); }
+  .tab .state { color: var(--startover); font-size: 11px; }
+  video { width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 6px; display: block; }
+  #bar { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+  .badge { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 4px; color: #111; }
+  .badge.live { background: var(--live); }
+  .badge.startover { background: var(--startover); }
+  .badge.recorded { background: var(--recorded); }
+  #title { font-size: 16px; font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #span-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 12px; color: var(--muted);
+              font-variant-numeric: tabular-nums; }
+  #span-row { position: relative; }
+  #track { flex: 1; height: 16px; padding: 6px 0; background: var(--line) content-box; border-radius: 2px; overflow: hidden;
+           cursor: pointer; touch-action: none; }
+  #fill { display: block; height: 100%; width: 0; background: var(--live); }
+  #fill.startover { background: var(--startover); }
+  #fill.recorded { background: var(--recorded); }
+  #note { color: var(--muted); margin-top: 6px; min-height: 1.4em; }
+  /* The scrub preview: the image track's tile and the instant, above the pointer on the bar. */
+  #scrub { position: absolute; bottom: 18px; transform: translateX(-50%); z-index: 3; pointer-events: none; padding: 3px;
+           background: var(--panel); border: 1px solid var(--line); border-radius: 4px; text-align: center; color: var(--text); }
+  #scrub-tile { display: block; width: 160px; background: #000 no-repeat; border-radius: 2px; margin-bottom: 2px; }
+  aside { border-left: 1px solid var(--line); }
+  ul { list-style: none; margin: 0; padding: 0; }
+  #programmes li { padding: 8px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 8px; align-items: center; }
+  #programmes li.group { color: var(--muted); font-size: 12px; padding: 14px 16px 4px; border-bottom: 0; }
+  #programmes li.on { background: var(--panel); box-shadow: inset 3px 0 var(--live); }
+  #programmes li.on.startover { box-shadow: inset 3px 0 var(--startover); }
+  #programmes li.on.recorded { box-shadow: inset 3px 0 var(--recorded); }
+  #programmes li.off { opacity: 0.4; }
+  .when { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 96px; }
+  .title { flex: 1; min-width: 0; }
+  .why { font-size: 12px; color: var(--muted); }
+
+  /* The debug tab, collapsed until clicked. */
+  #debug { margin-top: 16px; border: 1px solid var(--line); border-radius: 6px; }
+  #debug summary { cursor: pointer; padding: 8px 12px; color: var(--muted); }
+  #debug-tabs { display: flex; gap: 6px; padding: 0 12px 8px; align-items: center; }
+  #debug-tabs .on { border-color: var(--text); }
+  #debug-tabs .push { flex: 1; }
+  .pane { padding: 0 12px 12px; font: 12px/1.5 ui-monospace, monospace; max-height: 320px; overflow: auto; }
+  .pane .warn { color: var(--startover); }
+  .pane .error { color: var(--live); }
+  .pane dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 16px; margin: 0; }
+  .pane dt { color: var(--muted); }
+  .pane dd { margin: 0; }
+  .pane pre { margin: 8px 0 0; white-space: pre-wrap; }
+
+  /* A phone: the watch page only, with the channel tabs under the player and the debug tab at its foot. */
+  @media (max-width: 700px) {
+    header { padding: 6px 12px; }
+    #watch { display: flex; flex-direction: column; }
+    #stage { display: contents; }
+    #back { display: none; }
+    video { border-radius: 0; order: 1; }
+    #bar, #span-row, #note { padding: 0 12px; }
+    #bar { order: 2; } #span-row { order: 3; } #note { order: 4; }
+    #tabs { display: flex; order: 5; }
+    aside { order: 6; border-left: 0; border-top: 1px solid var(--line); }
+    #debug { order: 7; margin: 12px; }
+    #programmes li { padding: 8px 12px; }
+    .when { min-width: 84px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <span class="brand">fluxpackr</span>
+  <select id="engine" aria-label="Player">
+    <option value="hlsjs">HLS · hls.js</option>
+    <option value="native">HLS · Safari</option>
+    <option value="dash">DASH · dash.js</option>
+  </select>
+</header>
+<div id="status"></div>
+<main id="guide" hidden>
+  <div id="guide-bar"><span id="guide-note"></span><button id="now" hidden>Now</button></div>
+  <div id="guide-scroll"><div id="grid"></div></div>
+</main>
+<main id="watch" hidden>
+  <section id="stage">
+    <button id="back">← Guide</button>
+    <video id="video" controls playsinline></video>
+    <div id="bar">
+      <span id="badge" class="badge"></span>
+      <span id="title"></span>
+      <button id="action" hidden></button>
+    </div>
+    <div id="span-row"><span id="span"></span><span id="track"><i id="fill"></i></span>
+      <div id="scrub" hidden><i id="scrub-tile"></i><span id="scrub-time"></span></div></div>
+    <div id="note"></div>
+    <nav id="tabs" aria-label="Channels"></nav>
+    <details id="debug">
+      <summary>Debug</summary>
+      <div id="debug-tabs">
+        <button data-pane="events" class="on">Events</button>
+        <button data-pane="stats">Stats</button>
+        <button data-pane="node">Node</button>
+        <span class="push"></span>
+        <select id="filter" aria-label="Filter events">
+          <option value="info">all</option>
+          <option value="warn">warn</option>
+          <option value="error">error</option>
+        </select>
+        <button id="copy">Copy JSON</button>
+      </div>
+      <div class="pane" id="events"></div>
+      <div class="pane" id="stats" hidden></div>
+      <div class="pane" id="node" hidden></div>
+    </details>
+  </section>
+  <aside><h2 id="more"></h2><ul id="programmes"></ul></aside>
+</main>
+<script src="/vendor/hls.js/dist/hls.min.js"></script>
+<script src="/vendor/dashjs/dist/modern/umd/dash.all.min.js"></script>
+<script type="module">
+import { attach, block, bufferAhead, clock, documentURL, due, GROUPS, hashFor, hhmm, hhmmss, imageStream, mode, nowBar,
+  programme, RETRY_MS, route, rowButtons, scrollTo, scrub, sheets, stateNote, tileAt, ticks, timeline, TITLE_MIN } from './viewer.mjs';
+
+const $ = (id) => document.getElementById(id);
+const video = $('video');
+const engineSelect = $('engine');
+const mpd = new URLSearchParams(location.search).get('mpd') === 'manifest' ? 'manifest' : 'timeline';
+const phone = matchMedia('(max-width: 700px)');
+const NAME = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--name'));
+let channels = []; // /api/streams channels[]
+let lists = {}; // each channel's programme list, by id
+let playing = null; // {mode, row} the watch page plays, row absent for live
+let playingAt = ''; // the address playing started from
+let engineStats = () => ({});
+let engineOrigin = () => NaN; // the instant the playing document's currentTime 0 stands for
+let reload = 0, nowTimer = 0, guideScrolled = false;
+let pageMuted = false; // the page muted the player itself, after a refused autoplay
+let barRow = null; // the programme the bar under the player spans
+let seekAt = 0; // the instant a release on live's bar starts the airing programme over from
+let loads = 0; // the documents play has loaded: a canplay seek is for the load that armed it
+let pressed = false; // a primary-button press began on the bar
+let thumbs = { channel: '', list: [] }; // the channel's image track, read at each hover
+let stop = () => {};
+const events = [];
+const LEVELS = ['info', 'warn', 'error'];
+
+if (!video.canPlayType('application/vnd.apple.mpegurl')) {
+  engineSelect.querySelector('[value=native]').disabled = true;
+}
+
+function status(text) { $('status').textContent = text; }
+
+function el(tag, cls = '', text = '') {
+  const node = document.createElement(tag);
+  node.className = cls;
+  node.textContent = text;
+  return node;
+}
+
+// go opens an address; the same address again plays it again.
+function go(hash) {
+  if (location.hash === hash) { playingAt = ''; render(); } else location.hash = hash;
+}
+
+// log is one line of the debug tab's Events: the player library's or the video element's.
+function log(source, level, name, detail = '') {
+  events.push({ at: new Date().toISOString(), source, level, name, detail });
+  if (!$('events').hidden && $('debug').open) renderEvents();
+}
+
+for (const name of ['loadstart', 'loadedmetadata', 'canplay', 'play', 'playing', 'pause', 'waiting', 'stalled',
+  'seeking', 'seeked', 'ended', 'error', 'emptied', 'volumechange', 'ratechange']) {
+  video.addEventListener(name, () => {
+    const level = name === 'error' ? 'error' : name === 'waiting' || name === 'stalled' ? 'warn' : 'info';
+    const detail = name === 'error' && video.error ? `${video.error.code} ${video.error.message}`
+      : name === 'volumechange' ? (video.muted ? 'muted' : `volume ${video.volume}`)
+      : name === 'ratechange' ? `rate ${video.playbackRate}` : '';
+    log('video', level, name, detail);
+  });
+}
+
+// autoplay tries with sound; a browser that refuses it (a link opened with no
+// click behind it) gets the same play muted (user, 2026-11-02). Sound comes
+// back on a later play only where the page muted it, never the viewer: play
+// unmutes before each document. dash.js plays the element itself and calls
+// refused for the muted retry (attach, #1580).
+function autoplay() {
+  video.play().catch((e) => {
+    if (e.name !== 'NotAllowedError') return;
+    refused();
+    video.play().catch(() => {});
+  });
+}
+
+function refused() {
+  log('page', 'warn', 'autoplay', 'refused with sound; playing muted');
+  video.muted = true;
+  pageMuted = true;
+}
+
+// play loads one document into the chosen engine; stop tears the last one down.
+// what is {mode, row}, which the bar under the player and the list show.
+function play(choice, what) {
+  stop();
+  status('');
+  playing = what;
+  engineStats = () => ({});
+  engineOrigin = () => NaN;
+  loads++;
+  if (pageMuted) video.muted = false;
+  const engine = engineSelect.value;
+  log('page', 'info', 'load', `${engine} ${choice.url}${choice.start === undefined ? '' : ` from ${choice.start}`}`);
+  const attached = attach(engine, choice, what.mode, { Hls: window.Hls, dashjs: window.dashjs, video, log, status, refused });
+  if (!attached) return;
+  engineStats = attached.stats;
+  engineOrigin = attached.origin;
+  stop = attached.stop;
+  if (!attached.plays) autoplay();
+}
+
+// startWatching plays what the address names: the channel live, or one programme.
+function startWatching(r) {
+  playingAt = location.hash;
+  const rows = lists[r.channel] || [];
+  if (!r.from) return play({ url: documentURL(r.channel, engineSelect.value, '', mpd) }, { mode: 'live' });
+  const row = rows.find((x) => x.from === r.from);
+  const offer = row && programme(r.channel, engineSelect.value, row, mpd);
+  const at = seekAt;
+  seekAt = 0;
+  if (!offer) {
+    stop();
+    stop = () => {};
+    playing = null;
+    return status(`${r.channel} lists no playable programme from ${r.from}`);
+  }
+  const what = { mode: mode(row), row };
+  play(offer, what);
+  // A release on live's bar: the programme from its start, then the instant it
+  // named, once the engine has read where the document's 0 is. The load, not
+  // playing, says it is still this one: a refresh before canplay replaces playing
+  // with the same row fresh (review-1585-r2 N1).
+  if (at) {
+    const load = loads;
+    video.addEventListener('canplay', () => {
+      if (loads === load && Number.isFinite(engineOrigin())) video.currentTime = (at - engineOrigin()) / 1000;
+    }, { once: true });
+  }
+}
+
+function renderBar() {
+  const r = route(location.hash);
+  $('bar').hidden = $('span-row').hidden = !playing;
+  if (!playing || !r) return;
+  const bar = nowBar(playing, lists[r.channel] || [], Date.now(), video.currentTime || 0, engineOrigin());
+  barRow = bar.row;
+  $('badge').textContent = bar.badge;
+  $('badge').className = `badge ${bar.mode}`;
+  $('title').textContent = bar.title || r.channel;
+  $('span').textContent = bar.span;
+  $('fill').className = bar.mode;
+  $('fill').style.width = `${bar.progress * 100}%`;
+  $('note').textContent = bar.note;
+  const action = $('action');
+  action.hidden = !bar.action;
+  action.onclick = null;
+  if (bar.action) {
+    action.textContent = bar.action.label;
+    action.onclick = () => go(bar.action.row ? hashFor(r.channel, bar.action.row.from) : hashFor(r.channel));
+  }
+}
+
+function isPlaying(row) {
+  if (!playing) return false;
+  return playing.row ? playing.row.from === row.from : row.state === 'airing';
+}
+
+// renderList lists the channel's programmes under Earlier, On now and Up next.
+// The airing row offers Live beside its own offer; a row with no offer is
+// greyed out, and a recorded one says it has left the window.
+function renderList(ch) {
+  const list = $('programmes'), rows = lists[ch];
+  $('more').textContent = `More from ${ch}`;
+  list.textContent = '';
+  if (!rows) return;
+  if (!rows.length) list.append(el('li', 'off', 'No programmes in this channel\'s window'));
+  let group = '';
+  for (const row of rows) {
+    if (GROUPS[row.state] && GROUPS[row.state] !== group) {
+      group = GROUPS[row.state];
+      list.append(el('li', 'group', group));
+    }
+    const li = el('li');
+    li.append(el('span', 'when', `${hhmm(row.from)}–${hhmm(row.to)}`), el('span', 'title', row.title));
+    const buttons = rowButtons(ch, engineSelect.value, row, mpd);
+    for (const b of buttons) {
+      const button = el('button', '', b.label);
+      button.onclick = () => go(b.hash);
+      li.append(button);
+    }
+    if (!buttons.length) {
+      li.className = 'off';
+      if (row.state === 'recorded') li.append(el('span', 'why', 'Gone'));
+    }
+    if (isPlaying(row)) li.classList.add('on', playing.mode);
+    list.append(li);
+  }
+}
+
+// renderTabs is the phone's channel tabs, each with its now title.
+function renderTabs(current) {
+  const nav = $('tabs');
+  nav.textContent = '';
+  for (const ch of channels) {
+    const tab = el('button', ch.id === current ? 'tab on' : 'tab');
+    tab.append(el('b', '', ch.id));
+    const now = ch.programme && ch.programme.now;
+    if (now && now.title) tab.append(el('span', 'now', ` · ${now.title}`));
+    if (stateNote(ch)) tab.append(el('span', 'state', ` ${stateNote(ch)}`));
+    tab.onclick = () => go(hashFor(ch.id));
+    nav.append(tab);
+  }
+}
+
+// The debug tab: Events, Stats, Node.
+function renderEvents() {
+  const pane = $('events');
+  pane.textContent = '';
+  for (const e of shownEvents()) {
+    pane.append(el('div', e.level, `${e.at.slice(11, 23)} ${e.source} ${e.name} ${e.detail}`));
+  }
+  pane.scrollTop = pane.scrollHeight;
+}
+
+function shownEvents() {
+  const min = LEVELS.indexOf($('filter').value);
+  return events.filter((e) => LEVELS.indexOf(e.level) >= min);
+}
+
+function renderStats() {
+  const s = engineStats(), q = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : null;
+  const secs = (x) => (Number.isFinite(x) ? `${x.toFixed(1)} s` : '—');
+  const rows = [
+    ['position', secs(video.currentTime)],
+    ['buffer ahead', secs(bufferAhead(video.buffered, video.currentTime))],
+    ['behind live edge', playing && playing.mode !== 'recorded' ? secs(s.behind) : '—'],
+    ['rendition', s.rendition || '—'],
+    ['bitrate', s.bitrate ? `${Math.round(s.bitrate / 1000)} kbit/s` : '—'],
+    ['dropped frames', q ? `${q.droppedVideoFrames} of ${q.totalVideoFrames}` : '—'],
+  ];
+  const dl = el('dl');
+  for (const [k, v] of rows) dl.append(el('dt', '', k), el('dd', '', v));
+  $('stats').replaceChildren(dl);
+}
+
+function renderNode(ch) {
+  const c = channels.find((x) => x.id === ch);
+  const entry = (p) => (p ? `${p.title || '—'} · ${p.start ? hhmm(p.start) : '—'} · ${p.duration_ms ? clock(p.duration_ms / 1000) : '—'}` : '—');
+  const dl = el('dl');
+  const prog = c && c.programme;
+  for (const [k, v] of [['state', c ? c.state : '—'], ['now', entry(prog && prog.now)], ['next', entry(prog && prog.next)]]) {
+    dl.append(el('dt', '', k), el('dd', '', v));
+  }
+  $('node').replaceChildren(dl, el('pre', '', JSON.stringify(lists[ch] || null, null, 2)));
+}
+
+function renderDebug(ch) {
+  if (!$('debug').open) return;
+  if (!$('events').hidden) renderEvents();
+  if (!$('stats').hidden) renderStats();
+  if (!$('node').hidden) renderNode(ch);
+}
+
+for (const b of $('debug-tabs').querySelectorAll('[data-pane]')) {
+  b.onclick = () => {
+    for (const other of $('debug-tabs').querySelectorAll('[data-pane]')) {
+      other.classList.toggle('on', other === b);
+      $(other.dataset.pane).hidden = other !== b;
+    }
+    $('filter').hidden = $('copy').hidden = b.dataset.pane !== 'events';
+    const r = route(location.hash);
+    if (r) renderDebug(r.channel);
+  };
+}
+$('filter').onchange = renderEvents;
+// Copy JSON: navigator.clipboard is there only in a secure context (https or
+// localhost); a page served over plain http to a LAN host copies the old way.
+$('copy').onclick = () => {
+  const text = JSON.stringify(shownEvents(), null, 2);
+  if (navigator.clipboard) return navigator.clipboard.writeText(text);
+  const area = el('textarea');
+  area.value = text;
+  document.body.append(area);
+  area.select();
+  document.execCommand('copy');
+  area.remove();
+};
+$('debug').ontoggle = () => { const r = route(location.hash); if (r) renderDebug(r.channel); };
+
+// why is what hovering a block that cannot be clicked says.
+const WHY = { gone: 'its start has left the window', next: 'not on yet' };
+
+// renderGuide draws the TV guide: a row per channel, time across, a now line.
+function renderGuide() {
+  const scroll = $('guide-scroll'), grid = $('grid');
+  const now = Date.now(), view = scroll.clientWidth - NAME;
+  const t = timeline(channels.map((c) => lists[c.id] || []), now, view);
+  const kept = scroll.scrollLeft; // a reload keeps where the viewer scrolled to
+  clearInterval(nowTimer);
+  grid.textContent = '';
+  $('now').hidden = !(t && t.scrolls);
+  $('guide-note').textContent = t ? '' : 'No channel lists a programme';
+  if (!t) return;
+  const x = (at) => (at - t.start) * t.perMs;
+  grid.style.width = `${NAME + t.width}px`;
+  const head = el('div', 'row ticks'), lane = el('div', 'lane');
+  lane.style.width = `${t.width}px`;
+  for (const at of ticks(t)) {
+    const tick = el('span', 'tick', hhmm(at));
+    tick.style.left = `${x(at)}px`;
+    lane.append(tick);
+  }
+  head.append(el('div', 'name'), lane);
+  grid.append(head);
+  for (const c of channels) {
+    const row = el('div', 'row'), name = el('div', 'name'), lane = el('div', 'lane');
+    name.append(el('b', '', c.id));
+    if (stateNote(c)) name.append(el('small', '', stateNote(c)));
+    lane.style.width = `${t.width}px`;
+    for (const p of lists[c.id] || []) {
+      const b = block(c.id, p), w = x(Date.parse(p.to)) - x(Date.parse(p.from));
+      const node = el(b.hash ? 'button' : 'div', `block ${b.kind}`);
+      node.style.left = `${x(Date.parse(p.from))}px`;
+      node.style.width = `${w}px`;
+      const span = `${hhmm(p.from)}–${hhmm(p.to)}`;
+      node.title = [p.title, span, WHY[b.kind]].filter(Boolean).join(' · ');
+      if (w >= TITLE_MIN) node.append(p.title, el('small', '', span));
+      if (b.hash) node.onclick = () => go(b.hash);
+      lane.append(node);
+    }
+    row.append(name, lane);
+    grid.append(row);
+  }
+  const line = el('div', 'nowline');
+  const place = () => { line.style.left = `${NAME + x(Date.now())}px`; };
+  place();
+  grid.append(line);
+  // The now line moves a pixel at a time: one pixel is 1 / perMs of the clock.
+  nowTimer = setInterval(place, 1 / t.perMs);
+  $('now').onclick = () => { scroll.scrollLeft = scrollTo(t, Date.now(), view); };
+  if (t.scrolls && !guideScrolled) { scroll.scrollLeft = scrollTo(t, now, view); guideScrolled = true; } else scroll.scrollLeft = kept;
+}
+
+// render shows what the address names: the guide, or a channel's watch page.
+// A phone has no guide and opens on the first channel live.
+function render() {
+  let r = route(location.hash);
+  if (!r && phone.matches && channels.length) {
+    history.replaceState(null, '', hashFor(channels[0].id));
+    r = route(location.hash);
+  }
+  $('guide').hidden = !!r;
+  $('watch').hidden = !r;
+  if (!r) {
+    stop();
+    stop = () => {};
+    playing = null;
+    playingAt = '';
+    return renderGuide();
+  }
+  clearInterval(nowTimer);
+  guideScrolled = false;
+  if (!channels.some((c) => c.id === r.channel)) status(`no channel ${r.channel} on this node`);
+  else if (playingAt !== location.hash) startWatching(r);
+  else if (playing && playing.row) {
+    // The programme playing turns from airing to recorded with the schedule.
+    const fresh = (lists[r.channel] || []).find((x) => x.from === playing.row.from);
+    if (fresh) playing = { mode: mode(fresh), row: fresh };
+  }
+  renderTabs(r.channel);
+  renderList(r.channel);
+  renderBar();
+  renderDebug(r.channel);
+}
+
+// Scrubbing the bar under the player: hovering or dragging it shows the image
+// track's tile at the instant under the pointer, and a release plays from there:
+// a programme is seeked, and live starts the airing programme over from there.
+async function loadThumbs(ch) {
+  const url = documentURL(ch, 'hlsjs');
+  try {
+    const stream = imageStream(await (await fetch(url, { cache: 'no-store' })).text(), url);
+    thumbs = { channel: ch, list: stream ? sheets(await (await fetch(stream, { cache: 'no-store' })).text(), stream) : [] };
+  } catch { thumbs = { channel: ch, list: [] }; }
+}
+
+function scrubbing(e) {
+  const r = route(location.hash), track = $('track').getBoundingClientRect();
+  if (!r || !barRow) return null;
+  const s = scrub(barRow, (e.clientX - track.left) / track.width, Date.now(), engineOrigin());
+  const tile = thumbs.channel === r.channel ? tileAt(thumbs.list, s.at) : null;
+  const pop = $('scrub'), img = $('scrub-tile'), row = $('span-row').getBoundingClientRect();
+  pop.hidden = false;
+  pop.style.left = `${Math.min(Math.max(e.clientX - row.left, 84), row.width - 84)}px`;
+  $('scrub-time').textContent = hhmmss(s.at);
+  img.hidden = !tile;
+  if (tile) {
+    const k = img.clientWidth / tile.w;
+    img.style.height = `${tile.h * k}px`;
+    img.style.backgroundImage = `url("${tile.url}")`;
+    img.style.backgroundSize = `${tile.cols * tile.w * k}px ${tile.rows * tile.h * k}px`;
+    img.style.backgroundPosition = `${-tile.x * k}px ${-tile.y * k}px`;
+  }
+  return { r, row: barRow, s };
+}
+
+$('track').onpointerenter = () => { const r = route(location.hash); if (r) loadThumbs(r.channel); };
+$('track').onpointermove = scrubbing;
+$('track').onpointerdown = (e) => {
+  if (e.button !== 0) return;
+  pressed = true;
+  $('track').setPointerCapture(e.pointerId);
+  scrubbing(e);
+};
+$('track').onpointerleave = () => { $('scrub').hidden = true; };
+$('track').onpointercancel = () => { pressed = false; $('scrub').hidden = true; };
+$('track').onpointerup = (e) => {
+  const at = pressed && scrubbing(e);
+  pressed = false;
+  $('scrub').hidden = true;
+  if (!at || !playing) return;
+  if (playing.mode !== 'live') video.currentTime = at.s.offset;
+  else if (at.row.playable) { seekAt = at.s.at; go(hashFor(at.r.channel, at.row.from)); }
+};
+
+// loadProgrammes reads one channel's list.
+async function loadProgrammes(id) {
+  const r = await fetch(`/channels/${id}/programmes`, { cache: 'no-store' });
+  if (!r.ok) { status(`programmes ${id}: ${r.status}`); return []; }
+  return r.json();
+}
+
+// refresh reads the channel list and every channel's programmes, and is due
+// again when the earliest airing programme ends or, with none airing, the next
+// one starts. Only the one await below and the timers it arms call it, each
+// armed once the last has settled, so no two are ever in flight.
+async function refresh() {
+  clearTimeout(reload);
+  let got, rows;
+  try {
+    const r = await fetch('/api/streams', { cache: 'no-store' });
+    if (!r.ok) throw new Error(`/api/streams: ${r.status}`);
+    got = (await r.json()).channels || [];
+    rows = await Promise.all(got.map((c) => loadProgrammes(c.id)));
+  } catch (e) {
+    // A node restarting or out of reach: ask again, so the guide keeps turning.
+    status(e.message);
+    reload = setTimeout(refresh, RETRY_MS);
+    return;
+  }
+  channels = got;
+  lists = Object.fromEntries(got.map((c, i) => [c.id, rows[i]]));
+  render();
+  const wait = due(channels, lists, Date.now());
+  if (wait !== null) reload = setTimeout(refresh, wait);
+}
+
+video.addEventListener('timeupdate', () => {
+  renderBar();
+  if ($('debug').open && !$('stats').hidden) renderStats();
+});
+addEventListener('hashchange', () => { status(''); render(); });
+addEventListener('resize', () => { if (!route(location.hash)) renderGuide(); });
+phone.addEventListener('change', render);
+$('back').onclick = () => { location.hash = ''; };
+// A volume change while playing with sound is the viewer's: theirs to keep.
+video.addEventListener('volumechange', () => { if (!video.muted) pageMuted = false; });
+// A change of player on a watch page plays what it plays again, in the new one.
+engineSelect.onchange = () => { if (route(location.hash)) { playingAt = ''; render(); } };
+
+await refresh();
+</script>
+</body>
+</html>

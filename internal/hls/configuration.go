@@ -102,26 +102,66 @@ func configurations(in api.ManifestInput, lock api.TimingLock, now time.Time) []
 // and mediaRuns drops a Configuration that lists nothing; an MPD cannot do the
 // same, because a Period is an element with a @start that must not appear and
 // disappear. One rule, two documents, and the difference is which of them has to
-// keep an empty container.
-func listable(chain []timing.ConfigSpan, track api.TrackID) []timing.ConfigSpan {
+// keep an empty container. The d-change cut applies only when oneGrid is set.
+func listable(chain []timing.ConfigSpan, track api.TrackID, oneGrid bool) []timing.ConfigSpan {
 	first := 0
 	for i, span := range chain {
 		_, carried := span.Inits[track]
-		regridded := i+1 < len(chain) &&
+		regridded := oneGrid && i+1 < len(chain) &&
 			timing.SegmentDuration(span.Grid) != timing.SegmentDuration(chain[i+1].Grid)
 		if !carried || regridded {
 			first = i + 1
 		}
 	}
-	if first >= len(chain) {
-		// The Configuration in force carries the track by construction —
-		// soleTrack refused the request otherwise — so this is unreachable while
-		// the chain ends on it. If a caller ever hands this renderer a chain that
-		// does not, the honest answer is the live one alone rather than no
-		// document at all.
-		return chain[len(chain)-1:]
-	}
+	// No span left means no Configuration in the chain carries the track. A
+	// live chain ends on the one in force, which carries it by construction
+	// (soleTrack), but a programme's chain is cut at its To (overlapping), and
+	// a rendition added after To has no bytes in it to list: the answer is
+	// api.ErrNothingListed, never another Configuration's positions under an
+	// init it never had (review-1520-r2 B1).
 	return chain[first:]
+}
+
+// documentSpans is what a media playlist for track lists from: listable's
+// suffix for a live window, and for a programme the suffix of the
+// Configurations overlapping it that carry the track, every grid kept. An
+// EVENT playlist never drops its head, so #533's reason (a numbering that
+// moves as the older run leaves) does not reach it (decision, user
+// 2026-11-02, #1501).
+func documentSpans(in api.ManifestInput, chain []timing.ConfigSpan, track api.TrackID) []timing.ConfigSpan {
+	return listable(overlapping(in, chain), track, in.Window.To.IsZero())
+}
+
+// overlapping is the chain a programme's playlist judges listable over: for a
+// window with a To, the Configurations that take over at or after To are cut
+// from its end, so a segmentDuration change after a programme ended does not
+// take the programme with it (decision, user 2026-11-02, #1501). A live window
+// keeps the whole chain. The oldest Configuration stays even when it too takes
+// over after To: it then lists nothing, which is the answer.
+func overlapping(in api.ManifestInput, chain []timing.ConfigSpan) []timing.ConfigSpan {
+	if in.Window.To.IsZero() {
+		return chain
+	}
+	for len(chain) > 1 {
+		last := chain[len(chain)-1]
+		if last.Handover < positionPast(last.Grid, in.Window.To) {
+			break
+		}
+		chain = chain[:len(chain)-1]
+	}
+	return chain
+}
+
+// positionPast is the first position of grid that starts at or past to: a
+// programme's positions are the ones below it, so one whose To is off the grid
+// ends on the position holding To, listed and served trimmed at To (decision,
+// user, 2026-11-02, #1577).
+func positionPast(grid api.GridConfig, to time.Time) int64 {
+	end := timing.SegmentAt(grid, to)
+	if timing.InstantOfSegment(grid, end).Before(to) {
+		end++
+	}
+	return end
 }
 
 // anchoredAt is timing.AnchoredAt with this renderer's floor: a Configuration

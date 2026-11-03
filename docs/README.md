@@ -59,6 +59,7 @@ Each answers "what was decided, between which alternatives, and what does it com
 | [`adr/0013`](adr/0013-deployment-topology-node-roles.md) | Deployment topology: node roles, co-location boundary, channel sharding |
 | [`adr/0014`](adr/0014-av1-support.md) | AV1 support: `av01` packaging, inband sequence headers, hiav1 slate — *decided, and not built in M3* |
 | [`adr/0015`](adr/0015-pull-ingest.md) | Pull ingest: `hls-pull`, the outbound-request policy (`allowHosts`) and the `hls-program-date-time` anchor — *decided; the input and the first read are built (#1248), the per-segment PDT offset and its refusals are #1249's* |
+| [`adr/0016`](adr/0016-programme-last-position-trim.md) | A programme's last position is trimmed at delivery: the one exception to ARC-4's no media rewrite |
 
 ### Records — `internal/`
 
@@ -70,11 +71,12 @@ record written up to the close of Milestone 3. A reader picks a record there, no
 
 ### Tool and fixture READMEs — outside `docs/`
 
-Seven documents live beside the thing they document, under the rule in § 2.4.
+Eight documents live beside the thing they document, under the rule in § 2.4.
 
 | File | The question it answers |
 |---|---|
 | [`hack/player/README.md`](../hack/player/README.md) | How do I put a real browser player — hls.js, dash.js, Safari's own engine — against a running node? |
+| [`hack/viewer/README.md`](../hack/viewer/README.md) | How do I list a node's programmes and play one, live or from its start, in a browser? |
 | [`hack/tsfeed/README.md`](../hack/tsfeed/README.md) | How do I feed something other than one clean stream: damaged TS, a cut leg of a ladder? |
 | [`hack/macos/README.md`](../hack/macos/README.md) | How does the one lane no Linux runner can run — `mediastreamvalidator`, `hlsreport`, `safaridriver` — compose and report? |
 | [`hack/live/README.md`](../hack/live/README.md) | What do the committed live templates own, and what does the Go harness own? |

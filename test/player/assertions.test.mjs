@@ -48,6 +48,9 @@ import {
   judgeThumbnail,
   evaluateThumbnailPoints,
   thumbnailFraction,
+  PROGRAMME_SCENARIOS,
+  pickProgramme,
+  evaluateProgrammeEnded,
 } from "./assertions.mjs";
 
 function snap(overrides = {}) {
@@ -76,7 +79,7 @@ function snap(overrides = {}) {
   };
 }
 
-test("SCENARIOS lists exactly the eight committed scenarios", () => {
+test("SCENARIOS lists exactly the eleven committed scenarios", () => {
   assert.deepEqual(
     [...SCENARIOS].sort(),
     [
@@ -86,7 +89,10 @@ test("SCENARIOS lists exactly the eight committed scenarios", () => {
       "forced-switch",
       "kill-rendition",
       "pdt-step",
+      "play-programme",
       "reconfiguration",
+      "start-over",
+      "start-over-behind",
       "thumbnails",
     ].sort(),
   );
@@ -1314,4 +1320,184 @@ test("evaluateThumbnailPoints passes three right points, fails one wrong one, an
 test("thumbnailFraction is the answered share, and none of nothing is not a share", () => {
   assert.deepEqual(thumbnailFraction([{ ok: true }, { ok: false }, { ok: false }, { ok: true }]), { answered: 2, total: 4, fraction: 0.5 });
   assert.deepEqual(thumbnailFraction([]), { answered: 0, total: 0, fraction: null });
+});
+
+// --- programmes (#1505) -------------------------------------------------
+
+const T0 = Date.parse("2026-11-02T10:00:00Z");
+const iso = (ms) => new Date(ms).toISOString().replace(".000Z", "Z");
+function entry(fromMs, state, overrides = {}) {
+  return { id: `ladder/${iso(fromMs)}`, title: "P", from: iso(fromMs), to: iso(fromMs + 8000), state, playable: true, ...overrides };
+}
+
+test("every programme scenario plays a list state and needs no --control", () => {
+  assert.deepEqual(Object.keys(PROGRAMME_SCENARIOS).sort(), ["play-programme", "start-over", "start-over-behind"]);
+  for (const s of Object.keys(PROGRAMME_SCENARIOS)) {
+    assert.ok(SCENARIOS.includes(s), s);
+    assert.equal(needsControl(s), false, s);
+  }
+});
+
+test("play-programme picks the newest recorded programme closed two segments", () => {
+  const list = [entry(T0, "recorded"), entry(T0 + 8000, "recorded"), entry(T0 + 16000, "recorded"), entry(T0 + 24000, "airing")];
+  // T0+16 ended at T0+24, one segment ago: not yet; T0+8 ended at T0+16.
+  const pick = pickProgramme(list, "recorded", T0 + 26000);
+  assert.equal(pick.programme.from, iso(T0 + 8000));
+  assert.equal(pick.programme.lengthSeconds, 8);
+  assert.equal(pick.programme.state, "recorded");
+  assert.equal(pickProgramme(list, "recorded", T0 + 28000).programme.from, iso(T0 + 16000));
+});
+
+test("a programme off the grid is judged over what its documents state, from From's position to To", () => {
+  // From and To a second past the grid: the documents start at From's position
+  // and end at To (#1577), nine seconds where To − From is eight.
+  const list = [entry(T0 + 1000, "recorded"), entry(T0 + 9000, "airing")];
+  assert.equal(pickProgramme(list, "recorded", T0 + 13000).programme.lengthSeconds, 9);
+  assert.equal(pickProgramme(list, "airing", T0 + 14000).programme.lengthSeconds, 9);
+});
+
+test("play-programme skips an unplayable programme and waits when none is closed", () => {
+  const list = [entry(T0, "recorded", { playable: false }), entry(T0 + 8000, "airing")];
+  const pick = pickProgramme(list, "recorded", T0 + 12000);
+  assert.equal(pick.programme, undefined);
+  assert.equal(pick.waitMs, 2000);
+  assert.equal(pickProgramme([], "recorded", T0).waitMs, 2000);
+});
+
+test("start-over waits for two segments of the airing programme", () => {
+  const list = [entry(T0, "airing")];
+  assert.deepEqual(pickProgramme(list, "airing", T0 + 1000).waitMs, 3000);
+  assert.equal(pickProgramme(list, "airing", T0 + 4000).programme.from, iso(T0));
+  assert.equal(pickProgramme(list, "airing", T0 + 6000).programme.from, iso(T0));
+});
+
+test("start-over waits for the next programme once the airing one ends within a segment", () => {
+  const list = [entry(T0, "airing")];
+  const pick = pickProgramme(list, "airing", T0 + 6500);
+  assert.equal(pick.programme, undefined);
+  assert.equal(pick.waitMs, 1500 + 4000);
+  assert.equal(pickProgramme([entry(T0, "recorded")], "airing", T0).waitMs, 2000);
+});
+
+test("start-over-behind picks the airing programme between four and two segments before its end", () => {
+  const list = [entry(T0, "airing", { to: iso(T0 + 50000) })];
+  const early = pickProgramme(list, "behind", T0 + 1000);
+  assert.equal(early.programme, undefined);
+  assert.equal(early.waitMs, 49000 - 8000);
+  const pick = pickProgramme(list, "behind", T0 + 42000);
+  assert.equal(pick.programme.from, iso(T0));
+  assert.equal(pick.programme.state, "airing");
+  assert.equal(pick.programme.lengthSeconds, 50);
+  assert.equal(pickProgramme(list, "behind", T0 + 46000).programme.from, iso(T0));
+});
+
+test("start-over-behind waits for the next programme once the airing one ends within two segments", () => {
+  const list = [entry(T0, "airing", { to: iso(T0 + 50000) })];
+  const pick = pickProgramme(list, "behind", T0 + 46500);
+  assert.equal(pick.programme, undefined);
+  assert.equal(pick.waitMs, 3500 + 50000 - 8000);
+  assert.equal(pickProgramme([entry(T0, "recorded")], "behind", T0).waitMs, 2000);
+});
+
+function programmeSnap(overrides = {}) {
+  return snap({ ended: false, duration: 8, firstPlayingTime: 0.1, startedLive: false, currentTime: 0.3, ...overrides });
+}
+const recorded = { from: iso(T0), to: iso(T0 + 8000), state: "recorded", lengthSeconds: 8 };
+const airing = { ...recorded, state: "airing" };
+
+test("a programme played to its length with ended passes", () => {
+  const baseline = programmeSnap();
+  const samples = [programmeSnap({ currentTime: 4, at: 3700 }), programmeSnap({ currentTime: 8, ended: true, at: 7800 })];
+  assert.equal(evaluateProgrammeEnded({ baseline, samples, programme: recorded }).verdict, "passed");
+  const live = programmeSnap({ startedLive: true });
+  assert.equal(evaluateProgrammeEnded({ baseline: live, samples, programme: airing }).verdict, "passed");
+});
+
+test("a programme still playing is pending until its timeout", () => {
+  const baseline = programmeSnap();
+  const at = (ms) => [programmeSnap({ currentTime: 7.9, at: ms })];
+  assert.equal(evaluateProgrammeEnded({ baseline, samples: at(10000), programme: recorded }).verdict, null);
+  const late = evaluateProgrammeEnded({ baseline, samples: at(16000), programme: recorded });
+  assert.equal(late.verdict, "measured-not-passed");
+  assert.match(late.reason, /no ended within 16s/);
+});
+
+test("ended away from the programme's length fails", () => {
+  const baseline = programmeSnap();
+  const out = evaluateProgrammeEnded({ baseline, samples: [programmeSnap({ currentTime: 5.9, ended: true, at: 5700 })], programme: recorded });
+  assert.equal(out.verdict, "measured-not-passed");
+  assert.match(out.reason, /not within half a segment/);
+});
+
+test("ended one whole segment short of the programme's length fails (#1525)", () => {
+  const baseline = programmeSnap();
+  const out = evaluateProgrammeEnded({ baseline, samples: [programmeSnap({ currentTime: 6.016, ended: true, at: 6100 })], programme: recorded });
+  assert.equal(out.verdict, "measured-not-passed");
+  assert.match(out.reason, /not within half a segment/);
+});
+
+test("ended with media past the programme's length fails (#1532)", () => {
+  const baseline = programmeSnap();
+  const out = evaluateProgrammeEnded({
+    baseline,
+    samples: [programmeSnap({ currentTime: 8.010666, duration: 8.010666, ended: true, at: 7800 })],
+    programme: recorded,
+  });
+  assert.equal(out.verdict, "measured-not-passed");
+  assert.match(out.reason, /media runs past the programme's 8s/);
+});
+
+test("ended with media stopping a quarter segment short of the programme's length fails (#1577)", () => {
+  const baseline = programmeSnap();
+  const short = evaluateProgrammeEnded({
+    baseline,
+    samples: [programmeSnap({ currentTime: 7, duration: 7, ended: true, at: 7000 })],
+    programme: recorded,
+  });
+  assert.equal(short.verdict, "measured-not-passed");
+  assert.match(short.reason, /media stops short of the programme's 8s/);
+  const frame = evaluateProgrammeEnded({
+    baseline,
+    samples: [programmeSnap({ currentTime: 7.979, duration: 7.979, ended: true, at: 7900 })],
+    programme: recorded,
+  });
+  assert.equal(frame.verdict, "passed");
+});
+
+test("ended sooner than playing the programme takes fails", () => {
+  const baseline = programmeSnap();
+  const out = evaluateProgrammeEnded({ baseline, samples: [programmeSnap({ currentTime: 8, ended: true, at: 3000 })], programme: recorded });
+  assert.equal(out.verdict, "measured-not-passed");
+  assert.match(out.reason, /too soon/);
+});
+
+test("a programme first played away from its start fails", () => {
+  const baseline = programmeSnap({ firstPlayingTime: 4.5 });
+  const out = evaluateProgrammeEnded({ baseline, samples: [programmeSnap({ currentTime: 8, ended: true, at: 4000 })], programme: recorded });
+  assert.equal(out.verdict, "measured-not-passed");
+  assert.match(out.reason, /first played at 4.5s/);
+});
+
+test("a programme that jumps away from its start once playing fails (#1532)", () => {
+  const baseline = programmeSnap({ firstPlayingTime: 2, currentTime: 38.1, startedLive: true });
+  const out = evaluateProgrammeEnded({ baseline, samples: [programmeSnap({ currentTime: 8, ended: true, at: 8000 })], programme: airing });
+  assert.equal(out.verdict, "measured-not-passed");
+  assert.match(out.reason, /was at 38.1s once playing/);
+});
+
+test("a fatal error fails a programme that then ended", () => {
+  const baseline = programmeSnap();
+  const samples = [programmeSnap({ fatalErrors: 1, at: 1000 }), programmeSnap({ currentTime: 8, ended: true, fatalErrors: 1, at: 7800 })];
+  assert.equal(evaluateProgrammeEnded({ baseline, samples, programme: recorded }).verdict, "measured-not-passed");
+});
+
+test("which document the player found open decides who owns the result", () => {
+  const samples = [programmeSnap({ currentTime: 8, ended: true, at: 7800 })];
+  const closedStartOver = evaluateProgrammeEnded({ baseline: programmeSnap({ startedLive: false }), samples, programme: airing });
+  assert.equal(closedStartOver.verdict, "blocked-not-failed");
+  const openRecorded = evaluateProgrammeEnded({ baseline: programmeSnap({ startedLive: true }), samples, programme: recorded });
+  assert.equal(openRecorded.verdict, "measured-not-passed");
+  assert.match(openRecorded.reason, /still open/);
+  const unknown = evaluateProgrammeEnded({ baseline: programmeSnap({ startedLive: null }), samples, programme: recorded });
+  assert.equal(unknown.verdict, "inconclusive-harness");
 });

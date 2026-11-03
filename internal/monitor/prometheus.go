@@ -18,9 +18,10 @@ import (
 // The shape here follows livesim2's chi middleware, which MON-2 names as the
 // model: a counter and a histogram per request class, labeled by status code,
 // with millisecond buckets. livesim2 classifies by extension into mpd/segment/
-// other; the delivery listener classifies by route into manifest, init, media and
-// image, because those are the four the origin actually serves and a classifier
-// that guesses from a path is one more thing to keep in step with the router.
+// other; the delivery listener classifies by route into manifest, init, media,
+// image and programmes, because those are the five the origin actually serves
+// and a classifier that guesses from a path is one more thing to keep in step
+// with the router.
 //
 // The two listeners keep two metric families rather than one with a listener
 // label. They answer different questions — a control request is an operator or a
@@ -54,7 +55,7 @@ type Metrics struct {
 // silently land in an existing bucket.
 type requestKind string
 
-// The four things the public listener serves.
+// The five things the public listener serves.
 const (
 	// KindManifest is an MPD or a playlist.
 	KindManifest requestKind = "manifest"
@@ -69,6 +70,11 @@ const (
 	// media segment nor an init, so it is not counted as either: the media
 	// series stay CMAF only.
 	KindImage requestKind = "image"
+
+	// KindProgrammes is a channel's programme list (OUT-12), a JSON document
+	// that is neither a manifest nor media. A programme's own documents keep
+	// their manifest kind.
+	KindProgrammes requestKind = "programmes"
 )
 
 // NewMetrics builds the registry with the Go runtime and process collectors —

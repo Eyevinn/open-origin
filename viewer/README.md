@@ -1,0 +1,118 @@
+# hack/viewer — the end-user page
+
+A page that lists a node's channels and each channel's programmes, and plays the channel live, the
+airing programme from its start, or a recorded programme from its start to its end, in hls.js,
+Safari's own HLS engine or dash.js (#1504, epic #1500). A `hack/` tool: the node does not serve it.
+
+```sh
+npm ci --prefix hack/player          # once: the pinned hls.js and dash.js
+./hack/viewer/serve.py --delivery http://127.0.0.1:8081 --control http://127.0.0.1:8080
+open http://127.0.0.1:8001/
+```
+
+The page's layout and words are the user's, approved from five mockups on 2026-11-02 (#1552).
+
+- **The guide** (the home, wider than 700 px): one row per channel, time across, a now line. Left of
+  it is recorded, on it is live, right of it the one upcoming programme the node lists. A channel not
+  LIVE says so under its name. Clicking the programme on now opens the channel live; clicking a
+  recorded one plays it. One that has left the window is hatched and the next one dashed; neither is
+  clickable, and hovering says why. The guide spans the earliest listed start to the latest end when
+  the median programme gets at least 96 px that way, else 96 px per median programme, scrolled
+  sideways with the channel names pinned, opening with now at 70 % of the view; **Now** scrolls back.
+  Ticks step 5, 10, 15, 30 min, 1, 2, 3 or 6 h, the first at least 70 px apart, on the viewer's
+  clock. A block under 40 px wide shows its title on hover only.
+- **The watch page**: `#{channel}` plays the channel live, `#{channel}/{from}` one programme, `from`
+  as the list spells it; both reload and share. The bar under the player names what plays
+  (**Live**, **Start-over**, **Recorded**) with the programme's span and progress and one action,
+  **Start over** while live and **Go live** otherwise. "More from …" lists the channel's programmes
+  under **Earlier**, **On now** and **Up next**: **Live** and **From start** on the airing one,
+  **Play** on a recorded one. **← Guide** goes back.
+- **Scrub previews** (#1579; user, 2026-11-02): hovering or dragging the bar under the player shows,
+  above the pointer, the channel's image-track tile at that instant and the instant on the viewer's
+  clock, for live, a start-over and a recorded programme, never past now. Letting go plays from
+  there: a programme seeks, and live starts the airing programme over from that instant. A channel
+  with thumbnails off (the default) shows the instant alone, as does an instant past the image
+  track's newest complete sheet.
+- **The debug tab**, on the watch page, collapsed until clicked. Events: the player library's and the
+  video element's events, warnings and errors, filtered all / warn / error (a level and those above
+  it), copied as JSON. Stats: position, buffer ahead, behind the live edge, rendition, bitrate,
+  dropped frames. Node: the channel's state and now/next from `/api/streams`, and its raw programme
+  list.
+- **A phone** (700 px and below) has no guide: the watch page with channel tabs under the player,
+  each with its now title, and the debug tab at its foot. It opens on the first channel live.
+
+Playback tries to start with sound; a browser that refuses (a link opened with no click behind it)
+gets it muted. A mute of the viewer's own stays across programmes. dash.js starts the element
+itself, from `initialize`: it refreshes a live MPD only once it has seen the element's `play` event,
+so a page that plays first leaves `timeline.mpd` stalled seconds in (#1580). The player menu at the top right
+picks the engine; on a watch page a change plays what it plays again in the new engine. Leaving
+dash.js for another engine can log `Cannot set properties of null (setting 'playbackRate')` from
+`dash.all.min.js`: rate listeners dash.js 5.2.1's `reset()` leaves on the element, dash.js's own and
+harmless (seen on #1557; not reported upstream). dash.js
+runs with `hack/player`'s settings: live catch-up on at ±0.05 for live, off for a start-over and a
+recorded programme (user, 2026-11-02). `?mpd=manifest` hands dash.js `dash/manifest.mpd` in place
+of `dash/timeline.mpd`, as `hack/player`'s page does.
+
+The guide and the tabs reload when the earliest airing programme of any channel ends, or with none
+airing when the next starts, by the viewer's clock: the schedule sets the pace, not a timer. If the
+node still lists the programme airing then, the page asks again each second until it turns. It
+also asks each second while `/api/streams` names a programme on now that the channel's list does not
+yet list airing, and only while the list's last recorded programme ends at that one's start: the
+node writes a programme's row at the first segment it completes after the start (user,
+2026-11-02). A reload that fails asks again a second later.
+
+## What it reads
+
+| Page | From | Route |
+|---|---|---|
+| the channel list | control listener | `GET /api/streams` (MON-5), `channels[].id` |
+| a channel's programmes | delivery listener | `GET /channels/{ch}/programmes` (OUT-12) |
+| live | delivery listener | `/channels/{ch}/hls/index.m3u8`, `/channels/{ch}/dash/timeline.mpd` |
+| a programme | delivery listener | `/channels/{ch}/programmes/{from}/hls/index.m3u8`, `…/dash/timeline.mpd` |
+| scrub previews | delivery listener | the image playlist `/channels/{ch}/hls/index.m3u8`'s `EXT-X-IMAGE-STREAM-INF` names, and its sheets |
+
+The scrub previews read the channel's HLS image playlist whatever the engine: the DASH image
+AdaptationSet addresses the same sheets under the same numbers (OUT-1). A programme's own documents
+carry no image track (epic #1500), so a recorded programme and a start-over read the channel's,
+whose window holds every playable programme. A sheet starts at the playlist's
+`EXT-X-PROGRAM-DATE-TIME` plus the `EXTINF`s before it, and `EXT-X-TILES` says which tile of it
+stands for which instant. The bar's progress and a release count from the instant the playing
+document's 0 stands for, as its engine reads it (hls.js the first segment's
+`EXT-X-PROGRAM-DATE-TIME`, dash.js the MPD's `availabilityStartTime`, Safari `getStartDate()`), not
+from the programme's `from`. A document lists from the start of `from`'s segment, or, on a
+programme the channel joined late, from the store's first position.
+
+A programme's URL is built from the row's `from` exactly as the list spells it. It is not escaped:
+the origin routes on the raw path, so `%3A` for a colon names no programme and answers 404.
+
+A row is greyed out, with no button, when it is the schedule's next programme or the node lists it
+`playable: false`, which a programme whose start has left the channel's window is (a decision of
+2026-10-30: no partial asset). A recorded programme's documents are closed (HLS `ENDLIST`, a static
+MPD) and play from their start. The airing programme's are still live, so the page tells each
+engine to start at the programme's start: hls.js `startPosition: 0` (the first segment of the EVENT
+playlist), Safari a seek to the start of `seekable`, dash.js a start of 0 (the programme MPD's
+`availabilityStartTime` is the programme's start and its first Period starts at 0; a `posix:` start
+would add the client's clock error).
+
+## The proxy
+
+`serve.py` serves the page and proxies the two listeners from one origin, for the reason
+`hack/player/README.md` gives ("Why a proxy"): the delivery listener sends no `Access-Control-*`
+headers, so the JS players can only reach it from the page's own origin. It reuses
+`hack/player/serve.py`'s proxy, as the field-trial portal does. It holds no credential and forwards
+none: only `range`, `accept`, `accept-encoding` and `user-agent` reach a listener. A node with a
+bearer token configured therefore refuses its `/api/streams`, and the page says so; point
+`--control` at a node without one.
+
+It serves the page, `viewer.mjs`, the two player bundles from `hack/player/node_modules`, `/channels/*`
+and `/api/streams`. Every other path is 404 and reaches no listener.
+
+## Tests
+
+- `make viewer-check` (in `make check`): `test_serve.py`, what the proxy serves, forwards and refuses.
+- `make player-driver-check` (needs Node): `viewer.test.mjs`, the URL each button plays, where it
+  starts, which rows are greyed out, the guide's scale, ticks and targets, the addresses, when the
+  guide is due again (a list behind its schedule included), the dash.js settings per mode, what
+  the bar under the player says, and the tile a scrub shows, read from `internal/hls`'s image
+  playlist goldens.
+- Playing each kind in a real player is the live-player lane's (#1505) and a human sitting's.

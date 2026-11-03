@@ -79,17 +79,19 @@ def dashif_seconds(duration):
 
 def unreachable_outcomes(manifest_bytes):
     """What this validator cannot render for this document, and why -- or None."""
-    period = ElementTree.fromstring(manifest_bytes).get("minimumUpdatePeriod", "")
-    if dashif_seconds(period) > 0:
+    document = ElementTree.fromstring(manifest_bytes)
+    period = document.get("minimumUpdatePeriod", "")
+    if document.get("type") == "static":
+        reason = "a static MPD is not a live manifest, so no LiveMPD hook runs"
+    elif dashif_seconds(period) > 0:
         return None
-    return {
-        "outcomes": [f"{LIVE_OUTCOME[0]} {LIVE_OUTCOME[1]}"],
-        "reason": (
+    else:
+        reason = (
             f"@minimumUpdatePeriod {period or '(absent)'} is below DASH-IF "
             f"{DASHIF_VERSION}'s one-second duration resolution, so its "
             "getEarliestUpdate() reports no live manifest and no LiveMPD hook runs"
-        ),
-    }
+        )
+    return {"outcomes": [f"{LIVE_OUTCOME[0]} {LIVE_OUTCOME[1]}"], "reason": reason}
 
 
 class ValidationError(RuntimeError):

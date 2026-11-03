@@ -137,6 +137,14 @@ import "time"
 	// loader refuses less (#1162, timing.MinimumThumbnailWindow). Unset on such a
 	// channel or template, window is that minimum, not "60s": the loader writes it
 	// before this default applies, and /api/config shows it.
+	//
+	// Unset on a node running with a disk tier (node.segdir), window is "4h"
+	// (#1523): the segdir holds the depth and RAM keeps only its hot tail, so an
+	// hourly programme stays playable from its start. The tier that decides is the
+	// one the node opened at start, since node.segdir takes effect only on restart:
+	// a reload that adds a segdir leaves an unset window at "60s" until then, and
+	// /api/config shows "60s" meanwhile. Size segdirQuota for it (the node warns
+	// when the quota cannot hold the window, and never refuses).
 	window: *"60s" | #Duration
 
 	// hlsWindow is how much of window the HLS media and I-frame playlists list,

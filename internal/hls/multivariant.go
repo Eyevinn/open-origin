@@ -79,6 +79,12 @@ func renderMultivariant(in api.ManifestInput) ([]byte, string, error) {
 	}
 
 	video, audio, iframes, thumbnail := renditions(in)
+	if !in.Window.To.IsZero() {
+		// A programme's ladder names no I-frame or image stream: the image
+		// playlist never closes (image.go), and both are skipped for a
+		// programme view (epic #1500, lead decision 2026-11-02 on #1501).
+		iframes, thumbnail = nil, nil
+	}
 
 	// The ladder is served once every rendition a player starts on lists a
 	// segment, and is api.ErrNothingListed until then (#338): a multivariant
@@ -96,6 +102,16 @@ func renderMultivariant(in api.ManifestInput) ([]byte, string, error) {
 	group, err := audioGroupOf(in, audio)
 	if err != nil {
 		return nil, "", err
+	}
+
+	if !in.Window.To.IsZero() {
+		// A programme's renditions are described by the newest Configuration
+		// overlapping it, whose inits internal/output hands this renderer, so
+		// FRAME-RATE and the nominal BANDWIDTH come from its grid too (lead
+		// decision 2026-11-02 on #1503). Set after the hold above, which
+		// projects the chain from the grid in force.
+		spans := overlapping(in, configurations(in, lock, viewInstant(in)))
+		in.Grid = spans[len(spans)-1].Grid
 	}
 
 	playlist := m3u8.NewMasterPlaylist()

@@ -242,7 +242,7 @@ func TestTheFirstReadDerivesWhatTheSchemaDerivesFromD(t *testing.T) {
 			before.SegmentDuration, before.Filler.LossTimeout, before.EffectiveHLSWindow())
 	}
 	if before.Window != Duration(60*time.Second) {
-		t.Errorf("unresolved, window is %s; want the schema's default, which thumbnailWindows cannot size without d", before.Window)
+		t.Errorf("unresolved, window is %s; want the schema's default, which defaultWindows cannot size without d", before.Window)
 	}
 
 	resolved, err := Load(template, FromFields("first read", map[string]any{

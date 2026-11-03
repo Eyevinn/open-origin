@@ -189,7 +189,7 @@ func TestAFloorIsOnlyClaimedForANamespaceThisRunHolds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewOrigin: %v", err)
 	}
-	in, err := origin.manifestInput("ch-a", protocolHLSMedia, "v720", view.UnixMilli())
+	in, err := origin.manifestInput("ch-a", protocolHLSMedia, "v720", view.UnixMilli(), api.Window{})
 	if err != nil {
 		t.Fatalf("manifestInput: %v", err)
 	}
