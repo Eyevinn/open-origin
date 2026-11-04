@@ -21,6 +21,8 @@ Placing a **new** paragraph is the same map read backwards, and § 3 is that rul
 | [`CLAUDE.md`](../CLAUDE.md) | What must an agent know before its first edit in this repository? |
 | [`AGENTS.md`](../AGENTS.md) | Which operating rules, learned by losing work, does no gate or other document state? |
 | [`CHANGELOG.md`](../CHANGELOG.md) | What changed for a user of the binary or `pkg/`, release by release? It refuses the why: that is the commit message's and the PR's. |
+| [`CONTRIBUTING.md`](../CONTRIBUTING.md) | How do I report a bug or propose a change, and under what terms? It refuses the how of the change: that is the developer guide's. |
+| [`LICENSE`](../LICENSE) | Under what terms may I use, change and redistribute this code? |
 
 ### The guides
 

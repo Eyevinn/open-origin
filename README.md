@@ -1,5 +1,10 @@
 <img src="images/fluxpackr-logo.svg" alt="fluxpackr – live origin packager in Go" width="520">
 
+[![ci](https://github.com/Eyevinn/fluxpackr/actions/workflows/ci.yml/badge.svg)](https://github.com/Eyevinn/fluxpackr/actions/workflows/ci.yml)
+[![govulncheck](https://github.com/Eyevinn/fluxpackr/actions/workflows/govulncheck.yml/badge.svg)](https://github.com/Eyevinn/fluxpackr/actions/workflows/govulncheck.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/Eyevinn/fluxpackr.svg)](https://pkg.go.dev/github.com/Eyevinn/fluxpackr)
+[![license](https://img.shields.io/github/license/Eyevinn/fluxpackr.svg)](https://github.com/Eyevinn/fluxpackr/blob/main/LICENSE)
+
 **A pure-Go live origin packager that conditions contribution feeds *once* — onto a wall-clock
 grid — and serves DASH, HLS and (later) MoQ from the same bytes.**
 
@@ -355,11 +360,44 @@ What changed, release by release, is in [`CHANGELOG.md`](CHANGELOG.md).
 question it answers, the question it **refuses**, and its audience — and the rule for placing a new
 paragraph, which is the same map read backwards.
 
----
+## Contributing
 
-*An [Eyevinn](https://www.eyevinntechnology.se/) project. License: TBD — the intended dependency
-stack is MIT/BSD/Apache-2.0 throughout, with GPL and dual-licensed engines explicitly excluded from
-the core.*
+See [CONTRIBUTING](CONTRIBUTING.md).
+
+## License
+
+This project is licensed under the MIT License, see [LICENSE](LICENSE). The binary links only code
+under MIT, BSD, Apache-2.0 and CC0 licenses, with GPL and dual-licensed engines explicitly excluded
+from the core. `go.mod` also pins development tools that are never linked into it: golangci-lint
+(GPL-3.0) and the Pebble ACME test server (MPL-2.0).
+
+## Support
+
+Join our [community on Slack](http://slack.osaas.io/) where you can post any questions regarding any of our open source projects. Eyevinn's consulting business can also offer you:
+
+- Further development of this component
+- Customization and integration of this component into your platform
+- Support and maintenance agreement
+
+Contact [sales@eyevinn.se](mailto:sales@eyevinn.se) if you are interested.
+
+## About Eyevinn Technology
+
+[Eyevinn Technology](https://www.eyevinntechnology.se) helps companies in the TV, media, and entertainment sectors optimize costs and boost profitability through enhanced media solutions.
+We are independent in a way that we are not commercially tied to any platform or technology vendor. As our way to innovate and push the industry forward, we develop proof-of-concepts and tools. We share things we have learned and code as open-source.
+
+With Eyevinn Open Source Cloud we enable to build solutions and applications based on Open Web Services and avoid being locked in with a single web service vendor. Our open-source solutions offer full flexibility with a revenue share model that supports the creators.
+
+Read our blogs and articles here:
+
+- [Developer blogs](https://dev.to/video)
+- [Medium](https://eyevinntechnology.medium.com)
+- [OSC](https://www.osaas.io)
+- [LinkedIn](https://www.linkedin.com/company/eyevinn/)
+
+Want to know more about Eyevinn, contact us at info@eyevinn.se!
+
+---
 
 *The gopher in the logo and favicon is adapted from the Go gopher, created by
 [Renée French](https://reneefrench.blogspot.com/) and licensed under

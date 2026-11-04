@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- fluxpackr is released under the MIT License (`LICENSE`)
 - `fluxpackr` ingests a UDP/RTP MPEG-TS feed onto a wall-clock grid and serves DASH and HLS
   from one shared CMAF segment set, configured by a CUE-validated file
 - SRT, eRTMP and CMAF-Ingest doors (`listeners.srt`, `listeners.rtmp`, `listeners.cmafIngest`)

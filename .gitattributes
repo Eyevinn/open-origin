@@ -1,3 +1,14 @@
+# Normalize line endings to LF on checkout on every platform, so Git for
+# Windows' autocrlf cannot rewrite tracked files, which would break the
+# byte-exact golden comparisons.
+* text=auto eol=lf
+
+# Changelog entries from different branches are appended at the same place,
+# so keep both sides instead of conflicting on every rebase. GitHub does not
+# honour this when computing pull request mergeability, so a PR can still show
+# a CHANGELOG conflict that resolves cleanly on a local rebase.
+CHANGELOG.md merge=union
+
 # Machine-written files, marked linguist-generated so a GitHub diff collapses
 # them by default and keeps them out of the language statistics. Each one is
 # the output of a make target; the change to review is always the generator's,

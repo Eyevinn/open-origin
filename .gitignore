@@ -9,6 +9,11 @@ coverage.out
 *.test
 __pycache__/
 
+# Editor and OS files.
+.vscode/
+.idea/
+.DS_Store
+
 # Unrelated to the repository, but useful for local development.
 learnings/
 
