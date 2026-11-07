@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """A laptop rig for the viewer page and the console (#1601): one node, a test channel and SVT1.
 
-  ./hack/viewer/rig.py [--out DIR] [--no-svt1]
+  ./hack/viewer/rig.py [--out DIR] [--no-svt1] [--svt1-all]
 
 Run it from a tree with ./fluxpackr built (`make build`) and hack/player's modules installed
-(`npm ci --prefix hack/player`). It stays in the foreground; Ctrl-C stops everything it started.
+(`npm ci --prefix hack/player`). It stays in the foreground; Ctrl-C, SIGTERM or SIGHUP stops
+everything it started. Its own pid is in `<out>/rig.pid` while it runs, so a rig started under
+setsid is stopped with `kill $(cat <out>/rig.pid)`.
 
 - `test`: a local ffmpeg feed (three renditions) with the UTC wall clock to the millisecond and the
   airing programme's title drawn in the middle of the picture, on an XMLTV schedule of 5 min
   programmes on the wall clock's 5 min grid.
 - `svt1`: SVT1 pulled by the node (hls-pull, two renditions and Swedish audio), its schedule from
   hack/fieldtrial/svt-eit.py. `--no-svt1` leaves it out.
+  `--svt1-all` gives it all of svt1-pull.cue's renditions instead (a live demo from a box, #1599).
 - Both keep a 2 h window in `<out>/segdir`, sized by segdirQuota (the declared bandwidths times the
-  window, about 8 GB). The viewer page (hack/viewer/serve.py) and the console (the control port) on
-  127.0.0.1, and a Prometheus in Docker for the console's trends when Docker has the pinned image.
+  window, about 8 GB, or 18 GB with --svt1-all). The viewer page (hack/viewer/serve.py) and the
+  console (the control port) on 127.0.0.1, and a Prometheus in Docker for the console's trends when Docker has the pinned image.
 
 A port already held is refused before anything starts.
 """
@@ -48,13 +51,19 @@ TEST_TRACKS = {
     "mid": [("v540", "video", 900_000)],
     "lo": [("v360", "video", 500_000)],
 }
-# svt1-pull.cue's renditions and bandwidths, two of its five.
+# svt1-pull.cue's renditions and bandwidths, all of them for --svt1-all (user, #1599).
 # The anchor needs the whole media format declared: each video track's resolution, the audio's channels.
-SVT1_TRACKS = [
+SVT1_ALL_TRACKS = [
+    ("v252", "video", 1_285_000, "448x252p50", 'resolution: "448x252"'),
     ("v360", "video", 2_045_000, "640x360p50", 'resolution: "640x360"'),
+    ("v540", "video", 3_212_000, "960x540p50", 'resolution: "960x540"'),
     ("v720", "video", 4_374_000, "1280x720p50", 'resolution: "1280x720"'),
+    ("v1080", "video", 6_493_000, "1920x1080p50", 'resolution: "1920x1080"'),
     ("a-swe", "audio", 135_000, "aac-sv-2ch", "channels: 2"),
+    ("a-tal", "audio", 135_000, "aac-sv-tts-2ch", "channels: 2"),
 ]
+# On a laptop, two of its five video renditions and Swedish audio.
+SVT1_TRACKS = [t for t in SVT1_ALL_TRACKS if t[0] in ("v360", "v720", "a-swe")]
 
 
 def refuse_held_ports(ports=PORTS):
@@ -102,7 +111,7 @@ def quota_mib(bandwidths, hours=WINDOW_HOURS):
     return -(-sum(bandwidths) * hours * 3600 // (8 * 1024 * 1024))
 
 
-def cue(out, ports=PORTS, prometheus=False, svt1=True):
+def cue(out, ports=PORTS, prometheus=False, svt1=True, svt1_all=False):
     def tracks(ts):
         return ", ".join(f'{{name: "{n}", kind: "{k}", bandwidth: {b}'
                          + (', language: "en"' if k == "audio" else "") + "}" for n, k, b in ts)
@@ -122,9 +131,10 @@ def cue(out, ports=PORTS, prometheus=False, svt1=True):
 	}}
 """
     if svt1:
-        bandwidths += [t[2] for t in SVT1_TRACKS]
+        svt1_tracks = SVT1_ALL_TRACKS if svt1_all else SVT1_TRACKS
+        bandwidths += [t[2] for t in svt1_tracks]
         svt = ", ".join(f'{{name: "{n}", kind: "{k}", bandwidth: {b}, {fmt}, rendition: "{r}"}}'
-                        for n, k, b, r, fmt in SVT1_TRACKS)
+                        for n, k, b, r, fmt in svt1_tracks)
         # As svt1-pull.cue: the source's own segment duration, and an 800 ms chunk that divides it.
         channels += f"""	svt1: {{
 		anchorSource: "hls-program-date-time"
@@ -225,6 +235,7 @@ def main():
     ap.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "fluxpackr-laptop-rig"),
                     help="run directory: the cue, the logs and the segdir (default under $TMPDIR)")
     ap.add_argument("--no-svt1", action="store_true", help="the test channel alone")
+    ap.add_argument("--svt1-all", action="store_true", help="all of svt1-pull.cue's renditions for svt1")
     args = ap.parse_args()
     out = os.path.abspath(args.out)
     if "'" in out:
@@ -240,7 +251,8 @@ def main():
     title = os.path.join(out, "title.txt")
     write(title, airing(progs, time.time()))
     prometheus = docker_ok()
-    write(os.path.join(out, "rig.cue"), cue(out, prometheus=prometheus, svt1=not args.no_svt1))
+    write(os.path.join(out, "rig.cue"), cue(out, prometheus=prometheus, svt1=not args.no_svt1,
+                                            svt1_all=args.svt1_all))
 
     procs = []
 
@@ -252,6 +264,8 @@ def main():
 
     for sig in (signal.SIGTERM, signal.SIGHUP):  # a closed terminal stops the rig as Ctrl-C does
         signal.signal(sig, lambda *_: sys.exit(0))
+    pidfile = os.path.join(out, "rig.pid")  # so a rig under setsid can be stopped (#1599)
+    write(pidfile, f"{os.getpid()}\n")
     try:
         if prometheus:
             subprocess.run(["docker", "rm", "-f", PROMETHEUS_NAME], capture_output=True)
@@ -287,7 +301,7 @@ def main():
                          "--delivery", f"http://127.0.0.1:{PORTS['public']}",
                          "--control", f"http://127.0.0.1:{PORTS['control']}"])
         print(f"viewer  http://127.0.0.1:{PORTS['viewer']}/\nconsole http://127.0.0.1:{PORTS['control']}/\n"
-              f"logs    {out}\nCtrl-C stops it all", flush=True)
+              f"logs    {out}\nCtrl-C stops it all, or kill $(cat {pidfile})", flush=True)
         while True:
             # Wake on the programme's end, so the picture's title turns on the guide's boundary.
             now = time.time()
@@ -313,6 +327,7 @@ def main():
                 p.kill()
         if prometheus:
             subprocess.run(["docker", "rm", "-f", PROMETHEUS_NAME], capture_output=True)
+        os.remove(pidfile)
         print("stopped: every process and container the rig started")
 
 if __name__ == "__main__":

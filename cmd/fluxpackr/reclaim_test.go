@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/ingest"
 	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -221,5 +224,89 @@ func TestTheSweepIsToldWhichChannelsAreConfigured(t *testing.T) {
 	}
 	if len(got) != 2 || !got["ladder"] || !got["demo"] {
 		t.Fatalf("the sweep was told %v is configured, want both channels", sweeper.asked)
+	}
+}
+
+// TestAnHLSPullChannelWhoseDIsTheSourcesKeepsItsWindowThroughARestart is #1660,
+// on the node's own wiring: the sweep's retention comes from the live snapshot
+// (channelRetention), and at startup an hls-program-date-time channel that
+// leaves segmentDuration to its source has no d yet, since its first playlist
+// read resolves it after the sweep (ADR-0015). The sweep took that missing d
+// for a channel this tier will not spill for and deleted the channel's tree,
+// committed packs and resumption record alike, so the restart minted
+// Configuration 1 afresh and both manifests began at the live edge. A channel
+// beside it that declares its d was kept.
+func TestAnHLSPullChannelWhoseDIsTheSourcesKeepsItsWindowThroughARestart(t *testing.T) {
+	const pulled, relayed api.ChannelID = "svt1", "svt1-relay"
+	d := 3200 * time.Millisecond
+	dir := t.TempDir()
+
+	// The previous run, past its first read: d resolved, its Configuration
+	// recorded beside segdir, its media committed and sealed by its drain.
+	previous, err := store.NewSpill(store.SpillOptions{Dir: dir, Retention: func(api.ChannelID) store.Retention {
+		return store.Retention{Window: 12 * time.Hour, SegmentDuration: d}
+	}})
+	if err != nil {
+		t.Fatalf("NewSpill: %v", err)
+	}
+	if _, err := previous.ReclaimPreviousRuns(nil); err != nil {
+		t.Fatalf("the first start's sweep: %v", err)
+	}
+	var written []int64
+	for seg := int64(560545000); seg < 560545012; seg++ {
+		written = append(written, seg)
+	}
+	for _, channel := range []api.ChannelID{pulled, relayed} {
+		opened := api.ConfigurationOpened{
+			ConfigID: 1,
+			Grid:     api.GridConfig{SegmentDuration: 768000, Timescale: 240000, FrameRate: api.Rational{Num: 50, Den: 1}},
+			Tracks:   []api.TrackID{"v1080"},
+			Opened:   time.Date(2026, time.November, 3, 19, 30, 21, 0, time.UTC),
+		}
+		if err := previous.RecordConfiguration(channel, opened); err != nil {
+			t.Fatalf("RecordConfiguration(%s): %v", channel, err)
+		}
+		for _, seg := range written {
+			if err := previous.Put(api.TrackRef{Channel: channel, ConfigID: 1, Track: "v1080"}, seg, []byte{byte(seg)}); err != nil {
+				t.Fatalf("Put(%s, %d): %v", channel, seg, err)
+			}
+		}
+	}
+	if _, err := previous.CommitOpenPacks(t.Context()); err != nil {
+		t.Fatalf("CommitOpenPacks: %v", err)
+	}
+
+	// The restart: the same document, read before any playlist is.
+	cfg := configWithChannels()
+	cfg.Channels[pulled] = config.ChannelConfig{
+		AnchorSource: config.AnchorHLSProgramDateTime,
+		Window:       config.Duration(12 * time.Hour),
+		Inputs:       map[string]config.Input{"main": {Address: config.Address{Transport: ingest.TransportHLSPull}}},
+	}
+	cfg.Channels[relayed] = config.ChannelConfig{SegmentDuration: config.Duration(d), Window: config.Duration(12 * time.Hour)}
+	if !cfg.Channels[pulled].SegmentDurationUnresolved() || !cfg.Channels[pulled].AwaitingFirstRead() {
+		t.Fatalf("the fixture's pulled channel is not one whose d waits for its first read; this test asserts nothing")
+	}
+	restarted, err := store.NewSpill(store.SpillOptions{Dir: dir, Retention: channelRetention(config.NewStore(cfg))})
+	if err != nil {
+		t.Fatalf("NewSpill: %v", err)
+	}
+	logger, _ := captureLog(t)
+	reclaimSegDir(logger, restarted, cfg)
+
+	for _, channel := range []api.ChannelID{relayed, pulled} {
+		record, found, err := restarted.ConfigurationRecord(channel)
+		if err != nil || !found || record.ConfigID != 1 {
+			t.Errorf("%s: after the restart's sweep the resumption record reads (%d, %t, %v), want "+
+				"Configuration 1: without it the channel mints a new namespace at its first read "+
+				"and its window restarts at the live edge (#1660)", channel, record.ConfigID, found, err)
+		}
+		positions, err := restarted.CommittedPositions(api.TrackRef{Channel: channel, ConfigID: 1, Track: "v1080"})
+		if err != nil || !slices.Equal(positions, written) {
+			t.Errorf("%s: after the restart's sweep the volume holds positions %v (%v), want the "+
+				"previous run's %v: a configured channel's committed packs are kept whatever its "+
+				"input, and a d its source has not stated yet is not a removal",
+				channel, positions, err, written)
+		}
 	}
 }

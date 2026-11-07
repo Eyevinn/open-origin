@@ -605,28 +605,60 @@ func (w *startWatch) reclaim(logger *slog.Logger, tier store.WriteThrough, cfg *
 // It goes through the package's own codec rather than through a formatter here,
 // so what an operator reads and what an external timeline adapter stores are the
 // same bytes. The watcher's lifetime is the channels' — when they stop, it does.
+//
+// The sink closes a watch that falls a burst behind (a resume rebuilding a long
+// window, #1686), so the logger counts the records it has logged and watches
+// again from that count: what the closed watch missed comes back first, in
+// append order, and the log stays complete. Each watch has its own context,
+// cancelled when the watch closes, so the sink's goroutine for a closed watch
+// ends then rather than at the node's shutdown. The first watch starts at
+// offset 0: it is registered before any channel starts and so before the only
+// appender, a channel's output writer, has written a row.
 func logTimeline(ctx context.Context, events *timeline.InProcess, logger *slog.Logger) error {
-	stream, err := events.WatchRecords(ctx)
+	watchCtx, stop := context.WithCancel(ctx)
+	missed, stream, err := events.WatchRecordsFrom(watchCtx, 0)
 	if err != nil {
+		stop()
 		return err
 	}
 
 	go func() {
-		for record := range stream {
-			eventType, payload, marshalErr := api.MarshalEvent(record.Event)
-			if marshalErr != nil {
-				logger.Error("a timeline event could not be rendered", "error", marshalErr)
-				continue
+		logged := 0
+		for {
+			for _, record := range missed {
+				logTimelineRecord(logger, record)
 			}
-			logger.Info("timeline event",
-				"channel", record.Scope.Channel,
-				"at", record.Event.At().UTC().Format(time.RFC3339),
-				"kind", api.KindOf(eventType),
-				"type", eventType,
-				"event", string(payload))
+			logged += len(missed)
+			for record := range stream {
+				logTimelineRecord(logger, record)
+				logged++
+			}
+			// The context ended, the timeline closed, or this reader fell
+			// behind. Only the last watches again; the other two refuse here.
+			stop()
+			watchCtx, stop = context.WithCancel(ctx)
+			var watchErr error
+			if missed, stream, watchErr = events.WatchRecordsFrom(watchCtx, logged); watchErr != nil {
+				stop()
+				return
+			}
 		}
 	}()
 	return nil
+}
+
+func logTimelineRecord(logger *slog.Logger, record timeline.Record) {
+	eventType, payload, err := api.MarshalEvent(record.Event)
+	if err != nil {
+		logger.Error("a timeline event could not be rendered", "error", err)
+		return
+	}
+	logger.Info("timeline event",
+		"channel", record.Scope.Channel,
+		"at", record.Event.At().UTC().Format(time.RFC3339),
+		"kind", api.KindOf(eventType),
+		"type", eventType,
+		"event", string(payload))
 }
 
 type supervision struct {

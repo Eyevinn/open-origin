@@ -3,6 +3,7 @@ package timeline
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -288,6 +289,72 @@ func TestARecordWatcherThatStopsReadingIsDisconnected(t *testing.T) {
 	}
 }
 
+// TestAWatcherThatRecoversFromItsCountMissesNoRecordAndSeesNoneTwice is
+// WatchRecordsFrom's one property (#1686): a slow reader disconnected again and
+// again by several concurrent appenders, which watches again from the count it
+// has read, ends up with the log itself, in append order. The records it
+// missed and the fresh watch are taken under one lock, so a row appended
+// between the two cannot be lost or delivered twice.
+func TestAWatcherThatRecoversFromItsCountMissesNoRecordAndSeesNoneTwice(t *testing.T) {
+	const appenders, rows = 4, 500
+	log := New()
+
+	read := make(chan []Record, 1)
+	rewatched := 0
+	go func() {
+		var got []Record
+		missed, stream, err := log.WatchRecordsFrom(t.Context(), 0)
+		for err == nil && len(got) < appenders*rows {
+			got = append(got, missed...)
+			for len(got) < appenders*rows {
+				record, open := <-stream
+				if !open {
+					break
+				}
+				got = append(got, record)
+				time.Sleep(20 * time.Microsecond) // a reader slower than the appenders
+			}
+			if len(got) < appenders*rows {
+				rewatched++
+				missed, stream, err = log.WatchRecordsFrom(t.Context(), len(got))
+			}
+		}
+		read <- got
+	}()
+
+	var wg sync.WaitGroup
+	for a := range appenders {
+		appender, err := log.OpenAppend(t.Context(),
+			api.WriteScope{Channel: api.ChannelID(string(rune('a' + a))), ConfigID: 1, Term: 1})
+		if err != nil {
+			t.Fatalf("OpenAppend: %v", err)
+		}
+		t.Cleanup(func() { _ = appender.Close() })
+		wg.Go(func() {
+			for i := range rows {
+				if err := appender.Append(api.FillerOpened{ConfigID: 1, From: epoch.Add(time.Duration(i) * time.Second)}); err != nil {
+					t.Errorf("Append: %v", err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+
+	select {
+	case got := <-read:
+		if rewatched == 0 {
+			t.Fatalf("the reader was never disconnected, so the recovery was not exercised")
+		}
+		if want := allRecords(log); !reflect.DeepEqual(got, want) {
+			t.Errorf("after %d recoveries the reader holds %d records, want the log's %d in append order",
+				rewatched, len(got), len(want))
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the reader never read the %d records appended", appenders*rows)
+	}
+}
+
 // TestAStaleTermCannotAppend is HA-3 on the timeline: the event log is as
 // durability-critical as the media (DRM-13), so a demoted leader must not
 // interleave rows with its successor's.
@@ -412,7 +479,7 @@ func TestAnIntervalRowIsFlooredAtItsConfiguration(t *testing.T) {
 // allRecords is the whole log with each event's scope, in append order.
 //
 // It lives here because that read is a test's question and no longer a type's
-// method: production follows the log with WatchRecords and queries it by
+// method: production follows the log with WatchRecordsFrom and queries it by
 // channel, and the one caller that took it whole was this file.
 func allRecords(log *InProcess) []Record {
 	log.mu.Lock()

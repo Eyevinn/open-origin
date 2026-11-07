@@ -79,12 +79,18 @@ open http://127.0.0.1:18592/     # the viewer page; the console is http://127.0.
 - `svt1`: SVT1 pulled by the node, its 360p and 720p renditions and Swedish audio, on SVT's own
   schedule through `hack/fieldtrial/svt-eit.py`. `--no-svt1` leaves it out.
 - Both keep a 2 h window on disk, 8,482 MiB at most (`segdirQuota`, the declared bandwidths times
-  the window), under `--out` (default `$TMPDIR/fluxpackr-laptop-rig`).
+  the window; 18,031 MiB with `--svt1-all`), under `--out` (default `$TMPDIR/fluxpackr-laptop-rig`).
 - With Docker and the console lane's pinned Prometheus image pulled, a Prometheus scrapes the
   control port every 5 s and the console draws trends; without, the rig says so and runs on.
 - Every listener is on 127.0.0.1: ports 18590 (delivery), 18591 (control, the console), 18592 (the
   page), 18593 (Prometheus) and UDP 18571 to 18573 (the feed). A port already held is refused before
   anything starts.
+- `--svt1-all` gives `svt1` all of `hack/fieldtrial/svt1-pull.cue`'s renditions, for a live demo
+  from a box (#1599). The listeners stay on 127.0.0.1 there too, and a laptop reaches the page and
+  the console over `ssh -L 18591:127.0.0.1:18591 -L 18592:127.0.0.1:18592 <box>`. The node refuses
+  a control listener off loopback with no token (MON-10).
+- The rig's pid is in `<out>/rig.pid` while it runs. A rig started under `setsid` on another box is
+  stopped with `kill $(cat <out>/rig.pid)`, which tears down everything, as Ctrl-C does.
 
 ## What it reads
 

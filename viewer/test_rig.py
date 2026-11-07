@@ -39,7 +39,11 @@ class Schedule(unittest.TestCase):
 
 class Cue(unittest.TestCase):
     def test_the_quota_holds_every_declared_track_for_the_window(self):
-        doc = rig.cue("/run", svt1=True)
+        for svt1_all in (False, True):
+            with self.subTest(svt1_all=svt1_all):
+                self.quota_holds(rig.cue("/run", svt1=True, svt1_all=svt1_all))
+
+    def quota_holds(self, doc):
         declared = sum(int(b) for b in re.findall(r"bandwidth: (\d+)", doc))
         mib = int(re.search(r'segdirQuota: "(\d+)MiB"', doc).group(1))
         self.assertGreaterEqual(mib * 8 * 1024 * 1024, declared * rig.WINDOW_HOURS * 3600)
@@ -53,11 +57,23 @@ class Cue(unittest.TestCase):
         self.assertIn('svt1: {', full)
         self.assertIn('prometheus: url: "http://127.0.0.1:18593"', full)
 
+    def test_svt1_all_takes_every_rendition_and_stays_on_loopback(self):
+        laptop = rig.cue("/run")
+        demo = rig.cue("/run", svt1_all=True)
+        svt1 = lambda doc: re.findall(r'\{name: "([^"]+)", kind: "[^"]+", bandwidth: \d+, [^}]*rendition: ',
+                                      doc[doc.index("svt1: {"):])
+        self.assertEqual(svt1(laptop), ["v360", "v720", "a-swe"])
+        self.assertEqual(svt1(demo), [t[0] for t in rig.SVT1_ALL_TRACKS])
+        # MON-10: the node refuses a control listener off loopback with no token.
+        self.assertEqual(re.findall(r'(control|public): \{host: "([^"]+)"', demo),
+                         [("control", "127.0.0.1"), ("public", "127.0.0.1")])
+
     def test_svt1s_tracks_are_svt1_pull_cues(self):
         here = os.path.dirname(os.path.abspath(__file__))
         with open(os.path.join(here, "..", "fieldtrial", "svt1-pull.cue")) as f:
             pull = f.read()
-        for name, kind, bandwidth, rendition, fmt in rig.SVT1_TRACKS:
+        self.assertEqual(len(rig.SVT1_ALL_TRACKS), len(re.findall(r'\{name: "[^"]+", kind: "', pull)))
+        for name, kind, bandwidth, rendition, fmt in rig.SVT1_ALL_TRACKS:
             row = re.search(r'\{name: "%s", kind: "%s", bandwidth: ([\d_]+), (.*)\}' % (name, kind), pull)
             self.assertIsNotNone(row, name)
             self.assertEqual(int(row.group(1).replace("_", "")), bandwidth)
@@ -139,7 +155,7 @@ class Ports(unittest.TestCase):
     def test_a_closed_connection_in_time_wait_is_not_a_held_port(self):
         with socket.socket() as srv:
             srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            srv.bind(("127.0.0.1", 0))
+            srv.bind(("0.0.0.0", 0))  # as refuse_held_ports checks (#1656)
             srv.listen()
             port = srv.getsockname()[1]
             cli = socket.create_connection(("127.0.0.1", port))
@@ -150,7 +166,7 @@ class Ports(unittest.TestCase):
 
     def test_free_ports_pass(self):
         with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
+            s.bind(("0.0.0.0", 0))  # as refuse_held_ports checks: macOS gives loopback a port held on the LAN (#1656)
             port = s.getsockname()[1]
         rig.refuse_held_ports({"control": port})
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -22,8 +23,10 @@ import (
 // stall the writer. Blocking on a slow consumer would put a monitor's stall on
 // the packager's write path. Silently dropping events would leave a follower
 // with a log it believes is complete. Closing the channel is the honest third
-// option — the consumer sees the end, and recovers with Query plus a fresh
-// Watch, which is the same path it takes after a reconnect.
+// option — the consumer sees the end, and recovers with WatchRecordsFrom: the
+// records from the position it had read up to, plus a fresh watch, which is the
+// same path it takes after a reconnect. QueryChannel cannot be that recovery: it
+// reads one channel, without scopes, in event-time order (#1686).
 //
 // The sink also floors an Interval row's stamp at its Configuration's (#1093), so
 // no appender can write one, after its Configuration, that sorts ahead of it and
@@ -182,18 +185,35 @@ func (t *InProcess) QueryChannel(channel api.ChannelID, from, to time.Time) ([]a
 // WatchRecords follows the log from now on, with each event's scope, so a
 // consumer can say which channel an event belonged to. The channel is closed
 // when ctx is done, when the timeline closes, or when the watcher falls too far
-// behind — in every case the consumer's recovery is the same: query for what it
-// missed, then watch again.
+// behind. A consumer that must not lose a record recovers with
+// WatchRecordsFrom instead.
 func (t *InProcess) WatchRecords(ctx context.Context) (<-chan Record, error) {
+	_, records, err := t.WatchRecordsFrom(ctx, math.MaxInt)
+	return records, err
+}
+
+// WatchRecordsFrom is that recovery in one step, for a consumer that counts
+// the records it has read: the records appended at offset from or later, in
+// append order, and a watch that follows on from the last of them. Both are
+// taken under one lock, so no record falls between the two and none reaches
+// both. An offset is an index into the append order, so a backend that adopts
+// this read owes a total order of appends.
+//
+// An offset past the log's end returns no records. That is sound only because
+// this log is never trimmed: a count of what was read can never pass the end.
+// A backend that trims must refuse an offset it no longer holds rather than
+// inherit this clamp, which would then drop the trimmed rows silently.
+func (t *InProcess) WatchRecordsFrom(ctx context.Context, from int) ([]Record, <-chan Record, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("timeline: watching: %w", err)
+		return nil, nil, fmt.Errorf("timeline: watching: %w", err)
 	}
 
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
-		return nil, ErrClosed
+		return nil, nil, ErrClosed
 	}
+	missed := slices.Clone(t.records[min(max(from, 0), len(t.records)):])
 	id := t.nextWatcher
 	t.nextWatcher++
 	records := make(chan Record, watcherBuffer)
@@ -208,7 +228,7 @@ func (t *InProcess) WatchRecords(ctx context.Context) (<-chan Record, error) {
 		t.disconnect(id)
 	}()
 
-	return records, nil
+	return missed, records, nil
 }
 
 // Close ends the timeline and releases every watcher.

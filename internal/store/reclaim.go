@@ -261,17 +261,23 @@ func (s *Spill) ReclaimPreviousRuns(configured []api.ChannelID) (Reclamation, er
 	}
 
 	// The channels whose committed media may stay, by the directory name
-	// packPath wrote it under. Configured *and* evictable, which is the same
-	// evictable gate gridFor puts Put and Get behind rather than a second,
-	// looser reading of "configured": a channel with no window or no d is one
-	// this tier declines to spill for and declines to read back, so keeping its
-	// packs would keep bytes against the quota that Get answers ErrNotFound for
-	// and that no janitor sweep will ever name. Deleting them is the same
-	// answer an operator who removed the channel outright gets, for the same
-	// reason — nothing will run to claim them.
+	// packPath wrote it under. Configured *and* windowed, rather than a looser
+	// reading of "configured": a channel with no window is one this tier
+	// declines to spill for and declines to read back, so keeping its packs
+	// would keep bytes against the quota that Get answers ErrNotFound for and
+	// that no janitor sweep will ever name. Deleting them is the same answer an
+	// operator who removed the channel outright gets, for the same reason —
+	// nothing will run to claim them.
+	//
+	// Not evictable(), which also asks for a d (#1660). An hls-pull channel on
+	// hls-program-date-time may leave d to its source, and at startup its first
+	// playlist read has not stated it yet (ADR-0015). Once the read does, the
+	// channel spills, reads back and evicts like any other, at positions its
+	// source's PDT puts exactly where the kept packs are. A read that never
+	// comes leaves the packs to dropIdleKept, one window later (#661).
 	live := make(map[string]api.ChannelID, len(configured))
 	for _, id := range configured {
-		if !s.retention(id).evictable() {
+		if s.retention(id).Window <= 0 {
 			continue
 		}
 		live[pathComponent(string(id))] = id
