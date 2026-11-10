@@ -274,6 +274,8 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 			// Read by the channel's schedule poll loop, so a schedule edit
 			// applies with no restart (#1423).
 			LiveSchedule: channelSchedule(configs),
+			// Read once, at start (#1678): the lanes and trials turn it on.
+			TimingInvariants: cfg.Node.TimingInvariants,
 		}),
 		// Beside the stages and from the same package, so what /api/streams
 		// says a channel is ingesting is what that channel's own sources say

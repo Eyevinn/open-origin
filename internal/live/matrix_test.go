@@ -244,6 +244,7 @@ func scenarioDocument(s scenarioSpec) []byte {
 	b.WriteString("}\n")
 	b.WriteString("logging: {handler: \"text\", level: \"info\", utc: true}\n")
 	b.WriteString("node: role: \"all-in-one\"\n")
+	b.WriteString("node: timingInvariants: true\n")
 	b.WriteString("channels: ladder: {\n")
 	if s.Declared {
 		// The grid's rate, declared: a grid whose rate is discovered has
@@ -362,6 +363,9 @@ func TestEveryGeneratedScenarioDocumentLoads(t *testing.T) {
 				cfg, err := config.Load(config.FromBytes(transport+"/"+name, rendered))
 				if err != nil {
 					t.Fatalf("generated document is invalid: %v\n%s", err, rendered)
+				}
+				if !cfg.Node.TimingInvariants {
+					t.Fatal("generated document leaves node.timingInvariants off (#1678, #1755)")
 				}
 				ladder := cfg.Channels["ladder"]
 				address := ladder.Inputs["hi"].Address

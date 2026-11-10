@@ -24,6 +24,7 @@ const gopDocument = `listeners: {
 }
 logging: {handler: "text", level: "info", utc: true}
 node: role: "all-in-one"
+node: timingInvariants: true
 channels: {
 	gop: {
 		inputs: hi: {
@@ -71,6 +72,7 @@ func TestANonDividingGOPIsRefused(t *testing.T) {
 		accepted  = 2 * frameRate // -g 50: 2 s
 	)
 	h := newHarnessFromBody(t, "gop", []byte(gopDocument), feedChoice{coldStart: true})
+	h.expectsLifecycleFailure("gop", "a 3 s GOP does not divide its 2 s grid, which is this lane's refusal")
 	h.expectsPipelineEndDiscards("the gop channel's pipeline ends when it fails on its cadence")
 	// The same pipeline end cancels the stage, which counts what it still holds
 	// on its own edge: 3 v1080 units in one run in seventeen (#1443). The

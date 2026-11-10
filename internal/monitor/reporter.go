@@ -289,6 +289,14 @@ type Reporter interface {
 	// corruption the store caught one layer later.
 	PTSImplausible(track api.TrackID, seg int64)
 
+	// DTSRepeated reports a unit internal/timing passed on although its track
+	// had already placed that decode time, on the FLV door, where a sender's
+	// muxer clamps a late frame's stamp to the last one it wrote (#1786). Apart
+	// from PTSImplausible because the sender is lawful and the stage passes
+	// the unit on (the packager then drops an audio repeat and ends a video
+	// repeat's position early): every other door refuses such a unit there.
+	DTSRepeated(track api.TrackID)
+
 	// UnitsUnanchorable reports a unit of a corroborated timeline shift the
 	// anchoring stage would not act on: the track it arrived on cannot break
 	// the channel anchor (ADR-0002 anchors on a GOP-start IDR, and only the
@@ -327,6 +335,13 @@ type Reporter interface {
 	PTSResidual(track api.TrackID, residual time.Duration)
 	FrameNoise(track api.TrackID, sigma time.Duration)
 	JumpWithinNoise(track api.TrackID)
+
+	// TimingInvariantViolated adds n to the judgements at which the timing
+	// stage's state broke an invariant (#1678): after each unit forward takes,
+	// and once when the stage stops (abandon, #1763). Reported only by a node
+	// with node.timingInvariants on, at 0 for every invariant as each stage
+	// starts.
+	TimingInvariantViolated(invariant string, n int)
 
 	// OutputIdentityViolated reports a position the packager wrote that broke
 	// one of the output's identities with no timeline row recording why
@@ -558,6 +573,10 @@ type channelHealth struct {
 	// buries the one track that is losing spans.
 	implausible map[api.TrackID]int64
 
+	// dtsRepeats is DTSRepeated's, apart from implausible because the stage
+	// passed the units on (#1786), and absent until the first like it.
+	dtsRepeats map[api.TrackID]int64
+
 	// unanchorable is refuse's own series, apart from implausible for the
 	// reason the two counters are apart (#233): one says the feed's timestamps
 	// disagree with when they arrived, the other says they agree with each
@@ -580,6 +599,11 @@ type channelHealth struct {
 	frameNoise         map[api.TrackID]time.Duration
 	jumpsWithinNoise   map[api.TrackID]int64
 	identityViolations map[api.TrackID]map[string]int64
+
+	// invariantViolations is per invariant, channel-scoped like reanchors: the
+	// stage's state is the channel's. Absent unless node.timingInvariants is
+	// on, and then present at zero from the stage's start (#1678).
+	invariantViolations map[string]int64
 
 	// thumbnailFailures is per reason, channel-scoped like reanchors: a
 	// channel has one image track. Present from the stage's first report,
@@ -718,6 +742,7 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 			dropped:      map[Edge]map[api.TrackID]int64{},
 			depth:        map[Edge]int64{},
 			implausible:  map[api.TrackID]int64{},
+			dtsRepeats:   map[api.TrackID]int64{},
 			unanchorable: map[api.TrackID]int64{},
 			missed:       map[api.TrackID]int64{},
 			clockSkew:    map[api.TrackID]time.Duration{},
@@ -727,6 +752,8 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 			frameNoise:         map[api.TrackID]time.Duration{},
 			jumpsWithinNoise:   map[api.TrackID]int64{},
 			identityViolations: map[api.TrackID]map[string]int64{},
+
+			invariantViolations: map[string]int64{},
 
 			thumbnailFailures: map[string]int64{},
 
@@ -783,7 +810,7 @@ func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string, t
 	h.edit(id, func(c *channelHealth) {
 		c.declared = slices.Clone(tracks)
 		for _, series := range []map[api.TrackID]int64{
-			c.segments, c.refused, c.filled, c.implausible, c.unanchorable, c.missed,
+			c.segments, c.refused, c.filled, c.implausible, c.dtsRepeats, c.unanchorable, c.missed,
 			c.formatChanges, c.evictions,
 			c.packs, c.packsRefused, c.spillReadFailures,
 		} {
@@ -951,6 +978,10 @@ func (r channelReporter) PTSImplausible(track api.TrackID, _ int64) {
 	r.edit(func(c *channelHealth) { c.implausible[track]++ })
 }
 
+func (r channelReporter) DTSRepeated(track api.TrackID) {
+	r.edit(func(c *channelHealth) { c.dtsRepeats[track]++ })
+}
+
 func (r channelReporter) UnitsUnanchorable(track api.TrackID, _ int64) {
 	r.edit(func(c *channelHealth) { c.unanchorable[track]++ })
 }
@@ -1010,6 +1041,10 @@ func (r channelReporter) JumpWithinNoise(track api.TrackID) {
 		c.residualOf(track)
 		c.jumpsWithinNoise[track]++
 	})
+}
+
+func (r channelReporter) TimingInvariantViolated(invariant string, n int) {
+	r.edit(func(c *channelHealth) { c.invariantViolations[invariant] += int64(n) })
 }
 
 func (r channelReporter) OutputIdentityViolated(track api.TrackID, identity string) {

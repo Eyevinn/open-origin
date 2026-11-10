@@ -3,6 +3,8 @@ package timing
 import (
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -572,6 +574,185 @@ func TestOrdinaryJitterNeverTripsThePlausibilityClamp(t *testing.T) {
 	}
 }
 
+// TestATrackNeverPlacesOneDecodeTimeTwiceInARow is B1's clause "B1 repeat"
+// (#1702): a unit on the decode time its track placed last, on the same
+// anchor, steps zero from it, which continues no timeline (continues). Placed,
+// it handed the packager a sample of no decode duration. It is refused as an
+// implausible timestamp, as a held outlier is, and every other unit is placed:
+// a frame jittered half a frame late followed by one half a frame early (the
+// oracle's jitter family), and a step back of one frame (its step family).
+func TestATrackNeverPlacesOneDecodeTimeTwiceInARow(t *testing.T) {
+	const at = 100
+	for _, c := range []struct {
+		name  string
+		shift func(units []api.MediaUnit)
+	}{
+		{"jittered-half-a-frame-each-way", func(units []api.MediaUnit) {
+			units[at].PTS, units[at].DTS = units[at].PTS+videoStep/2, units[at].DTS+videoStep/2
+			units[at+1].PTS, units[at+1].DTS = units[at+1].PTS-videoStep/2, units[at+1].DTS-videoStep/2
+		}},
+		{"stepped-back-one-frame", func(units []api.MediaUnit) {
+			for i := at + 1; i < len(units); i++ {
+				units[i].PTS, units[i].DTS = units[i].PTS-videoStep, units[i].DTS-videoStep
+			}
+		}},
+	} {
+		for _, paced := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/paced=%t", c.name, paced), func(t *testing.T) {
+				units := skewedVideoUnits(300, 0)
+				c.shift(units)
+				if units[at].DTS != units[at+1].DTS {
+					t.Fatal("the feed repeats no decode time")
+				}
+				report := &recordingReporter{}
+				options := videoOnly()
+				options.PaceToArrival = paced
+				options.Report = report
+				placed := runStage(t, units, options)
+
+				for i := 1; i < len(placed); i++ {
+					if placed[i].Anchor == placed[i-1].Anchor && placed[i].Unit.DTS == placed[i-1].Unit.DTS {
+						t.Errorf("decode time %d placed twice in a row on one anchor", placed[i].Unit.DTS)
+					}
+				}
+				if len(placed) != len(units)-1 {
+					t.Errorf("%d of the feed's %d units placed, want all but the repeat", len(placed), len(units))
+				}
+				if len(report.implausible) != 1 {
+					t.Errorf("%d units refused as implausible, want the repeat alone", len(report.implausible))
+				}
+			})
+		}
+	}
+}
+
+// TestAConfigurationOpeningIDROnTheLastDecodeTimeIsPlaced is the one repeated
+// decode time that is input, not a defect (review r1 of #1715): a redundancy
+// trunk's takeover whose parameter sets differ forwards the returning leg's
+// IDR whatever its DTS (#719, #825), so on a switch-back of a pair in step it
+// lands on the decode time the other leg's unit of that instant just took.
+// The two go out under two Configurations, and the new one has to open on
+// that IDR: refused, its sets rode on the next P frame (#719 one layer down)
+// and pts_implausible moved on a healthy switch.
+func TestAConfigurationOpeningIDROnTheLastDecodeTimeIsPlaced(t *testing.T) {
+	const at = 160 // mid-GOP: the leg it took over from sent a P frame of that instant
+	sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68, 0xeb}}}
+	for _, paced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("paced=%t", paced), func(t *testing.T) {
+			units := skewedVideoUnits(300, 0)
+			idr := units[at]
+			idr.RandomAccess, idr.ParamSets = true, sets
+			idr.ArrivalTS = idr.ArrivalTS.Add(time.Millisecond)
+			feed := append(slices.Clone(units[:at+1]), idr)
+			feed = append(feed, units[at+1:]...)
+			for i := at + 1; i < len(feed); i++ {
+				feed[i].RandomAccess = (i-at-1)%50 == 0 // the returning leg's GOPs
+			}
+
+			report := &recordingReporter{}
+			options := videoOnly()
+			options.PaceToArrival = paced
+			options.Report = report
+			placed := runStage(t, feed, options)
+
+			opened := false
+			for _, p := range placed {
+				if p.Unit.ParamSets == sets {
+					opened = true
+					if !p.Unit.RandomAccess || p.Unit.DTS != idr.DTS {
+						t.Errorf("the new sets ride on DTS %d random-access=%t, want the IDR at %d",
+							p.Unit.DTS, p.Unit.RandomAccess, idr.DTS)
+					}
+				}
+			}
+			if !opened {
+				t.Error("no placed unit carries the new sets")
+			}
+			if len(placed) != len(feed) {
+				t.Errorf("%d of the feed's %d units placed, want all", len(placed), len(feed))
+			}
+			if len(report.implausible) != 0 {
+				t.Errorf("%d units refused as implausible on a healthy switch, want 0", len(report.implausible))
+			}
+			// B1 repeat reads the two as two Configurations, as the stage does.
+			if v, red := invariantsOf(options, feed)["B1 repeat"]; red {
+				t.Errorf("the invariant runner: %s", v)
+			}
+		})
+	}
+}
+
+// TestARepeatInFlightWritesNoOpeningOnTheNewAnchor is the refused repeat's
+// noteOpening kept off for a unit in flight, as on the normal path (review r2
+// of #1715): after a judged jump on the reference, a sibling video
+// rendition's closed-Interval units are still arriving, placed by the anchor
+// the jump replaced. One of them repeated is refused, and writes no opening
+// against the new anchor's cell, which the sibling's misplaced would read.
+func TestARepeatInFlightWritesNoOpeningOnTheNewAnchor(t *testing.T) {
+	const (
+		frames = 500
+		idr    = 300
+		lag    = 12 // frames the sibling is muxed behind the reference
+		again  = idr - 4
+	)
+	at := func(ticks int64) time.Time {
+		return stageEpoch.Add(time.Duration(ticks) * time.Second / time.Duration(MPEG2TSTimescale))
+	}
+	report := &recordingReporter{}
+	options := videoOnly()
+	options.Classification = ladderPolicy()
+	options.Tracks["v360"] = Track{Timescale: VideoTimescale, Video: true}
+	options.Report = report
+	s, err := newStage(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(chan GridUnit, 4*frames)
+	snapshot := func() (openings, bool) {
+		if o, known := s.openings["v360"]; known {
+			return *o, true
+		}
+		return openings{}, false
+	}
+	repeated := false
+	for frame := range frames {
+		src := int64(frame) * videoStep
+		ts := src
+		if frame >= idr {
+			ts -= 900 // a judged jump: under half a frame
+		}
+		s.forward(t.Context(), api.MediaUnit{TrackID: "v720", PTS: ts, DTS: ts,
+			ArrivalTS: at(src), RandomAccess: frame%50 == 0}, out)
+		if frame < lag {
+			continue
+		}
+		sib := int64(frame-lag) * videoStep
+		unit := api.MediaUnit{TrackID: "v360", PTS: sib, DTS: sib, ArrivalTS: at(src), RandomAccess: (frame-lag)%50 == 0}
+		s.forward(t.Context(), unit, out)
+		if frame-lag != again {
+			continue
+		}
+		if !s.inFlight["v360"] {
+			t.Fatalf("v360's frame %d is not in flight: no judged jump left it with the closed Interval", again)
+		}
+		before, noted := snapshot()
+		refused := len(report.implausible)
+		s.forward(t.Context(), unit, out)
+		if got := len(report.implausible); got != refused+1 {
+			t.Fatalf("the repeat at DTS %d was not refused (%d implausible before, %d after)", sib, refused, got)
+		}
+		after, notedAfter := snapshot()
+		if notedAfter != noted || !reflect.DeepEqual(after, before) {
+			t.Errorf("the refused repeat in flight wrote v360's openings: %+v (known %t), was %+v (known %t)",
+				after, notedAfter, before, noted)
+		}
+		repeated = true
+	}
+	if !repeated {
+		t.Fatal("the feed sent no repeat")
+	}
+}
+
 // TestAUnitWithNoArrivalStampIsNotRefused: the clamp judges a unit against its
 // own wall-clock arrival, so a unit that carries none has no evidence to judge
 // it against — refusing it on a fact this stage does not have would be worse
@@ -672,6 +853,14 @@ type recordingReporter struct {
 	residuals   map[api.TrackID][]time.Duration
 	noise       map[api.TrackID]time.Duration
 	withinNoise map[api.TrackID]int
+
+	// invariants is every count TimingInvariantViolated was handed, per
+	// invariant (#1678, invariantcheck_test.go).
+	invariants map[string]int
+
+	// repeated is every unit DTSRepeated named, per track (#1786,
+	// flvclamp_test.go).
+	repeated map[api.TrackID]int
 }
 
 var _ Reporter = (*recordingReporter)(nil)
@@ -710,6 +899,13 @@ func (r *recordingReporter) IngestClockSkew(track api.TrackID, skew time.Duratio
 }
 
 func (r *recordingReporter) AVDrift(drift time.Duration) { r.avDrift = drift }
+
+func (r *recordingReporter) TimingInvariantViolated(invariant string, n int) {
+	if r.invariants == nil {
+		r.invariants = map[string]int{}
+	}
+	r.invariants[invariant] += n
+}
 
 // TestTheStageStopsRatherThanGrowingItsBuffer is ING-12's posture on the one buffer
 // this stage has: a stream that never states a rate is not a stream this channel can

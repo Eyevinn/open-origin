@@ -24,9 +24,10 @@ logging: {
 	utc:     true
 }
 node: {
-	role:        "all-in-one"
-	maxChannels: 50
-	maxUnits:    700
+	role:             "all-in-one"
+	maxChannels:      50
+	maxUnits:         700
+	timingInvariants: false
 	restart: {
 		base:      "1s"
 		factor:    2.0

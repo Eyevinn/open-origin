@@ -109,6 +109,8 @@ func assertHEVCRestarts(t *testing.T, transport, sender string, files map[string
 		"is dropped: 144 to 459 units in the run that first counted it")
 	r.expectsTruncationDiscards(boundedByEvents, "the restarted encoder's first IDR can land inside the position its predecessor left "+
 		"open: 50 units on SRT in the run that first counted it")
+	r.expectsReanchors("ladder", 1, "encoder restart", requiredAtEvents, "the restarted encoder begins a timeline of its "+
+		"own: one re-anchor in every arm of the four archived runs (#1674)")
 	r.expectsReanchorDiscards(boundedByEvents, "each restart is re-anchored, and the units of the new session that no Interval can "+
 		"place, ahead of its first IDR or below its boundary, are discarded: 2 units an arm in the "+
 		"run that first counted it (#645)")

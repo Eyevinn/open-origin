@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"math"
+	"math/rand"
 	"slices"
 	"sort"
 	"strings"
@@ -98,6 +99,90 @@ type Feed struct {
 
 	// Paced is a stage that paces to arrival, as a live ingest's does.
 	Paced bool
+
+	// Inherited is the door whose timeline the units carry, TFDT or PDT, or
+	// "" for an arrival-time stage's feed (FuzzInherited). Its timestamps
+	// count from the whole d at or before Epoch on the Unix epoch's grid,
+	// as a wall-clock encoder's tfdt and a PDT do, and every unit of one
+	// segment of its track arrives at one instant, Phase after the
+	// segment's end on that grid (the audio AudioLead earlier), or, inside
+	// Stall, at the stall's last segment's: a video fragment is a whole
+	// segment on both doors, and hls-pull stamps every unit of an item with
+	// its fetch instant. On PDT, a unit at or before a decode time its track
+	// already offered is never delivered: the door drops a backward PDT
+	// step's overlap (internal/ingest/hlspull.go, #1342).
+	Inherited string
+	// Stall is the segments [Stall[0], Stall[0]+Stall[1]) an inherited
+	// feed's origin delivers together.
+	Stall [2]int
+}
+
+// The doors whose timeline a Feed can carry (Feed.Inherited): CMAF-Ingest
+// on its fragments' tfdt and hls-pull on its segments' program-date-time.
+const (
+	TFDT = "cmaf-ingest-tfdt"
+	PDT  = "hls-program-date-time"
+)
+
+// FuzzInherited draws one shape of the family from r as a door that inherits
+// its timeline delivers it (#1681): Fuzz's shape on TFDT or PDT, less what
+// those doors refuse and with what they add.
+//
+//   - no millisecond clock and no drift: a door's tfdt counts in its own
+//     timescale, and drift is outside the PDT anchor's contract (#1314).
+//   - every video keyframe on its slot and no sibling skewed: both doors
+//     refuse a video fragment off d·N (RefusedOffGrid, RefusedPDTOffGrid).
+//     The frames between keep their jitter.
+//   - a hole is whole segments from a segment's first frame: a door delivers
+//     a segment or nothing.
+//   - a step is the timeline's, a whole d from -2 to +3, from a segment's
+//     first frame, on the legs Fuzz stepped, the audio with the reference: a
+//     video segment a part of d off is refused. A leg stepping apart from the
+//     reference is a ladder from several encoders, which neither door
+//     refuses and TIME-8 aligns on the reference rendition only.
+//   - delivery: each segment at most 2·d after its end, the grace of
+//     hls-pull's deadline d·(N+1) + 2·d past which nothing is offered, the
+//     video's and the audio's delays drawn apart; a third of shapes with two
+//     or three segments stalled and delivered together within it.
+func FuzzInherited(r *rand.Rand, family string) Feed {
+	f := Fuzz(r, family)
+	f.Inherited = []string{TFDT, PDT}[r.Intn(2)]
+	f.Clock, f.Round, f.PPM = 0, false, 0
+	d, _ := f.SegmentTicks(f.Source)
+	perD := int(int64(f.Segment) * f.Rate.Num / (int64(time.Second) * f.Rate.Den))
+	onSegment := func(frame int) int { return (frame + perD - 1) / perD * perD }
+	for i := range f.Legs {
+		leg := &f.Legs[i]
+		gop := f.GOP
+		if leg.Double {
+			gop *= 2
+		}
+		leg.Skew = 0
+		for n := range leg.Jitter {
+			if n%gop == 0 {
+				delete(leg.Jitter, n)
+			}
+		}
+	}
+	if f.Hole[1] > 0 {
+		f.Hole = [2]int{onSegment(f.Hole[0]), max(perD, (f.Hole[1]+perD/2)/perD*perD)}
+	}
+	if f.StepAt >= 0 {
+		f.StepAt, f.Step, f.StepAudio = onSegment(f.StepAt), []int64{-2, -1, 1, 2, 3}[r.Intn(5)]*d, f.Legs[0].Stepped
+	}
+	budget := 2 * f.Segment
+	if r.Intn(3) == 0 {
+		f.Stall = [2]int{(3*f.GOP + r.Intn(3*f.GOP)) / perD, 2 + r.Intn(2)}
+		budget -= time.Duration(f.Stall[1]-1) * f.Segment
+	}
+	delay := func() time.Duration {
+		return time.Duration(r.Int63n(int64(budget/time.Millisecond)+1)) * time.Millisecond
+	}
+	f.Phase, f.AudioLead = delay(), 0
+	if f.Audio {
+		f.AudioLead = f.Phase - delay()
+	}
+	return f
 }
 
 // Unit is one unit of a Feed with what the shape knows about it.
@@ -182,13 +267,29 @@ func (f Feed) Units() []Unit {
 		return v
 	}
 	drift := 1 + f.PPM/1e6
+	// An inherited feed's timeline starts on the whole d at or before Epoch,
+	// at start, and its segments are d long; an arrival-time feed's has none.
+	var base int64
+	start, segment := Epoch.Add(f.Phase), math.Inf(1)
+	if f.Inherited != "" {
+		d, _ := f.SegmentTicks(f.Source)
+		base = Epoch.Unix() * f.Source / d * d
+		start = start.Add(-time.Duration((Epoch.Unix()*f.Source - base) * int64(time.Second) / f.Source))
+		segment = float64(d)
+	}
 	restartAt := math.Inf(1)
 	if f.Restart != nil {
 		restartAt = float64(f.Restart.At) * frame
 	}
 	arrive := func(track api.TrackID, t float64) time.Time {
+		if s := math.Floor(t / segment); f.Inherited != "" {
+			if s >= float64(f.Stall[0]) && s < float64(f.Stall[0]+f.Stall[1]) {
+				s = float64(f.Stall[0] + f.Stall[1] - 1)
+			}
+			t = (s + 1) * segment
+		}
 		media := time.Duration(t * float64(time.Second) / float64(f.Source))
-		at := Epoch.Add(f.Phase + media)
+		at := start.Add(media)
 		if f.Lag != nil {
 			at = at.Add(f.Lag(track, media))
 		}
@@ -199,11 +300,17 @@ func (f Feed) Units() []Unit {
 	}
 
 	var units []Unit
+	offered := map[api.TrackID]int64{}
 	add := func(track api.TrackID, n int, slot, raw, jitter float64, randomAccess bool, arrival time.Time) {
 		pts := cut(raw)
+		if last, seen := offered[track]; f.Inherited == PDT && seen && pts <= last {
+			return
+		}
+		offered[track] = pts
 		units = append(units, Unit{
-			MediaUnit: api.MediaUnit{TrackID: track, PTS: pts, DTS: pts, RandomAccess: randomAccess, ArrivalTS: arrival},
-			Frame:     n, Offset: float64(pts) - slot, Jitter: float64(pts) - (raw - jitter),
+			MediaUnit: api.MediaUnit{TrackID: track, PTS: base + pts, DTS: base + pts, RandomAccess: randomAccess,
+				ArrivalTS: arrival},
+			Frame: n, Offset: float64(pts) - slot, Jitter: float64(pts) - (raw - jitter),
 		})
 	}
 	for _, leg := range f.Legs {
@@ -340,6 +447,12 @@ func (f Feed) String() string {
 	}
 	if f.Order != nil {
 		parts = append(parts, fmt.Sprintf("order %v", f.Order))
+	}
+	if f.Inherited != "" {
+		parts = append(parts, fmt.Sprintf("inherited on %s, each segment delivered the phase after its end", f.Inherited))
+	}
+	if f.Stall[1] > 0 {
+		parts = append(parts, fmt.Sprintf("segments %d..%d stalled", f.Stall[0], f.Stall[0]+f.Stall[1]-1))
 	}
 	return strings.Join(parts, "; ")
 }

@@ -81,6 +81,10 @@ node: {
 	// in internal/hub fails if this line and cost.go stop agreeing.
 	maxUnits: 700
 
+	// The invariant check is for the lanes and the trials, which turn it on
+	// (node.cue's timingInvariants, #1678).
+	timingInvariants: false
+
 	// The numbers matter less than the two properties: the delay is a pure
 	// function of the attempt count (no jitter), and the storm limit is
 	// terminal.

@@ -325,6 +325,8 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 			h.expectsFillerReturnDiscards(requiredAtEvents, "the input comes back into positions the fill wrote over its loss: 144 to 181 units in the "+
 				"run that first counted it")
 			if arm.wantNewInterval {
+				h.expectsReanchors("ladder", 1, "encoder return", boundedByEvents, "the encoder that returned begins a "+
+					"timeline of its own: one re-anchor in the one archived run, the survey of #1674")
 				h.expectsReanchorDiscards(boundedByEvents, "the encoder that returned is re-anchored on, and the units of the new session that no "+
 					"Interval can place, ahead of its first IDR or below its boundary, are discarded: 1 unit "+
 					"in the run that first counted it (#645)")

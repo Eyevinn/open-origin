@@ -65,6 +65,7 @@ import (
 const (
 	ratelockRate   = "30000/1001"
 	ratelockFFmpeg = "30000/1001"
+	ratelockGOP    = 60 // frames: 2.002 s at 30000/1001, the template's d
 
 	// The HLS attribute is a decimal, because the format has no syntax for a
 	// ratio, so it is compared as a number within a tolerance rather than as a
@@ -121,8 +122,44 @@ func TestAMillisecondTimestampedPublishLocksTheBroadcastRateItIsNearest(t *testi
 	// The node is the side that binds on this door, so the harness started it
 	// with no feed and this is where the publisher joins — at 30000/1001 rather
 	// than the 25 fps every other lane over this door publishes.
-	h.startRTMPFeedAt(ratelockFFmpeg)
+	//
+	// Its GOP is d, as -g 50 is d at 25 fps on rtmp.cue.tmpl (TIME-9): 60 frames
+	// at 30000/1001 is the template's 2.002 s. The shared feed's -g 50 is 1.668 s
+	// at this rate, which does not divide 2.002 s, so the channel failed at its
+	// GOP lock (#1674).
+	h.WaitFor(15*time.Second, "the node's rtmp door to name the address it bound", func() (bool, string, error) {
+		log := processText(h.node)
+		return strings.Contains(log, fmt.Sprintf("rtmp=127.0.0.1:%d", h.ports.RTMP)), log, nil
+	})
+	h.feed = startProcess(t, "ffmpeg rtmp-publish", "ffmpeg",
+		withGOP(h.rtmpFeedArgs(h.videoEncoder(), h.rtmpURL(), ratelockFFmpeg), ratelockGOP)...)
+	h.WaitFor(30*time.Second, "rtmp feed progress", func() (bool, string, error) {
+		log := processText(h.feed)
+		return strings.Contains(log, "frame="), log, nil
+	})
 	waitForLive(t, h, "v1080", "a-main")
+
+	// The reads wait for the GOP lock (#1674). The stage locks the cadence on the
+	// third IDR, two agreeing IDR-to-IDR steps (observeGOP), and the sink fails
+	// the channel there on one that does not divide d (GOPDividesSegment): a read
+	// at LIVE comes before that, and the run of 2026-11-05 read its last manifest
+	// 1.3 s before the refusal and passed. With the GOP equal to d the second
+	// segment closes on the third IDR, so a third segment is the lock behind us.
+	var produced float64
+	var lifecycle string
+	h.WaitFor(40*time.Second, "a third v1080 segment, past the GOP lock", func() (bool, string, error) {
+		streams, body, err := readGOPStreams(h)
+		if err != nil {
+			return false, body, err
+		}
+		lifecycle = streams["ladder"].Lifecycle
+		produced, _, _, err = h.metric(`fluxpackr_segments_produced_total{channel="ladder",track="v1080"}`)
+		return produced >= 3 || lifecycle == "failed", fmt.Sprintf("v1080 produced %v, lifecycle %q", produced, lifecycle), err
+	})
+	if lifecycle != "running" {
+		t.Fatalf("the channel's lifecycle is %q at its GOP lock (%v v1080 segments), want running: its GOP "+
+			"does not divide d (TIME-9)", lifecycle, produced)
+	}
 
 	// LIVE means the grid exists, and the grid does not exist before the rate
 	// is locked: below maxRateSteps observeRate returns without regridding, so

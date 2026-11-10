@@ -42,15 +42,23 @@ func (r Record) String() string { return fmt.Sprintf("{%d, %d, %#x}", r.Red, r.V
 
 // ExpectedRed is the list, for every law in every package that holds one.
 // Accepted limits are not on it: they are outside the loss and sync laws'
-// domains by decision (Outside; law 5's restarts, #1446). Laws 1a and 4, and
-// with them #1451's, #1467's and #1472's classes under those laws, are
-// #1480's.
+// domains by decision (Outside; law 5's restarts, #1446).
 var ExpectedRed = []RedClass{
 	{
 		Issue: "#1451", Shape: "a rendition's keyframe stamped earlier than the reference's of the same instant",
 		Member: Feed.EarlySibling,
 		Red: map[string]map[int]Record{
-			"8": {1000: {}, 100000: {60, 63, 0x1e7769eb5299ccd}},
+			"1a": {NamedDraw: {1, 1, 0xdedb7a56fb395148}, 1000: {36, 38, 0x73a6d9755a850c03}, 100000: {3520, 3941, 0x637c4bab98728412}},
+			"4":  {NamedDraw: {}, 1000: {61, 79, 0x917ac310997c0089}, 100000: {5976, 7619, 0x85956118a2fec2ca}},
+			"8":  {1000: {}, 100000: {60, 63, 0x1e7769eb5299ccd}},
+		},
+	},
+	{
+		Issue: "#1467", Shape: "the frame rate undeclared",
+		Member: func(f Feed) bool { return !f.Declared },
+		Red: map[string]map[int]Record{
+			"1a": {NamedDraw: {4, 5, 0x9d78a1ece2bb7adb}, 1000: {}, 100000: {}},
+			"4":  {NamedDraw: {2, 6, 0x7b59f2361c41e1b2}, 1000: {}, 100000: {}},
 		},
 	},
 	{
@@ -58,6 +66,39 @@ var ExpectedRed = []RedClass{
 		Member: Feed.SteppedBackTogether,
 		Red: map[string]map[int]Record{
 			"5": {NamedDraw: {1, 1, 0x72b38188ab8a9818}, 1000: {4, 4, 0xcbc76d9fb1cbd1ad}, 100000: {271, 434, 0xa9d2e2775d4c26cb}},
+		},
+	},
+	{
+		// Half its shapes went with #1700's misplaced fix (half a frame read
+		// as the cut rule does), one named shape and five of the 100,000.
+		Issue: "#1472", Shape: "an early step under a frame the millisecond clock takes past half a frame",
+		Member: Feed.EarlyStepOnMilliseconds,
+		Red: map[string]map[int]Record{
+			"4": {NamedDraw: {1, 2, 0xb8a0790b4be8af4b}, 1000: {}, 100000: {5, 10, 0x97bdd8a4887b4c0c}},
+		},
+	},
+	{
+		// On a millisecond clock with the reference stepped, a late step under
+		// a frame the clock's cut can take to a frame, on a ladder whose
+		// stepped renditions are skewed late (user, 2026-11-07 on #1700). The
+		// issue's second shape is fixed (misplaced reads half a frame as the
+		// cut rule does); this one is the band's, split to wave C (user,
+		// 2026-11-09 on #1700 and #1482).
+		Issue: "#1700", Shape: "a late step under a frame on a millisecond clock losing a position past law 4's allowance",
+		Member: func(f Feed) bool {
+			if f.Clock <= 1 || f.StepAt < 0 || !f.Legs[0].Stepped || f.Step <= 0 {
+				return false
+			}
+			size, frame := float64(f.Step), f.FrameTicks()
+			for _, leg := range f.Legs {
+				if leg.Stepped && !leg.Double && leg.Skew > 0 && size < frame && size+float64(f.quantum()) >= frame {
+					return true
+				}
+			}
+			return false
+		},
+		Red: map[string]map[int]Record{
+			"4": {NamedDraw: {}, 1000: {}, 100000: {1, 2, 0x49706c6212cffcaf}},
 		},
 	},
 	{
@@ -76,6 +117,43 @@ var ExpectedRed = []RedClass{
 		Member: Feed.SiblingsLeftOutOfBand,
 		Red: map[string]map[int]Record{
 			"2": {1000: {}, 100000: {2, 2, 0x647670dfe937e57f}},
+		},
+	},
+	{
+		// The state invariant A1 (internal/timing/invariants.go, #1676): the
+		// rate detection locks is no broadcast rate.
+		Issue: "#1467", Shape: "the frame rate undeclared",
+		Member: func(f Feed) bool { return !f.Declared },
+		Red: map[string]map[int]Record{
+			"A1": {NamedDraw: {3, 3, 0xb90958d4ba2885fc}, 1000: {}, 100000: {}},
+		},
+	},
+	{
+		// #1459's spec red (#1679): a ladder leg other than the reference
+		// whose arrival is off the instant it maps to by more than anomalous's
+		// margin for a track with nothing placed, d + DriftTolerance behind or
+		// DriftTolerance ahead, read off the Lag it was sent with against the
+		// reference's. Held to suspectBound, then refused, it loses every
+		// position until the flush. Law 1a's red; law 4, whose domain holds
+		// every shape of law 1a's and allows none without an Interval, records
+		// the same loss.
+		Issue: "#1459", Shape: "a sibling arriving off its map past the margin for a track with nothing placed",
+		Member: func(f Feed) bool {
+			if f.Lag == nil || len(f.Legs) < 2 || f.StepAt >= 0 || f.Restart != nil {
+				return false
+			}
+			tolerance := f.Policy().DriftTolerance
+			for _, leg := range f.Legs[1:] {
+				late := f.Lag(leg.ID, 0) - f.Lag(f.Reference(), 0)
+				if late > f.Segment+tolerance || late < -tolerance {
+					return true
+				}
+			}
+			return false
+		},
+		Red: map[string]map[int]Record{
+			"1a": {NamedDraw: {2, 26, 0xbb8d10a6748dd0c9}, 1000: {}, 100000: {}},
+			"4":  {NamedDraw: {2, 26, 0x6d22f4d37265d5bb}, 1000: {}, 100000: {}},
 		},
 	},
 }
@@ -105,6 +183,27 @@ func (f Feed) EarlySibling() bool {
 		}
 	}
 	return false
+}
+
+// EarlyStepOnMilliseconds is #1472's shape: on a millisecond clock, an early
+// step under a frame whose stamps the clock's cut can take past half a frame.
+func (f Feed) EarlyStepOnMilliseconds() bool {
+	if f.Clock <= 1 || f.StepAt < 0 || f.Step >= 0 || !f.Legs[0].Stepped {
+		return false
+	}
+	size := float64(-f.Step)
+	return 2*(size+float64(f.quantum())) > f.FrameTicks() && size < f.FrameTicks()
+}
+
+// quantum is the most the clock's cut moves a stamp, in source ticks.
+func (f Feed) quantum() int64 {
+	switch {
+	case f.Clock <= 1:
+		return 1
+	case f.Round:
+		return f.Clock / 2
+	}
+	return f.Clock - 1
 }
 
 // SteppedBackTogether is #1470's shape: the reference and the audio stepped

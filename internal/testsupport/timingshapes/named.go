@@ -226,8 +226,8 @@ func Named() []Feed {
 	feeds = append(feeds, camera)
 
 	// The open defects the oracle found (user, 2026-10-28 on #1256), each its
-	// issue's own shape. #1467's and #1472's are red only under laws 1a and 4,
-	// which #1480 carries, and run through every other law. #1467: with the rate undeclared,
+	// issue's own shape. #1467's and #1472's are red only under laws 1a and 4
+	// and run through every other law. #1467: with the rate undeclared,
 	// rate detection locks a wrong one on a millisecond clock (#1467's
 	// repros), and on per-frame jitter.
 	undeclared := func(tag string, gop, frames int, phase time.Duration) Feed {
@@ -274,7 +274,47 @@ func Named() []Feed {
 		StepAt: 150, Step: -874, Phase: 455 * time.Millisecond, Clock: 90,
 	}
 	feeds = append(feeds, early1472, early1472b)
+
+	// #1700's second shape, fixed: an early step of 1.2 frames from inside a
+	// GOP, confirmed by an IDR jittered late by just under half a frame, which
+	// the rounded millisecond clock takes past half a frame against the IDRs
+	// after it.
+	feeds = append(feeds, Feed{
+		Name: "#1700 step -4504 from frame 42 at 23.976 on a rounded millisecond clock, IDR 60 +1876", Family: "named",
+		Source: MPEGTS, Rate: api.Rational{Num: 24000, Den: 1001}, Declared: true, GOP: 12, Segment: 1001 * time.Millisecond,
+		Frames: 120, Legs: []Leg{{ID: V720, Stepped: true, Jitter: map[int]int64{60: 1876}}}, Audio: true,
+		StepAt: 42, Step: -4504, StepAudio: true, Phase: 741 * time.Millisecond, Clock: 90, Round: true,
+	})
+	feeds = append(feeds, specReds()...)
 	return feeds
+}
+
+// specReds are the shapes of the wave C issues no expected-red entry held
+// before #1679 (epic #1683, user 2026-11-05): each red at HEAD on the law
+// its entry in ExpectedRed names, and cited in SpecReds.
+func specReds() []Feed {
+	// #1459: a ladder leg other than the reference, in phase with it on a
+	// millisecond clock at 29.97 fps (GOP 60 = d = 2.002 s), whose arrival
+	// lags its map by more than d + DriftTolerance (the issue's 4.1 s), or
+	// leads it by more than DriftTolerance (1.2 s; at a 300 ms phase, since
+	// the snap's residue absorbs the same lead at 600 ms and it is placed).
+	leg1459 := func(name string, lag, phase time.Duration) Feed {
+		return Feed{
+			Name: name, Family: "named", Source: MPEGTS, Clock: 90, Rate: api.Rational{Num: 30000, Den: 1001},
+			Declared: true, GOP: 60, Segment: 2002 * time.Millisecond, Frames: 900,
+			Legs: []Leg{{ID: V1080}, {ID: V540}}, StepAt: -1, Phase: phase,
+			Lag: func(track api.TrackID, _ time.Duration) time.Duration {
+				if track == V540 {
+					return lag
+				}
+				return 0
+			},
+		}
+	}
+	return []Feed{
+		leg1459("#1459 a sibling arriving 4.1 s behind its map on a millisecond clock", 4100*time.Millisecond, 600*time.Millisecond),
+		leg1459("#1459 a sibling arriving 1.2 s ahead of its map on a millisecond clock", -1200*time.Millisecond, 300*time.Millisecond),
+	}
 }
 
 // msFeed is one video track stamped on a millisecond clock and truncated.

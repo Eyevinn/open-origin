@@ -27,6 +27,7 @@ listeners: {
 }
 logging: {handler: "text", level: "info", utc: true}
 node: role: "all-in-one"
+node: timingInvariants: true
 channels: ladder: {
 	inputs: contribution: {
 		address: {transport: "cmaf-ingest", path: "/live/ladder"}

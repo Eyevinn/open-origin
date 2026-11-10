@@ -86,6 +86,7 @@ node: {
 		dsn: file: "/run/secrets/fluxpackr-dsn"
 		leaseTTL: "11s"
 	}
+	timingInvariants: true
 }
 readiness: {
 	policy:         "strict"

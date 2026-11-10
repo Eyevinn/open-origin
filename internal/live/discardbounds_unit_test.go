@@ -2,6 +2,7 @@ package live
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -357,5 +358,59 @@ func TestATracklessSeriesIsAFindingOnlyOnAStageEdge(t *testing.T) {
 		if got := trackless(series); got != want {
 			t.Errorf("trackless(%s) = %q, want %q", series, got, want)
 		}
+	}
+}
+
+// A channel's re-anchors are summed over cause and held against its own
+// declaration (#1674): undeclared at zero, bounded at one an event, required at
+// exactly one, and any amount unbounded.
+func TestReanchorsAreHeldPerChannelAgainstTheLanesOwnEvents(t *testing.T) {
+	scrape := func(timeline, rebind float64) map[string]float64 {
+		return map[string]float64{
+			`fluxpackr_reanchors_total{cause="timeline",channel="ladder"}`: timeline,
+			`fluxpackr_reanchors_total{cause="rebind",channel="ladder"}`:   rebind,
+			`fluxpackr_reanchors_total{cause="timeline",channel="other"}`:  0,
+		}
+	}
+	declared := func(times int, per discardEvent, required bool) []quietDeclaration {
+		return []quietDeclaration{{match: reanchorsFamily + ":ladder", reason: "a restart", per: per, times: times, required: required}}
+	}
+	for _, row := range []struct {
+		name         string
+		values       map[string]float64
+		declarations []quietDeclaration
+		findings     int
+	}{
+		{"undeclared and still", scrape(0, 0), nil, 0},
+		{"undeclared and moved, summed over cause", scrape(0, 1), nil, 1},
+		{"bounded, within", scrape(1, 1), declared(2, "encoder restart", false), 0},
+		{"bounded, over", scrape(2, 1), declared(2, "encoder restart", false), 1},
+		{"bounded, none", scrape(0, 0), declared(2, "encoder restart", false), 0},
+		{"required, exact", scrape(2, 0), declared(2, "encoder restart", true), 0},
+		{"required, short", scrape(1, 0), declared(2, "encoder restart", true), 1},
+		{"any amount", scrape(40, 3), declared(0, "", false), 0},
+	} {
+		if findings, _ := reanchorFindings(row.values, row.declarations); len(findings) != row.findings {
+			t.Errorf("%s: %d finding(s) %q, want %d", row.name, len(findings), findings, row.findings)
+		}
+	}
+}
+
+// The sweep's lifecycle arm reads the node's own trace line (#1674): a failure
+// with a reason, which slog quotes, and one without, which it does not, each
+// for its channel; a channel's other lifecycles are not failures.
+func TestTheLifecycleArmReadsAFailedChannelOffItsTraceLine(t *testing.T) {
+	log := strings.Join([]string{
+		`time=2026-11-07T00:51:05.984Z level=INFO msg="channel trace" at=2026-11-07T00:51:05Z channel=steady kind=lifecycle detail=running`,
+		`time=2026-11-07T00:51:07.788Z level=ERROR msg="channel trace" at=2026-11-07T00:51:07Z channel=ladder kind=lifecycle detail="failed (track v1080: GOP 1.668333333s does not divide segmentDuration 2.002s)"`,
+		`time=2026-11-07T00:51:08.000Z level=INFO msg="channel trace" at=2026-11-07T00:51:08Z channel=steady kind=source detail=connected`,
+		`time=2026-11-07T00:51:09.000Z level=ERROR msg="channel trace" at=2026-11-07T00:51:09Z channel=gop kind=lifecycle detail=failed`,
+	}, "\n")
+	var failed []string
+	for _, m := range failedLifecycle.FindAllStringSubmatch(log, -1) {
+		failed = append(failed, m[1])
+	}
+	if want := []string{"ladder", "gop"}; !slices.Equal(failed, want) {
+		t.Errorf("failedLifecycle read %q, want %q", failed, want)
 	}
 }

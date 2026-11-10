@@ -179,8 +179,8 @@ channels: demo: {
 
 **Live reload:** edit the file, then `kill -HUP <pid>`. An invalid edit changes nothing; a valid one
 reconciles only the channels it touches. Listener fields (except `drainTimeout` and
-`listeners.rtmp.streamKeyRef`), `logging.handler`, `logging.utc`, `node.segdir` and
-`node.segdirQuota` apply only on restart: the node lists them under `takes_effect_on_restart` and logs
+`listeners.rtmp.streamKeyRef`), `logging.handler`, `logging.utc`, `node.segdir`,
+`node.segdirQuota` and `node.timingInvariants` apply only on restart: the node lists them under `takes_effect_on_restart` and logs
 a WARN. An edit is refused when it adds or changes an unreadable secret reference, puts a udp or rtp
 input on the SRT door's running port, or adds an input behind a door the node did not bind. Secret
 rules: runbook [section 10](runbook.md#10-security-posture). Pre-flight a document as a `SIGHUP`
@@ -213,6 +213,7 @@ argues each default.
 | `inputs.<name>.tracks[].pid` | none | which of two same-kind streams on a TS input a track is |
 | `node.role` | `"all-in-one"` | `"packager"` is the same; `"view"` and `"worker"` run no channels |
 | `node.restart` | `base: "1s"`, `factor: 2`, `cap: "60s"`, `stableFor: "5m"`, `maxIn: 5`, `window: "10m"` | a failed channel's backoff; past `maxIn` in `window` it stays `failed` until a SIGHUP (runbook A13, A14) |
+| `node.timingInvariants` | `false` | judges the timing stage's state invariants after every unit on every channel, and once when the channel stops, and counts each that breaks on `fluxpackr_timing_invariant_violations_total`, with one WARN per invariant, not logged again while this anchor is in force; nothing else changes. On in the live lanes and field trials, off in release; restart |
 | `readiness.policy` | `"node"` | `/readyz`: some channel `LIVE` and fresh (`node`), every channel (`strict`), or every channel publishing, slate included (`freshness`) |
 | `readiness.freshnessBound` | `"10s"` | how stale a track may be and still count; longer than every `segmentDuration` |
 | `preview.cadence` | `"10s"` | at most one `/preview.jpg` decode per channel per period |

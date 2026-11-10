@@ -481,6 +481,8 @@ func TestPlayersStayContinuousAcrossAnHEVCFillerSpan(t *testing.T) {
 	h := newHarnessWith(t, "filler", feedChoice{videoEncoder: encoderX265})
 	h.expectsFillerReturnDiscards(boundedByEvents, "each of the three restarts returns into positions the fill wrote: 100 "+
 		"units of v720 and 188 to 198 of a-main in the three runs that first counted it (#1003)")
+	h.expectsReanchors("ladder", 3, "encoder restart", boundedByEvents, "each restarted encoder begins a timeline of "+
+		"its own: three in the one archived run, of 2026-11-03 (#1674)")
 	h.expectsReanchorDiscards(boundedByEvents, "each restarted encoder is re-anchored on, and the units of the new "+
 		"session that no Interval can place are discarded: 2 to 3 units of a-main in the three runs that first "+
 		"counted it (#645, #1003)")

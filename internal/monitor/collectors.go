@@ -215,6 +215,7 @@ type healthCollector struct {
 	dropped       *prometheus.Desc
 	depth         *prometheus.Desc
 	implausible   *prometheus.Desc
+	dtsRepeats    *prometheus.Desc
 	unanchorable  *prometheus.Desc
 	missed        *prometheus.Desc
 	reanchors     *prometheus.Desc
@@ -248,6 +249,8 @@ type healthCollector struct {
 	frameNoise         *prometheus.Desc
 	jumpsWithinNoise   *prometheus.Desc
 	identityViolations *prometheus.Desc
+
+	invariantViolations *prometheus.Desc
 }
 
 func newHealthCollector(health *Health) *healthCollector {
@@ -310,7 +313,12 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		implausible: prometheus.NewDesc(
 			"fluxpackr_pts_implausible_total",
-			"Units the anchoring stage refused to place because their own timestamps are corrupt: a PTS implying a grid position too far from its wall-clock arrival to be jitter, a PTS a whole segment or more from its DTS either way, or a lone unit whose timestamp left the timeline its neighbours agree on by more than the drift tolerance (#727). Non-zero means the track is receiving corrupt timestamps upstream; the unit is dropped and the channel keeps running (ING-12). Absent until the track's first refusal.",
+			"Units the anchoring stage refused to place because their own timestamps are corrupt: a PTS implying a grid position too far from its wall-clock arrival to be jitter, a PTS a whole segment or more from its DTS either way, a lone unit whose timestamp left the timeline its neighbours agree on by more than the drift tolerance (#727), or a unit on the decode time its track placed last that opens no new parameter-set epoch, on any input but Enhanced RTMP (#1702, #1715, #1786). Non-zero means the track is receiving corrupt timestamps upstream; the unit is dropped and the channel keeps running (ING-12). Absent until the track's first refusal.",
+			[]string{"channel", "track"}, nil,
+		),
+		dtsRepeats: prometheus.NewDesc(
+			"fluxpackr_ingest_dts_repeats_total",
+			"Units the anchoring stage passed on although their track had already placed that decode time, on an Enhanced RTMP input (#1786). FLV counts in milliseconds on one interleaved stream, and a muxer that keeps it monotonic, as GStreamer's flvmux does by default, clamps a late frame's stamp up to the last one it wrote on any track, so distinct frames share one stamp, most often audio after a re-publish. The packager cannot write two samples at one decode time: an audio repeat is dropped there and counted on fluxpackr_dropped_units_total{edge=\"packager\"}, and a video repeat ends its position early, the rest covered by the filler policy. On every other transport such a unit is refused here and counted on fluxpackr_pts_implausible_total. A reading of the sender, not a fault: nothing pages on it. Absent until the track's first.",
 			[]string{"channel", "track"}, nil,
 		),
 		unanchorable: prometheus.NewDesc(
@@ -372,6 +380,11 @@ func newHealthCollector(health *Health) *healthCollector {
 			"fluxpackr_output_identity_violations_total",
 			"Positions the packager wrote that broke one of the output's identities with no timeline row recording why, each beside a WARN (#1259): identity=\"tfdt-chain\" is a position whose tfdt is not the previous position's plus its duration inside one Interval (TIME-3); identity=\"extinf-sum\" is a position whose media is more than one frame off the EXTINF its row states (RFC 8216 §4.3.2.1). A position GEN-8 completed short, padded or spliced, and a re-anchor, break the chain by design and are not counted. Every declared track, both identities, from zero; any increment is a packager defect.",
 			[]string{"channel", "track", "identity"}, nil,
+		),
+		invariantViolations: prometheus.NewDesc(
+			"fluxpackr_timing_invariant_violations_total",
+			"Units after which, and channel stops at which, the timing stage's state broke one of its invariants: the stage judges itself after each unit it takes, and once when it stops (abandon); counted once per judgement and invariant, the first while one anchor is in force (the stage's view of an Interval) beside a WARN (#1678). invariant is the ID internal/timing/invariants.go judges, A1 to E2. Exported only by a node with node.timingInvariants on, as the live lanes and field trials run, and then from zero for every invariant; nothing else changes. Any increment is a timing-stage defect.",
+			[]string{"channel", "invariant"}, nil,
 		),
 		inputActive: prometheus.NewDesc(
 			"fluxpackr_input_active",
@@ -588,6 +601,10 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 			out <- prometheus.MustNewConstMetric(
 				c.implausible, prometheus.CounterValue, float64(count), name, string(track))
 		}
+		for track, count := range channel.dtsRepeats {
+			out <- prometheus.MustNewConstMetric(
+				c.dtsRepeats, prometheus.CounterValue, float64(count), name, string(track))
+		}
 		for track, count := range channel.unanchorable {
 			out <- prometheus.MustNewConstMetric(
 				c.unanchorable, prometheus.CounterValue, float64(count), name, string(track))
@@ -634,6 +651,10 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 				out <- prometheus.MustNewConstMetric(
 					c.identityViolations, prometheus.CounterValue, float64(count), name, string(track), identity)
 			}
+		}
+		for invariant, count := range channel.invariantViolations {
+			out <- prometheus.MustNewConstMetric(
+				c.invariantViolations, prometheus.CounterValue, float64(count), name, invariant)
 		}
 		for input, rate := range channel.ingestRate {
 			out <- prometheus.MustNewConstMetric(c.ingestBitrate, prometheus.GaugeValue, rate.Bits, name, input)

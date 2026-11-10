@@ -58,6 +58,7 @@ func pullDocument(master string, caps map[string]int) []byte {
 }
 logging: {handler: "text", level: "info", utc: true}
 node: role: "all-in-one"
+node: timingInvariants: true
 ` + channels.String())
 }
 

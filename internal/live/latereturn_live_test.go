@@ -53,6 +53,8 @@ func TestASourceThatReturnsLateOnItsOwnTimelineReanchors(t *testing.T) {
 		"32 to 176 units in the runs that first counted it")
 	r.expectsTruncationDiscards(boundedByEvents, "the late return's IDR can land inside the position the old session left open: 34 units in "+
 		"the run that first counted it")
+	r.expectsReanchors("ladder", 1, "late return", requiredAtEvents, "the lane's subject, a rebind: one re-anchor in "+
+		"each of the four archived runs (#1674)")
 	r.expectsReanchorDiscards(boundedByEvents, "the late return is re-anchored, which is the lane's subject, and the units no Interval "+
 		"can place, below the new boundary or the closed Interval's tail, are discarded: 9 units "+
 		"in the run that first counted it (#645)")

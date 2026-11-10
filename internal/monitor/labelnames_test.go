@@ -27,6 +27,7 @@ var allowedLabelNames = []string{
 	"edge",      // a pipeline edge: ingest-demux or demux-trunk (NFR-3)
 	"identity",  // an output identity: tfdt-chain or extinf-sum (#1259)
 	"input",     // one of a channel's configured inputs
+	"invariant", // a timing stage's state invariant, A1 to E2 (#1678)
 	"kind",      // manifest, init or media (MON-2)
 	"lifecycle", // a channel's lifecycle state
 	"listener",  // a TLS listener by its configured name (MON-8, NS NFR-6)

@@ -26,6 +26,7 @@ const jitterDocument = `listeners: {
 }
 logging: {handler: "text", level: "info", utc: true}
 node: role: "all-in-one"
+node: timingInvariants: true
 channels: jitter: {
 	inputs: hi: {
 		address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}
@@ -41,6 +42,11 @@ channels: jitter: {
 	periodPolicy:    "interval"
 }
 `
+
+// jitterReanchors is why a jittered feed's re-anchors are declared with any
+// amount (#1674): the count is the draws', not an event's.
+const jitterReanchors = "a millisecond of jitter that lasts into the frame after a keyframe is read as a jump and " +
+	"opens an Interval (decision 11 of epic #1254; decision 15's band measures, it does not gate)"
 
 // TestAJitteredFeedLosesNoPosition is criterion 8 of #1257: tsfeed's --jitter 1
 // moves every PES's timestamps by up to a millisecond either way, so about
@@ -75,6 +81,7 @@ func TestAJitteredFeedLosesNoPosition(t *testing.T) {
 	}
 
 	h := newHarnessFromBody(t, "jitter", []byte(jitterDocument), feedChoice{coldStart: true})
+	h.expectsReanchors("jitter", 0, "judged jump", anyAmount, jitterReanchors+": 18 in the survey of #1674")
 	// Decision 36 on #1257: decision 33's carry can leave an audio frame
 	// straddling a judged jump's new boundary, which fits neither Interval and
 	// is discarded at the re-anchor. The sweep's bound is a position a

@@ -121,3 +121,48 @@ func TestAReferenceLegPastHalfOfMaxHeldIsNotWaitedFor(t *testing.T) {
 		t.Errorf("%s lost %d positions, want 0", legLo, got)
 	}
 }
+
+// TestAStreamThatEndsInTheStartWaitBreaksNoInvariant is #1761: a channel
+// whose reference leg is absent and whose stream ends within the start wait,
+// under a segment by arrival, stops with the wait still open. flush counts
+// what the stage held (abandon, #658), and the production check that follows
+// judges a stage that holds nothing, so nothing is still waited for: a stage
+// left waiting on an index into the emptied held, A3's "firstIDR indexes
+// nothing", is a false red the sweep after every live lane reads (review r1
+// of #1760, finding 2).
+func TestAStreamThatEndsInTheStartWaitBreaksNoInvariant(t *testing.T) {
+	options := ladderTracks()
+	delete(options.Tracks, legMid)
+	delete(options.Tracks, legAud)
+	options.ReferenceVideo = legHi
+	report := &recordingReporter{}
+	options.TimingInvariants, options.Report = true, report
+	s, err := newStage(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(chan GridUnit, 8)
+	for n := range int64(3) {
+		src := n * videoStep
+		at := stageEpoch.Add(time.Duration(src) * time.Second / time.Duration(MPEG2TSTimescale))
+		if !s.forward(t.Context(), api.MediaUnit{TrackID: legLo, PTS: src, DTS: src,
+			RandomAccess: n == 0, ArrivalTS: at}, out) {
+			t.Fatalf("the stage stopped on %s's unit %d", legLo, n)
+		}
+	}
+	if !s.waiting || s.anchored || len(s.held) != 3 {
+		t.Fatalf("before flush the stage is waiting %t, anchored %t, holding %d: the row does not end "+
+			"in the start wait", s.waiting, s.anchored, len(s.held))
+	}
+
+	s.flush(t.Context(), out)
+
+	for id, n := range report.invariants {
+		if n > 0 {
+			t.Errorf("the production check counted %s %d times at flush", id, n)
+		}
+	}
+	if v := s.violated(s.invariants.watch); len(v) > 0 {
+		t.Errorf("after flush the stage breaks %v", v)
+	}
+}

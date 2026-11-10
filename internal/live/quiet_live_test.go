@@ -8,7 +8,10 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"testing"
 	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/config"
 )
 
 // This file is the teardown sweep every `//go:build live` scenario reaches, and
@@ -37,14 +40,18 @@ import (
 // declaration can say more: that the edge moves by at most its event's size, or
 // that it must move once the event has happened (#769, discardbounds_test.go).
 
-// quietCounters are the six the sweep holds at zero. They are the ones whose
+// quietCounters are the nine the sweep holds at zero. They are the ones whose
 // non-zero value is a ticket rather than a reading: bytes the archive would not
 // take, units dropped anywhere (each edge on its own, sweptAs), timestamps no
 // anchor could explain, media this node could not anchor although the
 // timestamps were sound (#233), packs the disk tier would not write, which
-// is seekable depth lost (#1034), and a redundant pair's merge continuing a
+// is seekable depth lost (#1034), a redundant pair's merge continuing a
 // switch on a DTS that was not unique inside its window, which no lane's feed
-// is shaped to make (#1096).
+// is shaped to make (#1096), an output that broke a format's identity, which no
+// lane declares, a re-anchor, which a lane that makes one declares by its
+// event (expectsReanchors, #1674), and the timing stage's state breaking an
+// invariant, which every lane counts with node.timingInvariants on and none
+// may declare: the invariants hold across re-anchors (#1678).
 var quietCounters = []string{
 	"fluxpackr_segments_refused_total",
 	"fluxpackr_pts_implausible_total",
@@ -52,6 +59,60 @@ var quietCounters = []string{
 	"fluxpackr_dropped_units_total",
 	"fluxpackr_spill_packs_refused_total",
 	"fluxpackr_ingest_dts_recurrences_total",
+	"fluxpackr_output_identity_violations_total",
+	reanchorsFamily,
+	timingInvariantsFamily,
+}
+
+// timingInvariantsFamily is the invariant counter (#1678), named apart for
+// expectsCounterToMove's refusal.
+const timingInvariantsFamily = "fluxpackr_timing_invariant_violations_total"
+
+// timingInvariantsOn matches a document that sets node.timingInvariants: true,
+// inside node: {…} as a template writes it or on one line as a document built
+// in Go does.
+var timingInvariantsOn = regexp.MustCompile(`(?m)^\s*(node: )?timingInvariants: true$`)
+
+// requireTimingInvariants refuses a lane document that leaves
+// node.timingInvariants off: every document a lane hands the harness, template
+// or built in Go, runs with the check on (#1678). Calibration and scale write
+// their own documents, with it off, and never come through here (#1755).
+func requireTimingInvariants(t *testing.T, template string, body []byte) {
+	t.Helper()
+	if !timingInvariantsOn.Match(body) {
+		t.Fatalf("%s: the lane document does not set node.timingInvariants: true (#1678)", template)
+	}
+}
+
+// readTimingInvariants records node.timingInvariants as the document the node
+// is about to start from sets it, for silentInvariantChannels.
+func (h *Harness) readTimingInvariants() {
+	cfg, err := config.Load(config.FromFile(h.configPath))
+	h.timingInvariants, h.timingInvariantsErr = err == nil && cfg.Node.TimingInvariants, err
+}
+
+// silentInvariantChannels is a finding for every running channel with no
+// invariant series. With node.timingInvariants on, each timing stage reports
+// every invariant at zero as it starts, so a running channel with none is one
+// whose stage was never handed the switch, and the zero the sweep would read
+// off its absence is nothing judged (#1755).
+func silentInvariantChannels(values map[string]float64) []string {
+	judged := map[string]bool{}
+	for name := range values {
+		if strings.HasPrefix(name, timingInvariantsFamily+"{") {
+			judged[labelOf(name, "channel")] = true
+		}
+	}
+	var findings []string
+	for name, value := range values {
+		channel := labelOf(name, "channel")
+		if value == 1 && strings.HasPrefix(name, "fluxpackr_channel_lifecycle{") &&
+			labelOf(name, "lifecycle") == "running" && !judged[channel] {
+			findings = append(findings, fmt.Sprintf("channel %q is running on a node with node.timingInvariants on "+
+				"and exports no %s series: its timing stage judges nothing (#1755)", channel, timingInvariantsFamily))
+		}
+	}
+	return findings
 }
 
 // discardBound is how a discard declaration holds its edge's size.
@@ -242,6 +303,53 @@ func (h *Harness) expectsTruncationDiscards(bound discardBound, reason string) {
 		"whether one is depends on where the cut lands against the grid: "+reason)
 }
 
+// expectsReanchors declares that this scenario re-anchors channel at an event
+// it makes times (an encoder restart, a splice, a switch; #1674): bounded, at
+// most one re-anchor an event; required, exactly one; anyAmount, any number,
+// and the reason then says why the count is not the event's. An undeclared
+// channel is held at zero. Each bound is read off the lane's archived runs
+// (AGENTS.md rule 20), and the reason says which.
+func (h *Harness) expectsReanchors(channel string, times int, event string, bound discardBound, reason string) {
+	h.t.Helper()
+	if event == "" || reason == "" {
+		h.t.Fatalf("the expectation for channel %s's re-anchors names no event or carries no reason", channel)
+	}
+	declaration := quietDeclaration{match: reanchorsFamily + ":" + channel, times: times, reason: event + ": " + reason}
+	if bound != anyAmount {
+		declaration.per, declaration.required = discardEvent(event), bound == requiredAtEvents
+		declaration.reason = fmt.Sprintf("%d %s(s): %s", times, event, reason)
+	}
+	h.movingCounters = append(h.movingCounters, declaration)
+}
+
+// expectsLifecycleFailure declares that this scenario fails channel on purpose
+// (#1674). A failed channel moves no counter the sweep holds, so a lane that
+// read its manifests before the failure landed was green on it.
+func (h *Harness) expectsLifecycleFailure(channel, reason string) {
+	h.t.Helper()
+	if reason == "" {
+		h.t.Fatalf("the expectation for channel %s's failure carries no reason", channel)
+	}
+	h.movingCounters = append(h.movingCounters, quietDeclaration{match: "lifecycle failed:" + channel, reason: reason})
+}
+
+// unexpectedFailures reports each channel whose lifecycle ended in failed, on
+// any node this harness started, that nothing declared.
+func (h *Harness) unexpectedFailures() []string {
+	var findings []string
+	for _, process := range h.nodeProcesses() {
+		for _, m := range failedLifecycle.FindAllStringSubmatch(processText(process), -1) {
+			if declaration, declared := declarationFor(h.movingCounters, "lifecycle failed:"+m[1]); declared {
+				h.t.Logf("teardown sweep: channel %s failed, declared by this scenario: %s", m[1], declaration.reason)
+				continue
+			}
+			findings = append(findings, fmt.Sprintf("channel %s's lifecycle ended in failed, and nothing declared "+
+				"it (runbook A14): %s", m[1], strings.TrimSpace(m[0])))
+		}
+	}
+	return findings
+}
+
 // warningMessage lifts the msg= field out of a slog text line so repeats of one
 // warning collapse to one finding with a count, rather than to one finding per
 // occurrence of a line that differs only in its channel or its error.
@@ -256,6 +364,9 @@ func (h *Harness) expectsCounterToMove(name, reason string) {
 	}
 	if !slices.Contains(quietCounters, name) {
 		h.t.Fatalf("%s is not one of the zero-tolerance counters %v", name, quietCounters)
+	}
+	if name == timingInvariantsFamily {
+		h.t.Fatalf("%s is declared by no lane: an invariant broken is a defect wherever it happens (#1678)", name)
 	}
 	if name == "fluxpackr_dropped_units_total" {
 		// The family is swept one edge at a time (sweptAs), and what its name
@@ -281,7 +392,7 @@ func (h *Harness) expectsWarning(match, reason string) {
 // this harness owns, held against what the scenario declared.
 func (h *Harness) assertQuiet() {
 	h.t.Helper()
-	for _, finding := range append(h.unquietCounters(), h.unexpectedWarnings()...) {
+	for _, finding := range slices.Concat(h.unquietCounters(), h.unexpectedWarnings(), h.unexpectedFailures()) {
 		h.reportUnquiet("%s", finding)
 	}
 }
@@ -328,6 +439,17 @@ func (h *Harness) unquietCounters() []string {
 			h.t.Logf("teardown sweep: %s", note)
 		}
 	}
+	reanchors, notes := reanchorFindings(values, h.movingCounters)
+	findings = append(findings, reanchors...)
+	if h.timingInvariantsErr != nil {
+		findings = append(findings, fmt.Sprintf("the node's document did not load here, so its node.timingInvariants "+
+			"was not read: %v", h.timingInvariantsErr))
+	} else if h.timingInvariants {
+		findings = append(findings, silentInvariantChannels(values)...)
+	}
+	for _, note := range notes {
+		h.t.Logf("teardown sweep: %s", note)
+	}
 	for name, value := range values {
 		family, _, _ := strings.Cut(name, "{")
 		if blank := trackless(name); blank != "" {
@@ -336,7 +458,7 @@ func (h *Harness) unquietCounters() []string {
 			findings = append(findings, fmt.Sprintf("%s = %v: the %s edge has a series under track=\"\"", name, value, blank))
 			continue
 		}
-		if !slices.Contains(quietCounters, family) || value == 0 {
+		if !slices.Contains(quietCounters, family) || family == reanchorsFamily || value == 0 {
 			continue
 		}
 		family = sweptAs(name)

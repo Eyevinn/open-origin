@@ -42,6 +42,7 @@ listeners: {
 }
 logging: {handler: "text", level: "info", utc: true}
 node: role: "all-in-one"
+node: timingInvariants: true
 channels: adoption: {
 	inputs: spliced: {
 		address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}

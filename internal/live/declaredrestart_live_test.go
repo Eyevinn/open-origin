@@ -53,6 +53,8 @@ func TestAnEncoderRestartOnADeclaredChannelPadsWhatTheDecoderCanRead(t *testing.
 		"dropped: 144 units in the run that first counted it")
 	h.expectsTruncationDiscards(boundedByEvents, "the restarted encoder's first IDR can land inside the position its predecessor left open: "+
 		"50 units in the run that first counted it")
+	h.expectsReanchors("ladder", 1, "encoder restart", requiredAtEvents, "the restarted encoder begins a timeline of "+
+		"its own: one re-anchor in each of the four archived runs (#1674)")
 	h.expectsReanchorDiscards(boundedByEvents, "the restart is re-anchored, and the units of the new session that no Interval can place, "+
 		"ahead of its first IDR or below its boundary, are discarded: 1 unit in the run that first "+
 		"counted it (#645)")

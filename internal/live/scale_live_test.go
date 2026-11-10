@@ -602,6 +602,15 @@ func TestTwentyChannelsSoakThroughChurnAndAFormatAdoption(t *testing.T) {
 	}
 	relayed = append(relayed, adopting)
 	run := startScaleRun(t, scaleSoakChannels, relayed, scaleSoakNode)
+	// Both operations move a discard edge by design, and neither re-anchors: the
+	// adoption's new Configuration closes its Interval reconfigured, which the
+	// timing-reanchor edge counts as its event and fluxpackr_reanchors_total does
+	// not (0 re-anchors on every channel in the run below, #1705).
+	run.expectsFillerReturnDiscards(boundedByEvents, "each churned channel's return lands in positions the fill "+
+		"wrote: 590 units of a-main and 276 of v720 on each of the three over 10 returns in the 900 s run on the trial box "+
+		"that first counted it (#1705)")
+	run.expectsReanchorDiscards(boundedByEvents, "the adopting channel's reconfigured close discards the units of "+
+		"the new session no Interval can place: 1 unit of a-main in the same run (#1705)")
 	run.waitForEveryChannel(scaleAdmissionBound, "LIVE")
 
 	sampler := startSamplerForChannel(t, run.Harness, int(window.Seconds())+300, string(scaleChannelName(0)), "v720", "a-main")

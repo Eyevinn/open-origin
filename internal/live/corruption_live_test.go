@@ -45,6 +45,9 @@ func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 		h.expectsCounterToMove(counter, damage)
 	}
 	h.expectsDiscards("ingest-demux", damage)
+	h.expectsReanchors("ladder", 2, "feed swap or return from the plan's outage", requiredAtEvents, "the plan's "+
+		"feeder takes over on a timeline of its own, and returns from the fill its loss phases open: one re-anchor "+
+		"at each in each of the four archived runs (#1674)")
 	h.expectsReanchorDiscards(boundedByEvents, "a corrupted timestamp the plan corroborates is re-anchored on, and the units no Interval "+
 		"can place are discarded: 3 units in the run that first counted it (#645)")
 	h.expectsWarning("a datagram on this input is not a transport stream",

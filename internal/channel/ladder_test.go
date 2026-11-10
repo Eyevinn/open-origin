@@ -886,6 +886,8 @@ func (r *recordingStates) AVDrift(time.Duration)                          {}
 func (r *recordingStates) PTSResidual(api.TrackID, time.Duration)         {}
 func (r *recordingStates) FrameNoise(api.TrackID, time.Duration)          {}
 func (r *recordingStates) JumpWithinNoise(api.TrackID)                    {}
+func (r *recordingStates) DTSRepeated(api.TrackID)                        {}
+func (r *recordingStates) TimingInvariantViolated(string, int)            {}
 func (r *recordingStates) IngestJitter(string, time.Duration)             {}
 func (r *recordingStates) InputActive(string, bool)                       {}
 func (r *recordingStates) IngestRate(string, float64, float64, time.Time) {}

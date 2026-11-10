@@ -84,7 +84,7 @@ const ERTMPIngestEdge = "ertmp-ingest"
 
 // ERTMPTimescale is the timescale an Enhanced RTMP publisher's timestamps
 // arrive counted in. See the header for why it is not converted on the way in.
-const ERTMPTimescale int64 = 1000
+const ERTMPTimescale = timing.FLVTimescale
 
 // The reasons this transport refuses, beside the limiter's three in limits.go.
 // They are constants here for the reason those are constants there: the label

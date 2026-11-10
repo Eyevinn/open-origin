@@ -33,6 +33,12 @@ import (
 // M1 ingests, and naming it beats a 90000 in three call sites.
 const MPEG2TSTimescale int64 = 90000
 
+// FLVTimescale is the millisecond clock an FLV tag's timestamp is counted in
+// (FLV E.4.1), and so Enhanced RTMP's: internal/ingest's ERTMPTimescale is
+// this constant, and SourceTimescale is it on that door and on no other
+// (internal/config's checkTimescales keeps a channel to one clock).
+const FLVTimescale int64 = 1000
+
 // ptsWrap is the modulus of a 33-bit MPEG-2 TS timestamp (DEMUX-4): the clock
 // rolls over every 2^33 ticks, 26.5 hours at 90 kHz. internal/demux reads PTS
 // and DTS on it and this stage unwinds the rollover (see unwrap).
@@ -90,6 +96,19 @@ type Reporter interface {
 	// band, 3σ/√N over the N frames judged, would have absorbed (decision 15's
 	// shadow counter). The jump stands: the band is measured, never gating.
 	JumpWithinNoise(track api.TrackID)
+
+	// DTSRepeated reports a unit on the decode time its track placed last,
+	// passed on at the FLV door, where a sender's muxer clamps a late frame's
+	// stamp to the last one it wrote (place, #1786). Every other door refuses
+	// it on PTSImplausible.
+	DTSRepeated(track api.TrackID)
+
+	// TimingInvariantViolated adds n to the judgements at which one of the
+	// stage's state invariants did not hold (invariants.go, #1678): after each
+	// unit forward takes, and once when the stage stops (abandon, #1763). n is
+	// 0 for each invariant as a checking stage starts, so the series exists
+	// from then.
+	TimingInvariantViolated(invariant string, n int)
 
 	// Dropped reports n units lost on an edge of the pipeline. This stage
 	// reports on two: ReanchorEdge, media a re-anchor left with no Interval to
@@ -379,6 +398,13 @@ type StageOptions struct {
 
 	// Report receives the plausibility clamp's one SLI. Nil reports nothing.
 	Report Reporter
+
+	// TimingInvariants judges the stage's state invariants after every unit
+	// and once at a stop, at abandon (#1763), counting and logging each that
+	// breaks and changing nothing else (invariantcheck.go, #1678):
+	// node.timingInvariants, on in the live lanes and the field trials and off
+	// by default.
+	TimingInvariants bool
 
 	// Logger is where the two things this stage has to say go: a frame rate that
 	// settled at a new value, and an IDR cadence that changed. Both are facts
@@ -851,6 +877,20 @@ type stage struct {
 	// removed from it — it is bounded by the declared track count, and a track
 	// whose queue is empty is skipped.
 	pacedOrder []api.TrackID
+
+	// invariants is the state invariants' check, nil unless
+	// StageOptions.TimingInvariants is on.
+	invariants *invariantCheck
+
+	// stopped says abandon ran: what the stage held, the pacer's tail
+	// included, is discarded, which B1 (#1680) and D2 (#1763) read.
+	stopped bool
+
+	// counted is every unit this stage declined and counted, Reporter or
+	// not: on an edge (discardOn), as unanchorable (refuse) or as implausible
+	// (refusePaced). D1 sums it against what came in (#1677). Kept with the
+	// check off too: one add per declined unit.
+	counted int
 }
 
 // boundaryKind is what a released run's first emitted unit opens — nothing, a
@@ -1014,6 +1054,7 @@ func newStage(o StageOptions) (*stage, error) {
 		anchorIndex: -1,
 		reference:   reference,
 	}
+	built.invariants = newInvariantCheck(built)
 	if !o.InheritedTimeline {
 		return built, nil
 	}
@@ -1115,21 +1156,38 @@ func (s *stage) fault(err error) {
 	}
 }
 
-func (s *stage) forward(ctx context.Context, unit api.MediaUnit, out chan<- GridUnit) bool {
+func (s *stage) forward(ctx context.Context, unit api.MediaUnit, out chan<- GridUnit) (alive bool) {
+	// One that fails is a stop: the stage is abandoned next, and judged
+	// there, once, on the state it stops in (#1763).
+	defer func() {
+		if alive {
+			s.checkInvariants()
+		}
+	}()
+
 	// Before the declared-track check, because a datagram that arrived is a
 	// reading of the clock whichever elementary stream it carried.
 	if unit.ArrivalTS.After(s.arrived) {
 		s.arrived = unit.ArrivalTS
 	}
 
+	track, declared := s.options.Tracks[unit.TrackID]
+	if declared && s.invariants != nil {
+		s.invariants.watch.in++
+	}
+
 	// The clock moved, so whatever it has now reached goes out — here rather than
 	// only in emit, so a stretch of units this stage drops or holds as evidence
-	// still lets the queue advance behind them.
+	// still lets the queue advance behind them. A stop that finds the drain
+	// leaves this unit unplaced: counted, as abandon counts what the stage held
+	// (#658, #1677).
 	if !s.drainPaced(ctx, out) {
+		if declared {
+			s.discardOn(StageEdge, unit)
+		}
 		return false
 	}
 
-	track, declared := s.options.Tracks[unit.TrackID]
 	if !declared {
 		// An undeclared track is the demux's business to report, not this stage's
 		// to guess a grid position for.
@@ -1162,6 +1220,10 @@ func (s *stage) forward(ctx context.Context, unit api.MediaUnit, out chan<- Grid
 		// caller sees a closed channel either way, and which of the two happened
 		// is the whole difference between a channel that was stopped and a
 		// channel that could not be packaged.
+		//
+		// The unit it stops on is counted, as abandon counts the held ones
+		// (#658, #1677).
+		s.discardOn(StageEdge, unit)
 		if s.gridRefusal != nil {
 			// The stream did state a grid and this channel refused it, so the
 			// sentence below would be false. Which of the two happened is the
@@ -1861,6 +1923,11 @@ func (s *stage) send(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 	}
 	if held, judging := s.judging[unit.TrackID]; judging {
 		decided, alive := s.judge(ctx, held, unit, trackGrid, out)
+		if !decided && !alive {
+			// A stop caught the release, and the unit deciding it is
+			// left in flight, as a failed send leaves one (#1677).
+			s.unsent = append(s.unsent, unit)
+		}
 		if decided || !alive {
 			return alive
 		}
@@ -1873,6 +1940,7 @@ func (s *stage) send(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 	// whatever that track was holding never became a shift: ADR-0008 conceals a
 	// lone anomaly rather than opening a boundary for it.
 	if !s.releaseConcealed(ctx, unit.TrackID, &unit, out) {
+		s.unsent = append(s.unsent, unit) // as above (#1677)
 		return false
 	}
 	if taken, alive := s.band(ctx, unit, trackGrid, out); taken || !alive {
@@ -2000,9 +2068,18 @@ func (s *stage) misplaced(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	if opened.current.gap != 0 {
 		frame = opened.current.frame
 	}
+	// Half a frame is the cut rule's (Grid.WithinHalfFrame): an IDR cellOf put
+	// in the position before is off the lattice. Half the track's stamped step
+	// read one 1,890 ticks off as on it at 23.976 on a rounded millisecond
+	// clock (3,780 / 2), so every later position was lost (#1700). A lost head
+	// IDR's gap keeps the median step it was measured with.
 	onLattice := func(pts, gop int64) bool {
 		r := pts % gop
-		return 2*min(magnitude(r), gop-magnitude(r)) <= frame
+		off := min(magnitude(r), gop-magnitude(r))
+		if opened.current.gap == 0 {
+			return s.grid.WithinHalfFrame(Rescale(off, s.options.SourceTimescale, s.options.Timescale), s.options.Timescale)
+		}
+		return 2*off <= frame
 	}
 	repeats := (unit.PTS-anchor.PTS)%gop != 0 && cadence.step > 0 &&
 		Rescale(cadence.step, s.options.SourceTimescale, s.options.Timescale) == cadence.gop
@@ -2301,6 +2378,12 @@ func (s *stage) stepTolerance() int64 {
 func (s *stage) duplicates(track api.TrackID, unit api.MediaUnit, last int64) bool {
 	return unit.DTS < last && slices.Contains(s.placedDTS[track], unit.DTS)
 }
+
+// flvDoor says the channel's input is the FLV door, Enhanced RTMP, the one
+// transport whose source timescale is FLV's millisecond clock: a sender's muxer
+// may put a unit on its track's last decode time there, and place and B1
+// repeat let it (#1786).
+func (s *stage) flvDoor() bool { return s.options.SourceTimescale == FLVTimescale }
 
 // implausible counts a unit whose own timestamps this stage refuses on
 // fluxpackr_pts_implausible_total and drops it (refusePaced), at the segment
@@ -2912,6 +2995,7 @@ func (s *stage) discardOn(edge string, units ...api.MediaUnit) {
 		s.drop(unit)
 		counts[unit.TrackID]++
 	}
+	s.counted += len(units)
 	if s.options.Report != nil {
 		for track, n := range counts {
 			s.options.Report.DroppedOn(edge, track, n)
@@ -3098,7 +3182,11 @@ func (s *stage) refuse(run []api.MediaUnit) {
 	for _, unit := range run {
 		s.drop(unit)
 		trackGrid, known := s.tracks[unit.TrackID]
-		if !known || s.options.Report == nil {
+		if !known {
+			continue
+		}
+		s.counted++
+		if s.options.Report == nil {
 			continue
 		}
 		gridTime := s.anchorFor(unit.TrackID).GridTime(s.grid, unit.PTS, trackGrid.Timescale)
@@ -3307,13 +3395,25 @@ func (s *stage) reanchorTrack(ctx context.Context, track api.TrackID, out chan<-
 	// placed it, for breakAnchor's reasons: a step measured against the
 	// abandoned numbering can never resolve, and an Interval offset is a
 	// reading taken under the anchor it was measured on.
+	last, placed := s.lastPlaced[track]
 	delete(s.lastPlaced, track)
 	delete(s.intervalDrift, track)
 	s.reanchored = true
 
 	s.noteRemap(track, first.ArrivalTS, ticksDuration(shift, trackGrid.Timescale))
 
-	return s.release(ctx, track, s.take(track), out)
+	return s.released(track, last, placed, s.release(ctx, track, s.take(track), out))
+}
+
+// released is ok, the outcome of the release that was to replace track's
+// lastPlaced, which its caller deleted. A release a stop cancelled before it
+// placed anything puts that placement back: it is still the track's last, and
+// with it gone B2 read a track that placed with nothing holding where (#1763).
+func (s *stage) released(track api.TrackID, last int64, placed, ok bool) bool {
+	if _, again := s.lastPlaced[track]; !ok && placed && !again {
+		s.lastPlaced[track] = last
+	}
+	return ok
 }
 
 // remapNoteEvery is how often reanchorTrack says so about one track (#351).
@@ -3534,7 +3634,7 @@ func (s *stage) breakAnchor(
 		s.trackAnchors, s.intervalDrift = nil, nil
 		s.remeasure.anchor, s.remeasure.from = s.anchor, run[idr].PTS
 		delete(s.lastPlaced, track)
-		return s.releaseFrom(ctx, track, idr, out)
+		return s.released(track, last, placed, s.releaseFrom(ctx, track, idr, out))
 	}
 	// A return held as late by more than the tolerance moves the map from here
 	// on, which opens an Interval by design (#253, ADR-0002). Said once, so a
@@ -3704,6 +3804,46 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 	if !known {
 		return false, true
 	}
+	// A unit on the decode time its track placed last steps zero from it, which
+	// continues no timeline (continues) and gives the packager a sample of no
+	// decode duration: an implausible timestamp, refused as a held outlier is
+	// (B1 repeat, #1702). Re-stamping it is not this build's (epic #1254
+	// decision 10). misplaced still reads it among its track's openings, as
+	// placed: an IDR on a repeated decode time still says which position the
+	// encoder put an IDR in, and without it the cadence's next IDR was not
+	// judged and one more position was lost
+	// (TestAOneFrameLateStepWithItsIDRHalfAFrameLateReanchors, a frame back);
+	// not in flight, as on the normal path.
+	//
+	// A unit that opens a parameter-set epoch is placed: it starts a new
+	// Configuration, so the two go out under two, and a redundancy trunk
+	// forwards a takeover's IDR whose sets differ whatever its DTS (#719,
+	// #825), onto the decode time the other leg's unit of that instant took.
+	// On an inherited timeline too: no door re-stamps, and refusing is not
+	// re-stamping, so ING-14's verbatim tfdt still holds for what is placed.
+	//
+	// On the FLV door it is passed on, as before #1715, and counted apart
+	// (DTSRepeated): FLV counts in milliseconds on one interleaved stream, and
+	// GStreamer's flvmux clamps a late buffer's DTS up to the last one it wrote
+	// on any track, so after a re-publish distinct frames, a P-frame among
+	// them, share one stamp. The packager cannot write two samples at one
+	// decode time: it drops an audio repeat, and a video repeat ends its
+	// position early, the rest concealed (internal/packager fragment.go).
+	// Refused here, a lawful sender moved A8's counter and a P-frame's GOP
+	// decoded from a missing reference (user, 2026-11-10 on #1786: "Place on
+	// FLV door").
+	if last, placed := s.lastPlaced[unit.TrackID]; placed && unit.DTS == last && unit.ParamSets == nil {
+		if !s.flvDoor() {
+			if !s.inFlight[unit.TrackID] {
+				s.noteOpening(unit, s.cellOf(unit, trackGrid, s.anchorFor(unit.TrackID)))
+			}
+			s.implausible(unit, trackGrid)
+			return false, true
+		}
+		if s.options.Report != nil {
+			s.options.Report.DTSRepeated(unit.TrackID)
+		}
+	}
 
 	if s.stranded(unit, trackGrid) {
 		s.discard(unit)
@@ -3784,6 +3924,11 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 	// early return here is the same rule the plausibility clamp above follows.
 	carried, alive := s.emit(ctx, placed, s.grid.InstantOf(gridTime, trackGrid.Timescale), out)
 	if !alive {
+		if carried && s.pacing(placed.Unit) {
+			// Queued before a stop caught the drain: placed, and lastPlaced
+			// says so, as for a unit the pacer holds (#1677).
+			s.placedOn(unit)
+		}
 		return false, false
 	}
 	if !carried {
@@ -4182,15 +4327,15 @@ func (s *stage) drainTrack(ctx context.Context, track api.TrackID, clock time.Ti
 			// insertion order is decode order — and only on this track.
 			return true
 		}
+		// A head a stop keeps from its send stays queued: it is placed, which
+		// lastPlaced says, and abandon discards it with the rest (#1677).
+		if !refuse && !s.deliver(ctx, head.unit, out) {
+			return false
+		}
 		s.paced[track][0] = pacedUnit{}
 		s.paced[track] = s.paced[track][1:]
 		if refuse {
 			s.refusePaced(head.unit.Unit, head.unit.Segment)
-			continue
-		}
-		if !s.deliver(ctx, head.unit, out) {
-			s.unsent = append(s.unsent, head.unit.Unit)
-			return false
 		}
 	}
 	return true
@@ -4242,6 +4387,7 @@ func (s *stage) pacedFull(track api.TrackID) bool {
 // one through. An uncounted refusal answers for nothing (#191, #194) — and this
 // one in particular went uncounted through two whole investigations (#184, #196).
 func (s *stage) refusePaced(unit api.MediaUnit, segment int64) {
+	s.counted++
 	if s.options.Report != nil {
 		s.options.Report.PTSImplausible(unit.TrackID, segment)
 	}
@@ -4285,6 +4431,9 @@ func (s *stage) deliver(ctx context.Context, placed GridUnit, out chan<- GridUni
 	case <-ctx.Done():
 		return false
 	case out <- placed:
+		if s.invariants != nil {
+			s.invariants.watch.emitted = append(s.invariants.watch.emitted, placed)
+		}
 		return true
 	}
 }
@@ -4330,9 +4479,13 @@ func (s *stage) flush(ctx context.Context, out chan<- GridUnit) {
 // a stream's end after flush released what it could, and a stop by context,
 // where nothing can be emitted at all: the supervisor cancelling a channel's
 // pipeline at a stop, a reload that rebuilds it, or a node's shutdown.
+// Emptying held ends the start wait too: firstIDR indexed it, and a stage that
+// holds nothing waits for no reference IDR (A3, #1761). Every stop ends here,
+// so the production check judges the stage here, once (#1763): D2 is judged
+// on every stop path, the context's and releaseLost's included.
 func (s *stage) abandon() {
 	left := append(s.unsent, s.held...)
-	s.unsent, s.held = nil, nil
+	s.unsent, s.held, s.waiting = nil, nil, false
 	for _, track := range slices.Sorted(maps.Keys(s.judging)) {
 		left = append(left, s.judging[track].idr)
 		left = append(left, s.judging[track].after...)
@@ -4347,6 +4500,8 @@ func (s *stage) abandon() {
 	}
 	left = append(left, s.discardPaced()...)
 	s.discardOn(StageEdge, left...)
+	s.stopped = true
+	s.checkInvariants()
 }
 
 // segmentOnSource is segmentTicks' answer and the grid it was computed for.
@@ -4568,10 +4723,12 @@ func (s *stage) releaseJudged(ctx context.Context, out chan<- GridUnit) bool {
 		held := s.judging[track]
 		delete(s.judging, track)
 		if _, alive := s.place(ctx, held.idr, out); !alive {
+			s.unsent = append(s.unsent, held.after...) // in flight, for abandon (#1677)
 			return false
 		}
-		for _, after := range held.after {
+		for i, after := range held.after {
 			if !s.send(ctx, after, out) {
+				s.unsent = append(s.unsent, held.after[i+1:]...)
 				return false
 			}
 		}

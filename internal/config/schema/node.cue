@@ -76,6 +76,20 @@ package schema
 	// fencing, and lock adoption land in Milestone HA. Its presence is reported
 	// as ha_profile: "configured_inert" so an alert can fire on it.
 	postgres?: #Postgres
+
+	// timingInvariants judges the timing stage's state invariants after every
+	// unit on every channel, as the unit runner does, and reports each that
+	// breaks: fluxpackr_timing_invariant_violations_total{channel,invariant},
+	// and one WARN per invariant, not logged again while this anchor is in
+	// force, since a broken invariant is judged again on every unit and a WARN
+	// per unit floods (#1467). Nothing
+	// else changes: no unit is refused or moved (#1678).
+	//
+	// It is node-level because a lane or a trial turns it on for every channel
+	// it runs; it is off by default, and so in release and in the demo, because
+	// the check costs a judgement per unit that a release node has not been
+	// shown to need. It takes effect on restart.
+	timingInvariants: bool
 }
 
 // #RestartPolicy is how a channel comes back after a stage failure, and when it

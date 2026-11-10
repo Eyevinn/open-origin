@@ -18,6 +18,7 @@ listeners: {
 }
 logging: {handler: "text", level: "info", utc: true}
 node: role: "all-in-one"
+node: timingInvariants: true
 channels: ladder: {
 	inputs: {
 		hi: {address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}, tracks: [{name: "v720", kind: "video", bandwidth: 1800000}]}

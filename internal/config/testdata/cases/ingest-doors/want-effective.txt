@@ -81,6 +81,7 @@ node: {
 		maxIn:     5
 		window:    "10m"
 	}
+	timingInvariants: false
 }
 readiness: {
 	policy:         "node"

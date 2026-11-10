@@ -41,6 +41,8 @@ func TestIssue233APlainEncoderRestartIsAbsorbedAtEveryOutageLength(t *testing.T)
 				"so no bound has been held against a run")
 			r.expectsFillerReturnDiscards(requiredAtEvents, "the encoder restarts after the gap into positions the fill wrote over it: 153 to 194 "+
 				"units in the run that first counted it")
+			r.expectsReanchors("ladder", 1, "encoder restart", requiredAtEvents, "the restart after the gap begins a "+
+				"timeline of its own, which the lane asserts and every gap of the four archived runs (#1674) shows")
 			r.expectsReanchorDiscards(boundedByEvents, "the restart after the gap is re-anchored, and the units of the new session that no "+
 				"Interval can place, ahead of its first IDR or below its boundary, are discarded: 8 to 46 "+
 				"units a gap in the run that first counted it (#645)")

@@ -5,6 +5,7 @@ listeners: {
 }
 logging: {handler: "text", level: "info", utc: true}
 node: role: "all-in-one"
+node: timingInvariants: true
 channels: ladder: {
 	inputs: rtp: {
 		address: {transport: "rtp", host: "127.0.0.1", port: @INPUT_HI_PORT@}

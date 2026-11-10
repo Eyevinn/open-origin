@@ -3,7 +3,9 @@ package live
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -174,6 +176,7 @@ type quietDeclaration struct {
 	match, reason string
 	per           discardEvent
 	required      bool
+	times         int // a re-anchor declaration's count of its event (expectsReanchors)
 }
 
 // timelineLine is one `timeline event` line out of the node's log.
@@ -466,3 +469,41 @@ func discardBoundFindings(values map[string]float64, timeline discardTimeline, d
 	}
 	return findings, notes
 }
+
+// reanchorsFamily is held per channel, summed over cause, against the
+// scenario's expectsReanchors: one re-anchor at each of the lane's own events,
+// which the lane counts (#1674).
+const reanchorsFamily = "fluxpackr_reanchors_total"
+
+var channelLabel = regexp.MustCompile(`channel="([^"]+)"`)
+
+// reanchorFindings holds each channel's re-anchors against its declaration.
+func reanchorFindings(values map[string]float64, declarations []quietDeclaration) (findings, notes []string) {
+	counts := map[string]float64{}
+	for series, value := range values {
+		if m := channelLabel.FindStringSubmatch(series); m != nil && strings.HasPrefix(series, reanchorsFamily+"{") {
+			counts[m[1]] += value
+		}
+	}
+	for _, channel := range slices.Sorted(maps.Keys(counts)) {
+		count := counts[channel]
+		declaration, declared := declarationFor(declarations, reanchorsFamily+":"+channel)
+		reading, bound := fmt.Sprintf("%s on channel %s = %v", reanchorsFamily, channel, count), float64(declaration.times)
+		switch {
+		case !declared && count > 0:
+			findings = append(findings, reading+", and nothing declared it (runbook A18)")
+		case !declared:
+		case declaration.per != "" && count > bound:
+			findings = append(findings, fmt.Sprintf("%s, over its bound of one a %s: %s", reading, declaration.per, declaration.reason))
+		case declaration.required && count < bound:
+			findings = append(findings, fmt.Sprintf("%s, under the one a %s it requires: %s", reading, declaration.per, declaration.reason))
+		default:
+			notes = append(notes, fmt.Sprintf("%s, declared by this scenario: %s", reading, declaration.reason))
+		}
+	}
+	return findings, notes
+}
+
+// failedLifecycle is the ERROR line a channel's terminal failure logs
+// (hub.TraceEvent.Fatal), which the sweep's lifecycle arm reads (#1674).
+var failedLifecycle = regexp.MustCompile(`(?m)^.*msg="channel trace" .*channel=(\S+) kind=lifecycle detail="?failed.*$`)

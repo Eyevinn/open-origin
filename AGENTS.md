@@ -28,7 +28,9 @@ Other agents and sessions often share this clone and this machine. Most of these
    with `ps -Ao pid,comm`, never `pgrep -f`, which matches its own shell. (harvest 6)
 7. Before binding a manual rig, find each port's owner with `lsof -nP -iTCP:<port> -sTCP:LISTEN`;
    a bare `lsof -i:<port>` also matches client sockets. (harvest 7)
-8. One live suite per machine: a lane beside another measures contention. (harvest 8; `Makefile:123-130`)
+8. One live suite per machine: a lane beside another measures contention. The one exception, two
+   suites on a Mac within its encoder budget, is in `docs/developer-guide.md` §4. (harvest 8;
+   `Makefile:123-130`)
 9. A lone red timing lane in a parallel run is contention until `LIVE_PARALLEL=1` says otherwise. A
    property drawn from fewer than three runs is a sample, so a new or tightened bound, or a review
    nit that moves a lane's timing, is gated three times before merge. (harvest 9, 20; #253, #890, #891)

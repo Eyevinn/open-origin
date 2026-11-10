@@ -103,6 +103,16 @@ type playerControl struct {
 	listener net.Listener
 	server   *http.Server
 	base     string
+	// restarts counts the encoders restart-encoder started, the events a lane
+	// whose driver restarts as often as its window allows bounds its re-anchors
+	// by (#1705).
+	restarts int
+}
+
+func (pc *playerControl) encoderRestarts() int {
+	pc.mu.RLock()
+	defer pc.mu.RUnlock()
+	return pc.restarts
 }
 
 // startPlayerControl starts the control HTTP server in-process (no
@@ -238,6 +248,7 @@ func (pc *playerControl) handleStopEncoder(w http.ResponseWriter, r *http.Reques
 func (pc *playerControl) handleRestartEncoder(w http.ResponseWriter, r *http.Request) {
 	pc.mu.Lock()
 	pc.h.startFeedWithSizes(pc.hiSize, pc.midSize, pc.loSize)
+	pc.restarts++
 	err := waitForProcessLog(pc.h.feed, 15*time.Second, "frame=")
 	if err == nil {
 		err = waitForLiveNonFatal(pc.h, 20*time.Second, pc.tracks...)
@@ -656,6 +667,8 @@ func TestPlayersSurviveEncoderRestartAndReconfiguration(t *testing.T) {
 					"the old run left open: 100 units of each video track and 31 to 42 of a-main in the three runs "+
 					"that first counted it (#1003)")
 			}
+			h.expectsReanchors("ladder", 3, "encoder start", boundedByEvents, "each new session begins a timeline of "+
+				"its own: three on encoder-restart and two on reconfiguration in the one archived run, of 2026-11-03 (#1674)")
 			h.expectsReanchorDiscards(boundedByEvents, "each of the three encoder starts is re-anchored on, and the units of "+
 				"the new session that no Interval can place are discarded: 3 units of a-main in each of the three "+
 				"runs that first counted it (#645, #1003)")
@@ -701,6 +714,8 @@ func TestPlayersStayContinuousAcrossAFillerSpan(t *testing.T) {
 	h := newIntervalHarness(t, "filler")
 	h.expectsFillerReturnDiscards(boundedByEvents, "each of the three restarts returns into positions the fill wrote: 150 "+
 		"units of v720 and 282 of a-main in each of the three runs that first counted it (#1003)")
+	h.expectsReanchors("ladder", 3, "encoder restart", boundedByEvents, "each restarted encoder begins a timeline of "+
+		"its own: three in the one archived run, of 2026-11-03 (#1674)")
 	h.expectsReanchorDiscards(boundedByEvents, "each restarted encoder is re-anchored on, and the units of the new "+
 		"session that no Interval can place are discarded: 3 units of a-main in each of the three runs that "+
 		"first counted it (#645, #1003)")
@@ -755,6 +770,9 @@ func TestPlayersAnswerThumbnailsBesideTheLadder(t *testing.T) {
 	// The thumbnails scenario reconfigures the encoder three times through
 	// --control (a stop and a start at other sizes), and each is a new session
 	// the channel re-anchors on.
+	h.expectsReanchors("ladder", 3, "reconfigure-encoder", boundedByEvents, "a size change is a new Configuration, "+
+		"which closes its Interval reconfigured rather than anchor-broken: 0 re-anchors and 3 reconfigured closes in "+
+		"the one archived run, of 2026-11-03; at most one at each of its three events (#1674)")
 	h.expectsReanchorDiscards(boundedByEvents, "each reconfigure-encoder restarts the encoder, which is re-anchored "+
 		"on, and the units of the new session that no Interval can place are discarded")
 	pc := startPlayerControl(t, h)

@@ -89,6 +89,8 @@ func TestTwentyFailoverCyclesSwitchAndReturnWithNoRefusedSegment(t *testing.T) {
 		cycles  = 20
 		segment = 2 * time.Second
 	)
+	h.expectsReanchors("ladder", 2*cycles, "input switch", requiredAtEvents, "every switch and every return opens "+
+		"an Interval on the other encoder's timeline, which the lane asserts below and the survey of #1674 showed")
 
 	// Forty switches are forty WARN lines, and the teardown sweep holds a
 	// scenario to the warnings it declared. It is a warning rather than an info
@@ -280,6 +282,8 @@ func TestAnActiveThatNeverArrivesBringsTheChannelUpOnItsStandby(t *testing.T) {
 	h.expectsWarning("the channel switched input",
 		"the restarted node starts with its active cut, so the standby takes the channel a loss timeout after its first unit, "+
 			"and the restored active returns under preferred")
+	h.expectsReanchors("ladder", 1, "switch back to the restored active", boundedByEvents, "the switch back "+
+		"re-anchors on the active's timeline: one in the one archived run, the survey of #1674")
 	h.expectsReanchorDiscards(boundedByEvents, "the restored active returns under preferred, each switch is a re-anchor, and the audio "+
 		"re-map at the switch back can discard what maps below the new anchor, when the phase against the grid "+
 		"allows (runbook A7, #233, #645): 11 units on a-main in the run that first counted it (#892)")

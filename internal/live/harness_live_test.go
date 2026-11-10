@@ -112,6 +112,13 @@ type Harness struct {
 	multicastGroup, multicastLocal, multicastInterface string
 	rtp                                                bool
 
+	// timingInvariants is node.timingInvariants in the document the node was
+	// last started from, or timingInvariantsErr why it did not load: the sweep
+	// requires each running channel's invariant series only of a node with it
+	// on (silentInvariantChannels).
+	timingInvariants    bool
+	timingInvariantsErr error
+
 	// sender is the transport matrix's sender and its version (#273), and is
 	// written into every report so that no verdict exists without it.
 	sender string
@@ -619,6 +626,7 @@ func newHarnessWith(t *testing.T, template string, choice feedChoice) *Harness {
 // from.
 func newHarnessFromBody(t *testing.T, template string, body []byte, choice feedChoice) *Harness {
 	t.Helper()
+	requireTimingInvariants(t, template, body)
 	h := &Harness{t: t, tmp: t.TempDir(), control: &http.Client{Timeout: 2 * time.Second}, public: &http.Client{Timeout: 2 * time.Second}}
 	h.choice = choice
 	h.rtp = template == "rtp"
@@ -806,6 +814,7 @@ func newHarnessFromBody(t *testing.T, template string, body []byte, choice feedC
 // left uncovered is the child's own bind latency, which is the case the
 // three-attempt retry in newHarness was written for and reports by name.
 func (h *Harness) startNode(timeout time.Duration) bool {
+	h.readTimingInvariants()
 	func() {
 		portHandover.RLock()
 		defer portHandover.RUnlock()
@@ -1269,9 +1278,9 @@ func (h *Harness) startRTMPFeed() time.Time {
 // startRTMPFeedAt is startRTMPFeed with the publisher's frame rate named, as
 // ffmpeg spells one — "25" or "30000/1001".
 //
-// It exists for one lane: the 29.97 fps rate lock (ratelock_live_test.go), whose
-// whole subject is what a millisecond timescale does to a rate that does not
-// divide it. Every other lane over this door publishes rtmpLaneRate.
+// Every lane over this door publishes rtmpLaneRate through it. The 29.97 fps
+// rate lock (ratelock_live_test.go) starts its own publish instead, since its
+// GOP has to be d at its own rate and rtmpFeedArgs' -g 50 is not (#1674).
 func (h *Harness) startRTMPFeedAt(rate string) time.Time {
 	h.t.Helper()
 
@@ -1403,8 +1412,9 @@ func (h *Harness) rtmpFeedArgs(encoder []string, url, rate string) []string {
 		"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p"}
 	args = append(args, encoder...)
 	// -g 50 is two seconds at 25 fps, so a key frame lands on every segment
-	// boundary the template declares; at 30000/1001 it is a shade under two, so
-	// a key frame still lands at least once per boundary. -f flv before the
+	// boundary the template declares. At 30000/1001 it is 1.668 s, which does
+	// not divide a 2.002 s grid, and the channel fails at its GOP lock (TIME-9,
+	// #1674), so a lane at that rate sets its own GOP (withGOP). -f flv before the
 	// output URL, because rtmp:// is the one container ffmpeg will not infer
 	// from a scheme.
 	return append(args, "-g", "50", "-c:a", "aac", "-b:a", "96k", "-f", "flv",

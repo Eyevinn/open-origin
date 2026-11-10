@@ -141,6 +141,8 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 	}
 	start := func(t *testing.T, offset, step time.Duration) *Harness {
 		h := newHarnessFromBody(t, "twoencoders", []byte(twoLegLadderDocument), feedChoice{coldStart: true})
+		h.expectsReanchors("twoencoders", 0, "judged jump on hi", anyAmount, jitterReanchors+": hi is sent with "+
+			"jitter 1, and the arms re-anchored 1 to 2 times in the survey of #1674, each held to hi's keyframes below")
 		h.startLadderSenders(ladderLeg{input: "hi", size: "640x360", audio: true, jitter: 1, seed: 1262})
 		h.WaitFor(15*time.Second, "the channel placing the hi leg's video, so it anchored on hi", func() (bool, string, error) {
 			body, err := h.metrics()

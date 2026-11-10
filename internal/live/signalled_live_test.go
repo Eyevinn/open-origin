@@ -39,6 +39,7 @@ const signalDocument = `listeners: {
 }
 logging: {handler: "text", level: "info", utc: true}
 node: role: "all-in-one"
+node: timingInvariants: true
 channels: %s: {
 	inputs: hi: {
 		address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}
@@ -114,6 +115,8 @@ func TestASignalledSpliceReanchors(t *testing.T) {
 			t.Parallel()
 			document := fmt.Sprintf(signalDocument, arm.channel, timelineSegmentDuration, timelineWindow)
 			h := newHarnessFromBody(t, "signal-"+arm.channel, []byte(document), feedChoice{coldStart: true})
+			h.expectsReanchors(arm.channel, arm.want, "splice", requiredAtEvents, "the lane's subject, which it asserts "+
+				"below and every arm of the survey of #1674 showed")
 			if arm.latched {
 				h.expectsReanchorDiscards(boundedByEvents, "the splice signalled on a PCR packet that opens no PES "+
 					"is latched onto every track's next PES start and re-anchored on (#1124), and the audio no "+

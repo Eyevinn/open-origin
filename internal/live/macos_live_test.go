@@ -1214,9 +1214,10 @@ func runComposedMacOSVerification(t *testing.T, kind string, msvTimeoutSeconds i
 	sampler := startSampler(t, h, msvTimeoutSeconds)
 	proxyBase, proxy := startPlayerProxy(t, h)
 	var chromeSoak *runningChromeSoak
+	var control *playerControl
 	if kind == "soak" {
 		waitForPlayableWindow(t, h, "v1080", "v720", "v540", "a-main")
-		control := startPlayerControl(t, h)
+		control = startPlayerControl(t, h)
 		chromeSoak = startChromeSoak(t, proxyBase, control.base, msvTimeoutSeconds)
 	}
 
@@ -1235,6 +1236,20 @@ func runComposedMacOSVerification(t *testing.T, kind string, msvTimeoutSeconds i
 
 	if chromeSoak != nil {
 		steps = append(steps, finishChromeSoak(chromeSoak))
+		// The driver restarts the encoder as often as the window allows, so no
+		// count is a constant (#1705). The re-anchors are bounded by the restarts
+		// the control served, since each restarted encoder is a session the
+		// channel re-anchors on. The two discard bounds come from the node's own
+		// timeline: its filler.closed rows (the ladder template fills the
+		// six-second pause) and its interval.closed rows that are not
+		// channel-stopped.
+		restarts := control.encoderRestarts()
+		h.expectsReanchors("ladder", restarts, "encoder restart", boundedByEvents, "each restarted encoder begins a "+
+			"timeline of its own: 23 re-anchors, 23 anchor-broken closes and 23 restarts in the 600 s run of #1705")
+		h.expectsFillerReturnDiscards(boundedByEvents, "each restart returns into positions the fill wrote: 2632 units "+
+			"of a-main and 1250 of each video track over 23 returns in the 600 s run of #1705")
+		h.expectsReanchorDiscards(boundedByEvents, "each restarted encoder is re-anchored on, and the units of the new "+
+			"session no Interval can place are discarded: 23 units of a-main over 23 re-anchors in the same run")
 	} else {
 		for _, scenario := range []string{"abr-settle", "forced-switch"} {
 			steps = append(steps, runChromeScenario(t, proxyBase, scenario))

@@ -6,9 +6,19 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
+// The user guide's clauses Outside cites, by the names its "Input
+// requirements" section gives them, a table row's first cell or a bold bullet:
+// TestOutsideCitesTheUserGuidesClauses holds them there (TC-F6, #1650).
+const (
+	jitterClause     = "Jitter"
+	videoAudioClause = "Video and audio share one timestamp alignment"
+	alignmentClause  = "Rendition alignment"
+)
+
+var guideClauses = []string{jitterClause, videoAudioClause, alignmentClause}
+
 // Outside says why a feed is outside the input contract, or "" when the
-// contract covers it: the domain of laws 1b, 5 and 8 (and of #1480's 1a and
-// 4), while laws 2, 3,
+// contract covers it: the domain of laws 1a, 1b, 4, 5 and 8, while laws 2, 3,
 // 6 and 7 and monotonic hold on every input (user, 2026-10-28 and 2026-10-29
 // on #1256; docs/user-guide.md "Input requirements"). Each reason is
 // a predicate on what the feed sent, never on what a run made of it, and
@@ -18,17 +28,17 @@ func (f Feed) Outside() string {
 	units := f.Units()
 	for _, u := range units {
 		if u.TrackID != Audio && 2*abs(u.Jitter) > f.LegFrameTicks(u.TrackID) {
-			return "a frame jittered past half a frame (the jitter clause; decision 11)"
+			return "a frame jittered past half a frame (the guide's " + jitterClause + " clause; decision 11)"
 		}
 	}
-	// The user guide's "Video and audio" clause, from ADR-0012's amendment of
+	// The user guide's videoAudioClause, from ADR-0012's amendment of
 	// 2026-10-04: "the inputs of a channel must share a clock, as they must
 	// share GOP and timestamp alignment".
 	if f.StepAt >= 0 && f.Audio && f.StepAudio != f.Legs[0].Stepped {
-		return "video and audio step apart (ADR-0012's 2026-10-04 amendment: the inputs share timestamp alignment)"
+		return "video and audio step apart (the guide's " + videoAudioClause + " clause; ADR-0012's 2026-10-04 amendment)"
 	}
 	if f.OutOfBand(units) {
-		return "a rendition outside the band (the guide's alignment row; #1262, #1476)"
+		return "a rendition outside the band (the guide's " + alignmentClause + " row; #1262, #1476)"
 	}
 	if f.Audio && max(f.AudioLead, -f.AudioLead) > f.Policy().DriftTolerance {
 		return "audio arriving more than half a segment ahead of or behind its video (#1109, accepted on #1263; user 2026-10-28, #1465)"
@@ -82,6 +92,70 @@ func (f Feed) KeyframeOffsets(units []Unit) map[api.TrackID][]int64 {
 		}
 	}
 	return out
+}
+
+// Clause is one row of the clause → predicate → law → shape index (#1679,
+// epic #1683): a clause of REQUIREMENTS.md's TIME table, or a predicate of the
+// input contract (docs/timing/predicates.md's C1–C16, PR #1673, whose IDs are
+// held here), with the oracle's laws and the stage's invariants that judge it
+// and the named shapes that carry it. None says why no law or shape can reach
+// a clause. TestTheClauseIndexIsGathered holds every row.
+type Clause struct {
+	ID     string
+	Laws   []string // laws "1a" … "8" and "monotonic", invariants "A1" … "E2"
+	Shapes []string // named shapes, by the start of their Name
+	None   string
+}
+
+// Clauses is the index: the TIME rows, less those REQUIREMENTS.md lists as
+// having no code anchor (unbuilt, so no law can judge them), then C1 to C16.
+var Clauses = []Clause{
+	{ID: "TIME-1", Laws: []string{"7", "8", "A1", "E1"}, Shapes: []string{"#1258"}},
+	{ID: "TIME-2", None: "the video timescale is the grid's constant; no shape varies it"},
+	{ID: "TIME-3", Laws: []string{"A1", "1a", "4"}, Shapes: []string{"#1467", "RTMP 29.97", "OBS 59.94"}},
+	{ID: "TIME-4", Laws: []string{"5", "C2"}, Shapes: []string{"#1102", "#1470"}},
+	{ID: "TIME-5", Laws: []string{"1a", "1b"}, Shapes: []string{"camera", "#1106"}},
+	{ID: "TIME-6", None: "a new Configuration is the channel's, not the stage's; no shape announces one"},
+	{ID: "TIME-8", Laws: []string{"1a", "1b", "2", "4", "6", "A2", "A5", "B3", "E2"},
+		Shapes: []string{"#1103", "#1121", "#1384", "sub-half-frame step", "IDR 200 alone", "#1472", "#1700"}},
+	{ID: "TIME-9", Laws: []string{"A1"}, Shapes: []string{"#1258"}},
+	{ID: "TIME-10", None: "the host's clock is every shape's Epoch; no shape varies it"},
+	{ID: "C1", Laws: []string{"1a", "1b"}, Shapes: []string{"#1103", "IDR 200 alone", "keyframes 2000 ticks late"}},
+	{ID: "C2", Laws: []string{"1a", "4"}, Shapes: []string{"RTMP 29.97", "OBS 59.94", "#1106"}},
+	{ID: "C3", Laws: []string{"2", "4"}, Shapes: []string{"#1384", "sub-half-frame step", "#1121", "#1472", "#1700"}},
+	{ID: "C4", Laws: []string{"1a", "4", "6", "C3"},
+		Shapes: []string{"#1100", "#1104", "#1086", "a leg constantly", "the reference alone", "one leg alone", "#1459"}},
+	{ID: "C5", Laws: []string{"2", "4", "C1", "C2"}, Shapes: []string{"#1137", "#186"}},
+	{ID: "C6", Laws: []string{"2", "5"}, Shapes: []string{"#1102"}},
+	{ID: "C7", Laws: []string{"1a", "4"}, Shapes: []string{"hole on the lattice"}},
+	{ID: "C8", Laws: []string{"1a"}, Shapes: []string{"camera"}},
+	{ID: "C9", Laws: []string{"A1", "1a", "4"}, Shapes: []string{"#1467"}},
+	{ID: "C10", Laws: []string{"A1"}, Shapes: []string{"#1258"}},
+	{ID: "C11", Laws: []string{"5", "C2"}, Shapes: []string{"#1470", "#1121"}},
+	{ID: "C12", Laws: []string{"2", "7"}},
+	{ID: "C13", None: "no shape reorders video (#1625)"},
+	{ID: "C14", None: "no shape sends a unit 60 s off its arrival"},
+	{ID: "C15", Laws: []string{"1a"}},
+	{ID: "C16", Laws: []string{"A3", "A4"}, Shapes: []string{"#1100", "#1106"}},
+}
+
+// SpecRed is a wave C issue's spec red (#1679; user, 2026-11-05 on epic
+// #1683): the clause its defect departs from, one law or invariant its shape
+// is red under, recorded by an ExpectedRed entry of the issue, and the named
+// shapes that entry records.
+type SpecRed struct{ Issue, Clause, Law, Shape string }
+
+// SpecReds is each oracle-blind wave C issue's spec red that the tree can
+// hold today, one row per law its shape is red under. #1459's is red under
+// laws 1a and 4 at once: law 1a's domain sits inside law 4's, and with no
+// Interval law 4 allows no loss.
+var SpecReds = []SpecRed{
+	{"#1459", "C4", "1a", "#1459"},
+	{"#1459", "C4", "4", "#1459"},
+	{"#1467", "C9", "A1", "#1467"},
+	{"#1467", "C9", "1a", "#1467"},
+	{"#1467", "C9", "4", "#1467"},
+	{"#1472", "C3", "4", "#1472"},
 }
 
 func abs(v float64) float64 {

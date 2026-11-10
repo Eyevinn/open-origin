@@ -135,6 +135,10 @@ type Options struct {
 	// schedule installed now would outlive the table's Forget. Nil keeps the
 	// schedule the channel was built with.
 	LiveSchedule func(api.ChannelID) (*config.Schedule, bool)
+
+	// TimingInvariants is node.timingInvariants: every channel's timing stage
+	// judges its state invariants after each unit (SinkOptions.TimingInvariants).
+	TimingInvariants bool
 }
 
 // Slates is the node's table of channel slate generators: the one place a
@@ -427,6 +431,7 @@ func Stages(o Options) hub.Stages {
 			Preview:           o.Preview.For(stage.ID),
 			Thumbnails:        thumbnails,
 			Report:            announceRefusals(report, o.Logger, stage.ID, stage.Clock),
+			TimingInvariants:  o.TimingInvariants,
 			Logger:            o.Logger,
 			Resumed:           resumptions.Resumed,
 			PDT:               pdt,

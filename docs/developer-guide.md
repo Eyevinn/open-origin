@@ -136,7 +136,7 @@ skipped. Everything else is an explicit lane. The decision table:
 | `go.mod` — a dependency bump, or a new import | `make vulncheck` (pinned govulncheck, live database; fails only on a vulnerability the module's code reaches) | the `govulncheck` workflow on push, pull request and weekday mornings — not in `make check`, since the database moves |
 | added or removed a package under `internal/` | a row in `docs/architecture.md`'s build-unit table, then `make check` | `conventions` |
 | a doc that cites a commit, branch or tag | `make doc-refs`; a record's dead reference gets a row in `docs/internal/README.md`'s dead-reference table, never an edit to the record | `doc-refs`, in `make check`, in a checkout and not in CI |
-| a pull request's body | `python3 hack/prbody/prbody.py body.md` before `gh pr create --body-file body.md` | nothing yet: a PR does not exist when `make check` runs, and CI is off until the Actions quota resets |
+| a pull request's body | `python3 hack/prbody/prbody.py body.md` before `gh pr create --body-file body.md`; the body needs a `Spec:` line (below) | nothing yet: a PR does not exist when `make check` runs, and CI is off until the Actions quota resets |
 | a golden's expected bytes | `make golden PKG=./internal/<pkg> RUN=<Test>`, review the diff | the golden diff in `make check` |
 | box/fragment layout in `packager` | `make oracle-check` (needs Docker) | oracle drift vs GPAC + Shaka — nightly, or a reviewer |
 | the committed captures' derivation (`internal/channel/gen.go`) | `make fixtures` + `make fixtures-check` (needs ffmpeg) | `fixtures-check`, manual cadence |
@@ -157,6 +157,17 @@ skipped. Everything else is an explicit lane. The decision table:
 | a **transport's** per-input cost — a new door, a reader's buffering, anything that changes what one input holds | `make calibrate-weights CALIBRATE_TRANSPORT=<t> CALIBRATE_CHANNELS=<n>` on an idle machine, then the slope between two channel counts | nothing — `internal/hub/cost.go`'s per-input terms are numbers from a sitting |
 | a listener's TLS: the `#TLS` block, `bind`'s wrap, or anything under `internal/output`'s acme path | `make tls-acme-live` (needs `pebble` on `PATH`: `go install github.com/letsencrypt/pebble/v2/cmd/pebble@latest`) | nothing — `make check` never completes an ACME exchange; `internal/output/tlsmetrics_test.go` covers only the metric wiring and the `GetCertificate` wrapper |
 
+**Tiers by blast radius.** Every PR body carries a `Spec:` line (`prbody.py` fails one without):
+the law, invariant or shape that is red without the change, or `Spec: none — <why>` when the change
+touches no judged behaviour. The tier says which gates a path owes, all of them listed above or in §6; a PR
+that spans tiers owes the highest.
+
+| Tier | Paths | Owes |
+|---|---|---|
+| 1 | the timing stage, the packager, `internal/testsupport/timingshapes` | a `Spec:` line naming an invariant or law; the timing oracle, `make test` and `make test ORACLE_SHAPES=100000` (§6); the invariant runner green with no invariant red outside the expected-red list (`go test ./internal/timing -run TestEveryInvariant`, inside both `make test` runs); three gated lane runs for a moved bound (AGENTS.md rule 9) |
+| 2 | the doors, the hub, `internal/output`, the monitor, config | a mutation proof seen red then green (AGENTS.md rule 12) and the lanes the decision table above names for the paths it touches |
+| 3 | docs, `hack/`, rigs | `make check` |
+
 Three traps. `make golden` **fails by design** — the run that rewrote expectations proves nothing;
 review the diff, then run `make test`. **Never run two live lanes in one worktree** — each lane's
 `build` prerequisite rebuilds `./fluxpackr` underneath the other's running node. And **a `make live`
@@ -165,6 +176,26 @@ running no `t.Cleanup`, so every ffmpeg, tsfeed, legrelay and cmafposter the sce
 orphaned onto the machine. A run that ends in `panic: test timed out` needs the machine
 swept — `ps -Ao pid,comm` for `ffmpeg`, `fluxpackr`, `cmafposter`, `tsfeed` and the test binary —
 before it is run again, and the numbers from any lane that followed it are suspect.
+
+**A capture through the stage.** `go run ./hack/timingreplay -vector <ts|ertmp|cmaf|cmaf-tfdt|hls-pdt|ladder>
+[-rate N/D] [-d D] FILE [FILE2]` replays a real encoder's stamps (an FLV, or a TS read by the TS
+door's own demuxer) through `timing.Stage` under one ingest's option vector, with the invariants on,
+and prints the invariants violated, the Intervals, the positions each track lost, and the audio
+positions the packager would read as short. Run it when a field or study finding names the stamps as
+its cause, and before trusting a timing change on real stamps: the oracle draws synthetic shapes, and
+no live lane replays a field capture's stamps. The captures stay in the evidence repository, never in the
+tree (AGENTS.md rule 21); `make check` runs only the tool's own test, over a capture it writes.
+
+**Two suites on one Mac.** Two `make live` at the default `LIVE_PARALLEL` may run at once on a Mac,
+as may a `make live` beside a `make contribution-soak`, each from its own copy. Anything else that
+measures runs with nothing beside it: `live-player`, the other soaks, the scale lanes,
+`calibrate-weights`, a manual rig. The suite is scripted wall clock, not CPU: about 8,600
+harness-seconds behind 334 s of sequential lanes. At 0d2b6bdb on an 11-core M3 Pro (2026-11-05/06),
+two suites side by side took 2633 s each against 2584 s alone, with 0 of 8 red. A contribution-soak
+beside a suite was green 3 of 3 on both sides. `live-player` beside a suite was red 1 of 3 on its
+playback timeouts. The limit is the media engine: at `LIVE_PARALLEL=16`, VideoToolbox refused
+encoder sessions in 3 of 3 runs, so suites × `LIVE_PARALLEL` stays at or under 8. None of this was
+measured on Linux, where libx264 makes the cores the contended resource.
 
 ## 5. Tool versions
 
@@ -243,6 +274,13 @@ Each rule says whether a machine or a reviewer enforces it.
   fix's shape to `timingshapes.Named` and `oracleNamedRows`. Known defects are
   `timingshapes.ExpectedRed`, held to exactly what they break, so a fix rewrites its entry in the same
   PR. Which law lives where is `internal/timing/oracle_test.go`'s header.
+- **Every timing clause has a law or a named shape, and every named shape cites a clause** (*machine*:
+  `make test`). The index is `timingshapes.Clauses` in `internal/testsupport/timingshapes/contract.go`:
+  each TIME row and input-contract predicate (C1–C16) with the laws and invariants that judge it and the
+  named shapes that carry it, or why neither can. `timingshapes.SpecReds` beside it names each wave C
+  issue's spec red: its clause, its law and its shapes in `ExpectedRed`. `TestTheClauseIndexIsGathered`
+  holds both, so a new named shape adds its clause row, and a fix that removes its entry removes its
+  spec red.
 
 ## 7. Debugging playbook
 

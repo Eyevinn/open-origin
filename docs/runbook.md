@@ -303,10 +303,15 @@ No `for:`, **ticket**.
 The plausibility clamp, and the pacer's `MaxLead`, refuse one unit at a time; a corrupt burst is tens
 of units, so ten in fifteen minutes is above single-packet noise. "More than ten" is `>= 11` because
 `increase()` extrapolates upward (a Prometheus with under about four minutes of samples can still read
-ten as 11). Below the 60 s clamp it also counts a unit whose PTS and DTS are a segment or more apart,
-and a lone unit that left its neighbours' timeline by more than half a segment. Each is dropped, and
-a dropped reference frame holds the picture to the end of its GOP. Still placed uncounted: a flip on
-the first unit after a silence, on the only unit a re-anchor releases, or on that track's next unit;
+ten as 11). Below the 60 s clamp it also counts three more: a unit whose PTS and DTS are a segment
+or more apart; a lone unit that left its neighbours' timeline by more than half a segment; and a
+unit on the decode time its track placed last, unless it opens a new parameter-set epoch, as a
+redundancy switch's IDR does (#1702; the user's decision of 2026-11-09 on #1715). Each is dropped,
+and a dropped reference frame holds the picture to the end of its GOP. On an eRTMP input that last
+one is not refused here: it is passed on and counted on `fluxpackr_ingest_dts_repeats_total`, and
+the packager drops an audio repeat on `fluxpackr_dropped_units_total{edge="packager"}` and ends a
+video repeat's position early, the rest concealed (#1786; the user's decision of 2026-11-10).
+Still placed uncounted: a flip on the first unit after a silence, on the only unit a re-anchor releases, or on that track's next unit;
 duplicates re-delivered from behind the last unit placed go to the packager's settled-position WARN.
 A ladder leg whose encoder restarted alone is [A26](#a26-media-this-node-could-not-anchor)'s, not
 this.
@@ -475,8 +480,8 @@ abs(fluxpackr_ingest_clock_skew_seconds)
 
 ### Reading the input's shape
 
-Four series say what a video track's timestamps look like before they cost anything. None is alarmed
-and the node acts on none. A step does not show here: on the reference video it is an
+Four series say what a video track's timestamps look like before they cost anything, and a fifth
+what any track's do on eRTMP. None is alarmed and the node acts on none. A step does not show here: on the reference video it is an
 [A18](#a18-re-anchor-churn) re-anchor, and on another leg an [A26](#a26-media-this-node-could-not-anchor)
 refusal. The half-frame line depends on the frame rate, which no series carries, so scope any rule
 to channels of one rate.
@@ -497,6 +502,13 @@ to channels of one rate.
   encoder's timestamping.
 - **`fluxpackr_ingest_jumps_within_noise_total{track}`**: jumps the noise band would have absorbed;
   each still opened an Interval. Most of A18's count landing here means the re-anchors are jitter.
+- **`fluxpackr_ingest_dts_repeats_total{track}`**: units an eRTMP input sent on the decode time its
+  track sent last, passed on by the anchoring stage (#1786). The sender's muxer clamped a late
+  frame's stamp to the last one it wrote, as GStreamer's `flvmux` does after a re-publish; on another
+  transport the unit is refused on [A8](#a8-implausible-timestamps). The packager cannot write two
+  samples at one decode time: an audio repeat is dropped on `fluxpackr_dropped_units_total{edge="packager"}`,
+  and a video repeat conceals the rest of its position. The sender is lawful and there is nothing to
+  do on the node.
 - **`fluxpackr_output_identity_violations_total{track,identity}`**: positions this node wrote that
   break `tfdt-chain` (TIME-3) or `extinf-sum` (RFC 8216 §4.3.2.1) with no timeline row explaining
   them. Always 0; an increment is a packager defect: file it with the WARN line and the segment.
@@ -708,6 +720,7 @@ Series for a dashboard, not a rule, and why.
 | `fluxpackr_preview_decodes_total`, `fluxpackr_preview_decode_duration_milliseconds` | A cadence and a capacity graph; the condition is `reason="budget"`. |
 | `fluxpackr_thumbnail_failures_total{channel,reason}` | Blank tiles. `panic` raises A22. `unsupported` on every tile is a codec the decoder cannot read (`thumbnails: false` stops the cost); `budget` on many channels is more thumbnail channels than the one decode permit serves (section [9](#what-a-channel-weighs)); `queue` is a feed faster than real time; `no_idr` is the encoder's GOP. A blank tile changes nothing a viewer plays. |
 | `fluxpackr_tls_renewal_failures_total` | A24's diagnostic; certmagic retries. |
+| `fluxpackr_timing_invariant_violations_total{channel,invariant}` | Exported only by a node with `node.timingInvariants: true`, as every live lane and field trial runs; absent on a release node. Units after which, and channel stops at which (each judged once), the timing stage's state broke an invariant (`A1` to `E2`, each stated in `internal/timing/invariants.go`); the first while one anchor is in force logs `timing: the stage's state breaks a timing invariant`. Nothing is refused. Always 0; an increment is a timing-stage defect: file it with the WARN line. A rule waits for one on a release node (#1678). |
 | `fluxpackr_dropped_units_total{edge="timing-reanchor"}` | The cost of a re-anchor (up to about a GOP plus the mux's audio lead), or of an audio re-map. |
 | `fluxpackr_dropped_units_total{edge="timing"}` | What the stage held at a pipeline end, the partial GOP before the first anchor, and early audio below it. |
 | `fluxpackr_dropped_units_total{edge="sink"}` | Media for positions the fill wrote (at most two per return), media below a handover or past a stop, and a quarantined or not-yet-stated track's units. Each moves with its event; a climb with none is A28's. |

@@ -39,7 +39,8 @@
         "stableFor": "5m",
         "maxIn": 5,
         "window": "10m"
-      }
+      },
+      "timingInvariants": false
     },
     "readiness": {
       "policy": "node",

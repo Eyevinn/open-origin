@@ -490,6 +490,8 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 			r.expectsReanchorDiscards(boundedByEvents, "the feed that returns after the outage is re-anchored, and the units of the new session "+
 				"that no Interval can place, ahead of its first IDR or below its boundary, are discarded: "+
 				"1 unit an arm, 17 on chunked CMAF-Ingest, in the run that first counted it (#645)")
+			r.expectsReanchors("ladder", 1, "return after the outage", requiredAtEvents, "the encoder that comes back "+
+				"begins a timeline of its own: one re-anchor in every arm of the four archived runs (#1674)")
 			r.startFeed(arm.feed)
 			waitForLive(t, r.Harness, r.tracks()...)
 			// Settled before the cut: a cut that lands in the same instant the
@@ -1019,6 +1021,8 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 			r.expectsReanchorDiscards(boundedByEvents, "the restart is re-anchored, and the units of the new session that no Interval can place, "+
 				"ahead of its first IDR or below its boundary, are discarded: 1 to 5 units an arm, 18 on "+
 				"chunked CMAF-Ingest, in the run that first counted it (#645)")
+			r.expectsReanchors("ladder", 1, "encoder restart", requiredAtEvents, "the restarted encoder begins a "+
+				"timeline of its own: one re-anchor in every arm of the four archived runs (#1674)")
 			r.startFeed(arm.feed)
 			waitForLive(t, r.Harness, r.tracks()...)
 			live := time.Now()
@@ -1663,6 +1667,13 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 			began := time.Now()
 			var firstRefusal time.Time
 			const cycles = 12
+			if !arm.survives {
+				// A reconnect the door admits is a new session, re-anchored on:
+				// 7 on eRTMP and 7 or 8 on CMAF-Ingest in the four archived runs.
+				// A flap under a live encoder is the same timeline, and none.
+				r.expectsReanchors("ladder", cycles, "reconnect", boundedByEvents, "each admitted reconnect is a new session "+
+					"on its own timeline, and the door refuses the rest (#1674)")
+			}
 			for cycle := range cycles {
 				if err := flap.cycle(); err != nil && firstRefusal.IsZero() {
 					firstRefusal = time.Now()

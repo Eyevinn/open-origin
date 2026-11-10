@@ -356,7 +356,7 @@ func startAcmeNode(t *testing.T, dir string, pebble *pebbleServer, storage strin
 		control: freePort(t),
 		public:  freePort(t),
 	}
-	writeFileOrFail(t, node.config, fmt.Appendf(nil, `// MON-8 (c): the public origin obtains its own certificate from the pebble
+	doc := fmt.Appendf(nil, `// MON-8 (c): the public origin obtains its own certificate from the pebble
 // instance this lane started, and the control listener stays plaintext on
 // loopback — which is the per-listener choice #TLS exists to express.
 listeners: {
@@ -378,6 +378,7 @@ listeners: {
 }
 logging: {handler: "text", level: "info", utc: true}
 node: role: "all-in-one"
+node: timingInvariants: true
 
 // Declared rather than discovered, and with no feed at all: this lane is about
 // a handshake, and a channel that goes on air on slate the moment it is
@@ -396,7 +397,9 @@ channels: ladder: {
 	window:          "20s"
 }
 `, node.control, node.public, acmeDomain, storage, pebble.directory,
-		pebble.challenge, pebble.pebbleCA, freePort(t)))
+		pebble.challenge, pebble.pebbleCA, freePort(t))
+	requireTimingInvariants(t, "tls-acme", doc)
+	writeFileOrFail(t, node.config, doc)
 
 	node.start(t)
 	return node

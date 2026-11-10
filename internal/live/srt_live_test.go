@@ -43,6 +43,8 @@ func TestASRTListenerModeInputServesAChannelAndADisconnectFillsItAheadOfStarvati
 		"in the run that first counted it")
 	h.expectsTruncationDiscards(anyAmount, "the reconnected feed's IDR can land inside the position the old session left open: 50 "+
 		"units in the run that first counted it")
+	h.expectsReanchors("ladder", 1, "reconnect after the disconnect", boundedByEvents, "the reconnected feed begins a "+
+		"timeline of its own: one re-anchor in the one archived run, the survey of #1674")
 	h.expectsReanchorDiscards(anyAmount, "the feed that reconnects after the disconnect is re-anchored, and the units of the new "+
 		"session that no Interval can place, ahead of its first IDR or below its boundary, are "+
 		"discarded: 1 unit in the run that first counted it (#645)")

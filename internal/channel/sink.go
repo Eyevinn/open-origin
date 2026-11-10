@@ -207,6 +207,10 @@ type SinkOptions struct {
 	// writer this sink builds. Nil records no policy.
 	PeriodPolicy func(api.ChannelID) string
 
+	// TimingInvariants is timing.StageOptions.TimingInvariants, handed to the
+	// stage this sink builds (node.timingInvariants, #1678).
+	TimingInvariants bool
+
 	// Classification is ADR-0008's threshold set, published on
 	// ConfigurationOpened so a follower classifies identically (HA-4).
 	Classification api.ClassificationPolicy
@@ -562,7 +566,9 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit, events <-chan
 		Clock:         s.options.Clock,
 		Report:        s.options.Report,
 		Logger:        s.channelLog(),
-		Resumed:       s.options.Resumed,
+		// node.timingInvariants (#1678): counted and logged, nothing else.
+		TimingInvariants: s.options.TimingInvariants,
+		Resumed:          s.options.Resumed,
 		// ING-12 calls giving up "the supervisor's to report"; this is what the
 		// supervisor gets to report it with. Without it the closed output is
 		// indistinguishable from the source having ended, and consume returns

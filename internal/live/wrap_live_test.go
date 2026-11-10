@@ -102,6 +102,7 @@ const wrapDocument = `listeners: {
 }
 logging: {handler: "text", level: "info", utc: true}
 node: role: "all-in-one"
+node: timingInvariants: true
 channels: %s: {
 	inputs: hi: {
 		address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}
@@ -256,8 +257,12 @@ func TestAPTSWrapKeepsOneInterval(t *testing.T) {
 				"--pts-start", strconv.Itoa(arm.ptsStart), "--plan", fmt.Sprintf("clean:%d", wrapSeconds)}
 			if arm.jitter {
 				args = append(args, "--jitter", "1")
+				h.expectsReanchors(arm.channel, 0, "judged jump", anyAmount, jitterReanchors+": 9 on each "+
+					"jittered arm in the survey of #1674, compared between the arms below")
 			}
 			if arm.broken {
+				h.expectsReanchors(arm.channel, 1, "break at the wrap", requiredAtEvents, "the lane asserts it below, "+
+					"and the survey of #1674 showed it")
 				h.expectsReanchorDiscards(boundedByEvents, "the break at the wrap is re-anchored, and the units "+
 					"no Interval can place, ahead of the next IDR or below its boundary, are discarded")
 				h.expectsTruncationDiscards(boundedByEvents, "the new run's media for the position the closed "+

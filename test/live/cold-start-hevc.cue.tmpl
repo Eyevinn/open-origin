@@ -33,6 +33,7 @@ listeners: {
 }
 logging: {handler: "text", level: "info", utc: true}
 node: role: "all-in-one"
+node: timingInvariants: true
 channels: ladder: {
 	// Declared, because a grid whose rate is discovered has nothing to
 	// synthesise slate against before the first packet.

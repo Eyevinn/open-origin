@@ -13,7 +13,7 @@
 // shapes of the open defects the oracle carries as expected red. It also owns
 // what the three packages that hold laws all read (user, 2026-10-28 and
 // 2026-10-29 on #1256): Outside, whether the input contract covers a feed,
-// read off what the feed sent, where the domains of laws 1b, 5 and 8
+// read off what the feed sent, where the domains of laws 1a, 1b, 4, 5 and 8
 // start; and the expected-red list
 // (ExpectedRed), each class an input predicate tied to its open issue, with
 // the Tally every law counts its shapes on.

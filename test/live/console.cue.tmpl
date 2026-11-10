@@ -17,6 +17,7 @@ listeners: {
 }
 logging: {handler: "text", level: "info", utc: true}
 node: role: "all-in-one"
+node: timingInvariants: true
 prometheus: url: "http://127.0.0.1:@PROMETHEUS_PORT@"
 // One channels struct, not a `channels:` line per channel: the editor edits a
 // member in the one top-level field that declares it (#1544).

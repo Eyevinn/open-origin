@@ -23,6 +23,7 @@ const residualDocument = `listeners: {
 }
 logging: {handler: "text", level: "info", utc: true}
 node: role: "all-in-one"
+node: timingInvariants: true
 channels: %s: {
 	inputs: hi: {
 		address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}
@@ -98,6 +99,7 @@ func TestTheResidualHistogramReadsTheInput(t *testing.T) {
 			if arm.jitter {
 				// As the jitter lane declares (decision 36 on #1257): a judged
 				// jump's new boundary can split an audio frame.
+				h.expectsReanchors(arm.channel, 0, "judged jump", anyAmount, jitterReanchors+": 21 in the survey of #1674")
 				h.expectsReanchorDiscards(boundedByEvents, "jitter lasting into the frame after a keyframe is "+
 					"judged a jump (decision 11), and a judged jump's new boundary can split an audio frame the "+
 					"replaced anchor carries, which fits neither Interval (decision 33)")
