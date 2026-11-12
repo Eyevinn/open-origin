@@ -101,18 +101,21 @@ func pauseProcess(t *testing.T, p *Process) time.Time {
 	return at
 }
 
-// resumeProcess thaws what pauseProcess froze. A feeder left stopped would
-// survive its own t.Cleanup: SIGINT does not run in a stopped process, so
-// stopProcess would wait out its three seconds and SIGKILL it, and the run
-// would pay that per lane.
-func resumeProcess(t *testing.T, p *Process) time.Time {
+// killFrozenProcess ends what pauseProcess froze, without thawing it. A feeder
+// left stopped would survive its own t.Cleanup: SIGINT does not run in a
+// stopped process, so stopProcess would wait out its three seconds and SIGKILL
+// it, and the run would pay that per lane. A thawed one is worse: it sends
+// again, its media lands in the fill the lane has just measured, and the sink
+// edge drops it before the teardown sweep reads the counters (#1736). The
+// lane's measurement ends at the fill, so the feeder ends there, by the one
+// signal a stopped process does not wait to receive.
+func killFrozenProcess(t *testing.T, p *Process) {
 	t.Helper()
 	if p == nil || p.cmd == nil || p.cmd.Process == nil {
-		t.Fatal("there is no feeder to thaw")
+		t.Fatal("there is no feeder to end")
 	}
-	at := time.Now()
-	signalGroup(p, syscall.SIGCONT)
-	return at
+	signalGroup(p, syscall.SIGKILL)
+	<-p.done
 }
 
 // srtLossLogInstant lifts the timestamp off any node log line. The node logs UTC

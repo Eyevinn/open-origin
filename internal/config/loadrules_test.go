@@ -537,6 +537,76 @@ func btoi(b bool) int {
 	return 0
 }
 
+// A declared frameRate below 20 fps is refused at load (#1623, the user's floor),
+// and alone: 19 fps at 2s is no whole number of frames either, but the rate is
+// the one thing worth saying. The floor reads no d, so an hls-pull channel whose
+// d the first playlist read has not written yet meets it at load too.
+func TestADeclaredFrameRateBelowTwentyIsRefused(t *testing.T) {
+	pulled := strings.Replace(strings.Replace(pullChannel, `frameRate:    "25"`, `frameRate: "19"`, 1),
+		"news", "c", 1)
+	refusedOrLoaded(t, []frameRateCase{
+		{"19/1", frameRateDoc("19/1", "2s"), "must be at least 20 fps, got 19/1"},
+		{"1", frameRateDoc("1", "2s"), "must be at least 20 fps, got 1"},
+		{"20, the floor", frameRateDoc("20", "2s"), ""},
+		{"30000/1001", frameRateDoc("30000/1001", "2.002s"), ""},
+		{"19 on hls-pull, d unresolved", pulled, "must be at least 20 fps, got 19"},
+	})
+}
+
+// A declared frameRate whose numbers overflow int64 is refused as unparseable
+// (#1738), not read as undeclared; an hls-pull channel with d unresolved meets it
+// too. An absent frameRate still loads.
+func TestADeclaredFrameRateThatOverflowsIsRefused(t *testing.T) {
+	const refusal = "must be a ratio of whole numbers that each fit in a signed 64-bit integer, got "
+	pulled := strings.Replace(strings.Replace(pullChannel, `frameRate:    "25"`,
+		`frameRate: "1/99999999999999999999"`, 1), "news", "c", 1)
+	refusedOrLoaded(t, []frameRateCase{
+		{"denominator", frameRateDoc("1/99999999999999999999", "2s"), refusal + "1/99999999999999999999"},
+		{"numerator", frameRateDoc("99999999999999999999", "2s"), refusal + "99999999999999999999"},
+		{"hls-pull, d unresolved", pulled, refusal + "1/99999999999999999999"},
+		{"undeclared", frameRateDoc("", "2s"), ""},
+	})
+}
+
+type frameRateCase struct {
+	name, document, refusal string // refusal is "" when the document is accepted
+}
+
+// frameRateDoc is a pushed channel "c" declaring rate, or, for "", no
+// media-format field at all: the channel is estimated.
+func frameRateDoc(rate, d string) string {
+	if rate == "" {
+		return fmt.Sprintf(`channels: c: {segmentDuration: %q, window: "30s"
+inputs: main: {address: {transport: "udp", host: "127.0.0.1", port: 5000}, tracks: [
+	{name: "v", kind: "video", codec: "avc", bandwidth: 5_000_000},
+	{name: "a", kind: "audio", codec: "aac", bandwidth: 128_000}]}}`, d)
+	}
+	return fmt.Sprintf(`channels: c: {frameRate: %q, segmentDuration: %q, window: "30s"
+inputs: main: {address: {transport: "udp", host: "127.0.0.1", port: 5000}, tracks: [
+	{name: "v", kind: "video", codec: "avc", bandwidth: 5_000_000, resolution: "1920x1080"},
+	{name: "a", kind: "audio", codec: "aac", bandwidth: 128_000, channels: 2}]}}`, rate, d)
+}
+
+// refusedOrLoaded loads each case's document: accepted, or refused with
+// exactly its one channels.c.frameRate error.
+func refusedOrLoaded(t *testing.T, cases []frameRateCase) {
+	t.Helper()
+	for _, each := range cases {
+		t.Run(each.name, func(t *testing.T) {
+			errs := fieldErrors(t, each.document)
+			if each.refusal == "" {
+				if errs != nil {
+					t.Fatalf("errors = %v, want the document accepted", errs)
+				}
+				return
+			}
+			if got := errs["channels.c.frameRate"]; got != each.refusal || len(errs) != 1 {
+				t.Fatalf("errors = %v, want exactly channels.c.frameRate: %s", errs, each.refusal)
+			}
+		})
+	}
+}
+
 // A CMAF-Ingest door that admits one attempt per source per minute refuses the
 // second track of every source, because tracks whose first requests arrive
 // together are each charged (#514). Zero is no bound and two is the smallest

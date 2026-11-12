@@ -313,13 +313,18 @@ package schema
 	// codec is an optional expectation, validated and never required. Codec,
 	// resolution and framerate are always discovered — a Configuration is what the
 	// stream said it was — so declaring one asks for a mismatch to be alarmed, not
-	// for a value to be used.
+	// for a value to be used (eRTMP excepted: it takes the declared codec at its
+	// word and raises no alarm, #1887).
 	//
 	// The one exception is a channel that has never been fed, which has no stream
 	// to discover anything from: the two fields below, with the channel's
 	// frameRate, are what it synthesises a Configuration from until media arrives
 	// (GEN-5). A declared codec is read there too, because slate is coded and
-	// this build codes avc and aac.
+	// this build codes avc and aac. It is also read at load, where a track
+	// declared ac3 is counted at AC-3's frame by the rate-naming bound on a
+	// millisecond clock (rate-naming-past-held, #1873). eRTMP raises no
+	// codec-mismatch alarm: it takes the declared codec at its word (accepted
+	// limit, #1887), so a track declared ac3 that carries AAC is counted low.
 	codec?: "avc" | "hevc" | "aac" | "ac3" | "eac3"
 
 	// resolution is a video track's coded size, as "WIDTHxHEIGHT". It is the

@@ -16,7 +16,17 @@ var Rates = []api.Rational{
 }
 
 // Families are the fuzzed families, each a kind of input the cut rule names.
+// Fuzz also draws AnchorJitter, which law 1b alone draws (#1793), and
+// FollowerJitter, which law 1c alone draws, so that no other law's draw moves.
 var Families = []string{"jitter", "step", "hole", "ladder", "lead"}
+
+// AnchorJitter is the jitter family's IDRs alone with the anchoring IDR,
+// frame 0, jittered too (#1793).
+const AnchorJitter = "anchor"
+
+// FollowerJitter is frame 1, or frames 1 and 2, jittered after an anchoring
+// IDR on its slot, every other frame on the lattice (#1793, review-1819-r1 B1).
+const FollowerJitter = "follower"
 
 // Fuzz draws one shape of the family from r, the rate declared (user,
 // 2026-10-28 on #1256): an undeclared rate is #1467's shape, reached on
@@ -34,6 +44,10 @@ var Families = []string{"jitter", "step", "hole", "ladder", "lead"}
 //   - jitter: each judged IDR and the frame after it, or the IDR alone, at an
 //     offset within half a frame (the bound's levels, or any tick between), or
 //     every frame within a quarter frame.
+//   - anchor (AnchorJitter): jitter's IDRs alone, and frame 0, the IDR the
+//     stage anchors on, at a non-zero offset within half a frame.
+//   - follower (FollowerJitter): frame 1, or frames 1 and 2, at a non-zero
+//     offset within half a frame, and nothing else.
 //   - step: from a judged IDR, half a GOP before one, or any frame of GOPs 3 to
 //     5, by a tick to half a frame, past half a frame to a frame and a half, or
 //     two frames to half a GOP, either way; the next IDR and the frame after it
@@ -113,9 +127,17 @@ func Fuzz(r *rand.Rand, family string) Feed {
 	}
 
 	switch family {
-	case "jitter":
+	case FollowerJitter:
 		f.Audio = r.Intn(2) == 0
-		if r.Intn(4) == 0 {
+		f.Legs[0].Jitter = map[int]int64{}
+		for n := range 1 + r.Intn(2) {
+			for f.Legs[0].Jitter[1+n] == 0 {
+				f.Legs[0].Jitter[1+n] = offset()
+			}
+		}
+	case "jitter", AnchorJitter:
+		f.Audio = r.Intn(2) == 0
+		if family == "jitter" && r.Intn(4) == 0 {
 			quarter := int64(frame / 4)
 			f.Legs[0].Jitter = map[int]int64{}
 			for n := range f.Frames {
@@ -123,12 +145,15 @@ func Fuzz(r *rand.Rand, family string) Feed {
 			}
 			break
 		}
-		alone := r.Intn(3) == 0
+		alone := family == AnchorJitter || r.Intn(3) == 0
 		for _, idr := range []int{3 * gop, 4 * gop, 5 * gop} {
 			jitterIDR(&f.Legs[0], idr)
 			if alone {
 				delete(f.Legs[0].Jitter, idr+1)
 			}
+		}
+		for family == AnchorJitter && f.Legs[0].Jitter[0] == 0 {
+			f.Legs[0].Jitter[0] = offset()
 		}
 	case "step":
 		f.Audio = r.Intn(2) == 0

@@ -3,6 +3,7 @@ package timing
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -560,15 +561,23 @@ func stepFits(sourceTimescale, step int64, rate api.Rational) bool {
 // passing candidate is the answer and not the first.
 //
 // And every individual step must be within one source tick of one of the two
-// quantised values the candidate admits, which are the floor and ceiling of its
-// exact step. This is the condition that keeps genuine variable frame rate out:
-// a feed whose steps swing by ten milliseconds has a mean like everything else
-// and is not a constant frame rate at any tolerance.
+// quantised values the candidate admits: its exact step rounded down and up to
+// the quantum, timestampQuantisation in source ticks. That is the floor and
+// ceiling of the step on a clock that counts in the quantum itself (1 tick at
+// 1 kHz), and on a finer clock that counts a whole number of ticks to the
+// quantum carrying such stamps (90 ticks at 90 kHz: 3003 admits 2970 and 3060,
+// a 1 kHz publish remuxed to TS, #1467). On one that does not (15360, 12800
+// Hz) a millisecond stamp is no multiple of the truncated quantum, the window
+// misses it, and the run fits nothing, as before #1467: a limit. This is the
+// condition that keeps genuine variable frame rate out: a feed whose steps
+// swing by ten milliseconds has a mean like everything else and is not a
+// constant frame rate at any tolerance.
 func fitBroadcastRate(sourceTimescale, span int64, steps int, minStep, maxStep int64) (api.Rational, bool) {
 	if sourceTimescale <= 0 || span <= 0 || steps <= 0 {
 		return api.Rational{}, false
 	}
 	tolerance := TicksIn(timestampQuantisation, sourceTimescale)
+	quantum := max(tolerance, 1)
 
 	var best api.Rational
 	var bestNum, bestDen int64
@@ -576,11 +585,12 @@ func fitBroadcastRate(sourceTimescale, span int64, steps int, minStep, maxStep i
 		// The candidate's exact step, as stepNum/stepDen ticks.
 		stepNum, stepDen := sourceTimescale*candidate.Den, candidate.Num
 
-		// Every step within one tick of floor or ceil of it.
-		floor := stepNum / stepDen
+		// Every step within one tick of the exact step rounded down or up to
+		// the quantum.
+		floor := stepNum / (stepDen * quantum) * quantum
 		ceiling := floor
-		if stepNum%stepDen != 0 {
-			ceiling++
+		if stepNum%(stepDen*quantum) != 0 {
+			ceiling += quantum
 		}
 		if minStep < floor-1 || maxStep > ceiling+1 {
 			continue
@@ -602,6 +612,22 @@ func fitBroadcastRate(sourceTimescale, span int64, steps int, minStep, maxStep i
 		}
 	}
 	return best, best.Num != 0
+}
+
+// nearestBroadcastRate is the broadcast rate whose exact step is nearest the
+// run's mean step, span/steps: observeRate's fallback on a quantised clock
+// when fitBroadcastRate fits none (#1467, user 2026-11-10). In float64, unlike the fit, because it
+// claims no rate the feed is proved to be, and a span with a gap in it would
+// overflow the fit's cross-multiplication.
+func nearestBroadcastRate(sourceTimescale, span int64, steps int) api.Rational {
+	mean := float64(span) / float64(steps)
+	best, bestOff := broadcastRates[0], math.Inf(1)
+	for _, candidate := range broadcastRates {
+		if off := math.Abs(mean - float64(sourceTimescale*candidate.Den)/float64(candidate.Num)); off < bestOff {
+			best, bestOff = candidate, off
+		}
+	}
+	return best
 }
 
 // RateFromStep reads the frame rate off the bitstream: the exact reduced ratio

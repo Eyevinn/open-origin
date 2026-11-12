@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.frameRate: must be at least 20 fps, got 7/3

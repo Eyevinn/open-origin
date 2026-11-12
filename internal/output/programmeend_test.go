@@ -309,7 +309,10 @@ func TestEndAtKeepsTheBytesBeforeWhatItTrims(t *testing.T) {
 // programme's stated end. A position at or past To's is a 404, by number and
 // by time, and the last audio position drops the frame that runs over To; on
 // the grid, video's last position is served as stored. The live paths answer
-// as they did.
+// as they did. The path alone decides the cut (#1626): it holds once the
+// programme's From, and then its To, has fallen below the window's floor,
+// where its document is a 404 (OUT-12) but a player that loaded it earlier
+// still requests its segments.
 func TestAProgrammesPathsServeNoMediaPastItsEnd(t *testing.T) {
 	_, written := fixture(t)
 	whole := programmeAt(0, 8*time.Second, "Whole")
@@ -339,15 +342,40 @@ func TestAProgrammesPathsServeNoMediaPastItsEnd(t *testing.T) {
 	write("a-main", past, []byte("later-segment-bytes"))
 	write("v720", past, []byte("later-segment-bytes"))
 
+	clock := timing.NewScriptedClock(originEpoch.Add(10 * time.Second))
 	origin, err := NewOrigin(OriginOptions{
 		Store:    written.segments,
 		Timeline: written.events,
-		Clock:    timing.NewScriptedClock(originEpoch.Add(10 * time.Second)),
+		Clock:    clock,
 		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
 	})
 	if err != nil {
 		t.Fatalf("NewOrigin: %v", err)
 	}
+
+	// The view instant at each step: both ends in the window; From below the
+	// floor (M2's third view, +1m4s); To below it as well.
+	for _, view := range []struct {
+		name string
+		at   time.Duration
+	}{
+		{"in the window", 10 * time.Second},
+		{"From below the floor", 64 * time.Second},
+		{"To below the floor", 69 * time.Second},
+	} {
+		t.Run(view.name, func(t *testing.T) {
+			clock.Advance(originEpoch.Add(view.at).Sub(clock.Now()))
+			servesNoMediaPastItsEnd(t, origin, whole, last, past, stored)
+		})
+	}
+}
+
+// servesNoMediaPastItsEnd is TestAProgrammesPathsServeNoMediaPastItsEnd's
+// answers at the origin's clock: whole's positions past its last are a 404 on
+// its path and 200 on the live path, and its last audio position is trimmed
+// at To on its path and stored on the live path.
+func servesNoMediaPastItsEnd(t *testing.T, origin *Origin, whole api.ProgrammeEntry, last, past int64, stored []byte) {
+	t.Helper()
 	live := func(rest string) string { return "/channels/ch-a/1/" + rest }
 	programme := func(rest string) string { return programmePath(whole, "1/"+rest) }
 	videoTime := func(seg int64) string { return decimal(2 * timing.VideoTimescale * seg) }
@@ -393,6 +421,8 @@ func TestAProgrammesPathsServeNoMediaPastItsEnd(t *testing.T) {
 // 2026-11-02, option A): with To off the grid the position holding it is the
 // programme's last, served trimmed at To on video as well as audio, and the
 // position after it is a 404. The live path's position is the stored segment.
+// The path alone decides the cut (#1626): it holds with the programme's From,
+// and then its To, below the window's floor.
 func TestAProgrammeOffTheGridServesNoMediaPastTo(t *testing.T) {
 	_, written := fixture(t)
 	offGrid := programmeAt(2*time.Second, 9*time.Second, "Off the grid")
@@ -420,10 +450,11 @@ func TestAProgrammeOffTheGridServesNoMediaPastTo(t *testing.T) {
 			}
 		}
 	}
+	clock := timing.NewScriptedClock(originEpoch.Add(12 * time.Second))
 	origin, err := NewOrigin(OriginOptions{
 		Store:    written.segments,
 		Timeline: written.events,
-		Clock:    timing.NewScriptedClock(originEpoch.Add(12 * time.Second)),
+		Clock:    clock,
 		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
 	})
 	if err != nil {
@@ -431,35 +462,39 @@ func TestAProgrammeOffTheGridServesNoMediaPastTo(t *testing.T) {
 	}
 	programme := func(rest string) string { return programmePath(offGrid, "1/"+rest) }
 
-	for _, path := range []string{
-		programme("v720/" + decimal(past) + ".m4s"),
-		programme("a-main/" + decimal(past) + ".m4s"),
-		programme("v720/time/" + decimal(2*timing.VideoTimescale*past) + ".m4s"),
-	} {
-		if body, response := get(t, origin, path); response.Code != http.StatusNotFound {
-			t.Errorf("GET %s = %d, want 404 past the position holding To: %q", path, response.Code, body)
+	// In the window, then with From below the floor, then with To below it.
+	for _, at := range []time.Duration{12 * time.Second, 66 * time.Second, 70 * time.Second} {
+		clock.Advance(originEpoch.Add(at).Sub(clock.Now()))
+		for _, path := range []string{
+			programme("v720/" + decimal(past) + ".m4s"),
+			programme("a-main/" + decimal(past) + ".m4s"),
+			programme("v720/time/" + decimal(2*timing.VideoTimescale*past) + ".m4s"),
+		} {
+			if body, response := get(t, origin, path); response.Code != http.StatusNotFound {
+				t.Errorf("at +%v: GET %s = %d, want 404 past the position holding To: %q", at, path, response.Code, body)
+			}
 		}
-	}
-	for track, c := range map[api.TrackID]struct {
-		timescale, frame int64
-		frames           int
-	}{
-		// 25 frames of 9600 ticks present in [8 s, 9 s).
-		"v720": {timescale: timing.VideoTimescale, frame: timing.VideoTimescale / 25, frames: 25},
-		// From 500 ticks past 8 s, 46 frames of 1024 end by 9 s.
-		"a-main": {timescale: timing.AudioTimescale, frame: aacFrame, frames: 46},
-	} {
-		to := uint64(c.timescale * (2*firstSegment + 9))
-		body, response := get(t, origin, programme(string(track)+"/"+decimal(last)+".m4s"))
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET the programme's last %s position = %d: %q", track, response.Code, body)
-		}
-		if samples, ends := presented(t, body); samples != c.frames || ends > to || ends+uint64(c.frame) <= to {
-			t.Errorf("the position holding To on %s holds %d frames ending %d ticks from To, want %d ending within a frame by To",
-				track, samples, int64(ends)-int64(to), c.frames)
-		}
-		if live, _ := get(t, origin, "/channels/ch-a/1/"+string(track)+"/"+decimal(last)+".m4s"); !bytes.Equal(live, stored[track]) {
-			t.Errorf("the live path's %s position is not the stored segment", track)
+		for track, c := range map[api.TrackID]struct {
+			timescale, frame int64
+			frames           int
+		}{
+			// 25 frames of 9600 ticks present in [8 s, 9 s).
+			"v720": {timescale: timing.VideoTimescale, frame: timing.VideoTimescale / 25, frames: 25},
+			// From 500 ticks past 8 s, 46 frames of 1024 end by 9 s.
+			"a-main": {timescale: timing.AudioTimescale, frame: aacFrame, frames: 46},
+		} {
+			to := uint64(c.timescale * (2*firstSegment + 9))
+			body, response := get(t, origin, programme(string(track)+"/"+decimal(last)+".m4s"))
+			if response.Code != http.StatusOK {
+				t.Fatalf("at +%v: GET the programme's last %s position = %d: %q", at, track, response.Code, body)
+			}
+			if samples, ends := presented(t, body); samples != c.frames || ends > to || ends+uint64(c.frame) <= to {
+				t.Errorf("at +%v: the position holding To on %s holds %d frames ending %d ticks from To, want %d ending within a frame by To",
+					at, track, samples, int64(ends)-int64(to), c.frames)
+			}
+			if live, _ := get(t, origin, "/channels/ch-a/1/"+string(track)+"/"+decimal(last)+".m4s"); !bytes.Equal(live, stored[track]) {
+				t.Errorf("at +%v: the live path's %s position is not the stored segment", at, track)
+			}
 		}
 	}
 }
@@ -530,9 +565,10 @@ func TestAProgrammesDerivedTracksServeNothingPastAnOffGridTo(t *testing.T) {
 	write(thumbs, timing.SheetPosition(grid, holding), []byte("sheet-holding-to"))
 	write(thumbs, timing.SheetPosition(grid, holding+1), []byte("sheet-past-to"))
 
+	clock := timing.NewScriptedClock(originEpoch.Add(12 * time.Second))
 	origin, err := NewOrigin(OriginOptions{
 		Store: segments, Timeline: events,
-		Clock:  timing.NewScriptedClock(originEpoch.Add(12 * time.Second)),
+		Clock:  clock,
 		Window: func(api.ChannelID) time.Duration { return 60 * time.Second },
 	})
 	if err != nil {
@@ -540,19 +576,6 @@ func TestAProgrammesDerivedTracksServeNothingPastAnOffGridTo(t *testing.T) {
 	}
 	programme := func(rest string) string { return programmePath(offGrid, "1/"+rest) }
 	live := func(rest string) string { return "/channels/ch-a/1/" + rest }
-
-	body, response := get(t, origin, programme(string(iframes)+"/"+decimal(last)+".m4s"))
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET the programme's I-frame position holding To = %d: %q", response.Code, body)
-	}
-	to := uint64(timing.VideoTimescale * (2*firstSegment + 9))
-	if samples := samplesOf(t, body); len(samples) != 1 || lastEnd(samples) != to {
-		t.Errorf("the I-frame position holding To holds %d samples ending %d ticks from To, want its one sample ending at To",
-			len(samples), int64(lastEnd(samples))-int64(to))
-	}
-	if body, _ := get(t, origin, live(string(iframes)+"/"+decimal(last)+".m4s")); !bytes.Equal(body, stored) {
-		t.Errorf("the live path's I-frame position is not the stored segment")
-	}
 
 	sheet := func(path string) []int {
 		var codes []int
@@ -563,13 +586,30 @@ func TestAProgrammesDerivedTracksServeNothingPastAnOffGridTo(t *testing.T) {
 		}
 		return codes
 	}
-	for path, want := range map[string]int{
-		programme(string(thumbs) + "/" + decimal(holding) + ".jpg"):   http.StatusOK,
-		programme(string(thumbs) + "/" + decimal(holding+1) + ".jpg"): http.StatusNotFound,
-		live(string(thumbs) + "/" + decimal(holding+1) + ".jpg"):      http.StatusOK,
-	} {
-		if got := sheet(path); got[0] != want || got[1] != want {
-			t.Errorf("GET and HEAD %s = %v, want %d", path, got, want)
+	// The path alone decides the cut (#1626): in the window, then with From
+	// below the floor, then with To below it as well.
+	to := uint64(timing.VideoTimescale * (2*firstSegment + 9))
+	for _, at := range []time.Duration{12 * time.Second, 66 * time.Second, 70 * time.Second} {
+		clock.Advance(originEpoch.Add(at).Sub(clock.Now()))
+		body, response := get(t, origin, programme(string(iframes)+"/"+decimal(last)+".m4s"))
+		if response.Code != http.StatusOK {
+			t.Fatalf("at +%v: GET the programme's I-frame position holding To = %d: %q", at, response.Code, body)
+		}
+		if samples := samplesOf(t, body); len(samples) != 1 || lastEnd(samples) != to {
+			t.Errorf("at +%v: the I-frame position holding To holds %d samples ending %d ticks from To, want its one sample ending at To",
+				at, len(samples), int64(lastEnd(samples))-int64(to))
+		}
+		if body, _ := get(t, origin, live(string(iframes)+"/"+decimal(last)+".m4s")); !bytes.Equal(body, stored) {
+			t.Errorf("at +%v: the live path's I-frame position is not the stored segment", at)
+		}
+		for path, want := range map[string]int{
+			programme(string(thumbs) + "/" + decimal(holding) + ".jpg"):   http.StatusOK,
+			programme(string(thumbs) + "/" + decimal(holding+1) + ".jpg"): http.StatusNotFound,
+			live(string(thumbs) + "/" + decimal(holding+1) + ".jpg"):      http.StatusOK,
+		} {
+			if got := sheet(path); got[0] != want || got[1] != want {
+				t.Errorf("at +%v: GET and HEAD %s = %v, want %d", at, path, got, want)
+			}
 		}
 	}
 }

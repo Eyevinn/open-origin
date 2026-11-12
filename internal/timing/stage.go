@@ -314,11 +314,10 @@ type StageOptions struct {
 	// iteration nor rendition arrival order can change its meaning.
 	//
 	// ReferenceVideo's IDR also takes the channel's first anchor, when it is
-	// held within one segment, by arrival, of the first video IDR and before
-	// half of MaxHeld is held, whichever ends first: about 2.6 s for two
-	// renditions and AAC at 25 fps (decision 31, #1390; the fallback is
-	// chooseAnchor's, a longer wait #1416's). Empty, the first video IDR held
-	// anchors.
+	// held within one segment, by arrival, of the first video IDR and while
+	// MaxHeld has room for the rate measurement, whichever ends first: about
+	// 5.2 s for two renditions and AAC at 25 fps (decision 31, #1390, #1416;
+	// the fallback is chooseAnchor's). Empty, the first video IDR held anchors.
 	//
 	// And it alone may move the channel's map once the grid exists, on every
 	// node and across restarts, being read from the declaration (#1262,
@@ -624,6 +623,12 @@ type stage struct {
 	firstIDR int
 	waiting  bool
 
+	// named is where the first IDR's track named its rate while the stage
+	// waited (observeRate), as the units held after that IDR, and the steps it
+	// took: what a reference IDR latched after it still needs (waitEnd). Zero
+	// until then.
+	named struct{ units, steps int }
+
 	// anchorTrack is the video track whose IDR anchored the first Interval, read
 	// by observeRate before the grid exists: ADR-0002 takes the grid's origin from
 	// that IDR, and observeRate takes the grid's frame rate from its track for the
@@ -636,7 +641,7 @@ type stage struct {
 	// video track and then read as one track's. The answer it feeds is still one
 	// number — a Grid carries one FrameRate — and observeRate decides whose.
 	// Stubbing the map out fails no test in this package (stated here, not as
-	// licence to remove it): it protects maxRateSteps' one-step fallback.
+	// licence to remove it): it protects maxRateSteps' fallback.
 	rates map[api.TrackID]*framerate
 
 	// cadences is the IDR-cadence detection, one per video track: a cadence is
@@ -714,6 +719,12 @@ type stage struct {
 	// forward arm would never fire at all.
 	intervalDrift map[api.TrackID]int64
 
+	// intervalDriftAt is when each track's first intervalDrift reading under the
+	// anchor in force arrived, so breakAnchor can tell a reading taken a segment
+	// or more before the break from one taken nearer it (abandonedSkew). A
+	// re-map's reading keeps it: reanchorTrack puts the track back on that offset.
+	intervalDriftAt map[api.TrackID]time.Time
+
 	// remeasure is the IDR a same-map release placed on the anchor in force
 	// (breakAnchor, #1421): while that anchor is in force, intervalDrift is
 	// recorded again only from units at or past its PTS, as a re-anchor's new
@@ -765,10 +776,22 @@ type stage struct {
 	abandoned       map[api.TrackID]int64
 	abandonedAnchor Anchor
 
+	// abandonedOverrides is trackAnchors as the most recent break found it: a
+	// run re-mapped as that break began (remapAwaiting) was placed on one of
+	// these, in force for no check (invariant E2, #1926).
+	abandonedOverrides map[api.TrackID]Anchor
+
 	// abandonedLead is, per track, how far ahead of the anchoring track the
 	// closed Interval placed it against its arrival: its intervalDrift less the
 	// anchoring track's, kept for the one question stranded asks of it (#1137).
 	abandonedLead map[api.TrackID]time.Duration
+
+	// abandonedSkew is abandonedLead, at the channel's first break, for the
+	// tracks whose reading arrived a segment or more before it: the mux's arrival
+	// skew between them and the anchoring track, which reanchorTrack keeps in a
+	// re-mapped track's target (#1844). Nil until the first break; every later
+	// break leaves it empty.
+	abandonedSkew map[api.TrackID]time.Duration
 
 	// inFlight names the tracks a judged jump left with the closed Interval's
 	// units still arriving: each is placed by abandonedAnchor while the anchor in
@@ -782,10 +805,28 @@ type stage struct {
 	// comes from (law 2). See place.
 	boundaryOwed map[api.TrackID]boundaryKind
 
+	// breaks counts breakAnchor's breaks: a replay whose IDR snaps to the
+	// anchor in force builds one equal in value, so the invariant runner tells
+	// the two apart by this, not by value (#1821). Nothing else reads it.
+	breaks int
+
 	// reference is the one video track whose timeline may move the channel's
 	// map (authority, #1262): ReferenceVideo, or the first video track by name
 	// on a stage given none.
 	reference api.TrackID
+
+	// referenceStep is how far the reference's timeline last stepped back
+	// inside a GOP, in source ticks past one frame, until the channel anchor
+	// next moves (breakAnchor): the span its video is placed on the anchor in
+	// force a step off, a concealed IDR inside it included, which an audio run
+	// stepped as far is concealed onto with it (#1470). Zero is none. Not
+	// cleared when the reference's run is released concealed: that release is
+	// what places its video the step off, and audio arriving later than its
+	// video comes after it. So a lone backward unit of the reference sets it
+	// too, and an audio run stepped alone by as much, to within law 5's bound,
+	// outside the contract, is then concealed rather than given its own map,
+	// until the anchor moves or the reference's next backward run replaces it.
+	referenceStep int64
 
 	// bands is, per video leg other than reference, where its keyframes stand
 	// against the channel's map, on an arrival-time anchor (band, #1262).
@@ -805,6 +846,18 @@ type stage struct {
 	// re-anchor's discard and counted on ReanchorEdge, rather than the leading
 	// edge of a channel's first anchor.
 	reanchored bool
+
+	// slotted is the channel's first anchor, mapped on its anchoring IDR's
+	// lattice slot (observeRate, #1793), and stamped the same anchor mapped on
+	// that IDR's own stamp, as it was before.
+	slotted, stamped Anchor
+
+	// pending is the rate observeRate decided, and whether it fell back, while
+	// onSlot waits for the frames that name the anchoring IDR's slot.
+	pending struct {
+		rate     api.Rational
+		fellBack bool
+	}
 
 	// judging is, per video track, an IDR held until the frames after it say
 	// whether its offset is a jump or jitter (judge). baseline is each video
@@ -835,6 +888,16 @@ type stage struct {
 	// number of frames at a rate is a fact about the Configuration and the rate,
 	// not about whichever track carried the step that named the rate.
 	gridRefusal error
+
+	// refusedRate is the rate gridRefusal refused: A1's no-grid clause excuses a
+	// stage that refused a broadcast rate, whose d the MaxHeld fault names.
+	refusedRate api.Rational
+
+	// refusalsSaid is every refusal already logged, so a stream naming two rates
+	// in turn says each once rather than once per unit (#1467's 102 lines). It
+	// holds at most one entry per rate refused, and observeRate and rerate name
+	// only broadcast or declared ones.
+	refusalsSaid map[string]bool
 
 	// segment is one segment on the source clock for the grid in force
 	// (segmentTicks), so a check per unit does not recompute it.
@@ -961,6 +1024,12 @@ type suspicion struct {
 	// a video run with no IDR in it (breakAnchor). Released onto the anchor in
 	// force, it clears every override, and only those (releaseConcealed, #1429).
 	unbroken bool
+
+	// awaits records that the run stepped with its video while the reference
+	// still held its replay, so it waits for that run's verdict rather than read
+	// it off the timestamps (#1926): released concealed when the video is,
+	// re-mapped by remapAwaiting when the video breaks the anchor.
+	awaits bool
 
 	// late is how far behind its Interval's offset the run's first unit held
 	// by #253's backward half sat, and zero for a run no unit of which was:
@@ -1266,6 +1335,9 @@ func (s *stage) forward(ctx context.Context, unit api.MediaUnit, out chan<- Grid
 		}
 	}
 
+	if !s.placing() && s.pending.rate.Num > 0 && len(s.held) >= s.options.MaxHeld {
+		s.lockGrid(s.pending.rate, s.pending.fellBack, true)
+	}
 	if !s.placing() {
 		return true
 	}
@@ -1279,32 +1351,30 @@ func (s *stage) forward(ctx context.Context, unit api.MediaUnit, out chan<- Grid
 // that anchors is the operator's, not the network's.
 //
 // It waits for that IDR only while the first video IDR held, from another
-// track, is less than one segment old by arrival, and only while half of
-// MaxHeld is left: past either, it anchors on that first IDR, the rule before
-// #1390. A GOP divides d (decision 2), so a reference leg that is on air
-// delivers an IDR within d of any other leg's, and the bound is read off the
-// declaration as maxArrivalGap's is. A reference leg that is absent therefore
-// costs a bounded wait and not the start: a degraded start goes on air
-// without it.
+// track, is less than one segment old by arrival, and only while MaxHeld has
+// room for the rate measurement the next anchor still needs (waitEnd): past
+// either, it anchors on that first IDR, the rule before #1390, with the rate
+// observeRate measured on its track during the wait. A GOP divides d
+// (decision 2), so a reference leg that is on air delivers an IDR within d of
+// any other leg's, and the bound is read off the declaration as
+// maxArrivalGap's is. A reference leg that is absent therefore costs a
+// bounded wait and not the start: a degraded start goes on air without it.
 //
-// Half of MaxHeld is a split, not a measurement: what the fallback must leave
-// is room for the rate measurement, which observeRate starts only once the
-// anchor is latched. Falling back at MaxHeld itself leaves none, and the next
-// unit faults the stage on its held bound (PR #1414's review, M5: the burst
-// row of TestAnAbsentReferenceLegDoesNotHoldTheChannelOffAir places nothing).
-// On a paced ladder with a long segment the count ends the wait before d
-// does, about 2.6 s for two renditions and AAC at 25 fps, and a reference IDR
-// later than that is not waited for: the user accepted that window on #1390
-// (2026-10-27, TestAReferenceLegPastHalfOfMaxHeldIsNotWaitedFor), and a
-// longer one is #1416's.
+// MaxHeld still caps the wait (ING-12, DefaultMaxHeld kept by the user on
+// 2026-11-10): about 5.2 s for two renditions and AAC at 25 fps, 4.1 s for
+// three, so on a 6 s segment a reference IDR later than that is not waited
+// for (TestAReferenceLegPastWhatMaxHeldHoldsIsNotWaitedFor).
 //
 // An inherited timeline is placed by its own tfdt (decision 16), so which IDR
 // anchors moves no position there, and it anchors on the first, as before.
 func (s *stage) chooseAnchor(unit api.MediaUnit, video bool) {
 	if s.waiting && (unit.ArrivalTS.Sub(s.held[s.firstIDR].ArrivalTS) > s.maxArrivalGap() ||
-		len(s.held) >= s.options.MaxHeld/2) {
+		s.waitEnd(s.held, s.firstIDR) < len(s.held)) {
 		s.anchorIndex, s.anchored, s.waiting = s.firstIDR, true, false
 		s.anchorTrack = s.held[s.firstIDR].TrackID
+		if s.pending.rate.Num > 0 {
+			s.lockGrid(s.pending.rate, s.pending.fellBack, false)
+		}
 		return
 	}
 	if !video || !unit.RandomAccess {
@@ -1314,11 +1384,53 @@ func (s *stage) chooseAnchor(unit api.MediaUnit, video bool) {
 	if reference == "" || unit.TrackID == reference || !s.estimating() {
 		s.anchorIndex, s.anchored, s.waiting = len(s.held)-1, true, false
 		s.anchorTrack = unit.TrackID
+		// A rate measured on the first IDR's track is not this one's (observeRate).
+		s.pending.rate, s.pending.fellBack = api.Rational{}, false
 		return
 	}
 	if !s.waiting {
 		s.firstIDR, s.waiting = len(s.held)-1, true
 	}
+}
+
+// waitEnd is where in held the start wait's count ends it, for the wait opened
+// on the video IDR at first, or len(held) while it has not: the first unit
+// that leaves no more room under MaxHeld than an anchor latched there still
+// needs to name its rate, since observeRate's rate is the anchoring track's and
+// a unit past MaxHeld with no rate faults the stage (ING-12). That room is
+// need frames at r units held per frame, r measured off held as the units
+// from first to its track's latest frame over the frames between: a frame
+// still arriving would read r high and end the wait early, and with no frame
+// yet there is no r and no end. need is maxRateSteps until first's track
+// names its rate (observeRate counts its steps during the wait), and the steps
+// it took after: a fallback anchor then latches with its rate and needs none,
+// and a reference IDR latched in its place is on the same clock and is given
+// as many, since one latched at MaxHeld − 1 would fault at MaxHeld (user,
+// 2026-11-10 on #1416: derived from maxRateSteps, MaxHeld and the feed's
+// interleave). Invariant A4 reads the same end.
+//
+// maxRateSteps is a quantised clock's need, and an exact clock names its rate
+// in two agreeing steps, by first's track's second frame, which observeRate
+// reads after chooseAnchor: so the unnamed need ends nothing until a third
+// frame. On a ladder holding more than MaxHeld/maxRateSteps units a frame it
+// would otherwise end the wait at the first frame, before a rate could be
+// named on any clock (#1853); on a quantised one there, every anchor faults at
+// MaxHeld with no rate, with or without this.
+func (s *stage) waitEnd(held []api.MediaUnit, first int) int {
+	frames, last, need := 0, first, maxRateSteps
+	for i := first + 1; i < len(held); i++ {
+		named := s.named.steps > 0 && i-first > s.named.units
+		if named {
+			need = s.named.steps
+		}
+		if held[i].TrackID == held[first].TrackID {
+			frames, last = frames+1, i
+		}
+		if frames > 0 && (named || frames > 2) && s.options.MaxHeld-(i+1) <= (need*(last-first)+frames-1)/frames {
+			return i
+		}
+	}
+	return len(held)
 }
 
 // replay emits the held units once the grid exists.
@@ -1393,11 +1505,14 @@ func (s *stage) replay(ctx context.Context, out chan<- GridUnit) bool {
 // state its rate exactly: eight quantised steps name no rate, and the epic's
 // survey found what taking one anyway does — see observeRate.
 //
-// The fallback still takes a step rather than refusing the channel (ADR-0012's
+// The fallback still locks a rate rather than refusing the channel (ADR-0012's
 // blast radius: with the measurement scoped to one track's decode timestamps,
 // the only ways here are genuine VFR and repeated frame loss in the anchoring
 // leg's first sixty frames — one input degrading, which a served-nothing channel
 // answers worse than an approximate grid), and MaxHeld still bounds the wait.
+// On a quantised clock the rate it locks is the broadcast rate nearest the
+// run's mean, and no longer the last step's (#1467); elsewhere it is the last
+// step's, as it always was.
 // History: ae361c9 and the ladder-scope defect on observeRate.
 const maxRateSteps = 60
 
@@ -1426,6 +1541,25 @@ type framerate struct {
 	fitFrom int64
 	minStep int64
 	maxStep int64
+
+	// grain is the greatest common divisor of the run's steps: the clock the
+	// stamps are counted on, which tells millisecond stamps on a 90 kHz clock
+	// (a multiple of 90) from an exact clock (#1467).
+	grain int64
+}
+
+// quantised reports whether r's run was stamped on a clock coarser than its
+// source timescale: every step a multiple of the quantum (timestampQuantisation
+// in source ticks, more than one tick), and the steps not all equal, which is
+// the quantiser's signature (33 and 34 ms at 29.97). A constant step names its
+// own rate exactly, however coarse its clock, and an exact clock is not
+// quantised, so both keep the last step's rate (user, 2026-11-10 on #1467:
+// "Only quantised clocks"). On a timescale that counts no whole number of
+// ticks to the quantum (15360, 12800 Hz) millisecond stamps are no multiple of
+// the truncated quantum, so they are not read as quantised either.
+func quantised(sourceTimescale int64, r *framerate) bool {
+	quantum := TicksIn(timestampQuantisation, sourceTimescale)
+	return quantum > 1 && r.grain%quantum == 0 && r.minStep != r.maxStep
 }
 
 // observeRate turns the anchoring track's inter-frame steps into the
@@ -1445,9 +1579,12 @@ type framerate struct {
 // recognised without knowing what the source timescale means.
 //
 // Anything the exact path will not take waits for maxRateSteps steps and is
-// then fitted to the nearest broadcast rate (fitBroadcastRate), falling back to
-// the last step only when the run fits nothing — a genuinely variable feed,
-// which gets an approximate grid rather than no channel.
+// then fitted to the nearest broadcast rate (fitBroadcastRate). A run that
+// fits nothing is a genuinely variable feed, which gets an approximate grid
+// rather than no channel: on a quantised clock (see quantised) the broadcast
+// rate nearest the run's mean, with one WARN
+// (#1467), and otherwise the last step's rate, which on an exact clock with a
+// constant step is the feed's own (10, 48, 120 fps).
 //
 // Invariants, each once the site of a live defect (history: 45a6efd, 84c04b0):
 //   - The rate is the *anchoring* track's — the stream ADR-0002 snapped the
@@ -1464,10 +1601,13 @@ type framerate struct {
 //     deliberately no PTS fallback on zero: zero is a legitimate first DTS.
 //   - Every video track's timestamp is recorded (one writer per field; the
 //     anchoring track is unknown until its IDR), but no step is measured before
-//     the anchor exists — a mid-GOP join's first step is routinely not a frame
-//     duration, and two steps must still agree.
+//     an IDR — a mid-GOP join's first step is routinely not a frame duration,
+//     and two steps must still agree. While the stage waits for the reference's
+//     IDR, the first IDR's track is measured as an anchor's would be, and the
+//     rate it names is held for chooseAnchor to lock if that IDR latches
+//     (#1416); a reference IDR latched instead drops it and starts its own.
 func (s *stage) observeRate(unit api.MediaUnit) {
-	if s.anchored && unit.TrackID != s.anchorTrack {
+	if s.built || s.anchored && unit.TrackID != s.anchorTrack {
 		return
 	}
 	if s.rates == nil {
@@ -1482,7 +1622,7 @@ func (s *stage) observeRate(unit api.MediaUnit) {
 	previous, comparable := r.lastDTS, r.haveDTS
 	r.lastDTS, r.haveDTS = unit.DTS, true
 
-	if !s.anchored || !comparable {
+	if !comparable || !s.anchored && (!s.waiting || unit.TrackID != s.held[s.firstIDR].TrackID) {
 		return
 	}
 	step := unit.DTS - previous
@@ -1496,6 +1636,7 @@ func (s *stage) observeRate(unit api.MediaUnit) {
 	} else {
 		r.minStep, r.maxStep = min(r.minStep, step), max(r.maxStep, step)
 	}
+	r.grain = gcd(r.grain, step)
 	r.steps++
 	agreed := step == r.step
 	r.step = step
@@ -1505,8 +1646,11 @@ func (s *stage) observeRate(unit api.MediaUnit) {
 		return
 	}
 
-	rate := exact
+	rate, fellBack := exact, false
 	switch declared := s.options.FrameRate; {
+	case s.pending.rate.Num > 0:
+		// Decided on an earlier step, while onSlot waited (below).
+		rate, fellBack = s.pending.rate, s.pending.fellBack
 	case declared.Num > 0 && declared.Den > 0:
 		// TIME-3: the operator's declaration is the rate, and the stream is
 		// checked against it rather than preferred over it. Once, because
@@ -1527,15 +1671,38 @@ func (s *stage) observeRate(unit api.MediaUnit) {
 	case r.steps < maxRateSteps:
 		return
 	default:
-		if fitted, fits := fitBroadcastRate(
-			s.options.SourceTimescale, unit.DTS-r.fitFrom, r.steps, r.minStep, r.maxStep,
-		); fits {
+		span := unit.DTS - r.fitFrom
+		switch fitted, fits := fitBroadcastRate(s.options.SourceTimescale, span, r.steps, r.minStep, r.maxStep); {
+		case fits:
 			rate = fitted
+		case quantised(s.options.SourceTimescale, r):
+			// Not the last step, whose rate is whatever two quantised stamps
+			// happen to be apart (40, 50, 45.45 fps for a 30 fps feed, #1467),
+			// but the broadcast rate nearest the run's mean (user, 2026-11-10:
+			// "Only quantised clocks").
+			rate, fellBack = nearestBroadcastRate(s.options.SourceTimescale, span, r.steps), true
 		}
-		// And otherwise `exact` stands: the last step, which is the fallback
-		// this bound has always ended in.
+		// And otherwise `exact` stands, as it always has: on an exact clock
+		// the last step is the feed's own, broadcast or not (10, 48, 120 fps).
 	}
+	if !s.anchored {
+		if s.pending.rate.Num == 0 {
+			s.pending.rate, s.pending.fellBack = rate, fellBack
+			s.named.units, s.named.steps = len(s.held)-1-s.firstIDR, r.steps
+		}
+		return
+	}
+	s.lockGrid(rate, fellBack, false)
+}
 
+// lockGrid builds the grid rate defines and maps the channel's first anchor on
+// it, on the anchoring IDR's lattice slot (onSlot), or leaves it unbuilt with
+// rate pending while onSlot waits. giveUp maps it on the IDR's own stamp
+// instead, as before #1793: forward calls it when the wait has held MaxHeld
+// units, which on a wide ladder or behind a late reference leg comes before
+// the wait's own end, and stopping the channel there would refuse a feed that
+// states its grid (review-1819 r3 B1 on #1793).
+func (s *stage) lockGrid(rate api.Rational, fellBack, giveUp bool) {
 	grid, tracks, err := s.regrid(rate)
 	if err != nil {
 		s.refuseGrid(rate, err)
@@ -1546,8 +1713,29 @@ func (s *stage) observeRate(unit api.MediaUnit) {
 	if err != nil {
 		return
 	}
+	// The map is the anchoring IDR's lattice slot, not its own stamp (user,
+	// 2026-11-10 on #1793): a jittered anchoring IDR otherwise puts every frame
+	// after it off its slot by the jitter, and the stage moved the map back
+	// with an Interval at the first IDR that opened a position (law 1b).
+	slot, named := onSlot(grid, s.held[s.anchorIndex:], s.anchorTrack, s.options.SourceTimescale)
+	if !named && !giveUp {
+		s.pending.rate, s.pending.fellBack = rate, fellBack
+		return
+	}
+	s.stamped = anchor
+	anchor.PTS += slot
 
-	s.tracks, s.grid, s.anchor, s.built = tracks, grid, anchor, true
+	s.tracks, s.grid, s.anchor, s.slotted, s.built = tracks, grid, anchor, anchor, true
+	if fellBack {
+		// Once: observeRate stops at the grid it has just built.
+		r := s.rates[s.anchorTrack]
+		s.log("timing: the anchoring track's steps fit no broadcast frame rate to the timestamp quantum, "+
+			"so the one nearest their mean is locked and the grid is approximate",
+			"track", s.anchorTrack,
+			"rate", fmt.Sprintf("%d/%d", rate.Num, rate.Den),
+			"steps", r.steps, "minStep", r.minStep, "maxStep", r.maxStep,
+			"sourceTimescale", s.options.SourceTimescale)
+	}
 	// A step measured before the grid was taken in ticks, and on a millisecond
 	// clock two quantised steps agree a millisecond off (#1392). Now that there
 	// is a grid, the last one is counted in its frames as observeGOP counts
@@ -1569,6 +1757,71 @@ func (s *stage) observeRate(unit api.MediaUnit) {
 		}
 		c.gop, c.measured, c.steps = 0, 0, 0
 	}
+}
+
+// onSlot is how far, in source ticks, the anchoring IDR's lattice slot sits
+// from its stamp, and false while the frames held cannot tell yet. Each frame
+// held after the IDR on its track sits some residual off the IDR's decode time
+// plus that many frames. A frame is no whole number of ticks at 59.94 or
+// 23.976 fps on 90 kHz, so there k frames are counted exactly and rounded once,
+// and residuals are read to the tick that rounding leaves; elsewhere exactly,
+// since a map a tick off its slot judges every IDR after it a tick off too.
+// Where every frame to the end of the anchoring position agrees, or every frame
+// in the rate window (maxRateSteps) where that ends first, the IDR's own stamp
+// carries the jitter they share and the slot is their residual (the lowest,
+// where they differ by the tick). Fewer cannot tell: a jittered IDR and a run of
+// frames after it jittered alike leave the same steps between them, and taking
+// those steps moved the map of a feed whose IDR was on its slot (review-1819 r1
+// B1 and r2 N1 on #1793). The anchoring IDR always opens a position
+// (SnapToGrid), so the position bounds the wait at d less a frame, and the rate
+// window is the stage's own deadline for holding units with no grid (invariant
+// A1; user, 2026-11-10 on #1793: "Cap at rate window"). Held units count every
+// track, so on a wide ladder or behind a late reference leg MaxHeld can come
+// first, and there forward gives the wait up and keeps the stamp (lockGrid).
+// Only a start waits, and only on a feed whose frames all agree off the IDR's
+// stamp; a frame on the lattice or two that disagree decide at once.
+// Zero, which leaves the map on the stamp as it was, where every
+// residual is zero (the IDR on its slot); where one is more than half a frame
+// off (a frame lost between them, a stream off its declared rate), which names
+// no slot; where they disagree (a frame after the IDR jittered, whether the
+// IDR is or not); and where every stamp held sits on the millisecond and a
+// frame does not (a millisecond clock at 30, 29.97 or 59.94 fps), whose stamps
+// are the quantiser's and say nothing of the slot.
+func onSlot(g Grid, held []api.MediaUnit, track api.TrackID, sourceTimescale int64) (int64, bool) {
+	frame, err := g.frameDuration()
+	if err != nil {
+		return 0, true
+	}
+	ticks, per := frame*sourceTimescale, g.cfg.Timescale // a frame is ticks/per source ticks
+	if quantum := TicksIn(timestampQuantisation, sourceTimescale); quantum > 1 && ticks%(quantum*per) != 0 &&
+		!slices.ContainsFunc(held, func(u api.MediaUnit) bool { return u.DTS%quantum != 0 }) {
+		return 0, true
+	}
+	tick := min(1, ticks%per) // the residual rounding leaves, or none
+	position, _, _ := g.framesPerSegment()
+	window := min(position-1, maxRateSteps) // the frames after the IDR that must agree
+	var frames, lo, hi int64
+	for _, u := range held[1:] {
+		if u.TrackID != track {
+			continue
+		}
+		frames++
+		r := u.DTS - held[0].DTS - (2*frames*ticks+per)/(2*per)
+		if !g.WithinHalfFrame(r, sourceTimescale) {
+			return 0, true
+		}
+		if frames == 1 {
+			lo, hi = r, r
+		}
+		lo, hi = min(lo, r), max(hi, r)
+	}
+	switch {
+	case lo >= -tick && hi <= tick, hi-lo > tick:
+		return 0, true
+	case frames < window:
+		return 0, false
+	}
+	return lo, true
 }
 
 // regrid builds the grid a frame rate defines, and the per-track restatement of
@@ -1617,12 +1870,18 @@ func (s *stage) regrid(rate api.Rational) (Grid, map[api.TrackID]TrackGrid, erro
 // Said once. Both callers run per unit while the stage is still holding — bounded
 // by MaxHeld and by maxSuspect respectively — and the refusal does not change
 // between two units of the same rate, so repeating it would bury it under its own
-// copies. A *different* refusal is a different fact and is said again.
+// copies. A *different* refusal is a different fact and is said once too: not
+// again each time the stream turns back to it (#1467: 500/17 and 1000/33 in
+// turn, 102 lines).
 func (s *stage) refuseGrid(rate api.Rational, err error) {
-	if s.gridRefusal != nil && s.gridRefusal.Error() == err.Error() {
+	s.gridRefusal, s.refusedRate = err, rate
+	if s.refusalsSaid[err.Error()] {
 		return
 	}
-	s.gridRefusal = err
+	if s.refusalsSaid == nil {
+		s.refusalsSaid = map[string]bool{}
+	}
+	s.refusalsSaid[err.Error()] = true
 	s.log("timing: the frame rate the stream states needs a segment duration this channel "+
 		"does not have, so no grid is built and the rate is not adopted",
 		"rate", fmt.Sprintf("%d/%d", rate.Num, rate.Den),
@@ -2054,29 +2313,43 @@ func (s *stage) misplaced(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	anchor := s.anchorFor(unit.TrackID)
 	segment := s.cellOf(unit, trackGrid, anchor)
 	lost := !opened.previous.sync && opened.previous.gap == 0
-	unclaimed := opened.current.sync && lost && !opened.previous.idr &&
-		cadence.gop > 0 && s.grid.WithinHalfFrame(Rescale(unit.PTS-opened.current.pts,
-		s.options.SourceTimescale, s.options.Timescale)-cadence.gop, s.options.Timescale)
+	// An IDR whose step from the track's last came in one cadence's frames is
+	// the cadence's, and no frame was lost in that step (#1392's count). Read
+	// off the stamps alone, the step carries both IDRs' jitter and the clock's
+	// cut: a millisecond clock took one under half a frame past it, and its
+	// median step read the frame after a step's IDR, jittered back, as a lost
+	// head IDR's gap (#1472). A step the same clock tore (observeGOP's
+	// since, read off the last stamped step) leaves no last IDR but the count.
+	fd, err := s.grid.frameDuration()
+	counted := err == nil && cadence.gop > 0 && cadence.arrived*fd == cadence.gop
+	gap, last := opened.current.gap, unit.PTS-cadence.step
+	if counted && cadence.step > 0 && last < opened.current.pts {
+		gap = 0
+	}
+	afterOwn := counted && (cadence.step == 0 || last == opened.current.pts) || cadence.gop > 0 && s.grid.WithinHalfFrame(
+		Rescale(unit.PTS-opened.current.pts, s.options.SourceTimescale, s.options.Timescale)-cadence.gop, s.options.Timescale)
+	unclaimed := opened.current.sync && lost && !opened.previous.idr && afterOwn
 	again := !opened.current.idr && lost && opened.previous.idr && cadence.gop > 0 &&
 		s.options.SegmentDuration%cadence.gop == 0
 	next := opened.current.idr && !opened.current.sync && cadence.gop > 0 &&
-		s.options.SegmentDuration%cadence.gop == 0 && s.grid.WithinHalfFrame(Rescale(unit.PTS-opened.current.pts,
-		s.options.SourceTimescale, s.options.Timescale)-cadence.gop, s.options.Timescale)
+		s.options.SegmentDuration%cadence.gop == 0 && afterOwn
 	if segment != opened.current.segment || !unclaimed && (opened.current.idr && !next || lost && !again) {
 		return false
 	}
-	if opened.current.gap != 0 {
+	if gap != 0 {
 		frame = opened.current.frame
 	}
-	// Half a frame is the cut rule's (Grid.WithinHalfFrame): an IDR cellOf put
-	// in the position before is off the lattice. Half the track's stamped step
-	// read one 1,890 ticks off as on it at 23.976 on a rounded millisecond
-	// clock (3,780 / 2), so every later position was lost (#1700). A lost head
-	// IDR's gap keeps the median step it was measured with.
+	// Half a frame is the cut rule's (Grid.WithinHalfFrame) to a tick: Rescale
+	// floors the offset, so at 23.976 and 59.94 an IDR exactly 1,877 (751)
+	// ticks early reads as on the lattice where cellOf puts it in the position
+	// before, an offset a millisecond clock cannot stamp. Half the track's
+	// stamped step read one 1,890 ticks off as on it at 23.976 on a rounded
+	// millisecond clock (3,780 / 2), so every later position was lost (#1700).
+	// A lost head IDR's gap keeps the median step it was measured with.
 	onLattice := func(pts, gop int64) bool {
 		r := pts % gop
 		off := min(magnitude(r), gop-magnitude(r))
-		if opened.current.gap == 0 {
+		if gap == 0 {
 			return s.grid.WithinHalfFrame(Rescale(off, s.options.SourceTimescale, s.options.Timescale), s.options.Timescale)
 		}
 		return 2*off <= frame
@@ -2084,7 +2357,7 @@ func (s *stage) misplaced(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	repeats := (unit.PTS-anchor.PTS)%gop != 0 && cadence.step > 0 &&
 		Rescale(cadence.step, s.options.SourceTimescale, s.options.Timescale) == cadence.gop
 	return repeats || !onLattice(unit.PTS-anchor.PTS, gop) &&
-		(opened.current.gap == 0 || onLattice(unit.PTS-anchor.PTS-opened.current.gap, gop))
+		(gap == 0 || onLattice(unit.PTS-anchor.PTS-gap, gop))
 }
 
 // realign re-anchors the channel on an IDR misplaced found, or one judge read as
@@ -2543,7 +2816,32 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	if !judgeable {
 		return false
 	}
+	// A ladder leg other than the reference with nothing placed goes on the
+	// map in force behind the margin below, and band judges it there by its
+	// keyframes as any leg (#1459, user 2026-11-10; #1262). Held, its run was
+	// one only the reference may act on (canBreakAnchor), so it was refused,
+	// and with nothing placed every later run was judged on the same margin
+	// and refused again: a leg whose units arrived more than d + DriftTolerance
+	// behind its map never started. The map does not move (O1).
+	//
+	// Only while the unit sits less than the packager's grace behind its map
+	// (DeadlineGraceSegments·d, user 2026-11-10): later than that its position
+	// closes past the deadline and the packager drops what it placed with no
+	// line naming the leg, and further off it is no ladder's latency. Ahead,
+	// the same grace (user 2026-11-10 on #1459 and #1794): what such a leg has
+	// waiting in the pacer at the reference's re-anchor is re-placed on the new
+	// anchor (replaceCarried). Outside these the margin judges it as before,
+	// and the leg is refused on A26 with the WARN.
+	if !comparable && unit.TrackID != s.reference && s.options.Tracks[unit.TrackID].Video &&
+		magnitude(drift) < DeadlineGraceSegments*trackGrid.SegmentDuration {
+		return false
+	}
 	if backward || replayed && s.holdingRestart(unit) || signalled {
+		return true
+	}
+	// An audio run held across a re-anchor is judged against its video on the
+	// new map, and stays held while its units continue it there (#1840).
+	if _, holding := s.heldHead(unit.TrackID); holding && s.aheadOfItsVideo(unit, trackGrid) {
 		return true
 	}
 	margin := trackGrid.SegmentDuration + TicksIn(tolerance, trackGrid.Timescale)
@@ -2705,12 +3003,23 @@ func (s *stage) screenHeld(run *suspicion) {
 		return
 	}
 	tolerance := s.stepTolerance()
+	_, skewed := s.abandonedSkew[run.held[0].TrackID]
 	switch i := n - 2; {
 	case s.outlier(run.held, i, run.held[i-1].DTS, tolerance):
 		s.dropHeld(run, i)
 		run.from = i
 	case i == 1 && inStretch(run.held, 1, tolerance) && s.outlier(run.held, 0, run.held[1].DTS, tolerance):
 		s.dropHeld(run, 0)
+	case i == 1 && skewed && run.held[1].DTS < run.held[0].DTS && inStretch(run.held, 1, tolerance) &&
+		s.stranded(run.held[0], s.tracks[run.held[0].TrackID]):
+		// The closed Interval's tail, which an arrival skew put after the
+		// reference's re-anchor, heading the run the new encode's units
+		// joined a step back inside the tolerance: read whole, the run was
+		// Concealed off its video by the re-anchor's step. place discards a
+		// tail, and so does this, for a track whose skew the re-map then
+		// keeps (abandonedSkew): one with none is #1843's (#1845).
+		s.discard(run.held[0])
+		run.held = slices.Delete(run.held, 0, 1)
 	case lostBefore(run.held, i, tolerance, s.lockedRate().tolerance()):
 		// Units lost in transit inside the debounce window leave one step of
 		// whole frames, and classify's equal steps read the restart Concealed
@@ -3054,6 +3363,10 @@ func (s *stage) hold(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 	if !holding {
 		run = &suspicion{}
 		s.suspect[unit.TrackID] = run
+		if step, comparable := s.sourceStep(unit); comparable && step < 0 && unit.TrackID == s.reference &&
+			!unit.RandomAccess && s.unitStep[unit.TrackID] > 0 {
+			s.referenceStep = step - s.unitStep[unit.TrackID]
+		}
 	}
 	run.held = append(run.held, unit)
 	if run.late == 0 {
@@ -3061,7 +3374,14 @@ func (s *stage) hold(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 	}
 	s.heldLate = 0
 	s.screenHeld(run)
+	return s.judgeHeld(ctx, unit.TrackID, out)
+}
 
+// judgeHeld acts on whatever verdict track's held run now supports: hold's
+// judgement, which releaseFrom also gives a run the new anchor cannot place
+// (#1809).
+func (s *stage) judgeHeld(ctx context.Context, track api.TrackID, out chan<- GridUnit) bool {
+	run := s.suspect[track]
 	evidence := run.held[min(run.from, len(run.held)):]
 	verdict := classify(evidence, s.options.Classification, s.lockedRate())
 	if n := len(evidence); (verdict == VerdictConcealed || verdict == VerdictAbsorbed) &&
@@ -3071,7 +3391,7 @@ func (s *stage) hold(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 		// outlier, which screenHeld then drops (#822).
 		verdict = VerdictUndecided
 	}
-	cause := s.runCause(unit.TrackID)
+	cause := s.runCause(track)
 	run.unbroken = false
 	switch verdict {
 	case VerdictConcealed:
@@ -3080,7 +3400,7 @@ func (s *stage) hold(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 		// where the plausibility clamp refuses whichever units that anchor cannot
 		// place at all — which is where a bitflipped PTS ends up — and the
 		// lone outliers in it are refused on the way (releaseConcealed).
-		return s.releaseConcealed(ctx, unit.TrackID, nil, out)
+		return s.releaseConcealed(ctx, track, nil, out)
 	case VerdictAbsorbed:
 		// The same release, and the same reason as far as this stage is
 		// concerned: the timing says no boundary. What is different is that the
@@ -3088,15 +3408,22 @@ func (s *stage) hold(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 		// releasing is what carries it there — an inband epoch changes the init
 		// or it does not, and this function is not what knows which
 		// (internal/channel's describesTheSameInit).
-		return s.releaseConcealed(ctx, unit.TrackID, nil, out)
+		return s.releaseConcealed(ctx, track, nil, out)
 	case VerdictReanchored, VerdictReconfigured:
-		if !s.canBreakAnchor(unit.TrackID) {
-			if s.spliceConcealed(unit.TrackID) {
-				return s.releaseConcealed(ctx, unit.TrackID, nil, out)
+		if !s.canBreakAnchor(track) {
+			if s.spliceConcealed(track) {
+				return s.releaseConcealed(ctx, track, nil, out)
 			}
 			// The channel anchor is not this run's to move — but the track's
-			// own map onto the grid may be (#233).
-			if s.reanchorTrack(ctx, unit.TrackID, out) {
+			// own map onto the grid may be (#233), unless its video stepped
+			// with it and is still on this one (#1470).
+			if s.steppedWithItsVideo(track) {
+				if run.awaits = s.holdingReplay(s.reference); run.awaits {
+					break
+				}
+				return s.releaseConcealed(ctx, track, nil, out)
+			}
+			if s.reanchorTrack(ctx, track, out) {
 				return true
 			}
 			if ctx.Err() != nil {
@@ -3105,7 +3432,7 @@ func (s *stage) hold(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 			run.refused = true
 			break
 		}
-		if s.reanchor(ctx, unit.TrackID, cause, out) {
+		if s.reanchor(ctx, track, cause, out) {
 			return true
 		}
 		if ctx.Err() != nil {
@@ -3117,11 +3444,11 @@ func (s *stage) hold(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 		// the Configuration (TIME-1) makes a Configuration change and not a
 		// re-anchor. Same authority rule: only the reference leg moves the
 		// grid (canBreakAnchor, #1262).
-		if !s.canBreakAnchor(unit.TrackID) {
+		if !s.canBreakAnchor(track) {
 			run.refused = true
 			break
 		}
-		if s.rerate(ctx, unit.TrackID, cause, out) {
+		if s.rerate(ctx, track, cause, out) {
 			return true
 		}
 		if ctx.Err() != nil {
@@ -3130,18 +3457,18 @@ func (s *stage) hold(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 	case VerdictUndecided:
 	}
 
-	if len(run.held) < s.suspectBound(unit.TrackID) {
+	if len(run.held) < s.suspectBound(track) {
 		return true
 	}
 	// The run outgrew its bound (ING-12), and what that means depends on what it
 	// had decided by then.
 	if run.refused {
-		refused := s.take(unit.TrackID)
+		refused := s.take(track)
 		s.leaveBand(refused[0])
 		s.refuse(refused)
 		return true
 	}
-	return s.releaseConcealed(ctx, unit.TrackID, nil, out)
+	return s.releaseConcealed(ctx, track, nil, out)
 }
 
 // lockedRate is the Configuration's timing as classify reads it, and the zero
@@ -3250,6 +3577,67 @@ func (s *stage) runCause(track api.TrackID) ReanchorCause {
 	return CauseTimeline
 }
 
+// steppedWithItsVideo reports whether track's held run stepped back as far as
+// the reference did inside its GOP (referenceStep), to within law 5's bound,
+// max(20 ms, half a frame). Such a run is concealed onto the anchor in force
+// rather than given a map of its own (#1470): the reference's run is concealed
+// there by its own continuation, and its video placed there a step off until
+// its next IDR moves the map, so the audio given its own map sat the step off
+// its video for a position. Waiting for the break instead, audio arriving
+// later than its video was still held when the map moved, below the new
+// boundary, and dropped: seconds of it at a lag of a second, where the split
+// had placed it (review r1 on #1897).
+//
+// Only a run that corroborated after the reference's run opened is judged so:
+// audio arriving ahead of its video by more than its debounce corroborates
+// first, takes its own map as before, and sits the step off its video until
+// the map moves (a known limit).
+//
+// Nor is a run whose video re-anchors: that video is not placed on the anchor
+// in force a step off but waits for its IDR to move the map, so the run
+// concealed there was refused, whole as implausible past place's plausibility
+// clamp (eight AAC frames on a 2^32 step, #1920), and under it, on a clean
+// swap's 6 s step, as implausible from its first unit or by the packager at a
+// position already settled (#1922). It takes its own map, as before #1470.
+// Which of the two the video gets is its own verdict, not referenceStep's
+// magnitude against the step tolerance: on a cut clock referenceStep, read off
+// three timestamps each up to a quantum off its instant, and the drift the
+// video is judged on, read off other units, fall either side of the tolerance
+// within two quanta of it, and the audio took a map d/2 away while its video
+// was placed a step off (#1926). So a run that asks while its video still
+// holds the replay waits for that verdict (awaits, remapAwaiting).
+func (s *stage) steppedWithItsVideo(track api.TrackID) bool {
+	head, held := s.heldHead(track)
+	last, placed := s.lastPlaced[track]
+	frame := s.unitStep[track]
+	if s.referenceStep == 0 || !held || !placed || frame <= 0 {
+		return false
+	}
+	half, _ := s.grid.halfFrame()
+	bound := TicksIn(max(maxTrackAnchorAVSkew, half), s.options.SourceTimescale)
+	return magnitude(head.DTS-last-frame-s.referenceStep) <= bound
+}
+
+// remapAwaiting gives every run that waited for its video's verdict (awaits)
+// the map of its own that run would have taken had it not waited, measured on
+// the anchor in force before the video breaks it (#1926). Left held through
+// the break, the new anchor stranded its units ahead of the video's IDR: a
+// fifth of a second of audio per step that the run's own map keeps.
+func (s *stage) remapAwaiting(ctx context.Context, out chan<- GridUnit) bool {
+	for _, id := range s.heldTracks() {
+		if run := s.suspect[id]; run.awaits {
+			run.awaits = false
+			if !s.reanchorTrack(ctx, id, out) {
+				if ctx.Err() != nil {
+					return false
+				}
+				run.refused = true
+			}
+		}
+	}
+	return true
+}
+
 // reanchorTrack gives one track a map of its own onto the grid, for a
 // corroborated run the channel anchor may not be moved for (#233).
 //
@@ -3331,6 +3719,16 @@ func (s *stage) reanchorTrack(ctx context.Context, track api.TrackID, out chan<-
 	settled, anchored := s.settledDrift(track, trackGrid)
 	if !anchored {
 		return false
+	}
+	// A track with no offset of its own on this map is put where its video's
+	// offset puts it plus the mux's arrival skew of it over that video, as the
+	// closed Interval opened with them (abandonedSkew). On the video's offset
+	// alone it was lined up with its video in arrival time, and a mux that
+	// delivers its audio 300 ms ahead of its video left the audio 0.3 s off it
+	// (#1844). A track with no such reading is put on the video's offset, as
+	// before (#1843).
+	if _, own := s.intervalDrift[track]; !own {
+		settled += TicksIn(s.abandonedSkew[track], trackGrid.Timescale)
 	}
 	// The shift is how far this track has moved from *its own* offset under the
 	// anchor in force — the same reading, on the same track, at the same phase.
@@ -3507,7 +3905,8 @@ func (s *stage) settledDrift(track api.TrackID, trackGrid TrackGrid) (int64, boo
 }
 
 // maxTrackAnchorAVSkew is how far a per-track anchor may leave a track from the
-// offset this Interval established for it, once it has been applied.
+// offset reanchorTrack puts it on (its own, or its video's plus the mux's skew
+// between them), once it has been applied.
 //
 // It is a residue bound and not a policy: reanchorTrack computes the override
 // so that the track's drift *becomes* that offset again, so the only thing that
@@ -3628,10 +4027,16 @@ func (s *stage) breakAnchor(
 	// first was not measured at. And the IDR is judged from its run,
 	// not from the unit before the cut: alone in the run, that step read it as a
 	// lone outlier and refused it.
+	if !s.remapAwaiting(ctx, out) {
+		return false
+	}
+	s.abandonedOverrides = s.trackAnchors
 	last, placed := s.lastPlaced[track]
 	if grid == s.grid && placed && run[idr].DTS > last && SameMap(api.TimingAnchor{PTS: s.anchor.PTS, At: s.anchor.At},
 		api.TimingAnchor{PTS: anchor.PTS, At: anchor.At}, anchor.Timescale) {
-		s.trackAnchors, s.intervalDrift = nil, nil
+		// abandonedSkew stays: the map is the same, so the skew the first
+		// break measured still holds on it, until the next break drops it.
+		s.trackAnchors, s.intervalDrift, s.intervalDriftAt = nil, nil, nil
 		s.remeasure.anchor, s.remeasure.from = s.anchor, run[idr].PTS
 		delete(s.lastPlaced, track)
 		return s.released(track, last, placed, s.releaseFrom(ctx, track, idr, out))
@@ -3646,6 +4051,8 @@ func (s *stage) breakAnchor(
 	}
 	replaced := s.anchor
 	s.grid, s.tracks, s.anchor = grid, tracks, anchor
+	s.breaks++
+	s.referenceStep = 0
 	// The anchor moved, so every track owes a Boundary on its first unit on it
 	// (law 2, TIME-8), not only this run's first unit: that one may never go out
 	// (stranded, refused, dropped below the boundary, #1121), and a track the
@@ -3702,23 +4109,40 @@ func (s *stage) breakAnchor(
 	// longer exists (trackAnchors, intervalDrift). What the closed Interval
 	// measured of each track's lead over the anchoring one is set aside first,
 	// as lastPlaced is: see stranded.
+	//
+	// A lead is the mux's arrival skew between the two tracks only when it was
+	// read on the channel's first map, a segment or more before the break: a
+	// reading taken nearer the break, as audio that starts with a new encode a
+	// moment before its video does, read the new encode's media on the old map
+	// (#1843), and every later map was snapped from a restart, whose leads are
+	// such readings. So the skew is measured once, at the first break, and
+	// dropped at the next (abandonedSkew, #1844).
 	s.abandonedLead = nil
+	first := s.abandonedSkew == nil
+	s.abandonedSkew = map[api.TrackID]time.Duration{}
 	if video, known := s.intervalDrift[track]; known {
 		s.abandonedLead = map[api.TrackID]time.Duration{}
+		segment := ticksDuration(grid.cfg.SegmentDuration, grid.cfg.Timescale)
 		for id, drift := range s.intervalDrift {
 			s.abandonedLead[id] = ticksDuration(drift, tracks[id].Timescale) - ticksDuration(video, tracks[track].Timescale)
+			if first && !s.intervalDriftAt[id].After(run[0].ArrivalTS.Add(-segment)) {
+				s.abandonedSkew[id] = s.abandonedLead[id]
+			}
 		}
 	}
-	s.trackAnchors, s.intervalDrift = nil, nil
+	s.trackAnchors, s.intervalDrift, s.intervalDriftAt = nil, nil, nil
 	s.haveReferenceVideo, s.haveReferenceAudio = false, false
 
 	// And the media the pacer was still holding for the old anchor goes with it.
 	// It maps at or above the boundary the closed Interval ends at, and the clock
 	// never reached it, so it was never published and nothing can place it now —
 	// see discardPaced. Counted, because it is content (#645). Not at a judged
-	// jump, whose queue the replaced anchor placed where it still belongs.
+	// jump, whose queue the replaced anchor placed where it still belongs, up to
+	// the new boundary: from there it is the new anchor's (replaceCarried).
 	if !judged {
 		s.discard(s.discardPaced()...)
+	} else {
+		s.replaceCarried()
 	}
 	s.reanchored = true
 	return s.releaseFrom(ctx, track, idr, out)
@@ -3738,12 +4162,49 @@ func (s *stage) releaseFrom(ctx context.Context, track api.TrackID, idr int, out
 	}
 	// Every other track's held run is evidence of the same break and the new
 	// anchor is what places it. In a stable order, because a map's is not one.
+	// One the new anchor cannot place either (anomalous) is judged as hold
+	// judges it: a ladder leg's refused, an audio track's re-mapped (#233),
+	// and still held while its verdict is open. Placed unjudged, it ran on
+	// off its map (#1809; user, 2026-11-10).
 	for _, id := range s.heldTracks() {
+		if head, held := s.heldHead(id); held && id != s.reference && s.anomalous(head, s.tracks[id]) {
+			if !s.judgeHeld(ctx, id, out) {
+				return false
+			}
+			continue
+		}
 		if !s.release(ctx, id, s.take(id), out) {
 			return false
 		}
 	}
 	return true
+}
+
+// aheadOfItsVideo reports whether an audio unit with no offset of its own on
+// the new map sits more than DriftTolerance ahead of where its video puts it
+// there: the reference's offset under the new anchor (settledDrift) plus the
+// lead the closed Interval measured of the track over it (abandonedLead), as
+// stranded reads that lead (#1099). anomalous's forward half measures from the
+// track's own offset, which breakAnchor cleared, and so from zero, where the
+// snap's residue on the new map is headroom again (#233): a run releaseFrom
+// held 1.5 s ahead of its video drifted 0.9 s from its own arrival and was
+// placed there (#1840). Asked only of a held run: asked of every unit, it also
+// held the retired encode's tail on #186's restart shapes, and their positions
+// went backward. A track the closed Interval placed none of has no lead, so
+// its arrival skew against its video is unknown and an in-band PTS offset
+// arriving early reads as a step: it is left as before (#1843). The same-map
+// release (#1421) clears no lead, so there the arm reads the last break's; it
+// enters as max(lead, 0), so a stale lead can only raise the bar over a fresh
+// break's zero, toward the behaviour without this arm.
+func (s *stage) aheadOfItsVideo(unit api.MediaUnit, trackGrid TrackGrid) bool {
+	lead, kept := s.abandonedLead[unit.TrackID]
+	if _, own := s.intervalDrift[unit.TrackID]; own || !kept || s.options.Tracks[unit.TrackID].Video {
+		return false
+	}
+	drift, judgeable := s.drift(unit, trackGrid)
+	video, anchored := s.settledDrift(unit.TrackID, trackGrid)
+	return judgeable && anchored &&
+		drift-video-TicksIn(max(lead, 0), trackGrid.Timescale) > TicksIn(s.options.driftTolerance(), trackGrid.Timescale)
 }
 
 // take removes a track's held run and returns it.
@@ -3897,7 +4358,13 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 		return false, true
 	}
 
-	if gridTime < s.grid.TicksSince(anchor.At, trackGrid.Timescale) {
+	// Not a keyframe the cut rule puts in the first anchor's own position that
+	// its anchoring IDR's stamp did not put below it: the channel is mapped on
+	// that IDR's lattice slot (#1793), so the IDR, stamped up to half a frame
+	// early, opens the position, and so does a sibling's stamped no earlier.
+	if at := s.grid.TicksSince(anchor.At, trackGrid.Timescale); gridTime < at &&
+		(anchor != s.slotted || segment != trackGrid.Segment(at) ||
+			s.stamped.GridTime(s.grid, unit.PTS, trackGrid.Timescale) < at) {
 		// A re-anchor's discard once an anchor has been replaced, and a channel
 		// starting before that: both counted, on their own edges (#645, #658).
 		edge := StageEdge
@@ -3954,6 +4421,12 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 		if _, known := s.intervalDrift[unit.TrackID]; !known && !inFlight &&
 			(s.remeasure.anchor != s.anchor || anchor != s.anchor || unit.PTS >= s.remeasure.from) {
 			s.intervalDrift[unit.TrackID] = gridTime - arrivalTicks
+			if s.intervalDriftAt == nil {
+				s.intervalDriftAt = map[api.TrackID]time.Time{}
+			}
+			if _, read := s.intervalDriftAt[unit.TrackID]; !read {
+				s.intervalDriftAt[unit.TrackID] = unit.ArrivalTS
+			}
 		}
 		switch unit.TrackID {
 		case s.options.ReferenceVideo:
@@ -4015,6 +4488,41 @@ func (s *stage) carriedBy(unit api.MediaUnit, trackGrid TrackGrid) (Anchor, bool
 		return anchor, false
 	}
 	return s.abandonedAnchor, true
+}
+
+// replaceCarried is carriedBy's rule for what a judged jump finds in the pacer
+// (#1794; user, 2026-11-10). A track placed ahead of its arrival waits there
+// for its grid instant, so at the jump its queue holds units the replaced
+// anchor placed at or past the new boundary, which B4 forbids. From the first
+// such unit, the track's queue is re-placed on the anchor in force, in decode
+// order, and the Boundary the jump owes the track goes on that first unit (law
+// 2, TIME-8). Its timestamps are not rewritten (decision 10); its position and
+// instant are the new map's.
+func (s *stage) replaceCarried() {
+	for _, track := range s.pacedOrder {
+		trackGrid, known := s.tracks[track]
+		if !known || !s.inFlight[track] {
+			continue
+		}
+		for i := range s.paced[track] {
+			waiting := &s.paced[track][i]
+			unit := waiting.unit.Unit
+			if _, carried := s.carriedBy(unit, trackGrid); carried {
+				continue
+			}
+			anchor := s.anchorFor(track)
+			opens := s.boundaryOwed[track]
+			delete(s.boundaryOwed, track)
+			waiting.unit.Grid, waiting.unit.Anchor = s.grid, anchor
+			waiting.unit.Segment = s.cellOf(unit, trackGrid, anchor)
+			waiting.unit.Boundary = waiting.unit.Boundary || opens.interval
+			waiting.unit.Reconfigures = waiting.unit.Reconfigures || opens.configuration
+			if opens.interval {
+				waiting.unit.Cause = opens.cause
+			}
+			waiting.at = s.grid.InstantOf(anchor.GridTime(s.grid, unit.PTS, trackGrid.Timescale), trackGrid.Timescale)
+		}
+	}
 }
 
 // placedBy is the timestamp whose grid time names a unit's position: its
@@ -4547,13 +5055,15 @@ type idrOffset struct {
 }
 
 // placedIDR is where a video track's last IDR was placed under one anchor: its
-// position and its grid time, and the latest grid time among it and the frames
-// placed after it under that anchor (lateAgain).
+// position and its grid time, the latest grid time among it and the frames
+// placed after it under that anchor, and the offset from its position's start
+// of the last IDR that opened its position (lateAgain).
 type placedIDR struct {
 	anchor  Anchor
 	segment int64
 	at      int64
 	latest  int64
+	opened  int64
 }
 
 // judgeable reports whether a video IDR is held for judge: its offset from the
@@ -4598,6 +5108,10 @@ func (s *stage) judgeable(unit api.MediaUnit, trackGrid TrackGrid) bool {
 // every later position presented a frame late until a judgement happened to
 // read jitter as a jump. Unjittered, the frame before a whole-frame step lands
 // on the boundary and misplaced re-anchors as before. Arrival-time anchors only.
+// The lateness compared is that of the last IDR that opened its position: with
+// a GOP shorter than the position the last IDR sits mid-position, where its
+// offset is never as late, and one that opened its position was held for judge,
+// so a step judge re-anchored on never reaches here (#1927).
 //
 // The frames between the two IDRs carried the lateness too (decision 32 as
 // reworked on reviews r2 and r3 of #1389): the frame presented last before this
@@ -4624,7 +5138,7 @@ func (s *stage) lateAgain(unit api.MediaUnit, trackGrid TrackGrid) bool {
 		return false
 	}
 	off := anchor.GridTime(s.grid, s.placedBy(unit), trackGrid.Timescale) - trackGrid.PresentationStart(segment)
-	lastOff := last.at - trackGrid.PresentationStart(last.segment)
+	lastOff := last.opened
 	frame, err := s.grid.frameDuration()
 	if err != nil || last.latest <= last.at {
 		return false
@@ -4645,7 +5159,13 @@ func (s *stage) lateAgain(unit api.MediaUnit, trackGrid TrackGrid) bool {
 // alone: jitter, and the IDR is placed on the anchor in force. Each frame is
 // measured against the IDR's own slot, so a tie at exactly half a frame is a
 // jump either way. An anchor replaced while the IDR was held leaves it nothing
-// to judge against, so it is placed.
+// to judge against, so it is placed. So is a unit that does not continue the
+// last one judged (continues, within stepTolerance): another run's first unit
+// is no evidence about the IDR, which is placed as jitter, and the unit goes
+// on to anomalous, which re-anchors its step on its own IDR (#1624, T-Q1).
+// One exemption, the FLV repeat: on the FLV door a unit on the last judged
+// unit's own decode time is the same run, flvmux clamped onto it (#1786), so it
+// stays evidence (user, 2026-11-10).
 //
 // kept says unit was taken into the judgement; otherwise the IDR and the
 // frames held with it are out, and unit goes on as any other.
@@ -4660,7 +5180,16 @@ func (s *stage) judge(
 		edge := trackGrid.PresentationStart(s.cellOf(held.idr, trackGrid, anchor))
 		fromIDR, knownIDR := s.grid.offFrame(t-at, trackGrid.Timescale)
 		fromBase, knownBase := s.grid.offFrame(t-edge-s.baseline[unit.TrackID].off, trackGrid.Timescale)
-		jump = knownIDR && knownBase && fromIDR < fromBase
+		last := held.idr
+		if n := len(held.after); n > 0 {
+			last = held.after[n-1]
+		}
+		// The FLV repeat: continues admits no zero step, and on the FLV door a
+		// unit on its track's last decode time is lawful (#1786), so a P-frame
+		// clamped onto the held IDR's stamp continues its run (user, 2026-11-10).
+		flvRepeat := s.flvDoor() && unit.DTS == last.DTS
+		jump = knownIDR && knownBase && fromIDR < fromBase &&
+			(flvRepeat || continues(last.DTS, unit.DTS, s.stepTolerance()))
 		if jump && !unit.RandomAccess && len(held.after)+1 < s.options.Classification.JudgeFrames {
 			held.after = append(held.after, unit)
 			return true, true
@@ -4708,8 +5237,18 @@ func (s *stage) noteIDR(unit api.MediaUnit, trackGrid TrackGrid, anchor Anchor, 
 	if s.lastIDR == nil {
 		s.lastIDR, s.baseline = map[api.TrackID]placedIDR{}, map[api.TrackID]idrOffset{}
 	}
-	s.lastIDR[unit.TrackID] = placedIDR{anchor: anchor, segment: segment, at: at, latest: at}
 	off := at - trackGrid.PresentationStart(segment)
+	opened := off
+	if last, placed := s.lastIDR[unit.TrackID]; placed && last.anchor == anchor && last.segment >= segment {
+		opened = last.opened
+	}
+	s.lastIDR[unit.TrackID] = placedIDR{anchor: anchor, segment: segment, at: at, latest: at, opened: opened}
+	if anchor == s.slotted && unit.TrackID == s.anchorTrack && unit.PTS == s.stamped.PTS {
+		// The anchoring IDR's slot's offset and not its own stamp's: the
+		// channel is mapped on the slot (#1793), and the IDRs after it are
+		// judged by the lattice.
+		off = anchor.GridTime(s.grid, anchor.PTS, trackGrid.Timescale) - trackGrid.PresentationStart(segment)
+	}
 	if base, known := s.baseline[unit.TrackID]; (!known || base.anchor != anchor) &&
 		s.grid.WithinHalfFrame(off, trackGrid.Timescale) {
 		s.baseline[unit.TrackID] = idrOffset{anchor: anchor, off: off}
@@ -4796,7 +5335,11 @@ func (s *stage) legBandOf(track api.TrackID) *legBand {
 // arrive in (law 6), and a map moved by less, as a reference's own jitter
 // moves it (#1101), leaves the departure shown. A leg whose own timeline goes
 // on across a re-anchor is judged on the new map against where its last unit
-// sits on it (noteBand). Held a whole segment, the leg is outside the band:
+// sits on it (noteBand). The hold's last instant, one segment on, is judged
+// once all of it has come: the leg's unit then is held, and the leg's next
+// unit decides (heldSegment), since the reference's unit of that instant, the
+// one that moves the map when a GOP is d, may arrive after the leg's (#1700).
+// Held a whole segment, the leg is outside the band:
 // one WARN names it (leaveBand), and every unit of it is refused and counted on
 // UnitsUnanchorable (A26) until a keyframe opens its position again, which one
 // INFO says. Only units the packager would have dropped are refused: each sits
@@ -4850,7 +5393,7 @@ func (s *stage) band(ctx context.Context, unit api.MediaUnit, trackGrid TrackGri
 		return true, s.resend(ctx, append(held, unit), out)
 	case len(leg.held) > 0:
 		leg.held = append(leg.held, unit)
-		if segment, known := s.segmentTicks(); known && unit.DTS-leg.held[0].DTS >= segment {
+		if s.heldSegment(leg.held) {
 			s.leaveBand(leg.held[0], "offset", s.offset(leg.held[0], trackGrid).String())
 			s.refuse(leg.held)
 			leg.held = nil
@@ -4861,6 +5404,18 @@ func (s *stage) band(ctx context.Context, unit api.MediaUnit, trackGrid TrackGri
 		return true, true
 	}
 	return false, true
+}
+
+// heldSegment reports whether a leg's band hold spans a whole segment: its
+// newest unit is a segment or more after its first, and not of the instant one
+// segment on, which the cut rule's half a frame tells (band).
+func (s *stage) heldSegment(held []api.MediaUnit) bool {
+	segment, known := s.segmentTicks()
+	if !known || len(held) == 0 {
+		return false
+	}
+	span := held[len(held)-1].DTS - held[0].DTS
+	return span >= segment && !s.grid.WithinHalfFrame(span-segment, s.options.SourceTimescale)
 }
 
 // outsideBand is band's refusal for a leg outside the band on the paths to

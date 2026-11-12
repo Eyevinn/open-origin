@@ -17,6 +17,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/slate"
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport/timingshapes"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -1272,6 +1273,544 @@ func TestSpliceCoversAPositionWhoseHeadWasLostFromItsStart(t *testing.T) {
 	}
 	if got, want := written.completed("v720"), []int64{first, first + 1, first + 2}; !slices.Equal(got, want) {
 		t.Errorf("completed video positions %v, want %v", got, want)
+	}
+}
+
+// TestSpliceLaysALostHeadsSlateFromThePreviousPositionsMediaToTheBoundary: a
+// position whose head was lost follows one that decodes past d·N. On #1477's
+// shape, a rendition stepped 43 ms early, past the band, from frame 88, the
+// stage puts its IDR at frame 100, and the frame after it, in the position
+// before the boundary, which then ends 10,646 ticks past d·N. On #1384's named
+// shape, inside the contract, it ends 4,797 ticks past. The slate starts where
+// that media ends, not at d·N under it, and ends at d·(N+1), where the next
+// position's media starts, not a frame's remainder past it. Its row states the
+// span between (#70), and the media before it is kept as short publishes it.
+func TestSpliceLaysALostHeadsSlateFromThePreviousPositionsMediaToTheBoundary(t *testing.T) {
+	feeds := map[string]timingshapes.Feed{"#1477": {
+		Family: "ladder", Source: 90000, Rate: api.Rational{Num: 25, Den: 1}, Declared: true,
+		GOP: 25, Segment: 2 * time.Second, Frames: 250,
+		Legs:  []timingshapes.Leg{{ID: "v1080"}, {ID: "v720", Skew: -695, Stepped: true}},
+		Audio: true, StepAt: 88, Step: -3208, Phase: 1456 * time.Millisecond,
+		Order: []api.TrackID{"v720", "v1080"},
+	}}
+	for _, f := range timingshapes.Named() {
+		if f.Name == "#1384 step -1801 from frame 150 at GOP 50, next IDR +0" {
+			feeds["#1384"] = f
+		}
+	}
+	if len(feeds) != 2 {
+		t.Fatalf("the named shape #1384 step -1801 at GOP 50 is gone")
+	}
+	for name, f := range feeds {
+		t.Run(name, func(t *testing.T) {
+			placed := identityPlace(t, f)
+			spliced := identityPackage(t, f, placed, PolicySplice)
+			short := identityPackage(t, f, placed, PolicyShort)
+			trackGrid, err := placed[0].Grid.Track(timing.VideoTimescale)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows := map[int64]api.SegmentConcealed{}
+			for _, row := range spliced.concealedOn("v720") {
+				rows[row.Position] = row
+			}
+
+			checked := 0
+			var prevSeg, prevEnd int64
+			var prevSamples int
+			for i, seg := range spliced.completed("v720") {
+				body, _ := spliced.segment("v720", seg)
+				samples := allSamples(t, body)
+				tfdt := int64(samples[0].DecodeTime)
+				end := tfdt
+				for _, sample := range samples {
+					end += int64(sample.Dur)
+				}
+				if row, lost := rows[seg]; lost && i > 0 && seg == prevSeg+1 && prevEnd > trackGrid.PresentationStart(seg) {
+					checked++
+					if tfdt != prevEnd {
+						t.Errorf("v720 position %d's slate decodes from %d, %d ticks off position %d's end %d; it"+
+							" starts where that media ends", seg, tfdt, tfdt-prevEnd, prevSeg, prevEnd)
+					}
+					if boundary := trackGrid.PresentationStart(seg + 1); end != boundary {
+						t.Errorf("v720 position %d's slate ends at %d, %d ticks off d·(N+1) %d; it ends where"+
+							" the next position's media starts", seg, end, end-boundary, boundary)
+					}
+					want := time.Duration(trackGrid.PresentationStart(seg+1)-prevEnd) * time.Second / time.Duration(timing.VideoTimescale)
+					if row.Shortfall != want {
+						t.Errorf("v720 position %d records a shortfall of %v, want %v: the position less what"+
+							" position %d's media already covers", seg, row.Shortfall, want, prevSeg)
+					}
+					kept, _ := short.segment("v720", prevSeg)
+					if want := len(allSamples(t, kept)); prevSamples != want {
+						t.Errorf("v720 position %d holds %d samples under splice and %d under short: no media is"+
+							" dropped for the slate", prevSeg, prevSamples, want)
+					}
+				}
+				prevSeg, prevEnd, prevSamples = seg, end, len(samples)
+			}
+			if checked == 0 {
+				t.Fatalf("no lost head followed a position decoding past its boundary; the shape no longer reaches #1477's case")
+			}
+		})
+	}
+}
+
+// TestSpliceLaysALostHeadsSlateFromMediaReanchoredInsideItsPosition: #1477's
+// late open, when the position before the lost head opened on one anchor and
+// ended on another. On three ladder shapes ORACLE_SEED=1820 draws, the v1080
+// step re-anchors v720 inside position N, whose last frame, held across the
+// lost head that opens N+1 on the new anchor, ends 720 to 1,037 ticks past
+// d·(N+1). The slate starts where that media ends, as on one anchor, and not
+// at d·(N+1) under it (#1831). The slate runs on the shape's own grid.
+func TestSpliceLaysALostHeadsSlateFromMediaReanchoredInsideItsPosition(t *testing.T) {
+	ladder := func(rate api.Rational, clock int64, round bool, gop int, d time.Duration, frames int, legs []timingshapes.Leg,
+		stepAt int, step int64, phase time.Duration, order ...api.TrackID) timingshapes.Feed {
+		return timingshapes.Feed{
+			Family: "ladder", Source: 90000, Clock: clock, Round: round, Rate: rate, Declared: true,
+			GOP: gop, Segment: d, Frames: frames, Legs: legs, Audio: true,
+			StepAt: stepAt, Step: step, StepAudio: true, Phase: phase, Order: order,
+		}
+	}
+	feeds := []timingshapes.Feed{
+		ladder(api.Rational{Num: 30, Den: 1}, 90, false, 60, 2*time.Second, 600, []timingshapes.Leg{{ID: "v1080", Stepped: true},
+			{ID: "v720", Skew: 2193}, {ID: "v540", Double: true, Skew: 29}}, 270, -1120, 241*time.Millisecond, "v720", "v540", "v1080"),
+		ladder(api.Rational{Num: 50, Den: 1}, 90, true, 25, 500*time.Millisecond, 250, []timingshapes.Leg{{ID: "v1080", Stepped: true},
+			{ID: "v720", Skew: 1225}}, 125, -840, 367*time.Millisecond, "v1080", "v720"),
+		ladder(api.Rational{Num: 60000, Den: 1001}, 0, false, 120, 2002*time.Millisecond, 1200, []timingshapes.Leg{{ID: "v1080", Stepped: true},
+			{ID: "v720", Skew: 824}, {ID: "v540", Skew: 18}}, 480, -1067, 413*time.Millisecond, "v720", "v1080", "v540"),
+	}
+	for _, f := range feeds {
+		placed := identityPlace(t, f)
+		written := newRecordingWriter()
+		var specs []TrackSpec
+		for _, leg := range f.Legs {
+			spec := videoSpec()
+			spec.ID = leg.ID
+			specs = append(specs, spec)
+		}
+		specs = append(specs, audioSpec())
+		conceal := newSlateConcealer(t)
+		conceal.grid = placed[0].Grid.Config()
+		media, err := New(Options{
+			Writer: written, Tracks: specs, Clock: frozenClock{at: packagerEpoch},
+			Missing: written, Concealed: written, GOPPolicy: PolicySplice, Conceal: conceal,
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		for _, gu := range placed {
+			if err := media.Push(gu); err != nil {
+				t.Fatalf("%s: Push: %v", f, err)
+			}
+		}
+		if err := media.Close(); err != nil {
+			t.Fatalf("%s: Close: %v", f, err)
+		}
+		trackGrid, err := placed[0].Grid.Track(timing.VideoTimescale)
+		if err != nil {
+			t.Fatal(err)
+		}
+		span := func(seg int64) (tfdt, end int64, ok bool) {
+			body, ok := written.segment("v720", seg)
+			if !ok || len(body) == 0 {
+				return 0, 0, false
+			}
+			samples := allSamples(t, body)
+			tfdt = int64(samples[0].DecodeTime)
+			end = tfdt
+			for _, sample := range samples {
+				end += int64(sample.Dur)
+			}
+			return tfdt, end, true
+		}
+		checked := 0
+		for _, row := range written.concealedOn("v720") {
+			_, prevEnd, before := span(row.Position - 1)
+			tfdt, _, ok := span(row.Position)
+			start := trackGrid.PresentationStart(row.Position)
+			if row.Policy != api.ConcealSplice || !before || !ok || prevEnd <= start {
+				continue
+			}
+			checked++
+			if tfdt != prevEnd {
+				t.Errorf("%s: v720 position %d's slate decodes from d·N%+d, under position %d's media, which ends at"+
+					" d·N%+d; it starts where that media ends", f, row.Position, tfdt-start, row.Position-1, prevEnd-start)
+			}
+		}
+		if checked == 0 {
+			t.Fatalf("%s: no spliced v720 position follows media decoding past its d·N; the shape no longer reaches #1831's case", f)
+		}
+	}
+}
+
+// TestSpliceEndsALostHeadsSlateWhereTheNextPositionsMediaStarts: a lost head's
+// slate, closed by push on the next position's first unit, ends where that
+// unit starts when it starts within a frame past d·(N+1), not at d·(N+1) with
+// a hole before it (user, 2026-11-10 on #1799). On #1799's shape, the oracle's
+// in-contract ladder whose v720 starts every position 7,085 ticks past d·N,
+// the late slate's whole frames reach it. On the 100,000 draw's two shapes,
+// a slate opened at d·N and a late one whose run ends 4,504 ticks short, the
+// last frame stretches to it. Closed by the deadline, with no next unit in
+// hand, the slate ends at d·(N+1) and the hole stays, as the decision says.
+func TestSpliceEndsALostHeadsSlateWhereTheNextPositionsMediaStarts(t *testing.T) {
+	ladder := func(phase time.Duration, legs []timingshapes.Leg, at int, step int64, order ...api.TrackID) timingshapes.Feed {
+		return timingshapes.Feed{
+			Family: "ladder", Source: 90000, Rate: api.Rational{Num: 25, Den: 1}, Declared: true,
+			GOP: 25, Segment: 2 * time.Second, Frames: 250, Phase: phase, Legs: legs,
+			Audio: true, StepAt: at, Step: step, StepAudio: true, Order: order,
+		}
+	}
+	for _, tc := range []struct {
+		name        string
+		f           timingshapes.Feed
+		lost, phase int64
+	}{
+		{"#1799", ladder(1240*time.Millisecond, []timingshapes.Leg{{ID: "v1080", Stepped: true},
+			{ID: "v720", Skew: 2657, Stepped: true}}, 82, -39600, "v720", "v1080"), 893352602, 7085},
+		{"opened at d·N", ladder(1500*time.Millisecond, []timingshapes.Leg{{ID: "v1080", Stepped: true},
+			{ID: "v720", Skew: -679}}, 113, -2575, "v720", "v1080"), 893352604, 5056},
+		{"run short of it", ladder(1619*time.Millisecond, []timingshapes.Leg{{ID: "v1080", Stepped: true},
+			{ID: "v720", Skew: 2349, Stepped: true}, {ID: "v540", Skew: 1802, Stepped: true}}, 88, 1911,
+			"v540", "v720", "v1080"), 893352602, 6264},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testSlateEndsWhereTheNextPositionsMediaStarts(t, tc.f, tc.lost, tc.phase) })
+	}
+}
+
+func testSlateEndsWhereTheNextPositionsMediaStarts(t *testing.T, f timingshapes.Feed, lost, phase int64) {
+	t.Helper()
+	placed := identityPlace(t, f)
+	trackGrid, err := placed[0].Grid.Track(timing.VideoTimescale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := -1
+	for i, gu := range placed {
+		if gu.Unit.TrackID == "v720" && gu.Segment == lost {
+			if last < 0 && gu.Unit.RandomAccess {
+				t.Fatalf("v720 position %d opens on a sync sample; the shape no longer loses its head", lost)
+			}
+			last = i
+		}
+	}
+	if last < 0 {
+		t.Fatalf("v720 places nothing in position %d; the shape is gone", lost)
+	}
+	span := func(w *recordingWriter, seg int64) (tfdt, end int64) {
+		body, ok := w.segment("v720", seg)
+		if !ok {
+			t.Fatalf("v720 position %d was not written", seg)
+		}
+		samples := allSamples(t, body)
+		tfdt = int64(samples[0].DecodeTime)
+		end = tfdt
+		for _, sample := range samples {
+			end += int64(sample.Dur)
+		}
+		return tfdt, end
+	}
+	boundary := trackGrid.PresentationStart(lost + 1)
+
+	for _, deadline := range []bool{false, true} {
+		written := newRecordingWriter()
+		var specs []TrackSpec
+		for _, leg := range f.Legs {
+			spec := videoSpec()
+			spec.ID = leg.ID
+			specs = append(specs, spec)
+		}
+		media, err := New(Options{
+			Writer: written, Tracks: append(specs, audioSpec()), Clock: frozenClock{at: packagerEpoch},
+			Missing: written, Concealed: written, GOPPolicy: PolicySplice, Conceal: newSlateConcealer(t),
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		for i, gu := range placed {
+			if err := media.Push(gu); err != nil {
+				t.Fatalf("Push: %v", err)
+			}
+			if deadline && i == last {
+				if _, err := media.tracks["v720"].completeOverdue(lost); err != nil {
+					t.Fatalf("completeOverdue: %v", err)
+				}
+			}
+		}
+		if err := media.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+
+		next, _ := span(written, lost+1)
+		if next != boundary+phase {
+			t.Fatalf("v720 position %d opens at d·(N+1)%+d, want %+d: the shape no longer starts its positions past d·N",
+				lost+1, next-boundary, phase)
+		}
+		want, why := next, "push closed it on that position's first unit"
+		if deadline {
+			want, why = boundary, "the deadline closed it with no next unit in hand"
+		}
+		if _, end := span(written, lost); end != want {
+			t.Errorf("deadline %t: v720 position %d's slate ends at d·(N+1)%+d, want %+d, as %s; position %d's media starts at %+d",
+				deadline, lost, end-boundary, want-boundary, why, lost+1, next-boundary)
+		}
+	}
+}
+
+// TestSpliceEndsADoubleRateTailsSlateAtTheBoundary: a spliced tail, a position
+// that opened on its sync sample and whose media stopped one to four 50 fps
+// frames in, lays its slate at 25 fps from there and ends it at d·(N+1), where
+// the next position's media starts. The run's 9,600-tick cadence is a lost
+// head's alone (#1799): kept on a one-frame tail's last unit it ran 4,800 ticks
+// over that media. After an odd count of three or more, the run crosses d·(N+1)
+// on a unit that is not its last, and that frame ran 4,800 ticks over (#1820).
+func TestSpliceEndsADoubleRateTailsSlateAtTheBoundary(t *testing.T) {
+	f := timingshapes.Feed{
+		Family: "ladder", Source: 90000, Rate: api.Rational{Num: 25, Den: 1}, Declared: true,
+		GOP: 25, Segment: 2 * time.Second, Frames: 250, Phase: 500 * time.Millisecond,
+		Legs: []timingshapes.Leg{{ID: "v1080"}, {ID: "v720", Double: true}},
+	}
+	placed := identityPlace(t, f)
+	trackGrid, err := placed[0].Grid.Track(timing.VideoTimescale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var positions []int64
+	for _, gu := range placed {
+		if gu.Unit.TrackID == "v720" && (len(positions) == 0 || positions[len(positions)-1] != gu.Segment) {
+			positions = append(positions, gu.Segment)
+		}
+	}
+	if len(positions) < 4 {
+		t.Fatalf("v720 places %d positions, want 4 or more; the shape is gone", len(positions))
+	}
+	tail := positions[2]
+	boundary := trackGrid.PresentationStart(tail + 1)
+	for keep := 1; keep <= 4; keep++ {
+		var kept []timing.GridUnit
+		seen := 0
+		for _, gu := range placed {
+			if gu.Unit.TrackID == "v720" && gu.Segment == tail {
+				if seen++; seen > keep {
+					continue
+				}
+				if seen == 1 && !gu.Unit.RandomAccess {
+					t.Fatalf("v720 position %d opens on a non-sync sample; the shape no longer splices a tail", tail)
+				}
+			}
+			kept = append(kept, gu)
+		}
+		written := identityPackage(t, f, kept, PolicySplice)
+		span := func(seg int64) (tfdt, end int64, durs []uint32) {
+			body, ok := written.segment("v720", seg)
+			if !ok {
+				t.Fatalf("keep %d: v720 position %d was not written", keep, seg)
+			}
+			samples := allSamples(t, body)
+			tfdt = int64(samples[0].DecodeTime)
+			end = tfdt
+			for _, sample := range samples {
+				end += int64(sample.Dur)
+				durs = append(durs, sample.Dur)
+			}
+			return tfdt, end, durs
+		}
+		if next, _, _ := span(tail + 1); next != boundary {
+			t.Fatalf("keep %d: v720 position %d opens at d·(N+1)%+d, want +0: the shape no longer starts its positions on d·N",
+				keep, tail+1, next-boundary)
+		}
+		if _, end, durs := span(tail); end != boundary {
+			t.Errorf("keep %d: v720 position %d's slate ends at d·(N+1)%+d, want +0, where position %d's media starts; its last"+
+				" frames last %v", keep, tail, end-boundary, tail+1, durs[len(durs)-3:])
+		}
+	}
+}
+
+// TestSpliceEndsAMillisecondClocksTailAtTheNextPositionsMedia: a spliced tail
+// on a clock coarser than the frame, 29.97 fps stamped in whole milliseconds,
+// whose position lost its last one to three frames, lays its slate at the
+// grid's rate, as the sink does, and ends it where the next position's media
+// starts. The held frame keeps frameDuration, the first step, which is not the
+// cadence on this clock (#1737), so the run reached d·(N+1) mid-frame and laid
+// that whole frame over the next media, by 7,704 to 7,856 ticks (#1827).
+func TestSpliceEndsAMillisecondClocksTailAtTheNextPositionsMedia(t *testing.T) {
+	f := timingshapes.Feed{
+		Family: "named", Source: 1000, Rate: api.Rational{Num: 30000, Den: 1001}, Declared: true,
+		GOP: 150, Segment: 5005 * time.Millisecond, Frames: 900, Legs: []timingshapes.Leg{{ID: "v720"}},
+		StepAt: -1, Phase: 600 * time.Millisecond,
+	}
+	placed := identityPlace(t, f)
+	trackGrid, err := placed[0].Grid.Track(timing.VideoTimescale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var positions []int64
+	frames := map[int64]int{}
+	for _, gu := range placed {
+		if len(positions) == 0 || positions[len(positions)-1] != gu.Segment {
+			positions = append(positions, gu.Segment)
+		}
+		frames[gu.Segment]++
+	}
+	if len(positions) < 5 {
+		t.Fatalf("v720 places %d positions, want 5 or more; the shape is gone", len(positions))
+	}
+	tail := positions[3]
+	boundary := trackGrid.PresentationStart(tail + 1)
+	for drop := 1; drop <= 3; drop++ {
+		var kept []timing.GridUnit
+		seen := 0
+		for _, gu := range placed {
+			if gu.Segment == tail {
+				if seen++; seen > frames[tail]-drop {
+					continue
+				}
+			}
+			kept = append(kept, gu)
+		}
+		written := newRecordingWriter()
+		conceal := newSlateConcealer(t)
+		conceal.grid = placed[0].Grid.Config()
+		media, err := New(Options{
+			Writer: written, Tracks: []TrackSpec{videoSpec()}, Clock: frozenClock{at: packagerEpoch},
+			Missing: written, Concealed: written, GOPPolicy: PolicySplice, Conceal: conceal,
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		for _, gu := range kept {
+			if err := media.Push(gu); err != nil {
+				t.Fatalf("Push: %v", err)
+			}
+		}
+		if err := media.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		span := func(seg int64) (tfdt, end int64, durs []uint32) {
+			body, ok := written.segment("v720", seg)
+			if !ok {
+				t.Fatalf("drop %d: v720 position %d was not written", drop, seg)
+			}
+			samples := allSamples(t, body)
+			tfdt = int64(samples[0].DecodeTime)
+			end = tfdt
+			for _, sample := range samples {
+				end += int64(sample.Dur)
+				durs = append(durs, sample.Dur)
+			}
+			return tfdt, end, durs
+		}
+		next, _, _ := span(tail + 1)
+		if next != boundary {
+			t.Fatalf("drop %d: v720 position %d opens at d·(N+1)%+d, want +0: the shape no longer starts its positions on d·N",
+				drop, tail+1, next-boundary)
+		}
+		if _, end, durs := span(tail); end != next {
+			t.Errorf("drop %d: v720 position %d's slate ends at d·(N+1)%+d, want +0, where position %d's media starts; its last frames last %v",
+				drop, tail, end-boundary, tail+1, durs[len(durs)-3:])
+		}
+	}
+}
+
+// TestSpliceEndsAnExactClocksTailAtTheNextUnitInHand: on an exact clock, a
+// spliced tail whose next position's first unit is in hand ends its slate
+// where that unit starts. The cap that ends the run where the track's cadence
+// from its media first reaches d·(N+1) (#1820) is a prediction of where the next
+// media starts; it ran a whole frame past the unit already in hand, by 640
+// ticks on #1467 seed 1's video and by 184 on a stepped feed's audio (#1830).
+// The slate runs on the shape's own grid, as the sink's does.
+func TestSpliceEndsAnExactClocksTailAtTheNextUnitInHand(t *testing.T) {
+	var stepped, quarter timingshapes.Feed
+	for _, f := range timingshapes.Named() {
+		if f.Name == "#1467 rate undeclared, every frame within a quarter frame, seed 1" {
+			quarter = f
+		}
+	}
+	stepped = timingshapes.Feed{
+		Family: "step", Source: 90000, Rate: api.Rational{Num: 24000, Den: 1001}, Declared: true,
+		GOP: 24, Segment: 1001 * time.Millisecond, Frames: 240, Phase: 535 * time.Millisecond,
+		Legs:  []timingshapes.Leg{{ID: "v720", Stepped: true, Jitter: map[int]int64{120: 1330, 121: 938}}},
+		Audio: true, StepAt: 84, Step: 15015, StepAudio: true,
+	}
+	for _, c := range []struct {
+		f     timingshapes.Feed
+		track api.TrackID
+		frame int64
+	}{{quarter, "v720", 8000}, {stepped, timingshapes.Audio, 1024}} {
+		if c.f.Name == "" && c.f.Family == "" {
+			t.Fatal("#1467 seed 1 is no longer a named shape")
+		}
+		label := c.f.Name
+		if label == "" {
+			label = c.f.String()
+		}
+		placed := identityPlace(t, c.f)
+		written := newRecordingWriter()
+		var specs []TrackSpec
+		for _, leg := range c.f.Legs {
+			spec := videoSpec()
+			spec.ID = leg.ID
+			specs = append(specs, spec)
+		}
+		if c.f.Audio {
+			specs = append(specs, audioSpec())
+		}
+		timescale := timing.VideoTimescale
+		if c.track == timingshapes.Audio {
+			timescale = timing.AudioTimescale
+		}
+		conceal := newSlateConcealer(t)
+		conceal.grid = placed[0].Grid.Config()
+		media, err := New(Options{
+			Writer: written, Tracks: specs, Clock: frozenClock{at: packagerEpoch},
+			Missing: written, Concealed: written, GOPPolicy: PolicySplice, Conceal: conceal,
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		for _, gu := range placed {
+			if err := media.Push(gu); err != nil {
+				t.Fatalf("%s: Push: %v", label, err)
+			}
+		}
+		if err := media.Close(); err != nil {
+			t.Fatalf("%s: Close: %v", label, err)
+		}
+		trackGrid, err := placed[0].Grid.Track(timescale)
+		if err != nil {
+			t.Fatal(err)
+		}
+		span := func(seg int64) (tfdt, end int64, durs []uint32, ok bool) {
+			body, ok := written.segment(c.track, seg)
+			if !ok || len(body) == 0 {
+				return 0, 0, nil, false
+			}
+			samples := allSamples(t, body)
+			tfdt = int64(samples[0].DecodeTime)
+			end = tfdt
+			for _, sample := range samples {
+				end += int64(sample.Dur)
+				durs = append(durs, sample.Dur)
+			}
+			return tfdt, end, durs, true
+		}
+		tails := 0
+		for _, row := range written.concealedOn(c.track) {
+			_, end, durs, ok := span(row.Position)
+			next, _, _, more := span(row.Position + 1)
+			boundary := trackGrid.PresentationStart(row.Position + 1)
+			if row.Policy != api.ConcealSplice || !ok || !more || next < boundary || next >= boundary+c.frame {
+				continue
+			}
+			tails++
+			if end != next {
+				t.Errorf("%s: %s position %d's slate ends at d·(N+1)%+d, want %+d, where position %d's media starts; its last frames last %v",
+					label, c.track, row.Position, end-boundary, next-boundary, row.Position+1, durs[max(0, len(durs)-3):])
+			}
+		}
+		if tails == 0 {
+			t.Fatalf("%s: no spliced %s position is followed by media within a frame of d·(N+1); the shape is gone", label, c.track)
+		}
 	}
 }
 

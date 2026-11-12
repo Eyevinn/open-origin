@@ -513,6 +513,14 @@ to channels of one rate.
   break `tfdt-chain` (TIME-3) or `extinf-sum` (RFC 8216 §4.3.2.1) with no timeline row explaining
   them. Always 0; an increment is a packager defect: file it with the WARN line and the segment.
 
+With no `frameRate` declared, a channel on a quantised clock (millisecond stamps on a finer one, such
+as an RTMP publish remuxed to TS) whose anchoring track's first 60 steps after its IDR fit no
+broadcast rate logs `timing: the anchoring track's steps fit no broadcast frame rate` once and locks
+the rate nearest their mean, so its grid is approximate. When `segmentDuration` is not whole frames
+at that rate, no grid is built: this line is not logged, the refusal `the rate is not adopted` names
+the rate and a duration that fits, and the channel fails once it holds MaxHeld units. Declare
+`frameRate`, or fix the encoder's timestamping.
+
 ### A17 audio video drift
 
 ```promql
@@ -603,7 +611,8 @@ and count_over_time(fluxpackr_units_unanchorable_total[5m])
 No `for:`, **ticket**.
 
 Units whose timestamps agree with each other and still could not be used: a corroborated run held to
-the evidence buffer's 256 units, or a ladder leg outside the band for a whole segment. A8 says the
+the evidence buffer's 256 units, a ladder leg's held run the reference's re-anchor leaves off the
+new map too, or a ladder leg outside the band for a whole segment. A8 says the
 timestamps are wrong; this says they are consistent and off the map. Nothing fires it singly, so any
 reading is the event.
 
@@ -615,6 +624,13 @@ their positions again (an INFO line), and the channel reads `DEGRADED` with that
 Its siblings lose nothing. A rendition off the grid from its first segment stops the channel instead
 (PKG-6). **An audio track here is a defect**: audio is re-mapped on its own, and is refused only when
 no per-track map can be built.
+
+**Media delivered faster than real time** is another cause: a burst that crosses the reference's
+re-anchor refuses the lower leg, from about 5 s when it starts at the feed's start, and the count
+depends on where the burst sits; a burst that ends before the reference's first keyframe, and paced
+delivery, refuse none (figures: `docs/internal/reanchor-burst-refusal-2026-11-12.md`). It is a known
+limit (#1872); a replayed capture or a post-stall burst is the usual source, as in the "faster than
+real time" readings of the metric tables below.
 
 **What to do.** For video, look at that leg's encoder (or the reference's, if the reference stepped):
 every input of a channel must share the reference's clock. For audio, file the channel, track and
@@ -797,7 +813,10 @@ and every later publish is refused `route` with no restart counted. Declare the 
 ### Reading an hls-pull input's refusals and failed requests
 
 An `hls-pull` input's refusals are `fluxpackr_ingest_refusals_total{transport="hls-pull"}`, under
-the CMAF-Ingest segment reasons and these, each logged as `an hls-pull object was refused`:
+the CMAF-Ingest segment reasons and these, each logged as `an hls-pull object was refused`. An
+object that panicked under guard is counted `fragment-malformed` and logged at ERROR as `an hls-pull
+object panicked under guard`, with the stack: a defect to report. A segment costs only itself; an init
+is fetched again before each next segment, and its track carries no media while it keeps panicking.
 
 | reason | what was refused | what to do |
 |---|---|---|

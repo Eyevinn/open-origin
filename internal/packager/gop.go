@@ -2,10 +2,12 @@ package packager
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/Eyevinn/mp4ff/mp4"
 
+	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -267,7 +269,22 @@ func (f *fragmenter) loseHead(gu timing.GridUnit) error {
 	if err := f.ruleSkipped(gu.Segment); err != nil {
 		return err
 	}
+	// The slate starts where this track's media stopped. That is d·N, unless
+	// the position just completed on this anchor decodes past it. That happens
+	// when the stage put a rendition's early IDR and the frame after it in that
+	// position: its last sample keeps its nominal duration across the lost head
+	// (push). Laid from d·N, the slate then overlapped that media (#1477).
+	// Laid from where the media ends and still ending at d·(N+1) (conceal cuts
+	// its last frame), the slate is shorter, the row states the real shortfall
+	// (#70), and no media is dropped. "On this anchor" is the anchor that
+	// media's last unit came on, not the one its position opened on: a ladder's
+	// rendition re-anchored inside the position ends on the lost head's anchor,
+	// and its last sample decodes past d·N the same way (#1831).
 	start := trackGrid.PresentationStart(gu.Segment)
+	if f.chainSeg == gu.Segment-1 && f.lastAnchor == gu.Anchor &&
+		f.chainEnd > start && f.chainEnd < start+trackGrid.SegmentDuration {
+		start = f.chainEnd
+	}
 	if err := f.openSegment(gu, start); err != nil {
 		if !archiveRefused(err) {
 			return err
@@ -289,7 +306,10 @@ func (f *fragmenter) loseHead(gu timing.GridUnit) error {
 // decode is not the last one shown, so a decode reading would misjudge where a
 // truncated B-frame segment's media actually stops.
 // segEnd is the running maximum the same arithmetic already keeps per chunk.
-func (f *fragmenter) conceal() error {
+//
+// next is the decode time the next position's first unit opens it at, when push
+// closes this position on that unit, and noNextUnit when nothing is in hand.
+func (f *fragmenter) conceal(next int64) error {
 	if f.segSamples == 0 && f.damagedSeg != f.openSeg {
 		// Nothing decodable ever reached this position, so there is nothing to
 		// continue and nothing to be short of. It is released unpublished rather
@@ -317,11 +337,15 @@ func (f *fragmenter) conceal() error {
 	// sample — and no policy covers it, but the row states it: #70 read a row
 	// saying 0.72 s was missing over a segment holding 0.47 s, because only the
 	// tail had been counted. The head is judged the way lostFrames judges a
-	// step, against the measured frame duration, so audio's ordinary first
-	// frame a few ticks past d·N is not a head.
+	// step, against the cadence measured from the stream, so audio's ordinary
+	// first frame a few ticks past d·N is not a head. The measure is the mean
+	// step, not the frozen frameDuration: on a millisecond clock the first step
+	// is 21 ms of a 21.333 ms frame, and a 21 ms head is then lawful (#1737).
+	// The price is stated: a first frame truly lost at phase 0 or 1/64 stamps
+	// 21 ms too, and is not counted.
 	tail := max(end-f.segEnd, 0)
 	head := int64(0)
-	if f.segSamples > 0 && f.frameDuration > 0 && f.segStart-start >= f.frameDuration {
+	if f.segSamples > 0 && f.stepCount > 0 && (f.segStart-start)*f.stepCount >= f.stepSum {
 		head = f.segStart - start
 	}
 	if head == 0 && tail == 0 {
@@ -369,18 +393,80 @@ func (f *fragmenter) conceal() error {
 	// sits cannot be honoured anyway, and taking the *steps* between them
 	// instead makes the run abut the real media exactly however the generator
 	// chose to number its own segment.
+	//
+	// A lost head loseHead opened late, where the previous position's media
+	// ends, would run whole frames past end by that much, over the next
+	// position's media. Its last frame is cut to end there, so the slate spans
+	// exactly the shortfall its row states (#1477) — or to where the next
+	// position's media starts, when push closed this one on that media's first
+	// unit and it starts within a frame past end: a leg whose every position
+	// starts that far past d·N left a hole of it after the slate (#1799). A
+	// lost head's run that ends short of there, opened at d·N or a run too
+	// short for the offset, stretches its last frame to meet it, by under a
+	// frame. With nothing in hand, the deadline's close, the slate ends at end.
+	lost := f.segSamples == 0
+	late := lost && f.segEnd > start
+	stop := end
+	if lost && next != noNextUnit && next >= end && next < end+f.frameDuration {
+		stop = next
+	}
+	// On an exact clock, one whose every measured step is frameDuration, a
+	// spliced tail's run ends where the track's cadence from its media first
+	// reaches end, which is where the next position's media starts. A slate at
+	// the track's rate lands there by itself. One at half a double-rate leg's
+	// rate, laid from an odd count of the leg's frames, reached end on the middle
+	// of a frame and ran half a frame over that media (#1820), so its frame
+	// across that point is cut to it. On a clock coarser than the frame,
+	// frameDuration is only the first step (#1737), so it says nothing about
+	// where the next media starts: segEnd sits off the slate's cadence, and the
+	// run laid its whole frame across end, about a frame over that media
+	// (#1827). There the frame across end, or across the next position's first
+	// unit when push closed this one on it later, is cut to it. With nothing in
+	// hand only video's is: its next position opens on d·N (TIME-3), while
+	// audio's opens on its first frame at or after it (TIME-4), where whole
+	// frames from its media already end. On an exact clock too, that unit in
+	// hand is where the next media starts, and the cadence only predicts it:
+	// where that unit starts sooner, the run's whole last frame ran 640 ticks
+	// over a video unit at end and 184 over an audio unit (#1830).
+	limit := int64(math.MaxInt64)
+	switch {
+	case lost:
+	case f.frameDuration > 0 && f.stepSum == f.frameDuration*f.stepCount:
+		limit = f.segEnd + (end-f.segEnd+f.frameDuration-1)/f.frameDuration*f.frameDuration
+		if next != noNextUnit {
+			limit = min(limit, max(end, next))
+		}
+	case next != noNextUnit:
+		limit = max(end, next)
+	case f.spec.Kind == paramsets.KindVideo:
+		limit = end
+	}
 	at := f.segEnd
 	for i, unit := range units {
-		if at >= end {
+		if at >= stop {
 			break
 		}
+		// A lost head's run continues its own cadence on its last unit, not
+		// the track's: nothing measured the track's yet when the lost head is
+		// the first position it reaches, and a track at another rate than the
+		// slate has its own, either of which left the slate a frame or all but
+		// a tick short (#1799). A spliced tail keeps the track's, which ends
+		// its run at end after media at the track's rate.
 		step := f.frameDuration
-		if i+1 < len(units) && units[i+1].DTS > unit.DTS {
+		switch {
+		case i+1 < len(units) && units[i+1].DTS > unit.DTS:
 			step = units[i+1].DTS - unit.DTS
+		case lost && i > 0 && unit.DTS > units[i-1].DTS:
+			step = unit.DTS - units[i-1].DTS
 		}
 		if step <= 0 {
 			step = 1
 		}
+		if (late || stop != end) && at+step > stop ||
+			stop != end && i == len(units)-1 && stop-at-step < step {
+			step = stop - at
+		}
+		step = min(step, limit-at)
 		sample := mp4.FullSample{
 			Sample: mp4.Sample{
 				Flags: sampleFlags(unit),

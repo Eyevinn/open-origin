@@ -202,16 +202,17 @@ func (h *Harness) expectsPipelineEndDiscards(reason string) {
 // watchChannelStarts records, per channel, the timing edge's value the first
 // time one of the channel's tracks has produced a segment that was not filler
 // (segments_produced_total above segments_filled_total), polling /metrics
-// while the node runs. One watcher per harness; a restarted node is watched
-// by the same one.
+// while the node runs. One watcher per harness at a time: stopNode stops it
+// before its signal and startNode starts it again, into the same record.
 func (h *Harness) watchChannelStarts() {
 	if h.watching != nil {
 		return
 	}
-	h.watching = make(chan struct{})
-	done := h.watching
+	h.watching, h.watched = make(chan struct{}), make(chan struct{})
+	done, watched := h.watching, h.watched
 	channel := regexp.MustCompile(`channel="([^"]+)"`)
 	go func() {
+		defer close(watched)
 		tick := time.NewTicker(100 * time.Millisecond)
 		defer tick.Stop()
 		for {
@@ -258,11 +259,12 @@ func (h *Harness) watchChannelStarts() {
 	}()
 }
 
-// stopWatchingChannelStarts ends the watcher, before the sweep reads what it
-// recorded.
+// stopWatchingChannelStarts ends the watcher and waits out a scrape it has in
+// flight, before the sweep reads what it recorded and before stopNode signals.
 func (h *Harness) stopWatchingChannelStarts() {
 	if h.watching != nil {
 		close(h.watching)
+		<-h.watched
 		h.watching = nil
 	}
 }

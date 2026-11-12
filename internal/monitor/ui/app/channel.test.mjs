@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { SECTIONS, headline, layout, programmes, sections, health as chips } from './channel.js';
+import { SECTIONS, extrasPaths, headline, layout, programmes, sections, health as chips } from './channel.js';
 
 const read = (path) => readFileSync(new URL(`../../testdata/${path}`, import.meta.url), 'utf8');
 const recorded = (path) => JSON.parse(read(path));
@@ -146,11 +146,26 @@ test('inputs and tracks: the summary counts what is receiving and fresh, flags t
 });
 
 test('recent events: how many in 12 h and the newest, then the newest forty, newest first', () => {
-  const { recent } = sections(one, 'ch-a', { past });
+  const { recent } = sections(one, 'ch-a', { recent: past });
   const newest = past.events[past.events.length - 1];
-  assert.equal(recent.sum, `${past.events.length} in the last 12h · newest 10:59:52Z ${newest.text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)}`);
+  const sentence = newest.text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  assert.equal(recent.sum, `${past.events.length} in the last 12h · newest 10:59:52Z ${sentence}`);
   assert.match(recent.body, /^<div class="scroll"><table class="recent"><tbody><tr><td>2026-08-14 10:59:52Z<\/td><td class="kind">missing<\/td>/);
-  assert.equal(sections(one, 'ch-a', { past: { ...past, events: [] } }).recent.sum, 'nothing in the last 12h');
+  assert.equal(sections(one, 'ch-a', { recent: { ...past, events: [] } }).recent.sum, 'nothing in the last 12h');
+  // The route left older ones out (?limit=, #1636): the count says so.
+  assert.equal(sections(one, 'ch-a', { recent: { ...past, truncated: true } }).recent.sum,
+    `${past.events.length}+ in the last 12h · newest 10:59:52Z ${sentence}`);
+  assert.equal(sections(one, 'ch-a', { recentError: 'Failed to fetch' }).recent.body, '<p class="explain">Failed to fetch</p>');
+});
+
+test('the page reads the events route twice: the timeline without concealed, the list its newest 40 (#1636)', () => {
+  const paths = extrasPaths('ch a', Date.parse('2026-08-14T11:00:00Z'));
+  const span = 'from=2026-08-13T23%3A00%3A00.000Z&to=2026-08-14T11%3A00%3A00.000Z';
+  assert.equal(paths.past, `/api/channels/ch%20a/events?${span}&exclude=concealed`);
+  assert.equal(paths.recent, `/api/channels/ch%20a/events?${span}&limit=40`);
+  assert.equal(paths.future, '/api/channels/ch%20a/schedule?from=2026-08-14T11%3A00%3A00.000Z&to=2026-08-14T23%3A00%3A00.000Z');
+  assert.equal(paths.recorded, '/origin/channels/ch%20a/programmes?nowMS=1786705200000');
+  assert.equal(paths.health, '/api/channels/ch%20a/catchup?nowMS=1786705200000');
 });
 
 test('details: lifecycle, content, readiness, restarts, config hash, heartbeat and reason, summarised in one line', () => {

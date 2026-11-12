@@ -44,12 +44,12 @@ type programmeView struct {
 	Playable bool            `json:"playable"`
 }
 
-// programmes is channel's programme.entry rows started by now whose span ends
-// after the window's floor, ordered by From, and that floor. A programme with
-// several rows is its last appended row alone (decision, user, 2026-11-02,
-// #1563), judged against the floor and now as any other; rows after now are a
-// pinned ?nowMS's future and are left out, so the answer is a function of the
-// timeline and the view instant.
+// programmes is channel's programme.entry rows started by now, ordered by From,
+// and the window's floor, which the list and the documents judge them against.
+// A programme with several rows is its last appended row alone (decision,
+// user, 2026-11-02, #1563), judged against now as any other; rows after now
+// are a pinned ?nowMS's future and are left out, so the answer is a function
+// of the timeline and the view instant.
 func (o *Origin) programmes(channel api.ChannelID, now time.Time) ([]api.ProgrammeEntry, time.Time, error) {
 	window := o.windowFor(channel)
 	if window <= 0 {
@@ -68,8 +68,7 @@ func (o *Origin) programmes(channel api.ChannelID, now time.Time) ([]api.Program
 	}
 	var held []api.ProgrammeEntry
 	for i, event := range events {
-		if entry, ok := event.(api.ProgrammeEntry); ok && last[entry.ProgrammeID] == i &&
-			entry.To.After(floor) && !entry.From.After(now) {
+		if entry, ok := event.(api.ProgrammeEntry); ok && last[entry.ProgrammeID] == i && !entry.From.After(now) {
 			held = append(held, entry)
 		}
 	}
@@ -77,8 +76,17 @@ func (o *Origin) programmes(channel api.ChannelID, now time.Time) ([]api.Program
 }
 
 // programmeWindow is the window a document under /programmes/{from} renders
-// over, or the zero Window for a live document (from empty).
+// over, or the zero Window for a live document (from empty). Only a playable
+// programme has one: its From at or past the window's floor (OUT-12).
 func (o *Origin) programmeWindow(channel api.ChannelID, from string, nowMS int64) (api.Window, error) {
+	return o.programmeSpan(channel, from, nowMS, true)
+}
+
+// programmeSpan is programmeWindow, judged against the window's floor only
+// when playable is set. A segment or sheet request naming a programme passes
+// false: its path alone decides where its media is cut, so one URL answers the
+// same bytes whatever the clock, once the row exists and has started (#1626).
+func (o *Origin) programmeSpan(channel api.ChannelID, from string, nowMS int64, playable bool) (api.Window, error) {
 	if from == "" {
 		return api.Window{}, nil
 	}
@@ -92,7 +100,7 @@ func (o *Origin) programmeWindow(channel api.ChannelID, from string, nowMS int64
 		return api.Window{}, err
 	}
 	for _, entry := range held {
-		if entry.From.Equal(start) && !entry.From.Before(floor) {
+		if entry.From.Equal(start) && (!playable || entry.To.After(floor) && !entry.From.Before(floor)) {
 			return api.Window{From: entry.From, To: entry.To, RebaseToZero: true}, nil
 		}
 	}
@@ -163,6 +171,9 @@ func (o *Origin) serveProgrammes(w http.ResponseWriter, r *http.Request) {
 
 	list := make([]programmeView, 0, len(held)+1)
 	for _, entry := range held {
+		if !entry.To.After(floor) {
+			continue
+		}
 		state := "recorded"
 		if entry.To.After(now) {
 			state = "airing"
@@ -208,9 +219,9 @@ func viewOf(entry api.ProgrammeEntry, state string, playable bool) programmeView
 // the grid. It is 0 for video on the grid, whose last position presents up to
 // To (TIME-3), and for a thumbnail track, whose sheets are cut by position
 // (serveSheet); an I-frame track is cut as video, its one sample shortened
-// (endAt). ok is false on a live path, and on a programme path the origin
-// cannot resolve, whose segments keep the live answer: its documents are
-// refused already.
+// (endAt). It holds whatever the window's floor (programmeSpan). ok is false
+// on a live path, and on a programme path naming no row or one not started,
+// whose segments keep the live answer: its documents are refused already.
 //
 // It holds media alone. dash.js 5.2.1 can end a stream one segment early
 // (#1532's 1532-debug.md): the last append reopens the MediaSource, and media
@@ -224,7 +235,7 @@ func (o *Origin) programmeEnd(r *http.Request, ref api.TrackRef) (end int64, tic
 	if err != nil {
 		return 0, 0, false
 	}
-	window, err := o.programmeWindow(ref.Channel, from, nowMS)
+	window, err := o.programmeSpan(ref.Channel, from, nowMS, false)
 	if err != nil {
 		return 0, 0, false
 	}

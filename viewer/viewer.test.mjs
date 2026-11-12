@@ -85,7 +85,6 @@ test('refresh is called only by the first await and the timers it arms', () => {
   const uses = page.replace(/\/\/[^\n]*/g, '').match(/[^\n]*\brefresh\b[^\n]*/g).map((l) => l.trim());
   assert.deepEqual(uses, [
     'async function refresh() {',
-    'reload = setTimeout(refresh, RETRY_MS);',
     'if (wait !== null) reload = setTimeout(refresh, wait);',
     'await refresh();',
   ]);
@@ -317,16 +316,46 @@ test('a programme the node still lists airing after its end is asked about again
 
 test('the page reloads every channel when the guide is due', () => {
   const page = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
-  assert.match(page, /const wait = due\(channels, lists, Date\.now\(\)\);\n\s*if \(wait !== null\) reload = setTimeout\(refresh, wait\);/);
+  assert.match(page, /wait = due\(channels, lists, Date\.now\(\)\);[\s\S]*?\n\s*if \(wait !== null\) reload = setTimeout\(refresh, wait\);/);
   assert.match(page, /clearTimeout\(reload\);/);
 });
 
-// review-1557-r1 B1: a reload that fails (a node restarting, serve.py's 502)
-// must ask again, or the guide stops turning until the viewer reloads the page.
-test('a refresh that fails asks again in RETRY_MS', () => {
+// review-1557-r1 B1, #1628: a reload that fails (a node restarting, serve.py's
+// 502, a list answering 404 or 502, render throwing) must ask again, or the
+// guide stops turning until the viewer reloads the page. This runs the page's
+// own loadProgrammes and refresh against stubs and reads the delay each arms.
+async function runRefresh(answer, render) {
   const page = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
-  const refresh = page.match(/async function refresh\(\) \{[\s\S]*?\n\}/)[0];
-  assert.match(refresh, /\} catch \(e\) \{[\s\S]*?status\(e\.message\);\n\s*reload = setTimeout\(refresh, RETRY_MS\);/);
+  const src = page.match(/async function loadProgrammes[\s\S]*?\n\}\n[\s\S]*?async function refresh\(\) \{[\s\S]*?\n\}/)[0];
+  const armed = [];
+  const env = {
+    fetch: async (url) => answer(url), RETRY_MS, render, status() {},
+    due: (c, l, n) => dueIn(Object.values(l).flat(), n),
+    setTimeout: (f, ms) => { armed.push(ms); }, clearTimeout() {},
+  };
+  const run = new Function(...Object.keys(env), `let channels, lists, reload; ${src}
+    return refresh().then(() => lists);`);
+  return { lists: await run(...Object.values(env)), armed };
+}
+const json = (body) => ({ ok: true, json: async () => body });
+
+test('a list that answers 502 asks again in RETRY_MS, then lists the programme after a 200', async () => {
+  let up = false;
+  const answer = (url) => (url === '/api/streams' ? json({ channels: [{ id: 'svt1' }] })
+    : up ? json(guide) : { ok: false, status: 502 });
+  const down = await runRefresh(answer, () => {});
+  assert.deepEqual(down.armed, [RETRY_MS]);
+  assert.equal(down.lists, undefined, 'the last render stays');
+  up = true;
+  const back = await runRefresh(answer, () => {});
+  assert.deepEqual(back.lists, { svt1: guide });
+  assert.equal(back.armed.length, 1);
+});
+
+test('a refresh whose render throws still arms the next', async () => {
+  const answer = () => json({ channels: [] });
+  const t = await runRefresh(answer, () => { throw new Error('boom'); });
+  assert.deepEqual(t.armed, [RETRY_MS]);
 });
 
 // The node writes a programme's row at the first segment it completes after the

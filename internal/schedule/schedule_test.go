@@ -1,14 +1,17 @@
 package schedule
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -243,22 +246,36 @@ func TestATableHandsEveryReaderOneSchedulePerSource(t *testing.T) {
 	}
 }
 
-// A reader's Lookup answers the instance the channel's stage installed while
-// their sources agree, and never installs one of its own: a scrape that took
-// the configuration before a reapply changed the channel's schedule cannot
-// displace the instance the restarted channel's poll loop reads into, which
-// would leave every later reader on one nobody polls (#1402 review, N3).
+// A reader's Lookup answers the instance the channel's stage installed, with
+// its own source or any other, and never installs one of its own: a
+// scrape that took the configuration before a reapply changed the channel's
+// schedule cannot displace the instance the restarted channel's poll loop reads
+// into, which would leave every later reader on one nobody polls (#1402 review,
+// N3). For a channel the table holds nothing for it answers a new schedule, and
+// keeps it no more than before (#1637 criterion 2).
 func TestALookupNeverDisplacesTheChannelsSchedule(t *testing.T) {
 	schedules := NewSchedules(nil)
 	running := schedules.For("svt1", xmltvSchedule("/new.xml"))
 	if schedules.Lookup("svt1", xmltvSchedule("/new.xml")) != running {
 		t.Error("a lookup with the channel's own source did not answer the installed schedule")
 	}
-	if schedules.Lookup("svt1", xmltvSchedule("/old.xml")) == running {
-		t.Error("a lookup with a replaced source answered the schedule built from the new one")
+	if schedules.Lookup("svt1", xmltvSchedule("/old.xml")) != running {
+		t.Error("a lookup with another source did not answer the installed schedule")
 	}
 	if schedules.For("svt1", xmltvSchedule("/new.xml")) != running {
 		t.Error("a lookup with a replaced source displaced the channel's schedule")
+	}
+	unheld := schedules.Lookup("svt2", xmltvSchedule("/new.xml"))
+	if _, read := unheld.Observed(utc("2026-10-22T14:20:00Z")); read || unheld.xmltv == nil {
+		t.Error("a lookup for a channel holding nothing did not answer a new, unread XMLTV schedule")
+	}
+	if schedules.For("svt2", xmltvSchedule("/new.xml")) == unheld {
+		t.Error("a lookup for a channel holding nothing installed the schedule it answered")
+	}
+	// A move to the hourly default, too, answers the installed schedule until
+	// the stage installs the new source.
+	if schedules.Lookup("svt1", nil) != running {
+		t.Error("a lookup with no source did not answer the installed schedule")
 	}
 	at := utc("2026-10-22T14:20:00Z")
 	if now, _ := schedules.Lookup("hourly", nil).NowNext(at); now == nil || now.Title != "hourly 14:00" {
@@ -410,5 +427,75 @@ func TestObservedIsNeverAfterTheInstantAsked(t *testing.T) {
 	earlier := later.Add(-3 * time.Millisecond)
 	if observed, read := s.Observed(earlier); !read || !observed.Equal(earlier) {
 		t.Errorf("asked at %v after a read at %v: observed %v (%t), want %v", earlier, later, observed, read, earlier)
+	}
+}
+
+// A live edit of a channel's schedule source, here only its refresh, keeps the
+// readers on the schedule the channel's poll loop reads until the follower
+// swaps: Lookup with the edited source is observed and answers now/next through
+// the window up to the follower's tick, where it answered a never-read schedule
+// and /api/streams, the age series and the origin's next went blank for up to
+// PollInterval (#1637 criterion 1). After the swap the readers are on the new
+// source's schedule once its first read lands, which its loop takes at once.
+func TestALiveScheduleEditKeepsTheReadersOnTheHeldScheduleUntilTheSwap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "svt1.xml")
+	writeXMLTV(t, path, utc("2026-10-22T13:00:00Z"), scheduleA)
+	before := xmltvSchedule(path)
+	edited := xmltvSchedule(path)
+	edited.XMLTV.Refresh = config.Duration(2 * time.Minute)
+
+	schedules := NewSchedules(nil)
+	followed := schedules.Follow("svt1", before)
+	held := followed.current.Load()
+	reads := make(chan struct{}, 1)
+	held.readFile = func(name string) ([]byte, error) {
+		reads <- struct{}{}
+		return os.ReadFile(name)
+	}
+	var declared atomic.Pointer[config.Schedule]
+	declared.Store(before)
+	live := func(api.ChannelID) (*config.Schedule, bool) { return declared.Load(), true }
+
+	clock := timing.NewScriptedClock(utc("2026-10-22T14:00:10Z"))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		followed.Run(ctx, clock, live)
+	}()
+	defer func() { cancel(); <-done }()
+	<-reads
+	held.mu.Lock()
+	held.mu.Unlock() //nolint:staticcheck // an empty critical section: waiting for the first poll to publish
+
+	answers := func(when string, at time.Time) {
+		t.Helper()
+		plan := schedules.Lookup("svt1", edited)
+		if observed, read := plan.Observed(at); !read || !observed.Equal(utc("2026-10-22T14:00:10Z")) {
+			t.Errorf("%s: observed %v (%t), want the first read at 14:00:10Z", when, observed, read)
+		}
+		if now, _ := plan.NowNext(at); now == nil || now.Title != "A" {
+			t.Errorf("%s: now %v, want A", when, now)
+		}
+	}
+	declared.Store(edited)
+	answers("at the edit", clock.Now())
+	answers("a second before the follower's tick", clock.Advance(PollInterval-time.Second))
+
+	clock.Advance(time.Second)
+	if !clock.SettleTicks(10 * time.Second) {
+		t.Fatal("the follower did not take its tick in 10s")
+	}
+	swapped := followed.current.Load()
+	if swapped == held || schedules.Lookup("svt1", edited) != swapped {
+		t.Fatal("the follower did not install the edited source at its tick")
+	}
+	// The new schedule's loop reads at once; its next tick proves that read done.
+	clock.Advance(PollInterval)
+	if !clock.SettleTicks(10 * time.Second) {
+		t.Fatal("the new schedule's loop did not take its tick in 10s")
+	}
+	if now, _ := schedules.Lookup("svt1", edited).NowNext(clock.Now()); now == nil || now.Title != "A" {
+		t.Errorf("after the swap's first read: now %v, want A", now)
 	}
 }

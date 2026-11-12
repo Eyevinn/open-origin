@@ -9,9 +9,60 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
-// Concern: #1700's second shape, which law 4 found at 100,000 shapes: on a
-// millisecond clock, misplaced read the lattice by the track's stamped frame
-// step where the cut rule reads the grid's frame.
+// Concern: #1700's two shapes, which law 4 found at 100,000 shapes, both on a
+// millisecond clock with the reference stepped: the band's hold running out
+// before the reference's unit of the same instant could move the map, and
+// misplaced reading the lattice by the track's stamped frame step where the
+// cut rule reads the grid's frame.
+
+// ladderStep1700 is #1700's first shape: three legs stepped together by just
+// under a frame, mid-GOP, the siblings skewed a quarter frame late, on a
+// truncated millisecond clock at a GOP of d (timingshapes.Named carries it).
+func ladderStep1700() timingshapes.Feed {
+	return timingshapes.Feed{
+		Family: "ladder", Source: timingshapes.MPEGTS, Clock: 90, Rate: api.Rational{Num: 24, Den: 1}, Declared: true,
+		GOP: 48, Segment: 2 * time.Second, Frames: 480, Phase: 619 * time.Millisecond,
+		Legs: []timingshapes.Leg{
+			{ID: timingshapes.V1080, Stepped: true},
+			{ID: timingshapes.V720, Skew: 1030, Stepped: true},
+			{ID: timingshapes.V540, Skew: 1017, Stepped: true},
+		},
+		Audio: true, StepAt: 219, Step: 3723, StepAudio: true,
+	}
+}
+
+// TestASiblingAtTheHoldsLastInstantLosesTheSamePositionsInEveryArrivalOrder:
+// the reference's late step under a frame re-anchors on its next IDR, one GOP
+// of d after the IDR that showed it, the very instant the siblings' band holds
+// reach a segment. A sibling whose unit of that instant arrived before the
+// reference's ran its hold out on the old map and was refused until its next
+// keyframe, a position more than a sibling arriving after it lost, past law
+// 4's allowance (#1700).
+func TestASiblingAtTheHoldsLastInstantLosesTheSamePositionsInEveryArrivalOrder(t *testing.T) {
+	f := ladderStep1700()
+	var first []api.TrackID
+	var want map[api.TrackID][]int64
+	for _, order := range arrivalOrders([]api.TrackID{timingshapes.V1080, timingshapes.V720, timingshapes.V540}) {
+		f.Order = order
+		r := runOracle(t, f)
+		intervals := len(boundaryUnits(r.placed))
+		lost := r.positionsLost()
+		for track, positions := range lost {
+			if allowed := intervals * perInterval(r.feed, track); len(positions) > allowed {
+				t.Errorf("order %v: %s lost %v, law 4 allows %d (%s)", order, track, positions, allowed, verdict(r))
+			}
+		}
+		if want == nil {
+			first, want = order, lost
+			continue
+		}
+		for track, positions := range lost {
+			if !slices.Equal(positions, want[track]) {
+				t.Errorf("order %v: %s lost %v, in order %v %v", order, track, positions, first, want[track])
+			}
+		}
+	}
+}
 
 // earlyStep1700 is #1700's second shape: an early step of 1.2 frames from
 // inside a GOP, the IDR that confirms it jittered late by just under half a

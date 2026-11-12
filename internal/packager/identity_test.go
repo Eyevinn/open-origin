@@ -371,6 +371,10 @@ func lawNoOrphanedFrame(t *testing.T, f timingshapes.Feed, w *recordingWriter) [
 // chain restarts where an Interval opens: at a position holding a Boundary unit
 // or opening on another anchor than the one before it. A track the stage
 // refused units of is held to it like any other (user, 2026-10-28 on #1256).
+// A lost head's spliced slate is held exactly, across an Interval too: it ends
+// at the next position's tfdt whenever that tfdt lies within a frame past
+// d·(N+1), the next unit being in hand when push closes the slate (user,
+// 2026-11-10 on #1799).
 // Every chain break is a violation of its own.
 func lawTFDTChain(t *testing.T, f timingshapes.Feed, placed []timing.GridUnit, w *recordingWriter) []string {
 	t.Helper()
@@ -378,6 +382,7 @@ func lawTFDTChain(t *testing.T, f timingshapes.Feed, placed []timing.GridUnit, w
 	type opened struct {
 		anchor   timing.Anchor
 		boundary bool
+		lostHead bool
 	}
 	positions := map[api.TrackID]map[int64]*opened{}
 	for _, gu := range placed {
@@ -386,10 +391,13 @@ func lawTFDTChain(t *testing.T, f timingshapes.Feed, placed []timing.GridUnit, w
 		}
 		p := positions[gu.Unit.TrackID][gu.Segment]
 		if p == nil {
-			p = &opened{anchor: gu.Anchor}
+			p = &opened{anchor: gu.Anchor, lostHead: !gu.Unit.RandomAccess}
 			positions[gu.Unit.TrackID][gu.Segment] = p
 		}
 		p.boundary = p.boundary || gu.Boundary || gu.Anchor != p.anchor
+	}
+	if len(placed) == 0 {
+		return out
 	}
 	tracks := []api.TrackID{}
 	for _, leg := range f.Legs {
@@ -405,11 +413,16 @@ func lawTFDTChain(t *testing.T, f timingshapes.Feed, placed []timing.GridUnit, w
 		} else {
 			frame = int64(float64(timescale) * f.LegFrameTicks(track) / float64(f.Source))
 		}
+		trackGrid, err := placed[0].Grid.Track(timescale)
+		if err != nil {
+			t.Fatal(err)
+		}
 		short := map[int64]int64{}
-		rowed := map[int64]bool{}
+		rowed, spliced := map[int64]bool{}, map[int64]bool{}
 		for _, row := range w.concealedOn(track) {
 			short[row.Position] += timing.TicksIn(row.Shortfall, timescale)
 			rowed[row.Position] = true
+			spliced[row.Position] = row.Policy == api.ConcealSplice
 		}
 		var prevSeg, prevEnd, prevLast int64
 		have := false
@@ -426,16 +439,21 @@ func lawTFDTChain(t *testing.T, f timingshapes.Feed, placed []timing.GridUnit, w
 			p := positions[track][seg]
 			chained := have && seg == prevSeg+1 && p != nil && !p.boundary &&
 				positions[track][prevSeg] != nil && positions[track][prevSeg].anchor == p.anchor
-			if chained {
-				gap := tfdt - prevEnd
-				// A frame is the cadence, or the step straddling the boundary
-				// where it was longer, up to two (#1259's choice 4).
-				slack := max(frame, min(max(last, prevLast), 2*frame))
-				if !rowed[prevSeg] && !rowed[seg] && gap != 0 ||
-					gap < -slack || gap > short[prevSeg]+short[seg]+slack {
-					out = append(out, fmt.Sprintf("%s position %d's tfdt %d is %d ticks off position %d's end %d (rows record %d)",
-						track, seg, tfdt, gap, prevSeg, prevEnd, short[prevSeg]+short[seg]))
-				}
+			gap := tfdt - prevEnd
+			// A frame is the cadence, or the step straddling the boundary
+			// where it was longer, up to two (#1259's choice 4).
+			slack := max(frame, min(max(last, prevLast), 2*frame))
+			boundary := trackGrid.PresentationStart(seg)
+			slate := have && seg == prevSeg+1 && spliced[prevSeg] && positions[track][prevSeg] != nil &&
+				positions[track][prevSeg].lostHead
+			switch {
+			case chained && (!rowed[prevSeg] && !rowed[seg] && gap != 0 ||
+				gap < -slack || gap > short[prevSeg]+short[seg]+slack):
+				out = append(out, fmt.Sprintf("%s position %d's tfdt %d is %d ticks off position %d's end %d (rows record %d)",
+					track, seg, tfdt, gap, prevSeg, prevEnd, short[prevSeg]+short[seg]))
+			case slate && gap != 0 && tfdt >= boundary && tfdt < boundary+frame:
+				out = append(out, fmt.Sprintf("%s position %d's slate ends at %d, %d ticks off position %d's tfdt %d",
+					track, prevSeg, prevEnd, gap, seg, tfdt))
 			}
 			prevSeg, prevEnd, prevLast, have = seg, end, last, true
 		}

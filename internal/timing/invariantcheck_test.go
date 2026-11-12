@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -82,10 +83,11 @@ func TestABrokenInvariantCountsOncePerUnitAndWarnsOncePerInterval(t *testing.T) 
 	out := make(chan GridUnit, 4*len(units)+16)
 	checks, intervals := 0, 0
 	var on Anchor
+	var gen int
 	saw := func() {
 		checks++
-		if checks == 1 || s.anchor != on {
-			on = s.anchor
+		if checks == 1 || s.anchor != on || s.breaks != gen {
+			on, gen = s.anchor, s.breaks
 			intervals++
 		}
 		for len(out) > 0 {
@@ -130,6 +132,13 @@ func TestTheProductionCheckCountsWhatTheRunnerJudges(t *testing.T) {
 	t.Logf("ORACLE_SEED=%d ORACLE_SHAPES=%d", seed, shapes)
 	feeds := timingshapes.Named()
 	for i, vector := range oracleVectors {
+		// A vector whose laws draw from none of Families (law 1c's follower
+		// vector) would only add more plain draws of vector 0's kind here.
+		if !slices.ContainsFunc(vector.laws, func(l oracleLaw) bool {
+			return slices.ContainsFunc(l.families, func(f string) bool { return slices.Contains(timingshapes.Families, f) })
+		}) {
+			continue
+		}
 		r := rand.New(rand.NewSource(seed + int64(i)))
 		for range shapes {
 			feeds = append(feeds, vector.fuzz(r, timingshapes.Families[r.Intn(len(timingshapes.Families))]))
@@ -274,5 +283,38 @@ func TestAPacerTailAStreamsEndDiscardsBreaksNoInvariant(t *testing.T) {
 	o.Report = nil
 	for id, v := range invariantsOf(o, units) {
 		t.Errorf("the runner finds %s broken: %s", id, v)
+	}
+}
+
+// TestAValueEqualReAnchorWarnsAgain holds the reset to the break generation, not
+// the anchor's value alone (#1836): an encoder replaying the same IDR re-anchors
+// to an equal value (s.breaks moves, s.anchor does not), and the invariant it
+// breaks again is logged once more, once per generation and not per unit.
+func TestAValueEqualReAnchorWarnsAgain(t *testing.T) {
+	var f timingshapes.Feed
+	for _, g := range timingshapes.Named() {
+		f = g
+		break
+	}
+	o := oracleOptions(t, f)
+	o.TimingInvariants = true
+	var logged bytes.Buffer
+	o.Logger = slog.New(slog.NewTextHandler(&logged, nil))
+	s, err := newStage(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.invariants.judge = func(watch) []string { return []string{"B5: forced"} }
+	warns := func() int { return strings.Count(logged.String(), "level=WARN") }
+	s.checkInvariants()
+	s.checkInvariants()
+	if got := warns(); got != 1 {
+		t.Fatalf("%d WARNs within one anchor generation, want 1", got)
+	}
+	s.breaks++
+	s.checkInvariants()
+	s.checkInvariants()
+	if got := warns(); got != 2 {
+		t.Fatalf("%d WARNs after a value-equal re-anchor, want 2:\n%s", got, logged.String())
 	}
 }

@@ -1,6 +1,6 @@
 # Discontinuity detection & classification: conceal / re-anchor / reconfigure
 
-**Status:** accepted — feeds ADR-0004; refines DEMUX-10, TIME-3/5/8, GEN-8 — amended by #959 (2026-10-12): a source clock's drift is not corrected, and TIME-5's re-anchor clause is refused — corrected by #1031 (2026-10-14): a fast clock is re-anchored at the lead cap, not stopped — noted by #1065 (2026-10-16): the debounce and the skip at the lead cap are accepted departures, and the costs of the timing epic (#1060) — corrected by the #1060 coverage audit (2026-10-16): the two-boundary cost of a corrupted SPS, the PMT's part in classification, and followers' adoption of the policy — corrected by #1156 (2026-10-19): a hidden step can cost more than one segment — noted by #1260 (2026-10-28): the input contract's thresholds and their sources — corrected by #1486 (2026-10-29): the lip-sync row's source
+**Status:** accepted — feeds ADR-0004; refines DEMUX-10, TIME-3/5/8, GEN-8 — amended by #959 (2026-10-12): a source clock's drift is not corrected, and TIME-5's re-anchor clause is refused — corrected by #1031 (2026-10-14): a fast clock is re-anchored at the lead cap, not stopped — noted by #1065 (2026-10-16): the debounce and the skip at the lead cap are accepted departures, and the costs of the timing epic (#1060) — corrected by the #1060 coverage audit (2026-10-16): the two-boundary cost of a corrupted SPS, the PMT's part in classification, and followers' adoption of the policy — corrected by #1156 (2026-10-19): a hidden step can cost more than one segment — noted by #1260 (2026-10-28): the input contract's thresholds and their sources — corrected by #1486 (2026-10-29): the lip-sync row's source — corrected by #1416 (2026-11-11): the reference wait's count
 
 > **Note, 2026-10-02.** This ADR is appended to, not rewritten. Its "drift is absorbed (drop/pad,
 > TIME-5)" under *Frame-rate specifics* names a mechanism the tree no longer has; the addendum at the
@@ -399,3 +399,17 @@ the lip-sync bound. What holds max(20 ms, half a frame) is law 5 of the timing o
 `lipSyncHolds`, `internal/timing/oracle_test.go`), over the packager's `normOf`
 (`internal/packager/fragment.go:1529`), which moves a position's presentation by up to half a frame.
 The row's value and its sources stand. Lines are at `8e2059b0`.
+
+## Correction (2026-11-11, #1416): the reference wait's count
+
+Appended, nothing above is rewritten. The #1260 addendum's row "Waiting for the reference video" gives
+one segment or 256 held units, whichever ends first. The 256, half of `DefaultMaxHeld`, was a value no
+source decided; it is now derived from `maxRateSteps`, `MaxHeld` and the feed's interleave (user,
+2026-11-10 on #1416). The count ends the wait at the first held unit that leaves no more room under
+`MaxHeld` than an anchor latched there needs to name its rate: `maxRateSteps` frames of the first IDR's
+track, at the units the feed holds a frame, until that track names its rate, and the steps it took
+after. Before it names, the count ends nothing until that track's third frame, since an exact clock
+names its rate in two agreeing steps (#1853). At `DefaultMaxHeld` and 25 fps, once the rate is named,
+that is about 5.2 s for two legs and one AAC track and 4.1 s for three. The one-segment bound by
+arrival and the fallback to the first IDR stand. Lines are at `7d39b3ed`: `chooseAnchor` and
+`waitEnd`, `internal/timing/stage.go:1346-1410`.

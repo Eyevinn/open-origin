@@ -771,10 +771,6 @@ func TestAWedgedSourceIsEndedByWhicheverClockIsShortest(t *testing.T) {
 			r := startMatrix(t, scenarioSpec{Transport: arm.transport, Framing: arm.framing, LossTimeout: "10s",
 				ReadTimeout: arm.readTimeout, SourceIdleTimeout: arm.idle,
 				Passphrase: arm.transport == "srt"}, sender)
-			if !r.reported() {
-				r.expectsFillerReturnDiscards(anyAmount, "on UDP the wedge is ended by the silence clause after the fill has begun, and the "+
-					"source's last media lands in a filled position: 2 to 3 units in the run that first counted it")
-			}
 			// Permissions rather than predictions: the freeze stops the source
 			// mid-stream and the session ends with whatever the demuxer had of
 			// the last PES packet.
@@ -918,7 +914,7 @@ func TestAWedgedSourceIsEndedByWhicheverClockIsShortest(t *testing.T) {
 			case "cmaf-ingest-no-idle-bound":
 				theWholeRequestDeadlineIsNotAnIdleBound(t, r, fill)
 			}
-			resumeProcess(t, r.feed)
+			killFrozenProcess(t, r.feed)
 			dir := r.persistReport("matrix-wedged-"+arm.name, map[string]any{
 				"transport": arm.transport, "arm": arm.name, "filled": fill.String(),
 				"expectedClock": arm.endedBy.String(), "reported": reported,

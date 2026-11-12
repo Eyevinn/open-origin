@@ -245,18 +245,23 @@ func (t *Schedules) For(channel api.ChannelID, source *config.Schedule) *Schedul
 	defer t.mu.Unlock()
 	built := New(channel, source)
 	built.log = t.log
-	if held, ok := t.heldAs(built); ok {
+	if held, ok := t.held[channel]; ok && sameSource(held.xmltv, built.xmltv) {
 		return held
 	}
 	t.held[channel] = built
 	return built
 }
 
-// Lookup is For for a reader: the schedule the table holds for channel when it
-// was built from source, and otherwise a new one it does not keep, which for an
-// XMLTV file has never been read. Only the channel's stage installs a schedule,
-// so a reader asking with a ChannelConfig a reapply has since replaced cannot
-// displace the instance the channel's poll loop reads into (#1402).
+// Lookup is For for a reader, which never installs: only the channel's stage
+// does, so a reader asking with a ChannelConfig a reapply has since replaced
+// cannot displace the instance the channel's poll loop reads into (#1402).
+// It is the schedule the table holds for channel, whatever source that was
+// built from, and a new one, for an XMLTV file never read, only for a channel
+// the table holds nothing for. The trade (decision, user, 2026-11-09, #1637):
+// until the channel's stage installs an edited source, a reader sees the
+// schedule the channel's poll loop still reads, the one the Programme producer
+// answers from, rather than one nobody has read, which has no now/next and no
+// observed instant; a move to the hourly default included.
 func (t *Schedules) Lookup(channel api.ChannelID, source *config.Schedule) *Schedule {
 	built := New(channel, source)
 	if t == nil {
@@ -264,17 +269,10 @@ func (t *Schedules) Lookup(channel api.ChannelID, source *config.Schedule) *Sche
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if held, ok := t.heldAs(built); ok {
+	if held, ok := t.held[channel]; ok {
 		return held
 	}
 	return built
-}
-
-// heldAs is the schedule t holds for built's channel, when it was built from
-// built's source. The caller holds t.mu.
-func (t *Schedules) heldAs(built *Schedule) (*Schedule, bool) {
-	held, ok := t.held[built.channel]
-	return held, ok && sameSource(held.xmltv, built.xmltv)
 }
 
 // Forget drops a channel's entry, for a channel a reapply removed.

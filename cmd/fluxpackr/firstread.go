@@ -176,6 +176,18 @@ func layer(writes map[api.ChannelID]time.Duration) config.Source {
 // load is config.Load with every kept read applied. What the generation still
 // waits for is staged, for applied to commit once the node runs it.
 func (f *firstReads) load(sources ...config.Source) (*config.Config, error) {
+	return f.resolve(true, sources...)
+}
+
+// check is load for the dry run (#1635): the kept reads applied, and nothing
+// staged, since the dry run's candidate is never applied, and a stage of its own
+// would replace a transaction's between its load and its commit.
+func (f *firstReads) check(sources ...config.Source) (*config.Config, error) {
+	return f.resolve(false, sources...)
+}
+
+// resolve is load, staging what it found only when stage says so.
+func (f *firstReads) resolve(stage bool, sources ...config.Source) (*config.Config, error) {
 	held := make([]config.Source, len(sources))
 	for i, source := range sources {
 		held[i] = source.Held()
@@ -214,6 +226,9 @@ func (f *firstReads) load(sources ...config.Source) (*config.Config, error) {
 		cfg.Channels[id] = selected(cfg.Channels[id], fact.read)
 	}
 
+	if !stage {
+		return cfg, nil
+	}
 	wanted := map[api.ChannelID]pending{}
 	for id, ch := range waiting {
 		wanted[id] = pending{key: pulledKey(ch), ch: ch}

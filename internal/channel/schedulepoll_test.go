@@ -116,11 +116,13 @@ channels: b: {
 		}
 		return ""
 	}
-	// held reports whether the table still holds source's schedule, which only
-	// the channel's stage installs.
-	held := func(source *config.Schedule) bool {
-		_, read := schedules.Lookup("b", source).Observed(clock.Now())
-		return read
+	// held reports whether the table still holds the schedule that has title on
+	// air, which only the channel's stage installs. A lookup answers whatever
+	// schedule the table holds for the channel (#1637), so the one held is told
+	// by what it has on air.
+	held := func(title string) bool {
+		now, _ := schedules.Lookup("b", nil).NowNext(clock.Now())
+		return now != nil && now.Title == title
 	}
 	// poll is one PollInterval, over once the follower has come round its loop
 	// again: by then it has asked for the live source and, if it moved, installed
@@ -143,7 +145,7 @@ channels: b: {
 
 	live.Store(second)
 	poll()
-	if held(first) {
+	if held("First") {
 		t.Error("the table still holds the first file's schedule one poll after the edit")
 	}
 	if title := onAir(second); title != "Second" {
@@ -153,7 +155,7 @@ channels: b: {
 
 	live.Store(nil)
 	poll()
-	if held(second) {
+	if held("Second") {
 		t.Fatal("one poll after the schedule was removed the table still holds the second file's")
 	}
 	assertNoGoroutineGrowth(t, running)

@@ -543,10 +543,15 @@ tsfeed-check:
 fieldtrial-check:
 	python3 -m unittest discover -s hack/fieldtrial -p 'test_*.py'
 
-## viewer-check: hack/viewer's proxy (#1504), stdlib only. Its page logic,
-## viewer.test.mjs, needs Node and runs in player-driver-check.
+## viewer-check: hack/viewer's proxy (#1504), stdlib only, and its page logic,
+## viewer.test.mjs, under Node with no npm (#1813); player-driver-check runs it too.
 viewer-check:
+	@command -v node >/dev/null || { echo "make viewer-check needs Node 18 or later (node --test)"; exit 1; }
+	@test -n "$(VIEWER_TESTS)" || { echo "make viewer-check found no hack/viewer/*.test.mjs; a bare node --test would test the whole tree"; exit 1; }
+	node --test $(VIEWER_TESTS)
 	python3 -m unittest discover -s hack/viewer -p 'test_*.py'
+
+VIEWER_TESTS = $(wildcard hack/viewer/*.test.mjs)
 
 ## alerts-test: evaluate deploy/alerts.yaml against the cases in
 ## deploy/alerts_test.yaml with promtool (#394). internal/monitor/alerts_test.go

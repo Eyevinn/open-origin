@@ -412,6 +412,9 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		// The reload's load too, so a transaction's generation carries the
 		// hls-pull first reads a SIGHUP's would (#1248).
 		Load: reads.load,
+		// The dry run's: the same reads applied, nothing staged, so a dry run
+		// between a transaction's load and its commit voids nothing (#1635).
+		DryRunLoad: reads.check,
 		// Judged as reconcileGeneration judges it, and held with the generation
 		// it judged (#775).
 		WindowFit: windowFit(cfg.Node),

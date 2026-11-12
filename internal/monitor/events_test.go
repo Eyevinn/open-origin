@@ -274,6 +274,65 @@ func TestTheEventsRouteAnswersTheSpanItIsAskedFor(t *testing.T) {
 	}
 }
 
+// TestTheEventsRouteBoundsAConcealingChannelsAnswer (#1636): a channel that
+// concealed every 2 s position of one track for 12 h holds 21,600
+// segment.concealed rows besides the window's. The timeline's call excludes
+// concealed and answers none of them; the list's call, limit=40, answers the
+// newest 40 and says it was truncated. With neither, every row is answered and
+// truncated is not written, as before.
+func TestTheEventsRouteBoundsAConcealingChannelsAnswer(t *testing.T) {
+	handler, deps, events := eventsFixture(t, "")
+	now := deps.Clock.Now()
+	const positions = 21600
+	concealed := make([]api.TimelineEvent, 0, positions)
+	for i := range positions {
+		concealed = append(concealed, api.SegmentConcealed{ConfigID: 1, Track: "a-en", Position: int64(i),
+			Policy: api.ConcealShort, Shortfall: 40 * time.Millisecond,
+			Concealed: now.Add(-historyWindow + time.Second + time.Duration(i)*2*time.Second)})
+	}
+	appendEvents(t, events, "ch-a", concealed...)
+	appendEvents(t, events, "ch-a", windowEvents(now)...)
+	// The window's 15 rows less the row at now and the missing span's copy.
+	const window = 13
+	span := "?from=" + url.QueryEscape(now.Add(-historyWindow).Format(time.RFC3339))
+
+	for _, ask := range []struct {
+		query     string
+		rows      int
+		truncated bool
+		concealed bool
+	}{
+		{"", positions + window, false, true},
+		{"&exclude=concealed", window, false, false},
+		{"&limit=40", 40, true, true},
+		{"&exclude=concealed&limit=40", window, false, false},
+		// A repeated exclude is read whole, not its first value only.
+		{"&exclude=state&exclude=concealed", window - 3, false, false},
+	} {
+		response := do(t, handler, http.MethodGet, "/api/channels/ch-a/events"+span+ask.query, nil)
+		var body eventsResponse
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || response.Code != http.StatusOK {
+			t.Fatalf("%q = %d, decoding: %v\n%s", ask.query, response.Code, err, response.Body)
+		}
+		if len(body.Events) != ask.rows || body.Truncated != ask.truncated {
+			t.Errorf("%q answered %d rows, truncated %v; want %d, truncated %v",
+				ask.query, len(body.Events), body.Truncated, ask.rows, ask.truncated)
+		}
+		if got := slices.ContainsFunc(body.Events, func(r eventRecord) bool { return r.Kind == string(api.KindConcealed) }); got != ask.concealed {
+			t.Errorf("%q answered a concealed row: %v, want %v", ask.query, got, ask.concealed)
+		}
+		if !ask.truncated && strings.Contains(response.Body.String(), `"truncated"`) {
+			t.Errorf("%q writes truncated with nothing left out", ask.query)
+		}
+		if ask.truncated {
+			// The newest kept: the last position concealed, a second before now.
+			if newest := body.Events[len(body.Events)-1]; newest.At != at(now, -1).Format(time.RFC3339Nano) {
+				t.Errorf("%q keeps %s %s as its newest, want the concealment at -1s", ask.query, newest.At, newest.Type)
+			}
+		}
+	}
+}
+
 // TestTheEventsRoutesDefaultSpanIsTheChannelsWindow: a channel whose window
 // is two minutes gets two minutes, so Rapport's row is in, and nothing the
 // schedule holds was on air at from.
@@ -315,10 +374,12 @@ func TestTheStateInForceIsTheContentStateWhenNoChangeIsInTheLookBack(t *testing.
 }
 
 // TestTheEventsRouteRefusesWhatItCannotAnswer: 404 names the channel or the
-// missing timeline, and 400 names what is wrong with the span or the limit, a
-// span longer than the 12 h bound (lead decision, #1509) among them, where
-// exactly 12 h is answered. Any positive limit is answered: above the list's 40
-// it is still smaller than asking for none (#1534 review).
+// missing timeline, and 400 names what is wrong with the span, the limit or the
+// kinds excluded, a span longer than the 12 h bound (lead decision, #1509)
+// among them, where exactly 12 h is answered. Any positive limit is answered:
+// above the list's 40 it is still smaller than asking for none (#1534 review).
+// A name that is not a kind is refused naming the kinds, as a long span is
+// (#1636).
 func TestTheEventsRouteRefusesWhatItCannotAnswer(t *testing.T) {
 	handler, now := eventsHandler(t, "")
 	stamp := func(d time.Duration) string { return url.QueryEscape(now.Add(d).Format(time.RFC3339)) }
@@ -343,6 +404,19 @@ func TestTheEventsRouteRefusesWhatItCannotAnswer(t *testing.T) {
 		{"/api/channels/ch-a/events?from=" + stamp(0) + "&to=" + stamp(-time.Second), http.StatusBadRequest, "from must be before to"},
 		{"/api/channels/ch-a/events?from=" + stamp(-12*time.Hour-time.Second), http.StatusBadRequest, "longer than the 12h0m0s bound"},
 		{"/api/channels/ch-a/events?from=" + stamp(-12*time.Hour), http.StatusOK, `"channel": "ch-a"`},
+		{"/api/channels/ch-a/events?limit=0", http.StatusBadRequest, "limit is not a positive count: 0"},
+		{"/api/channels/ch-a/events?limit=many", http.StatusBadRequest, "limit is not a positive count: many"},
+		{"/api/channels/ch-a/events?limit=41", http.StatusOK, `"channel": "ch-a"`},
+		// A type name is not a kind name (pkg/api KindOf); the refusal lists the kinds.
+		{"/api/channels/ch-a/events?exclude=segment.concealed", http.StatusBadRequest,
+			`exclude names no event kind: "segment.concealed"; the kinds are configuration, interval, filler, programme, state, missing, concealed, pdt`},
+		{"/api/channels/ch-a/events?exclude=concealed,", http.StatusBadRequest, `exclude names no event kind: ""`},
+		{"/api/channels/ch-a/events?exclude=concealed,missing", http.StatusOK, `"channel": "ch-a"`},
+		// A repeated parameter drops no value: limit is refused, exclude's
+		// values are read together (#1636 review).
+		{"/api/channels/ch-a/events?limit=40&limit=41", http.StatusBadRequest, "limit is given more than once"},
+		{"/api/channels/ch-a/events?exclude=state&exclude=segment.concealed", http.StatusBadRequest,
+			`exclude names no event kind: "segment.concealed"`},
 	} {
 		response := do(t, handler, http.MethodGet, refusal.target, nil)
 		if response.Code != refusal.code || !strings.Contains(response.Body.String(), refusal.says) {

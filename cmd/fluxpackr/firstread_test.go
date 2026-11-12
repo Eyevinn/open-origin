@@ -216,6 +216,48 @@ func TestAReadIsReappliedFromTheChainTheNodeRunsNotFromTheDisk(t *testing.T) {
 	}
 }
 
+// TestTheDryRunsLoadAppliesAHeldRead is M1 of #1635 at the load the dry run is
+// given (check): a candidate config.Load accepts with d unresolved is refused
+// on the 3.2 s a kept read writes, in the transaction's sentence.
+func TestTheDryRunsLoadAppliesAHeldRead(t *testing.T) {
+	origin, _ := firstReadOrigin(t, 4, "3.200")
+	reads := newFirstReads()
+	loadApplied(t, reads, pulledChannel(origin.URL, "hls-program-date-time", 0, ""))
+	awaitReapply(t, startReads(t, reads, nil), 10*time.Second)
+
+	candidate := pulledChannel(origin.URL, "hls-program-date-time", 0, `presentationDelay: "2s"`)
+	if _, err := config.Load(candidate); err != nil {
+		t.Fatalf("with no read applied the candidate is refused already, so this proves nothing: %v", err)
+	}
+	if _, err := reads.check(candidate); err == nil || !strings.Contains(err.Error(), "6.4s, twice segmentDuration") {
+		t.Errorf("the dry run's load = %v; want presentationDelay refused against the held 3.2s", err)
+	}
+}
+
+// TestADryRunDuringATransactionVoidsNotItsCommit is the premise #1635's dispatch
+// corrected: the dry run takes no lock a transaction holds, so one that lands
+// between a transaction's load and the commit of its generation (applied) must
+// not replace what that load staged, or the generation the node then runs
+// starts no read for the channel it holds out.
+func TestADryRunDuringATransactionVoidsNotItsCommit(t *testing.T) {
+	origin, _ := firstReadOrigin(t, 4, "3.200")
+	reads := newFirstReads()
+	loadApplied(t, reads, config.FromBytes("config.cue", []byte("channels: {}\n")))
+
+	next, err := reads.load(pulledChannel(origin.URL, "hls-program-date-time", 0, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reads.check(config.FromBytes("config.cue", []byte("channels: {}\n"))); err != nil {
+		t.Fatal(err)
+	}
+	reads.applied(next)
+	if !reads.waiting("news", pulledKey(next.Channels["news"])) {
+		t.Error("a dry run between a transaction's load and its commit left the applied generation's " +
+			"channel with no read")
+	}
+}
+
 // TestAnArrivalTimeChannelOnAnOffGridOriginStarts is B6 of #1284's review: an
 // arrival-time channel, d left at the schema's 2 s, on an origin of 3.2 s
 // segments (SVT's shape) is resolved and re-applied, since d is its own there.

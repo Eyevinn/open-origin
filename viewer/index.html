@@ -584,7 +584,7 @@ $('track').onpointerup = (e) => {
 // loadProgrammes reads one channel's list.
 async function loadProgrammes(id) {
   const r = await fetch(`/channels/${id}/programmes`, { cache: 'no-store' });
-  if (!r.ok) { status(`programmes ${id}: ${r.status}`); return []; }
+  if (!r.ok) throw new Error(`programmes ${id}: ${r.status}`);
   return r.json();
 }
 
@@ -594,22 +594,21 @@ async function loadProgrammes(id) {
 // armed once the last has settled, so no two are ever in flight.
 async function refresh() {
   clearTimeout(reload);
-  let got, rows;
+  let wait = RETRY_MS;
   try {
     const r = await fetch('/api/streams', { cache: 'no-store' });
     if (!r.ok) throw new Error(`/api/streams: ${r.status}`);
-    got = (await r.json()).channels || [];
-    rows = await Promise.all(got.map((c) => loadProgrammes(c.id)));
+    const got = (await r.json()).channels || [];
+    const rows = await Promise.all(got.map((c) => loadProgrammes(c.id)));
+    channels = got;
+    lists = Object.fromEntries(got.map((c, i) => [c.id, rows[i]]));
+    render();
+    wait = due(channels, lists, Date.now());
   } catch (e) {
-    // A node restarting or out of reach: ask again, so the guide keeps turning.
+    // A node restarting or out of reach, a list refused, or a render that threw:
+    // ask again, so the guide keeps turning (it stays at its last render meanwhile).
     status(e.message);
-    reload = setTimeout(refresh, RETRY_MS);
-    return;
   }
-  channels = got;
-  lists = Object.fromEntries(got.map((c, i) => [c.id, rows[i]]));
-  render();
-  const wait = due(channels, lists, Date.now());
   if (wait !== null) reload = setTimeout(refresh, wait);
 }
 

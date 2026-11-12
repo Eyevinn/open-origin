@@ -37,10 +37,12 @@ func outOfBandLine(track string) *regexp.Regexp {
 // changes: its start after hi's, plus how far into its position hi's
 // anchoring keyframe arrived, which a re-anchor on hi's own jitter keeps. The
 // bypass needs about 3 s of it (the lane's own streams replayed through the
-// stage), and a lo that late from its start is held from its first unit, its
-// parameter sets read as a run only the reference may act on, until hi next
-// moves the map, 8.5 s in or later, against the strict start's ten seconds:
-// lo started 4.2 s behind hi failed the channel in every outside arm (#1459).
+// stage). A lo that late from its start was held from its first unit, its
+// parameter sets read as a run only the reference may act on, against the
+// strict start's ten seconds: lo started 4.2 s behind hi failed the channel in
+// every outside arm. With nothing placed it now goes on hi's map at once
+// while it is less than the packager's grace behind or ahead of it (#1459,
+// #1794), which the arms started apart, below, hold.
 //
 // Outside the band: lo starts 10 ms late, inside the band, so its keyframes
 // open their positions and it is placed there (decision 1 of 2026-10-28 on
@@ -254,4 +256,161 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 			t.Error("the node warned that a leg left the band, 30 ms late: its keyframes still open their positions")
 		}
 	})
+
+	// Started apart (#1459, user 2026-11-10): lo, in phase 10 ms late, starts
+	// with its units arriving 3.5 s behind the instant they map to, past
+	// anomalous's margin (d + DriftTolerance, 3 s) and inside the packager's
+	// grace (two segments, 4 s, past which a position closes after its
+	// deadline). With nothing placed when its first unit arrives, it goes on
+	// hi's map from there: the strict start opens the channel, nothing of lo is
+	// refused, no WARN names it, and the teardown sweep holds the packager's
+	// edge at nothing dropped.
+	//
+	// Ahead the same (#1794, user 2026-11-10): lo started 2.5 s ahead, past
+	// DriftTolerance and inside the grace, is placed the same way. It waits in
+	// the pacer for its instants, and what waits there when hi re-anchors is
+	// re-placed on the new anchor, so the teardown sweep holds B4 at zero.
+	//
+	// Past the grace ahead (#1809, user 2026-11-10), lo started 4.5 s ahead is
+	// refused: held from its first unit and judged on the anchor in force, and,
+	// when hi re-anchors while lo holds a run, judged again on the new one
+	// (releaseFrom), as hold judges it. One WARN names lo and its media is
+	// counted on A26, hi loses nothing and stays on air, and the teardown sweep
+	// holds the invariants at zero. On a degraded start, since whether a strict
+	// one opens turns on hi re-anchoring before its ten seconds are out.
+	//
+	// hi's anchor snaps down onto the epoch's grid (ADR-0002), so hi's units
+	// arrive the snap after their instants; lo shares hi's timestamp origin and
+	// takes as long as hi did to send its first datagram. So lo starts a whole
+	// number of GOPs later and stamped as many GOPs on, which keeps its phase,
+	// at the instant that puts it where the arm wants it, read back off the
+	// channel's first Interval once it is on air.
+	for _, arm := range []struct {
+		name    string
+		late    time.Duration // how far behind its instants lo arrives; negative is ahead
+		refused bool          // past the packager's grace
+	}{
+		{"started 3.5 s behind its map", 3500 * time.Millisecond, false},
+		{"started 2.5 s ahead of its map", -2500 * time.Millisecond, false},
+		{"started 4.5 s ahead of its map", -4500 * time.Millisecond, true},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			body := twoLegLadderDocument
+			if arm.refused {
+				body = strings.Replace(body, `startPolicy: "strict"`, `startPolicy: "degraded"`, 1)
+			}
+			h := newHarnessFromBody(t, "twoencoders", []byte(body), feedChoice{coldStart: true})
+			h.expectsReanchors("twoencoders", 0, "judged jump on hi", anyAmount, jitterReanchors+": hi is sent with "+
+				"jitter 1, each re-anchor held to hi's keyframes below")
+			if arm.refused {
+				h.expectsWarning(outOfBandWarning, "lo starts 4.5 s ahead of its map, past the packager's grace, "+
+					"and is refused, across hi's re-anchors too (#1809, user 2026-11-10)")
+				h.expectsCounterToMove("fluxpackr_units_unanchorable_total",
+					"lo's media is refused on A26 ahead of its map past the packager's grace (#1809)")
+			}
+			began := time.Now()
+			h.startLadderSenders(ladderLeg{input: "hi", size: "640x360", audio: true, jitter: 1, seed: 1262})
+			h.WaitFor(15*time.Second, "the channel placing the hi leg's video", func() (bool, string, error) {
+				body, err := h.metrics()
+				if err != nil {
+					return false, err.Error(), nil
+				}
+				_, placed := ParseMetrics(body)[`fluxpackr_ingest_clock_skew_seconds{channel="twoencoders",track="v1080"}`]
+				return placed, string(body), nil
+			})
+			hi, _ := h.taps["hi"].returnedAt()
+			key := gop * frame
+			at := hi.Add(arm.late - hi.Sub(time.Unix(0, 0))%d + onset - hi.Sub(began))
+			gops := time.Duration(0)
+			if behind := time.Since(at); behind > 0 {
+				gops = (behind + key - 1) / key
+			}
+			time.Sleep(time.Until(at.Add(gops * key)))
+			offset := onset + gops*key
+			h.startLadderSenders(ladderLeg{input: "lo", size: "320x180", offset: offset, jitter: 1, seed: 1106})
+			degraded := func() (bool, string) {
+				produced := metric(h, "fluxpackr_segments_produced_total", "v1080")
+				body, _ := h.metrics()
+				on := strings.Contains(string(body), `fluxpackr_channel_state{channel="twoencoders",state="DEGRADED"} 1`)
+				return on, fmt.Sprintf("DEGRADED %t, v1080 produced %v", on, produced)
+			}
+			if arm.refused {
+				// On air serving hi first, so the rig's read-back below comes
+				// before the WARN it is for.
+				h.WaitFor(settle*d+15*time.Second, "the channel DEGRADED, serving hi", func() (bool, string, error) {
+					on, state := degraded()
+					return on, state, nil
+				})
+			} else {
+				waitForLiveChannel(t, h, "twoencoders", "v1080", "v540", "a-main")
+			}
+			if len(h.taps["lo"].videoPTS()) == 0 {
+				t.Fatal("the lo tap saw no video")
+			}
+			first := openedIntervals(t, h, "twoencoders")[0]
+			lo, _ := h.taps["lo"].returnedAt()
+			mapped := first.Anchor.At.Add(time.Duration(h.taps["lo"].videoPTS()[0]-first.Anchor.PTS*90000/first.Timescale) *
+				time.Millisecond / 90)
+			late := lo.Sub(mapped)
+			t.Logf("lo arrived %s behind its map, stamped %s on", late, offset)
+			switch {
+			case arm.refused && (late >= -2*d-d/8 || late <= -3*d):
+				t.Fatalf("the rig put lo %s behind its map, want more than an eighth of a segment past the "+
+					"packager's grace ahead: the arm did not reach what it holds", late)
+			case !arm.refused && (arm.late < 0 && (late >= -d/2 || late <= -2*d) || arm.late > 0 && (late <= d+d/2 || late >= 2*d)):
+				t.Fatalf("the rig put lo %s behind its map, want past the margin and inside the packager's grace: "+
+					"the arm did not reach what it holds", late)
+			}
+			if arm.refused {
+				h.WaitFor(settle*d+15*time.Second, "one WARN naming v540 and its media counted", func() (bool, string, error) {
+					refused := metric(h, "fluxpackr_units_unanchorable_total", "v540")
+					warned := outOfBandLine("v540").MatchString(processText(h.node))
+					return warned && refused > 0, fmt.Sprintf("v540 refused %v, warned %v", refused, warned), nil
+				})
+			}
+			h.WaitFor(settle*d+5*time.Second, fmt.Sprintf("%d segments of lo sent", settle), func() (bool, string, error) {
+				lo := len(h.taps["lo"].videoPTS())
+				return time.Duration(lo)*frame >= settle*d+d, fmt.Sprintf("lo %d frames", lo), nil
+			})
+			if arm.refused {
+				// What the arm holds is lo's run judged at hi's re-anchor
+				// (#1809): without one after lo started, every check below
+				// holds on the base too. lo holds a run from its first unit
+				// to the end, each refused at the evidence buffer's bound.
+				first, _ := h.taps["lo"].returnedAt()
+				h.WaitFor(settle*d+15*time.Second, "an Interval hi opened after lo's first datagram", func() (bool, string, error) {
+					intervals := openedIntervals(t, h, "twoencoders")
+					for _, interval := range intervals {
+						if interval.Logged.After(first) {
+							return true, "", nil
+						}
+					}
+					return false, fmt.Sprintf("the rig: %d Intervals, none after lo started at %s, so the arm "+
+						"did not reach what it holds", len(intervals), first.Format(time.RFC3339Nano)), nil
+				})
+				if on, state := degraded(); !on || metric(h, "fluxpackr_segments_produced_total", "v1080") < settle {
+					t.Errorf("the channel is not on air serving hi after the refusal (%s), want DEGRADED and %d "+
+						"segments of v1080", state, settle)
+				}
+				if n := strings.Count(processText(h.node), outOfBandWarning); n != 1 {
+					t.Errorf("the node wrote the WARN %d times, want once", n)
+				}
+				if got := metric(h, "fluxpackr_units_unanchorable_total", "v1080"); got != 0 {
+					t.Errorf("v1080 had %v units refused, want none: only lo is refused", got)
+				}
+				if got := metric(h, "fluxpackr_segments_filled_total", "v1080"); got != 0 {
+					t.Errorf("v1080 had %v positions filled, want none", got)
+				}
+			} else {
+				if got := metric(h, "fluxpackr_units_unanchorable_total", "v540"); got != 0 {
+					t.Errorf("v540 had %v units refused, want none: a leg with nothing placed goes on the map in force", got)
+				}
+				if strings.Contains(processText(h.node), outOfBandWarning) {
+					t.Errorf("the node warned that a leg left the band: lo, %s, is inside the packager's grace and "+
+						"goes on the map in force", arm.name)
+				}
+			}
+			t.Logf("the channel re-anchored %v times", reanchoredOnHi(t, h))
+		})
+	}
 }

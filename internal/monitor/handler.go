@@ -133,6 +133,12 @@ type Options struct {
 	// first reads of hls-pull channels there (#1248). Nil is config.Load.
 	Load func(...config.Source) (*config.Config, error)
 
+	// DryRunLoad is how the dry run loads its candidate: Load's first reads
+	// applied, so a candidate is refused here as the transaction applying it
+	// would refuse it, and nothing kept for a generation the node never runs:
+	// Load's own keeps what a transaction commits (#1635). Nil is config.Load.
+	DryRunLoad func(...config.Source) (*config.Config, error)
+
 	// WindowFit says whether a generation's windows fit the tier this node
 	// started with: one finding per window that has to fit in RAM, or one for
 	// a spill quota smaller than the windows it has to hold, naming the field
@@ -298,6 +304,10 @@ func NewControlHandler(o Options) *ControlPlane {
 		logger:       o.Logger,
 		auth:         o.Auth,
 		transactions: newTransactions(o),
+		dryRunLoad:   o.DryRunLoad,
+	}
+	if h.dryRunLoad == nil {
+		h.dryRunLoad = config.Load
 	}
 
 	router := chi.NewRouter()
@@ -424,6 +434,9 @@ type controlHandler struct {
 	// transactions is MON-9's one transaction, shared by the five mutating
 	// routes, and the declared text the console's editor reads (#1512).
 	transactions *Transactions
+
+	// dryRunLoad is Options.DryRunLoad, config.Load when nil.
+	dryRunLoad func(...config.Source) (*config.Config, error)
 
 	// clock is read once per response — in snapshot(); for a request that
 	// names no to, in eventsSpan (events.go) and seriesSpan (series.go); for
@@ -780,7 +793,9 @@ type validateResponse struct {
 	// TransactionResult's warnings, from the same resolve, except that an input
 	// whose session a rotated key would end is KeyRotatedWouldClose: a dry run
 	// closes nothing (#781). The candidate's windows that would not fit the
-	// tier this node started with are among them (Options.WindowFit, #775).
+	// tier this node started with are among them (Options.WindowFit, #775), and
+	// so is one for each channel whose d is the source's and not read yet,
+	// naming the fields only that read checks (#1635).
 	Warnings []config.FieldError `json:"warnings,omitempty"`
 
 	// TakesEffectOnRestart is what applying the candidate would leave for a
@@ -798,7 +813,8 @@ func (h *controlHandler) validateConfig(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// The same Load a SIGHUP runs, over the same precedence chain — this node's
+	// The load a SIGHUP runs, its first reads applied and nothing of them kept
+	// (Options.DryRunLoad), over the same precedence chain — this node's
 	// sources, flag layer included, with one file holding the candidate
 	// (candidateSources, #497, #778) — and the same Resolve, resolved and never
 	// installed, so a document the reload or a transaction would refuse is not
@@ -815,7 +831,7 @@ func (h *controlHandler) validateConfig(w http.ResponseWriter, r *http.Request) 
 		})
 		return
 	}
-	candidate, err := config.Load(sources...)
+	candidate, err := h.dryRunLoad(sources...)
 	var warnings []config.FieldError
 	var rotated []string
 	if err == nil && h.transactions.resolve != nil {
@@ -855,9 +871,36 @@ func (h *controlHandler) validateConfig(w http.ResponseWriter, r *http.Request) 
 		Valid:                true,
 		Replaced:             replaced,
 		GenerationWouldBe:    h.store.Generation() + 1,
-		Warnings:             slices.Concat(warnings, h.transactions.fit(candidate)),
+		Warnings:             slices.Concat(warnings, h.transactions.fit(candidate), firstReadChecks(candidate)),
 		TakesEffectOnRestart: h.transactions.restartFields(candidate, rotated),
 	})
+}
+
+// firstReadChecks is one warning per channel of candidate whose d is still the
+// source's, at its segmentDuration: the fields whose rules only the load of its
+// first playlist read checks (config.Config.FirstReadChecks), which a dry run
+// cannot (#1635).
+func firstReadChecks(candidate *config.Config) []config.FieldError {
+	checks := candidate.FirstReadChecks()
+	var out []config.FieldError
+	for _, id := range candidate.ChannelIDs() {
+		paths := checks[id]
+		if len(paths) == 0 {
+			continue
+		}
+		prefix := "channels." + string(id) + "."
+		names := make([]string, len(paths))
+		for i, path := range paths {
+			names[i] = strings.TrimPrefix(path, prefix) // the channel's own by field, the node's by path
+		}
+		out = append(out, config.FieldError{
+			Path: prefix + "segmentDuration",
+			Msg: "left to the source, so the rules that read it are checked at the channel's first " +
+				"playlist read and not by this dry run: " + strings.Join(names, ", ") + "; a read they " +
+				"refuse holds the channel out as awaiting_first_read and is made again",
+		})
+	}
+	return out
 }
 
 // writeJSON renders indented JSON with a trailing newline: these bodies are read

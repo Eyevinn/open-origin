@@ -123,7 +123,7 @@ is hermetic but for one target and one first run: build, `go test ./...`, `go ve
 `golangci-lint`, the two `pkg/api` gates, `internal/slate`'s silence-frame check (`silence-check`),
 the convention greps (`conventions`, which include a row in `docs/architecture.md`'s build-unit
 table for every package under `internal/`), the Python PR-body, verdict-parser, tsfeed and
-field-trial rig tests, the operator console's JS tests under Node 18 or later (`console-check`), and the alert-rule evaluation (`alerts-test`: promtool, built once per user
+field-trial rig tests, the operator console's JS tests under Node 18 or later (`console-check`), the viewer's proxy, rig and page tests (`viewer-check`), and the alert-rule evaluation (`alerts-test`: promtool, built once per user
 from the Prometheus module the Makefile pins, which that first build downloads). The exception is
 `doc-refs`, which fetches both remotes' refs to prove that every commit, branch and tag a Markdown
 file cites is still served by one; from a `git archive` copy and under GitHub Actions it says it

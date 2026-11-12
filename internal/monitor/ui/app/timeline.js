@@ -15,8 +15,14 @@ import { clock, escape, keep, recall, stamp } from './overview.js';
 // timeline.test.mjs holds it to): the Recent events section reads the 12 h
 // before the node's instant, and the events route refuses a longer span.
 export const HISTORY_MS = 12 * 3600 * 1000;
-// The Recent events section lists the newest forty of them (#1509).
+// The Recent events section lists the newest forty of them (#1509), which it
+// asks the events route for (?limit=, #1636).
 export const HISTORY_LIMIT = 40;
+// The kinds the timeline's read of the events route leaves out (?exclude=,
+// #1636): concealed is one row per position per track, 21,600 in 12 h for one
+// track concealing every 2 s position, which the bar would merge into count
+// glyphs. missing stays: it is one row per stall, and its glyph marks the stall.
+export const LANE_EXCLUDES = ['concealed'];
 
 // The zooms, in hours either side of now, and the default (user decision 4).
 export const ZOOMS = [1, 6];
@@ -28,7 +34,8 @@ const HOUR = 3600 * 1000;
 const CLUSTER_PX = 8;
 
 // GLYPHS is each event type's glyph class; glyphClass adds the colour where
-// the type alone does not decide it.
+// the type alone does not decide it. segment.concealed has none: the
+// channel page's read leaves it out (LANE_EXCLUDES, #1636).
 export const GLYPHS = {
   'configuration.opened': 'config',
   'interval.opened': 'iopen',
@@ -37,7 +44,6 @@ export const GLYPHS = {
   'filler.opened': 'fopen',
   'filler.closed': 'fclose',
   'segments.missing': 'segmissing',
-  'segment.concealed': 'concealed',
   'pdt.offset-changed': 'pdtstep',
   'pdt.missing': 'pdtmissing',
 };

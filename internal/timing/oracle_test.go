@@ -138,14 +138,20 @@ type oracleRun struct {
 	placed  []GridUnit
 	report  *recordingReporter
 	fault   error
+	// started is the unit whose forward the first placed unit left on.
+	started timingshapes.Unit
 }
 
-func runOracle(t *testing.T, f timingshapes.Feed) oracleRun {
+// runOracle runs f through the stage oracleOptions builds, after adjust.
+func runOracle(t *testing.T, f timingshapes.Feed, adjust ...func(*StageOptions)) oracleRun {
 	t.Helper()
 	r := oracleRun{feed: f, options: oracleOptions(t, f), units: f.Units(), of: map[oracleKey]timingshapes.Unit{},
 		report: &recordingReporter{}}
 	for _, u := range r.units {
 		r.of[keyOf(u.MediaUnit)] = u
+	}
+	for _, a := range adjust {
+		a(&r.options)
 	}
 	r.options.Report = r.report
 	r.options.Fault = func(err error) { r.fault = err }
@@ -162,6 +168,9 @@ func runOracle(t *testing.T, f timingshapes.Feed) oracleRun {
 	for _, u := range r.units {
 		if !s.forward(t.Context(), u.MediaUnit, out) {
 			break
+		}
+		if len(r.placed) == 0 && len(out) > 0 {
+			r.started = u
 		}
 		collect()
 	}
@@ -457,7 +466,7 @@ var oracleLaws = []oracleLaw{
 		name:     "1b",
 		claim:    "jitter on an IDR alone, its next frame back on the lattice, never re-anchors",
 		source:   "decisions 11 and 17; #1257 criterion 4",
-		families: []string{"jitter"},
+		families: []string{"jitter", timingshapes.AnchorJitter},
 		applies:  idrAlone,
 		holds: func(_ *testing.T, r oracleRun) []string {
 			if b := boundaryUnits(r.placed); len(b) > 0 {
@@ -676,11 +685,26 @@ var c4 = oracleLaw{
 	},
 }
 
+// law1c is law 1b's claim for the frames after the anchoring IDR rather than
+// the IDR: one or two of them jittered, the IDR on its slot, never re-anchors,
+// at every broadcast rate (review-1819-r1 B1 on #1793). The slot is taken in
+// observeRate, which an inherited timeline never runs. Not on a millisecond
+// clock, whose cut puts no IDR on its slot, as law 1b's domain is not.
+var law1c = oracleLaw{
+	name:     "1c",
+	claim:    "jitter on the frames after an anchoring IDR on its slot never re-anchors",
+	source:   "the user's 2026-11-10 decision on #1793 (the map is frame 0's grid slot); decisions 11 and 17",
+	families: []string{timingshapes.FollowerJitter},
+	applies:  func(f timingshapes.Feed) bool { return inContract(f) && f.DividesD() && f.Clock <= 1 },
+	holds:    oracleLaws[0].holds,
+}
+
 // oracleVectors are the option vectors every law is judged under, each on its
 // own draw of the same size (the lead's decision of 2026-11-09 on #1681): the
 // arrival-time stage, and the inherited timeline of CMAF-Ingest's tfdt and
 // hls-pull's PDT (timingshapes.FuzzInherited), where C4 is judged too. An
-// inherited law's name, and its expected-red key, ends " inherited".
+// inherited law's name, and its expected-red key, ends " inherited". Law 1c is
+// the arrival vector's alone, drawn last so that no other law's seed moves.
 var oracleVectors = []struct {
 	suffix string
 	fuzz   func(*rand.Rand, string) timingshapes.Feed
@@ -688,6 +712,7 @@ var oracleVectors = []struct {
 }{
 	{"", timingshapes.Fuzz, oracleLaws},
 	{" inherited", timingshapes.FuzzInherited, append(slices.Clone(oracleLaws), c4)},
+	{"", timingshapes.Fuzz, []oracleLaw{law1c}},
 }
 
 // TestEveryLawHoldsOverItsOwnShapeFamilies draws each law's shapes from its
@@ -885,7 +910,8 @@ var oracleNamedRows = []struct{ issue, test, file, shape string }{
 	{"#1104", "TestOnlyTheReferenceLegMovesTheMapInEveryArrivalOrder", "reanchor_test.go", "#1104"},
 	{"#1086", "TestOnlyTheReferenceLegMovesTheMapInEveryArrivalOrder", "reanchor_test.go", "#1086"},
 	{"#1106", "TestLegsOnTheirOwnMillisecondClocksGetOneVerdictInEveryOrder", "reanchor_test.go", "#1106"},
-	{"#1700", "TestAnAnchorOnAJitteredIDRLosesNoMoreOnALongerFeed", "millisecondstep_test.go", "#1700"},
+	{"#1700, a ladder step", "TestASiblingAtTheHoldsLastInstantLosesTheSamePositionsInEveryArrivalOrder", "millisecondstep_test.go", "#1700 ladder step"},
+	{"#1700, an early step", "TestAnAnchorOnAJitteredIDRLosesNoMoreOnALongerFeed", "millisecondstep_test.go", "#1700 step"},
 }
 
 // TestOracleNamedRowsAreGathered is criterion 3's table check: every listed

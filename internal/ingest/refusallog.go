@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"context"
 	"log/slog"
 	"sync"
 	"time"
@@ -53,8 +54,12 @@ func newRefusalLog(clock timing.Clock) *refusalLog {
 
 // warn logs message at WARN if the rule lets this refusal speak.
 func (r *refusalLog) warn(log *slog.Logger, reason, route, message string, args ...any) {
+	r.say(log, slog.LevelWarn, reason, route, message, args...)
+}
+
+func (r *refusalLog) say(log *slog.Logger, level slog.Level, reason, route, message string, args ...any) {
 	if r == nil {
-		log.Warn(message, args...)
+		log.Log(context.Background(), level, message, args...)
 		return
 	}
 	now := r.clock.Now()
@@ -77,6 +82,6 @@ func (r *refusalLog) warn(log *slog.Logger, reason, route, message string, args 
 	r.mu.Unlock()
 
 	if speak {
-		log.Warn(message, append(args, "sinceLast", sinceLast, "total", total)...)
+		log.Log(context.Background(), level, message, append(args, "sinceLast", sinceLast, "total", total)...)
 	}
 }

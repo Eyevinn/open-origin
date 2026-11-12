@@ -140,9 +140,9 @@ and `/api/streams`. Every other path is 404 and reaches no listener.
 
 ## Tests
 
-- `make viewer-check` (in `make check`): `test_serve.py`, what the proxy serves, forwards and refuses;
-  `test_rig.py`, the rig's schedule, title, cue, feed graph and port refusal.
-- `make player-driver-check` (needs Node): `viewer.test.mjs`, the URL each button plays, where it
+- `make viewer-check` (in `make check`; needs Node 18 or later, no npm): `test_serve.py`, what the
+  proxy serves, forwards and refuses; `test_rig.py`, the rig's schedule, title, cue, feed graph and
+  port refusal; and `viewer.test.mjs` (also run by `make player-driver-check`): the URL each button plays, where it
   starts, which rows are greyed out, the guide's scale, ticks and targets, the addresses, when the
   guide is due again (a list behind its schedule included), the dash.js settings per mode, what
   the bar under the player says, and the tile a scrub shows, read from `internal/hls`'s image

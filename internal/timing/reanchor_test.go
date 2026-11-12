@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport/timingshapes"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -1923,5 +1924,271 @@ func TestLegsOnTheirOwnMillisecondClocksGetOneVerdictInEveryOrder(t *testing.T) 
 				t.Errorf("the verdict depends on which leg's units come first: %v", verdicts)
 			}
 		})
+	}
+}
+
+// TestAStepAtTheToleranceOnACutClockKeepsTheAudioWithItsVideo is #1926: video
+// and audio stepped back together by d/2 inside a GOP, on a clock cut to 1 ms.
+// The reference's step, read off three cut timestamps, came to -22590 ticks,
+// past the tolerance of 22522, so the audio took a map of its own (#1923),
+// while its video, judging its own units, was concealed onto the anchor in
+// force a step off until its next IDR: -250.32 ms in one position. The audio
+// waits for its video's verdict instead of reading it off the step. Where the
+// video re-anchors, the audio keeps a map of its own and never steps back over
+// audio already placed: a step just past d/2 on an exact clock, read with two
+// quanta of slack, concealed the audio while its video waited for its IDR, and
+// the packager cut the eleven units that went back (review B1 on #1928).
+func TestAStepAtTheToleranceOnACutClockKeepsTheAudioWithItsVideo(t *testing.T) {
+	for _, row := range []struct {
+		clock      int64
+		step       int64
+		jitter     map[int]int64
+		reanchored bool
+	}{
+		// The issue's shape, seed 1256's draw.
+		{90, -22522, map[int]int64{61: -1502}, false},
+		// Half a tick past d/2, which the cut puts back inside it.
+		{90, -22523, nil, false},
+		// Past d/2 by less than two quanta, on an exact clock.
+		{0, -22560, nil, true},
+	} {
+		f := timingshapes.Feed{
+			Name: fmt.Sprintf("step %d from frame 43 on clock %d", row.step, row.clock), Family: "step",
+			Source: timingshapes.MPEGTS, Clock: row.clock, Round: row.clock > 0, Rate: api.Rational{Num: 24000, Den: 1001}, Declared: true,
+			GOP: 12, Segment: 500500 * time.Microsecond, Frames: 120, Phase: 202 * time.Millisecond,
+			Legs:  []timingshapes.Leg{{ID: timingshapes.V720, Stepped: true, Jitter: row.jitter}},
+			Audio: true, StepAt: 43, Step: row.step, StepAudio: true,
+		}
+		t.Run(f.Name, func(t *testing.T) {
+			if out := f.Outside(); out != "" {
+				t.Fatalf("outside the contract: %s", out)
+			}
+			r := runOracle(t, f)
+			for _, gap := range lipSyncHolds(t, r) {
+				t.Error(gap)
+			}
+			sent, placed, last := 0, 0, time.Duration(-1)
+			for _, u := range r.units {
+				if u.TrackID == timingshapes.Audio {
+					sent++
+				}
+			}
+			for _, gu := range r.placed {
+				if gu.Unit.TrackID != timingshapes.Audio {
+					continue
+				}
+				at := ticksDuration(gu.Anchor.GridTime(gu.Grid, gu.Unit.PTS, gu.Anchor.Timescale), gu.Anchor.Timescale)
+				if placed++; row.reanchored && at < last {
+					t.Errorf("audio went back from %v to %v on the grid under a video that re-anchored", last, at)
+				}
+				last = at
+			}
+			if placed != sent {
+				t.Errorf("%d of %d audio units placed", placed, sent)
+			}
+		})
+	}
+}
+
+// TestVideoAndAudioSteppedBackTogetherStayOnOneMap is #1470: video and audio
+// stepped back together inside a GOP. The audio's debounce corroborated the
+// step first and took a map of its own (#233), while its video, concealed
+// onto the anchor in force by its own continuation, stayed there until its
+// next IDR moved the map: one position held the two a step apart, -291.97 ms
+// on the issue's example. Law 5 bounds the gap at max(20 ms, half a frame).
+// Concealed with its video, the audio is placed where its video is, and none
+// of it that arrived before the map moved is lost: held for the move instead,
+// audio a second behind its video was dropped below the new boundary, seconds
+// of it (review r1 on #1897).
+func TestVideoAndAudioSteppedBackTogetherStayOnOneMap(t *testing.T) {
+	for _, row := range []struct {
+		fps, gop int
+		segment  time.Duration
+		phase    time.Duration
+		from     int
+		step     int64
+		lead     time.Duration
+	}{
+		// The issue's example: 292 ms.
+		{25, 50, 2 * time.Second, 1858 * time.Millisecond, 147, -26276, 0},
+		// 200 ms.
+		{25, 50, 2 * time.Second, 1858 * time.Millisecond, 130, -18000, 0},
+		// 400 ms: the video's own debounce corroborates it, and breaks the anchor.
+		{25, 50, 2 * time.Second, 1858 * time.Millisecond, 160, -36000, 0},
+		// 200 ms over the IDR at frame 180, which is concealed with the step:
+		// the map moves at 210.
+		{30, 30, time.Second, 472 * time.Millisecond, 178, -18000, 0},
+		// The issue's example with the audio 900 ms behind its video, inside
+		// the contract's half a segment.
+		{25, 50, 2 * time.Second, 1858 * time.Millisecond, 147, -26276, -900 * time.Millisecond},
+		// The issue's example with the audio 100 ms ahead of its video, under
+		// its debounce of 8 AAC frames (171 ms); past it is #1898's shape.
+		{25, 50, 2 * time.Second, 1858 * time.Millisecond, 147, -26276, 100 * time.Millisecond},
+	} {
+		f := timingshapes.Feed{
+			Name:   fmt.Sprintf("%d fps, step %d from frame %d, audio %v ahead", row.fps, row.step, row.from, row.lead),
+			Family: "named", Source: timingshapes.MPEGTS, Rate: api.Rational{Num: int64(row.fps), Den: 1}, Declared: true,
+			GOP: row.gop, Segment: row.segment, Frames: 10 * row.gop, Phase: row.phase,
+			Legs:  []timingshapes.Leg{{ID: timingshapes.V720, Stepped: true}},
+			Audio: true, StepAt: row.from, Step: row.step, StepAudio: true, AudioLead: row.lead,
+		}
+		t.Run(f.Name, func(t *testing.T) {
+			if out := f.Outside(); out != "" {
+				t.Fatalf("outside the contract: %s", out)
+			}
+			r := runOracle(t, f)
+			for _, gap := range lipSyncHolds(t, r) {
+				t.Error(gap)
+			}
+			var moved time.Time
+			placed := map[oracleKey]bool{}
+			for _, gu := range r.placed {
+				placed[keyOf(gu.Unit)] = true
+				if gu.Boundary && gu.Unit.TrackID == timingshapes.V720 {
+					moved = gu.Unit.ArrivalTS
+				}
+			}
+			lost := 0
+			for _, u := range r.units {
+				if u.TrackID == timingshapes.Audio && u.ArrivalTS.Before(moved) && !placed[keyOf(u.MediaUnit)] {
+					lost++
+				}
+			}
+			if lost > 0 {
+				t.Errorf("lost %d audio units that arrived before the map last moved", lost)
+			}
+		})
+	}
+}
+
+// TestAudioSteppedAloneAfterTheMapMovedTakesItsOwnMap holds where
+// TestVideoAndAudioSteppedBackTogetherStayOnOneMap's step ends: once the map
+// moves, the reference's step is gone, and a later step of the audio alone,
+// as far, takes a map of its own as any audio-only step does (#233), rather
+// than being concealed onto its video's.
+func TestAudioSteppedAloneAfterTheMapMovedTakesItsOwnMap(t *testing.T) {
+	f := timingshapes.Feed{
+		Name: "#1470's example, then the audio alone as far from frame 350", Family: "named",
+		Source: timingshapes.MPEGTS, Rate: api.Rational{Num: 25, Den: 1}, Declared: true,
+		GOP: 50, Segment: 2 * time.Second, Frames: 500, Phase: 1858 * time.Millisecond,
+		Legs:  []timingshapes.Leg{{ID: timingshapes.V720, Stepped: true}},
+		Audio: true, StepAt: 147, Step: -26276, StepAudio: true,
+	}
+	r := oracleRun{feed: f, options: oracleOptions(t, f), units: f.Units(), report: &recordingReporter{}}
+	var from int64
+	for _, u := range r.units {
+		if u.TrackID == timingshapes.V720 && u.Frame == 350 {
+			from = u.PTS
+		}
+	}
+	for i := range r.units {
+		if u := &r.units[i]; u.TrackID == timingshapes.Audio && u.PTS >= from {
+			u.PTS += f.Step
+			u.DTS += f.Step
+		}
+	}
+	r.options.Report = r.report
+	s, err := newStage(r.options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(chan GridUnit, 4*len(r.units)+16)
+	for _, u := range r.units {
+		if !s.forward(t.Context(), u.MediaUnit, out) {
+			break
+		}
+	}
+	s.flush(t.Context(), out)
+	for len(out) > 0 {
+		r.placed = append(r.placed, <-out)
+	}
+	// The audio's own map puts it back where it was: the step off its video's.
+	step := ticksDuration(f.Step, MPEG2TSTimescale)
+	anchors := map[api.TrackID]map[int64]Anchor{}
+	for _, gu := range r.placed {
+		if anchors[gu.Unit.TrackID] == nil {
+			anchors[gu.Unit.TrackID] = map[int64]Anchor{}
+		}
+		anchors[gu.Unit.TrackID][gu.Segment] = gu.Anchor
+	}
+	for position, video := range anchors[timingshapes.V720] {
+		if audio, held := anchors[timingshapes.Audio][position]; held && (mapGap(video, audio)-step).Abs() <= lipSync(f) {
+			return
+		}
+	}
+	t.Errorf("the audio stepped alone by %v stayed on its video's map", step)
+}
+
+// TestAudioSteppedPastTheClampWithItsVideoIsNotRefused is #1920: video and
+// audio stepped together inside a GOP by 2^32 ticks, half a wrap, which the
+// unwrap reads as a step back (TestAPTSWrapKeepsOneInterval's broken arm).
+// The anchor in force cannot place a unit 13 hours off, so its video waits for
+// its IDR to move the map, and the audio concealed onto it with its video
+// (#1470) was refused whole as implausible: eight AAC frames, one debounce.
+func TestAudioSteppedPastTheClampWithItsVideoIsNotRefused(t *testing.T) {
+	f := timingshapes.Feed{
+		Name: "#1470's example stepped by 2^32", Family: "named",
+		Source: timingshapes.MPEGTS, Rate: api.Rational{Num: 25, Den: 1}, Declared: true,
+		GOP: 50, Segment: 2 * time.Second, Frames: 500, Phase: 1858 * time.Millisecond,
+		Legs:  []timingshapes.Leg{{ID: timingshapes.V720, Stepped: true}},
+		Audio: true, StepAt: 147, Step: 1 << 32, StepAudio: true,
+	}
+	r := runOracle(t, f)
+	if n := len(r.report.implausible); n > 0 {
+		t.Errorf("%d units refused as implausible, the first on %s", n, r.report.implausible[0].track)
+	}
+}
+
+// TestAudioEpochSteppedWithItsVideoIsNotRefused is #1922, the live clean
+// swap: a second encode takes over with video and audio 6 s back, and its
+// audio restates its parameter sets on its first unit. Out of band, that
+// epoch is a reconfiguration on its first unit (classify), a run of one, and
+// concealed onto the anchor in force with its video (#1470) it was screened
+// from the unit before the step as a lone outlier and refused as implausible.
+// Released unscreened, it was placed 6 s back, at positions its video had
+// already left, which the packager refuses as settled: a video stepped past
+// the step tolerance waits for its IDR, so the audio takes its own map.
+func TestAudioEpochSteppedWithItsVideoIsNotRefused(t *testing.T) {
+	f := timingshapes.Feed{
+		Name: "video and audio stepped 6 s back from frame 260, the audio's epoch on its first unit", Family: "named",
+		Source: timingshapes.MPEGTS, Rate: api.Rational{Num: 25, Den: 1}, Declared: true,
+		GOP: 50, Segment: 2 * time.Second, Frames: 500, Phase: 1858 * time.Millisecond,
+		Legs:  []timingshapes.Leg{{ID: timingshapes.V720, Stepped: true}},
+		Audio: true, StepAt: 260, Step: -6 * MPEG2TSTimescale, StepAudio: true,
+	}
+	r := oracleRun{feed: f, options: oracleOptions(t, f), units: f.Units(), report: &recordingReporter{}}
+	for i := range r.units {
+		if u := &r.units[i]; u.TrackID == timingshapes.Audio && u.Offset == float64(f.Step) {
+			u.ParamSets = &api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{{0x11, 0x90}}}
+			break
+		}
+	}
+	r.options.Report = r.report
+	s, err := newStage(r.options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(chan GridUnit, 4*len(r.units)+16)
+	for _, u := range r.units {
+		if !s.forward(t.Context(), u.MediaUnit, out) {
+			break
+		}
+	}
+	s.flush(t.Context(), out)
+	if n := len(r.report.implausible); n > 0 {
+		t.Errorf("%d units refused as implausible, the first on %s", n, r.report.implausible[0].track)
+	}
+	video, behind := int64(-1), 0
+	for len(out) > 0 {
+		g := <-out
+		switch {
+		case g.Unit.TrackID == timingshapes.V720:
+			video = max(video, g.Segment)
+		case g.Segment < video-1:
+			behind++
+		}
+	}
+	if behind > 0 {
+		t.Errorf("%d audio units placed more than one position behind the video's newest", behind)
 	}
 }

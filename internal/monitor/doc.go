@@ -36,12 +36,15 @@
 // composition root wires to the signal path's own converge (transaction.go,
 // MON-9, OPS-5). A rejected document reaches neither disk nor memory, which is
 // an ordering property rather than rollback machinery. The dry run, POST
-// /api/config/validate, is that same config.Load and the same resolution of
-// what the document names outside itself (Options.Resolve), with none of the
-// rest, so an operator's errors and the log's errors cannot disagree. Both
-// answers carry warnings beside errors, in the same shape, for what that
-// resolution accepted but has to say: a #SecretRef the document leaves as the
-// running generation declares it that cannot be read any more (#648).
+// /api/config/validate, is that same load, the first reads of hls-pull channels
+// applied and nothing of them kept (Options.DryRunLoad, #1635), and the same
+// resolution of what the document names outside itself (Options.Resolve), with
+// none of the rest, so an operator's errors and the log's errors cannot
+// disagree. Both answers carry warnings beside errors, in the same shape, for
+// what that resolution accepted but has to say: a #SecretRef the document
+// leaves as the running generation declares it that cannot be read any more
+// (#648). The dry run adds one for a channel whose segmentDuration its first
+// read has not resolved yet, naming the rules only that read checks.
 //
 // Which file that is, this package never decides. The composition root resolves
 // it at startup and re-opens it on every reload it accepts, handing back the

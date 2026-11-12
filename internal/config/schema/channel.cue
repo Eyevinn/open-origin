@@ -107,6 +107,10 @@ import "time"
 	// declared. That is the whole distinction between a channel that may
 	// synthesise its ladder and one that must still fail loudly, and it is
 	// written in the document rather than inferred from behaviour.
+	//
+	// The pattern is the whole of its shape here; its floor, 20 fps, and the int64
+	// bound on each number are the loader's (checkFrameRate, #1623, #1738), since
+	// a ratio string has no order or width in CUE.
 	frameRate?: string & =~"^[1-9][0-9]*(/[1-9][0-9]*)?$"
 
 	// chunkDuration is the CMAF chunk target: one moof plus mdat per chunk

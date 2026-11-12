@@ -257,7 +257,12 @@ func Named() []Feed {
 	back := base("#1470 video and audio stepped back 292 ms from frame 147", 500, 50)
 	back.StepAt, back.Step, back.StepAudio, back.Phase = 147, -26276, true, 1858*time.Millisecond
 	back.Legs[0].Stepped = true
-	feeds = append(feeds, back)
+	// #1898: the same, the audio arriving 300 ms ahead of its video, more than
+	// its debounce (review r1 on #1897).
+	ahead := back
+	ahead.Name, ahead.AudioLead = "#1898 video and audio stepped back 292 ms from frame 147, the audio 300 ms ahead", 300*time.Millisecond
+	ahead.Legs = []Leg{{ID: V720, Stepped: true}}
+	feeds = append(feeds, back, ahead)
 
 	// #1472: an early step past half a frame on a millisecond clock, the next
 	// IDR jittered back toward where it was (#1472's two shapes).
@@ -275,6 +280,16 @@ func Named() []Feed {
 	}
 	feeds = append(feeds, early1472, early1472b)
 
+	// #1700's first shape, fixed: a ladder stepped together by just under a
+	// frame, mid-GOP, the siblings skewed late, on a truncated millisecond
+	// clock at a GOP of d, a sibling's units arriving before the reference's.
+	feeds = append(feeds, Feed{
+		Name: "#1700 ladder step +3723 from frame 219 at 24 on a truncated millisecond clock, v720 first", Family: "named",
+		Source: MPEGTS, Rate: api.Rational{Num: 24, Den: 1}, Declared: true, GOP: 48, Segment: 2 * time.Second,
+		Frames: 480, Legs: []Leg{{ID: V1080, Stepped: true}, {ID: V720, Skew: 1030, Stepped: true}, {ID: V540, Skew: 1017, Stepped: true}},
+		Order: []api.TrackID{V720, V1080, V540}, Audio: true, StepAt: 219, Step: 3723, StepAudio: true,
+		Phase: 619 * time.Millisecond, Clock: 90,
+	})
 	// #1700's second shape, fixed: an early step of 1.2 frames from inside a
 	// GOP, confirmed by an IDR jittered late by just under half a frame, which
 	// the rounded millisecond clock takes past half a frame against the IDRs
@@ -311,9 +326,19 @@ func specReds() []Feed {
 			},
 		}
 	}
+	// #1793: the anchoring IDR, frame 0, jittered alone by a quarter frame
+	// either way, every other frame on the lattice (law 1b's domain).
+	anchor1793 := func(level int64) Feed {
+		return Feed{
+			Name: fmt.Sprintf("#1793 the anchoring IDR alone at %+d", level), Family: "named", Source: MPEGTS,
+			Rate: api.Rational{Num: 25, Den: 1}, Declared: true, GOP: 50, Segment: 2 * time.Second, Frames: 500,
+			Legs: []Leg{{ID: V720, Jitter: map[int]int64{0: level}}}, Audio: true, StepAt: -1, Phase: 600 * time.Millisecond,
+		}
+	}
 	return []Feed{
 		leg1459("#1459 a sibling arriving 4.1 s behind its map on a millisecond clock", 4100*time.Millisecond, 600*time.Millisecond),
 		leg1459("#1459 a sibling arriving 1.2 s ahead of its map on a millisecond clock", -1200*time.Millisecond, 300*time.Millisecond),
+		anchor1793(-900), anchor1793(900),
 	}
 }
 

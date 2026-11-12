@@ -508,12 +508,13 @@ func TestViolatedWritesNothingAndReadsOnlyTheStage(t *testing.T) {
 	t.Logf("%d states checked twice", checked)
 }
 
-// TestAReferenceIDRThatFillsHalfOfMaxHeldCameAfterTheWait is A4's edge (review
+// TestAReferenceIDRHeldWhereTheCountEndsCameAfterTheWait is A4's edge (review
 // r1 of PR #1707): forward holds a unit before chooseAnchor reads it, and the
-// count ends the wait first, so the reference's IDR that fills held to half of
-// MaxHeld is not waited for (#1390) and the channel anchoring on the sibling
-// breaks no invariant.
-func TestAReferenceIDRThatFillsHalfOfMaxHeldCameAfterTheWait(t *testing.T) {
+// count ends the wait first, so the reference's IDR held where the count ends
+// (waitEnd, #1416; half of MaxHeld before it) is not waited for (#1390) and
+// the channel anchoring on the sibling breaks no invariant. The sibling's
+// frames alternate with audio until a reference IDR would be held there.
+func TestAReferenceIDRHeldWhereTheCountEndsCameAfterTheWait(t *testing.T) {
 	f := timingshapes.Named()[0]
 	for _, g := range timingshapes.Named() {
 		if len(g.Legs) > 1 && g.Audio {
@@ -521,7 +522,7 @@ func TestAReferenceIDRThatFillsHalfOfMaxHeldCameAfterTheWait(t *testing.T) {
 			break
 		}
 	}
-	for _, maxHeld := range []int{8, 10, 64} {
+	for _, maxHeld := range []int{300, DefaultMaxHeld, 1024} {
 		o := oracleOptions(t, f)
 		o.MaxHeld = maxHeld
 		s, err := newStage(o)
@@ -535,13 +536,20 @@ func TestAReferenceIDRThatFillsHalfOfMaxHeldCameAfterTheWait(t *testing.T) {
 			return api.MediaUnit{TrackID: track, PTS: int64(i) * 90, DTS: int64(i) * 90, RandomAccess: idr,
 				ArrivalTS: at.Add(time.Duration(i) * time.Millisecond)}
 		}
-		units := []api.MediaUnit{unit(0, f.Legs[1].ID, true)}
-		for len(units) < maxHeld/2-1 {
-			units = append(units, unit(len(units), timingshapes.Audio, true))
-		}
-		units = append(units, unit(len(units), f.Reference(), true))
-		for i, u := range units {
+		var sent []api.MediaUnit
+		for i := 0; ; i++ {
+			u := unit(i, f.Legs[1].ID, i == 0)
+			if i%2 == 1 {
+				u = unit(i, timingshapes.Audio, true)
+			}
+			if reference := unit(i, f.Reference(), true); i > 0 &&
+				s.waitEnd(append(slices.Clone(s.held), reference), s.firstIDR) == len(s.held) {
+				u = reference
+			} else if i >= maxHeld {
+				t.Fatalf("MaxHeld %d: the count never ended the wait", maxHeld)
+			}
 			w.in++
+			sent = append(sent, u)
 			s.forward(t.Context(), u, out)
 			for len(out) > 0 {
 				w.emitted = append(w.emitted, <-out)
@@ -550,9 +558,37 @@ func TestAReferenceIDRThatFillsHalfOfMaxHeldCameAfterTheWait(t *testing.T) {
 				t.Errorf("MaxHeld %d, unit %d (%s): %v", maxHeld, i, u.TrackID, v)
 			}
 			w = s.watched(w)
+			if u.TrackID == f.Reference() {
+				break
+			}
 		}
 		if s.anchorTrack != f.Legs[1].ID {
 			t.Errorf("MaxHeld %d: anchored on %s, want the sibling %s past the wait", maxHeld, s.anchorTrack, f.Legs[1].ID)
+		}
+
+		// One unit earlier the same IDR is within the wait, and a stage that
+		// anchored on the sibling there breaks A4: its scan ends where the
+		// count does, not at half of MaxHeld.
+		within, err := newStage(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range sent[:len(sent)-2] {
+			within.forward(t.Context(), u, out)
+			for len(out) > 0 {
+				<-out
+			}
+		}
+		within.held = append(within.held, sent[len(sent)-1])
+		if end := within.waitEnd(within.held, within.firstIDR); within.anchored || end < len(within.held) {
+			t.Fatalf("MaxHeld %d: the reference's IDR held %dth is not within the wait (anchored %t, the count ends at %d)",
+				maxHeld, len(within.held), within.anchored, end)
+		}
+		within.anchorIndex, within.anchored, within.waiting = within.firstIDR, true, false
+		within.anchorTrack = f.Legs[1].ID
+		if v := within.violated(newWatch()); !slices.ContainsFunc(v, func(b string) bool { return strings.HasPrefix(b, "A4:") }) {
+			t.Errorf("MaxHeld %d: a stage anchored on the sibling with the reference's IDR held %dth, within the "+
+				"wait, breaks %v, want A4", maxHeld, len(within.held), v)
 		}
 	}
 }

@@ -207,7 +207,8 @@ type Harness struct {
 	// the node runs.
 	timingStart   map[string]map[string]float64
 	timingStartMu sync.Mutex
-	watching      chan struct{}
+	// watching stops the watcher, and watched is closed once it has returned.
+	watching, watched chan struct{}
 
 	// encoder is the feed's -c:v flag set, resolved once per harness by
 	// videoEncoder (encoder_test.go holds the choice and its unit tests). It is
@@ -1687,6 +1688,10 @@ func (h *Harness) stopNode(signal os.Signal) {
 	if h.node == nil {
 		return
 	}
+	// No scrape of the harness's own may ride the drain this signal starts: one
+	// in flight when a spent deadline reaches the control phase is joined onto
+	// the overrun line as that listener's (#1781). startNode re-arms it.
+	h.stopWatchingChannelStarts()
 	_ = h.node.cmd.Process.Signal(signal)
 	select {
 	case <-h.node.done:

@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -37,8 +38,9 @@ var invariantIDs = []string{
 // invariantClauses are the clauses violated keys apart from their invariant's
 // ID, each red at HEAD on shapes where the invariant's other clauses still
 // have to be judged: an expected-red class listed under one excuses that
-// clause alone (review r1 of PR #1707). B1's repeated decode time is #1702's.
-var invariantClauses = []string{"B1 repeat"}
+// clause alone (review r1 of PR #1707). B1's repeated decode time is #1702's;
+// A1's stage holding units with no grid is #1680 F1's.
+var invariantClauses = []string{"A1 no grid", "B1 repeat"}
 
 // watch is what a caller saw of a stage up to one check: the units it emitted
 // since the check before (emitted), and the history the invariants that judge
@@ -51,8 +53,11 @@ type watch struct {
 	// every unit emitted before the last check (D1).
 	in, out int
 
-	// The state at the last check.
+	// The state at the last check. breaks is the stage's: an anchor is the
+	// one at the last check only if it is equal and no break came between, as
+	// a replay snapped to the anchor in force builds an equal one (#1821).
 	anchor        Anchor
+	breaks        int
 	trackAnchors  map[api.TrackID]Anchor
 	intervalDrift map[api.TrackID]int64
 	boundaryOwed  map[api.TrackID]bool
@@ -76,6 +81,37 @@ type watch struct {
 	// steps is each track's decode times on the anchor of its last emitted
 	// unit, E1's domain (stepBack).
 	steps map[api.TrackID]decoded
+
+	// queued is the units the pacer held of each track at the last check, and
+	// stale those of them the stage placed before its last break (replaced).
+	queued, stale map[api.TrackID]map[heldUnit]bool
+}
+
+// heldUnit tells a unit the pacer held apart from one placed after it.
+type heldUnit struct {
+	pts, dts int64
+	arrival  time.Time
+}
+
+func held(u api.MediaUnit) heldUnit { return heldUnit{u.PTS, u.DTS, u.ArrivalTS} }
+
+// replaced is track t's units the stage placed before its last break, on the
+// anchor that break replaced, though that anchor may equal the one in force
+// (#1888): all the pacer held at w if the stage broke since, and what was
+// stale then if not. A unit the break discarded or the pacer refused never
+// goes out, so a unit placed after the break is never among them.
+func (s *stage) replaced(w watch, t api.TrackID) map[heldUnit]bool {
+	if s.breaks != w.breaks {
+		return w.queued[t]
+	}
+	return w.stale[t]
+}
+
+// onAnchor says whether gu, emitted since w, went out on the anchor in force: a
+// unit placed before the break went out on the one it replaced, unless the
+// break re-placed it with its Boundary (replaceCarried).
+func (s *stage) onAnchor(w watch, gu GridUnit) bool {
+	return gu.Anchor == s.anchor && (gu.Boundary || !s.replaced(w, gu.Unit.TrackID)[held(gu.Unit)])
 }
 
 // decoded is what E1's domain reads of one track's emitted units on one anchor:
@@ -97,6 +133,7 @@ func newWatch() watch {
 func (s *stage) watched(w watch) watch {
 	next := watch{
 		anchor:        s.anchor,
+		breaks:        s.breaks,
 		trackAnchors:  maps.Clone(s.trackAnchors),
 		intervalDrift: maps.Clone(s.intervalDrift),
 		boundaryOwed:  map[api.TrackID]bool{},
@@ -109,8 +146,10 @@ func (s *stage) watched(w watch) watch {
 		waited:        w.waited || s.referenceWaited() >= 0,
 		on:            map[api.TrackID]bool{},
 		steps:         maps.Clone(w.steps),
+		queued:        map[api.TrackID]map[heldUnit]bool{},
+		stale:         map[api.TrackID]map[heldUnit]bool{},
 	}
-	if s.anchor == w.anchor {
+	if s.anchor == w.anchor && s.breaks == w.breaks {
 		maps.Copy(next.on, w.on)
 	}
 	for t, owed := range s.boundaryOwed {
@@ -123,13 +162,18 @@ func (s *stage) watched(w watch) watch {
 		if gu.Boundary {
 			next.boundaries++
 		}
-		if gu.Anchor == s.anchor {
+		if s.onAnchor(w, gu) {
 			next.on[t] = true
 		}
 	}
 	for t, queue := range s.paced {
 		if len(queue) > 0 {
 			next.placed[t] = true
+			next.queued[t], next.stale[t] = map[heldUnit]bool{}, map[heldUnit]bool{}
+			for _, waiting := range queue {
+				u := held(waiting.unit.Unit)
+				next.queued[t][u], next.stale[t][u] = true, s.replaced(w, t)[u]
+			}
 		}
 	}
 	return next
@@ -150,6 +194,14 @@ func (s *stage) violated(w watch) []string {
 
 	// A1: an anchor in force has a grid of whole frames per d, at a broadcast
 	// rate or the declared one (TIME-1, TIME-9; #1467's class).
+	//
+	// A1 no grid: once the anchoring track has run the rate window
+	// (maxRateSteps steps since its IDR, the start wait's included), the stage holds no units
+	// without a grid, unless the rate it refused is a broadcast rate, whose d
+	// the MaxHeld fault names (#1467's capture; #1680 F1). The window is the
+	// stage's own deadline: at its last step observeRate fits, falls back or
+	// refuses.
+	detection := s.rates[s.anchorTrack]
 	if inForce && !s.built {
 		broke("A1", "an anchor is in force with no grid built")
 	} else if inForce {
@@ -161,6 +213,10 @@ func (s *stage) violated(w watch) []string {
 		case !isBroadcastRate(rate) && rate != s.options.FrameRate:
 			broke("A1", "the grid's rate %d/%d is no broadcast rate and was not declared", rate.Num, rate.Den)
 		}
+	} else if s.anchored && !s.built && detection != nil && detection.steps >= maxRateSteps && len(s.held) > 0 &&
+		(s.gridRefusal == nil || !isBroadcastRate(s.refusedRate)) {
+		broke("A1 no grid", "%s has taken %d steps since the anchoring IDR, past the rate window of %d, "+
+			"and %d units are held with no grid", s.anchorTrack, detection.steps, maxRateSteps, len(s.held))
 	}
 
 	// A2: the anchor moves only with a Boundary: every track owes one on the
@@ -183,7 +239,11 @@ func (s *stage) violated(w watch) []string {
 	}
 
 	// A4: an arrival-time stage given a reference anchors on it, unless its
-	// IDR never came within the wait (C16; decision O1; #1416).
+	// IDR never came within the wait (C16; decision O1; #1416). It checks the
+	// latch against the wait's end and not the end itself: that end is
+	// waitEnd's, the one chooseAnchor reads, so a count that ends too early
+	// counts nothing here, and only the tests on referenceanchor_test.go's
+	// ladders see it.
 	if s.estimating() && s.anchored && s.options.ReferenceVideo != "" && s.anchorTrack != s.options.ReferenceVideo &&
 		(w.waited || s.referenceWaited() >= 0) {
 		broke("A4", "anchored on %s although the reference's IDR came within the wait", s.anchorTrack)
@@ -229,8 +289,9 @@ func (s *stage) violated(w watch) []string {
 
 	// E2: every unit emitted carries an anchor that was in force for its track
 	// since the last check: the one then, the one now, the one the last break
-	// replaced, the channel's first, or one a unit emitted since opened with a
-	// Boundary, in the order they went out (law 2).
+	// replaced (the channel's, or the track's own if that break fell since the
+	// last check), the channel's first, or one a unit emitted since opened
+	// with a Boundary, in the order they went out (law 2).
 	opened := map[Anchor]bool{w.anchor: true, s.anchor: true, s.abandonedAnchor: true}
 	for i, gu := range w.emitted {
 		t := gu.Unit.TrackID
@@ -238,7 +299,9 @@ func (s *stage) violated(w watch) []string {
 			opened[gu.Anchor] = true
 		}
 		before, overridden := w.trackAnchors[t]
-		if !opened[gu.Anchor] && gu.Anchor != s.anchorFor(t) && (!overridden || gu.Anchor != before) {
+		replaced, abandoned := s.abandonedOverrides[t]
+		if !opened[gu.Anchor] && gu.Anchor != s.anchorFor(t) && (!overridden || gu.Anchor != before) &&
+			(!abandoned || w.breaks == s.breaks || gu.Anchor != replaced) {
 			broke("E2", "%s pts %d emitted on %v, no anchor in force", t, gu.Unit.PTS, gu.Anchor)
 		}
 	}
@@ -312,19 +375,21 @@ func (s *stage) trackViolations(w watch, t api.TrackID, broke func(id, format st
 
 	// B3: a Boundary owed means nothing went out on the track on the anchor in
 	// force since the move; one paid went out on the first unit (law 2; #1482).
+	// A unit placed before the move went out on the anchor it replaced, equal
+	// in value or not (onAnchor; #1888).
 	owed := s.boundaryOwed[t].interval
-	onBefore := w.anchor == s.anchor && w.on[t]
+	onBefore := w.anchor == s.anchor && w.breaks == s.breaks && w.on[t]
 	if owed && onBefore {
 		broke("B3", "%s owes a Boundary on %v, and placed on it before this check", t, s.anchor)
 	}
 	for i, gu := range emitted {
-		if gu.Anchor != s.anchor {
+		if !s.onAnchor(w, gu) {
 			continue
 		}
 		if owed {
 			broke("B3", "%s owes a Boundary on %v, and pts %d went out on it", t, s.anchor, gu.Unit.PTS)
 		} else if w.boundaryOwed[t] && !onBefore &&
-			!slices.ContainsFunc(emitted[:i], func(g GridUnit) bool { return g.Anchor == s.anchor }) && !gu.Boundary {
+			!slices.ContainsFunc(emitted[:i], func(g GridUnit) bool { return s.onAnchor(w, g) }) && !gu.Boundary {
 			broke("B3", "%s's Boundary on %v was cleared, and its first unit there, pts %d, carries none", t, s.anchor, gu.Unit.PTS)
 		}
 	}
@@ -386,7 +451,10 @@ func (s *stage) trackViolations(w watch, t api.TrackID, broke func(id, format st
 		before, from := w.intervalDrift[t], t
 		known := false
 		if _, known = w.intervalDrift[t]; !known {
+			// The reference's offset plus the mux's skew between the two, as
+			// reanchorTrack targets it (#1844).
 			before, known = w.intervalDrift[s.reference]
+			before += TicksIn(s.abandonedSkew[t], s.tracks[s.reference].Timescale)
 			from = s.reference
 		}
 		now, measured := s.intervalDrift[t]
@@ -401,11 +469,14 @@ func (s *stage) trackViolations(w watch, t api.TrackID, broke func(id, format st
 
 	// C3: the band is held for video legs other than the reference, and a leg
 	// held a whole segment has been refused, and counted (C4; #1451, #1459).
+	// The units of the instant one segment on, within half a frame of it, are
+	// still held: the leg's next unit judges that instant (band, #1700).
 	if leg, banded := s.bands[t]; banded {
 		if !video || t == s.reference {
 			broke("C3", "%s has a band, and is no video leg other than the reference", t)
 		}
-		if segment, known := s.segmentTicks(); known && len(leg.held) > 0 && leg.held[len(leg.held)-1].DTS-leg.held[0].DTS >= segment {
+		if segment, known := s.segmentTicks(); known && len(leg.held) > 0 && leg.held[len(leg.held)-1].DTS-leg.held[0].DTS >= segment &&
+			!s.grid.WithinHalfFrame(leg.held[len(leg.held)-1].DTS-leg.held[0].DTS-segment, s.options.SourceTimescale) {
 			broke("C3", "%s's band holds %d units over a segment or more", t, len(leg.held))
 		}
 	}
@@ -475,18 +546,19 @@ func stepBack(r decoded, gu GridUnit) decoded {
 }
 
 // referenceWaited is where in held the reference's IDR sits within the start
-// wait, min(d by arrival from the IDR the channel anchored on, half of
-// MaxHeld) (chooseAnchor), or -1: on an anchored arrival-time stage given a
+// wait, min(d by arrival from the IDR the channel anchored on, the count's
+// end) (chooseAnchor), or -1: on an anchored arrival-time stage given a
 // reference, while the grid has not yet replayed what it held. forward holds
 // a unit before chooseAnchor reads it, and the count ends the wait first, so
-// a reference IDR that fills held to half of MaxHeld came after the wait, by
-// design (#1390): the scan stops one short (review r1 of PR #1707).
+// a reference IDR held where the count ends came after the wait, by design
+// (#1390): the scan stops one short (review r1 of PR #1707). The end is
+// waitEnd's, the room under MaxHeld the rate measurement needs (#1416).
 func (s *stage) referenceWaited() int {
 	if !s.estimating() || !s.anchored || s.options.ReferenceVideo == "" || s.anchorIndex < 0 || s.anchorIndex >= len(s.held) {
 		return -1
 	}
 	first := s.held[s.anchorIndex].ArrivalTS
-	for i, u := range s.held[:min(len(s.held), max(s.options.MaxHeld/2-1, 0))] {
+	for i, u := range s.held[:s.waitEnd(s.held, s.anchorIndex)] {
 		if u.TrackID == s.options.ReferenceVideo && u.RandomAccess && u.ArrivalTS.Sub(first) <= s.maxArrivalGap() {
 			return i
 		}

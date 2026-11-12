@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport/timingshapes"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -1015,7 +1016,9 @@ func TestAnInheritedTimelineIsNeitherJudgedNorMoved(t *testing.T) {
 // frame, or fewer, naming the range; it takes the frames left in the GOP as the
 // upper bound where the GOP is known, as it judges, so a value past the GOP
 // decides on the next IDR. Judging three frames, a shift the third frame
-// leaves is jitter, and one all three carry is a jump.
+// leaves is jitter, and one all three carry is a jump. A judgement longer than
+// stepTolerance measures each frame's continuity from the frame judged before
+// it, so one all its frames carry is still a jump (#1624).
 func TestJudgeFramesIsOneToTheFramesLeftInTheGOP(t *testing.T) {
 	for _, frames := range []int{0, -1} {
 		options := twoTracks()
@@ -1048,6 +1051,10 @@ func TestJudgeFramesIsOneToTheFramesLeftInTheGOP(t *testing.T) {
 		{"three frames judged, all carry it", 3, shifted(50, frames), 300},
 		{"three frames judged, the third leaves it", 3, shifted(50, 303), -1},
 		{"past the GOP: decided on the next IDR", 9, shifted(2, frames), 300},
+		// Past stepTolerance's 25 frames (1 s): each frame continues the one
+		// judged before it, not the IDR (#1624).
+		{"30 frames judged, all carry it", 30, shifted(50, frames), 300},
+		{"40 frames judged, all carry it", 40, shifted(50, frames), 300},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			options := twoTracks()
@@ -1269,6 +1276,69 @@ func TestALateStepOfAFrameUnderJitterReanchorsWithinAGOP(t *testing.T) {
 						break
 					}
 				}
+			}
+		})
+	}
+}
+
+// TestALateStepWithAGOPShorterThanDReanchorsOnTheNextBoundaryIDR is #1927's
+// two ladders: every track stepped a frame late, less a few ticks, with half a
+// position between IDRs. The step's own IDR judged as jitter (its frames tie
+// with the baseline), and lateAgain measured the IDR before the next boundary,
+// in the middle of its position, from that position's start: half a position
+// off, never as late as the boundary IDR, so the reference stayed a frame late
+// on the map and the legs past their own frame were refused, two positions each
+// with no Interval. lateAgain now reads the last IDR that opened its position,
+// the step's own, and the boundary IDR after it re-anchors. The third ladder is
+// review r1's of #1935: a step under a frame from mid-position, which judge
+// re-anchors on at the next boundary with the sibling keyed early held beside
+// it; read as late again there, the sibling's IDR fell before the new anchor and
+// lost that position too.
+func TestALateStepWithAGOPShorterThanDReanchorsOnTheNextBoundaryIDR(t *testing.T) {
+	law4 := oracleLaws[slices.IndexFunc(oracleLaws, func(l oracleLaw) bool { return l.name == "4" })]
+	for _, f := range []timingshapes.Feed{
+		// ORACLE_SEED=1112's law 4 draw.
+		{
+			Name: "ladder +2950", Family: "ladder", Source: timingshapes.MPEGTS, Clock: 90,
+			Rate: api.Rational{Num: 30, Den: 1}, Declared: true, GOP: 60, Segment: 4 * time.Second, Frames: 600,
+			Legs: []timingshapes.Leg{
+				{ID: timingshapes.V1080, Stepped: true},
+				{ID: timingshapes.V720, Skew: 2033, Stepped: true},
+				{ID: timingshapes.V540, Double: true, Skew: 575, Stepped: true},
+			},
+			Audio: true, StepAt: 240, Step: 2950, StepAudio: true, Phase: 1088 * time.Millisecond,
+			Order: []api.TrackID{timingshapes.V720, timingshapes.V540, timingshapes.V1080},
+		},
+		// ORACLE_SEED=4471's.
+		{
+			Name: "ladder +2956", Family: "ladder", Source: timingshapes.MPEGTS, Clock: 90,
+			Rate: api.Rational{Num: 30, Den: 1}, Declared: true, GOP: 30, Segment: 2 * time.Second, Frames: 300,
+			Legs: []timingshapes.Leg{
+				{ID: timingshapes.V1080, Stepped: true},
+				{ID: timingshapes.V720, Double: true, Skew: 34, Stepped: true},
+			},
+			Audio: true, StepAt: 120, Step: 2956, StepAudio: true, Phase: 1216 * time.Millisecond,
+			Order: []api.TrackID{timingshapes.V720, timingshapes.V1080},
+		},
+		// ORACLE_SEED=1112's law 4 draw 128565, #1451's shape, green at base.
+		{
+			Name: "ladder +1525", Family: "ladder", Source: timingshapes.MPEGTS,
+			Rate: api.Rational{Num: 30, Den: 1}, Declared: true, GOP: 15, Segment: time.Second, Frames: 150,
+			Legs: []timingshapes.Leg{
+				{ID: timingshapes.V1080, Stepped: true},
+				{ID: timingshapes.V720, Skew: 151, Stepped: true},
+				{ID: timingshapes.V540, Double: true, Skew: -140, Stepped: true},
+			},
+			Audio: true, StepAt: 61, Step: 1525, StepAudio: true, Phase: 800 * time.Millisecond,
+			Order: []api.TrackID{timingshapes.V1080, timingshapes.V540, timingshapes.V720},
+		},
+	} {
+		t.Run(f.Name, func(t *testing.T) {
+			if !law4.applies(f) {
+				t.Fatalf("%s: outside law 4's domain: %s", f, f.Outside())
+			}
+			for _, broke := range law4.holds(t, runOracle(t, f)) {
+				t.Errorf("%s: %s", f, broke)
 			}
 		})
 	}
@@ -1569,6 +1639,61 @@ func TestAnEarlyStepPastHalfAFrameAtGOPHalfOfDLosesAtMostOnePosition(t *testing.
 	}
 }
 
+// TestAnEarlyStepOnAMillisecondClockWithItsNextIDRJitteredBackLosesAtMostOnePosition
+// is #1472 (#1384's bound; law 4; TIME-8): on a millisecond clock, an early
+// step under a frame whose next IDR, or the first frame after the step's IDR,
+// jitter put back by just under half a frame. The step's IDR sits in the tail
+// of the position before its boundary, which loses the position after it, and
+// the cadence's next IDR, the step off the lattice, re-anchors. misplaced read
+// that IDR as the cadence's only when its step from the position's own IDR was
+// within half a frame of the cadence, and that step carries the jittered IDR's
+// jitter and both stamps' millisecond cut: 765 ticks at 59.94, past 750.75, so
+// it was passed over and its position lost too. The frame after the step's IDR
+// came 1,530 ticks past the median millisecond step (2,970 at 29.97), and was
+// read as a lost head IDR's gap that no IDR after it was judged against. The
+// encoder counted a cadence of frames between the two IDRs, none lost: at GOP
+// d and d/2, one Interval opens and at most one position is lost.
+func TestAnEarlyStepOnAMillisecondClockWithItsNextIDRJitteredBackLosesAtMostOnePosition(t *testing.T) {
+	ntsc := api.Rational{Num: 30000, Den: 1001}
+	double := api.Rational{Num: 60000, Den: 1001}
+	shape := func(name string, rate api.Rational, round bool, gop int, d time.Duration, frames int,
+		phase time.Duration, at int, step int64, jitter map[int]int64) timingshapes.Feed {
+		return timingshapes.Feed{Name: name, Family: "step", Source: timingshapes.MPEGTS, Clock: 90, Round: round,
+			Rate: rate, Declared: true, GOP: gop, Segment: d, Frames: frames, Phase: phase, StepAt: at, Step: step,
+			Legs: []timingshapes.Leg{{ID: timingshapes.V720, Stepped: true, Jitter: jitter}}}
+	}
+	torn := shape("GOP d at 59.94 with audio, the step before the cadence's IDR torn by the last stamped step",
+		double, false, 30, 500500*time.Microsecond, 300, 88*time.Millisecond, 120, -761, map[int]int64{150: 750, 151: -230})
+	torn.Audio, torn.StepAudio = true, true
+	feeds := []timingshapes.Feed{
+		torn,
+		shape("GOP d at 59.94, the cadence's IDR after the jittered one passed over", double, false, 120,
+			2002*time.Millisecond, 1200, 711*time.Millisecond, 360, -1181, map[int]int64{480: 750}),
+		shape("GOP d/2 at 29.97, the cadence's IDR after the jittered one passed over", ntsc, false, 60,
+			4004*time.Millisecond, 600, 1784*time.Millisecond, 332, -2888, map[int]int64{420: 1501}),
+		shape("GOP d/2 at 30 rounded, the cadence's IDR after the jittered one passed over", api.Rational{Num: 30, Den: 1},
+			true, 15, time.Second, 150, 862*time.Millisecond, 79, -2206, map[int]int64{105: 1500, 106: 682}),
+		shape("GOP d/2 at 29.97, the frame after the step's IDR read as a lost head IDR's gap", ntsc, false, 15,
+			1001*time.Millisecond, 150, 86*time.Millisecond, 38, -2401, map[int]int64{61: 1501}),
+	}
+	for _, f := range timingshapes.Named() {
+		if strings.HasPrefix(f.Name, "#1472") {
+			feeds = append(feeds, f)
+		}
+	}
+	for _, f := range feeds {
+		t.Run(f.Name, func(t *testing.T) {
+			r := runOracle(t, f)
+			if n := len(boundaryUnits(r.placed)); n != 1 {
+				t.Errorf("%d Intervals opened, want 1", n)
+			}
+			if lost := lostPositions(r.placed, timingshapes.V720); lost > 1 {
+				t.Errorf("%d positions lost, want at most 1", lost)
+			}
+		})
+	}
+}
+
 // TestAStepAtGOPHalfOfDWithItsNextIDRJitteredBackPastHalfAFrameReanchors is
 // review r1 B1 on #1408 at a GOP of d/2 (#1410, review r2 N3): a one-frame late
 // step, on an IDR or mid-GOP, whose IDR on the next boundary jitter put back
@@ -1748,5 +1873,104 @@ func TestAnIntervalNotJudgedSnapsItsKeyframesArrival(t *testing.T) {
 	}
 	if want := opened.Grid.InstantOf(opened.Grid.PresentationStart(arrived), timescale); !opened.Anchor.At.Equal(want) {
 		t.Errorf("the new anchor is at %v, want %v, the boundary below its keyframe's arrival", opened.Anchor.At, want)
+	}
+}
+
+// TestAStepRightAfterAJitteredKeyframeOpensOneInterval is #1624 (self-review
+// T-2, M3): IDR 150 stamped 0.3 frame off its slot is held for judgement, and
+// the source steps on frame 151, the unit that judges it. judge read that unit
+// on lattice distances alone, so a step landing nearer the IDR's lattice than
+// the baseline's re-anchored the pre-step IDR, and the step re-anchored again
+// on its own IDR a GOP later: two Intervals where one was owed. A unit that
+// does not continue the IDR within stepTolerance is no evidence about it (user,
+// 2026-11-03, T-Q1 (a)): the IDR is placed as jitter, and the step opens the
+// one Interval it opens with the IDR on time. A step of a whole number of
+// frames never landed nearer the IDR. +0.14 s, 3.5 frames, continues the IDR
+// within the tolerance, so it still judges it and opens two: the ambiguous
+// input T-Q1 pins, not a defect.
+func TestAStepRightAfterAJitteredKeyframeOpensOneInterval(t *testing.T) {
+	const frames, gop, at, idr = 500, 50, 151, 3 // IDR 3 is frame 150
+	options := twoTracks()
+	options.Classification = ladderPolicy()
+	for _, tc := range []struct {
+		step      int64
+		intervals int
+	}{
+		{-16200, 1},  // -0.18 s, backward
+		{451234, 1},  // +5.01 s, past the tolerance
+		{270000, 1},  // 3 s
+		{900000, 1},  // 10 s
+		{-450000, 1}, // -5 s
+		{12600, 2},   // +0.14 s, within the tolerance: pinned (T-Q1)
+	} {
+		onTime := runStage(t, feed{frames: frames, gop: gop, at: at, step: tc.step}.units(), options)
+		for _, late := range []int64{-1080, 1080} { // 0.3 frame early, late
+			t.Run(fmt.Sprintf("step %+d IDR 150 %+d late", tc.step, late), func(t *testing.T) {
+				placed := runStage(t, feed{frames: frames, gop: gop, at: at, step: tc.step,
+					early: func(k int) int64 { return map[int]int64{idr: -late}[k] }}.units(), options)
+				boundaries := boundaryUnits(placed)
+				if len(boundaries) != tc.intervals {
+					t.Fatalf("opened %d Intervals, want %d: %v", len(boundaries), tc.intervals, describe(boundaries))
+				}
+				if want := boundaryUnits(onTime); tc.intervals == 1 && boundaries[0].Unit.DTS != want[0].Unit.DTS {
+					t.Errorf("the Interval opens at dts %d, want %d, where it opens with IDR 150 on time",
+						boundaries[0].Unit.DTS, want[0].Unit.DTS)
+				}
+				if got, want := lostPositions(placed, "v720"), lostPositions(onTime, "v720"); got != want {
+					t.Errorf("%d positions lost, want %d, as with IDR 150 on time", got, want)
+				}
+			})
+		}
+	}
+}
+
+// TestAnFLVClampedPFrameAfterAShiftedKeyframeCarriesTheJump is the FLV repeat
+// in judge (#1624, user 2026-11-10): on the eRTMP door's millisecond clock,
+// every video stamp from IDR 300 moves by a persisting shift under half a
+// frame, and frame 301 is clamped onto IDR 300's own stamp, as flvmux writes it
+// after a re-publish (#1786). That P-frame is the IDR's run, so it carries the
+// jump: the Interval opens at IDR 300, as it does with frame 301 unclamped, and
+// no position is lost.
+func TestAnFLVClampedPFrameAfterAShiftedKeyframeCarriesTheJump(t *testing.T) {
+	publish := func(shift int64, clamp bool) []api.MediaUnit {
+		var units []api.MediaUnit
+		for n := range 500 {
+			at := 20 + 40*int64(n)
+			stamp := at
+			if n >= 300 {
+				stamp += shift
+			}
+			if clamp && n == 301 {
+				stamp = 20 + 40*300 + shift
+			}
+			units = append(units, api.MediaUnit{TrackID: "v720", PTS: stamp, DTS: stamp, RandomAccess: n%50 == 0,
+				ArrivalTS: stageEpoch.Add(time.Duration(max(at, stamp)) * time.Millisecond)})
+		}
+		for n := range 937 {
+			at := int64(n) * 64 / 3
+			units = append(units, api.MediaUnit{TrackID: "a-main", PTS: at, DTS: at, RandomAccess: true,
+				ArrivalTS: stageEpoch.Add(time.Duration(at) * time.Millisecond)})
+		}
+		slices.SortStableFunc(units, func(a, b api.MediaUnit) int { return a.ArrivalTS.Compare(b.ArrivalTS) })
+		return units
+	}
+	options := twoTracks()
+	options.Classification = ladderPolicy()
+	options.SourceTimescale = FLVTimescale
+	for _, shift := range []int64{-10, 10} {
+		t.Run(fmt.Sprintf("shift %+d ms", shift), func(t *testing.T) {
+			idr300 := 20 + 40*300 + shift
+			for _, clamp := range []bool{false, true} {
+				placed := runStage(t, publish(shift, clamp), options)
+				boundaries := boundaryUnits(placed)
+				if len(boundaries) != 1 || boundaries[0].Unit.DTS != idr300 {
+					t.Errorf("frame 301 clamped %t: opened %v, want one Interval at IDR 300 (dts %d)",
+						clamp, describe(boundaries), idr300)
+				}
+				if lost := lostPositions(placed, "v720"); lost != 0 {
+					t.Errorf("frame 301 clamped %t: %d positions lost, want 0", clamp, lost)
+				}
+			}
+		})
 	}
 }

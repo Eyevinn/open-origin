@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -218,6 +220,86 @@ func TestValidateEndpointChangesNothing(t *testing.T) {
 	after, afterGeneration := deps.Store.Current()
 	if after != before || afterGeneration != generation {
 		t.Error("the dry run applied the document it was asked to check")
+	}
+}
+
+// pulledNews is one hls-program-date-time channel "news" with an hls-pull input
+// and extra inside the channel: its d is the source's unless extra writes it.
+func pulledNews(extra string) []byte {
+	return []byte(`channels: news: {
+	anchorSource: "hls-program-date-time"
+	frameRate:    "25"
+	inputs: origin: {
+		address: {transport: "hls-pull", url: "http://origin.invalid/master.m3u8"}
+		tracks: [{name: "v", kind: "video", bandwidth: 4_000_000, resolution: "1920x1080", rendition: "v"}]
+	}
+	` + extra + `
+}
+`)
+}
+
+// TestTheDryRunAppliesAHeldFirstRead is M1 of #1635: with a first read of 3.2 s
+// held, a candidate the transaction's load refuses for it is refused by the dry
+// run too, with the same sentences, because the dry run loads through
+// Options.DryRunLoad and not through config.Load.
+func TestTheDryRunAppliesAHeldFirstRead(t *testing.T) {
+	held := func(sources ...config.Source) (*config.Config, error) {
+		return config.Load(append(sources, config.FromFields("first read",
+			map[string]any{"channels": map[string]any{"news": map[string]any{"segmentDuration": "3.2s"}}}))...)
+	}
+	handler, _ := control(t, config.Load, nil, func(o *Options) { o.Load, o.DryRunLoad = held, held })
+	candidate := pulledNews(`presentationDelay: "2s"
+	hlsWindow: "5s"`)
+
+	_, err := held(config.FromBytes("config.cue", candidate))
+	var want *config.Error
+	if !errors.As(err, &want) || !slices.ContainsFunc(want.Fields, func(f config.FieldError) bool {
+		return f.Path == "channels.news.presentationDelay" && strings.Contains(f.Msg, "6.4s, twice segmentDuration")
+	}) || !slices.ContainsFunc(want.Fields, func(f config.FieldError) bool {
+		return f.Path == "channels.news.hlsWindow"
+	}) {
+		t.Fatalf("the transaction's load of the candidate = %v, want its refusal of presentationDelay "+
+			"and hlsWindow against the read d", err)
+	}
+	if _, err := config.Load(config.FromBytes("config.cue", candidate)); err != nil {
+		t.Fatalf("with no read applied the candidate is refused already, so this proves nothing: %v", err)
+	}
+	status, dry := validate(t, handler, "/api/config/validate", candidate)
+	if status != http.StatusUnprocessableEntity || !slices.Equal(dry.Errors, want.Fields) {
+		t.Errorf("the dry run answered %d %+v; want %d and the transaction's refusal %+v",
+			status, dry.Errors, http.StatusUnprocessableEntity, want.Fields)
+	}
+}
+
+// TestTheDryRunWarnsOfTheRulesOnlyTheFirstReadChecks is M2 of #1635 (the user's
+// CC-Q3 (a) and the 2026-11-09 decision): with no read held, a channel whose d
+// is the source's is valid, with one warning at its segmentDuration naming the
+// fields whose rules skip an unresolved d, and a channel whose d is written
+// gets none.
+func TestTheDryRunWarnsOfTheRulesOnlyTheFirstReadChecks(t *testing.T) {
+	handler, _ := control(t, config.Load, nil)
+
+	status, dry := validate(t, handler, "/api/config/validate", pulledNews(`presentationDelay: "2s"`))
+	if status != http.StatusOK || !dry.Valid || len(dry.Warnings) != 1 {
+		t.Fatalf("the dry run answered %d, valid %t, warnings %+v, errors %+v; want 200, valid, one warning",
+			status, dry.Valid, dry.Warnings, dry.Errors)
+	}
+	warning := dry.Warnings[0]
+	if warning.Path != "channels.news.segmentDuration" {
+		t.Errorf("the warning is at %q, want channels.news.segmentDuration", warning.Path)
+	}
+	// The rules the user's decision names, among the ones the loader skips, and
+	// the node's readiness bound, which reads every channel's d (review of #1731).
+	for _, field := range []string{"presentationDelay", "hlsWindow", "window", "chunkDuration",
+		"readiness.freshnessBound"} {
+		if !strings.Contains(warning.Msg, field) {
+			t.Errorf("the warning does not name %s: %s", field, warning.Msg)
+		}
+	}
+
+	status, dry = validate(t, handler, "/api/config/validate", pulledNews(`segmentDuration: "4s"`))
+	if status != http.StatusOK || len(dry.Warnings) != 0 {
+		t.Errorf("with d written the dry run answered %d, warnings %+v; want 200 and none", status, dry.Warnings)
 	}
 }
 

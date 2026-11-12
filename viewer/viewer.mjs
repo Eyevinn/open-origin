@@ -141,8 +141,10 @@ export const GROUPS = { recorded: 'Earlier', airing: 'On now', next: 'Up next' }
 export const BADGES = { live: 'Live', startover: 'Start-over', recorded: 'Recorded' };
 
 // RETRY_MS is how soon the guide asks again when the viewer's clock says the
-// airing programme has ended and the node still lists it airing: one second,
-// only for as long as the two clocks disagree.
+// airing programme has ended and the node still lists it airing, or when a
+// reload failed (a list answered non-2xx, the node is out of reach, render
+// threw): one second, only for as long as the two clocks disagree or the
+// failure lasts.
 export const RETRY_MS = 1000;
 
 // The guide's timeline: the median programme gets at least MIN_BLOCK px, ticks

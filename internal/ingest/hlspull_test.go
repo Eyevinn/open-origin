@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/hls-m3u8/m3u8"
+	"github.com/Eyevinn/mp4ff/bits"
 	"github.com/Eyevinn/mp4ff/mp4"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
@@ -152,7 +154,7 @@ func TestAForeignHostIsRefusedUnlessAllowHostsNamesIt(t *testing.T) {
 		http.Redirect(w, r, strings.Replace(foreign.URL, "127.0.0.1", "localhost", 1)+"/m.m3u8", http.StatusFound)
 	}))
 	defer redirect.Close()
-	p, err := newPuller(Address{Transport: TransportHLSPull, URL: redirect.URL + "/master.m3u8"})
+	p, err := newPuller(Address{Transport: TransportHLSPull, URL: redirect.URL + "/master.m3u8"}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +166,7 @@ func TestAForeignHostIsRefusedUnlessAllowHostsNamesIt(t *testing.T) {
 	}
 
 	allowed, err := newPuller(Address{Transport: TransportHLSPull, URL: redirect.URL + "/master.m3u8",
-		AllowHosts: []string{"localhost"}})
+		AllowHosts: []string{"localhost"}}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +195,7 @@ func TestAnOversizedOrMalformedPlaylistIsRefusedAndGrowsNoMemory(t *testing.T) {
 		}
 	}))
 	defer endless.Close()
-	p, err := newPuller(Address{Transport: TransportHLSPull, URL: endless.URL + "/master.m3u8"})
+	p, err := newPuller(Address{Transport: TransportHLSPull, URL: endless.URL + "/master.m3u8"}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +235,7 @@ func TestAFetchedSegmentOverTheDoorsBudgetIsRefusedWithTheDoorsReason(t *testing
 		_, _ = w.Write(make([]byte, defaultFragmentBudget+1))
 	}))
 	defer big.Close()
-	p, err := newPuller(Address{Transport: TransportHLSPull, URL: big.URL + "/master.m3u8"})
+	p, err := newPuller(Address{Transport: TransportHLSPull, URL: big.URL + "/master.m3u8"}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +269,7 @@ func TestAFailedRequestIsCountedUnderTheClassOfItsFailure(t *testing.T) {
 	}))
 	defer server.Close()
 	defer close(slow)
-	p, err := newPuller(Address{Transport: TransportHLSPull, URL: server.URL + "/master.m3u8"})
+	p, err := newPuller(Address{Transport: TransportHLSPull, URL: server.URL + "/master.m3u8"}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +287,7 @@ func TestAFailedRequestIsCountedUnderTheClassOfItsFailure(t *testing.T) {
 	closed := httptest.NewServer(http.NotFoundHandler())
 	closed.Close()
 	at, _ := url.Parse(closed.URL + "/0.m4s")
-	gone, err := newPuller(Address{Transport: TransportHLSPull, URL: closed.URL + "/master.m3u8"})
+	gone, err := newPuller(Address{Transport: TransportHLSPull, URL: closed.URL + "/master.m3u8"}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +318,7 @@ func TestAFailedRequestNamesWhereItStoppedAndOnWhichConnection(t *testing.T) {
 	}))
 	defer server.Close()
 	defer close(release)
-	p, err := newPuller(Address{Transport: TransportHLSPull, URL: server.URL + "/master.m3u8"})
+	p, err := newPuller(Address{Transport: TransportHLSPull, URL: server.URL + "/master.m3u8"}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +344,7 @@ func TestAFailedRequestNamesWhereItStoppedAndOnWhichConnection(t *testing.T) {
 	closed := httptest.NewServer(http.NotFoundHandler())
 	closed.Close()
 	at, _ := url.Parse(closed.URL + "/0.m4s")
-	gone, err := newPuller(Address{Transport: TransportHLSPull, URL: closed.URL + "/master.m3u8"})
+	gone, err := newPuller(Address{Transport: TransportHLSPull, URL: closed.URL + "/master.m3u8"}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +396,7 @@ func TestARequestWithNoHeadersAfterHalfTIsSentAgainOnANewConnection(t *testing.T
 	server.StartTLS()
 	defer server.Close()
 	defer close(release)
-	p, err := newPuller(Address{Transport: TransportHLSPull, URL: server.URL + "/master.m3u8"})
+	p, err := newPuller(Address{Transport: TransportHLSPull, URL: server.URL + "/master.m3u8"}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,6 +486,97 @@ func TestARequestWithNoHeadersAfterHalfTIsSentAgainOnANewConnection(t *testing.T
 	defer mu.Unlock()
 	if first, both := seen["/first"], seen["/both"]; len(first) == 2 && len(both) == 2 && first[1] == both[1] {
 		t.Errorf("a hedge was sent on an earlier hedge's connection %s", first[1])
+	}
+}
+
+// TestAPullerKeepsOneIdleConnectionPerTrack is #1616: every track's follower
+// fetches at the same instant, so the shared pool keeps as many idle
+// connections per host as the input has tracks, and rounds of concurrent
+// fetches against an HTTP/1.1 origin reuse them rather than opening new ones
+// (Go's default kept two: seven tracks opened 7 + 4 x 5 = 27 over five rounds).
+// The fresh client, a hedge's, keeps none whatever the pool's size: it opens a
+// connection for every request.
+func TestAPullerKeepsOneIdleConnectionPerTrack(t *testing.T) {
+	for _, tracks := range []int{1, 7} {
+		p, err := newPuller(Address{Transport: TransportHLSPull, URL: "http://origin.example/master.m3u8"}, tracks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.transport.MaxIdleConnsPerHost; got != tracks {
+			t.Errorf("%d tracks: the pool keeps %d idle connections per host, want %d", tracks, got, tracks)
+		}
+		if !p.fresh.Transport.(*http.Transport).DisableKeepAlives {
+			t.Errorf("%d tracks: the fresh client keeps its connections", tracks)
+		}
+		p.close()
+	}
+
+	// The origin holds each round until all of its requests have arrived, so
+	// a round needs one connection per track at once.
+	type gate struct {
+		need    int64
+		arrived atomic.Int64
+		all     chan struct{}
+	}
+	var current atomic.Pointer[gate]
+	var opened atomic.Int64
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g := current.Load()
+		if g.arrived.Add(1) == g.need {
+			close(g.all)
+		}
+		select {
+		case <-g.all:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = io.WriteString(w, "segment")
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	server.Start()
+	defer server.Close()
+
+	const tracks, rounds = 7, 5
+	p, err := newPuller(Address{Transport: TransportHLSPull, URL: server.URL + "/master.m3u8"}, tracks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close()
+	target, _ := url.Parse(server.URL + "/1.m4s")
+	ask := request{target: target, object: FetchedSegment, deadline: time.Now().Add(20 * time.Second),
+		tooLarge: RefusedFragmentTooLarge}
+	for range rounds {
+		current.Store(&gate{need: tracks, all: make(chan struct{})})
+		var fetched sync.WaitGroup
+		for range tracks {
+			fetched.Go(func() {
+				if _, err := p.send(t.Context(), p.client, ask, nil); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		fetched.Wait()
+	}
+	if n := opened.Load(); n > tracks {
+		t.Errorf("%d tracks x %d rounds opened %d connections, want at most %d", tracks, rounds, n, tracks)
+	}
+
+	// Two hedges, one after the other: each on a connection of its own.
+	open := make(chan struct{})
+	close(open)
+	current.Store(&gate{all: open})
+	before := opened.Load()
+	for range 2 {
+		if _, err := p.send(t.Context(), p.fresh, ask, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := opened.Load() - before; n != 2 {
+		t.Errorf("two requests on the fresh client opened %d connections, want 2", n)
 	}
 }
 
@@ -952,6 +1045,49 @@ func TestEverySegmentsOffsetIsJudgedAndMediaFollowsAStepOfWholeSegments(t *testi
 	}
 	if refused := p.refusals.count(TransportHLSPull, RefusedPDTOffGrid); refused != 0 {
 		t.Errorf("steps of whole segments were refused pdt-off-grid %d times", refused)
+	}
+}
+
+// TestASegmentThatPanicsTheDecoderIsCountedMalformedAndLoggedAtError is #1617:
+// a segment whose box decoder panics is contained by deliver's guard, counted
+// fragment-malformed on hls-pull each time, and logged at ERROR once for its
+// route, as the CMAF-Ingest door answers the same panic; the next good segment
+// is offered. A truncated segment before it, refused fragment-malformed at
+// WARN, does not mute that ERROR: a panic speaks under a refusal-log key of
+// its own.
+//
+// mp4ff's decoder table is process-global, as in
+// TestABoxDecoderPanicIsNamedAndCountedAtTheDoor.
+func TestASegmentThatPanicsTheDecoderIsCountedMalformedAndLoggedAtError(t *testing.T) {
+	mp4.SetBoxDecoder("zpnc",
+		func(mp4.BoxHeader, uint64, io.Reader) (mp4.Box, error) { panic("a decoder defect") },
+		func(mp4.BoxHeader, uint64, bits.SliceReader) (mp4.Box, error) { panic("a decoder defect") })
+	t.Cleanup(func() { mp4.RemoveBoxDecoder("zpnc") })
+	p := newPDTSession(t)
+
+	p.f.deliver([]byte("\x00\x00\x00\x0czp"), pulled{sequence: 0}, time.Now().Add(time.Hour))
+	for n := range uint64(2) {
+		if p.f.deliver([]byte("\x00\x00\x00\x0czpnc\x00\x00\x00\x00"), pulled{sequence: 1 + n},
+			time.Now().Add(time.Hour)) {
+			t.Errorf("segment %d, which panicked the decoder, was delivered", 1+n)
+		}
+	}
+	if got := p.segment(3, 0, 0, 3); len(got) != 25 {
+		t.Errorf("the good segment after the panics offered %d units, want 25", len(got))
+	}
+	if got := p.refusals.count(TransportHLSPull, RefusedFragmentMalformed); got != 3 {
+		t.Errorf("%s on %s = %d, want 3 (one truncation, two panics)", RefusedFragmentMalformed,
+			TransportHLSPull, got)
+	}
+	logged := p.logged.String()
+	if got := strings.Count(logged, "level=ERROR"); got != 1 {
+		t.Errorf("two panics on one route logged %d ERROR lines, want 1:\n%s", got, logged)
+	}
+	if !strings.Contains(logged, "level=ERROR msg=\"an hls-pull object panicked under guard") {
+		t.Errorf("the panic was not logged at ERROR:\n%s", logged)
+	}
+	if strings.Contains(logged, "could not be used") {
+		t.Errorf("the panic was logged as an object that could not be used:\n%s", logged)
 	}
 }
 
@@ -1465,6 +1601,164 @@ func TestATrackIdleForThreeTargetDurationsIsCountedAndTheInputIsLostOnlyWhenEver
 	if got, want := events(), []string{"reconnected playlist.recovered origin"}; fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("a track delivering again reported %v, want %v", got, want)
 	}
+}
+
+// TestAnIdleRejoinOnAFrozenPlaylistFetchesNothingAgain is #1614 (ING-1 of
+// milestone #4's self-review): a playlist frozen at segment 7 for 16 s at
+// T = 1 s. The track fetches 7 once, is counted idle once, and its rejoin
+// keeps what it fetched, so 7's IDR is offered once on arrival-time and none
+// of its units repeats on the PDT anchor (ADR-0015, counted once per silence).
+// An origin that restarts its sequence below what was fetched is still joined
+// again at its newest (hlspull.go's hls-sequence-back rule), and fetches that
+// newest once.
+func TestAnIdleRejoinOnAFrozenPlaylistFetchesNothingAgain(t *testing.T) {
+	frozen := func(int) (int64, int64) { return 3, 7 }
+	for _, pdt := range []bool{false, true} {
+		r := followForSixteenSeconds(t, pdt, frozen)
+		if got := r.served("/7.m4s"); got != 1 {
+			t.Errorf("pdt %v: segment 7 of a frozen playlist was requested %d times, want once", pdt, got)
+		}
+		if got := r.refusals.count(TransportHLSPull, RefusedIdle); got != 1 {
+			t.Errorf("pdt %v: one silence was counted idle %d times, want once", pdt, got)
+		}
+		if r.lost != 1 {
+			t.Errorf("pdt %v: one silence told the input lost %d times, want once", pdt, r.lost)
+		}
+		if !pdt && r.idrs != 1 {
+			t.Errorf("arrival-time: a frozen playlist's newest IDR was offered %d times, want once", r.idrs)
+		}
+		if got := r.reporter.dropped(HLSPullEdge); pdt && got != 0 {
+			t.Errorf("pdt anchor: a frozen playlist counted %d units on the hls-pull edge, want none", got)
+		}
+		if strings.Contains(r.logged.String(), "repeats media") {
+			t.Errorf("pdt %v: a frozen playlist said a repeat:\n%s", pdt, r.logged.String())
+		}
+		for line := range strings.Lines(r.logged.String()) {
+			if strings.Contains(line, "joining an hls-pull") && !strings.HasSuffix(line, " sequence=7\n") {
+				t.Errorf("pdt %v: a join on a playlist frozen at 7 said %s", pdt, line)
+			}
+		}
+	}
+
+	// A playlist that moved past what was fetched during the silence is
+	// joined again at its newest, skipping what it listed between (ADR-0015's
+	// accepted limit), not caught up through it.
+	moved := func(second int) (int64, int64) {
+		if second < 3 {
+			return 3, 7
+		}
+		return 6, 12
+	}
+	r := followForSixteenSeconds(t, false, moved)
+	for n := 8; n <= 11; n++ {
+		if got := r.served(fmt.Sprintf("/%d.m4s", n)); got != 0 {
+			t.Errorf("segment %d, listed between what was fetched and a moved playlist's newest, was requested %d "+
+				"times, want none", n, got)
+		}
+	}
+	if got := r.served("/12.m4s"); got != 1 {
+		t.Errorf("a moved playlist's newest was requested %d times, want once", got)
+	}
+
+	restarted := func(second int) (int64, int64) {
+		if second == 0 {
+			return 3, 7
+		}
+		return 0, 2
+	}
+	r = followForSixteenSeconds(t, false, restarted)
+	if got := r.served("/2.m4s"); got != 1 {
+		t.Errorf("the newest of a sequence restarted below what was fetched was requested %d times, want once", got)
+	}
+	if r.idrs != 2 {
+		t.Errorf("a sequence restarted below what was fetched offered %d IDRs, want 7's and then 2's", r.idrs)
+	}
+}
+
+// idleRun is what followForSixteenSeconds saw.
+type idleRun struct {
+	reporter *recordingReporter
+	refusals *recordingRefusals
+	logged   bytes.Buffer
+	idrs     int // units offered at random access
+	lost     int // SourceLost events
+
+	mu       sync.Mutex
+	second   int
+	requests map[string]int
+}
+
+func (r *idleRun) served(path string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.requests[path]
+}
+
+// followForSixteenSeconds loads a media playlist once a second for 16 s of a
+// scripted clock, from a first load at its join, on the PDT anchor at d = 1 s
+// when pdt and on arrival-time otherwise. At each load the origin lists the
+// sequences listed returns for the seconds since the first, each a second of
+// video at T = 1 s whose PDT puts segment 7's end at the wall clock's last
+// whole second.
+func followForSixteenSeconds(t *testing.T, pdt bool, listed func(second int) (first, newest int64)) *idleRun {
+	t.Helper()
+	origin := newPullOrigin(t)
+	edge := time.Now().Truncate(time.Second).Add(-time.Second)
+	r := &idleRun{reporter: &recordingReporter{}, refusals: &recordingRefusals{}, requests: map[string]int{}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r.mu.Lock()
+		r.requests[req.URL.Path]++
+		first, newest := listed(r.second)
+		r.mu.Unlock()
+		var n int64
+		switch _, err := fmt.Sscanf(req.URL.Path, "/%d.m4s", &n); {
+		case req.URL.Path == "/media.m3u8":
+			_, _ = fmt.Fprintf(w, "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:%d\n"+
+				"#EXT-X-MAP:URI=\"init.mp4\"\n", first)
+			for i := first; i <= newest; i++ {
+				_, _ = fmt.Fprintf(w, "#EXT-X-PROGRAM-DATE-TIME:%s\n#EXTINF:1.000,\n%d.m4s\n",
+					edge.Add(time.Duration(i-7)*time.Second).UTC().Format("2006-01-02T15:04:05.000Z"), i)
+			}
+		case req.URL.Path == "/init.mp4":
+			_, _ = w.Write(origin.init)
+		case err == nil && n >= first && n <= newest:
+			_, _ = w.Write(origin.segment(n))
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer server.Close()
+	s := testPullSession(t, server.URL, &r.logged, r.reporter)
+	clock := timing.NewScriptedClock(time.Now())
+	s.branch.options.Clock, s.branch.options.Refusals = clock, r.refusals
+	s.branch.events = make(chan api.SourceEvent, eventBuffer)
+	s.opened = clock.Now()
+	if pdt {
+		s.grid = deliveredTimescale
+		s.branch.options.SegmentDuration, s.branch.options.Timescale = time.Second, timing.VideoTimescale
+	}
+	playlist, _ := url.Parse(server.URL + "/media.m3u8")
+	f := &follower{s: s, track: "v", playlist: playlist}
+	for second := 0; second <= 16; second++ {
+		if second > 0 {
+			clock.Advance(time.Second)
+		}
+		r.mu.Lock()
+		r.second = second
+		r.mu.Unlock()
+		f.step(t.Context())
+		for len(s.units) > 0 {
+			if (<-s.units).RandomAccess {
+				r.idrs++
+			}
+		}
+		for len(s.branch.events) > 0 {
+			if (<-s.branch.events).Kind == api.SourceLost {
+				r.lost++
+			}
+		}
+	}
+	return r
 }
 
 // TestAnHLSPullInputsLossAndRecoveryAreNamedByTheirEvents: the branch's own

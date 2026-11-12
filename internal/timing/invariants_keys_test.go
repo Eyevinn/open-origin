@@ -59,7 +59,13 @@ func TestEachInvariantKeyHasAStateThatBreaksItAlone(t *testing.T) {
 		craft       func(t *testing.T, s *stage, w *watch)
 	}
 	crafted := []state{
-		{"A1 no grid", "A1", func(_ *testing.T, s *stage, _ *watch) { s.built = false }},
+		{"A1 anchor with no grid", "A1", func(_ *testing.T, s *stage, _ *watch) { s.built = false }},
+		{"A1 no grid", "A1 no grid", func(_ *testing.T, s *stage, w *watch) {
+			// The anchoring track past the rate window, units held, no grid and
+			// no anchor in force: the state #1467's capture stopped in.
+			s.anchor, w.anchor, s.built, s.held = Anchor{}, Anchor{}, false, hold(w, video, 1)
+			s.rates[video].steps = maxRateSteps
+		}},
 		{"A1 whole frames", "A1", func(_ *testing.T, s *stage, _ *watch) { s.options.SegmentDuration++ }},
 		{"A1 broadcast rate", "A1", func(t *testing.T, s *stage, _ *watch) {
 			config := s.grid.Config()
@@ -132,12 +138,15 @@ func TestEachInvariantKeyHasAStateThatBreaksItAlone(t *testing.T) {
 		}},
 		{"C3 no video leg", "C3", func(_ *testing.T, s *stage, _ *watch) { s.bands = map[api.TrackID]*legBand{audio: {}} }},
 		{"C3 a segment held", "C3", func(t *testing.T, s *stage, w *watch) {
+			// A frame past the segment: the instant one segment on, within
+			// half a frame of it, is still held (band, #1700).
 			segment, known := s.segmentTicks()
-			if !known {
-				t.Fatal("no segment on the source clock")
+			frame, err := s.grid.frameDuration()
+			if !known || err != nil {
+				t.Fatal("no segment or frame on the source clock")
 			}
 			held := hold(w, leg, 2)
-			held[1].DTS = held[0].DTS + segment
+			held[1].DTS = held[0].DTS + segment + Rescale(frame, s.options.Timescale, s.options.SourceTimescale)
 			s.bands = map[api.TrackID]*legBand{leg: {held: held}}
 		}},
 		{"C4", "C4", func(_ *testing.T, s *stage, _ *watch) {
@@ -156,6 +165,14 @@ func TestEachInvariantKeyHasAStateThatBreaksItAlone(t *testing.T) {
 		{"E2", "E2", func(_ *testing.T, s *stage, w *watch) {
 			gu := next(s, w)
 			gu.Anchor.PTS++
+			w.emitted = []GridUnit{gu}
+		}},
+		// An override a break replaced before the last check is in force
+		// nowhere now (review-1928-r2 N1 on #1927).
+		{"E2 on a stale override", "E2", func(_ *testing.T, s *stage, w *watch) {
+			gu := next(s, w)
+			gu.Anchor.PTS++
+			s.abandonedOverrides = map[api.TrackID]Anchor{video: gu.Anchor}
 			w.emitted = []GridUnit{gu}
 		}},
 	}

@@ -589,6 +589,13 @@ type fragmenter struct {
 	// which is the arrangement this field exists to remove.
 	frameDuration int64
 
+	// stepSum and stepCount are the running mean of the measured steps that were
+	// not holes: the cadence the stream actually keeps, which on a clock coarser
+	// than the frame (whole milliseconds under 48 kHz AAC) is not the first step
+	// frameDuration froze (#1737). Only conceal reads it: its head judgement, and
+	// whether the clock is exact enough to end a spliced tail's run (#1820).
+	stepSum, stepCount int64
+
 	// configID and grid are the identity CheckDeadlines needs to compute a
 	// deadline and to stamp a missing span: the ConfigID this track is writing
 	// under, and the grid the open segment's boundaries are computed against.
@@ -663,8 +670,9 @@ type fragmenter struct {
 	// duration of the last sample added, and enteredBy that of the last sample
 	// before the open segment: the two steps that straddle its boundaries.
 	// segReanchored says a unit of the open segment came on an anchor an
-	// Interval opened on after its opener's. The output identities' inputs
-	// (identity.go).
+	// Interval opened on after its opener's, and lastAnchor is the anchor of
+	// the last unit written, whatever its segment opened on. The output
+	// identities' inputs (identity.go), and lastAnchor loseHead's (#1831).
 	segTFDT       int64
 	segAnchor     timing.Anchor
 	segReanchored bool
@@ -677,6 +685,7 @@ type fragmenter struct {
 	prevShort     int64
 	lastDur       int64
 	enteredBy     int64
+	lastAnchor    timing.Anchor
 
 	// concealed is the segment.concealed row conceal settled for the open
 	// segment, held until the archive has accepted the completion — a row for
@@ -899,8 +908,11 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 	}
 
 	if f.openSeg != gu.Segment {
-		open := f.openSeg
-		if err := f.closeSegment(); err != nil {
+		open, next := f.openSeg, dts
+		if lostHead {
+			next = noNextUnit
+		}
+		if err := f.closeSegment(next); err != nil {
 			if !archiveRefused(err) {
 				return err
 			}
@@ -981,6 +993,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 	f.held, f.heldSeg, f.heldDTS, f.holding = sample, gu.Segment, dts, true
 	f.heldFilled = gu.Segment == f.filledSeg
 	f.segReanchored = f.segReanchored || gu.Anchor != f.segAnchor && f.packager.intervals.opened(gu.Anchor)
+	f.lastAnchor = gu.Anchor
 	return f.completeAtStatedEnd(gu)
 }
 
@@ -1024,7 +1037,7 @@ func (f *fragmenter) completeAtStatedEnd(gu timing.GridUnit) error {
 		f.abandon(open, err)
 		return nil
 	}
-	if err := f.closeSegment(); err != nil {
+	if err := f.closeSegment(noNextUnit); err != nil {
 		if !archiveRefused(err) {
 			return err
 		}
@@ -1047,7 +1060,7 @@ func (f *fragmenter) close() error {
 		}
 	}
 	open := f.openSeg
-	if err := f.closeSegment(); err != nil {
+	if err := f.closeSegment(noNextUnit); err != nil {
 		if !archiveRefused(err) {
 			return err
 		}
@@ -1342,7 +1355,7 @@ func (f *fragmenter) completeOverdue(target int64) (bool, error) {
 			return false, nil
 		}
 	}
-	if err := f.closeSegment(); err != nil {
+	if err := f.closeSegment(noNextUnit); err != nil {
 		if !archiveRefused(err) {
 			return false, err
 		}
@@ -1613,6 +1626,10 @@ func (f *fragmenter) emitHeld(duration int64, nextPresentation int64) error {
 		}
 		lag = max(presented-dts-duration, 0)
 	}
+	if measured && !f.lostFrames(duration) {
+		f.stepSum += duration
+		f.stepCount++
+	}
 	if measured && f.frameDuration == 0 {
 		// The first measurement is the cadence, and it stays the cadence. It is
 		// deliberately the same instant framesPer is frozen at, so that the
@@ -1837,8 +1854,9 @@ func (f *fragmenter) openSegment(gu timing.GridUnit, firstDTS int64) error {
 
 // closeSegment flushes the tail chunk and completes the segment. Completing is
 // idempotent in the store, so a close that races a Configuration teardown is safe
-// to reach twice.
-func (f *fragmenter) closeSegment() error {
+// to reach twice. next is the decode time the next position opens at, when the
+// unit opening it is what closes this one, and noNextUnit otherwise (conceal).
+func (f *fragmenter) closeSegment(next int64) error {
 	if f.writer == nil {
 		f.openSeg = noSegment
 		return nil
@@ -1847,7 +1865,7 @@ func (f *fragmenter) closeSegment() error {
 	// GEN-8's decision point: whatever the policy covers a shortfall with is
 	// added before the tail chunk is flushed, so a concealed position leaves
 	// this function as one segment rather than as a segment and an afterthought.
-	if err := f.conceal(); err != nil {
+	if err := f.conceal(next); err != nil {
 		return err
 	}
 	if f.segSamples == 0 {

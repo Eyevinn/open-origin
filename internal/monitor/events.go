@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,10 +27,10 @@ import (
 // page is asking what happened on the shift they are on, and an event older than
 // that is a question for the log rather than for a status page.
 //
-// The console reads the same one: its recent-events list asks for historyWindow
-// and keeps the newest 40 of the answer itself (HISTORY_LIMIT, timeline.js), so
-// that a channel flapping once a second does not push everything else off the
-// list; its events route refuses a span longer than historyWindow.
+// The console reads the same one: its recent-events list asks for the newest
+// 40 of historyWindow (?limit=, HISTORY_LIMIT, timeline.js), so that a channel
+// flapping once a second does not push everything else off the list; its
+// events route refuses a span longer than historyWindow.
 const historyWindow = 12 * time.Hour
 
 // ChannelEvents is the slice of the timeline this package reads: one channel's
@@ -168,6 +170,9 @@ type eventsResponse struct {
 	To      string        `json:"to"`
 	InForce inForce       `json:"in_force"`
 	Events  []eventRecord `json:"events"`
+	// Truncated says ?limit= left older events of the span out (#1636). It is
+	// left out when nothing was, so an answer to no limit reads as it did.
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 // inForce is what was in force at the span's start, which the span's own rows
@@ -206,19 +211,26 @@ func recordOf(event api.TimelineEvent, join bool) (eventRecord, error) {
 	}, nil
 }
 
-// eventsRoute is GET /api/channels/{id}/events?from=&to=, one channel's
-// timeline events in [from, to), as JSON (operator console FR-3).
+// eventsRoute is GET /api/channels/{id}/events?from=&to=&exclude=&limit=, one
+// channel's timeline events in [from, to), as JSON (operator console FR-3).
 //
 // Both bounds are RFC 3339 and both may be left out: to defaults to now, and
 // from to the channel's window before to, capped at historyWindow (user
 // decision, #1509), so the console's bar asks for the window by naming nothing.
 // A span longer than historyWindow is a 400 naming the bound rather than a
 // clamp (lead decision, #1509): a clamped answer is a 200 for a span the caller
-// did not get, which reads as a quiet channel. The bound bounds the answer: the
-// console keeps the newest 40 of it itself (lead decision D3, #1602).
+// did not get, which reads as a quiet channel. The bound bounds the span, not
+// the answer: segment.concealed is one row per position per track, so a channel
+// concealing every 2 s position of one track writes 21,600 rows in 12 h (#1636).
+// exclude, kind names joined by commas, leaves those kinds' events out (the
+// console's timeline excludes concealed), and limit keeps the newest that many
+// of the rest and says so with truncated (the console's list asks for 40). With
+// neither, the whole span is answered (user decision, #1636). in_force is not
+// filtered: it is what was in force, whatever the caller lists.
 //
 // A FillerOpened reads as a join or an opening by what precedes it in the span,
-// and a closed missing span's second copy is dropped (restatesSpan).
+// and a closed missing span's second copy is dropped (restatesSpan), both over
+// the whole span before exclude and limit cut it.
 func (h *controlHandler) eventsRoute(w http.ResponseWriter, r *http.Request) {
 	channel := api.ChannelID(chi.URLParam(r, "id"))
 	if h.events == nil {
@@ -231,7 +243,8 @@ func (h *controlHandler) eventsRoute(w http.ResponseWriter, r *http.Request) {
 	}
 
 	from, to, refusal := h.eventsSpan(channel, r)
-	if refusal != "" {
+	excluded, limit, filterRefusal := eventsFilter(r)
+	if refusal = cmp.Or(refusal, filterRefusal); refusal != "" {
 		writeText(w, http.StatusBadRequest, "events: "+refusal+"\n")
 		return
 	}
@@ -254,10 +267,12 @@ func (h *controlHandler) eventsRoute(w http.ResponseWriter, r *http.Request) {
 	body.InForce, err = h.inForce(channel, from, to, before)
 	kept := make([]int, 0, len(events))
 	for i := range events {
-		if i == 0 || !restatesSpan(events[i-1], events[i]) {
+		if (i == 0 || !restatesSpan(events[i-1], events[i])) && !excluded[api.KindOf(events[i].Type())] {
 			kept = append(kept, i)
 		}
 	}
+	body.Truncated = len(kept) > limit
+	kept = kept[max(0, len(kept)-limit):]
 	joins := fillerJoins(events)
 	body.Events = make([]eventRecord, 0, len(kept))
 	for _, i := range kept {
@@ -351,6 +366,45 @@ func (h *controlHandler) eventsSpan(channel api.ChannelID, r *http.Request) (fro
 	}
 	from, refusal = instantParam(r, "from", to.Add(-window))
 	return from, to, cmp.Or(refusal, spanRefusal(from, to, historyWindow))
+}
+
+// eventsFilter reads the request's exclude and limit, or the sentence refusing
+// them. With no limit, the whole span is answered; an unknown kind is refused,
+// as a long span is, rather than answering what was not asked (#1636). A
+// repeated parameter drops no value: a second limit is refused, and every
+// exclude is read.
+func eventsFilter(r *http.Request) (excluded map[api.EventKind]bool, limit int, refusal string) {
+	limit = math.MaxInt
+	query := r.URL.Query()
+	if len(query["limit"]) > 1 {
+		return nil, limit, "limit is given more than once: " + strings.Join(query["limit"], ", ")
+	}
+	if text := query.Get("limit"); text != "" {
+		n, err := strconv.Atoi(text)
+		if err != nil || n < 1 {
+			return nil, limit, "limit is not a positive count: " + text
+		}
+		limit = n
+	}
+	text := strings.Join(query["exclude"], ",")
+	if text == "" {
+		return nil, limit, ""
+	}
+	var kinds []string
+	for _, t := range api.EventTypes() {
+		if kind := string(api.KindOf(t)); !slices.Contains(kinds, kind) {
+			kinds = append(kinds, kind)
+		}
+	}
+	excluded = map[api.EventKind]bool{}
+	for name := range strings.SplitSeq(text, ",") {
+		if !slices.Contains(kinds, name) {
+			return nil, limit, fmt.Sprintf("exclude names no event kind: %q; the kinds are %s",
+				name, strings.Join(kinds, ", "))
+		}
+		excluded[api.EventKind(name)] = true
+	}
+	return excluded, limit, ""
 }
 
 // spanRefusal is the sentence refusing [from, to) as a span, or "" when it runs

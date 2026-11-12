@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
@@ -353,15 +354,20 @@ type hostRule struct {
 }
 
 func newHostRule(master *url.URL, allow []string) hostRule {
-	hosts := map[string]bool{master.Hostname(): true}
+	hosts := map[string]bool{hostKey(master.Hostname()): true}
 	for _, entry := range allow {
-		hosts[strings.TrimSuffix(strings.TrimPrefix(entry, "["), "]")] = true
+		hosts[hostKey(strings.TrimSuffix(strings.TrimPrefix(entry, "["), "]"))] = true
 	}
 	return hostRule{scheme: master.Scheme, hosts: hosts}
 }
 
+// hostKey is a host name as the rule compares it: case folded, as a host is
+// case-insensitive (RFC 3986 section 3.2.2), and one trailing dot trimmed, as
+// the absolute name is the same host (#1615).
+func hostKey(host string) string { return strings.TrimSuffix(strings.ToLower(host), ".") }
+
 func (r hostRule) check(u *url.URL) error {
-	if u.Scheme != r.scheme || !r.hosts[u.Hostname()] {
+	if u.Scheme != r.scheme || !r.hosts[hostKey(u.Hostname())] {
 		return refusePull(RefusedHostNotAllowed,
 			"%s://%s is neither the master playlist's host on its scheme nor an allowHosts entry",
 			u.Scheme, u.Host)
@@ -379,7 +385,15 @@ type puller struct {
 	fresh     *http.Client
 }
 
-func newPuller(address Address) (*puller, error) {
+// pullerMade, when set, sees each puller newPuller builds: the tests' read of
+// the pool a session's caller sized (#1812).
+var pullerMade func(*puller)
+
+// newPuller builds the puller of an input of tracks tracks. Each track's
+// follower has one request on the shared connections at a time, so the pool
+// keeps one idle connection per track and a round of fetches reuses them
+// rather than opening new ones (#1616).
+func newPuller(address Address, tracks int) (*puller, error) {
 	master, err := url.Parse(address.URL)
 	if err != nil || !master.IsAbs() || master.Host == "" {
 		// The loader refuses it (checkPull), so a started input never reaches it.
@@ -388,6 +402,7 @@ func newPuller(address Address) (*puller, error) {
 	rule := newHostRule(master, address.AllowHosts)
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil // decision 8: the rule judges the host connected to
+	transport.MaxIdleConnsPerHost = tracks
 	redirect := func(next *http.Request, via []*http.Request) error {
 		if len(via) >= maxRedirects {
 			return fmt.Errorf("stopped after %d redirects", len(via))
@@ -396,9 +411,13 @@ func newPuller(address Address) (*puller, error) {
 	}
 	fresh := transport.Clone()
 	fresh.DisableKeepAlives = true
-	return &puller{master: master, rule: rule, transport: transport,
+	p := &puller{master: master, rule: rule, transport: transport,
 		client: &http.Client{Transport: transport, CheckRedirect: redirect},
-		fresh:  &http.Client{Transport: fresh, CheckRedirect: redirect}}, nil
+		fresh:  &http.Client{Transport: fresh, CheckRedirect: redirect}}
+	if pullerMade != nil {
+		pullerMade(p)
+	}
+	return p, nil
 }
 
 func (p *puller) close() { p.transport.CloseIdleConnections() }
@@ -862,7 +881,7 @@ func ReadFirst(ctx context.Context, inputs []InputSpec, declared time.Duration, 
 		if input.Address.Transport != TransportHLSPull {
 			continue
 		}
-		p, err := newPuller(input.Address)
+		p, err := newPuller(input.Address, len(input.Tracks))
 		if err != nil {
 			return read, err
 		}
@@ -966,7 +985,7 @@ type hlsSession struct {
 // stops serving is the channel's to fill, and the session tells the input lost
 // and recovered itself (idle).
 func dialHLSPull(ctx context.Context, b *branch) (session, error) {
-	p, err := newPuller(b.input.Address)
+	p, err := newPuller(b.input.Address, len(b.input.Tracks))
 	if err != nil {
 		return nil, err
 	}
@@ -1105,6 +1124,18 @@ func (s *hlsSession) failed(track api.TrackID, err error) {
 		}
 		s.said.warn(b.log, refused.reason, route, "an hls-pull object was refused",
 			append(args, "reason", refused.reason, "detail", refused.detail)...)
+	case errors.Is(err, ErrSourcePanic):
+		// A panic contained by deliver's guard (box decoding, the PDT shift,
+		// decoding or the offer, for a segment or its init), answered as the
+		// CMAF-Ingest door answers it: counted as the malformation it almost
+		// certainly is, and logged at ERROR with the guard's stack (#1617). Its
+		// own key, so a truncation's WARN, the other fragment-malformed, cannot
+		// mute it.
+		if b.options.Refusals != nil {
+			b.options.Refusals.DoorRefused(TransportHLSPull, RefusedFragmentMalformed)
+		}
+		s.said.say(b.log, slog.LevelError, "panic", route, "an hls-pull object panicked under guard (box decoding or delivery) "+
+			"and is refused", append(args, "reason", RefusedFragmentMalformed, "error", err)...)
 	default:
 		s.said.warn(b.log, "error", route, "an hls-pull object could not be used", append(args, "error", err)...)
 	}
@@ -1227,9 +1258,17 @@ func (f *follower) step(ctx context.Context) time.Duration {
 		s.branch.options.Frontier.Listed(f.track, edge, f.target, s.branch.options.Clock.Now())
 	}
 	if !f.joined {
-		f.next, f.joined = playlist.SeqNo+uint64(max(len(segments)-1, 0)), true
+		// At the newest listed, but never back onto what the track fetched
+		// unless the sequence restarted below it (the hls-sequence-back rule
+		// below): a frozen playlist's idle rejoin fetches nothing again (#1614).
+		listed := playlist.SeqNo + uint64(max(len(segments)-1, 0))
+		newest := listed
+		if playlist.SeqNo+uint64(len(segments)) >= f.next {
+			newest = max(listed, f.next)
+		}
+		f.next, f.joined = newest, true
 		s.branch.log.Info("joining an hls-pull media playlist at its newest listed segment",
-			"track", string(f.track), "sequence", f.next)
+			"track", string(f.track), "sequence", listed)
 	}
 	if f.next < playlist.SeqNo {
 		s.said.warn(s.branch.log, "left", s.branch.input.Name+"/"+string(f.track),

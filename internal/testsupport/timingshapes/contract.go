@@ -2,6 +2,7 @@ package timingshapes
 
 import (
 	"math"
+	"time"
 
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -39,6 +40,20 @@ func (f Feed) Outside() string {
 	}
 	if f.OutOfBand(units) {
 		return "a rendition outside the band (the guide's " + alignmentClause + " row; #1262, #1476)"
+	}
+	// A rendition that starts the packager's grace (timing.DeadlineGraceSegments,
+	// two segments) or more behind the instant its first unit maps to, or more
+	// than DriftTolerance ahead of it until #1794, the snap of the reference's
+	// anchor included, is refused rather than placed (#1459, user 2026-11-10).
+	if f.Lag != nil {
+		ref := f.Lag(f.Reference(), 0)
+		snap := Epoch.Add(f.Phase+ref).Sub(time.Unix(0, 0)) % f.Segment
+		for _, leg := range f.Legs[1:] {
+			if off := snap + f.Lag(leg.ID, 0) - ref; off >= 2*f.Segment || -off > f.Policy().DriftTolerance {
+				return "a rendition starting two segments or more behind its map, or more than half a segment ahead (the guide's " +
+					alignmentClause + " row; #1459, user 2026-11-10; #1794)"
+			}
+		}
 	}
 	if f.Audio && max(f.AudioLead, -f.AudioLead) > f.Policy().DriftTolerance {
 		return "audio arriving more than half a segment ahead of or behind its video (#1109, accepted on #1263; user 2026-10-28, #1465)"
@@ -113,14 +128,14 @@ var Clauses = []Clause{
 	{ID: "TIME-1", Laws: []string{"7", "8", "A1", "E1"}, Shapes: []string{"#1258"}},
 	{ID: "TIME-2", None: "the video timescale is the grid's constant; no shape varies it"},
 	{ID: "TIME-3", Laws: []string{"A1", "1a", "4"}, Shapes: []string{"#1467", "RTMP 29.97", "OBS 59.94"}},
-	{ID: "TIME-4", Laws: []string{"5", "C2"}, Shapes: []string{"#1102", "#1470"}},
+	{ID: "TIME-4", Laws: []string{"5", "C2"}, Shapes: []string{"#1102", "#1470", "#1898"}},
 	{ID: "TIME-5", Laws: []string{"1a", "1b"}, Shapes: []string{"camera", "#1106"}},
 	{ID: "TIME-6", None: "a new Configuration is the channel's, not the stage's; no shape announces one"},
 	{ID: "TIME-8", Laws: []string{"1a", "1b", "2", "4", "6", "A2", "A5", "B3", "E2"},
-		Shapes: []string{"#1103", "#1121", "#1384", "sub-half-frame step", "IDR 200 alone", "#1472", "#1700"}},
+		Shapes: []string{"#1103", "#1121", "#1384", "sub-half-frame step", "IDR 200 alone", "#1472", "#1700", "#1793"}},
 	{ID: "TIME-9", Laws: []string{"A1"}, Shapes: []string{"#1258"}},
 	{ID: "TIME-10", None: "the host's clock is every shape's Epoch; no shape varies it"},
-	{ID: "C1", Laws: []string{"1a", "1b"}, Shapes: []string{"#1103", "IDR 200 alone", "keyframes 2000 ticks late"}},
+	{ID: "C1", Laws: []string{"1a", "1b"}, Shapes: []string{"#1103", "IDR 200 alone", "keyframes 2000 ticks late", "#1793"}},
 	{ID: "C2", Laws: []string{"1a", "4"}, Shapes: []string{"RTMP 29.97", "OBS 59.94", "#1106"}},
 	{ID: "C3", Laws: []string{"2", "4"}, Shapes: []string{"#1384", "sub-half-frame step", "#1121", "#1472", "#1700"}},
 	{ID: "C4", Laws: []string{"1a", "4", "6", "C3"},
@@ -131,7 +146,7 @@ var Clauses = []Clause{
 	{ID: "C8", Laws: []string{"1a"}, Shapes: []string{"camera"}},
 	{ID: "C9", Laws: []string{"A1", "1a", "4"}, Shapes: []string{"#1467"}},
 	{ID: "C10", Laws: []string{"A1"}, Shapes: []string{"#1258"}},
-	{ID: "C11", Laws: []string{"5", "C2"}, Shapes: []string{"#1470", "#1121"}},
+	{ID: "C11", Laws: []string{"5", "C2"}, Shapes: []string{"#1470", "#1898", "#1121"}},
 	{ID: "C12", Laws: []string{"2", "7"}},
 	{ID: "C13", None: "no shape reorders video (#1625)"},
 	{ID: "C14", None: "no shape sends a unit 60 s off its arrival"},
@@ -146,17 +161,8 @@ var Clauses = []Clause{
 type SpecRed struct{ Issue, Clause, Law, Shape string }
 
 // SpecReds is each oracle-blind wave C issue's spec red that the tree can
-// hold today, one row per law its shape is red under. #1459's is red under
-// laws 1a and 4 at once: law 1a's domain sits inside law 4's, and with no
-// Interval law 4 allows no loss.
-var SpecReds = []SpecRed{
-	{"#1459", "C4", "1a", "#1459"},
-	{"#1459", "C4", "4", "#1459"},
-	{"#1467", "C9", "A1", "#1467"},
-	{"#1467", "C9", "1a", "#1467"},
-	{"#1467", "C9", "4", "#1467"},
-	{"#1472", "C3", "4", "#1472"},
-}
+// hold today, one row per law its shape is red under.
+var SpecReds = []SpecRed{}
 
 func abs(v float64) float64 {
 	if v < 0 {

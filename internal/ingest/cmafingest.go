@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/Eyevinn/mp4ff/hevc"
@@ -1076,6 +1077,18 @@ type budgetReader struct {
 	// at v0.56.0). A receiver that read that message would be parsing an error
 	// string; a receiver that asks the reader knows.
 	ended bool
+
+	// framed says the body's plain io.EOF is a framing met (Content-Length
+	// reached, or the terminating zero chunk read), and a cut is the distinct
+	// io.ErrUnexpectedEOF, as net/http's HTTP/1 server body reports them. Only
+	// the CMAF-Ingest door knows that of its body; every other reader leaves it
+	// false and a plain EOF stays the dropped connection the rule above says.
+	framed bool
+	// complete is that framed EOF having been seen.
+	complete bool
+	// reset is the peer having reset the connection: an input that went away,
+	// whatever the box in hand was.
+	reset bool
 }
 
 func (r *budgetReader) Read(p []byte) (int, error) {
@@ -1087,8 +1100,16 @@ func (r *budgetReader) Read(p []byte) (int, error) {
 		p = p[:r.remaining]
 	}
 	n, err := r.from.Read(p)
-	if errors.Is(err, io.EOF) {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		// io.ErrUnexpectedEOF is net/http's chunked reader reporting a body
+		// cut inside a chunk: the same dropped connection as a plain EOF.
 		r.ended = true
+	}
+	if r.framed && errors.Is(err, io.EOF) {
+		r.complete = true
+	}
+	if errors.Is(err, syscall.ECONNRESET) {
+		r.reset = true
 	}
 	r.remaining -= int64(n)
 	r.read += int64(n)
@@ -1363,7 +1384,23 @@ type ingestItem struct {
 func readIngestBoxes(
 	body io.Reader, budget int64, deliver func(int) error, onItem func(ingestItem) error,
 ) error {
-	reader := &budgetReader{from: body, budget: budget, remaining: budget, deliver: deliver}
+	return readBoxes(body, budget, deliver, onItem, false)
+}
+
+// readFramedIngestBoxes is readIngestBoxes for a body whose plain io.EOF means
+// the framing was met (budgetReader.framed): the CMAF-Ingest door's. A body
+// that is complete by its framing and still ends inside a box, a box header, or
+// a moof is the peer's malformed fragment and not a dropped connection (#1787).
+func readFramedIngestBoxes(
+	body io.Reader, budget int64, deliver func(int) error, onItem func(ingestItem) error,
+) error {
+	return readBoxes(body, budget, deliver, onItem, true)
+}
+
+func readBoxes(
+	body io.Reader, budget int64, deliver func(int) error, onItem func(ingestItem) error, framed bool,
+) error {
+	reader := &budgetReader{from: body, budget: budget, remaining: budget, deliver: deliver, framed: framed}
 
 	var (
 		moof *mp4.MoofBox
@@ -1373,18 +1410,29 @@ func readIngestBoxes(
 		if moof == nil && at == 0 {
 			reader.remaining = budget
 		}
+		boxStart := reader.read
 		header, err := mp4.DecodeHeader(reader)
 		switch {
-		case errors.Is(err, io.EOF) && moof == nil && at == 0:
+		case errors.Is(err, io.EOF) && moof == nil && at == 0 && (!framed || reader.read == boxStart):
 			// The body ended between items: a per-fragment POST completing, or
 			// a long-running one the encoder closed at a fragment boundary.
 			return nil
+		case reader.complete && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) &&
+			(reader.read > boxStart || moof != nil):
+			// The framing was met and the body still stops mid-header or after
+			// a moof: the peer sent it that way.
+			return refuse(RefusedFragmentMalformed,
+				"the body ended after %d bytes of a box header, with a moof pending: %t",
+				reader.read-boxStart, moof != nil)
 		case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
 			return errIngestTruncated
 		case err != nil:
 			var refused *errIngestRefused
 			if errors.As(err, &refused) {
 				return err
+			}
+			if reader.reset {
+				return errIngestTruncated
 			}
 			if errors.Is(err, os.ErrDeadlineExceeded) {
 				return errIngestIdle
@@ -1412,9 +1460,13 @@ func readIngestBoxes(
 			if errors.Is(err, os.ErrDeadlineExceeded) {
 				return errIngestIdle
 			}
-			if reader.ended {
+			if reader.reset {
+				return errIngestTruncated
+			}
+			if reader.ended && !reader.complete && uint64(reader.read-boxStart) < header.Size {
 				// The body ran out inside this box: the connection dropped
-				// rather than the peer sending something wrong.
+				// rather than the peer sending something wrong. A box whose
+				// every byte arrived with the body's end is a malformed one.
 				return errIngestTruncated
 			}
 			return refuse(RefusedFragmentMalformed, "decoding a %s box: %v", header.Name, err)
@@ -3502,7 +3554,7 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// counter and no status — which is a refusal an operator cannot act on and
 	// a dashboard cannot see.
 	err = guard("a cmaf-ingest fragment on "+route.Input, func() error {
-		return readIngestBoxes(body, d.budget, admitted.Deliver, func(item ingestItem) error {
+		return readFramedIngestBoxes(body, d.budget, admitted.Deliver, func(item ingestItem) error {
 			if d.draining.Load() {
 				// The drain's courtesy: this item is the last one, and the
 				// connection is closed after it rather than inside the next box.

@@ -27,7 +27,7 @@ import (
 // tests that drive one follower's step, fetch or check by hand.
 func testPullSession(t *testing.T, server string, logged *bytes.Buffer, reporter *recordingReporter) *hlsSession {
 	t.Helper()
-	p, err := newPuller(Address{Transport: TransportHLSPull, URL: server + "/master.m3u8"})
+	p, err := newPuller(Address{Transport: TransportHLSPull, URL: server + "/master.m3u8"}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestEachAttemptIsBoundedByItsPositionsDeadlineAlone(t *testing.T) {
 // TestNoProxyIsReadFromTheEnvironment is decision 8 on #1248 (N1): the client
 // connects to the host the host rule judged.
 func TestNoProxyIsReadFromTheEnvironment(t *testing.T) {
-	p, err := newPuller(Address{Transport: TransportHLSPull, URL: "http://origin.example/master.m3u8"})
+	p, err := newPuller(Address{Transport: TransportHLSPull, URL: "http://origin.example/master.m3u8"}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestAnOriginsURIIsShownWithoutItsQuery(t *testing.T) {
 	_, err = bind(master, ladder, []demux.TrackBinding{{ID: "v", Kind: demux.KindVideo}},
 		map[api.TrackID]string{"v": "v1"})
 	shown = append(shown, fmt.Sprint(err))
-	p, err := newPuller(Address{Transport: TransportHLSPull, URL: master.String()})
+	p, err := newPuller(Address{Transport: TransportHLSPull, URL: master.String()}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

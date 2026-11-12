@@ -13,7 +13,7 @@
 //
 // Everything but mount is pure, a body in and HTML out, so channel.test.mjs
 // runs it under Node with no DOM.
-import { mount as timeline, list, HISTORY_MS } from './timeline.js';
+import { mount as timeline, list, HISTORY_LIMIT, HISTORY_MS, LANE_EXCLUDES } from './timeline.js';
 import { mount as trends } from './trends.js';
 import { mount as player } from './player.js';
 import { mount as edit } from './edit.js';
@@ -83,25 +83,14 @@ export function mount(view, id) {
     });
   }
 
-  // The 12 h before the node's instant, for the recent events and the
-  // timeline's past, the 12 h after it, for the planned programmes and the
-  // timeline's future, and the programmes the channel's window holds, from the
-  // public programmes route through /origin/ (OUT-12), with their health from
-  // the control port's catch-up route (#1551). Each route is read once a poll.
+  // Each route extrasPaths names is read once a poll.
   async function readExtras(at) {
-    const to = Date.parse(at);
-    const iso = (ms) => encodeURIComponent(new Date(ms).toISOString());
-    const base = `/api/channels/${encodeURIComponent(id)}`;
-    const [past, future, recorded, health] = await Promise.allSettled([
-      read(`${base}/events?from=${iso(to - HISTORY_MS)}&to=${iso(to)}`),
-      read(`${base}/schedule?from=${iso(to)}&to=${iso(to + HISTORY_MS)}`),
-      // Both at the node's instant (?nowMS), so a programme starting between
-      // the two reads is in both or neither.
-      read(`/origin/channels/${encodeURIComponent(id)}/programmes?nowMS=${to}`),
-      read(`${base}/catchup?nowMS=${to}`),
-    ]);
+    const paths = extrasPaths(id, Date.parse(at));
+    const [past, recent, future, recorded, health] = await Promise.allSettled(
+      [paths.past, paths.recent, paths.future, paths.recorded, paths.health].map(read));
     return {
       past: past.value, pastError: past.reason?.message,
+      recent: recent.value, recentError: recent.reason?.message,
       future: future.value, futureError: future.reason?.message,
       recorded: recorded.value, recordedError: recorded.reason?.message,
       health: health.value, healthError: health.reason?.message,
@@ -212,10 +201,32 @@ const title = (entry) => (entry.title ? escape(entry.title) : '<span class="mute
 const end = (entry) => new Date(Date.parse(entry.start) + (entry.duration_ms ?? 0)).toISOString();
 const span = (entry) => `${clock(entry.start, true).slice(0, -1)}–${clock(end(entry), true)}`;
 
+// extrasPaths is what the channel page reads besides /api/streams, at the
+// node's instant to (ms): the 12 h before it twice, the timeline's past less
+// the kinds it leaves out (LANE_EXCLUDES) and the recent-events list's newest
+// HISTORY_LIMIT (#1636); the 12 h after it, for the planned programmes and the
+// timeline's future; and the programmes the channel's window holds, from the
+// public programmes route through /origin/ (OUT-12), with their health from
+// the control port's catch-up route (#1551).
+export function extrasPaths(id, to) {
+  const iso = (ms) => encodeURIComponent(new Date(ms).toISOString());
+  const base = `/api/channels/${encodeURIComponent(id)}`;
+  const past = `${base}/events?from=${iso(to - HISTORY_MS)}&to=${iso(to)}`;
+  return {
+    past: `${past}&exclude=${LANE_EXCLUDES.join(',')}`,
+    recent: `${past}&limit=${HISTORY_LIMIT}`,
+    future: `${base}/schedule?from=${iso(to)}&to=${iso(to + HISTORY_MS)}`,
+    // Both at the node's instant (?nowMS), so a programme starting between
+    // the two reads is in both or neither.
+    recorded: `/origin/channels/${encodeURIComponent(id)}/programmes?nowMS=${to}`,
+    health: `${base}/catchup?nowMS=${to}`,
+  };
+}
+
 // sections is each folded section's summary line, flags and body (§9), from
-// /api/streams and extras: the events of the 12 h before the node's instant
-// (past) and the planned schedule of the 12 h after it (future), or the
-// sentence each read was refused with.
+// /api/streams and extras: the newest events of the 12 h before the node's
+// instant (recent) and the planned schedule of the 12 h after it (future), or
+// the sentence each read was refused with.
 export function sections(body, id, extras = {}) {
   const channel = (body.channels ?? []).find((c) => c.id === id);
   const now = body.node?.at ?? '';
@@ -388,16 +399,18 @@ function tracksTable(channel) {
 }
 
 function recent(extras) {
-  if (!extras.past) {
-    return { sum: '', body: extras.pastError ? `<p class="explain">${escape(extras.pastError)}</p>` : '' };
+  if (!extras.recent) {
+    return { sum: '', body: extras.recentError ? `<p class="explain">${escape(extras.recentError)}</p>` : '' };
   }
-  const events = extras.past.events ?? [];
+  const events = extras.recent.events ?? [];
   const newest = events[events.length - 1];
+  // The route answered the newest HISTORY_LIMIT and said there were more.
+  const more = extras.recent.truncated ? '+' : '';
   return {
     sum: newest
-      ? `${events.length} in the last 12h · newest ${clock(newest.at)} ${escape(newest.text)}`
+      ? `${events.length}${more} in the last 12h · newest ${clock(newest.at)} ${escape(newest.text)}`
       : 'nothing in the last 12h',
-    body: list(extras.past),
+    body: list(extras.recent),
   };
 }
 

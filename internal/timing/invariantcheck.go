@@ -13,7 +13,8 @@ import "strings"
 // A red invariant is re-evaluated on every unit, so a WARN per unit floods
 // (#1467's 92 lines in 4 s). The invariants are stated per anchor, so the
 // anchor is the reset: one WARN per invariant per anchor, and the counter per
-// unit (lead, 2026-11-09). The reset is the anchor, the stage's view of an
+// unit (lead, 2026-11-09). The reset is the anchor or its break generation
+// (#1836), the stage's view of an
 // Interval: an Interval's identity is the sink's, stamped after this stage
 // (GridUnit.IntervalID), so one a Configuration change or a key rotation opens
 // without moving the anchor resets nothing here, and the span before the
@@ -25,6 +26,7 @@ type invariantCheck struct {
 
 	// warned is every invariant logged while the anchor on was in force.
 	on     Anchor
+	breaks int // s.breaks when warned was last reset: a value-equal re-anchor moves it, not on (#1836)
 	warned map[string]bool
 
 	// judge is violated; a test forces a violation through it.
@@ -47,15 +49,15 @@ func newInvariantCheck(s *stage) *invariantCheck {
 }
 
 // checkInvariants judges the stage against what it emitted since the last
-// check: each invariant broken counts once, and is logged once per anchor.
+// check: each invariant broken counts once, and is logged once per anchor generation.
 // A clause violated keys apart (invariantClauses) counts as its invariant.
 func (s *stage) checkInvariants() {
 	c := s.invariants
 	if c == nil {
 		return
 	}
-	if s.anchor != c.on {
-		c.on, c.warned = s.anchor, map[string]bool{}
+	if s.anchor != c.on || s.breaks != c.breaks {
+		c.on, c.breaks, c.warned = s.anchor, s.breaks, map[string]bool{}
 	}
 	counted := map[string]bool{}
 	for _, v := range c.judge(c.watch) {

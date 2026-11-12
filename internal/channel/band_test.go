@@ -3,6 +3,7 @@ package channel
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -117,6 +118,82 @@ func TestALegOutsideTheBandStaysOffTheAirNotTheChannel(t *testing.T) {
 				if got, bound := report.dropped[track], want*positionFrames; got > bound {
 					t.Errorf("%s: the packager dropped %d units, want at most %d", track, got, bound)
 				}
+			}
+		})
+	}
+}
+
+// TestALegStartingPastThePackagersGraceIsRefusedNotTheChannel is #1459's bound
+// through the sink (user, 2026-11-10 on the review of PR #1789): v540 restamped
+// 10.5 s from its start, back or on, so off phase and more than the packager's
+// grace, two segments, off its map. It keeps the stage's refusal: under
+// startPolicy degraded the channel stays on air and DEGRADED, v540 refused on
+// A26, and nothing dropped at the packager. Placed on the map in force, its
+// segments began on no random access point and PKG-6 stopped the channel,
+// taking units of the reference with it on the 10.5 s back row.
+func TestALegStartingPastThePackagersGraceIsRefusedNotTheChannel(t *testing.T) {
+	const fixtureClock = 90 // ticks per millisecond
+	for _, ms := range []int64{-10500, 10500} {
+		t.Run(time.Duration(ms*int64(time.Millisecond)).String(), func(t *testing.T) {
+			units := repeated(ladderFixture(readFixture(t)), 4)
+			for i := range units {
+				if units[i].track == "v540" {
+					units[i].pts += ms * fixtureClock
+					units[i].dts += ms * fixtureClock
+				}
+			}
+			options := sinkOptions(store.NewMemory(store.Options{}), newTimeline(t), sinkEpoch)
+			options.Tracks = ladderTracks()
+			options.StartPolicy = startPolicyDegraded
+			report := &bandReport{Reporter: monitor.NewHealth(timing.NewScriptedClock(sinkEpoch)).Channel("ch-a")}
+			options.Report = report
+
+			if err := drainFixture(t, options, units); err != nil {
+				t.Fatalf("Drain returned %v, want the channel on air: v540 is refused, never placed", err)
+			}
+			if !slices.Contains(report.states, monitor.ChannelDegraded) {
+				t.Errorf("the channel went through %v, want DEGRADED", report.states)
+			}
+			if report.refused["v540"] == 0 {
+				t.Error("nothing of v540 was refused on A26")
+			}
+			for _, track := range []api.TrackID{"v1080", "v720", "v540"} {
+				if got := report.dropped[track]; got != 0 || track != "v540" && report.refused[track] != 0 {
+					t.Errorf("%s: the packager dropped %d units and A26 refused %d, want none", track, got, report.refused[track])
+				}
+			}
+		})
+	}
+}
+
+// TestAStrictStartFailsOnALegStartingPastThePackagersGrace is the other half of
+// the same bound (#1459, "a strict start fails on it"): the rows above run
+// startPolicy degraded, and the same leg under strict must reject the start,
+// naming the leg, as a permanent defect.
+func TestAStrictStartFailsOnALegStartingPastThePackagersGrace(t *testing.T) {
+	const fixtureClock = 90 // ticks per millisecond
+	for _, ms := range []int64{-10500, 10500} {
+		t.Run(time.Duration(ms*int64(time.Millisecond)).String(), func(t *testing.T) {
+			units := repeated(ladderFixture(readFixture(t)), 4)
+			for i := range units {
+				if units[i].track == "v540" {
+					units[i].pts += ms * fixtureClock
+					units[i].dts += ms * fixtureClock
+				}
+			}
+			options := sinkOptions(store.NewMemory(store.Options{}), newTimeline(t), sinkEpoch)
+			options.Tracks = ladderTracks()
+			options.StartPolicy = startPolicyStrict
+
+			err := drainFixture(t, options, units)
+			if err == nil {
+				t.Fatal("a strict start with v540 past the packager's grace went on air")
+			}
+			if !errors.Is(err, hub.ErrPermanentDefect) {
+				t.Errorf("Drain returned %v, want hub.ErrPermanentDefect", err)
+			}
+			if !strings.Contains(err.Error(), "v540") {
+				t.Errorf("the rejection %q does not name v540", err.Error())
 			}
 		})
 	}

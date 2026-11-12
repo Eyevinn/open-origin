@@ -401,9 +401,9 @@ func ColdStartCodecs() map[string][]string {
 // false for a channel that declared none.
 //
 // It parses rather than validates: the schema's pattern has already refused
-// anything but "25" or "30000/1001", so a value that does not parse here came
-// from a document that did not pass through Load — which is exactly the case the
-// second return is for, and is why no FieldError is produced.
+// anything but a ratio of positive digit strings, so a value that does not parse
+// here either overflows int64, which checkFrameRate refuses (#1738), or came from
+// a document that did not pass through Load — the case the second return is for.
 //
 // It is a method on the document because two packages need the same number out of
 // the same string — the loader, to judge the grid the rate and segmentDuration

@@ -1,11 +1,13 @@
 package timing
 
 import (
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport/timingshapes"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -522,6 +524,262 @@ func TestASettledRateWhoseGridIsRefusedIsReported(t *testing.T) {
 		if !strings.Contains(logged.String(), wanted) {
 			t.Errorf("the settled rate change that did not happen does not name %q:\n%s",
 				wanted, logged.String())
+		}
+	}
+}
+
+// millisecondStampedUnits is a video track at rate whose stamps were cut to the
+// millisecond (truncated, as an FLV muxer writes them) and then counted in
+// source ticks, IDR every quantisedGOP frames: at 90 kHz an RTMP publish
+// remuxed to TS, whose steps are 2970 and 3060 at 29.97 (#1467's 2026-11-05
+// capture). steps, when given, replaces the rate's: the k-th step is
+// steps[k mod len] milliseconds.
+func millisecondStampedUnits(source int64, rate api.Rational, frames int, steps ...int64) []api.MediaUnit {
+	units := make([]api.MediaUnit, 0, frames)
+	var ms int64
+	for frame := range frames {
+		if len(steps) == 0 {
+			ms = int64(frame) * rate.Den * 1000 / rate.Num
+		} else if frame > 0 {
+			ms += steps[(frame-1)%len(steps)]
+		}
+		dts := ms * source / 1000
+		units = append(units, api.MediaUnit{
+			TrackID:      "v720",
+			PTS:          dts,
+			DTS:          dts,
+			ArrivalTS:    stageEpoch.Add(time.Duration(ms) * time.Millisecond),
+			RandomAccess: frame%quantisedGOP == 0,
+		})
+	}
+	return units
+}
+
+// TestAMillisecondClockOnAnyTimescaleLocksItsBroadcastRate is #1467: with no
+// frameRate declared, millisecond stamps on a 90 kHz clock step by a whole
+// quantum (90 ticks) around the exact step, and the fit admitted one tick, so
+// it named nothing and the stage took the last step's rate (500/17, 1000/33),
+// which a 2.002 s d refuses: no grid, 102 WARN lines, the channel failed at
+// MaxHeld. Each feed here locks its own rate at the 60th step, well inside the
+// 10 s start grace, loses nothing, logs nothing and breaks no invariant — the
+// A1 no-grid clause included, which is red from the 60th step on the
+// 30000/1001 row without the fit's fix (#1680 F1).
+func TestAMillisecondClockOnAnyTimescaleLocksItsBroadcastRate(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		source  int64
+		rate    api.Rational
+		segment int64
+	}{
+		{"30000/1001 on a 90 kHz clock (the 2026-11-05 capture)", MPEG2TSTimescale, api.Rational{Num: 30000, Den: 1001}, 480480},
+		{"30 fps on a 90 kHz clock", MPEG2TSTimescale, api.Rational{Num: 30, Den: 1}, 2 * VideoTimescale},
+		{"30 fps on a 1 kHz clock", millisecondTimescale, api.Rational{Num: 30, Den: 1}, 2 * VideoTimescale},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			logged := &strings.Builder{}
+			report := &recordingReporter{}
+			options := videoOnly()
+			options.SourceTimescale, options.SegmentDuration = c.source, c.segment
+			options.TimingInvariants, options.Report = true, report
+			options.Logger = slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+			const frames = 4 * quantisedGOP
+			placed := runStage(t, millisecondStampedUnits(c.source, c.rate, frames), options)
+			if len(placed) != frames {
+				t.Fatalf("placed %d of %d units:\n%s", len(placed), frames, logged.String())
+			}
+			if got := placed[0].Grid.Config().FrameRate; got != c.rate {
+				t.Errorf("locked %d/%d, want %d/%d", got.Num, got.Den, c.rate.Num, c.rate.Den)
+			}
+			for id, n := range report.invariants {
+				if n > 0 {
+					t.Errorf("invariant %s counted on %d units", id, n)
+				}
+			}
+			if logged.Len() > 0 {
+				t.Errorf("the stage warned:\n%s", logged.String())
+			}
+		})
+	}
+}
+
+// TestAFeedThatFitsNoBroadcastRateLocksTheOneNearestItsMean is #1467's
+// fallback (user, 2026-11-10): millisecond steps of 30 and 37 ms in turn on a
+// 90 kHz clock, a quantised clock, fit no broadcast rate to the quantum, and
+// the stage used to lock the last step's rate (1000/37 fps, which no grid of
+// whole frames at 2.002 s holds). It locks the broadcast rate nearest the mean
+// of 33.5 ms, 30000/1001, and says so once.
+func TestAFeedThatFitsNoBroadcastRateLocksTheOneNearestItsMean(t *testing.T) {
+	logged := &strings.Builder{}
+	options := videoOnly()
+	options.SourceTimescale, options.SegmentDuration = MPEG2TSTimescale, 480480
+	options.Logger = slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	options.Fault = func(error) {}
+
+	placed := runStage(t, millisecondStampedUnits(MPEG2TSTimescale, api.Rational{}, 4*quantisedGOP, 30, 37), options)
+	if len(placed) == 0 {
+		t.Fatalf("no grid was built:\n%s", logged.String())
+	}
+	want := api.Rational{Num: 30000, Den: 1001}
+	if got := placed[0].Grid.Config().FrameRate; got != want {
+		t.Errorf("locked %d/%d, want the broadcast rate nearest the mean, %d/%d", got.Num, got.Den, want.Num, want.Den)
+	}
+	if got := strings.Count(logged.String(), "fit no broadcast frame rate"); got != 1 {
+		t.Errorf("the fallback was logged %d times, want once:\n%s", got, logged.String())
+	}
+}
+
+// TestAnExactClockKeepsARateOutsideTheBroadcastList is the bound on #1467's
+// fallback (user, 2026-11-10: "Only quantised clocks", review r1 #1 of PR
+// #1791): an undeclared feed on an exact clock at a rate no broadcast feed
+// carries fits no broadcast rate, and locks its own rate as it did before the
+// fix, with nothing said, rather than the broadcast rate nearest it (15 fps on
+// 24000/1001's grid, refused at d = 2 s; 48 fps on 50's).
+func TestAnExactClockKeepsARateOutsideTheBroadcastList(t *testing.T) {
+	rates := []api.Rational{{Num: 10, Den: 1}, {Num: 25, Den: 2}, {Num: 15, Den: 1}, {Num: 20, Den: 1},
+		{Num: 48, Den: 1}, {Num: 100, Den: 1}, {Num: 120, Den: 1}, {Num: 15000, Den: 1001}}
+	for _, source := range []int64{MPEG2TSTimescale, millisecondTimescale} {
+		for _, rate := range rates {
+			step := source * rate.Den / rate.Num
+			if step*rate.Num != source*rate.Den {
+				continue // no exact clock at this rate in this timescale
+			}
+			t.Run(fmt.Sprintf("%d/%d on %d Hz", rate.Num, rate.Den, source), func(t *testing.T) {
+				// d is 2 s, or 2.002 s at a ×1001 rate: whole frames either way.
+				segment := int64(2 * VideoTimescale)
+				if rate.Den == 1001 {
+					segment = 480480
+				}
+				gop := int(Rescale(segment, VideoTimescale, source) / step)
+				units := make([]api.MediaUnit, 0, 4*maxRateSteps)
+				for frame := range 4 * maxRateSteps {
+					dts := int64(frame) * step
+					units = append(units, api.MediaUnit{TrackID: "v720", PTS: dts, DTS: dts,
+						ArrivalTS:    stageEpoch.Add(time.Duration(dts) * time.Second / time.Duration(source)),
+						RandomAccess: frame%gop == 0})
+				}
+				logged := &strings.Builder{}
+				options := videoOnly()
+				options.SourceTimescale, options.SegmentDuration = source, segment
+				options.Logger = slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+				options.Fault = func(error) {}
+
+				placed := runStage(t, units, options)
+				if len(placed) == 0 {
+					t.Fatalf("no grid was built:\n%s", logged.String())
+				}
+				if got := placed[0].Grid.Config().FrameRate; got != rate {
+					t.Errorf("locked %d/%d, want the feed's own %d/%d", got.Num, got.Den, rate.Num, rate.Den)
+				}
+				if logged.Len() > 0 {
+					t.Errorf("the stage warned:\n%s", logged.String())
+				}
+			})
+		}
+	}
+}
+
+// TestAnExactClockWhoseFrameIsNoWholeTickIsNotQuantised: 48 or 120 fps on a
+// 16 kHz clock steps 333 and 334 ticks, which differ as millisecond stamps'
+// steps do, but no step is a multiple of the 16-tick quantum, so the clock is
+// exact and the fallback does not put it on 50's or 60's grid: it keeps the
+// last step, as before #1467 (review r1 of PR #1791).
+func TestAnExactClockWhoseFrameIsNoWholeTickIsNotQuantised(t *testing.T) {
+	const source = 16000
+	for _, rate := range []api.Rational{{Num: 48, Den: 1}, {Num: 120, Den: 1}} {
+		units := make([]api.MediaUnit, 0, 4*maxRateSteps)
+		for frame := range int64(4 * maxRateSteps) {
+			dts := frame * source * rate.Den / rate.Num
+			units = append(units, api.MediaUnit{TrackID: "v720", PTS: dts, DTS: dts,
+				ArrivalTS:    stageEpoch.Add(time.Duration(dts) * time.Second / source),
+				RandomAccess: frame%int64(2*rate.Num) == 0})
+		}
+		logged := &strings.Builder{}
+		options := videoOnly()
+		options.SourceTimescale = source
+		options.Logger = slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		options.Fault = func(error) {}
+
+		placed := runStage(t, units, options)
+		if strings.Contains(logged.String(), "fit no broadcast frame rate") {
+			t.Errorf("%d/%d on an exact 16 kHz clock fell back to a broadcast rate:\n%s", rate.Num, rate.Den, logged.String())
+		}
+		if len(placed) > 0 && isBroadcastRate(placed[0].Grid.Config().FrameRate) {
+			got := placed[0].Grid.Config().FrameRate
+			t.Errorf("%d/%d on an exact 16 kHz clock locked the broadcast rate %d/%d", rate.Num, rate.Den, got.Num, got.Den)
+		}
+	}
+}
+
+// TestEachRefusedGridIsSaidOnce: refuseGrid compared a refusal only with the
+// last one, so a stream naming two rates in turn said both on every unit
+// (#1467's capture: 102 lines). Each is said once, and the last is the one the
+// MaxHeld fault and A1's no-grid clause read.
+func TestEachRefusedGridIsSaidOnce(t *testing.T) {
+	logged := &strings.Builder{}
+	s := &stage{options: StageOptions{Logger: slog.New(slog.NewTextHandler(logged, nil))}}
+	rates := []api.Rational{{Num: 500, Den: 17}, {Num: 1000, Den: 33}}
+	for i := range 10 {
+		rate := rates[i%2]
+		s.refuseGrid(rate, fmt.Errorf("a 2.002s segment at %d/%d fps is not a whole number of frames", rate.Num, rate.Den))
+	}
+	if got := strings.Count(logged.String(), "the rate is not adopted"); got != 2 {
+		t.Errorf("two refusals in turn were logged %d times, want twice:\n%s", got, logged.String())
+	}
+	if s.refusedRate != rates[1] || !strings.Contains(s.gridRefusal.Error(), "1000/33") {
+		t.Errorf("the refusal kept is %d/%d (%v), want the last, 1000/33", s.refusedRate.Num, s.refusedRate.Den, s.gridRefusal)
+	}
+}
+
+// TestARefusedBroadcastRateIsNoStageWithoutAGrid is A1 no grid's exception: a
+// 29.97 feed on a 2 s d names a broadcast rate whose grid NewGrid refuses
+// (#189), a decided behaviour whose MaxHeld fault names the d to type, and not
+// a stage holding units with no grid it could have built.
+func TestARefusedBroadcastRateIsNoStageWithoutAGrid(t *testing.T) {
+	report := &recordingReporter{}
+	options := videoOnly()
+	options.TimingInvariants, options.Report = true, report
+	options.Logger = slog.New(slog.DiscardHandler)
+	options.Fault = func(error) {}
+
+	if placed := runStage(t, ntscVideoUnits(2*maxRateSteps), options); len(placed) != 0 {
+		t.Fatalf("placed %d units on a grid NewGrid refuses", len(placed))
+	}
+	if n := report.invariants["A1"]; n != 0 {
+		t.Errorf("A1 counted on %d units of a refused broadcast rate", n)
+	}
+}
+
+// TestTheEarlyStepShapeUndeclaredHoldsEveryLaw is #1472's 30 fps named shape
+// with its rate undeclared, the residue the milestone lead gave #1467 (user,
+// 2026-11-10 on #1467 and #1472): on its truncated millisecond clock the fit
+// named no rate and the stage locked the last step's, losing 3 units over 2
+// Intervals. With the fit to the quantum it locks 30, and every law that
+// ranges over the shape holds.
+func TestTheEarlyStepShapeUndeclaredHoldsEveryLaw(t *testing.T) {
+	var f timingshapes.Feed
+	for _, named := range timingshapes.Named() {
+		if strings.HasPrefix(named.Name, "#1472 step -1485 ") {
+			f = named
+		}
+	}
+	if f.Name == "" {
+		t.Fatal("no #1472 step -1485 named shape")
+	}
+	f.Declared = false
+	r := runOracle(t, f)
+	if len(r.placed) == 0 {
+		t.Fatalf("%s: nothing placed (fault %v)", f, r.fault)
+	}
+	if got := r.placed[0].Grid.Config().FrameRate; got != f.Rate {
+		t.Errorf("locked %d/%d, want %d/%d", got.Num, got.Den, f.Rate.Num, f.Rate.Den)
+	}
+	for _, law := range oracleLaws {
+		if !law.applies(f) {
+			continue
+		}
+		if v := law.holds(t, r); len(v) > 0 {
+			t.Errorf("law %s: %v", law.name, v)
 		}
 	}
 }

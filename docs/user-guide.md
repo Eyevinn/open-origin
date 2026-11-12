@@ -190,6 +190,14 @@ would load it, writing nothing:
 curl -X POST --data-binary @mychannels.cue localhost:8080/api/config/validate
 ```
 
+It applies a channel's first playlist read the node holds, as a `SIGHUP` would. An
+`hls-program-date-time` channel that leaves `segmentDuration` to its source and has no read yet is
+valid with one warning at its `segmentDuration`, naming the fields whose rules wait for that read
+(`window`, `hlsWindow`, `presentationDelay`, `chunkDuration`, `segmentDuration` itself, the node's
+`readiness.freshnessBound`, and `filler.maxDuration` while `filler.lossTimeout` is left at its default
+of twice `segmentDuration`): a read they refuse holds the channel out as `awaiting_first_read` and is
+made again.
+
 The five `/api/config` routes edit the document, one channel or one template as `If-Match`
 transactions (section 7).
 
@@ -260,6 +268,7 @@ value are refused: give each its own app or `streamKeyRef`.
 | `listeners.rtmp.writeTimeout` | `"0s"` | a publisher that stops reading the door's acknowledgements |
 | codecs | — | AV1 and VP9 refused as `unsupported-codec`; E-AC-3 cannot arrive (send it over another transport) |
 | streams per publish | — | one video and one audio; more is refused as `tracks` |
+| tracks per channel | — | a channel with no declared format (§6.5) may carry any rate but 25 and 50 fps, which a millisecond clock names only after 60 frames while the start holds every unit, at most 512. It is judged at 23.976 fps, the slowest such rate: three renditions and three AAC tracks hold 532 and are refused at load as `rate-naming-past-held`; two AAC tracks hold 415. An audio track is counted as AAC unless it declares `codec: "ac3"`, whose longer frame holds fewer: three renditions and four AC-3 tracks hold 493. The declaration is taken at its word: four tracks declared ac3 that carry AAC load and still stop at start, holding 650. Declare the format, which names the rate at once, declare an AC-3 track's codec, or carry fewer tracks |
 
 **DASH-IF CMAF-Ingest** (Interface 1) takes chunked POSTs on a path prefix and carries its own
 timeline. Its one credential is door-wide, so the door is single-tenant: run a node per tenant.
@@ -320,8 +329,11 @@ addendum of 2026-10-28.
   an offset that persists opens an Interval on its keyframe.
 - **Renditions:** on `arrival-time` the reference video (the first declared video track, inputs in
   name order) sets the map, and every other rendition must keep its keyframes no more than half a
-  frame early and less than one frame late against it. On the encoder-timed anchors renditions agree
-  as closely as their encoders' clocks.
+  frame early and less than one frame late against it. One that starts with its units arriving
+  less than two segments behind or ahead of the instants they map to is placed on the map from its
+  first unit; further off, it is refused as one outside the band is, and a strict start fails on it
+  (#1459, #1794). On the encoder-timed anchors
+  renditions agree as closely as their encoders' clocks.
 - **Video and audio share one timestamp alignment** (ADR-0012). Audio stepped apart from its video is
   outside the contract.
 
@@ -352,8 +364,8 @@ The noise band is measured, not enforced: runbook
 [Reading the input's shape](runbook.md#reading-the-inputs-shape). Real senders replayed through the
 stage are `docs/internal/timing-replay-2026-10-26.md`.
 
-**Known limits** (accepted; measured in
-`docs/internal/archive/timing-contract-limits-2026-10-29.md`):
+**Known limits** (accepted; the first entries measured in
+`docs/internal/archive/timing-contract-limits-2026-10-29.md`, the later ones in the issues they cite):
 
 - A jittered leg at another frame rate than the grid's can lock its GOP a millisecond off and stop
   the channel.
@@ -361,9 +373,67 @@ stage are `docs/internal/timing-replay-2026-10-26.md`.
 - Audio more than half a segment ahead of or behind its video can get a map of its own and sit that
   far off its picture until a re-anchor after the lead is gone (#1109; #1465 carries the next step).
 - Two nodes write identical bytes from one encoder, but from several only on the reference rendition.
-- Open in epic #1461: a rendition 1–2 ms early loses its first GOP (#1451); one more than half a
-  segment behind loses units at each re-anchor (#1458); one about 3 s behind fails a strict start
-  (#1459); the reference wait is under a segment on long-segment ladders (#1416).
+- A rendition arriving later than the gap between two reference re-anchors loses its units from
+  before the first of them that arrive after the second, on
+  `fluxpackr_dropped_units_total{edge="timing-reanchor"}`: only the latest replaced map carries a
+  late leg (#1458). The threshold is that gap, as short as one GOP, not the drift tolerance the
+  record names; so a lag the start band above admits (under two segments, #1459) can still lose
+  units when the reference re-anchors twice within it.
+- A rendition stamped 1–2 ms earlier than the reference at start loses its first GOP (#1451).
+- A sibling that the reference's step leaves outside the band, which is input outside the contract,
+  returns on the new anchor without a Boundary (#1482).
+- At a second or later encoder break, re-mapped audio stays off its video by the mux's arrival skew
+  (at most 0.3 s under ±300 ms), never further: #1846 corrects the first break only (#1847). The
+  #1843 entry below is not bounded so.
+- An audio run that is not held when the reference re-anchors is not judged against its video on the
+  new map, so it stays off by the step; so is an audio track with no history from before the
+  restart. So is a held run whose skew was read less than a segment before the first break, and
+  audio that a later reference break takes off the first break's re-map: either sits its whole
+  lead off its video, not within the bound above (#1843).
+- Video and audio stepped back together inside a GOP, with the audio arriving ahead of its video by
+  more than its debounce (eight AAC frames, about 171 ms at 48 kHz; the contract admits up to half a
+  segment), sit the step apart: the audio takes a map of its own and the video stays on the old one
+  until an IDR moves it. An IDR in the step's first frames is concealed with the step, so on
+  #1470's example (292 ms from frame 147, 25 fps, GOP 50) the map moves at frame 200 (#1898).
+- Audio that resumes behind its video across a reference re-anchor keeps the offset the encoder
+  stamped, about 1.5 s in the measured rows, with or without audio history. The ahead direction is
+  corrected (#1840, #1842); this one is not (#1841).
+- Video stepped without its audio, outside the contract above, is not repaired: the channel's map
+  follows the reference video alone (ADR-0012, #1262), so the audio can sit the step off its
+  picture (#1470).
+- A 90 kHz channel with no declared `frameRate` whose tracks hold 512 units (the held-unit bound)
+  before the stage names the rate never starts, for example three renditions and three AAC tracks,
+  or one rendition and four AAC tracks, at 23.976 fps. It covers every 90 kHz transport, CMAF-Ingest
+  and HLS-pull included; the load-time refusal above judges eRTMP only. Declare the channel's
+  `frameRate`, or carry fewer tracks (#1884).
+- The first start faults when the audio held before the first video keyframe plus the start's own
+  hold reach the same 512 units, with or without a declared `frameRate`, on every clock: one AAC
+  track at 48 kHz leading its video by L s holds 46.9·L. The loader cannot see arrival order, so nothing refuses
+  it at load. #1465 carries the stage-side bound (#1886).
+- A ladder leg's media is refused after the reference re-anchors when media arrives faster than real
+  time across that re-anchor (the feed causes in [runbook §7](runbook.md#7-watched-but-not-alarmed)
+  name it). A burst that crosses the reference's re-anchor is refused from about 5 s when it starts at
+  the feed's start, and the count depends on where the burst sits; one that ends before the reference's
+  first keyframe refuses none, and neither does paced delivery. Figures and probe: `docs/internal/reanchor-burst-refusal-2026-11-12.md` (#1872; runbook A26).
+- A source on a 15360 or 12800 Hz clock whose stamps are whole milliseconds fits no frame rate, with no
+  `frameRate` declared, at 29.97, 30, 59.94 or 60 fps on either clock, or at 23.976 or 24 fps on 12800
+  Hz; 25 and 50 fps lock on both clocks, and so do 23.976 and 24 on 15360 Hz. The stage logs `the rate
+  is not adopted` a few times for rates near the feed's, builds no grid, and faults the channel once
+  it holds 512 units. Those clocks count no whole number of ticks to the millisecond, so the
+  nearest-rate fallback that the other clocks get does not run, and the `fit no broadcast frame rate`
+  line is not logged. Declare `frameRate`; the code fix is tracked in #1934. Probe:
+  `docs/internal/reanchor-burst-refusal-2026-11-12.md` (#1929).
+- eRTMP takes a declared `codec` at its word and raises no `codec-mismatch` alarm. A track declared
+  ac3 that carries AAC is counted low by the load-time bound above, loads, and can stop at 512 held
+  units at start (#1887).
+- The start's wait for the reference rendition's keyframe is capped by the held-unit bound, not
+  only by a segment: on a 90 kHz clock, about 5.2 s for two renditions and AAC at 25 fps, 4.1 s
+  for three (#1416). A millisecond-stamped ×1001 feed names its rate later, so at 29.97 fps the
+  cap is about 2.8 s for two renditions and AAC. A channel whose tracks would hold more units than
+  the bound before the rate is named is refused at load (the eRTMP table's `tracks per channel`
+  row, #1873).
+  On a longer segment a reference keyframe later than the cap is not waited for; the channel
+  starts on another rendition's and re-anchors once on the reference's.
 
 ### Scrubbing: the I-frame playlist you did not configure
 
@@ -530,6 +600,11 @@ channels: demo: {
   boundary; anything else is an ordinary Configuration boundary. Slate is AVC Baseline and x264
   defaults to High, so expect one boundary, and a re-initialising stall, at the join for video.
 - The declared `frameRate` builds the grid at once; a contradicting stream is logged, not obeyed.
+- **`frameRate` is at least 20 fps**; a lower one is refused at load as
+  `channels.<id>.frameRate: must be at least 20 fps, got <rate>`; one whose numbers do not fit an int64 is refused as
+  `channels.<id>.frameRate: must be a ratio of whole numbers that each fit in a signed 64-bit integer,
+  got <rate>`. Only a declared rate is checked: a channel that declares none on a feed below about
+  3.12 fps (a slideshow) still reads wrong residual gauges and may log a false half-frame noise WARN.
 - Only `avc`, `hevc` and `aac` synthesise; HEVC sizes must be multiples of 8 (`1366x768` is refused
   with `1368x768` offered).
 - A declaration does not cover some tracks arriving and one never: that is still `startPolicy`.
@@ -626,7 +701,7 @@ delivered for one `lossTimeout`.
 
 | Port | Purpose | Endpoints |
 |---|---|---|
-| `:8080` (control) | operators only; `/healthz` and `/readyz`'s status to anyone (the `/readyz` reason needs the token) | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/channels/{id}/events?from=&to=` (one channel's timeline events in `[from, to)`, RFC 3339, and what was in force at `from`; by default the channel's `window` ending now; a span over 12 h is a 400), `/api/channels/{id}/series?name=&name=…&from=&to=` (the console's trends, any of 28 series in five groups: `freshness`, `produced`, `missed`, `filled`, `refused`, `missing`; `bitrate`, `datagrams`, `jitter`, `reordered`, `srtlatency`, `pullfailures`, `pullhedges`, `active`; `reanchors`, `avdrift`, `unanchorable`, `implausible`, `clockskew`; `dropped`, `queue`; `resident`, `evictions`, `spillpacks`, `spillrefused`, `spillreadfailures`, `spillbytes`, `timeshift`; queried from `prometheus.url` across every node it scrapes that runs the channel, each line the highest node's; by default the hour ending now, at 240 points and no finer than the scrape interval; another name, or a span over 24 h, is a 400; a Prometheus that is unreachable, slower than 5 s or holding fewer than two samples of the channel in the last 5 m is a 200 whose `error` says why, with no series and no `step`, never a 5xx, so an open console raises no [A21](runbook.md#a21-control-listener-errors)), `/api/channels/{id}/schedule?from=&to=` (every entry of the channel's planned schedule that overlaps `[from, to)`, as the feed plans them, of two with the same start the first in the file, one that overlaps another listed beside it, each whole, with its title, from and to; by default the 12 h from now; a span over 12 h is a 400; a schedule file not read yet answers no entries), `/api/channels/{id}/catchup` (each programme `/channels/{id}/programmes` lists as recorded or airing, with the timeline's counts over its span, the airing one's to now: `filler_seconds`, `segments_missing`, `segments_concealed` and `reanchors`; the console's health column), `/api/node/series?name=&name=…&from=&to=` (the overview's node trends, any of `units`, `delivery`, `deliveryp95`, `deliveryp95all`, `holds`, `control`, `controlp95`, `refusals`, `previews`, `previewfailures`, `previewp95`, `tlsexpiry`, `tlsrenewals`, `slew`, `cpu`, `rss` and `goroutines`, from `prometheus.url` with one line per scraped instance, since the node cannot tell which target is itself; otherwise on the channel series route's terms), `/api/config`, `POST /api/config/validate`, `PUT /api/config`, `PUT\|DELETE /api/config/channels/{id}`, `PUT\|DELETE /api/config/templates/{id}`, `GET /api/config/channels/{id}` and `/templates/{id}` (one member's own CUE text and the `ETag` to save it against), `GET /api/config/channels/{id}/evaluated` and `/templates/{id}/evaluated` (each field of the member declared as an expression, the value the node runs for it, and the text declared, under the member read's `ETag`), `/` (the operator console) and `/app/*` (its modules), `/origin/*` (GET and HEAD: the delivery origin's routes, for the console's player; counted in the delivery metrics like any viewer, and also in `fluxpackr_control_requests_total`, so an origin 5xx served there counts toward [A20](runbook.md#a20-delivery-server-errors) and also fires [A21](runbook.md#a21-control-listener-errors)), `/preview.jpg` |
+| `:8080` (control) | operators only; `/healthz` and `/readyz`'s status to anyone (the `/readyz` reason needs the token) | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/channels/{id}/events?from=&to=&exclude=&limit=` (one channel's timeline events in `[from, to)`, RFC 3339, and what was in force at `from`; by default the channel's `window` ending now; a span over 12 h is a 400; the span bounds the time, not the count: a channel concealing every position of a track writes one `concealed` event per position; `exclude` leaves out the event kinds it names, comma-separated or repeated (`configuration`, `interval`, `filler`, `programme`, `state`, `missing`, `concealed`, `pdt`; another name is a 400), and `limit`, given once, keeps the newest that many and adds `"truncated": true` when it left older ones out; with neither, every event of the span; the console's timeline asks with `exclude=concealed`, its recent-events list with `limit=40`), `/api/channels/{id}/series?name=&name=…&from=&to=` (the console's trends, any of 28 series in five groups: `freshness`, `produced`, `missed`, `filled`, `refused`, `missing`; `bitrate`, `datagrams`, `jitter`, `reordered`, `srtlatency`, `pullfailures`, `pullhedges`, `active`; `reanchors`, `avdrift`, `unanchorable`, `implausible`, `clockskew`; `dropped`, `queue`; `resident`, `evictions`, `spillpacks`, `spillrefused`, `spillreadfailures`, `spillbytes`, `timeshift`; queried from `prometheus.url` across every node it scrapes that runs the channel, each line the highest node's; by default the hour ending now, at 240 points and no finer than the scrape interval; another name, or a span over 24 h, is a 400; a Prometheus that is unreachable, slower than 5 s or holding fewer than two samples of the channel in the last 5 m is a 200 whose `error` says why, with no series and no `step`, never a 5xx, so an open console raises no [A21](runbook.md#a21-control-listener-errors)), `/api/channels/{id}/schedule?from=&to=` (every entry of the channel's planned schedule that overlaps `[from, to)`, as the feed plans them, of two with the same start the first in the file, one that overlaps another listed beside it, each whole, with its title, from and to; by default the 12 h from now; a span over 12 h is a 400; a schedule file not read yet answers no entries), `/api/channels/{id}/catchup` (each programme `/channels/{id}/programmes` lists as recorded or airing, with the timeline's counts over its span, the airing one's to now: `filler_seconds`, `segments_missing`, `segments_concealed` and `reanchors`; the console's health column), `/api/node/series?name=&name=…&from=&to=` (the overview's node trends, any of `units`, `delivery`, `deliveryp95`, `deliveryp95all`, `holds`, `control`, `controlp95`, `refusals`, `previews`, `previewfailures`, `previewp95`, `tlsexpiry`, `tlsrenewals`, `slew`, `cpu`, `rss` and `goroutines`, from `prometheus.url` with one line per scraped instance, since the node cannot tell which target is itself; otherwise on the channel series route's terms), `/api/config`, `POST /api/config/validate`, `PUT /api/config`, `PUT\|DELETE /api/config/channels/{id}`, `PUT\|DELETE /api/config/templates/{id}`, `GET /api/config/channels/{id}` and `/templates/{id}` (one member's own CUE text and the `ETag` to save it against), `GET /api/config/channels/{id}/evaluated` and `/templates/{id}/evaluated` (each field of the member declared as an expression, the value the node runs for it, and the text declared, under the member read's `ETag`), `/` (the operator console) and `/app/*` (its modules), `/origin/*` (GET and HEAD: the delivery origin's routes, for the console's player; counted in the delivery metrics like any viewer, and also in `fluxpackr_control_requests_total`, so an origin 5xx served there counts toward [A20](runbook.md#a20-delivery-server-errors) and also fires [A21](runbook.md#a21-control-listener-errors)), `/preview.jpg` |
 | `:8081` (public) | players/CDN only | `/channels/{ch}/hls/index.m3u8`, `/channels/{ch}/hls/{track}.m3u8`, `/channels/{ch}/dash/manifest.mpd`, `/channels/{ch}/dash/timeline.mpd`, `/channels/{ch}/{configID}/{track}/init-{v}.mp4`, `…/{number}.m4s`, `…/time/{time}.m4s`, `…/{number}.jpg`, `/channels/{ch}/programmes`, `/channels/{ch}/programmes/{from}/…` (one programme's documents) |
 
 - **Gzip is negotiated for the four documents only** (`Vary: Accept-Encoding`); segments are never
@@ -660,12 +735,15 @@ channels** returns to the overview; Enter, Space or the down arrow opens it.
 **A channel's page reads top to bottom.** The header holds the state, its reason, now and next, and
 **Edit**. Below it come the player, the timeline, the trends, and four folded sections that stay
 open or shut as you left them in this browser: **Programme and service**, **Inputs and tracks**,
-**Recent events** (the newest 40 of the last 12 h) and **Details** (lifecycle, content state,
-readiness, restarts, config hash, heartbeat, reason). Each section's summary line says what is in
-it and flags a stale schedule or input, or a track not producing. The timeline runs 6 h either side
-of now, or 1 h either side with its **±1h** button (kept per browser). It draws the programmes,
-the content state up to now, the filler spans, one mark per event (near ones merge into a count)
-and the planned schedule ahead. A channel with nothing in force when the window opens starts at
+**Recent events** (the newest 40 of the last 12 h; its summary says `40+` when there were more)
+and **Details** (lifecycle, content state, readiness, restarts, config hash, heartbeat, reason).
+Each section's summary line says what is in it and flags a stale schedule or input, or a track not
+producing. The timeline runs 6 h either side of now, or 1 h either side with its **±1h** button
+(kept per browser). It draws the programmes, the content state up to now, the filler spans, one
+mark per event (near ones merge into a count) but a concealed position, and the planned schedule
+ahead. On a channel with a programme schedule, the programme rows count concealed positions within
+each programme's span; on one without, only **Recent events** lists them, among its newest 40.
+A channel with nothing in force when the window opens starts at
 its first event.
 
 **The console's player plays HLS or DASH**, one at a time behind a toggle. HLS seeks back the

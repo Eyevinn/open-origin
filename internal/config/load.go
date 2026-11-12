@@ -236,10 +236,10 @@ func Load(sources ...Source) (*Config, error) {
 	if err := checkPrometheus(cfg); err != nil {
 		return nil, err
 	}
-	if err := checkReadiness(cfg); err != nil {
+	if err := checkReadiness(cfg, nil); err != nil {
 		return nil, err
 	}
-	if err := checkChannels(cfg); err != nil {
+	if err := checkChannels(cfg, nil); err != nil {
 		return nil, err
 	}
 	if err := checkListenerLatencies(cfg, unified); err != nil {
@@ -1555,7 +1555,9 @@ func checkPrometheus(cfg *Config) error {
 // never completes: the loudest possible failure expressed as the quietest
 // possible symptom. The bound is node-scoped and segmentDuration is per channel,
 // so the check is against the longest grid on the node.
-func checkReadiness(cfg *Config) error {
+//
+// It reads every channel's d, so it skips an unresolved one through skipped.
+func checkReadiness(cfg *Config, skipped skips) error {
 	bound := cfg.Readiness.FreshnessBound
 	if bound <= 0 {
 		// Already reported by checkDurations; a second message about the same
@@ -1566,7 +1568,7 @@ func checkReadiness(cfg *Config) error {
 	out := &Error{}
 	for _, id := range cfg.ChannelIDs() {
 		grid := cfg.Channels[id].SegmentDuration
-		if grid > 0 && bound <= grid {
+		if skipped.readsD(cfg, id, "readiness.freshnessBound") && grid > 0 && bound <= grid {
 			out.Fields = append(out.Fields, FieldError{
 				Path: "readiness.freshnessBound",
 				Msg: fmt.Sprintf("is %s, which is not longer than channels.%s.segmentDuration (%s): "+
@@ -1598,7 +1600,9 @@ func checkReadiness(cfg *Config) error {
 // field against another reports the assertion's own name and two nanosecond
 // counts, and cascades a second error out of every document whose first field is
 // already wrong.
-func checkChannels(cfg *Config) error {
+//
+// Its rules that read d skip an unresolved one through skipped (readsD).
+func checkChannels(cfg *Config, skipped skips) error {
 	// minSegmentDuration is the floor under segmentDuration (#567). DASH's
 	// @startNumber is an xs:unsignedInt and $Number$ is the grid position since
 	// the 1970 epoch (OUT-8), so a Configuration that takes over once the
@@ -1617,6 +1621,13 @@ func checkChannels(cfg *Config) error {
 	for _, id := range cfg.ChannelIDs() {
 		channel := cfg.Channels[id]
 		prefix := "channels." + string(id) + "."
+		readsD := func(fields ...string) bool {
+			paths := make([]string, len(fields))
+			for i, field := range fields {
+				paths[i] = prefix + field
+			}
+			return skipped.readsD(cfg, id, paths...)
+		}
 
 		switch {
 		case !slices.Contains(SupportedAnchorSources, channel.AnchorSource):
@@ -1665,16 +1676,15 @@ func checkChannels(cfg *Config) error {
 					channel.AnchorSource, AnchorArrivalTime),
 			})
 		}
-		// The rules below that read d skip an unresolved one (ADR-0015): the
-		// layer the first playlist read writes it in runs them all.
-		if channel.ChunkDuration > channel.SegmentDuration && !channel.SegmentDurationUnresolved() {
+		// The rules below that read d skip an unresolved one through readsD.
+		if readsD("chunkDuration") && channel.ChunkDuration > channel.SegmentDuration {
 			out.Fields = append(out.Fields, FieldError{
 				Path: prefix + "chunkDuration",
 				Msg: fmt.Sprintf("must not be longer than segmentDuration, got %s against %s",
 					channel.ChunkDuration, channel.SegmentDuration),
 			})
 		}
-		if d := time.Duration(channel.SegmentDuration); d > 0 && d < minSegmentDuration {
+		if d := time.Duration(channel.SegmentDuration); readsD("segmentDuration") && d > 0 && d < minSegmentDuration {
 			out.Fields = append(out.Fields, FieldError{
 				Path: prefix + "segmentDuration",
 				Msg: fmt.Sprintf("must be at least %s, got %s: DASH @startNumber is a 32-bit "+
@@ -1693,7 +1703,8 @@ func checkChannels(cfg *Config) error {
 		// (#1018), so it takes the same bound, and it lists no more than the
 		// node keeps, so it is refused above window too. Unset, it is derived
 		// (ChannelConfig.EffectiveHLSWindow) and clears the bound by itself.
-		if d := time.Duration(channel.SegmentDuration); d >= minSegmentDuration {
+		if d := time.Duration(channel.SegmentDuration); readsD("window", "hlsWindow", "presentationDelay") &&
+			d >= minSegmentDuration {
 			least := timing.MinimumWindow(d)
 			short := func(field, noun string, got Duration) {
 				out.Fields = append(out.Fields, FieldError{
@@ -1760,7 +1771,20 @@ func checkChannels(cfg *Config) error {
 					channel.HLSWindow, channel.Window),
 			})
 		}
-		out.Fields = append(out.Fields, checkGrid(channel, prefix)...)
+		// The floor reads no d, so it runs on an unresolved one too; a refused
+		// rate is the one thing worth saying, so the grid is not judged on it.
+		// readsD comes first: it names segmentDuration either way.
+		rate := checkFrameRate(channel, prefix)
+		out.Fields = append(out.Fields, rate...)
+		if readsD("segmentDuration") && len(rate) == 0 {
+			out.Fields = append(out.Fields, checkGrid(channel, prefix)...)
+		}
+		// maxDuration is bounded by lossTimeout, whose default is 2·d: with d
+		// unresolved and lossTimeout unwritten it is zero, and the bound waits
+		// for the read like the rules above.
+		if channel.Filler.LossTimeout == 0 {
+			readsD("filler.maxDuration")
+		}
 		out.Fields = append(out.Fields, checkFiller(channel.Filler, prefix)...)
 		out.Fields = append(out.Fields, checkColdStart(channel, prefix)...)
 		out.Fields = append(out.Fields, checkTracks(channel, prefix)...)
@@ -1770,11 +1794,71 @@ func checkChannels(cfg *Config) error {
 		out.Fields = append(out.Fields, checkRouting(channel, string(id), prefix, paths, pairs, cfg.Listeners)...)
 		out.Fields = append(out.Fields, checkTransports(channel, prefix)...)
 		out.Fields = append(out.Fields, checkTimescales(channel, prefix, ingest.SourceTimescale)...)
+		out.Fields = append(out.Fields, checkRateNaming(channel, prefix)...)
 	}
 	if len(out.Fields) == 0 {
 		return nil
 	}
 	return out
+}
+
+// skips is, per channel whose d is still the source's (ADR-0015), the path of
+// each rule reading d that a load skipped for it: what only the load of its
+// first playlist read checks. Load passes nil and names nothing.
+type skips map[api.ChannelID][]string
+
+// readsD gates a rule at paths that reads channel id's d: it runs on a resolved
+// d, and on an unresolved one it is skipped and its paths are named. Every rule
+// that reads d goes through it, so the rules name themselves (FirstReadChecks).
+func (s skips) readsD(cfg *Config, id api.ChannelID, paths ...string) bool {
+	if !cfg.Channels[id].SegmentDurationUnresolved() {
+		return true
+	}
+	for _, path := range paths {
+		if s != nil && !slices.Contains(s[id], path) {
+			s[id] = append(s[id], path)
+		}
+	}
+	return false
+}
+
+// FirstReadChecks is, for each channel of c whose d is still the source's
+// (ChannelConfig.SegmentDurationUnresolved), the paths of the rules Load
+// skipped for it: what only the load of its first playlist read checks
+// (ADR-0015), as the rules' own gate (skips.readsD) names them, in one pass.
+// A channel whose d is resolved has no entry. c is a configuration Load
+// returned.
+func (c *Config) FirstReadChecks() map[api.ChannelID][]string {
+	skipped := skips{}
+	_ = checkChannels(c, skipped)
+	_ = checkReadiness(c, skipped)
+	return skipped
+}
+
+// checkFrameRate refuses a declared frame rate below minFrameRate, and one whose
+// numbers overflow int64 (#1738: the schema's pattern admits any digits, and Rate
+// reads such a rate as undeclared). Only the declared rate: an undeclared
+// channel's rate is the stream's, which the loader never sees. CUE cannot hold
+// it, since the field is a ratio string.
+func checkFrameRate(channel ChannelConfig, prefix string) []FieldError {
+	// minFrameRate is the user's floor (decision 2026-11-03, #1623), not derived:
+	// below about 3.12 fps the residual arithmetic overflows int64
+	// (timing.Grid.residual), and the node supports no rate under 20 fps.
+	const minFrameRate = 20
+	rate, declared := channel.Rate()
+	if !declared && channel.FrameRate != "" {
+		return []FieldError{{
+			Path: prefix + "frameRate",
+			Msg:  fmt.Sprintf("must be a ratio of whole numbers that each fit in a signed 64-bit integer, got %s", channel.FrameRate),
+		}}
+	}
+	if !declared || rate.Num/minFrameRate >= rate.Den { // Num ≥ 20·Den, without overflow
+		return nil
+	}
+	return []FieldError{{
+		Path: prefix + "frameRate",
+		Msg:  fmt.Sprintf("must be at least %d fps, got %s", minFrameRate, channel.FrameRate),
+	}}
 }
 
 // checkGrid refuses a segmentDuration that is not a whole number of frames of the
@@ -2812,6 +2896,74 @@ func checkTimescales(channel ChannelConfig, prefix string, timescale func(transp
 		})
 	}
 	return out
+}
+
+// checkRateNaming refuses a channel on a millisecond clock whose stage would
+// hold DefaultMaxHeld units before it could name its frame rate, and so would
+// stop at every start with nothing placed (#1873; user 2026-11-11, option (b),
+// with DefaultMaxHeld kept at 512). A 1 kHz clock names only 25 and 50 fps in
+// two steps and waits maxRateSteps frames for the rest, holding every unit;
+// the declaration does not say which rate a feed carries, so the channel is
+// judged at the slowest it waits for, which holds the most audio frames to a
+// picture (timing.HeldToNameRate). Its tracks are counted once by name, as
+// the stage is given them, and an audio track at AAC's 1024-sample frame
+// unless it declares ac3, whose 1536-sample frame the stage holds fewer of:
+// the declaration is the only place the loader can learn the codec, and an
+// undeclared AC-3 track is refused rather than assumed (user 2026-11-11,
+// "Count as AAC, refuse"). A declared frameRate is the grid's at once
+// (TIME-3), so such a channel waits for nothing; half a declaration is
+// checkColdStart's to refuse. A channel whose inputs mix clocks is
+// checkTimescales'.
+func checkRateNaming(channel ChannelConfig, prefix string) []FieldError {
+	if _, declared := channel.Rate(); declared {
+		return nil
+	}
+	millisecond, counted := false, map[string]bool{}
+	video, aac, ac3 := 0, 0, 0
+	for _, name := range channel.InputNames() {
+		input := channel.Inputs[name]
+		switch ingest.SourceTimescale(input.Address.Transport) {
+		case timing.FLVTimescale:
+			millisecond = true
+		case 0:
+		default:
+			return nil
+		}
+		for _, track := range input.Tracks {
+			if counted[track.Name] {
+				continue
+			}
+			counted[track.Name] = true
+			switch {
+			case track.Kind == "video":
+				video++
+			case track.Kind == "audio" && track.Codec == "ac3":
+				ac3++
+			case track.Kind == "audio":
+				aac++
+			}
+		}
+	}
+	if !millisecond {
+		return nil
+	}
+	held, rate, ok := timing.HeldToNameRate(timing.FLVTimescale, video, aac, ac3)
+	if !ok || held < timing.DefaultMaxHeld {
+		return nil
+	}
+	codec := ""
+	if aac > 0 {
+		codec = `, declare codec: "ac3" on an AC-3 track, which is counted at AAC's shorter frame until it does`
+	}
+	return []FieldError{{
+		Path: prefix + "inputs",
+		Msg: fmt.Sprintf("%d video and %d audio tracks on a millisecond clock "+
+			"cannot start at %d/%d fps: the stage holds every unit until it names the rate, %d of them, "+
+			"and it stops the channel at %d; declare the channel's format "+
+			"(frameRate, each video resolution and each audio channels), which names the rate at "+
+			"once%s, or carry fewer tracks (rate-naming-past-held, #1873)",
+			video, aac+ac3, rate.Num, rate.Den, held, timing.DefaultMaxHeld, codec),
+	}}
 }
 
 // pulledInputs counts a channel's hls-pull inputs, which the anchor rules in

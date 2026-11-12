@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -146,15 +147,11 @@ func TestTheProgramDateTimeAnchorNeedsADeclaredFormat(t *testing.T) {
 	}
 }
 
-// TestEachReaderOfAnUnresolvedSegmentDurationWaitsForTheFirstRead: criterion 3,
-// one row per load-time check that reads d. Each row's document is admitted
-// while d is the source's to state, and refused by that check once the first
-// read writes a d the check refuses.
-func TestEachReaderOfAnUnresolvedSegmentDurationWaitsForTheFirstRead(t *testing.T) {
+// readersOfD is one row per load-time check that reads d: the edit to
+// pullChannel that check refuses once the first read writes d, and where.
+func readersOfD() []struct{ reader, edit, d, refusedAt string } {
 	window := timing.MinimumWindow(3200 * time.Millisecond)
-	cases := []struct {
-		reader, edit, d, refusedAt string
-	}{
+	return []struct{ reader, edit, d, refusedAt string }{
 		// load.go's checkDurations: the bound on segmentDuration itself.
 		{"segmentDuration > 0", "", "0s", "channels.news.segmentDuration"},
 		// checkChannels: chunkDuration's default, 500ms, is longer than a zero d,
@@ -175,7 +172,14 @@ func TestEachReaderOfAnUnresolvedSegmentDurationWaitsForTheFirstRead(t *testing.
 		// checkReadiness: the node-level bound against every channel's d.
 		{"readiness.freshnessBound > d", `readiness: freshnessBound: "3s"`, "3.2s", "readiness.freshnessBound"},
 	}
-	for _, c := range cases {
+}
+
+// TestEachReaderOfAnUnresolvedSegmentDurationWaitsForTheFirstRead: criterion 3,
+// one row per load-time check that reads d. Each row's document is admitted
+// while d is the source's to state, and refused by that check once the first
+// read writes a d the check refuses.
+func TestEachReaderOfAnUnresolvedSegmentDurationWaitsForTheFirstRead(t *testing.T) {
+	for _, c := range readersOfD() {
 		t.Run(c.reader, func(t *testing.T) {
 			sources := []Source{FromBytes("config.cue", []byte(pullChannel))}
 			if c.edit != "" {
@@ -186,6 +190,46 @@ func TestEachReaderOfAnUnresolvedSegmentDurationWaitsForTheFirstRead(t *testing.
 			got := refusals(t, append(sources, firstRead(c.d))...)
 			if _, refused := got[c.refusedAt]; !refused {
 				t.Errorf("with the source's d at %s, %s was not refused: got %v", c.d, c.refusedAt, got)
+			}
+		})
+	}
+}
+
+// TestEveryRuleTheFirstReadRefusesIsNamedBeforeIt is the guard under #1635's
+// warning, whose list the user decided is derived from the rules that skip an
+// unresolved d (2026-11-09): FirstReadChecks names only the rules whose gate is
+// skips.readsD, so a rule that reads d past it would leave the list unnoticed.
+// For each reader's document, and for each d the first read could write over a
+// range, every path the load with that d refuses is named while d is unresolved.
+// The range runs past the default readiness.freshnessBound (10s), which a 10 s
+// origin meets.
+func TestEveryRuleTheFirstReadRefusesIsNamedBeforeIt(t *testing.T) {
+	ds := []string{"0s", "0.5s", "0.8s", "3.22s"} // a written zero, below the floor, off the grid
+	for d := time.Second; d <= 12*time.Second; d += time.Second {
+		ds = append(ds, d.String())
+	}
+	for _, c := range readersOfD() {
+		t.Run(c.reader, func(t *testing.T) {
+			sources := []Source{FromBytes("config.cue", []byte(pullChannel))}
+			if c.edit != "" {
+				sources = append(sources, FromBytes("edit.cue", []byte(c.edit)))
+			}
+			named := requireLoads(t, sources...).FirstReadChecks()["news"]
+			for _, d := range append(ds, c.d) {
+				_, err := Load(append(sources, firstRead(d))...)
+				if err == nil {
+					continue
+				}
+				var invalid *Error
+				if !errors.As(err, &invalid) {
+					t.Fatalf("d %s: %v", d, err)
+				}
+				for _, refused := range invalid.Fields {
+					if !slices.Contains(named, refused.Path) {
+						t.Errorf("d %s refuses %s, which the unresolved load does not name among %v",
+							d, refused.Path, named)
+					}
+				}
 			}
 		})
 	}

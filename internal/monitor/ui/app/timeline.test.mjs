@@ -110,8 +110,10 @@ test('every event but programme entries is a glyph of its type; near ones merge 
   assert.equal(glyphs[0].tip, escaped(`10:59:05Z  filler.opened\n${text('filler.opened')}\n\n10:59:05Z  state.change\n${text('state.change')}`));
   // At the bar's own width the whole minute is within 8 px: one count of nine.
   assert.match(row(bar({ at, zoom: 1, past, future }), 'events'), /^<span class="g cluster" [^>]*>9<\/span>$/);
-  // Each of the ten types has its glyph.
-  assert.equal(Object.keys(GLYPHS).length, 10);
+  // Each of the nine types the bar is handed has its glyph: programme entries
+  // are drawn as programmes, and the read leaves concealed out (LANE_EXCLUDES).
+  assert.equal(Object.keys(GLYPHS).length, 9);
+  assert.ok(!('segment.concealed' in GLYPHS));
 });
 
 test('the bar lists no event by name: each mark names its own, only in its tooltip', () => {

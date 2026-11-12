@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/Eyevinn/mp4ff/bits"
@@ -551,7 +555,13 @@ func TestAPostThatEndsInsideABoxIsReportedAsALossAtOnce(t *testing.T) {
 
 	body := encodeInit(t, testAVCInit(t, 90000))
 	body = append(body, testFragment(t, 1, 0, testVideoSamples(2, 3600), 512)...)
-	post(t, door, "/live/ch1/v1080", body[:len(body)-200], nil)
+	// A cut, as net/http's server body reports one: io.ErrUnexpectedEOF. A
+	// bytes.Reader that merely runs out gives a plain io.EOF, which a door
+	// reads as the framing met, a complete body that happens to be short (#1787).
+	cut := io.MultiReader(bytes.NewReader(body[:len(body)-200]), iotest.ErrReader(io.ErrUnexpectedEOF))
+	request := httptest.NewRequest(http.MethodPost, "/live/ch1/v1080", cut)
+	request.RemoteAddr = "10.1.2.3:44444"
+	door.ServeHTTP(httptest.NewRecorder(), request)
 
 	// Read through Produce and not off the channel, because that is the path
 	// the branch takes: the loss has to come *out of the producer* for
@@ -2156,5 +2166,198 @@ func TestAnUnauthenticatedRequestIsNeverExemptFromTheAttemptBound(t *testing.T) 
 	}
 	if got := refusals.count(TransportCMAFIngest, RefusedAttempts); got != 1 {
 		t.Errorf("%s = %d, want 1: %v", RefusedAttempts, got, refusals.byWho)
+	}
+}
+
+// A chunked POST cut inside a chunk surfaces as io.ErrUnexpectedEOF from
+// net/http, not io.EOF; it is a truncation, the same as a plain EOF (#1491).
+func TestChunkedCutInsideMdatIsTruncated(t *testing.T) {
+	box := make([]byte, 8, 108)
+	binary.BigEndian.PutUint32(box, 1000) // the mdat declares more than arrives
+	copy(box[4:], "mdat")
+	box = append(box, bytes.Repeat([]byte{7}, 100)...)
+	body := httputil.NewChunkedReader(strings.NewReader("200\r\n" + string(box)))
+	err := readIngestBoxes(body, 1<<20, nil, func(ingestItem) error { return nil })
+	if !errors.Is(err, errIngestTruncated) {
+		t.Fatalf("a chunked body cut inside an mdat: got %v, want errIngestTruncated", err)
+	}
+}
+
+// The same cut through the door itself, over a request body that is net/http's
+// chunked reader: no fragment-malformed is counted and the branch is told the
+// input went away (#1491).
+func TestAChunkedPostCutInsideAnMdatIsALossAndNotARefusal(t *testing.T) {
+	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
+
+	body := encodeInit(t, testAVCInit(t, 90000))
+	body = append(body, testFragment(t, 1, 0, testVideoSamples(2, 3600), 512)...)
+	cut := body[:len(body)-200]
+	// One chunk declared longer than what arrives: the connection closed inside it.
+	wire := fmt.Sprintf("%x\r\n%s", len(cut)+200, cut)
+	request := httptest.NewRequest(http.MethodPost, "/live/ch1/v1080",
+		io.NopCloser(httputil.NewChunkedReader(strings.NewReader(wire))))
+	request.RemoteAddr = "10.1.2.3:44444"
+	door.ServeHTTP(httptest.NewRecorder(), request)
+
+	if got := refusals.count(TransportCMAFIngest, RefusedFragmentMalformed); got != 0 {
+		t.Errorf("%s = %d, want 0: a cut connection is not a malformed fragment: %v",
+			RefusedFragmentMalformed, got, refusals.byWho)
+	}
+	done := make(chan error, 1)
+	go func() {
+		var units []api.MediaUnit
+		for {
+			units = units[:0]
+			if err := session.Produce(context.Background(), &units); err != nil || len(units) == 0 {
+				done <- err
+				return
+			}
+		}
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Produce returned no error, so the branch would report no SourceLost")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a chunked POST cut inside an mdat reported no loss")
+	}
+}
+
+// What the door makes of a body, over a real connection. The door reads its
+// body's plain io.EOF as the framing met (Content-Length reached, or the
+// terminating zero chunk read) and a cut as io.ErrUnexpectedEOF, so:
+//   - a body cut short is the input going away: a loss and no refusal (#1491);
+//   - a reset connection is the same (#1787 O1);
+//   - a body complete by its framing that still ends inside a box, a box header
+//     or after a moof is the peer's malformed fragment: refused, and no loss
+//     (#1784, #1787).
+func TestTheDoorTellsACutBodyFromACompleteMalformedOne(t *testing.T) {
+	init := encodeInit(t, testAVCInit(t, 90000))
+	fragment := testFragment(t, 1, 0, testVideoSamples(2, 3600), 512)
+	moofLen := int(binary.BigEndian.Uint32(fragment))
+	good := append(append([]byte{}, init...), fragment...)
+	cut := good[:len(good)-200]
+	// A moof whose payload is not boxes, sized as it says.
+	badMoof := []byte{0, 0, 0, 16, 'm', 'o', 'o', 'f', 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
+	malformed := append(append([]byte{}, init...), badMoof...)
+	partialHeader := append(append([]byte{}, init...), fragment[:5]...)       // 5 bytes of a moof header
+	moofOnly := append(append([]byte{}, init...), fragment[:moofLen]...)      // a moof, no mdat
+	partialMdat := append(append([]byte{}, init...), fragment[:moofLen+5]...) // a moof, 5 bytes of an mdat header
+	largesize := []byte{0, 0, 0, 1, 'm', 'd', 'a', 't'}                       // the first 8 bytes of a largesize mdat header
+
+	const head = "POST /live/ch1/v1080 HTTP/1.1\r\nHost: x\r\n"
+	chunk := func(b []byte, declared int) string { return fmt.Sprintf("%x\r\n%s", declared, b) }
+	// exact is a Content-Length body that carries what it says; whole is a
+	// chunked body ended by its zero chunk.
+	exact := func(b []byte) string { return head + fmt.Sprintf("Content-Length: %d\r\n\r\n", len(b)) + string(b) }
+	whole := func(b []byte) string {
+		return head + "Transfer-Encoding: chunked\r\n\r\n" + chunk(b, len(b)) + "\r\n0\r\n\r\n"
+	}
+	const (
+		loss    = iota // a cut: reported as a loss, nothing refused
+		refused        // the peer's malformed fragment: counted, no loss
+		reset          // the connection reset mid-body: a loss, nothing refused
+	)
+	for _, tc := range []struct {
+		name string
+		wire string
+		want int
+	}{
+		{"chunked cut mid-chunk inside an mdat",
+			head + "Transfer-Encoding: chunked\r\n\r\n" + chunk(cut, len(cut)+200), loss},
+		{"chunked cut at a chunk boundary inside an mdat",
+			head + "Transfer-Encoding: chunked\r\n\r\n" + chunk(cut, len(cut)) + "\r\n", loss},
+		{"content-length short inside an mdat",
+			head + fmt.Sprintf("Content-Length: %d\r\n\r\n", len(cut)+200) + string(cut), loss},
+
+		{"content-length exact, last box malformed", exact(malformed), refused},
+		{"chunked complete, last box malformed", whole(malformed), refused},
+
+		{"content-length exact, last mdat declares more than it carries", exact(cut), refused},
+		{"chunked complete, last mdat declares more than it carries", whole(cut), refused},
+		{"content-length exact, ends in a partial box header", exact(partialHeader), refused},
+		{"chunked complete, ends in a partial box header", whole(partialHeader), refused},
+		{"content-length exact, ends in a partial mdat header after a moof", exact(partialMdat), refused},
+		{"chunked complete, ends in a partial mdat header after a moof", whole(partialMdat), refused},
+		{"content-length exact, a moof with no mdat", exact(moofOnly), refused},
+		{"chunked complete, a moof with no mdat", whole(moofOnly), refused},
+		{"content-length exact, the start of a largesize mdat header alone", exact(largesize), refused},
+		{"chunked complete, the start of a largesize mdat header alone", whole(largesize), refused},
+
+		{"content-length reset inside an mdat",
+			head + fmt.Sprintf("Content-Length: %d\r\n\r\n", len(cut)+200) + string(cut), reset},
+		{"chunked reset inside an mdat",
+			head + "Transfer-Encoding: chunked\r\n\r\n" + chunk(cut, len(cut)+200), reset},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+			_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
+			server := httptest.NewServer(door)
+			defer server.Close()
+
+			conn, err := net.Dial("tcp", server.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			if _, err := io.WriteString(conn, tc.wire); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == reset {
+				// RST and not FIN: a zero linger makes Close reset the connection.
+				if err := conn.(*net.TCPConn).SetLinger(0); err != nil {
+					t.Fatal(err)
+				}
+				if err := conn.Close(); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
+					t.Fatal(err)
+				}
+				_, _ = io.Copy(io.Discard, conn) // the door has answered when it has read the body
+			}
+
+			done := make(chan error, 1)
+			go func() {
+				var units []api.MediaUnit
+				for {
+					units = units[:0]
+					if err := session.Produce(context.Background(), &units); err != nil || len(units) == 0 {
+						done <- err
+						return
+					}
+				}
+			}()
+			if tc.want == refused {
+				// A refusal is not a loss: the branch is told nothing, so
+				// Produce has nothing to return and this wait is for an event
+				// that must not come.
+				select {
+				case err := <-done:
+					t.Errorf("a malformed fragment was also reported as a loss: %v", err)
+				case <-time.After(500 * time.Millisecond):
+				}
+				if got := refusals.count(TransportCMAFIngest, RefusedFragmentMalformed); got != 1 {
+					t.Errorf("%s = %d, want 1: a body complete by its framing that ends inside a box is a malformed fragment: %v",
+						RefusedFragmentMalformed, got, refusals.byWho)
+				}
+				return
+			}
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("Produce returned no error, so the branch would report no SourceLost")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("a cut body reported no loss")
+			}
+			if got := refusals.count(TransportCMAFIngest, RefusedFragmentMalformed); got != 0 {
+				t.Errorf("%s = %d, want 0: a cut body is not a malformed fragment: %v",
+					RefusedFragmentMalformed, got, refusals.byWho)
+			}
+		})
 	}
 }
