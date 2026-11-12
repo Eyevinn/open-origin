@@ -22,6 +22,7 @@ var classifyPolicy = api.ClassificationPolicy{DriftTolerance: 0, Debounce: 3}
 var inbandPolicy = api.ClassificationPolicy{DriftTolerance: 0, Debounce: 3, InbandParamSets: true}
 
 func TestTheClassifyDecisionTableIsAGolden(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		held   []api.MediaUnit
@@ -209,6 +210,7 @@ func TestTheClassifyDecisionTableIsAGolden(t *testing.T) {
 // reaches it with agreeing steps — never earlier, however convincing a shorter
 // prefix looks.
 func TestDebounceExpiryIsWhenTheVerdictCanFirstBeReanchored(t *testing.T) {
+	t.Parallel()
 	policy := api.ClassificationPolicy{Debounce: 4}
 	full := []api.MediaUnit{unit(1000), unit(1600), unit(2200), unit(2800), unit(3400)}
 
@@ -229,6 +231,7 @@ func TestDebounceExpiryIsWhenTheVerdictCanFirstBeReanchored(t *testing.T) {
 // a debounce that would never otherwise expire (Debounce larger than the run)
 // must not hold it back.
 func TestAParamsetEpochShortCircuitsDebounce(t *testing.T) {
+	t.Parallel()
 	policy := api.ClassificationPolicy{Debounce: 100}
 	held := []api.MediaUnit{unitWithParamSets(1000)}
 
@@ -246,6 +249,7 @@ func TestAParamsetEpochShortCircuitsDebounce(t *testing.T) {
 // init, so the epoch is the boundary and nothing about the run's timing can
 // change that.
 func TestTheCarriageDecidesWhetherAnEpochIsDefinitive(t *testing.T) {
+	t.Parallel()
 	// Steps that disagree, so the timing on its own says no boundary. The only
 	// difference between the two calls is the carriage.
 	held := []api.MediaUnit{unit(1000), unitWithParamSets(1600), unit(1900)}
@@ -279,6 +283,7 @@ func TestTheCarriageDecidesWhetherAnEpochIsDefinitive(t *testing.T) {
 // closed set: a verdict added without a String arm renders as "unknown" and
 // reaches a golden as one, which is the shape of a silent label.
 func TestEveryVerdictRendersItsOwnWord(t *testing.T) {
+	t.Parallel()
 	seen := map[string]Verdict{}
 	for _, verdict := range []Verdict{
 		VerdictUndecided, VerdictConcealed, VerdictReanchored,

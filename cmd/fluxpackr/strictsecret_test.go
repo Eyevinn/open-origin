@@ -532,6 +532,7 @@ channels: b: inputs: hi: {
 func TestAnERTMPKeyOnAGenerationThatDropsTheDoorKeepsTheKeyItLastRead(t *testing.T) {
 	for _, arrival := range generationArrivals {
 		t.Run(arrival, func(t *testing.T) {
+			t.Parallel()
 			app := fmt.Sprintf("dropped%d", time.Now().UnixNano())
 			keyFile := writeStreamKeyFile(t, "the-stream-key")
 			document := ertmpReapplyDocument(t, map[string]string{app: fmt.Sprintf("file: %q", keyFile)})

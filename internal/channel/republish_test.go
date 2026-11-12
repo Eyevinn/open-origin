@@ -172,6 +172,7 @@ func runRepublishOf(t *testing.T, restartAt int, units []api.MediaUnit) (trunkRu
 // TestAReplaceRepublishReAnchorsWithNoConsumerForTheEvent is #157's channel-side
 // criterion, all five halves of it, measured with the events delivered.
 func TestAReplaceRepublishReAnchorsWithNoConsumerForTheEvent(t *testing.T) {
+	t.Parallel()
 	run, report := runRepublish(t)
 	assertAReplaceRepublishReAnchors(t, run, report)
 }
@@ -294,6 +295,7 @@ func assertAReplaceRepublishReAnchors(t *testing.T, run trunkRun, report *counti
 // failure is the question it has to answer: what did the event add that the
 // clock did not?
 func TestTheRepublishEventChangesNothingTheMediaDoesNotSay(t *testing.T) {
+	t.Parallel()
 	withEvents, told := runRepublish(t)
 
 	segments := store.NewMemory(store.Options{})

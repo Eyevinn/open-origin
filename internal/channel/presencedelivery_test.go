@@ -21,6 +21,7 @@ import (
 // video renditions, which is granular_test.go's #175 shape at k segments per
 // delivery, through a sink told the source's segment.
 func TestARenditionAWholePulledDeliveryAheadIsNotCalledMissing(t *testing.T) {
+	t.Parallel()
 	for _, k := range []int{1, 2, 3} {
 		t.Run(fmt.Sprintf("k=%d", k), func(t *testing.T) {
 			run := startLadderWith(t, func(o *SinkOptions) {
@@ -55,6 +56,7 @@ func TestARenditionAWholePulledDeliveryAheadIsNotCalledMissing(t *testing.T) {
 // access-unit producer keeps missingLag, and a segment-granular one whose
 // source is not known or no longer than d keeps the 3 it had.
 func TestTheRelativeLagOnlyWidensForAPulledDeliveryOfSeveralSegments(t *testing.T) {
+	t.Parallel()
 	const d = 2 * time.Second
 	for _, row := range []struct {
 		granular bool

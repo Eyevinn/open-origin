@@ -155,6 +155,7 @@ func runSwitch(t *testing.T, deliver bool) (trunkRun, *countingReanchors) {
 // TestASwitchToAStandbyWithItsOwnClockReAnchorsOnce is the criterion, all five
 // halves of it, measured with the events delivered.
 func TestASwitchToAStandbyWithItsOwnClockReAnchorsOnce(t *testing.T) {
+	t.Parallel()
 	run, report := runSwitch(t, true)
 	logged := run.timelineEvents(t)
 
@@ -274,6 +275,7 @@ func TestASwitchToAStandbyWithItsOwnClockReAnchorsOnce(t *testing.T) {
 // failing, and the failure is the question it has to answer: what did the event
 // add that the standby's clock did not?
 func TestTheSwitchEventChangesNothingTheMediaDoesNotSay(t *testing.T) {
+	t.Parallel()
 	withEvents, told := runSwitch(t, true)
 	withoutEvents, silent := runSwitch(t, false)
 

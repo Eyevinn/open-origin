@@ -141,10 +141,11 @@ export const GROUPS = { recorded: 'Earlier', airing: 'On now', next: 'Up next' }
 export const BADGES = { live: 'Live', startover: 'Start-over', recorded: 'Recorded' };
 
 // RETRY_MS is how soon the guide asks again when the viewer's clock says the
-// airing programme has ended and the node still lists it airing, or when a
+// airing programme has ended and the node still lists it airing, or a LIVE
+// channel's list has no airing row for the programme on now, or when a
 // reload failed (a list answered non-2xx, the node is out of reach, render
-// threw): one second, only for as long as the two clocks disagree or the
-// failure lasts.
+// threw): one second, only for as long as the two clocks disagree, the row is
+// missing or the failure lasts.
 export const RETRY_MS = 1000;
 
 // The guide's timeline: the median programme gets at least MIN_BLOCK px, ticks
@@ -183,15 +184,17 @@ export function dueIn(rows, now) {
 // node writes a programme's row at the first segment it completes after the
 // programme starts, while /api/streams names it on now at once. True while
 // stream (one /api/streams channels[] entry) names a programme on now that rows
-// do not list airing, and only while the last recorded row ends at its start,
-// which says the channel was writing up to the turn: a channel that is not
-// writing never gets the row, and a hole in the schedule has no now (user,
-// 2026-11-02).
+// do not list airing, and only while the channel is LIVE, whatever rows records
+// (user, 2026-11-03: a channel that has recorded nothing yet gets its first row
+// the same way), or its last recorded row ends at that programme's start, which
+// says it was writing up to the turn. It stops by itself when the row appears,
+// with no back-off. A hole in the schedule has no now (user, 2026-11-02).
 export function lags(stream, rows) {
   const now = stream && stream.programme && stream.programme.now;
   if (!now || !now.start || !rows) return false;
   const start = Date.parse(now.start);
   if (rows.some((r) => r.state === 'airing' && Date.parse(r.from) === start)) return false;
+  if (stream.state === 'LIVE') return true;
   const recorded = rows.filter((r) => r.state === 'recorded');
   return recorded.length > 0 && Date.parse(recorded[recorded.length - 1].to) === start;
 }
@@ -276,6 +279,24 @@ export function bufferAhead(ranges, t) {
     if (ranges.start(i) <= t && t <= ranges.end(i)) return ranges.end(i) - t;
   }
   return 0;
+}
+
+// EVENTS_MAX is how many events the debug tab's log keeps, the newest. It is the user's
+// choice (#1633, 2026-11-11): the pane is hidden on the other tabs and while the debug section
+// is closed, and sizes to its content, so no height of its gives a number.
+export const EVENTS_MAX = 1000;
+
+// logEvent stores e as the newest of list, which keeps at most max. pane, when the debug tab
+// shows list's lines of the events shown(e) accepts, one child each, in order, takes the one
+// new line, line(e), and loses its oldest when that was the dropped event's; no render
+// rebuilds it. The cap is on the stored list, not the filtered one, so a level filter never
+// hides the newest lines behind old ones.
+export function logEvent(list, e, pane, shown, line, max = EVENTS_MAX) {
+  list.push(e);
+  const dropped = list.length > max ? list.shift() : null;
+  if (!pane) return;
+  if (shown(e)) pane.append(line(e));
+  if (dropped && shown(dropped)) pane.firstChild?.remove(); // a pane the toggle has not rebuilt yet may be empty
 }
 
 const clamp = (x) => Math.min(1, Math.max(0, x));

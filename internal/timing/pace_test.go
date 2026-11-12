@@ -103,6 +103,7 @@ func leadOver(t *testing.T, placed []GridUnit, clock time.Time) time.Duration {
 // waiting are content, and the run ends before the clock reaches the last of them
 // only because the fixture stops feeding.
 func TestALiveFeedIsNotPlacedAheadOfTheWallClock(t *testing.T) {
+	t.Parallel()
 	const frames = 400 // sixteen seconds of media at 25 fps
 
 	report := &recordingReporter{}
@@ -155,6 +156,7 @@ func TestALiveFeedIsNotPlacedAheadOfTheWallClock(t *testing.T) {
 // arriving at its own rate is therefore never ahead of the clock, the queue is
 // never occupied, and pacing adds no latency and holds nothing.
 func TestPacingHoldsNothingBackOnAFeedArrivingAtItsOwnRate(t *testing.T) {
+	t.Parallel()
 	const frames = 200
 
 	report := &recordingReporter{}
@@ -191,6 +193,7 @@ func TestPacingHoldsNothingBackOnAFeedArrivingAtItsOwnRate(t *testing.T) {
 // Both halves are asserted here, because the refusal is only worth having if it
 // buys the property it was traded for.
 func TestAFeedFurtherAheadThanTheBoundIsRefusedRatherThanPublishedEarly(t *testing.T) {
+	t.Parallel()
 	const frames = 400
 
 	report := &recordingReporter{}
@@ -280,6 +283,7 @@ func pacer(options StageOptions) *stage {
 // whose position is correct and early. The defect was never that such a unit
 // exists, it was what one of them cost every other track.
 func TestAUnitWaitingOnOneTrackDoesNotHoldAnother(t *testing.T) {
+	t.Parallel()
 	s := pacer(StageOptions{})
 	out := make(chan GridUnit, 4)
 
@@ -314,6 +318,7 @@ func TestAUnitWaitingOnOneTrackDoesNotHoldAnother(t *testing.T) {
 // defect to return through another, so the queue's own guard has to work on a
 // queue it did not vet.
 func TestTheBoundFiresOnAUnitPastItAtTheHeadOfTheQueue(t *testing.T) {
+	t.Parallel()
 	report := &recordingReporter{}
 	s := pacer(StageOptions{MaxLead: time.Second, Report: report})
 	out := make(chan GridUnit, 4)
@@ -350,6 +355,7 @@ func TestTheBoundFiresOnAUnitPastItAtTheHeadOfTheQueue(t *testing.T) {
 // useful choice about what to do with it. The unit's place in the queue is never
 // the thing that is wrong; its `at` is, and `at` is decided on the way in.
 func TestAUnitPastTheBoundIsRefusedWhereverItWouldLandInTheQueue(t *testing.T) {
+	t.Parallel()
 	report := &recordingReporter{}
 	s := pacer(StageOptions{MaxLead: time.Second, Report: report})
 	out := make(chan GridUnit, 4)
@@ -384,6 +390,7 @@ func TestAUnitPastTheBoundIsRefusedWhereverItWouldLandInTheQueue(t *testing.T) {
 // and would go on admitting them for as long as a sender cared to send: that is
 // ING-12's amplification shape, and a time span does not see it.
 func TestOneTracksQueueIsBoundedInUnitsAndNotOnlyInTime(t *testing.T) {
+	t.Parallel()
 	const (
 		bound = 8
 		sent  = 4 * bound
@@ -417,6 +424,7 @@ func TestOneTracksQueueIsBoundedInUnitsAndNotOnlyInTime(t *testing.T) {
 // iterating the map directly would make one run's output differ from the next's,
 // which the goldens and the byte-identity lanes read as a diff.
 func TestTheQueuesDrainInAStableOrderAcrossTracks(t *testing.T) {
+	t.Parallel()
 	tracks := []api.TrackID{"v1080", "v720", "v480", "a-main"}
 
 	var first []int64
@@ -525,6 +533,7 @@ func burstRestartFeed(frames, restartAt int, factor int64) []api.MediaUnit {
 // not that the two Intervals never touch, it is that they can only ever touch a
 // segment nobody has closed.
 func TestAClosedIntervalPublishesNothingAboveWhereTheResumingOneAnchored(t *testing.T) {
+	t.Parallel()
 	const (
 		frames    = 550
 		restartAt = 400 // sixteen seconds of media, delivered in four

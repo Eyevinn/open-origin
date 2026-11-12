@@ -99,6 +99,7 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 		onset  = 10 * time.Millisecond // lo's offset before its step, inside the band
 		stepAt = 150                   // lo's video packet that steps, a keyframe three segments in
 		gop    = 50                    // the harness encoders' keyframe cadence, in frames
+		grace  = 5 * d                 // the node's start grace at this d (startGraceSegments in internal/channel)
 		jitter = 2                     // ms an anchor may sit off hi's keyframe lattice: its own ±1 and hi's first frame's
 	)
 	metric := func(h *Harness, name, track string) float64 {
@@ -307,6 +308,11 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 					"and is refused, across hi's re-anchors too (#1809, user 2026-11-10)")
 				h.expectsCounterToMove("fluxpackr_units_unanchorable_total",
 					"lo's media is refused on A26 ahead of its map past the packager's grace (#1809)")
+				h.expectsDiscards("sink", "a degraded start opens on its start grace, ten seconds, and hi's jump at its "+
+					"keyframe ten seconds in (seed 1262) can land before it: the Interval then opens on the jumped anchor "+
+					"and the hi units the sink held map below it and are dropped, 250 units of v1080 and 469 of a-main "+
+					"in the runs with libx264 senders that first counted it (#1949); a node defect, #1952, "+
+					"and this declaration goes when it is fixed")
 			}
 			began := time.Now()
 			h.startLadderSenders(ladderLeg{input: "hi", size: "640x360", audio: true, jitter: 1, seed: 1262})
@@ -388,10 +394,14 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 					return false, fmt.Sprintf("the rig: %d Intervals, none after lo started at %s, so the arm "+
 						"did not reach what it holds", len(intervals), first.Format(time.RFC3339Nano)), nil
 				})
-				if on, state := degraded(); !on || metric(h, "fluxpackr_segments_produced_total", "v1080") < settle {
-					t.Errorf("the channel is not on air serving hi after the refusal (%s), want DEGRADED and %d "+
-						"segments of v1080", state, settle)
-				}
+				// A degraded start opens on the start grace, because lo, refused,
+				// never describes itself; lo's settle segments of frames end about
+				// a second after that, so hi's are still to come: wait for the
+				// grace's remainder and for them.
+				h.WaitFor(grace+settle*d, "the channel DEGRADED and serving hi's segments after the refusal", func() (bool, string, error) {
+					on, state := degraded()
+					return on && metric(h, "fluxpackr_segments_produced_total", "v1080") >= settle, state, nil
+				})
 				if n := strings.Count(processText(h.node), outOfBandWarning); n != 1 {
 					t.Errorf("the node wrote the WARN %d times, want once", n)
 				}

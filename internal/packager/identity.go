@@ -38,21 +38,15 @@ const (
 // Identities is the identity label's closed value set.
 func Identities() []string { return []string{IdentityTFDTChain, IdentityEXTINFSum} }
 
-// openChain notes whether the position opening follows the last one completed,
-// on the same anchor. Whether its tfdt breaks the chain is judged once this
-// position's own row is known (checkCompleted).
-func (f *fragmenter) openChain(gu timing.GridUnit) {
-	f.chained = f.chainSeg != noSegment && gu.Segment == f.chainSeg+1 && gu.Anchor == f.chainAnchor
-	f.chainFrom, f.prevShort = f.chainEnd, f.chainShort
-}
-
 // checkCompleted holds the position just completed to the chain and to the
 // EXTINF its row states, and starts the chain from it. It runs before the row
-// is appended, since recordConcealed consumes it.
+// is appended, since recordConcealed consumes it. The position is chained when
+// it follows the last one completed, on the same anchor.
 func (f *fragmenter) checkCompleted() {
 	row := f.concealed
-	chained := f.chained
-	f.chainSeg, f.chained = noSegment, false
+	chained := f.chainSeg != noSegment && f.openSeg == f.chainSeg+1 && f.segAnchor == f.chainAnchor
+	chainFrom, prevShort := f.chainEnd, f.chainShort
+	f.chainSeg = noSegment
 	if f.spec.DerivedFrom != "" || f.packager.concealed == nil {
 		// An I-frame track's EXTINF and gaps are its parent's (internal/hls).
 		return
@@ -85,21 +79,22 @@ func (f *fragmenter) checkCompleted() {
 	frame := max(f.frameDuration, min(max(f.lastDur, f.enteredBy), 2*f.frameDuration))
 
 	if chained {
-		gap := f.segTFDT - f.chainFrom
-		if f.prevShort == 0 && short == 0 && gap != 0 || gap < -frame || gap > f.prevShort+short+frame {
+		gap := f.segTFDT - chainFrom
+		if prevShort == 0 && short == 0 && gap != 0 || gap < -frame || gap > prevShort+short+frame {
 			f.violated(IdentityTFDTChain, f.openSeg,
 				"packager: a position's tfdt is not the previous one's plus its duration, and no row says why",
-				"tfdt", f.segTFDT, "previous_end", f.chainFrom, "recorded_ticks", f.prevShort+short)
+				"tfdt", f.segTFDT, "previous_end", chainFrom, "recorded_ticks", prevShort+short)
 		}
 	}
 
 	if f.segReanchored {
-		// A position that took units on an anchor an Interval opened on after
-		// its opener's holds that re-anchor's seam, which its interval.opened
-		// row records: audio of the new run after the closed run's in one
-		// position is laid as it decodes (#264 drops only what decodes before
-		// it), so the position holds more than its span. A track's own re-map
-		// writes no row and is held to the EXTINF like any position.
+		// A position that took units on a map a break set (GridUnit.OnInterval,
+		// the stage's mark) after its opener's holds that re-anchor's seam,
+		// which its interval.opened row records: audio of the new run after the
+		// closed run's in one position is laid as it decodes (#264 drops only
+		// what decodes before it), so the position holds more than its span. A
+		// track's own re-map writes no row and is held to the EXTINF like any
+		// position.
 		return
 	}
 	// The media the row accounts for, as a range: the EXTINF itself, but for a
@@ -122,44 +117,6 @@ func (f *fragmenter) checkCompleted() {
 			"packager: a position's media is more than a frame off the EXTINF its row states",
 			"media_ticks", media, "extinf_ticks", extinf, "frame_ticks", frame)
 	}
-}
-
-// intervalAnchors are the anchors the latest Intervals opened on, as the
-// packager saw their boundary units: enough to tell a re-anchor's seam inside a
-// position from a track's own re-map, which opens no Interval. The stage
-// releases a re-anchor's boundary unit before anything else it places on the
-// new anchor, so the anchor is noted before a unit on it reaches a position,
-// and a few are kept for positions still open across consecutive re-anchors.
-// Four is not derived from what one check window can hold: an Interval opens
-// on a keyframe, so one position can see as many re-anchors as it holds
-// keyframes (d over the GOP, every frame on an all-intra feed), and no source
-// bounds that at four. It was chosen in #1259's review (r1, N2). A track
-// whose first unit on an Interval's anchor reaches its open position after
-// four more Intervals have opened reads that anchor as its own re-map, so the
-// position's EXTINF is checked and may be counted; no byte changes.
-type intervalAnchors struct {
-	recent [4]timing.Anchor
-	next   int
-}
-
-// note keeps each anchor once: every track's first unit on a new anchor
-// carries its boundary, and on a ladder of four tracks or more, one slot per
-// track evicted the anchors a position still open across re-anchors needs.
-func (a *intervalAnchors) note(anchor timing.Anchor) {
-	if a.opened(anchor) {
-		return
-	}
-	a.recent[a.next%len(a.recent)] = anchor
-	a.next++
-}
-
-func (a *intervalAnchors) opened(anchor timing.Anchor) bool {
-	for i := range min(a.next, len(a.recent)) {
-		if a.recent[i] == anchor {
-			return true
-		}
-	}
-	return false
 }
 
 // violated states one identity broken by one position.

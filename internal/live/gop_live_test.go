@@ -116,7 +116,7 @@ func TestANonDividingGOPIsRefused(t *testing.T) {
 	// read as a discontinuity each restarted the count. The minute
 	// is a wait and not a bound on the product: the lane asserts that the refusal
 	// comes and what it says, not when. If breaks kept the cadence unlocked past
-	// maxGOPSteps (internal/timing/stage.go) the check would go quiet, and this
+	// maxGOPSteps (internal/timing/cadence.go) the check would go quiet, and this
 	// wait is where that shows, red.
 	var gop gopStream
 	h.WaitFor(60*time.Second, "the gop channel failed", func() (bool, string, error) {

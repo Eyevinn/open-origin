@@ -100,6 +100,7 @@ func TestThePreviewTapTakesTheChannelsIDRsFromTheMediaPath(t *testing.T) {
 // parameter sets, with ties going to declaration order — so two nodes showing one
 // channel show one picture.
 func TestTheSmallestVideoTrackFeedsThePreview(t *testing.T) {
+	t.Parallel()
 	type rendition struct {
 		id            api.TrackID
 		width, height int
@@ -164,6 +165,7 @@ func TestTheSmallestVideoTrackFeedsThePreview(t *testing.T) {
 // on a capacity-one channel, or on a lock a reader holds across a decode) does not
 // take longer, it never returns.
 func TestAFullPreviewCellNeverBlocksTheWriter(t *testing.T) {
+	t.Parallel()
 	cell := preview.NewCells().For("ch-a")
 	payload := make([]byte, 64<<10)
 

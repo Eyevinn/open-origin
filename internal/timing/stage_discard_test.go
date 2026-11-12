@@ -18,6 +18,7 @@ import (
 // restarts, and the units the pacer held ahead of the clock for the old anchor
 // are discarded with it.
 func TestAFastClocksReanchorCountsTheMediaThePacerHeld(t *testing.T) {
+	t.Parallel()
 	report := &recordingReporter{}
 	options := lateReturnOptions(false)
 	options.Report = report
@@ -56,6 +57,7 @@ func TestAFastClocksReanchorCountsTheMediaThePacerHeld(t *testing.T) {
 // The channel's first anchor drops nothing counted here, because a channel
 // starting is not a re-anchor.
 func TestAudioBelowARestartsNewAnchorIsCounted(t *testing.T) {
+	t.Parallel()
 	const restartAt = 100
 
 	report := &recordingReporter{}
@@ -113,6 +115,7 @@ func splitUnitsAtRestart(units []api.MediaUnit, restartAt int) (before, after []
 // that arrives after the new anchor is in force is a closed Interval's tail,
 // and it is discarded and counted (strandingLadder's six AAC frames).
 func TestARetiredEncodesTailIsCounted(t *testing.T) {
+	t.Parallel()
 	report := &recordingReporter{}
 	options := ladderTracks()
 	options.Report = report
@@ -136,6 +139,7 @@ func TestARetiredEncodesTailIsCounted(t *testing.T) {
 // re-anchor can only be taken on the IDR, and the run ahead of it is discarded
 // and counted.
 func TestTheRunAheadOfTheAnchoringIDRIsCounted(t *testing.T) {
+	t.Parallel()
 	const (
 		restartAt = 100
 		ahead     = 10 // inter pictures of the new encode before its first IDR

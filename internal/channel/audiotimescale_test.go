@@ -33,6 +33,7 @@ import (
 // carries no video", which is false — the feed is nothing but video here — and
 // sends the operator to the encoder rather than to the document.
 func TestAChannelWhoseSegmentAudioCannotHoldFailsNamingTheTimescale(t *testing.T) {
+	t.Parallel()
 	run := startLadderWith(t, func(options *SinkOptions) {
 		options.Tracks = declaredFixtureTracks()
 		options.SegmentDuration = 2102100 * time.Microsecond
@@ -81,6 +82,7 @@ func TestAChannelWhoseSegmentAudioCannotHoldFailsNamingTheTimescale(t *testing.T
 // any track's timescale is asked. The reason must not blame a track's timescale,
 // which is the other refusal's cause.
 func TestAChannelWhoseSegmentHoldsNoWholeFramesFailsNamingTheFrames(t *testing.T) {
+	t.Parallel()
 	run := startLadderWith(t, func(options *SinkOptions) {
 		options.Tracks = declaredFixtureTracks()
 		options.SegmentDuration = 2100 * time.Millisecond
@@ -130,6 +132,7 @@ func TestAChannelWhoseSegmentHoldsNoWholeFramesFailsNamingTheFrames(t *testing.T
 // ticks, so a reason that names either sends the operator to check what is
 // already right.
 func TestAChannelWhoseSegmentStartsOffAWholeNanosecondFailsNamingTheNanoseconds(t *testing.T) {
+	t.Parallel()
 	run := startLadderWith(t, func(options *SinkOptions) {
 		options.Tracks = declaredFixtureTracks()
 		options.SegmentDuration = 2083334 * time.Microsecond

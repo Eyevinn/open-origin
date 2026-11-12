@@ -382,7 +382,7 @@ cover:
 NOT_REPOSITORY_CONTENT = --exclude-dir=.git --exclude-dir=.claude \
 	--exclude-dir=.superpowers --exclude-dir=.humanlayer \
 	--exclude-dir=learnings --exclude-dir=node_modules \
-	--exclude-dir=__pycache__
+	--exclude-dir=__pycache__ --exclude-dir=.lintcache
 
 conventions:
 	@fail=0; \
@@ -540,8 +540,15 @@ tsfeed-check:
 	python3 -m unittest discover -s hack/tsfeed -p 'test_*.py'
 
 ## fieldtrial-check: the #475 field-trial rig (relay loop, sampler, portal server and freeze), stdlib only.
+## Its tests wait on real subprocesses and timers, so each TestCase class runs in
+## its own process, all at once. A discovery that names no test class of its own
+## (an import error) fails here rather than running nothing.
 fieldtrial-check:
-	python3 -m unittest discover -s hack/fieldtrial -p 'test_*.py'
+	cd hack/fieldtrial && classes=$$(python3 -c 'import unittest as u; \
+		f = lambda s: [n for t in s for n in f(t)] if isinstance(s, u.TestSuite) else [type(s).__module__ + "." + type(s).__name__]; \
+		n = sorted(set(f(u.defaultTestLoader.discover(".", "test_*.py")))); \
+		assert n and not any(x.startswith("unittest.") for x in n), n; print("\n".join(n))') && \
+	echo "$$classes" | xargs -P 0 -n 1 python3 -m unittest
 
 ## viewer-check: hack/viewer's proxy (#1504), stdlib only, and its page logic,
 ## viewer.test.mjs, under Node with no npm (#1813); player-driver-check runs it too.
@@ -950,10 +957,14 @@ macos-soak: build
 		go test -tags 'live darwin' -count=1 -v -timeout $$(( $(MACOS_SOAK_SECONDS) + 1800 ))s ./internal/live \
 		-run '^TestTheMacOSSoakRunsTheComposedVerificationForTheRequestedWindow$$'
 
-## lint: vet plus the pinned golangci-lint
+## lint: vet plus the pinned golangci-lint. golangci-lint's own cache is one per
+## user, shared by every checkout on the machine, and it replays findings cached
+## under another checkout's paths as this one's: a clean tree went red with four
+## issues, every one in another tree. So the cache lives in the checkout unless
+## GOLANGCI_LINT_CACHE says otherwise.
 lint:
 	go vet ./...
-	go tool golangci-lint run --allow-serial-runners
+	GOLANGCI_LINT_CACHE=$${GOLANGCI_LINT_CACHE:-$(CURDIR)/.lintcache} go tool golangci-lint run --allow-serial-runners
 
 ## vulncheck: govulncheck over the module, from the x/vuln go.mod pins as a
 ## tool. Reachability-based: it fails only on a vulnerability this module's

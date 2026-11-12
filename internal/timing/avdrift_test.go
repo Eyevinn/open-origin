@@ -31,6 +31,7 @@ func (r *driftSeries) AVDrift(drift time.Duration) {
 // every frame while video stays on its own clock, so each audio placement must
 // read 10 ms further apart than the one before.
 func TestTheAVDriftGaugeFollowsAnAudioClockThatDriftsAfterTheAnchor(t *testing.T) {
+	t.Parallel()
 	const (
 		firstAudio = 3
 		lastAudio  = 15

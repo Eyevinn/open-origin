@@ -25,7 +25,7 @@ import (
 // Not driven, because nothing is emitted after them: the end of a stream and a
 // stop (flush, abandon, unsent), and a fault on MaxHeld. Not reachable: a unit
 // of an undeclared or unbuilt track (forward, send, place), and drainTrack's
-// backstop refusal, whose comment in stage.go says why.
+// backstop refusal, whose comment in pacing.go says why.
 //
 // drop and carry are right only where no earlier unit of the declined one's
 // track is still waiting to be placed. Two paths decline a unit while one is,
@@ -304,6 +304,7 @@ func plainVideo(from, to int) []api.MediaUnit {
 // TestEveryDeclinedUnitHandsItsParameterSetsOn is the invariant, one subtest
 // per decline path.
 func TestEveryDeclinedUnitHandsItsParameterSetsOn(t *testing.T) {
+	t.Parallel()
 	for _, c := range epochCases() {
 		t.Run(c.name, c.run)
 	}

@@ -31,6 +31,7 @@ import (
 // and B's run is released onto the anchor it had just failed — placed 4.5 s
 // behind its arrival, past the packager's 2·d — and the Interval opens at C.
 func TestASecondRebindDuringAHeldRunLeavesTheFirstRunJudgedOnTheAnchor(t *testing.T) {
+	t.Parallel()
 	const (
 		firstSpan  = 250 // 10 s of A, the session before the loss
 		returnSpan = 10  // 0.4 s of B, fewer frames than the ingest's lead plus the Debounce

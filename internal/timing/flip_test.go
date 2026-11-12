@@ -18,6 +18,7 @@ import (
 // implausible by one and the re-anchor edge not at all, against the same feed
 // without it.
 func TestAPTSFlippedBackwardsIsImplausibleAndNotAReanchorsDiscard(t *testing.T) {
+	t.Parallel()
 	const frames, restartAt, flipAt = 2000, 1000, 1500
 	for _, restarted := range []bool{false, true} {
 		for _, dir := range []int64{+1, -1} {

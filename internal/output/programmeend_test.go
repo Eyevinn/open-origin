@@ -342,7 +342,7 @@ func TestAProgrammesPathsServeNoMediaPastItsEnd(t *testing.T) {
 	write("a-main", past, []byte("later-segment-bytes"))
 	write("v720", past, []byte("later-segment-bytes"))
 
-	clock := timing.NewScriptedClock(originEpoch.Add(10 * time.Second))
+	clock := timing.NewScriptedClock(originEpoch.Add(14 * time.Second))
 	origin, err := NewOrigin(OriginOptions{
 		Store:    written.segments,
 		Timeline: written.events,
@@ -353,13 +353,14 @@ func TestAProgrammesPathsServeNoMediaPastItsEnd(t *testing.T) {
 		t.Fatalf("NewOrigin: %v", err)
 	}
 
-	// The view instant at each step: both ends in the window; From below the
-	// floor (M2's third view, +1m4s); To below it as well.
+	// The view instant at each step: both ends in the window, at To + 3·d, from
+	// which a refusal is answered at once (#1899); From below the floor (M2's
+	// third view, +1m4s); To below it as well.
 	for _, view := range []struct {
 		name string
 		at   time.Duration
 	}{
-		{"in the window", 10 * time.Second},
+		{"in the window", 14 * time.Second},
 		{"From below the floor", 64 * time.Second},
 		{"To below the floor", 69 * time.Second},
 	} {
@@ -450,7 +451,7 @@ func TestAProgrammeOffTheGridServesNoMediaPastTo(t *testing.T) {
 			}
 		}
 	}
-	clock := timing.NewScriptedClock(originEpoch.Add(12 * time.Second))
+	clock := timing.NewScriptedClock(originEpoch.Add(15 * time.Second))
 	origin, err := NewOrigin(OriginOptions{
 		Store:    written.segments,
 		Timeline: written.events,
@@ -462,8 +463,9 @@ func TestAProgrammeOffTheGridServesNoMediaPastTo(t *testing.T) {
 	}
 	programme := func(rest string) string { return programmePath(offGrid, "1/"+rest) }
 
-	// In the window, then with From below the floor, then with To below it.
-	for _, at := range []time.Duration{12 * time.Second, 66 * time.Second, 70 * time.Second} {
+	// In the window at To + 3·d, from which a refusal is answered at once
+	// (#1899), then with From below the floor, then with To below it.
+	for _, at := range []time.Duration{15 * time.Second, 66 * time.Second, 70 * time.Second} {
 		clock.Advance(originEpoch.Add(at).Sub(clock.Now()))
 		for _, path := range []string{
 			programme("v720/" + decimal(past) + ".m4s"),
@@ -565,7 +567,7 @@ func TestAProgrammesDerivedTracksServeNothingPastAnOffGridTo(t *testing.T) {
 	write(thumbs, timing.SheetPosition(grid, holding), []byte("sheet-holding-to"))
 	write(thumbs, timing.SheetPosition(grid, holding+1), []byte("sheet-past-to"))
 
-	clock := timing.NewScriptedClock(originEpoch.Add(12 * time.Second))
+	clock := timing.NewScriptedClock(originEpoch.Add(15 * time.Second))
 	origin, err := NewOrigin(OriginOptions{
 		Store: segments, Timeline: events,
 		Clock:  clock,
@@ -586,10 +588,11 @@ func TestAProgrammesDerivedTracksServeNothingPastAnOffGridTo(t *testing.T) {
 		}
 		return codes
 	}
-	// The path alone decides the cut (#1626): in the window, then with From
-	// below the floor, then with To below it as well.
+	// The path alone decides the cut (#1626): in the window at To + 3·d, from
+	// which a refusal is answered at once (#1899), then with From below the
+	// floor, then with To below it as well.
 	to := uint64(timing.VideoTimescale * (2*firstSegment + 9))
-	for _, at := range []time.Duration{12 * time.Second, 66 * time.Second, 70 * time.Second} {
+	for _, at := range []time.Duration{15 * time.Second, 66 * time.Second, 70 * time.Second} {
 		clock.Advance(originEpoch.Add(at).Sub(clock.Now()))
 		body, response := get(t, origin, programme(string(iframes)+"/"+decimal(last)+".m4s"))
 		if response.Code != http.StatusOK {
@@ -680,5 +683,79 @@ func TestAProgrammesLastFilledAudioPositionEndsAtItsEnd(t *testing.T) {
 	}
 	if got := response.Header().Get("Content-Length"); got != decimal(int64(len(body))) {
 		t.Errorf("Content-Length = %q, want %d", got, len(body))
+	}
+}
+
+// countedLog is a channel timeline whose whole-log reads are counted.
+type countedLog struct {
+	ChannelTimeline
+	reads int
+}
+
+func (l *countedLog) QueryChannel(channel api.ChannelID, from, to time.Time) ([]api.TimelineEvent, error) {
+	l.reads++
+	return l.ChannelTimeline.QueryChannel(channel, from, to)
+}
+
+// TestAProgrammePathReadsTheLogOncePerRequest is #1627 (decision, user,
+// 2026-11-11): a programme path's segment or sheet GET reads the channel's log
+// once, addressed by $Number$ or $Time$, before the programme's last position,
+// at it and past it. The row's To and the path's grid come from that one read,
+// whose cost grows with the log.
+func TestAProgrammePathReadsTheLogOncePerRequest(t *testing.T) {
+	const d = 2 * time.Second
+	channel := sheetFixture(t, d, 2, 0)
+	grid := api.GridConfig{
+		SegmentDuration:   timing.TicksIn(d, timing.VideoTimescale),
+		Timescale:         timing.VideoTimescale,
+		FrameRate:         api.Rational{Num: 25, Den: 1},
+		AvailabilityStart: timing.Epoch(),
+	}
+	// The programme ends on the grid where the second sheet starts.
+	inside, past := channel.sheets[0], channel.sheets[1]
+	end := past * channel.span
+	whole := api.ProgrammeEntry{
+		ProgrammeID: api.ProgrammeID("ch-a/" + originEpoch.Format(time.RFC3339)),
+		From:        originEpoch, To: timing.InstantOfSegment(grid, end), Title: "Whole",
+	}
+	appender, err := channel.events.OpenAppend(t.Context(), api.WriteScope{Channel: "ch-a", ConfigID: 1})
+	if err != nil {
+		t.Fatalf("OpenAppend: %v", err)
+	}
+	if err := appender.Append(whole); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	log := &countedLog{ChannelTimeline: channel.events}
+	origin, err := NewOrigin(OriginOptions{
+		Store: channel.segments, Timeline: log,
+		Clock:  timing.NewScriptedClock(whole.To.Add(3 * d)),
+		Window: func(api.ChannelID) time.Duration { return 60 * time.Second },
+	})
+	if err != nil {
+		t.Fatalf("NewOrigin: %v", err)
+	}
+	video := func(seg int64) string { return "1/v720/" + decimal(seg) + ".m4s" }
+	videoTime := func(seg int64) string { return "1/v720/time/" + decimal(seg*grid.SegmentDuration) + ".m4s" }
+	sheet := func(s int64) string { return "1/" + string(thumbsTrack) + "/" + decimal(s) + ".jpg" }
+	for _, request := range []struct {
+		document string
+		code     int
+	}{
+		{video(end - 2), http.StatusOK},
+		{video(end - 1), http.StatusOK},
+		{video(end), http.StatusNotFound},
+		{videoTime(end - 2), http.StatusOK},
+		{videoTime(end), http.StatusNotFound},
+		{sheet(inside), http.StatusOK},
+		{sheet(past), http.StatusNotFound},
+	} {
+		path := programmePath(whole, request.document)
+		log.reads = 0
+		if body, response := get(t, origin, path); response.Code != request.code {
+			t.Errorf("GET %s = %d, want %d: %q", path, response.Code, request.code, body)
+		}
+		if log.reads != 1 {
+			t.Errorf("GET %s read the channel's log %d times, want once", path, log.reads)
+		}
 	}
 }

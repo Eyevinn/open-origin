@@ -2,7 +2,9 @@ package hls
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math"
 	"math/rand"
 	"slices"
@@ -32,11 +34,12 @@ import (
 // of its EXTINF, the boundary-straddling steps telescoping, sums to it.
 
 // lawWriter is the packager's writer and recorders: segment bytes, completion,
-// and the rows a renderer reads.
+// and the rows a renderer reads; and its WARN lines, as JSON.
 type lawWriter struct {
 	segments map[lawKey]*lawSegment
 	rows     []api.SegmentConcealed
 	missing  []api.SegmentsMissing
+	warned   bytes.Buffer
 }
 
 type lawKey struct {
@@ -161,6 +164,7 @@ func lawPackage(t *testing.T, f timingshapes.Feed, placed []timing.GridUnit, pol
 	media, err := packager.New(packager.Options{
 		Writer: w, Tracks: lawTracks(f), Clock: timing.SystemClock{}, Missing: w, Concealed: w,
 		GOPPolicy: policy, Conceal: lawConcealer{},
+		Logger: slog.New(slog.NewJSONHandler(&w.warned, &slog.HandlerOptions{Level: slog.LevelWarn})),
 	})
 	if err != nil {
 		t.Fatalf("packager.New: %v", err)
@@ -273,6 +277,26 @@ func lawMedia(t *testing.T, body []byte, timescale int64) (media, last time.Dura
 func lawEXTINFSum(t *testing.T, f timingshapes.Feed, placed []timing.GridUnit, w *lawWriter) []string {
 	t.Helper()
 	var out []string
+	for _, judged := range lawJudge(t, f, placed, w) {
+		if judged.broke != "" {
+			out = append(out, judged.broke)
+		}
+	}
+	return out
+}
+
+// lawJudged is one position law 8 judges: its row's policy, empty for a
+// position with no row, and what it broke, empty when it holds.
+type lawJudged struct {
+	key    lawKey
+	policy api.ConcealPolicy
+	broke  string
+}
+
+// lawJudge is every position law 8 judges, in lawEXTINFSum's order.
+func lawJudge(t *testing.T, f timingshapes.Feed, placed []timing.GridUnit, w *lawWriter) []lawJudged {
+	t.Helper()
+	var out []lawJudged
 	anchors := map[lawKey]map[timing.Anchor]bool{}
 	for _, gu := range placed {
 		key := lawKey{gu.Unit.TrackID, gu.Segment}
@@ -284,8 +308,13 @@ func lawEXTINFSum(t *testing.T, f timingshapes.Feed, placed []timing.GridUnit, w
 	for _, spec := range lawTracks(f) {
 		frame := time.Duration(float64(time.Second) * f.LegFrameTicks(spec.ID) / float64(f.Source))
 		short := map[int64]time.Duration{}
+		policies := map[int64]api.ConcealPolicy{}
 		for _, row := range w.rows {
-			if row.Track == spec.ID && row.Policy != api.ConcealPolicy(packager.PolicyShort) {
+			if row.Track != spec.ID {
+				continue
+			}
+			policies[row.Position] = row.Policy
+			if row.Policy != api.ConcealPolicy(packager.PolicyShort) {
 				short[row.Position] += row.Shortfall
 			}
 		}
@@ -319,10 +348,12 @@ func lawEXTINFSum(t *testing.T, f timingshapes.Feed, placed []timing.GridUnit, w
 			}
 			// Each EXTINF is written to the millisecond.
 			slack := max(frame, min(max(last, entered), 2*frame)) + time.Millisecond
+			judged := lawJudged{key: lawKey{spec.ID, seg}, policy: policies[seg]}
 			if media-extinf > slack || extinf-short[seg]-media > slack {
-				out = append(out, fmt.Sprintf("%s position %d lists %v of EXTINF over %v of media (frame %v, steps %v and %v, recorded head %v)",
-					spec.ID, seg, extinf, media, frame, entered, last, short[seg]))
+				judged.broke = fmt.Sprintf("%s position %d lists %v of EXTINF over %v of media (frame %v, steps %v and %v, recorded head %v)",
+					spec.ID, seg, extinf, media, frame, entered, last, short[seg])
 			}
+			out = append(out, judged)
 		}
 	}
 	return out
@@ -363,4 +394,64 @@ func TestExtinfSumMatchesTheMedia(t *testing.T) {
 		}
 	}
 	law8.Report(t, "8", "a playlist's EXTINF sum matches the media within one frame", timingshapes.Draw(shapes, seed))
+}
+
+// lawCounted is the positions the packager's runtime EXTINF check counted
+// (internal/packager/identity.go), read off its WARN lines.
+func lawCounted(t *testing.T, w *lawWriter) map[lawKey]bool {
+	t.Helper()
+	counted := map[lawKey]bool{}
+	for line := range bytes.Lines(w.warned.Bytes()) {
+		var warned struct {
+			Msg      string
+			Track    api.TrackID
+			Position int64
+		}
+		if err := json.Unmarshal(line, &warned); err != nil {
+			t.Fatalf("a packager WARN line %q: %v", line, err)
+		}
+		// The wording is held by internal/packager/identity_test.go:138.
+		if strings.Contains(warned.Msg, "off the EXTINF") {
+			counted[lawKey{warned.Track, warned.Position}] = true
+		}
+	}
+	return counted
+}
+
+// TestThePackagerHoldsTheEXTINFThePlaylistLists is J4 of #1488: the packager's
+// runtime check states the EXTINF a position's row lists again (identity.go),
+// since its charter keeps manifests out of it, so the two statements are held
+// together here over the same positions. On every named shape inside the input
+// contract, under each GEN-8 policy, the packager counts a position exactly
+// when the EXTINF this package lists for it is off its media (law 8). The named
+// shapes hold nominal, short, padded and spliced positions, which the test
+// requires of them.
+func TestThePackagerHoldsTheEXTINFThePlaylistLists(t *testing.T) {
+	seen := map[api.ConcealPolicy]int{}
+	for _, f := range timingshapes.Named() {
+		if f.Outside() != "" {
+			continue
+		}
+		placed := lawPlace(t, f)
+		if len(placed) == 0 {
+			continue
+		}
+		for _, policy := range []packager.Policy{packager.PolicyShort, packager.PolicyPad, packager.PolicySplice} {
+			w := lawPackage(t, f, placed, policy)
+			counted := lawCounted(t, w)
+			for _, judged := range lawJudge(t, f, placed, w) {
+				seen[judged.policy]++
+				if counted[judged.key] != (judged.broke != "") {
+					t.Errorf("%s; %s: %s position %d: the packager counted it %v; the playlist: %q",
+						f, policy, judged.key.track, judged.key.seg, counted[judged.key], judged.broke)
+				}
+			}
+		}
+	}
+	for _, policy := range []packager.Policy{"", packager.PolicyShort, packager.PolicyPad, packager.PolicySplice} {
+		if seen[api.ConcealPolicy(policy)] == 0 {
+			t.Errorf("no judged position has a %q row", policy)
+		}
+	}
+	t.Logf("judged positions by row policy: %v", seen)
 }

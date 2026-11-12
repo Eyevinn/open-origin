@@ -9,6 +9,7 @@ import (
 var epoch = time.Date(2026, time.August, 14, 11, 2, 3, 0, time.UTC)
 
 func TestScriptedClockDoesNotMoveOnItsOwn(t *testing.T) {
+	t.Parallel()
 	c := NewScriptedClock(epoch)
 
 	first := c.Now()
@@ -24,6 +25,7 @@ func TestScriptedClockDoesNotMoveOnItsOwn(t *testing.T) {
 }
 
 func TestScriptedClockSinceIsDerivedFromScriptedNow(t *testing.T) {
+	t.Parallel()
 	c := NewScriptedClock(epoch)
 	start := c.Now()
 
@@ -43,6 +45,7 @@ func TestScriptedClockSinceIsDerivedFromScriptedNow(t *testing.T) {
 }
 
 func TestScriptedClockAdvanceIsOrdered(t *testing.T) {
+	t.Parallel()
 	c := NewScriptedClock(epoch)
 
 	after1s := c.Advance(time.Second)
@@ -63,6 +66,7 @@ func TestScriptedClockAdvanceIsOrdered(t *testing.T) {
 }
 
 func TestScriptedClockRejectsNegativeAdvance(t *testing.T) {
+	t.Parallel()
 	c := NewScriptedClock(epoch)
 
 	defer func() {
@@ -78,6 +82,7 @@ func TestScriptedClockRejectsNegativeAdvance(t *testing.T) {
 }
 
 func TestScriptedClockIsConcurrencySafe(t *testing.T) {
+	t.Parallel()
 	c := NewScriptedClock(epoch)
 
 	var wg sync.WaitGroup
@@ -105,6 +110,7 @@ func TestScriptedClockIsConcurrencySafe(t *testing.T) {
 }
 
 func TestScriptedClockStripsMonotonicReading(t *testing.T) {
+	t.Parallel()
 	// A caller may hand us a time.Now() result. Now must return a wall-clock-only
 	// time so that formatting and equality do not depend on how the start value
 	// was obtained.
@@ -116,6 +122,7 @@ func TestScriptedClockStripsMonotonicReading(t *testing.T) {
 }
 
 func TestSystemClockMeasuresElapsedTime(t *testing.T) {
+	t.Parallel()
 	var c Clock = SystemClock{}
 
 	before := time.Now()

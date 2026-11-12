@@ -54,6 +54,7 @@ import (
 // The two arms run the same burst-then-restart feed through the same stages, so
 // the only difference between them is the flag.
 func TestOnlyALiveNodesChannelsArePaced(t *testing.T) {
+	t.Parallel()
 	units := burstThenRestart(sinkEpoch, burstRestart, burstFactor)
 	clock := units[len(units)-1].ArrivalTS
 

@@ -64,17 +64,21 @@ type ladderLeg struct {
 
 // ladderLegPort is the relay port each input's tap listens on, so a leg's
 // datagrams pass its tap and the lane can read what the leg stamped.
-func (h *Harness) ladderLegPort(input string) int {
+func (h *Harness) ladderLegPort(input string) int { return *h.ladderLegRelay(input) }
+
+// ladderLegRelay is the harness field holding ladderLegPort's port, for a
+// caller that stands another port in for the tap's.
+func (h *Harness) ladderLegRelay(input string) *int {
 	switch input {
 	case "hi":
-		return h.ports.RelayHi
+		return &h.ports.RelayHi
 	case "mid":
-		return h.ports.RelayMid
+		return &h.ports.RelayMid
 	case "lo":
-		return h.ports.RelayLo
+		return &h.ports.RelayLo
 	}
 	h.t.Fatalf("no ladder input %q: hi, mid or lo", input)
-	return 0
+	return nil
 }
 
 // startLadderSenders starts one ffmpeg per leg, then waits for each to encode. It

@@ -218,9 +218,6 @@ type Packager struct {
 	policy    Policy
 	conceal   Concealer
 	inherited bool
-
-	// intervals are the anchors the latest Intervals opened on (identity.go).
-	intervals intervalAnchors
 }
 
 // New builds the packager for one Configuration.
@@ -310,9 +307,6 @@ func New(o Options) (*Packager, error) {
 // channel-level fact and reporting an unmapped PID is the demux's job (DEMUX-2),
 // so the packager ignores what it was not told to package.
 func (p *Packager) Push(gu timing.GridUnit) error {
-	if gu.Boundary {
-		p.intervals.note(gu.Anchor)
-	}
 	track, declared := p.tracks[gu.Unit.TrackID]
 	if !declared {
 		return nil
@@ -664,9 +658,8 @@ type fragmenter struct {
 	// segTFDT and segAnchor are the open segment's tfdt and the anchor its
 	// opener was placed on; chainSeg, chainEnd, chainShort and chainAnchor are
 	// the last position completed, where its media ended, the shortfall its row
-	// records, and its anchor, or chainSeg noSegment when there is none;
-	// chained says the open segment follows it on the same anchor, and
-	// chainFrom and prevShort are its end and shortfall. lastDur is the
+	// records, and its anchor, or chainSeg noSegment when there is none.
+	// lastDur is the
 	// duration of the last sample added, and enteredBy that of the last sample
 	// before the open segment: the two steps that straddle its boundaries.
 	// segReanchored says a unit of the open segment came on an anchor an
@@ -680,9 +673,6 @@ type fragmenter struct {
 	chainEnd      int64
 	chainShort    int64
 	chainAnchor   timing.Anchor
-	chained       bool
-	chainFrom     int64
-	prevShort     int64
 	lastDur       int64
 	enteredBy     int64
 	lastAnchor    timing.Anchor
@@ -992,7 +982,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 	}
 	f.held, f.heldSeg, f.heldDTS, f.holding = sample, gu.Segment, dts, true
 	f.heldFilled = gu.Segment == f.filledSeg
-	f.segReanchored = f.segReanchored || gu.Anchor != f.segAnchor && f.packager.intervals.opened(gu.Anchor)
+	f.segReanchored = f.segReanchored || gu.Anchor != f.segAnchor && gu.OnInterval
 	f.lastAnchor = gu.Anchor
 	return f.completeAtStatedEnd(gu)
 }
@@ -1832,7 +1822,6 @@ func (f *fragmenter) openSegment(gu timing.GridUnit, firstDTS int64) error {
 		return fmt.Errorf("packager: opening segment %d of %s: %w", seg, f.spec.ID, err)
 	}
 
-	f.openChain(gu)
 	f.writer, f.openSeg, f.wroteStyp = writer, seg, false
 	f.segTicks = trackGrid.SegmentDuration
 	f.frag = 0

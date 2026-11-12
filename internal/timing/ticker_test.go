@@ -6,6 +6,7 @@ import (
 )
 
 func TestScriptedTickerFiresOnlyWhenTheClockAdvances(t *testing.T) {
+	t.Parallel()
 	c := NewScriptedClock(epoch)
 	ticker := c.NewTicker(5 * time.Second)
 	defer ticker.Stop()
@@ -31,6 +32,7 @@ func TestScriptedTickerFiresOnlyWhenTheClockAdvances(t *testing.T) {
 // a partial advance must not produce a beat, or a golden fixture would depend on
 // how a test happened to split its advances.
 func TestScriptedTickerDoesNotFireEarly(t *testing.T) {
+	t.Parallel()
 	c := NewScriptedClock(epoch)
 	ticker := c.NewTicker(5 * time.Second)
 	defer ticker.Stop()
@@ -54,6 +56,7 @@ func TestScriptedTickerDoesNotFireEarly(t *testing.T) {
 // that is behind misses beats rather than accumulating a backlog, because a
 // burst of late heartbeats is worse than a skipped one.
 func TestScriptedTickerCoalescesASkippedInterval(t *testing.T) {
+	t.Parallel()
 	c := NewScriptedClock(epoch)
 	ticker := c.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -87,6 +90,7 @@ func TestScriptedTickerCoalescesASkippedInterval(t *testing.T) {
 }
 
 func TestStoppedScriptedTickerNeverFiresAgain(t *testing.T) {
+	t.Parallel()
 	c := NewScriptedClock(epoch)
 	ticker := c.NewTicker(time.Second)
 	ticker.Stop()
@@ -100,6 +104,7 @@ func TestStoppedScriptedTickerNeverFiresAgain(t *testing.T) {
 }
 
 func TestScriptedTickerRejectsANonPositiveInterval(t *testing.T) {
+	t.Parallel()
 	c := NewScriptedClock(epoch)
 
 	defer func() {
@@ -111,6 +116,7 @@ func TestScriptedTickerRejectsANonPositiveInterval(t *testing.T) {
 }
 
 func TestSystemTickerFires(t *testing.T) {
+	t.Parallel()
 	var s Scheduler = SystemClock{}
 
 	ticker := s.NewTicker(time.Millisecond)
@@ -134,6 +140,7 @@ func TestSystemTickerFires(t *testing.T) {
 // instants are the proof — every one of them is the instant of the step the
 // tick belonged to.
 func TestSettleTicksWaitsForTheConsumerToFinish(t *testing.T) {
+	t.Parallel()
 	c := NewScriptedClock(epoch)
 	ticker := c.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -195,6 +202,7 @@ func TestSettleTicksWaitsForTheConsumerToFinish(t *testing.T) {
 // TestSettleTicksSaysNoWhenNobodyReads. The cap exists so a consumer that has
 // stopped reading fails a caller's assertion rather than hanging it.
 func TestSettleTicksSaysNoWhenNobodyReads(t *testing.T) {
+	t.Parallel()
 	c := NewScriptedClock(epoch)
 	ticker := c.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -209,6 +217,7 @@ func TestSettleTicksSaysNoWhenNobodyReads(t *testing.T) {
 // fired has nothing to hand back, and a barrier that invented a tick there
 // would wake a stage before its own cadence had begun.
 func TestSettleTicksIsNothingBeforeTheFirstTick(t *testing.T) {
+	t.Parallel()
 	c := NewScriptedClock(epoch)
 	ticker := c.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -227,6 +236,7 @@ func TestSettleTicksIsNothingBeforeTheFirstTick(t *testing.T) {
 // starts stepping: a clock with no ticker registered has no pending tick, and
 // is otherwise indistinguishable from one whose every tick has been taken.
 func TestTickersCountsTheCadencesHandedOut(t *testing.T) {
+	t.Parallel()
 	c := NewScriptedClock(epoch)
 	if got := c.Tickers(); got != 0 {
 		t.Errorf("Tickers = %d on a fresh clock, want 0", got)
@@ -253,6 +263,7 @@ func TestTickersCountsTheCadencesHandedOut(t *testing.T) {
 // so that an event landing there — a Configuration opening between two polls —
 // is expressible in scripted time at all.
 func TestAdvanceBetweenTicksStopsInsideTheInterval(t *testing.T) {
+	t.Parallel()
 	c := NewScriptedClock(epoch)
 	ticker := c.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -278,6 +289,7 @@ func TestAdvanceBetweenTicksStopsInsideTheInterval(t *testing.T) {
 // the tick after one still lands on the original grid, and it carries the grid's
 // instant rather than the clock's.
 func TestAdvanceBetweenTicksLeavesTheGridWhereItWas(t *testing.T) {
+	t.Parallel()
 	c := NewScriptedClock(epoch)
 	ticker := c.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -306,6 +318,7 @@ func TestAdvanceBetweenTicksLeavesTheGridWhereItWas(t *testing.T) {
 // name makes when a clock hands out more than one cadence: strictly inside the
 // interval of every registered ticker, which is the shortest of them.
 func TestAdvanceBetweenTicksTakesTheEarliestTickersGrid(t *testing.T) {
+	t.Parallel()
 	c := NewScriptedClock(epoch)
 	slow := c.NewTicker(10 * time.Second)
 	defer slow.Stop()
@@ -330,6 +343,7 @@ func TestAdvanceBetweenTicksTakesTheEarliestTickersGrid(t *testing.T) {
 // is no grid to be off, and a run that silently stayed on it is the failure mode
 // #64 is about.
 func TestAdvanceBetweenTicksRejectsAClockWithNoGrid(t *testing.T) {
+	t.Parallel()
 	c := NewScriptedClock(epoch)
 
 	defer func() {
@@ -343,6 +357,7 @@ func TestAdvanceBetweenTicksRejectsAClockWithNoGrid(t *testing.T) {
 // TestAdvanceBetweenTicksRejectsATickAlreadyDue is the same refusal one
 // nanosecond out: an interval with no instant strictly inside it.
 func TestAdvanceBetweenTicksRejectsATickAlreadyDue(t *testing.T) {
+	t.Parallel()
 	c := NewScriptedClock(epoch)
 	ticker := c.NewTicker(time.Second)
 	defer ticker.Stop()

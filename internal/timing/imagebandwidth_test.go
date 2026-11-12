@@ -14,6 +14,7 @@ import (
 // TestThumbnailCadenceIsAboutTenSecondsOnEveryGrid pins O2's three worked
 // examples, the floor of one position, and a half rounding up.
 func TestThumbnailCadenceIsAboutTenSecondsOnEveryGrid(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		duration int64 // ticks of 240000
@@ -36,6 +37,7 @@ func TestThumbnailCadenceIsAboutTenSecondsOnEveryGrid(t *testing.T) {
 // sheet as if it lasted d, so on a 2 s grid a 30 kB sheet reads 120 kbit/s
 // when it really costs a fifteenth of that over the 30 s it stands for.
 func TestAnImageTrackStatesItsSheetsRateAndNotASegments(t *testing.T) {
+	t.Parallel()
 	grid := api.GridConfig{Timescale: 240_000, SegmentDuration: 480_000}
 
 	for _, tc := range []struct {
@@ -64,6 +66,7 @@ func TestAnImageTrackStatesItsSheetsRateAndNotASegments(t *testing.T) {
 // issue's grids. SheetsIn is the same key read back: a run lists a sheet when
 // that position is inside it and not one position earlier.
 func TestASheetIsKeyedByItsLastTilesPosition(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		duration int64 // ticks of 240000

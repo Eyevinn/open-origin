@@ -126,6 +126,7 @@ func openers(placed []GridUnit, track api.TrackID) map[int64]bool {
 // sync unit may come out up to a frame after it arrived; every other unit sent
 // is placed as it arrives, on the stage's clock (ADR-0008's 2026-10-16 note).
 func TestARunWhoseIDRsMissTheirBoundariesReanchorsAtTheNextIDR(t *testing.T) {
+	t.Parallel()
 	const frames = 500
 	frame := time.Duration(videoStep) * time.Second / time.Duration(MPEG2TSTimescale)
 	for _, tc := range []struct {
@@ -262,6 +263,7 @@ func jittered(k int) int64 {
 // opens no Interval
 // and places every unit sent, in the order it came.
 func TestARunWhoseIDRsStayOnTheirBoundariesOpensNothing(t *testing.T) {
+	t.Parallel()
 	const frames = 500
 	cuts := map[int]bool{280: true, 437: true}
 	for _, tc := range []struct {
@@ -323,6 +325,7 @@ func TestARunWhoseIDRsStayOnTheirBoundariesOpensNothing(t *testing.T) {
 // on that IDR, every unit sent is placed; mid-GOP, the frames before the IDR
 // are the jump's discard.
 func TestAOneGOPStepAtGOPEqualToDIsAJump(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		feed feed
@@ -377,6 +380,7 @@ func TestAOneGOPStepAtGOPEqualToDIsAJump(t *testing.T) {
 // packager drops. Telling it from the step would take a hold until the next
 // cadence IDR, which the decision on #1073 rules out.
 func TestALossAcrossABoundaryThenASceneCutCostsTwoPositions(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		feed feed
@@ -415,6 +419,7 @@ func TestALossAcrossABoundaryThenASceneCutCostsTwoPositions(t *testing.T) {
 // flagged one 3 s on, and #1062's signalled 100 ms splice, each on an IDR,
 // open one Interval with the loss as without it.
 func TestABreakAfterAnUnflaggedLossStillReanchors(t *testing.T) {
+	t.Parallel()
 	const at = 320
 	breakUnits := func(lost int, jump int64, flag, signal bool) []api.MediaUnit {
 		var units []api.MediaUnit
@@ -463,7 +468,7 @@ func TestABreakAfterAnUnflaggedLossStillReanchors(t *testing.T) {
 	}
 }
 
-// TestALadderReanchorsOnlyWhenEveryLegMissesItsBoundaries is ADR-0012's
+// TestALadderReanchorsOnlyWhenItsReferenceLegSteps is ADR-0012's
 // blast radius for this rule. One leg other than the reference stepping 100 ms
 // alone is that leg's own loss and moves no grid under its siblings, and every
 // position of theirs opens on an IDR. That holds whichever leg's units come
@@ -475,7 +480,8 @@ func TestABreakAfterAnUnflaggedLossStillReanchors(t *testing.T) {
 // (#1262, decision O1 of 2026-10-28): one Interval, judged first or last, and
 // its siblings, 100 ms off the new map, are refused and counted rather than
 // placed into positions the packager drops whole.
-func TestALadderReanchorsOnlyWhenEveryLegMissesItsBoundaries(t *testing.T) {
+func TestALadderReanchorsOnlyWhenItsReferenceLegSteps(t *testing.T) {
+	t.Parallel()
 	const frames, at, step = 500, 263, MPEG2TSTimescale / 10
 	ladder := func(stepped []api.TrackID, lag map[api.TrackID]int, late map[api.TrackID]time.Duration) []api.MediaUnit {
 		var units []api.MediaUnit
@@ -576,6 +582,7 @@ func TestALadderReanchorsOnlyWhenEveryLegMissesItsBoundaries(t *testing.T) {
 // and the 50 fps leg lost positions after); as the reference it moves the map
 // (#1262), and the 50 fps leg, 30 ms late on the new map, is refused.
 func TestAMixedRateLadderReanchorsWhenItsLegsStepTogether(t *testing.T) {
+	t.Parallel()
 	const frames, at = 500, 263 * videoStep // 25 fps frames; the step's source instant
 	type leg struct {
 		id        api.TrackID
@@ -708,6 +715,7 @@ func lostPositions(placed []GridUnit, track api.TrackID) int {
 // nearest, so none is lost, and no frame is refused: one tick early, one tick
 // late, ±1 ms on every frame of a 90 kHz feed, and the OBS shape.
 func TestAKeyframeWithinHalfAFrameOfItsBoundaryLosesNoPosition(t *testing.T) {
+	t.Parallel()
 	const frames = 500
 	// ±1 ms in no pattern a GOP repeats, the anchoring IDR's 0: IDRs 50, 200,
 	// 300 and 400 a millisecond early.
@@ -771,6 +779,7 @@ func TestAKeyframeWithinHalfAFrameOfItsBoundaryLosesNoPosition(t *testing.T) {
 // after the hole opens its own position on its boundary. The packager answers
 // the position the hole is in by its own truncate-and-policy rule (ADR-0008).
 func TestAHoleOnTheLatticeIsAGapAtAnyLength(t *testing.T) {
+	t.Parallel()
 	const frames = 500
 	for _, hole := range [][2]int{{199, 200}, {190, 200}, {151, 152}, {160, 186}, {151, 200}} {
 		t.Run(fmt.Sprintf("frames %d to %d", hole[0], hole[1]-1), func(t *testing.T) {
@@ -804,6 +813,7 @@ func TestAHoleOnTheLatticeIsAGapAtAnyLength(t *testing.T) {
 // frame after the IDR is measured against the IDR's own slot, not rounded to
 // the far one.
 func TestAJumpTheJudgementOpenedIsMeasuredFromItsOwnIDR(t *testing.T) {
+	t.Parallel()
 	const frames = 500
 	for _, tc := range []struct {
 		name string
@@ -849,6 +859,7 @@ func TestAJumpTheJudgementOpenedIsMeasuredFromItsOwnIDR(t *testing.T) {
 // presenting before the IDR would present before d·N even moved, so it is
 // refused (TIME-1), and counted.
 func TestNoUnitTakesAPositionBelowItsTracksLastIDR(t *testing.T) {
+	t.Parallel()
 	report := &recordingReporter{}
 	options := videoOnly()
 	options.Classification = ladderPolicy()
@@ -894,6 +905,7 @@ func TestNoUnitTakesAPositionBelowItsTracksLastIDR(t *testing.T) {
 // Judged against the grid rather than its own first offset, every IDR of it
 // opened an Interval (the experiment, TestALegThatJoinsAfterTheWrapIsPlaced).
 func TestALegConstantlyOffTheMapOpensNoInterval(t *testing.T) {
+	t.Parallel()
 	options := ladderTracks()
 	delete(options.Tracks, legMid)
 	var units []api.MediaUnit
@@ -927,6 +939,7 @@ func TestALegConstantlyOffTheMapOpensNoInterval(t *testing.T) {
 // ahead of hi's is kept, not dropped as a leading partial GOP. Nothing is lost
 // either way round.
 func TestALadderAnchorsOnItsReferenceLegWhicheverArrivesFirst(t *testing.T) {
+	t.Parallel()
 	const frames = 500
 	options := ladderTracks()
 	delete(options.Tracks, legMid)
@@ -969,6 +982,7 @@ func TestALadderAnchorsOnItsReferenceLegWhicheverArrivesFirst(t *testing.T) {
 // decode time over d, in the order they came, held by nothing and opening no
 // Interval.
 func TestAnInheritedTimelineIsNeitherJudgedNorMoved(t *testing.T) {
+	t.Parallel()
 	const d = 2 * MPEG2TSTimescale
 	units := inheritedFeed(5)
 	for i := range units {
@@ -1020,6 +1034,7 @@ func TestAnInheritedTimelineIsNeitherJudgedNorMoved(t *testing.T) {
 // stepTolerance measures each frame's continuity from the frame judged before
 // it, so one all its frames carry is still a jump (#1624).
 func TestJudgeFramesIsOneToTheFramesLeftInTheGOP(t *testing.T) {
+	t.Parallel()
 	for _, frames := range []int{0, -1} {
 		options := twoTracks()
 		options.Classification.JudgeFrames = frames
@@ -1100,6 +1115,7 @@ func TestJudgeFramesIsOneToTheFramesLeftInTheGOP(t *testing.T) {
 // to half a frame, not a new timeline: its IDR keeps the position the cut rule
 // placed it in, whichever side of the boundary it arrived.
 func TestAJudgedJumpKeepsItsPositionWhateverItsArrival(t *testing.T) {
+	t.Parallel()
 	const frames = 500
 	for _, arrival := range []time.Duration{-2 * time.Millisecond, 0, 2 * time.Millisecond} {
 		t.Run(fmt.Sprintf("IDR 300 arriving %v off its boundary", arrival), func(t *testing.T) {
@@ -1149,6 +1165,7 @@ func TestAJudgedJumpKeepsItsPositionWhateverItsArrival(t *testing.T) {
 // going: every unit is placed, none is discarded, and the closed Interval's
 // audio keeps the map its video was placed by.
 func TestAJudgedJumpCarriesTheClosedIntervalsAudio(t *testing.T) {
+	t.Parallel()
 	const (
 		frames = 500
 		idr    = 300
@@ -1227,6 +1244,7 @@ func TestAJudgedJumpCarriesTheClosedIntervalsAudio(t *testing.T) {
 // and from the next GOP on every IDR opens its position within half a frame of
 // its boundary.
 func TestALateStepOfAFrameUnderJitterReanchorsWithinAGOP(t *testing.T) {
+	t.Parallel()
 	const (
 		frames = 600
 		gop    = 50
@@ -1361,6 +1379,7 @@ func TestALateStepWithAGOPShorterThanDReanchorsOnTheNextBoundaryIDR(t *testing.T
 // losing a position (6 to 30 Intervals in 13 of 20 seeds). A jittered row runs
 // 20 seeds.
 func TestAKeyframeLateOnItsOwnTwiceInARowOpensNothing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		source int64
@@ -1462,6 +1481,7 @@ func TestAKeyframeLateOnItsOwnTwiceInARowOpensNothing(t *testing.T) {
 // jittered back onto its boundary opened its position on time and left the
 // lost one with no IDR, which misplaced read as a run it had had its IDR for.
 func TestAnEarlyStepPastHalfAFrameLosesAtMostOnePosition(t *testing.T) {
+	t.Parallel()
 	const (
 		frames = 500
 		gop    = 50
@@ -1533,6 +1553,7 @@ func TestAnEarlyStepPastHalfAFrameLosesAtMostOnePosition(t *testing.T) {
 // boundary, nothing did. The cadence's next IDR re-anchors: at most ADR-0008's
 // two segments, whether the IDR came back half a frame, three quarters or one.
 func TestAOneFrameLateStepWithItsIDRHalfAFrameLateReanchors(t *testing.T) {
+	t.Parallel()
 	options := twoTracks()
 	options.Classification = ladderPolicy()
 	for _, at := range []int{150, 175} {
@@ -1566,6 +1587,7 @@ func TestAOneFrameLateStepWithItsIDRHalfAFrameLateReanchors(t *testing.T) {
 // whose IDRs keep no count of d's frames is judged on no lattice, as before:
 // it opens no Interval.
 func TestAOneFrameLateStepBeforeTheCadenceLocksReanchors(t *testing.T) {
+	t.Parallel()
 	options := twoTracks()
 	options.Classification = ladderPolicy()
 	for _, at := range []int{30, 75} {
@@ -1608,6 +1630,7 @@ func TestAOneFrameLateStepBeforeTheCadenceLocksReanchors(t *testing.T) {
 // check on the next IDR, and with a scene cut between it and the cadence's IDR
 // after it, an Interval opens and at most one position is lost.
 func TestAnEarlyStepPastHalfAFrameAtGOPHalfOfDLosesAtMostOnePosition(t *testing.T) {
+	t.Parallel()
 	const gop = 25
 	options := twoTracks()
 	options.Classification = ladderPolicy()
@@ -1706,6 +1729,7 @@ func TestAnEarlyStepOnAMillisecondClockWithItsNextIDRJitteredBackLosesAtMostOneP
 // misplaced had had its IDR for, 17 positions were lost. The cadence's IDR in
 // the position after re-anchors: at most ADR-0008's two segments.
 func TestAStepAtGOPHalfOfDWithItsNextIDRJitteredBackPastHalfAFrameReanchors(t *testing.T) {
+	t.Parallel()
 	options := twoTracks()
 	options.Classification = ladderPolicy()
 	type shape struct {
@@ -1753,6 +1777,7 @@ func TestAStepAtGOPHalfOfDWithItsNextIDRJitteredBackPastHalfAFrameReanchors(t *t
 // own offset of 0 after it (decision 16). It loses no position and places every
 // unit, at the cost of at most one Interval per keyframe.
 func TestASteadyOffNominalRateLosesNothing(t *testing.T) {
+	t.Parallel()
 	const frames, gop = 1800, 60 // a minute at 30 fps, a keyframe every 2 s
 	for _, tc := range []struct {
 		name     string
@@ -1803,6 +1828,7 @@ func TestASteadyOffNominalRateLosesNothing(t *testing.T) {
 // arrival, reads how long after its own instant each unit arrived: the delivery
 // latency, as a negative skew, on every track.
 func TestAnInheritedTimelinesSkewIsItsDeliveryLatency(t *testing.T) {
+	t.Parallel()
 	origin := time.Unix(0, 0)
 	since := stageEpoch.Sub(origin).Truncate(2 * time.Second) // a boundary of d
 	for _, late := range []time.Duration{0, 3 * time.Second} {
@@ -1839,6 +1865,7 @@ func TestAnInheritedTimelinesSkewIsItsDeliveryLatency(t *testing.T) {
 // arrival is in, not at the boundary nearest it and not where the old map put
 // its timestamps.
 func TestAnIntervalNotJudgedSnapsItsKeyframesArrival(t *testing.T) {
+	t.Parallel()
 	const restartAt, frames, gop = 250, 500, 50
 	// stageEpoch is 600 ms into its position, so the first restarted
 	// keyframe, at 10 s plus outage, arrives 1 ms before the boundary at 13.4 s.
@@ -1889,6 +1916,7 @@ func TestAnIntervalNotJudgedSnapsItsKeyframesArrival(t *testing.T) {
 // within the tolerance, so it still judges it and opens two: the ambiguous
 // input T-Q1 pins, not a defect.
 func TestAStepRightAfterAJitteredKeyframeOpensOneInterval(t *testing.T) {
+	t.Parallel()
 	const frames, gop, at, idr = 500, 50, 151, 3 // IDR 3 is frame 150
 	options := twoTracks()
 	options.Classification = ladderPolicy()
@@ -1932,6 +1960,7 @@ func TestAStepRightAfterAJitteredKeyframeOpensOneInterval(t *testing.T) {
 // jump: the Interval opens at IDR 300, as it does with frame 301 unclamped, and
 // no position is lost.
 func TestAnFLVClampedPFrameAfterAShiftedKeyframeCarriesTheJump(t *testing.T) {
+	t.Parallel()
 	publish := func(shift int64, clamp bool) []api.MediaUnit {
 		var units []api.MediaUnit
 		for n := range 500 {

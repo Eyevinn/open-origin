@@ -250,7 +250,7 @@ func timelineWindow(in api.ManifestInput, span periodSpan, now time.Time) timing
 
 	last := timing.SegmentAt(span.Grid, now) - 1
 	if !in.Window.To.IsZero() {
-		last = min(last, positionPast(span.Grid, in.Window.To)-1)
+		last = min(last, timing.PositionPast(span.Grid, in.Window.To)-1)
 	}
 	if span.Bounded() && span.Bound-1 < last {
 		last = span.Bound - 1
@@ -409,25 +409,13 @@ func closed(in api.ManifestInput, spans []periodSpan, now time.Time) bool {
 }
 
 // programmeEnd is the first position of span's grid past the programme: the
-// one after To's (positionPast), or a retired span's bound where that comes
+// one after To's (timing.PositionPast), or a retired span's bound where that comes
 // first, which it does when the takeover is off the successor's grid
 // (timing.BoundOn rounds down).
 func programmeEnd(in api.ManifestInput, span periodSpan) int64 {
-	end := positionPast(span.Grid, in.Window.To)
+	end := timing.PositionPast(span.Grid, in.Window.To)
 	if span.Bounded() && span.Bound < end {
 		return span.Bound
-	}
-	return end
-}
-
-// positionPast is the first position of grid that starts at or past to: a
-// programme's positions are the ones below it, so one whose To is off the grid
-// ends on the position holding To, listed and served trimmed at To (decision,
-// user, 2026-11-02, #1577).
-func positionPast(grid api.GridConfig, to time.Time) int64 {
-	end := timing.SegmentAt(grid, to)
-	if timing.InstantOfSegment(grid, end).Before(to) {
-		end++
 	}
 	return end
 }

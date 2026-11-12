@@ -42,6 +42,7 @@ import (
 // first finds audio awaiting fill also has a video position to deliver depends
 // on where the cuts fall against the deadline poll.
 func TestATrackJoiningAnOpenSpanIsNamedFromItsOwnFirstFill(t *testing.T) {
+	t.Parallel()
 	units := ladderFixture(readFixture(t))
 	const phases = 8
 	joined := 0
@@ -67,6 +68,7 @@ func TestATrackJoiningAnOpenSpanIsNamedFromItsOwnFirstFill(t *testing.T) {
 // ingest reached the new position and audio's did not, and both are found lost
 // on the same poll.
 func TestATrackBehindTheOpenerInOnePassIsFilledFirst(t *testing.T) {
+	t.Parallel()
 	units := ladderFixture(readFixture(t))
 	behind := 0
 	for offset := time.Millisecond; offset < 40*time.Millisecond; offset += 5 * time.Millisecond {
@@ -97,6 +99,7 @@ func TestATrackBehindTheOpenerInOnePassIsFilledFirst(t *testing.T) {
 // span's start. That position is left to the backstop, which lists it as a gap,
 // rather than filled under a row that would move the span.
 func TestATrackBehindTheOpenerOnALaterPassIsNotFilledBelowTheSpan(t *testing.T) {
+	t.Parallel()
 	units := ladderFixture(readFixture(t))
 	reached := 0
 	for _, gap := range []time.Duration{250 * time.Millisecond, time.Second, 1500 * time.Millisecond} {

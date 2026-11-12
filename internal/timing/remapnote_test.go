@@ -52,6 +52,7 @@ func runningAhead(span time.Duration, speed int64) []api.MediaUnit {
 // timeline is one line; a timeline that keeps moving is a line per
 // remapNoteEvery that counts the moves it did not state.
 func TestATimelineThatKeepsMovingIsNotLoggedOncePerMove(t *testing.T) {
+	t.Parallel()
 	const span = 25 * time.Second
 	var logged bytes.Buffer
 	options := twoTracks()
@@ -86,6 +87,7 @@ func TestATimelineThatKeepsMovingIsNotLoggedOncePerMove(t *testing.T) {
 // TestOneMovedTimelineIsOneLine is the control: an audio track that restarts
 // its timeline once is re-mapped once and says so once, at once.
 func TestOneMovedTimelineIsOneLine(t *testing.T) {
+	t.Parallel()
 	var logged bytes.Buffer
 	options := twoTracks()
 	options.PaceToArrival = true

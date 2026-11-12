@@ -30,6 +30,7 @@ import (
 // even counting when there was no Reporter, and what happens to a unit's
 // parameter sets must not depend on whether anyone is watching.
 func TestARefusedRunHandsItsParameterSetsToTheLegsNextUnit(t *testing.T) {
+	t.Parallel()
 	restarted := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x4d, 0x00, 0x28}, {0x68, 0xee}}}
 	restart := stageEpoch.Add(time.Duration(int64(refusedLegRestartAt)*videoStep) * time.Second /
 		time.Duration(MPEG2TSTimescale))
@@ -88,6 +89,7 @@ func TestARefusedRunHandsItsParameterSetsToTheLegsNextUnit(t *testing.T) {
 // its new timeline, on A26 throughout (O3). Released at the input's end past
 // the band, it went to positions it opened off a sync sample (#1450).
 func TestALegRefusedWhoseSiblingsGoStaysRefused(t *testing.T) {
+	t.Parallel()
 	gone := stageEpoch.Add(time.Duration(int64(refusedLegSiblingsGone)*videoStep) * time.Second /
 		time.Duration(MPEG2TSTimescale))
 	restart := stageEpoch.Add(time.Duration(int64(refusedLegRestartAt)*videoStep) * time.Second /

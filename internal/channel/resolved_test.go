@@ -17,6 +17,7 @@ import (
 // anchor, for every track, and on no other, whose documents then render from
 // the wall clock exactly as before (#1343).
 func TestOnlyAPDTChannelPublishesWhatItRuled(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name     string
 		frontier *ingest.Frontier

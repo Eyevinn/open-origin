@@ -16,6 +16,7 @@ import (
 // rate that changed), is media. Counting every unit of it as a lone outlier
 // dropped real content and fired A8.
 func TestACoherentStretchThatDidNotCorroborateIsNotCounted(t *testing.T) {
+	t.Parallel()
 	units := flipFeed(false, nil)
 	// From flipAt to flipAt+7 the timeline sits 3 s ahead of its arrivals,
 	// with one frame missing among them, so the run's steps do not
@@ -38,6 +39,7 @@ func TestACoherentStretchThatDidNotCorroborateIsNotCounted(t *testing.T) {
 // TestAnOutlierHeldWhenTheInputEndsIsCounted: the stop path releases what the
 // stage holds, and it placed a lone outlier positions off and uncounted.
 func TestAnOutlierHeldWhenTheInputEndsIsCounted(t *testing.T) {
+	t.Parallel()
 	units := flipFeed(false, func(u *api.MediaUnit) { u.PTS += 5 * MPEG2TSTimescale; u.DTS = u.PTS })
 	got := runFlip(t, units[:flipAt+1], false)
 	if got.flipped || got.implausible != 1 {
@@ -50,6 +52,7 @@ func TestAnOutlierHeldWhenTheInputEndsIsCounted(t *testing.T) {
 // 1.5 s back lands on a decode time already placed: an honest duplicate,
 // refused one layer down, and no corrupt timestamp.
 func TestASingleUnitReDeliveredFromBehindIsNotCounted(t *testing.T) {
+	t.Parallel()
 	units := flipFeed(false, nil)
 	again := units[flipAt-37]
 	again.ArrivalTS = units[flipAt].ArrivalTS
@@ -67,6 +70,7 @@ func TestASingleUnitReDeliveredFromBehindIsNotCounted(t *testing.T) {
 // the same feeds a unit whose one timestamp a flip moved back by 2^17 or 2^20
 // ticks is still counted once: it sits on no DTS placed.
 func TestASingleUnitReDeliveredOnAFractionalRateIsNotCounted(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name    string
 		dts     func(n int64) int64
@@ -122,6 +126,7 @@ func TestASingleUnitReDeliveredOnAFractionalRateIsNotCounted(t *testing.T) {
 // failed the anchor and re-anchored on the next IDR. It is counted and dropped
 // before the anchor is chosen, and the next IDR anchors with no re-anchor.
 func TestACorruptIDRAtTheStartDoesNotAnchorTheChannel(t *testing.T) {
+	t.Parallel()
 	units := skewedVideoUnits(500, 0)
 	units[0].PTS += 3 * MPEG2TSTimescale
 	report := &recordingReporter{}

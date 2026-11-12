@@ -917,6 +917,7 @@ var oracleNamedRows = []struct{ issue, test, file, shape string }{
 // TestOracleNamedRowsAreGathered is criterion 3's table check: every listed
 // test is defined in its file, and its shape is among the named shapes.
 func TestOracleNamedRowsAreGathered(t *testing.T) {
+	t.Parallel()
 	named := timingshapes.Named()
 	for _, row := range oracleNamedRows {
 		source, err := os.ReadFile(row.file)
@@ -938,6 +939,7 @@ func TestOracleNamedRowsAreGathered(t *testing.T) {
 // has no named shapes) carries named shapes of its own issue, so its count is
 // held at every seed.
 func TestEveryLawHoldsOverEachNamedShape(t *testing.T) {
+	t.Parallel()
 	tallies := map[string]*timingshapes.Tally{}
 	for _, law := range oracleLaws {
 		tallies[law.name] = &timingshapes.Tally{}

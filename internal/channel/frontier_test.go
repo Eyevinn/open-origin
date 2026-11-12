@@ -130,6 +130,7 @@ func frontierMissing(events []api.TimelineEvent) []api.SegmentsMissing {
 // which stood still for the 2·d the listing announced, the silence is d and the
 // channel never knew.
 func TestABackwardPDTStepIsWaitedOutOnTheChannelsClock(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name     string
 		frontier *ingest.Frontier
@@ -208,6 +209,7 @@ func TestABackwardPDTStepIsWaitedOutOnTheChannelsClock(t *testing.T) {
 // back: a view that kept each track's best-ever lag read that prompt lag at
 // the forward listing and was the listing read alone.
 func TestAForwardStepAfterABackwardOneFillsExactlyItsLength(t *testing.T) {
+	t.Parallel()
 	for _, prompt := range []int{0, 40} {
 		t.Run(fmt.Sprint("prompt units ", prompt), func(t *testing.T) {
 			const k = 2
@@ -268,6 +270,7 @@ func TestAForwardStepAfterABackwardOneFillsExactlyItsLength(t *testing.T) {
 // because the fixture's audio pts is on video's timescale, as reconnectedFeed's
 // one shift for every track already assumes.
 func TestAForwardStepWhoseTracksArriveAPollApartFillsExactlyItsLength(t *testing.T) {
+	t.Parallel()
 	const k, prompt = 2, 40
 	lag := k * sinkSegment
 	frontier := ingest.NewFrontier(60*time.Second, sinkSegment)
@@ -332,6 +335,7 @@ func TestAForwardStepWhoseTracksArriveAPollApartFillsExactlyItsLength(t *testing
 // wall clock and the backstop on the channel's, the 2·d between them were
 // nobody's.
 func TestALaggedOutageIsFilledFromItsLastPositionAndAcrossTheFallback(t *testing.T) {
+	t.Parallel()
 	lag := 2 * sinkSegment
 	frontier := ingest.NewFrontier(60*time.Second, sinkSegment)
 	run := startFrontierRun(t, 0, lag, frontier)
@@ -363,6 +367,7 @@ func TestALaggedOutageIsFilledFromItsLastPositionAndAcrossTheFallback(t *testing
 // extrapolation at every load would stand still on the edge until the cap's
 // floor took it along, 6 s behind, and the fill would wait that long.
 func TestAPlaylistThatStoppedMovingIsFilledBeforeTheFallback(t *testing.T) {
+	t.Parallel()
 	lag := 2 * sinkSegment
 	frontier := ingest.NewFrontier(60*time.Second, sinkSegment)
 	run := startFrontierRun(t, 0, lag, frontier)
@@ -394,6 +399,7 @@ func TestAPlaylistThatStoppedMovingIsFilledBeforeTheFallback(t *testing.T) {
 // the 2·d more the channel had not reached yet, over the media that then
 // arrived for them and was dropped.
 func TestASourceLostOnALaggedChannelIsJudgedOnTheChannelsClock(t *testing.T) {
+	t.Parallel()
 	lost := func(lag time.Duration) (fills string, runs, dropped int) {
 		run := startFrontierRun(t, 0, lag, ingest.NewFrontier(60*time.Second, sinkSegment))
 		run.listed(run.clock.Now().Add(-lag))
@@ -431,6 +437,7 @@ func TestASourceLostOnALaggedChannelIsJudgedOnTheChannelsClock(t *testing.T) {
 // track under the retiring Configuration, from the position after the track's
 // last media to the cell the wall instant falls in (the packager's endingAt).
 func TestALaggedChannelsStopRecordsUpToTheWallClockMissingOnItsOwnNamespace(t *testing.T) {
+	t.Parallel()
 	lag := 2 * sinkSegment
 	frontier := ingest.NewFrontier(60*time.Second, sinkSegment)
 	run := startFrontierRun(t, 0, lag, frontier)
@@ -468,6 +475,7 @@ func TestALaggedChannelsStopRecordsUpToTheWallClockMissingOnItsOwnNamespace(t *t
 // transports' half of #1342: no Frontier, and every instant the sink judges at
 // is the one it was handed.
 func TestAChannelWithNoFrontierIsJudgedOnTheTicksOwnInstant(t *testing.T) {
+	t.Parallel()
 	s := NewSink(SinkOptions{SegmentDuration: sinkSegment})
 	for _, at := range []time.Time{sinkEpoch, sinkEpoch.Add(1234567 * time.Microsecond)} {
 		if got := s.frontierAt(at); !got.Equal(at) {

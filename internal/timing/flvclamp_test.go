@@ -92,6 +92,7 @@ func flvClampedPublish(scale int64) []api.MediaUnit {
 // 90 kHz door keeps #1715's refusal. It asserts the stage's output, not the
 // packager's (see the file's header).
 func TestAnFLVClampedRepeatIsPlacedAndCountedApart(t *testing.T) {
+	t.Parallel()
 	for _, door := range []struct {
 		name      string
 		timescale int64

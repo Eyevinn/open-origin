@@ -86,6 +86,7 @@ func earlyStep1700(frames int) timingshapes.Feed {
 // feed ran (#1700). The loss is the step's, within law 4, whatever the feed's
 // length.
 func TestAnAnchorOnAJitteredIDRLosesNoMoreOnALongerFeed(t *testing.T) {
+	t.Parallel()
 	short, long := runOracle(t, earlyStep1700(120)), runOracle(t, earlyStep1700(360))
 	for _, r := range []oracleRun{short, long} {
 		intervals := len(boundaryUnits(r.placed))

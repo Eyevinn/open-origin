@@ -136,6 +136,7 @@ func avcSets(sps []byte, extra ...[]byte) api.ParamSets {
 // moves two at once and pretending otherwise would be the fiction this file
 // exists to avoid.
 func TestEveryInitDefiningFieldOpensAConfiguration(t *testing.T) {
+	t.Parallel()
 	mastering, lightLevel := paramsets.HDRSEIIn(api.CodecAVC, fieldsHDRSEINAL)
 	if mastering == nil || lightLevel == nil {
 		t.Fatalf("the committed SEI NAL yielded mastering %v and light level %v; both are in it",
@@ -266,6 +267,7 @@ func TestEveryInitDefiningFieldOpensAConfiguration(t *testing.T) {
 // EXT-X-DISCONTINUITY and a player re-initialisation, because the comparison
 // was `bytes.Equal` over the records.
 func TestABitrateChangeThatAltersNoInitDefiningFieldIsAbsorbed(t *testing.T) {
+	t.Parallel()
 	low, high := avcSets(fieldsCBR2MSPS), avcSets(fieldsCBR4MSPS)
 
 	if sameParamSets(low, high) {
@@ -303,6 +305,7 @@ func TestABitrateChangeThatAltersNoInitDefiningFieldIsAbsorbed(t *testing.T) {
 // "unreadable" must mean "identical only if byte-equal", never "identical
 // because nothing could be compared".
 func TestRecordsNoReaderCanParseFallBackToTheByteComparison(t *testing.T) {
+	t.Parallel()
 	garbage := api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0xFF}, fieldsPPS}}
 	if _, err := initFieldsOf(garbage); err == nil {
 		t.Skip("the fixture parses after all; this test needs records no reader accepts")
@@ -334,6 +337,7 @@ func TestRecordsNoReaderCanParseFallBackToTheByteComparison(t *testing.T) {
 // that loosened under one of them only would put a restart on a different
 // configID from the one a running channel would have stayed on (#116, #119).
 func TestARestartResumesItsConfigurationWhenOnlyTheBitrateMovedUnderBothCarriages(t *testing.T) {
+	t.Parallel()
 	grid := mustGrid(t)
 
 	for _, carriage := range []struct {
@@ -400,6 +404,7 @@ func TestARestartResumesItsConfigurationWhenOnlyTheBitrateMovedUnderBothCarriage
 // sets its own init does not describe. Under inband carriage the records are
 // frozen for the Configuration's life.
 func TestAnAbsorbedEpochLeavesTheConfigurationsRecordsAlone(t *testing.T) {
+	t.Parallel()
 	for _, carriage := range []struct {
 		name   string
 		inband bool
@@ -461,6 +466,7 @@ func fixtureAudioSets() api.ParamSets {
 // anything. An absorption is a change the channel did not have to pay for,
 // which means there has to have been a change.
 func TestTheOutcomeCountedIsTheVerdictReached(t *testing.T) {
+	t.Parallel()
 	inForce := avcSets(fieldsCBR2MSPS)
 
 	for _, tc := range []struct {

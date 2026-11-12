@@ -31,6 +31,7 @@ import (
 // TestAnEpochWhoseSamplesCarryNoSetsIsAbsorbedOnlyIfItCodesTheSameSlices is the
 // verdict, read where it is reached and counted.
 func TestAnEpochWhoseSamplesCarryNoSetsIsAbsorbedOnlyIfItCodesTheSameSlices(t *testing.T) {
+	t.Parallel()
 	declared, err := slate.SynthesiseAVC(640, 360, api.Rational{Num: 25, Den: 1})
 	if err != nil {
 		t.Fatalf("synthesising the declared format: %v", err)
@@ -109,6 +110,7 @@ func TestAnEpochWhoseSamplesCarryNoSetsIsAbsorbedOnlyIfItCodesTheSameSlices(t *t
 // sets, as over eRTMP. Every stored position is decoded as a player does, from
 // its Configuration's init and then its own samples.
 func TestAnEncoderWhoseSamplesCarryNoSetsDecodesFromItsOwnInit(t *testing.T) {
+	t.Parallel()
 	run := startDeclared640(t)
 	run.starve(fillTimeout + 2*sinkSegment)
 
@@ -262,6 +264,7 @@ func samplesUnder(t *testing.T, run *starvedRun, ref api.TrackRef, seg int64) []
 // to read, so the shape is required whatever the carriage; a bitrate-only
 // restart still resumes (TestARestartResumesItsConfigurationWhenOnlyTheBitrateMovedUnderBothCarriages).
 func TestAConfigurationIsNotResumedByAnEncoderThatCodesOtherSlices(t *testing.T) {
+	t.Parallel()
 	declared, err := slate.SynthesiseAVC(640, 360, api.Rational{Num: 25, Den: 1})
 	if err != nil {
 		t.Fatalf("synthesising the declared format: %v", err)

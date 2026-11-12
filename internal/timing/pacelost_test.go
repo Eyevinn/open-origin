@@ -29,6 +29,7 @@ import (
 // discarded there; live, it waited for the return's arrivals and the sink
 // discarded it under the fill (shortfall 1.88 s in gate 6861c8c6).
 func TestAPacedStageReleasesALostSessionsQueueByTheWallClock(t *testing.T) {
+	t.Parallel()
 	const (
 		frames = 150 // six seconds at 25 fps
 		replay = 50  // the two seconds the door held before it bound
@@ -129,6 +130,7 @@ func TestAPacedStageReleasesALostSessionsQueueByTheWallClock(t *testing.T) {
 // between every two of its units. With no frame rate known, as on a stage whose
 // grid is not built and whose channel declared none, it stays d/20.
 func TestALostSessionIsNotReadBeforeTwoFrameIntervals(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		d    time.Duration

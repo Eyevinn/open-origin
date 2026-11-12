@@ -179,6 +179,7 @@ func editedTrunkRun(t *testing.T, segments *store.Memory, events *timeline.InPro
 // surviving-log test gives: it is the arm of ADR-0004's comparison that
 // renumbers every position, and the field an operator is most likely to type.
 func TestAStandaloneRestartMintsAboveTheNamespacesOnTheVolume(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	first := editedTrunkRun(t, spilledStore(t, dir), newEvents(t), sinkEpoch, func(*SinkOptions) {})
@@ -239,6 +240,7 @@ func TestAStandaloneRestartMintsAboveTheNamespacesOnTheVolume(t *testing.T) {
 // 1 is on the volume, the log says the Configuration in force is 1, and the
 // answer is still 1.
 func TestARestartOverASurvivingLogResumesItsConfigIDDespiteTheFloor(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	events := newEvents(t)
 
@@ -295,6 +297,7 @@ func TestARestartOverASurvivingLogResumesItsConfigIDDespiteTheFloor(t *testing.T
 // that collided with its own previous partitions would be the stranding
 // exchanged for a corruption.
 func TestAStandaloneRestartResumesItsNamespaceWhenNothingChanged(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	first := editedTrunkRun(t, spilledStore(t, dir), newEvents(t), sinkEpoch, func(*SinkOptions) {})
@@ -347,6 +350,7 @@ func TestAStandaloneRestartResumesItsNamespaceWhenNothingChanged(t *testing.T) {
 // numbers that are wall-clock arithmetic and therefore interleave — which is the
 // collision ADR-0004's numbering exists to make impossible.
 func TestADeclarationThatChangesAndChangesBackMintsAThirdNamespace(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	edited := func(o *SinkOptions) { o.SegmentDuration = 2 * sinkSegment }
 
@@ -486,6 +490,7 @@ func handoverOf(t *testing.T, run trunkRun) int64 {
 // TestAResumedRestartLandingInTheSamePartitionWritesBesideItsOwnPack is the
 // other one.
 func TestAResumedRestartRebuildsTheAdvertisedWindowFromTheVolume(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	segments, spill := spillingStore(t, dir)
@@ -549,6 +554,7 @@ func TestAResumedRestartRebuildsTheAdvertisedWindowFromTheVolume(t *testing.T) {
 // exactly what OUT-8 said about every restart before #119 and goes on saying
 // about this one.
 func TestAMintedRestartStillStartsAtTheLiveEdge(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	segments, spill := spillingStore(t, dir)
@@ -585,6 +591,7 @@ func TestAMintedRestartStillStartsAtTheLiveEdge(t *testing.T) {
 // truncate would take listed media off the volume: a position advertised in
 // both manifests, fetched, and 404ing. The resumed run writes beside it.
 func TestAResumedRestartLandingInTheSamePartitionWritesBesideItsOwnPack(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	segments, spill := spillingStore(t, dir)
@@ -653,6 +660,7 @@ func partitionOfPosition(seg int64) int64 {
 // everyone, because the window is listed for every rendition at once. A
 // rendition with nothing on the volume at all is the same rule at its limit.
 func TestTheInheritedWindowStatesEveryShapeAVolumeCanBeIn(t *testing.T) {
+	t.Parallel()
 	tracks := []api.TrackID{"v720", "a-main"}
 	held := map[api.TrackID][]int64{
 		// A hole in the middle of what this track committed: 103 and 104 are in
@@ -686,6 +694,7 @@ func TestTheInheritedWindowStatesEveryShapeAVolumeCanBeIn(t *testing.T) {
 // which internal/timing reads as a span still open and extends to the frontier,
 // putting EXT-X-GAP over every position this run is about to produce.
 func TestAWindowInheritedWithNoOutageStatesNoHole(t *testing.T) {
+	t.Parallel()
 	resumed := inheritedWindow([]api.TrackID{"v720"},
 		map[api.TrackID][]int64{"v720": {100, 101, 102}}, 100, 103)
 
@@ -705,6 +714,7 @@ func TestAWindowInheritedWithNoOutageStatesNoHole(t *testing.T) {
 // with that rendition marked a gap, rather than shortening the window for the
 // renditions that are intact.
 func TestAResumedRestartGapsARenditionTheVolumeDoesNotHold(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	segments, spill := spillingStore(t, dir)
@@ -779,6 +789,7 @@ func TestAResumedRestartGapsARenditionTheVolumeDoesNotHold(t *testing.T) {
 // stamps each run's rows at its own instant and QueryChannel orders by instant,
 // so the rows after the pre-restart count are exactly the second run's.
 func TestARestartOverASurvivingLogDoesNotRebuildItsWindowFromTheVolume(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	events := newEvents(t)
 

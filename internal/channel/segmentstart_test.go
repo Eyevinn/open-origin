@@ -181,6 +181,7 @@ func drainPhase(t *testing.T, stream phaseStream) error {
 // switching client cannot enter, which is a rendition-level miss ADR-0012 already
 // says to continue degraded through.
 func TestOneSegmentOpeningOffASyncSampleDoesNotFailTheChannel(t *testing.T) {
+	t.Parallel()
 	// IDRs on the grid's boundaries throughout, except at frame 50 — the first
 	// segment start this check is in a position to judge, since frame 0's is the
 	// channel's own join. Every start after it is correct.
@@ -212,6 +213,7 @@ func TestOneSegmentOpeningOffASyncSampleDoesNotFailTheChannel(t *testing.T) {
 // completes and the channel is taken off air over a Configuration that had not
 // produced enough evidence to be judged at all.
 func TestANewConfigurationsFirstSegmentStartIsAJoin(t *testing.T) {
+	t.Parallel()
 	// The reconfiguration lands on a segment boundary, which is where a real one
 	// lands: parameter sets ride on an IDR and an aligned encoder puts its IDRs on
 	// the grid. That is the boundary at which "the immediate successor of the last
@@ -239,6 +241,7 @@ func TestANewConfigurationsFirstSegmentStartIsAJoin(t *testing.T) {
 // channel must reach the same permanent defect with the same reason it reached
 // before any of this changed.
 func TestAPersistentlyMisalignedChannelStillFailsPermanently(t *testing.T) {
+	t.Parallel()
 	err := drainPhase(t, phaseStream{
 		frames:      phaseSegment * (2 + sapMissesForDefect),
 		cadence:     10,

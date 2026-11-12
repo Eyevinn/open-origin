@@ -27,6 +27,7 @@ import (
 
 // TestTheLaddersIFramePlaylistsAreServedOverARealCapture.
 func TestTheLaddersIFramePlaylistsAreServedOverARealCapture(t *testing.T) {
+	t.Parallel()
 	run := runLadder(t, ladderFixture(readFixture(t)), ladderTracks())
 
 	origin, err := output.NewOrigin(output.OriginOptions{
@@ -93,6 +94,7 @@ func TestTheLaddersIFramePlaylistsAreServedOverARealCapture(t *testing.T) {
 // derived track ahead of its parent lists a keyframe whose parent segment nothing
 // has begun writing (AD-3).
 func TestTheIFrameTracksWatermarkNeverExceedsItsParents(t *testing.T) {
+	t.Parallel()
 	run := runLadder(t, ladderFixture(readFixture(t)), ladderTracks())
 
 	lock, err := api.TimingLockAt(channelEvents(t, run.events), sinkEpoch.Add(time.Hour))
@@ -129,6 +131,7 @@ func TestTheIFrameTracksWatermarkNeverExceedsItsParents(t *testing.T) {
 // the whole window the previous Configuration spilled. It is announced in Inits,
 // which is what the origin narrows by and what both renderers read.
 func TestTheIFrameTrackIsNotInTheDeclaredTrackSet(t *testing.T) {
+	t.Parallel()
 	run := runLadder(t, ladderFixture(readFixture(t)), ladderTracks())
 
 	lock, err := api.TimingLockAt(channelEvents(t, run.events), sinkEpoch.Add(time.Hour))
@@ -162,6 +165,7 @@ func TestTheIFrameTrackIsNotInTheDeclaredTrackSet(t *testing.T) {
 // So the fill asks the Configuration which of its tracks has a sibling, and the
 // answer is built from the specs rather than from the names.
 func TestOnlyATrackThatHasASiblingIsMarkedFilledForOne(t *testing.T) {
+	t.Parallel()
 	run := runLadder(t, ladderFixture(readFixture(t)), ladderTracks())
 
 	lock, err := api.TimingLockAt(channelEvents(t, run.events), sinkEpoch.Add(time.Hour))
@@ -188,6 +192,7 @@ func TestOnlyATrackThatHasASiblingIsMarkedFilledForOne(t *testing.T) {
 // TestDerivedTracksIsKeyedByTheTrackTheUnitsArriveOn is the same rule at the
 // function the fill actually reads, where a spec list can be handed in directly.
 func TestDerivedTracksIsKeyedByTheTrackTheUnitsArriveOn(t *testing.T) {
+	t.Parallel()
 	specs := []packager.TrackSpec{
 		{ID: "v1080", Kind: paramsets.KindVideo},
 		{ID: "v1080-iframe", Kind: paramsets.KindVideo, DerivedFrom: "v1080"},

@@ -26,6 +26,7 @@ const straddleK = 2
 // 2026-10-23 on #1249), and audio's straddled position stays concealed, never
 // half filler.
 func TestAForwardStepWhoseAudioLandsFirstLeavesEveryVideoPositionFilled(t *testing.T) {
+	t.Parallel()
 	run, events, resumed, instant := runStraddledStep(t, map[api.TrackID]int64{
 		"v1080": straddleK, "v720": straddleK, "v540": straddleK, "a-main": straddleK})
 
@@ -55,6 +56,7 @@ func TestAForwardStepWhoseAudioLandsFirstLeavesEveryVideoPositionFilled(t *testi
 // of one position, and fills [P−1, P) under the span the audio opened at P−1,
 // before v720's step of two lands.
 func TestAStepNeverMovesASpanAVideoTrackIsFilledIn(t *testing.T) {
+	t.Parallel()
 	run, events, resumed, instant := runStraddledStep(t, map[api.TrackID]int64{
 		"a-main": straddleK, "v1080": 1, "v720": straddleK})
 
@@ -79,6 +81,7 @@ func TestAStepNeverMovesASpanAVideoTrackIsFilledIn(t *testing.T) {
 // since generated holds only the audio's highest position once the open span
 // fills it, which is what hid that span.
 func TestAStepNeverMovesASpanBelowTheEndOfTheOneThatClosed(t *testing.T) {
+	t.Parallel()
 	run, events, resumed, instant := runStraddledStep(t, map[api.TrackID]int64{
 		"v1080": straddleK, "v720": straddleK, "v540": straddleK, "a-main": straddleK},
 		func(sink *Sink, resumed int64) {

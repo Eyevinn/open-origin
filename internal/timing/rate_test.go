@@ -45,6 +45,7 @@ const quantisedGOP = 60
 // (TestEveryBroadcastRateHasAnIntegerFrameDurationInTheGridTimescale: 30000/1001
 // leaves 7528 ticks at d = 480000 and zero at d = 480480).
 func TestAMillisecondQuantisedFeedLocksTheRateItIsNearest(t *testing.T) {
+	t.Parallel()
 	units := quantisedVideoUnits(4 * quantisedGOP)
 
 	options := StageOptions{
@@ -131,6 +132,7 @@ func quantisedVideoUnits(frames int) []api.MediaUnit {
 // therefore an encoder that stopped, reconfigured from 25 to 50 fps, and came
 // back: a jump past the tolerance whose resumed run steps at the new rate.
 func TestARunThatSettledAtANewRateOpensAConfiguration(t *testing.T) {
+	t.Parallel()
 	const (
 		settled = 80
 		resumed = 40
@@ -209,6 +211,7 @@ func TestARunThatSettledAtANewRateOpensAConfiguration(t *testing.T) {
 // Preferring the stream instead would make the manifest disagree with the
 // document an operator wrote, which is #77's shape.
 func TestADeclaredFrameRateIsTakenAndAContradictionIsWarnedOnce(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		declared api.Rational
@@ -289,6 +292,7 @@ func TestADeclaredFrameRateIsTakenAndAContradictionIsWarnedOnce(t *testing.T) {
 // and says so — once per change, with both cadences as durations, the way
 // align.go renders one.
 func TestAGOPLengthChangeIsWarnedOncePerChange(t *testing.T) {
+	t.Parallel()
 	logged := &strings.Builder{}
 	options := videoOnly()
 	options.Logger = slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
@@ -328,6 +332,7 @@ func TestAGOPLengthChangeIsWarnedOncePerChange(t *testing.T) {
 // outage", which is what adding the warning without that gate would give, and
 // which would reach an operator as an encoder fault on every recovery.
 func TestAPeriodicOutageIsNotACadenceChange(t *testing.T) {
+	t.Parallel()
 	logged := &strings.Builder{}
 	options := videoOnly()
 	options.Logger = slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
@@ -382,6 +387,7 @@ func TestAPeriodicOutageIsNotACadenceChange(t *testing.T) {
 // twice. Re-locking that as the cadence fails a running channel for good once the
 // sink judges it against d, for an encoder that did nothing wrong.
 func TestShortCutsOnAlternateIDRsDoNotRelockTheCadence(t *testing.T) {
+	t.Parallel()
 	logged := &strings.Builder{}
 	options := videoOnly()
 	options.Logger = slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
@@ -443,6 +449,7 @@ func ntscVideoUnits(frames int) []api.MediaUnit {
 // reaches the log with "2.002s" in it, and the fault the stage eventually stops
 // with no longer describes a silent stream.
 func TestARefusedDiscoveredGridIsReportedWithTheDurationToType(t *testing.T) {
+	t.Parallel()
 	logged := &strings.Builder{}
 	var faults []error
 
@@ -485,6 +492,7 @@ func TestARefusedDiscoveredGridIsReportedWithTheDurationToType(t *testing.T) {
 // segment duration cannot hold produced no Configuration, no error, no log and
 // no counter — the channel went on at the old rate with nothing saying why.
 func TestASettledRateWhoseGridIsRefusedIsReported(t *testing.T) {
+	t.Parallel()
 	const (
 		settled = 80
 		resumed = 40

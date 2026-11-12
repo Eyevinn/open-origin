@@ -9,8 +9,8 @@
 Always run checks before committing:
 
 - `make test` — unit tests
-- `make check` — the per-commit gate CI runs (the Makefile's `check:` target;
-  `docs/developer-guide.md` §4). `doc-refs` needs the network and both remotes
+- `make -j8 check` — the per-commit gate CI runs (the Makefile's `check:` target;
+  `docs/developer-guide.md` §4), its targets side by side. `doc-refs` needs the network and both remotes
 - `make live` — **not in `check`**, and the only thing that runs the live suite. A green
   `check` has hidden a red `live` twice in this repository's history: for nine tasks once,
   and again in epic #238, where one of thirty-one applied simplifications was a behavioural

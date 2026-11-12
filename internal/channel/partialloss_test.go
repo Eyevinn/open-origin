@@ -21,6 +21,7 @@ import (
 // stopped arriving. The schema says the opposite: loss is per track, and video
 // present with audio gone fills audio only and reports DEGRADED.
 func TestOneInputsSourceLostFillsOnlyThatInputsTracks(t *testing.T) {
+	t.Parallel()
 	units := ladderFixture(readFixture(t))
 	run := startLadderWith(t, func(o *SinkOptions) {
 		filled(o)

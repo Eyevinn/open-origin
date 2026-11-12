@@ -24,6 +24,7 @@ import (
 // of 220 at 60000/1001 — and every d the refusal offers instead passes both checks
 // it will meet when typed back.
 func TestASegmentOfWholeFramesIsNotAlwaysWholeAtTheAudioTimescale(t *testing.T) {
+	t.Parallel()
 	offered := regexp.MustCompile(`use (\S+)$`)
 	for _, each := range []struct {
 		rate               api.Rational
@@ -85,6 +86,7 @@ func TestASegmentOfWholeFramesIsNotAlwaysWholeAtTheAudioTimescale(t *testing.T) 
 // whole ticks at a track's timescale — match ErrSegmentMisfit, and the words are
 // the ones the loader prints.
 func TestAGridRefusedForItsSegmentDurationSaysSo(t *testing.T) {
+	t.Parallel()
 	rate := api.Rational{Num: 30000, Den: 1001}
 
 	_, err := NewGrid(api.GridConfig{SegmentDuration: 2 * VideoTimescale, Timescale: VideoTimescale, FrameRate: rate},

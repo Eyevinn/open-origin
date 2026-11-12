@@ -17,6 +17,7 @@ import (
 // what judges. One second either side of thirty, on separate tracks so the held
 // unit cannot hide the refused one.
 func TestTheDefaultLeadBoundRefusesAUnitPastThirtySecondsAndHoldsOneInsideIt(t *testing.T) {
+	t.Parallel()
 	report := &recordingReporter{}
 	s := pacer(StageOptions{Report: report})
 	out := make(chan GridUnit, 4)

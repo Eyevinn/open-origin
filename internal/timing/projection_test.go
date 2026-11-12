@@ -16,6 +16,7 @@ import (
 // applies identically whichever field a caller takes over on.
 
 func TestAnchoredAtReturnsTheEarliestMatchingIntervalsPosition(t *testing.T) {
+	t.Parallel()
 	// A later Interval under the same ConfigID is a re-anchor, not a second
 	// handover, so the first row on the log — not the one with the largest
 	// position — is the answer.
@@ -38,6 +39,7 @@ func TestAnchoredAtReturnsTheEarliestMatchingIntervalsPosition(t *testing.T) {
 }
 
 func TestAnchoredAtIgnoresAnotherConfigurationsIntervals(t *testing.T) {
+	t.Parallel()
 	at := Epoch().Add(10 * time.Second)
 	events := []api.TimelineEvent{
 		api.IntervalOpened{ConfigID: 2, IntervalID: 1, Anchor: api.TimingAnchor{At: at}, Opened: at},
@@ -50,6 +52,7 @@ func TestAnchoredAtIgnoresAnotherConfigurationsIntervals(t *testing.T) {
 }
 
 func TestAnchoredAtReportsNotFoundWithNoIntervalOnTheLog(t *testing.T) {
+	t.Parallel()
 	position, found := AnchoredAt(nil, 1, pushGrid)
 
 	if found {
@@ -76,6 +79,7 @@ func fillSpans(spans []span) []span {
 }
 
 func TestFillBoundsBoundsEachSpanAtTheNextKeptSpansTakeover(t *testing.T) {
+	t.Parallel()
 	kept := fillSpans([]span{{takeover: 0}, {takeover: 10}, {takeover: 20}})
 
 	want := []int64{10, 20, OpenBound}
@@ -87,6 +91,7 @@ func TestFillBoundsBoundsEachSpanAtTheNextKeptSpansTakeover(t *testing.T) {
 }
 
 func TestFillBoundsDropsASpanTruncatedToNothingByItsSuccessor(t *testing.T) {
+	t.Parallel()
 	// ADR-0002 snaps an anchor down to a grid boundary, so two Configurations
 	// can overlap; the later one wins and the earlier one, truncated to zero
 	// positions, is dropped rather than kept empty. Position 10 owns nothing
@@ -105,6 +110,7 @@ func TestFillBoundsDropsASpanTruncatedToNothingByItsSuccessor(t *testing.T) {
 }
 
 func TestFillBoundsLeavesTheLastKeptSpanOpen(t *testing.T) {
+	t.Parallel()
 	kept := fillSpans([]span{{takeover: 0}, {takeover: 5}})
 
 	if got := kept[len(kept)-1].bound; got != OpenBound {
@@ -119,6 +125,7 @@ func TestFillBoundsLeavesTheLastKeptSpanOpen(t *testing.T) {
 // position is full length — and where two rows name one position the later one
 // by At is the answer, whichever order the slice happens to hold them in.
 func TestShortfallsReadOnlyThisTracksShortRowsAndTheLatestRowWins(t *testing.T) {
+	t.Parallel()
 	at := Epoch().Add(10 * time.Second)
 	events := []api.TimelineEvent{
 		// The later row first, so the answer is by At and not by position in

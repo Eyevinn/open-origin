@@ -34,6 +34,7 @@ import (
 // timestamps back at zero, so the positions between are slate and the return
 // re-anchors, as tsduck's restart from the start of its file does.
 func TestASlatePositionHandsOverToAReorderedFeedWithoutOverlap(t *testing.T) {
+	t.Parallel()
 	const (
 		cut  = 4130 * time.Millisecond
 		back = 10540 * time.Millisecond

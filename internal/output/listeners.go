@@ -80,6 +80,23 @@ type boundServer struct {
 	// outlives its listener would go on asking a CA for a certificate nothing
 	// can serve, which is a rate limit spent on a socket that is closed.
 	stopTLS func()
+
+	// draining closes when drain begins, and every request on this listener
+	// carries it (drainingOf). It is nil on a door, which is closed, not drained.
+	draining chan struct{}
+}
+
+// drainingKey carries a listener's draining channel in its requests' contexts.
+type drainingKey struct{}
+
+// drainingOf is the channel that closes when the listener serving ctx's request
+// begins its drain, and nil (never closing) outside one. A handler that waits
+// on its own clock selects on it to end the wait when the drain begins
+// (holdEndRefusal, #1932): http.Server.Shutdown waits for active handlers and
+// leaves their contexts alone.
+func drainingOf(ctx context.Context) <-chan struct{} {
+	draining, _ := ctx.Value(drainingKey{}).(chan struct{})
+	return draining
 }
 
 func (s *boundServer) stopTermination() {
@@ -296,11 +313,17 @@ func bind(name string, cfg config.ListenerConfig, handler http.Handler,
 	if err != nil {
 		return nil, err
 	}
+	server := httpServer(handler, termination, cfg)
+	draining := make(chan struct{})
+	server.BaseContext = func(net.Listener) context.Context {
+		return context.WithValue(context.Background(), drainingKey{}, draining)
+	}
 	return &boundServer{
 		name:     name,
 		listener: listener,
 		stopTLS:  stopTLS,
-		server:   httpServer(handler, termination, cfg),
+		server:   server,
+		draining: draining,
 	}, nil
 }
 
@@ -636,6 +659,9 @@ func (s *boundServer) drain(ctx context.Context) error {
 	// This listener is going away, so what renews its certificate goes with it.
 	defer s.stopTermination()
 
+	// Before Shutdown, which waits on them: a held past-end refusal is answered
+	// its 404 now, not at To + 3·d (#1932).
+	close(s.draining)
 	err := s.server.Shutdown(ctx)
 	if err == nil {
 		return nil

@@ -222,6 +222,7 @@ func audioBetween(frame int) []int64 {
 // grid does not move, and the boundary lands on the first unit of the run rather
 // than on whichever unit the verdict arrived with.
 func TestTheWholeLadderRestartingReanchorsTheChannel(t *testing.T) {
+	t.Parallel()
 	const restartAt = 100 // four seconds in, on a GOP boundary
 
 	report := &recordingReporter{}
@@ -296,6 +297,7 @@ func TestTheWholeLadderRestartingReanchorsTheChannel(t *testing.T) {
 // correctly against the anchor in force, and moving it for the third would break
 // them to fix it. ADR-0012 makes that leg degraded instead.
 func TestOneLegRestartingAloneNeverMovesTheGridUnderTheOthers(t *testing.T) {
+	t.Parallel()
 	const restartAt = 100
 
 	var logged bytes.Buffer
@@ -379,6 +381,7 @@ func TestOneLegRestartingAloneNeverMovesTheGridUnderTheOthers(t *testing.T) {
 // would be re-stamping it, which this build never does (the build's choice,
 // epic #1254 decision 10).
 func TestALoneAnomalyIsConcealedAndNeverBoundaryed(t *testing.T) {
+	t.Parallel()
 	report := &recordingReporter{}
 	options := ladderTracks()
 	options.Report = report
@@ -417,6 +420,7 @@ func TestALoneAnomalyIsConcealedAndNeverBoundaryed(t *testing.T) {
 // held — but for one unit, until the next agreeing one concludes the run — and it
 // must never become a boundary.
 func TestATransportFlagWithIntactTimingIsConcealed(t *testing.T) {
+	t.Parallel()
 	report := &recordingReporter{}
 	options := ladderTracks()
 	options.Report = report
@@ -466,6 +470,7 @@ func splice(frames, at int, jump int64, signalled bool, offsets ...int64) []api.
 // track's previous one (#1062), and TestASignalledNextFrameIsConcealedAndADetectedStepIsJudgedByItsIDRs
 // holds the 1.4-frame step on the other side of that half.
 func TestASignalledStepInsideTheToleranceReanchors(t *testing.T) {
+	t.Parallel()
 	const (
 		frames = 300
 		jump   = MPEG2TSTimescale / 10 // 100 ms, inside d/2 = 1 s
@@ -520,6 +525,7 @@ func TestASignalledStepInsideTheToleranceReanchors(t *testing.T) {
 // the step leaves them 100 ms off their boundaries, so the Interval opens at
 // the first IDR of the position after it, not at the step.
 func TestASignalledNextFrameIsConcealedAndADetectedStepIsJudgedByItsIDRs(t *testing.T) {
+	t.Parallel()
 	const frames = 300
 	// 59.94 fps on the 90 kHz clock, steps of 1501 and 1502 ticks, on the
 	// 2.002 s segment that is a whole number of its frames.
@@ -619,6 +625,7 @@ func spliceLadder(frames, at int, jump int64, flagged map[api.TrackID]int) []api
 // position at the output. Refused instead, the flagged leg lost its whole
 // evidence buffer, 256 units of one rendition (#1072's review).
 func TestASignalledSpliceOnALadderOpensOneInterval(t *testing.T) {
+	t.Parallel()
 	const (
 		frames = 900
 		at     = 2*ladderGOP + 13
@@ -679,6 +686,7 @@ func TestASignalledSpliceOnALadderOpensOneInterval(t *testing.T) {
 // positions the packager dropped whole. Nothing is lost silently, and no other
 // track loses a unit.
 func TestASignalledSpliceOnOneLegAloneIsRefusedNotReanchored(t *testing.T) {
+	t.Parallel()
 	const (
 		frames = 900
 		at     = 2*ladderGOP + 13
@@ -725,6 +733,7 @@ func TestASignalledSpliceOnOneLegAloneIsRefusedNotReanchored(t *testing.T) {
 // abandoned timeline aside and the tail is dropped, not placed through the new
 // anchor: the continues() half of holdingSplice.
 func TestASignalledRestartKeepsTheRetiredTailOut(t *testing.T) {
+	t.Parallel()
 	const restartAt, delay, tail = 100, 12, 6
 	units := strandingLadder(restartAt, 200, delay, tail)
 	for i := range units {
@@ -751,6 +760,7 @@ func TestASignalledRestartKeepsTheRetiredTailOut(t *testing.T) {
 // with it — and whether that epoch is *new* is a question only the open
 // Configuration can answer, so the stage states what arrived and stops there.
 func TestARestartRestatingItsParameterSetsIsAReconfigureBoundary(t *testing.T) {
+	t.Parallel()
 	const restartAt = 100
 
 	units := restartLadder(restartAt, 150, legLo, legMid, legHi, legAud)
@@ -828,6 +838,7 @@ func jumpStream(frames, at int, jump int64, offsets ...int64) []api.MediaUnit {
 // re-anchored, at the cost of one Interval and the partial GOP up to the next
 // IDR every 26.5 hours.
 func TestAThirtyThreeBitWrapContinuesTheInterval(t *testing.T) {
+	t.Parallel()
 	const (
 		frames = 200
 		wrapAt = 113 // mid-GOP: the nearest IDR is at frame 150
@@ -860,6 +871,7 @@ func TestAThirtyThreeBitWrapContinuesTheInterval(t *testing.T) {
 // with B-frames, where PTS leads DTS and so crosses 2^33 a few units before DTS
 // does: PTS is unwound against the unwrapped DTS, not on DTS's counter alone.
 func TestAReorderedThirtyThreeBitWrapContinuesTheInterval(t *testing.T) {
+	t.Parallel()
 	const (
 		frames = 200
 		wrapAt = 113
@@ -889,6 +901,7 @@ func TestAReorderedThirtyThreeBitWrapContinuesTheInterval(t *testing.T) {
 // not one frame modulo 2^33, here the wrap plus five seconds, is the
 // discontinuity it would be without the wrap, and re-anchors.
 func TestAWrapPlusAJumpStillReanchors(t *testing.T) {
+	t.Parallel()
 	const (
 		frames = 300
 		wrapAt = 113
@@ -914,6 +927,7 @@ func TestAWrapPlusAJumpStillReanchors(t *testing.T) {
 // legs, then a frame later the leg whose mux phase puts it behind. Each track's
 // counter is its own, so none of them reads its neighbour's wrap as a break.
 func TestALadderWrappingAtDifferentUnitsKeepsOneInterval(t *testing.T) {
+	t.Parallel()
 	const (
 		frames = 200
 		wrapAt = 113
@@ -992,6 +1006,7 @@ func wrapLadder(keep func(arrival time.Duration) bool) ([]api.MediaUnit, int) {
 // nor a frame modulo 2^33. It comes back on its siblings' counter, and the
 // outage is the hole it is rather than a leg refused for good.
 func TestALegWhoseInputDropsAcrossTheWrapComesBack(t *testing.T) {
+	t.Parallel()
 	units, kept := wrapLadder(func(arrival time.Duration) bool {
 		return arrival < 4*time.Second || arrival >= 5600*time.Millisecond
 	})
@@ -1011,6 +1026,7 @@ func TestALegWhoseInputDropsAcrossTheWrapComesBack(t *testing.T) {
 // after its siblings crossed the wrap: it has placed nothing to measure a step
 // from, so it takes the counter the newest placed unit is on.
 func TestALegThatJoinsAfterTheWrapIsPlaced(t *testing.T) {
+	t.Parallel()
 	units, kept := wrapLadder(func(arrival time.Duration) bool { return arrival >= 6520*time.Millisecond })
 
 	placed := runStage(t, units, ladderTracks())
@@ -1032,6 +1048,7 @@ func TestALegThatJoinsAfterTheWrapIsPlaced(t *testing.T) {
 // Fourteen hours of frames are generated as the stage takes them, not built
 // up front.
 func TestALegAwayForMoreThanHalfAWrapComesBack(t *testing.T) {
+	t.Parallel()
 	const (
 		away  = 14 * time.Hour
 		frame = 40 * time.Millisecond
@@ -1114,6 +1131,7 @@ func assertUnwrapped(t *testing.T, placed []GridUnit) {
 // and a real encoder restart was concealed instead of re-anchored. Seven segments
 // were refused by the store and the re-anchor counter never moved.
 func TestARestartOnAReorderedStreamStillReanchors(t *testing.T) {
+	t.Parallel()
 	const restartAt = 100
 
 	report := &recordingReporter{}
@@ -1178,6 +1196,7 @@ func TestARestartOnAReorderedStreamStillReanchors(t *testing.T) {
 // Measured live before the fix: the video leg recovered inside one segment while
 // the audio track dropped 512 units over eleven seconds at a drift of 0.28s.
 func TestATrackThatWasNotYetHoldingRecoversWithTheReanchor(t *testing.T) {
+	t.Parallel()
 	const (
 		restartAt = 100
 		frames    = 200
@@ -1261,6 +1280,7 @@ func TestATrackThatWasNotYetHoldingRecoversWithTheReanchor(t *testing.T) {
 // That is not hypothetical either: it is what internal/channel's socket test does
 // on every run, and it is how the first draft of this was caught.
 func TestABurstDeliveredFeedIsNotADiscontinuity(t *testing.T) {
+	t.Parallel()
 	const frames = 400 // sixteen seconds of media, so the drift dwarfs any margin
 
 	report := &recordingReporter{}
@@ -1320,6 +1340,7 @@ func TestABurstDeliveredFeedIsNotADiscontinuity(t *testing.T) {
 // multi-encoder ladder that resumed a frame behind the leg that anchored reaches
 // it by the same path.
 func TestNothingIsPlacedBeforeTheIntervalItBelongsTo(t *testing.T) {
+	t.Parallel()
 	const restartAt = 100
 
 	report := &recordingReporter{}
@@ -1476,6 +1497,7 @@ func describe(units []GridUnit) []string {
 // the reason the answer here is the anchor rather than a retained lastPlaced:
 // a stale step strands a track that was placing correctly all along.
 func TestTheUnitAfterAReanchorDroppedAWholeBurstIsStillChecked(t *testing.T) {
+	t.Parallel()
 	const (
 		restartAt = 100
 		frames    = 700
@@ -1593,6 +1615,7 @@ func TestTheUnitAfterAReanchorDroppedAWholeBurstIsStillChecked(t *testing.T) {
 // reached. After it: the audio is refused and counted — ADR-0012's degraded track,
 // which the filler covers — and the video legs deliver in full.
 func TestAReanchorDoesNotHandTheTracksItLeftBehindAFreePass(t *testing.T) {
+	t.Parallel()
 	const (
 		restartAt = 100
 		frames    = 700
@@ -1783,6 +1806,7 @@ func arrivalOrders(ids []api.TrackID) [][]api.TrackID {
 // #1106's legs stamped on their own millisecond clocks are
 // TestLegsOnTheirOwnMillisecondClocksGetOneVerdictInEveryOrder.
 func TestOnlyTheReferenceLegMovesTheMapInEveryArrivalOrder(t *testing.T) {
+	t.Parallel()
 	mixed := func(stepped ...api.TrackID) []authorityLeg {
 		return []authorityLeg{
 			{id: legHi, stepped: slices.Contains(stepped, legHi)},
@@ -1893,6 +1917,7 @@ func TestOnlyTheReferenceLegMovesTheMapInEveryArrivalOrder(t *testing.T) {
 // whichever leg's units come first. The jitter itself is #1101's trade
 // (JudgeFrames one frame), not this row's.
 func TestLegsOnTheirOwnMillisecondClocksGetOneVerdictInEveryOrder(t *testing.T) {
+	t.Parallel()
 	independent := func(r *rand.Rand) func(n int64) int64 {
 		j := make([]int64, 1000)
 		for i := 3; i < len(j); i++ {

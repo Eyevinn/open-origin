@@ -42,6 +42,7 @@ func hevcDeclaredTracks() []trackSpec {
 // quietly changed the default would mint a new Configuration and hand every
 // player a new init segment for an upgrade that changed nothing they asked for.
 func TestSynthesiseTrackDispatchesOnTheDeclaredCodec(t *testing.T) {
+	t.Parallel()
 	grid, err := timing.NewGrid(api.GridConfig{
 		SegmentDuration:   2 * timing.VideoTimescale,
 		Timescale:         timing.VideoTimescale,

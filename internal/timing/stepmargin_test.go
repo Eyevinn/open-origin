@@ -57,6 +57,7 @@ func skewedVideoUnits(frames int, ppm float64) []api.MediaUnit {
 // testdata/TestTheClassifyDecisionTableIsAGolden records for a corroborated
 // run: this test asserts the stage still reaches it.
 func TestAStepPastTheDriftToleranceStillReanchors(t *testing.T) {
+	t.Parallel()
 	const (
 		settled   = 60
 		resumed   = 40
@@ -128,6 +129,7 @@ func TestAStepPastTheDriftToleranceStillReanchors(t *testing.T) {
 // healthy Interval as anomalous whenever the snap rounded down by more than half
 // a segment, which is half the time.
 func TestTheDriftMarginIsOneSidedBecauseItsArgumentIs(t *testing.T) {
+	t.Parallel()
 	// A 2 s grid and half a segment of tolerance, which is the policy
 	// internal/channel derives: the margin is 1 s ahead and 3 s behind.
 	const (

@@ -14,6 +14,7 @@ import (
 // nanosecond is not, and neither is an encoder that restarted its timestamps.
 
 func TestSameMapHoldsExactlyWhenEveryTimestampLandsWhereItDid(t *testing.T) {
+	t.Parallel()
 	const timescale = 240000
 	grid := api.GridConfig{
 		Timescale:         timescale,

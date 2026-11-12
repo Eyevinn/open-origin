@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"sync/atomic"
 	"time"
 
@@ -1411,7 +1412,8 @@ func (s *Sink) presentTracks() []trackSpec {
 // A unit carrying a paramset epoch is folded into any reconfiguration already
 // being assembled, or starts one, before anything else happens to it — a
 // genuine change has to be reconfigured into a new Configuration before it is
-// pushed anywhere, ADR-0008's "boundaries truncate at the change". While that
+// pushed anywhere, ADR-0008's "boundaries truncate at the change" (a track-set
+// add's boundary waits for the video instead: see pendingReconfigure.adds). While that
 // reconfiguration is still being assembled every unit, whichever track it
 // belongs to, is held rather than pushed: see reconfigureIfChanged and
 // commitReconfigure for why, and holdPending for where they land.
@@ -1439,7 +1441,7 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 	if placed.Reconfigures && s.pending == nil && placed.Grid.Config() != s.observed.grid.Config() {
 		s.reconfigureForRate(placed)
 	}
-	if s.pending != nil {
+	if s.pending != nil && !s.pending.keepsOld(placed) {
 		return s.holdPending(ctx, placed)
 	}
 
@@ -1762,6 +1764,8 @@ func (s *Sink) reconfigureIfChanged(placed timing.GridUnit) bool {
 
 	if s.pending == nil {
 		s.pending = newPendingReconfigure(placed, s.videoTrackNames(s.presentTracks()))
+		s.pending.adds = s.absent[track] && !s.isVideo(track) && len(s.pending.expectedVideo) > 0
+		maps.Copy(s.pending.last, s.segmentOpened)
 	}
 	s.pending.record(track, incoming)
 	delete(s.absent, track)

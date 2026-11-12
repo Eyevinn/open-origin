@@ -27,6 +27,7 @@ import (
 // ertmp.go's init checks), so this arm pins the sink's backstop for a set that
 // reaches it unpackageable.
 func TestADamagedSPSCostsTwoConfigurationsOnlyWhenItStillBuildsAnInit(t *testing.T) {
+	t.Parallel()
 	const damagedAt, intactAt = 2 * reconfGOP, 3 * reconfGOP
 	levelDown := bytes.Clone(reconf720SPS)
 	levelDown[3] ^= 0x01

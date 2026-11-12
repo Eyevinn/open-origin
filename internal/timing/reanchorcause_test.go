@@ -18,6 +18,7 @@ import (
 // carries the cause the stage could tell at it, so fluxpackr_reanchors_total
 // can read a rebind apart from an encoder restart.
 func TestAReanchorSaysWhyItOpened(t *testing.T) {
+	t.Parallel()
 	late := lateShape{fps: 25, seconds: 200, snap: time.Second, returnAt: 120 * time.Second, outage: 6 * time.Second}
 	torn := lateReturnOptions(false)
 	torn.Resumed = func(u api.MediaUnit) bool { return u.Discontinuity }
@@ -57,6 +58,7 @@ func TestAReanchorSaysWhyItOpened(t *testing.T) {
 // not a rebind: a rebind is a torn session back on the old timeline. The
 // cause read the stamp alone and counted it rebind.
 func TestATornSessionOnANewTimelineIsATimelineBreak(t *testing.T) {
+	t.Parallel()
 	late := lateShape{fps: 25, seconds: 200, snap: time.Second, returnAt: 120 * time.Second, outage: 6 * time.Second}
 	torn := lateReturnOptions(false)
 	torn.Resumed = func(u api.MediaUnit) bool { return u.Discontinuity }

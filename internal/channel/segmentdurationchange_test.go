@@ -37,6 +37,7 @@ import (
 // grid keeps the behaviour it had (4 s to 2 s loses the old run's drained
 // partial cell, which nothing had listed).
 func TestASegmentDurationChangeAcrossARestartWritesNearTheRestart(t *testing.T) {
+	t.Parallel()
 	for _, change := range []struct{ d1, d2, restart time.Duration }{
 		{2 * time.Second, 4 * time.Second, 20 * time.Second},
 		{2 * time.Second, 6 * time.Second, 20 * time.Second},

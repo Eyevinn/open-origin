@@ -75,6 +75,7 @@ func flipped(units []api.MediaUnit, at int, shift int64) []api.MediaUnit {
 // The run's third unit, its timestamp moved forward by 2^17 ticks, was placed
 // on that map, uncounted.
 func TestAnOutlierInARunAnAudioTrackRemapsIsCounted(t *testing.T) {
+	t.Parallel()
 	f := restartFixture{before: 20 * time.Second, gap: 10 * time.Second, after: 20 * time.Second}
 	options := twoTracks()
 	options.PaceToArrival = true

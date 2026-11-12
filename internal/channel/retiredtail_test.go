@@ -44,6 +44,7 @@ import (
 // instant for a window, every position of the retired Configuration that the
 // HLS media playlist or timeline.mpd lists without a gap must answer 200.
 func TestARetiredConfigurationListsNoPositionThatAnswers404(t *testing.T) {
+	t.Parallel()
 	both := []api.TrackID{"v720", "a-main"}
 	for _, change := range []struct {
 		name          string
@@ -126,6 +127,7 @@ func TestARetiredConfigurationListsNoPositionThatAnswers404(t *testing.T) {
 // predecessor closed covers only its own extent, and the tail resumes after it.
 // A track with no watermark records nothing, as unsettled does.
 func TestARetiredTailLeavesWhatAFillCoversToTheFill(t *testing.T) {
+	t.Parallel()
 	grid := dchangeGridForTail(2 * time.Second)
 	const reached, bound = int64(893352602), int64(893352610)
 	at := func(position int64) time.Time { return timing.InstantOfSegment(grid, position) }
@@ -187,6 +189,7 @@ func TestARetiredTailLeavesWhatAFillCoversToTheFill(t *testing.T) {
 // them as well, which agrees with itself and is still the viewer losing the
 // fill.
 func TestARetiredConfigurationsOpenFillIsListedAndServedAsSlate(t *testing.T) {
+	t.Parallel()
 	both := []api.TrackID{"v720", "a-main"}
 	for _, change := range []struct {
 		name   string

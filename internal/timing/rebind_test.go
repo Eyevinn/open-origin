@@ -50,6 +50,7 @@ func tornBurstFeed(audio bool, flagged api.TrackID, at int) []api.MediaUnit {
 // a feed whose timeline never moved. On audio, which cannot break the anchor,
 // the track was re-mapped alone and landed seconds off its video.
 func TestAContinuityBreakOnABurstDeliveredFeedOpensNoInterval(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		audio   bool
@@ -96,6 +97,7 @@ func TestAContinuityBreakOnABurstDeliveredFeedOpensNoInterval(t *testing.T) {
 // debounce of catch-up corroborated and re-anchored, and a later ordinary
 // continuity break re-anchored a second time.
 func TestAReceiverCatchingUpAfterAStallOpensNoInterval(t *testing.T) {
+	t.Parallel()
 	const stall = 5 * time.Second
 	var units []api.MediaUnit
 	for frame := range 750 {

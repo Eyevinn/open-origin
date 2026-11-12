@@ -167,7 +167,7 @@
 <script src="/vendor/hls.js/dist/hls.min.js"></script>
 <script src="/vendor/dashjs/dist/modern/umd/dash.all.min.js"></script>
 <script type="module">
-import { attach, block, bufferAhead, clock, documentURL, due, GROUPS, hashFor, hhmm, hhmmss, imageStream, mode, nowBar,
+import { attach, block, bufferAhead, clock, documentURL, due, GROUPS, hashFor, hhmm, hhmmss, imageStream, logEvent, mode, nowBar,
   programme, RETRY_MS, route, rowButtons, scrollTo, scrub, sheets, stateNote, tileAt, ticks, timeline, TITLE_MIN } from './viewer.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -213,8 +213,9 @@ function go(hash) {
 
 // log is one line of the debug tab's Events: the player library's or the video element's.
 function log(source, level, name, detail = '') {
-  events.push({ at: new Date().toISOString(), source, level, name, detail });
-  if (!$('events').hidden && $('debug').open) renderEvents();
+  const pane = !$('events').hidden && $('debug').open ? $('events') : null;
+  logEvent(events, { at: new Date().toISOString(), source, level, name, detail }, pane, isShown, eventLine);
+  if (pane) pane.scrollTop = pane.scrollHeight;
 }
 
 for (const name of ['loadstart', 'loadedmetadata', 'canplay', 'play', 'playing', 'pause', 'waiting', 'stalled',
@@ -374,16 +375,16 @@ function renderTabs(current) {
 function renderEvents() {
   const pane = $('events');
   pane.textContent = '';
-  for (const e of shownEvents()) {
-    pane.append(el('div', e.level, `${e.at.slice(11, 23)} ${e.source} ${e.name} ${e.detail}`));
-  }
+  for (const e of shownEvents()) pane.append(eventLine(e));
   pane.scrollTop = pane.scrollHeight;
 }
 
-function shownEvents() {
-  const min = LEVELS.indexOf($('filter').value);
-  return events.filter((e) => LEVELS.indexOf(e.level) >= min);
-}
+function eventLine(e) { return el('div', e.level, `${e.at.slice(11, 23)} ${e.source} ${e.name} ${e.detail}`); }
+
+// isShown is whether the level filter lets e through.
+function isShown(e) { return LEVELS.indexOf(e.level) >= LEVELS.indexOf($('filter').value); }
+
+function shownEvents() { return events.filter(isShown); }
 
 function renderStats() {
   const s = engineStats(), q = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : null;

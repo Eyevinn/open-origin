@@ -112,6 +112,7 @@ func (s *stalledStore) trippedAt(t *testing.T) api.TrackRef {
 }
 
 func TestAPanicBelowTheSinkReleasesAReaderAtTheLiveEdge(t *testing.T) {
+	t.Parallel()
 	segments := store.NewMemory(store.Options{})
 	events := timeline.New()
 	t.Cleanup(func() { _ = events.Close() })

@@ -56,6 +56,7 @@ func mustHex(s string) []byte {
 // whose first IDR is what closes the cut position: the pad is coded while that
 // IDR is being pushed, and it is not the one in force for the pad.
 func TestAPadDecodesAgainstTheParameterSetsInForce(t *testing.T) {
+	t.Parallel()
 	declared, err := slate.SynthesiseAVC(640, 360, api.Rational{Num: 25, Den: 1})
 	if err != nil {
 		t.Fatalf("synthesising the declared format: %v", err)

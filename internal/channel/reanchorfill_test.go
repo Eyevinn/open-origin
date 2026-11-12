@@ -42,6 +42,7 @@ func mpdHeader(mpd string) string {
 // Period at the end, since a dynamic MPD announces a Period before it begins;
 // what it already listed may not change.
 func TestARecoveryFromFillerNeverRewritesADocumentAlreadyServed(t *testing.T) {
+	t.Parallel()
 	const outage = 20 * time.Second
 	for _, policy := range []string{api.PeriodPerConfiguration, api.PeriodPerInterval} {
 		for _, arm := range []struct {
@@ -135,6 +136,7 @@ func TestARecoveryFromFillerNeverRewritesADocumentAlreadyServed(t *testing.T) {
 // The rows the timing lock reads are never stamped after the clock, the lock
 // projects, and both protocols answer.
 func TestWhatFollowsARecoveryFromFillerSortsAfterIt(t *testing.T) {
+	t.Parallel()
 	for _, arm := range []struct {
 		name    string
 		running bool

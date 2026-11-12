@@ -18,6 +18,7 @@ import (
 // sink appends each once, as api.PDTOffsetChanged or api.PDTMissing, under the
 // Configuration it has open.
 func TestAPulledInputsPDTFactsReachTheTimelineUnderTheOpenConfiguration(t *testing.T) {
+	t.Parallel()
 	facts := &ingest.PDTFacts{}
 	step := ingest.PDTFact{Track: "v0", Position: 900, Step: -2 * time.Second, At: sinkEpoch.Add(time.Second)}
 	missing := ingest.PDTFact{Track: "v0", Missing: true, At: sinkEpoch.Add(2 * time.Second)}
@@ -56,6 +57,7 @@ func TestAPulledInputsPDTFactsReachTheTimelineUnderTheOpenConfiguration(t *testi
 // missing span. The same gap with no step told is the packager's gap path,
 // unchanged.
 func TestAForwardPDTStepFillsTheSkippedPositionsAndOpensNoInterval(t *testing.T) {
+	t.Parallel()
 	const k = 2
 	feed, resumed := pdtStepFeed(t, k)
 	stepped, events := runStepped(t, feed, resumed,
@@ -102,6 +104,7 @@ func TestAForwardPDTStepFillsTheSkippedPositionsAndOpensNoInterval(t *testing.T)
 // position fills nothing, since the step's own media never came and that loss
 // is the gap path's.
 func TestOnlyAForwardStepOfWholeSegmentsAtItsMediaFills(t *testing.T) {
+	t.Parallel()
 	const k = 2
 	feed, resumed := pdtStepFeed(t, k)
 	forward := ingest.PDTFact{Track: "v720", Position: resumed, Step: k * 2 * time.Second, At: sinkEpoch}
@@ -172,6 +175,7 @@ func stepInstant(position int64) time.Time { return time.Unix(position*2, 0).UTC
 // sibling's row would open a span no lower than the closed one's end (#1082),
 // naming none of the position it filled.
 func TestASiblingsStepALoadLaterJoinsTheSpanTheFirstStepOpened(t *testing.T) {
+	t.Parallel()
 	const k = 1
 	feed := reconnectedFeed(ladderFixture(readFixture(t)), k)
 	half := len(feed) / 2

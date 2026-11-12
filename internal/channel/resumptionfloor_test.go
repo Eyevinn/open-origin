@@ -25,6 +25,7 @@ import (
 // the position after the last one its predecessor settled, and its media below
 // that is counted on the sink edge as below a handover (#611's drop).
 func TestAResumedRunDoesNotRewriteThePositionItsPredecessorSettled(t *testing.T) {
+	t.Parallel()
 	segments, events := store.NewMemory(store.Options{}), newEvents(t)
 	units := readFixture(t)
 

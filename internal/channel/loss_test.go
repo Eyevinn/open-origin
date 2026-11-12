@@ -179,6 +179,7 @@ func defaultPolicy() fillerPolicy {
 // more than one tick would mean the detector is measuring against something
 // other than the cadence it rides.
 func TestAKilledInputIsDeclaredDownWithinOneTickOfTheLossTimeout(t *testing.T) {
+	t.Parallel()
 	run := newLossRun(t, defaultPolicy())
 
 	deadline := 2 * sinkSegment
@@ -208,6 +209,7 @@ func TestAKilledInputIsDeclaredDownWithinOneTickOfTheLossTimeout(t *testing.T) {
 // the clock to move, the media half of the edge has been lost and every
 // deterministic test in the package that survives a frozen clock is next.
 func TestPartialLossFillsOnlyTheTrackThatLostItsInput(t *testing.T) {
+	t.Parallel()
 	run := newLossRun(t, defaultPolicy())
 
 	// Video keeps arriving, on its own stamps, while the scripted clock stands
@@ -239,6 +241,7 @@ func TestPartialLossFillsOnlyTheTrackThatLostItsInput(t *testing.T) {
 // same run, because the distinction is a boundary and a test that only ever sees
 // one side of it would pass against a machine that had no boundary at all.
 func TestEveryTrackFilledIsFILLERAndOneIsDEGRADED(t *testing.T) {
+	t.Parallel()
 	run := newLossRun(t, defaultPolicy())
 
 	// Video alone carries the channel for long enough to fill audio.
@@ -269,6 +272,7 @@ func TestEveryTrackFilledIsFILLERAndOneIsDEGRADED(t *testing.T) {
 // and they must be the same state here — the transport path is only allowed to
 // be faster, which is the second half of what this asserts.
 func TestSourceLostAndSilenceReachTheSameState(t *testing.T) {
+	t.Parallel()
 	silent := newLossRun(t, defaultPolicy())
 	closed := newLossRun(t, defaultPolicy())
 
@@ -303,6 +307,7 @@ func TestSourceLostAndSilenceReachTheSameState(t *testing.T) {
 // produce here happens with the sink's own clock frozen, on the source's stamps
 // alone.
 func TestAHeartbeatIsTimePassingAndNotMediaArriving(t *testing.T) {
+	t.Parallel()
 	run := newLossRun(t, defaultPolicy())
 
 	var verdict fill
@@ -326,6 +331,7 @@ func TestAHeartbeatIsTimePassingAndNotMediaArriving(t *testing.T) {
 // prevent. A half-dead encoder that emits one packet and stops must not take the
 // channel live→filler→live, because every player on it re-buffers each time.
 func TestRecoveryIsNotDeclaredOnASingleUnit(t *testing.T) {
+	t.Parallel()
 	run := newLossRun(t, defaultPolicy())
 	if verdict := run.runFor(2*sinkSegment + pollStep); verdict.State != monitor.ChannelFiller {
 		t.Fatalf("state = %q, want FILLER before testing recovery", verdict.State)
@@ -353,6 +359,7 @@ func TestRecoveryIsNotDeclaredOnASingleUnit(t *testing.T) {
 // window is a delay and not a refusal, so media that keeps arriving does come
 // back on air.
 func TestRecoverySustainedPastTheWindowEndsTheFill(t *testing.T) {
+	t.Parallel()
 	policy := defaultPolicy()
 	run := newLossRun(t, policy)
 	if verdict := run.runFor(2*sinkSegment + pollStep); verdict.State != monitor.ChannelFiller {
@@ -389,6 +396,7 @@ func TestRecoverySustainedPastTheWindowEndsTheFill(t *testing.T) {
 // real media, and a since seeded from it would credit the recovery with the
 // whole outage and end the fill inside one tick of the resume.
 func TestAUnitStampedBeforeTheOutageDoesNotStartTheRecovery(t *testing.T) {
+	t.Parallel()
 	policy := defaultPolicy()
 	run := newLossRun(t, policy)
 	// The frame's first packet arrived one tick after the epoch; the input died
@@ -438,6 +446,7 @@ func TestAUnitStampedBeforeTheOutageDoesNotStartTheRecovery(t *testing.T) {
 // the generator's units keep its clock fresh; the detector applies presence's
 // threshold to its own input-only clock instead.
 func TestAReturnShorterThanTheWindowFollowedBySilenceDoesNotEndTheFill(t *testing.T) {
+	t.Parallel()
 	const (
 		outage = 6 * time.Second
 		blip   = 2 * time.Second
@@ -486,6 +495,7 @@ func TestAReturnShorterThanTheWindowFollowedBySilenceDoesNotEndTheFill(t *testin
 // the exact number is asserted so that a regression that merely stays under the
 // bound is still caught.
 func TestAnInputTogglingFasterThanTheWindowTransitionsOnce(t *testing.T) {
+	t.Parallel()
 	const (
 		window = 5 * time.Second
 		toggle = 500 * time.Millisecond
@@ -529,6 +539,7 @@ func TestAnInputTogglingFasterThanTheWindowTransitionsOnce(t *testing.T) {
 // socket: it is the recognition that a feed which closes its socket the instant
 // it finished proving itself is a flapping feed, which is what the window is for.
 func TestAChannelThatJustCameOffFillerDoesNotGoStraightBackOn(t *testing.T) {
+	t.Parallel()
 	policy := defaultPolicy()
 	run := newLossRun(t, policy)
 	if verdict := run.runFor(2*sinkSegment + pollStep); verdict.State != monitor.ChannelFiller {
@@ -567,6 +578,7 @@ func TestAChannelThatJustCameOffFillerDoesNotGoStraightBackOn(t *testing.T) {
 // state stays FILLER because slate is still what is going out; what changes is
 // the alarm, which is the thing an operator is actually paged by.
 func TestMaxFillerDeclaresTheChannelDeadAndAlarms(t *testing.T) {
+	t.Parallel()
 	policy := defaultPolicy()
 	policy.MaxDuration = 20 * time.Second
 	run := newLossRun(t, policy)
@@ -605,6 +617,7 @@ func TestMaxFillerDeclaresTheChannelDeadAndAlarms(t *testing.T) {
 // one for an always-on channel: unattended slate beats dead air, and an operator
 // who wants a bound says so.
 func TestAZeroMaxFillerServesSlateIndefinitely(t *testing.T) {
+	t.Parallel()
 	run := newLossRun(t, defaultPolicy())
 
 	verdict := run.runFor(10 * time.Minute)
@@ -623,6 +636,7 @@ func TestAZeroMaxFillerServesSlateIndefinitely(t *testing.T) {
 // the state of a channel and not a record that something once happened, so a
 // channel that recovered must stop paging on its own.
 func TestTheMaxFillerAlarmClearsWhenTheInputComesBack(t *testing.T) {
+	t.Parallel()
 	policy := defaultPolicy()
 	policy.MaxDuration = 10 * time.Second
 	run := newLossRun(t, policy)
@@ -651,6 +665,7 @@ func TestTheMaxFillerAlarmClearsWhenTheInputComesBack(t *testing.T) {
 // contributing real media, and alarming that it is dead would tell an operator
 // the programme is off air while most of it is on.
 func TestOnlyAWhollyFilledChannelCanRunOutOfFillerTime(t *testing.T) {
+	t.Parallel()
 	policy := defaultPolicy()
 	policy.MaxDuration = 5 * time.Second
 	run := newLossRun(t, policy)
@@ -680,6 +695,7 @@ func TestOnlyAWhollyFilledChannelCanRunOutOfFillerTime(t *testing.T) {
 // stops guessing from silence. The schema rejects the value (#3), so this only
 // documents which way a detector handed one anyway falls.
 func TestANonPositiveLossTimeoutLeavesOnlyTheTransport(t *testing.T) {
+	t.Parallel()
 	run := newLossRun(t, fillerPolicy{Policy: loss.Policy{Hysteresis: 5 * time.Second}})
 
 	if verdict := run.runFor(5 * time.Minute); verdict.State != monitor.ChannelLive {
@@ -704,6 +720,7 @@ func TestANonPositiveLossTimeoutLeavesOnlyTheTransport(t *testing.T) {
 // timeout shorter than that buys nothing, which is why the schema's default is
 // two segments and not a number an operator has to reason about.
 func TestTheDetectorNeverFillsATrackPresenceCallsHealthy(t *testing.T) {
+	t.Parallel()
 	const (
 		timeout = 2 * time.Second
 		floor   = 10 * time.Second
@@ -739,6 +756,7 @@ func TestTheDetectorNeverFillsATrackPresenceCallsHealthy(t *testing.T) {
 // resume, which ended the fill 1.2 s after the restore. A run starts from the
 // first unit stamped after the run last broke, whatever broke it.
 func TestAUnitHeldAcrossALaterCutDoesNotStartTheRecoveryEither(t *testing.T) {
+	t.Parallel()
 	policy := defaultPolicy()
 	run := newLossRun(t, policy)
 	if verdict := run.runFor(2*sinkSegment + pollStep + policy.Hysteresis); verdict.State != monitor.ChannelFiller {

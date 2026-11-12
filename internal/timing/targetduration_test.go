@@ -9,6 +9,7 @@ import (
 // and the loader's window bound counts in it (#523), so both read this one
 // function.
 func TestTargetDurationRoundsToTheNearestSecondAndIsNeverZero(t *testing.T) {
+	t.Parallel()
 	for _, each := range []struct {
 		d, want time.Duration
 	}{

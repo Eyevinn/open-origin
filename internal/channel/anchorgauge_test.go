@@ -33,6 +33,7 @@ import (
 // fails the first (probe B2 of the M3 close-out audit). Either change makes
 // A25 reachable, and the section 8 row goes with it.
 func TestADeclaredTfdtAnchorIsNeverAnArrivalSoItsGaugeReadsZero(t *testing.T) {
+	t.Parallel()
 	feed := reconnectedFeed(readFixture(t), 6)
 
 	for _, want := range []struct {

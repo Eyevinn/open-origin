@@ -40,6 +40,7 @@ const midPosition = 3 * time.Second
 // finished from that input and published whole, and nothing of the position
 // after it is.
 func TestAGracefulStopCompletesThePositionItWasWriting(t *testing.T) {
+	t.Parallel()
 	units := ladderFixture(readFixture(t))
 	run, graceful := startStoppableLadder(t, func(*SinkOptions) {})
 
@@ -102,6 +103,7 @@ func TestAGracefulStopCompletesThePositionItWasWriting(t *testing.T) {
 // channel does with media that stopped mid-position (GEN-8). Then the channel
 // stops, rather than filling on for as long as the clock runs.
 func TestAGracefulStopWhoseInputDiedStopsAtTheFilledBoundary(t *testing.T) {
+	t.Parallel()
 	units := ladderFixture(readFixture(t))
 	run, graceful := startStoppableLadder(t, func(o *SinkOptions) {
 		filled(o)
@@ -151,6 +153,7 @@ func TestAGracefulStopWhoseInputDiedStopsAtTheFilledBoundary(t *testing.T) {
 // graceful request having been raised first changes nothing about it — which is
 // what makes the drain deadline a real bound and not an aspiration.
 func TestACancelledGracefulStopStillConcludesTheOpenPosition(t *testing.T) {
+	t.Parallel()
 	units := ladderFixture(readFixture(t))
 	run, graceful := startStoppableLadder(t, func(*SinkOptions) {})
 
@@ -181,6 +184,7 @@ func TestACancelledGracefulStopStillConcludesTheOpenPosition(t *testing.T) {
 // it a position apart at the very edge a client is playing, which is a hole in
 // three renditions out of four for whoever is watching the node go away.
 func TestAGracefulStopLevelsTheLadderAtOneBoundary(t *testing.T) {
+	t.Parallel()
 	// Twice the capture, because the stop lands a position later here than it
 	// does above and the media to cross it has to exist.
 	units := repeated(ladderFixture(readFixture(t)), 2)
@@ -234,6 +238,7 @@ func TestAGracefulStopLevelsTheLadderAtOneBoundary(t *testing.T) {
 // cancellation behind it, and a DEGRADED channel does not spend a whole
 // drainTimeout per deploy.
 func TestAGracefulStopOverATrackNothingCanFillStillStops(t *testing.T) {
+	t.Parallel()
 	units := ladderFixture(readFixture(t))
 	// No generator at all, which is what a Configuration nothing can fill looks
 	// like from here (an AV1 ladder today, api.ErrUnsupportedCodec).
@@ -285,6 +290,7 @@ func TestAGracefulStopOverATrackNothingCanFillStillStops(t *testing.T) {
 // generator would then write filler positions above the boundary the stop
 // declared. Which is the one thing the stop said it would not do.
 func TestAGracefulStopKeepsSeeingTheTracksItHasFinishedWith(t *testing.T) {
+	t.Parallel()
 	units := repeated(ladderFixture(readFixture(t)), 2)
 	// v540's input dies at the stop and nothing can stand in for it, so the stop
 	// has to wait out the backstop on that one track while its three siblings
@@ -343,6 +349,7 @@ func TestAGracefulStopKeepsSeeingTheTracksItHasFinishedWith(t *testing.T) {
 // drop the rest of its media and leave it a position below its siblings: the
 // uneven ladder the boundary is levelled to avoid, reached the other way round.
 func TestAGracefulStopWaitsForATrackThatRecoversInsideTheWindow(t *testing.T) {
+	t.Parallel()
 	units := repeated(ladderFixture(readFixture(t)), 2)
 	// Silent from the first position until the fourth begins, which is long
 	// enough for the backstop to conclude what it held — one segment of lateness
@@ -603,6 +610,7 @@ func assertPositionIsWhole(t *testing.T, run trunkRun, grid timing.Grid, track a
 // concealed position is the one stored position here that is not whole, exactly
 // as a running channel would have published it.
 func TestAGracefulStopOverALegWhoseInputDiesConcludesItAsARunningChannelWould(t *testing.T) {
+	t.Parallel()
 	units := ladderFixture(readFixture(t))
 	run, graceful := startStoppableLadder(t, filled)
 

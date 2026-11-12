@@ -5,6 +5,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,19 +31,25 @@ const ertmpPairKey = "one-stream-key-for-two"
 // with no channel is the door's: its ref is listeners.rtmp.streamKeyRef.
 type ertmpPairInput struct{ channel, app, ref string }
 
-// ertmpPairPorts is each test's door port. The tests here are not parallel.
-var ertmpPairPorts = map[string]int{}
+// ertmpPairPorts is each test's door port, under ertmpPairPortsMu: the
+// subtests run in parallel.
+var (
+	ertmpPairPortsMu sync.Mutex
+	ertmpPairPorts   = map[string]int{}
+)
 
 // ertmpPairDocument is reapplyDocument with an RTMP door on loopback, on one
 // port per test so that an edit leaves the door as it was, and the given eRTMP
 // inputs.
 func ertmpPairDocument(t *testing.T, inputs ...ertmpPairInput) string {
 	t.Helper()
+	ertmpPairPortsMu.Lock()
 	port, ok := ertmpPairPorts[t.Name()]
 	if !ok {
 		port = freePort(t)
 		ertmpPairPorts[t.Name()] = port
 	}
+	ertmpPairPortsMu.Unlock()
 	door := ""
 	var channels string
 	for _, input := range inputs {
@@ -161,6 +168,7 @@ func TestAnEditThatSharesAnERTMPRoutingPairIsRefused(t *testing.T) {
 func TestASharedERTMPRoutingPairTheEditDidNotMakeIsAWarning(t *testing.T) {
 	for _, arrival := range strictSecretArrivals {
 		t.Run(arrival, func(t *testing.T) {
+			t.Parallel()
 			app := fmt.Sprintf("rotated%d", time.Now().UnixNano())
 			rotated := writeStreamKeyFile(t, "the-key-before-rotation")
 			document := ertmpPairDocument(t,

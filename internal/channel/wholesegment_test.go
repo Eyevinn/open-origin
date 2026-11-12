@@ -23,6 +23,7 @@ import (
 // 1.75·d behind missed every position with every one of them produced
 // (#1245's attempt 1, on SVT).
 func TestAWholeSegmentFeedOnAnInheritedTimelineHas2dPastEachEnd(t *testing.T) {
+	t.Parallel()
 	const late = sinkSegment + 3*sinkSegment/4
 	d := int64(sinkSegment / time.Second * inheritedSourceTicks)
 	epoch := sinkEpoch.Unix() * inheritedSourceTicks

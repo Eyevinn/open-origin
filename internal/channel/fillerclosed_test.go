@@ -30,6 +30,7 @@ import (
 // The hysteresis is a poll, shorter than a position, so the return is believed
 // while the clock is still inside the cell the fill last wrote.
 func TestAFillLostAgainAfterItEndsReadsAsFillFromTheLog(t *testing.T) {
+	t.Parallel()
 	const outage = 20 * time.Second
 
 	for _, arm := range []struct {
@@ -119,6 +120,7 @@ func TestAFillLostAgainAfterItEndsReadsAsFillFromTheLog(t *testing.T) {
 // loss told at 24.3 s is taken first (review r2 B2). That evaluation's fill
 // writes above the owed boundary before anything asks whether the row is due.
 func TestALossAfterAnOwedRowsBoundaryKeepsTheIngestsPositions(t *testing.T) {
+	t.Parallel()
 	const outage = 20 * time.Second
 
 	for _, arm := range []struct {
@@ -216,6 +218,7 @@ func TestALossAfterAnOwedRowsBoundaryKeepsTheIngestsPositions(t *testing.T) {
 // video stays lost; the video comes back later and the span closes at 24 s;
 // audio, which never got past 22 s, is found silent a loss timeout later.
 func TestALaggingTrackLostAgainAfterTheSpanClosesLeavesNoGap(t *testing.T) {
+	t.Parallel()
 	const outage = 20 * time.Second
 
 	units := ladderFixture(readFixture(t))

@@ -16,6 +16,7 @@ import (
 // (#1357). A channel with none, a channel rebuilt with none, a forgotten one
 // and a nil table all answer zero, which leaves the document's 2·d.
 func TestTheFrontiersTableAnswersEachChannelsTarget(t *testing.T) {
+	t.Parallel()
 	var none *Frontiers
 	if got := none.PresentationDelay("ch"); got != 0 {
 		t.Errorf("a nil table answers %v, want 0", got)
@@ -47,6 +48,7 @@ func TestTheFrontiersTableAnswersEachChannelsTarget(t *testing.T) {
 // and a rebuild on another anchor drops it, so the origin reads the cap of the
 // clock the channel runs and never a stale one (#1357).
 func TestStagesRecordAPDTChannelsFrontierInTheTable(t *testing.T) {
+	t.Parallel()
 	cfg, err := config.Load(config.FromBytes("config.cue", []byte(`
 channels: news: {
 	anchorSource: "arrival-time"

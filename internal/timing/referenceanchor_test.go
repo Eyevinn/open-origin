@@ -445,6 +445,7 @@ func noInvariantCounted(t *testing.T, report *recordingReporter) {
 // nothing", is a false red the sweep after every live lane reads (review r1
 // of #1760, finding 2).
 func TestAStreamThatEndsInTheStartWaitBreaksNoInvariant(t *testing.T) {
+	t.Parallel()
 	options := ladderTracks()
 	delete(options.Tracks, legMid)
 	delete(options.Tracks, legAud)

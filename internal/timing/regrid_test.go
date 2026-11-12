@@ -24,6 +24,7 @@ func regrid(d time.Duration) api.GridConfig {
 // takeover inside one of this grid's positions bounds the span below it, so no
 // position it bounds runs past the instant the successor took over.
 func TestBoundOnRestatesATakeoverOnTheBoundedSpansGrid(t *testing.T) {
+	t.Parallel()
 	two, three, six := regrid(2*time.Second), regrid(3*time.Second), regrid(6*time.Second)
 	for _, c := range []struct {
 		name            string
@@ -49,6 +50,7 @@ func TestBoundOnRestatesATakeoverOnTheBoundedSpansGrid(t *testing.T) {
 // successor's grid, a d increase bounds the retired span below its own
 // handover, dropping it outright, and a decrease bounds it past the live edge.
 func TestFillBoundsStatesEachBoundOnItsOwnSpansGrid(t *testing.T) {
+	t.Parallel()
 	type gridded struct {
 		takeover, bound int64
 		grid            api.GridConfig
@@ -88,6 +90,7 @@ func TestFillBoundsStatesEachBoundOnItsOwnSpansGrid(t *testing.T) {
 // it is a third of the number, so the outage stopped at its first row and every
 // position after it was listed as a segment that 404s.
 func TestARetiredConfigurationsOpenSpanIsExtendedOnItsOwnGrid(t *testing.T) {
+	t.Parallel()
 	retired := regrid(2 * time.Second)
 	const from, bound = int64(893352600), int64(893352615)
 	now := InstantOfSegment(retired, bound).Add(30 * time.Second)
@@ -116,6 +119,7 @@ func TestARetiredConfigurationsOpenSpanIsExtendedOnItsOwnGrid(t *testing.T) {
 // part of the predecessor's, which is the one holding the end of it unless that
 // one begins exactly there.
 func TestOccupiedOnRestatesAPredecessorsPositionOnTheSuccessorsGrid(t *testing.T) {
+	t.Parallel()
 	two, three, six := regrid(2*time.Second), regrid(3*time.Second), regrid(6*time.Second)
 	for _, c := range []struct {
 		name           string
@@ -145,6 +149,7 @@ func TestOccupiedOnRestatesAPredecessorsPositionOnTheSuccessorsGrid(t *testing.T
 // to keep the predecessor's span. Raw, a handover off a 2 s grid read on a 4 s
 // one pushed the anchor half a century.
 func TestAnAnchorIsPushedPastAHandoverFromAnotherGridByAtMostOneD(t *testing.T) {
+	t.Parallel()
 	handedOver := time.Date(2026, time.August, 14, 11, 0, 0, 0, time.UTC)
 	for _, d := range []struct{ prior, grid time.Duration }{
 		{2 * time.Second, 2 * time.Second},

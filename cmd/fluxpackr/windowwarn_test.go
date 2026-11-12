@@ -157,6 +157,7 @@ channels: a: {
 func TestAReloadThatAddsASegdirToARAMOnlyNodeStillWarnsAboutRAM(t *testing.T) {
 	for _, arrival := range generationArrivals {
 		t.Run(arrival, func(t *testing.T) {
+			t.Parallel()
 			node := reloadWindowWarnNode(t, arrival, ramOnlyDocument, ramOnlyDocument+
 				`node: {segdir: "/var/lib/fluxpackr/segments", segdirQuota: "4GiB"}`+"\n"+`channels: a: window: "600s"`+"\n")
 			warnings := ramWarnings(node.log.String())
@@ -205,6 +206,7 @@ func TestTheDryRunOfAddingASegdirToARAMOnlyNodeKeepsTheDefaultedWindow(t *testin
 func TestAReloadThatAddsASegdirToARAMOnlyNodeKeepsItsDefaultedWindow(t *testing.T) {
 	for _, arrival := range generationArrivals {
 		t.Run(arrival, func(t *testing.T) {
+			t.Parallel()
 			node := reloadWindowWarnNode(t, arrival, unsetWindowDocument, unsetWindowDocument+addsASegdir)
 			next, _ := node.configs.Current()
 			if got := time.Duration(next.Channels["a"].Window); got != time.Minute {
@@ -224,6 +226,7 @@ func TestAReloadThatRaisesOnlyTheQuotaStillWarnsThatPacksWillBeRefused(t *testin
 	over := windowWarnDocument + `channels: a: window: "600s"` + "\n"
 	for _, arrival := range generationArrivals {
 		t.Run(arrival, func(t *testing.T) {
+			t.Parallel()
 			node := reloadWindowWarnNode(t, arrival, over, over+`node: segdirQuota: "200MiB"`+"\n")
 			assertOneQuotaWarning(t, node.log.String(), "2")
 			if warnings := quotaWarnings(node.log.String()); !strings.Contains(warnings[0], "quota=20MiB ") {

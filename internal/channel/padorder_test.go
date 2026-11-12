@@ -36,6 +36,7 @@ import (
 // The tail's pictures are P-skip slices numbered as the encoder numbers them.
 // The slice header is all pad reads from a sample.
 func TestAPadAfterAReorderedTailOrdersAfterIt(t *testing.T) {
+	t.Parallel()
 	const frames = 50
 	order := []int{0}
 	for g := 0; g+4 < frames-5; g += 4 {
@@ -150,6 +151,7 @@ func TestAPadAfterAReorderedTailOrdersAfterIt(t *testing.T) {
 // for this stream: short-term references only, the sliding window, list 0 in
 // descending PicNum, and the slice's own list-0 modification.
 func TestAnAVCPadHoldsThePictureShownLast(t *testing.T) {
+	t.Parallel()
 	const frames = 50
 	type coded struct {
 		shown     int

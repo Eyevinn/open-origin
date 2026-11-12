@@ -59,6 +59,7 @@ type dchangeStep struct {
 // to 4 s). The other quick cells anchor their successor at 6 s, in the cell the
 // predecessor closed in, and have no tail to reach.
 func TestEveryAdvertisedURLHoldsAcrossASegmentDurationChange(t *testing.T) {
+	t.Parallel()
 	both := []api.TrackID{"v720", "a-main"}
 	video := []api.TrackID{"v720"}
 	run := func(d, at time.Duration) dchangeStep { return dchangeStep{d: d, at: at, tracks: both} }
@@ -121,6 +122,7 @@ func TestEveryAdvertisedURLHoldsAcrossASegmentDurationChange(t *testing.T) {
 // own namespace let go. Written position by position through output.Writer, so
 // the store's floors move between views the way they do on a running node.
 func TestEveryAdvertisedURLHoldsOverAnUndersizedQuotaAcrossAReconfiguration(t *testing.T) {
+	t.Parallel()
 	for _, d2 := range []time.Duration{2 * time.Second, 4 * time.Second} {
 		t.Run(d2.String(), func(t *testing.T) {
 			const window, d1 = 40 * time.Second, 2 * time.Second
@@ -165,6 +167,7 @@ func TestEveryAdvertisedURLHoldsOverAnUndersizedQuotaAcrossAReconfiguration(t *t
 // above everything the reloaded Configuration held, and the documents dropped
 // half its window while every position in it was still served.
 func TestEveryAdvertisedURLHoldsAcrossASpillRestartAndASegmentDurationChange(t *testing.T) {
+	t.Parallel()
 	const window, d1, d2 = time.Minute, 2 * time.Second, 4 * time.Second
 	d := d1
 	retention := func(api.ChannelID) store.Retention {

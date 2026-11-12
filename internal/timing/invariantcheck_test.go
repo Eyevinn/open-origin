@@ -23,6 +23,7 @@ import (
 // is never asked, and reports no invariant series; with it on, every invariant
 // is reported from zero as the stage starts.
 func TestWithTheOptionOffNoInvariantIsJudgedAndNoSeriesExists(t *testing.T) {
+	t.Parallel()
 	f := timingshapes.Named()[0]
 	units := mediaUnits(f.Units())
 	for _, on := range []bool{false, true} {
@@ -56,6 +57,7 @@ func TestWithTheOptionOffNoInvariantIsJudgedAndNoSeriesExists(t *testing.T) {
 // lines keyed to one invariant (a clause of B1 among them) counting once, and
 // logs one WARN per invariant per Interval, the second Interval logging again.
 func TestABrokenInvariantCountsOncePerUnitAndWarnsOncePerInterval(t *testing.T) {
+	t.Parallel()
 	var f timingshapes.Feed
 	for _, g := range timingshapes.Named() {
 		if g.Restart != nil {
@@ -128,6 +130,7 @@ func TestABrokenInvariantCountsOncePerUnitAndWarnsOncePerInterval(t *testing.T) 
 // and only where the expected-red list holds the shape in a class for that
 // invariant (review r1 of PR #1730: E1 outside its domain).
 func TestTheProductionCheckCountsWhatTheRunnerJudges(t *testing.T) {
+	t.Parallel()
 	shapes, seed := oracleBudget(t)
 	t.Logf("ORACLE_SEED=%d ORACLE_SHAPES=%d", seed, shapes)
 	feeds := timingshapes.Named()
@@ -212,6 +215,7 @@ func checked(t *testing.T, f timingshapes.Feed) *recordingReporter {
 // position going back while the decode time rises, after a back-step on the
 // same anchor, is E1 broken.
 func TestE1JudgesATrackAgainOnceItsDecodeTimePassesTheNewest(t *testing.T) {
+	t.Parallel()
 	f := timingshapes.Named()[0]
 	s, err := newStage(oracleOptions(t, f))
 	if err != nil {
@@ -249,6 +253,7 @@ func TestE1JudgesATrackAgainOnceItsDecodeTimePassesTheNewest(t *testing.T) {
 // names a unit that was placed and then discarded, which breaks nothing, in
 // the production check or the runner.
 func TestAPacerTailAStreamsEndDiscardsBreaksNoInvariant(t *testing.T) {
+	t.Parallel()
 	f := timingshapes.Named()[0]
 	o := oracleOptions(t, f)
 	o.PaceToArrival, o.TimingInvariants = true, true

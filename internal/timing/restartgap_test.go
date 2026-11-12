@@ -177,6 +177,7 @@ func (f restartFixture) run(t *testing.T) issue233Outcome {
 // nothing at ninety. The video half breaks the anchor and breakAnchor releases
 // the audio half against the new one.
 func TestAnEncoderThatRestartsBothTracksTogetherIsReanchoredAtAnyOutage(t *testing.T) {
+	t.Parallel()
 	for _, gap := range []time.Duration{
 		10 * time.Second, 30 * time.Second, 60 * time.Second, 90 * time.Second,
 	} {
@@ -201,6 +202,7 @@ func TestAnEncoderThatRestartsBothTracksTogetherIsReanchoredAtAnyOutage(t *testi
 // is measured from the offset this Interval started with, as #233 made the
 // forward half, so what the tolerance bounds is the step the track took.
 func TestAnEncoderThatRestartsInsideTheSnapMarginIsReanchored(t *testing.T) {
+	t.Parallel()
 	for _, before := range []time.Duration{1500 * time.Millisecond, 2200 * time.Millisecond, 2300 * time.Millisecond} {
 		got := restartFixture{before: before, gap: 100 * time.Millisecond, after: 6 * time.Second,
 			videoReturns: true}.run(t)
@@ -233,6 +235,7 @@ func TestAnEncoderThatRestartsInsideTheSnapMarginIsReanchored(t *testing.T) {
 // replay passes the old timeline's last timestamp, so there the anchor decides
 // the rest of the run, which it can only do past the tolerance.
 func TestAnEncoderRestartedInsideTheToleranceIsReanchored(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ before, gap time.Duration }{
 		{500 * time.Millisecond, 100 * time.Millisecond},
 		{900 * time.Millisecond, 100 * time.Millisecond},
@@ -268,6 +271,7 @@ func TestAnEncoderRestartedInsideTheToleranceIsReanchored(t *testing.T) {
 // anchor it abandoned, its IDR behind media already placed and its GOPs off
 // the old boundaries, so the next positions went missing.
 func TestAnEncoderRestartedAFewFramesBehindItsRunIsReanchored(t *testing.T) {
+	t.Parallel()
 	const before = 3 * time.Second
 	// Off the old timeline's frames as well as on them: ffmpeg 9's replay
 	// stepped forward past the last unit placed by 2490 ticks, not a frame.
@@ -305,6 +309,7 @@ func TestAnEncoderRestartedAFewFramesBehindItsRunIsReanchored(t *testing.T) {
 // position opened on the previous GOP's last frames and was lost at the
 // packager. Every unit is placed either way.
 func TestAnEncoderRestartedOnTheWallClockContinuesOnItsAnchor(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		before, gap time.Duration
 		boundaries  int
@@ -340,6 +345,7 @@ func TestAnEncoderRestartedOnTheWallClockContinuesOnItsAnchor(t *testing.T) {
 // it continues the last unit placed: it opens no Interval, nothing but the
 // repeat is refused, and every original unit stays on the anchor.
 func TestARepeatedIDRIsNotARestart(t *testing.T) {
+	t.Parallel()
 	const at = 1500 // a GOP start: skewedVideoUnits' GOP is 50
 	for _, c := range []struct {
 		name  string
@@ -408,6 +414,7 @@ func TestARepeatedIDRIsNotARestart(t *testing.T) {
 // every original unit is placed, at the grid time it had, and nothing is
 // refused. The span's own units are handed on again, as without #755.
 func TestARedeliveredSpanKeepsEveryOriginalUnitWhereItWas(t *testing.T) {
+	t.Parallel()
 	const at = 1500 // a GOP start: skewedVideoUnits' GOP is 50
 	for _, span := range []int{2, 5, 8, 20} {
 		for _, paced := range []bool{false, true} {
@@ -484,6 +491,7 @@ func TestARedeliveredSpanKeepsEveryOriginalUnitWhereItWas(t *testing.T) {
 // place the one track it has reports FILLER when it should report DEGRADED, so
 // the refusal lost the media and made the channel state lie about it.
 func TestAnAudioTrackThatReturnsAloneKeepsItsMediaWithNoVideoAtAll(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ before, gap time.Duration }{
 		{20 * time.Second, 10 * time.Second},
 		{20 * time.Second, 30 * time.Second},
@@ -536,6 +544,7 @@ func TestAnAudioTrackThatReturnsAloneKeepsItsMediaWithNoVideoAtAll(t *testing.T)
 // single corrupt timestamp with no corroboration behind it, on a track that has
 // placed something for it to be judged against.
 func TestAReturningTrackNeverReachesThePlausibilityClamp(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ before, gap time.Duration }{
 		{50 * time.Second, 9 * time.Second},  // 59 s since the anchor: partly refused, once
 		{50 * time.Second, 11 * time.Second}, // 61 s: wholly refused, once
@@ -721,6 +730,7 @@ func worstAVOffset(t *testing.T, placed []GridUnit) time.Duration {
 // channel's anchor happened to snap: measured against this file's stageEpoch,
 // whose residue is 0.6 s, 1.1 s of forward step is absorbed and 2 s is not.
 func TestOneFragmentOfForwardStepOnTheAudioTrackAloneIsAbsorbed(t *testing.T) {
+	t.Parallel()
 	const by = 2 * time.Second
 
 	video, audio, worstAV := jumpFixture{before: 20 * time.Second, after: 60 * time.Second,
@@ -760,6 +770,7 @@ func TestOneFragmentOfForwardStepOnTheAudioTrackAloneIsAbsorbed(t *testing.T) {
 // the video track running and with it absent, the repaired track lands in the
 // same place relative to its own arrivals.
 func TestTheSecondAnchorNeedsNoVideoToBeCorrect(t *testing.T) {
+	t.Parallel()
 	withVideo := jumpFixture{before: 20 * time.Second, after: 40 * time.Second,
 		by: 2 * time.Second}
 	video, audio, worstAV := withVideo.run(t)
@@ -805,6 +816,7 @@ func TestTheSecondAnchorNeedsNoVideoToBeCorrect(t *testing.T) {
 // one its documentation already claimed: a step past DriftTolerance is
 // evidence, wherever the channel started.
 func TestAForwardStepIsJudgedTheSameWhereverTheAnchorSnapped(t *testing.T) {
+	t.Parallel()
 	// A step comfortably past the 1 s tolerance and comfortably short of the
 	// segment the old margin could add to it, so that the two rules disagree on
 	// every residue below rather than on a boundary case.
@@ -836,6 +848,7 @@ func TestAForwardStepIsJudgedTheSameWhereverTheAnchorSnapped(t *testing.T) {
 // the track is left where its own timestamps put it rather than being held,
 // judged and re-anchored for a drift the channel chose to allow.
 func TestAForwardStepInsideTheToleranceIsStillContent(t *testing.T) {
+	t.Parallel()
 	const by = 900 * time.Millisecond
 
 	f := jumpFixture{before: 20 * time.Second, after: 40 * time.Second, by: by}
@@ -873,6 +886,24 @@ type orderingFixture struct {
 }
 
 func (f orderingFixture) run(t *testing.T) (sent, placed, refused int, worstAV time.Duration) {
+	t.Helper()
+	out, sent, report := f.place(t)
+	var measured []GridUnit
+	for _, unit := range out {
+		if unit.Unit.TrackID == "a-main" {
+			placed++
+		}
+		if unit.Unit.TrackID != f.sibling {
+			measured = append(measured, unit)
+		}
+	}
+	refused = len(report.implausible) + len(report.unanchorable)
+	return sent, placed, refused, worstAVOffset(t, measured)
+}
+
+// place runs the fixture's feed through the stage: what it placed, how many
+// audio units it sent, and what it reported.
+func (f orderingFixture) place(t *testing.T) (out []GridUnit, sent int, report *recordingReporter) {
 	t.Helper()
 	ticks := func(d time.Duration) int64 {
 		return int64(d) * MPEG2TSTimescale / int64(time.Second)
@@ -917,7 +948,7 @@ func (f orderingFixture) run(t *testing.T) (sent, placed, refused int, worstAV t
 		}
 	}
 
-	report := &recordingReporter{}
+	report = &recordingReporter{}
 	options := twoTracks()
 	options.PaceToArrival = true
 	options.Classification = issue233Policy()
@@ -925,18 +956,7 @@ func (f orderingFixture) run(t *testing.T) (sent, placed, refused int, worstAV t
 	if f.sibling != "" {
 		options.Tracks[f.sibling] = Track{Timescale: VideoTimescale, Video: true}
 	}
-	out := runStage(t, all, options)
-	var measured []GridUnit
-	for _, unit := range out {
-		if unit.Unit.TrackID == "a-main" {
-			placed++
-		}
-		if unit.Unit.TrackID != f.sibling {
-			measured = append(measured, unit)
-		}
-	}
-	refused = len(report.implausible) + len(report.unanchorable)
-	return sent, placed, refused, worstAVOffset(t, measured)
+	return runStage(t, all, options), sent, report
 }
 
 // TestAChannelReanchorUnderARepairedTrackRepairsItAgain is the ordering the
@@ -949,6 +969,7 @@ func (f orderingFixture) run(t *testing.T) (sent, placed, refused int, worstAV t
 // timeline is now two steps from the channel's, and nothing about the new
 // channel anchor describes it.
 func TestAChannelReanchorUnderARepairedTrackRepairsItAgain(t *testing.T) {
+	t.Parallel()
 	sent, placed, refused, worstAV := orderingFixture{
 		audioStepsAt: 20 * time.Second, videoBreaksAt: 40 * time.Second,
 		total: 80 * time.Second, by: 2 * time.Second,
@@ -971,6 +992,76 @@ func TestAChannelReanchorUnderARepairedTrackRepairsItAgain(t *testing.T) {
 		"all %d of its units %v from the video", placed, worstAV)
 }
 
+// TestOnlyAMapABreakSetIsMarkedAsAnIntervals is #1956: GridUnit.OnInterval,
+// the mark the packager reads to tell a re-anchor's seam inside a position from
+// a track's own re-map (#1632), is true on a map a break set and on nothing
+// else. The ordering above places on all three kinds: the channel's first map,
+// set by no break; the map the video's restart breaks it onto; and the audio's
+// own re-map, before the break and again after it. A unit a later break
+// carries on the map it replaced is markedByBreak's other caller's, in
+// band_test.go.
+func TestOnlyAMapABreakSetIsMarkedAsAnIntervals(t *testing.T) {
+	t.Parallel()
+	const breaksAt = 40 * time.Second
+	out, _, _ := orderingFixture{
+		audioStepsAt: 20 * time.Second, videoBreaksAt: breaksAt,
+		total: 80 * time.Second, by: 2 * time.Second,
+	}.place(t)
+
+	first, broken := markedByBreak(t, out, "v720")
+	var onBreak, remapped int
+	for _, p := range out {
+		switch {
+		case broken[p.Anchor]:
+			onBreak++
+		case p.Anchor != first && !p.Unit.ArrivalTS.Before(stageEpoch.Add(breaksAt)):
+			remapped++
+		}
+	}
+	if onBreak == 0 || remapped == 0 {
+		t.Fatalf("placed %d units on a map a break set and %d on the audio's re-map after it; "+
+			"the test needs both", onBreak, remapped)
+	}
+	t.Logf("%d units on a map a break set marked, %d on a track's re-map after it not", onBreak, remapped)
+}
+
+// markedByBreak fails t unless every unit in out carries OnInterval exactly
+// when its map is one a break set. Which map that is is read off the reference
+// leg, which only the channel's maps place: the first it rode is the channel's
+// first, set by no break, every later one a break's, and any other a track's
+// own re-map. It returns the first and the set a break set. Maps are told
+// apart by value, so it does not apply to a break onto a map equal in value to
+// the first (#1821), where it wants false on units the stage rightly marks.
+func markedByBreak(t *testing.T, out []GridUnit, reference api.TrackID) (first Anchor, broken map[Anchor]bool) {
+	t.Helper()
+	broken = map[Anchor]bool{}
+	rode := false
+	for _, p := range out {
+		switch {
+		case p.Unit.TrackID != reference:
+		case !rode:
+			first, rode = p.Anchor, true
+		case p.Anchor != first:
+			broken[p.Anchor] = true
+		}
+	}
+	if !rode {
+		t.Fatalf("%s placed nothing, so no map can be read off it", reference)
+	}
+	wrong := 0
+	for _, p := range out {
+		if want := broken[p.Anchor]; p.OnInterval != want {
+			if wrong++; wrong <= 3 {
+				t.Errorf("%s at PTS %d: OnInterval %v, want %v", p.Unit.TrackID, p.Unit.PTS, p.OnInterval, want)
+			}
+		}
+	}
+	if wrong > 3 {
+		t.Errorf("and %d more of %d units marked wrong", wrong-3, len(out))
+	}
+	return first, broken
+}
+
 // TestARepairedTrackIsRestoredToTheReferenceLegsOffsetWhereASiblingSortsFirst
 // is #1455: the same ordering on a ladder whose reference, v720, does not sort
 // first by name. After the channel re-anchor the audio track has no reading of
@@ -979,6 +1070,7 @@ func TestAChannelReanchorUnderARepairedTrackRepairsItAgain(t *testing.T) {
 // units arrive 100 ms after the reference's, so adopting its offset puts the
 // audio 100 ms off the reference, past the 20 ms bound.
 func TestARepairedTrackIsRestoredToTheReferenceLegsOffsetWhereASiblingSortsFirst(t *testing.T) {
+	t.Parallel()
 	sent, placed, refused, worstAV := orderingFixture{
 		audioStepsAt: 20 * time.Second, videoBreaksAt: 40 * time.Second,
 		total: 80 * time.Second, by: 2 * time.Second,
@@ -1004,6 +1096,7 @@ func TestARepairedTrackIsRestoredToTheReferenceLegsOffsetWhereASiblingSortsFirst
 // of the track's own is repaired just the same, because what it is restored to
 // is its own offset and not a reading from a track that is no longer there.
 func TestARepairedTrackIsRepairedAgainWhenItsVideoIsGone(t *testing.T) {
+	t.Parallel()
 	// The control: the video half runs throughout, so the two cases differ in
 	// one fact and not two.
 	withVideo := orderingFixture{audioStepsAt: 20 * time.Second,
@@ -1107,6 +1200,7 @@ func (f perFragmentArrival) run(t *testing.T) (sent, placed, refused int, worstA
 // itself, which the live lane then read as 2.042 s of A/V drift on a channel
 // whose baseline was 2 s.
 func TestTheRepairCostsNoAlignmentWhenArrivalIsStampedPerFragment(t *testing.T) {
+	t.Parallel()
 	const total = 60 * time.Second
 
 	// The control: the same feed with no step at all, so what differs between
@@ -1210,6 +1304,7 @@ func (f periodicOutage) cadence(t *testing.T) (gop time.Duration, steps int) {
 // it; the flagged half pins #73's original defence so that neither can be
 // removed believing the other covers it.
 func TestAPeriodicOutageNeverLocksItsOwnPeriodAsTheCadence(t *testing.T) {
+	t.Parallel()
 	for _, flagged := range []bool{true, false} {
 		f := periodicOutage{on: 2 * time.Second, off: 6 * time.Second,
 			gop: 2 * time.Second, run: 80 * time.Second, flagged: flagged}
@@ -1227,6 +1322,7 @@ func TestAPeriodicOutageNeverLocksItsOwnPeriodAsTheCadence(t *testing.T) {
 // cadence lock at all: the same encoder, heard continuously, locks the GOP it
 // actually has.
 func TestAnUninterruptedFeedStillLocksItsCadence(t *testing.T) {
+	t.Parallel()
 	// on == run, so the tap is never cut.
 	f := periodicOutage{on: time.Hour, off: 6 * time.Second,
 		gop: 2 * time.Second, run: 20 * time.Second}

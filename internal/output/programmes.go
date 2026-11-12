@@ -60,6 +60,11 @@ func (o *Origin) programmes(channel api.ChannelID, now time.Time) ([]api.Program
 	if err != nil {
 		return nil, floor, fmt.Errorf("output: reading %s's timeline: %w", channel, err)
 	}
+	return startedBy(events, now), floor, nil
+}
+
+// startedBy is programmes' rows out of a log already read.
+func startedBy(events []api.TimelineEvent, now time.Time) []api.ProgrammeEntry {
 	last := map[api.ProgrammeID]int{}
 	for i, event := range events {
 		if entry, ok := event.(api.ProgrammeEntry); ok {
@@ -72,33 +77,43 @@ func (o *Origin) programmes(channel api.ChannelID, now time.Time) ([]api.Program
 			held = append(held, entry)
 		}
 	}
-	return held, floor, nil
+	return held
 }
 
 // programmeWindow is the window a document under /programmes/{from} renders
 // over, or the zero Window for a live document (from empty). Only a playable
 // programme has one: its From at or past the window's floor (OUT-12).
 func (o *Origin) programmeWindow(channel api.ChannelID, from string, nowMS int64) (api.Window, error) {
-	return o.programmeSpan(channel, from, nowMS, true)
-}
-
-// programmeSpan is programmeWindow, judged against the window's floor only
-// when playable is set. A segment or sheet request naming a programme passes
-// false: its path alone decides where its media is cut, so one URL answers the
-// same bytes whatever the clock, once the row exists and has started (#1626).
-func (o *Origin) programmeSpan(channel api.ChannelID, from string, nowMS int64, playable bool) (api.Window, error) {
 	if from == "" {
 		return api.Window{}, nil
 	}
-	start, err := time.Parse(time.RFC3339, from)
-	if err != nil || start.UTC().Format(time.RFC3339) != from {
-		// One spelling per programme, so a CDN caches one document for it.
-		return api.Window{}, errNoSuchProgramme
+	start, err := programmeStart(from)
+	if err != nil {
+		return api.Window{}, err
 	}
 	held, floor, err := o.programmes(channel, time.UnixMilli(nowMS).UTC())
 	if err != nil {
 		return api.Window{}, err
 	}
+	return programmeSpan(held, start, floor, true)
+}
+
+// programmeStart is the instant a /programmes/{from} path names.
+func programmeStart(from string) (time.Time, error) {
+	start, err := time.Parse(time.RFC3339, from)
+	if err != nil || start.UTC().Format(time.RFC3339) != from {
+		// One spelling per programme, so a CDN caches one document for it.
+		return time.Time{}, errNoSuchProgramme
+	}
+	return start, nil
+}
+
+// programmeSpan is the window of held's row starting at start, judged against
+// the window's floor only when playable is set. A segment or sheet request
+// naming a programme passes false: its path alone decides where its media is
+// cut, so one URL answers the same bytes whatever the clock, once the row
+// exists and has started (#1626).
+func programmeSpan(held []api.ProgrammeEntry, start, floor time.Time, playable bool) (api.Window, error) {
 	for _, entry := range held {
 		if entry.From.Equal(start) && (!playable || entry.To.After(floor) && !entry.From.Before(floor)) {
 			return api.Window{From: entry.From, To: entry.To, RebaseToZero: true}, nil
@@ -123,7 +138,7 @@ func (o *Origin) programmeSpan(channel api.ChannelID, from string, nowMS int64, 
 func programmeInits(in *api.ManifestInput, lock api.TimingLock, track api.TrackID) error {
 	var spans []timing.ListedSpan
 	for _, span := range timing.Listed(*in, lock, time.UnixMilli(in.NowMS).UTC()) {
-		if span.Takeover && span.Start >= positionPast(span.Grid, in.Window.To) {
+		if span.Takeover && span.Start >= timing.PositionPast(span.Grid, in.Window.To) {
 			break
 		}
 		spans = append(spans, span)
@@ -212,7 +227,7 @@ func viewOf(entry api.ProgrammeEntry, state string, playable bool) programmeView
 // programmeEnd is where a programme's media stops on one track (decision, user,
 // 2026-11-02, #1532): no track's media runs past the programme's stated end,
 // the instant static's @mediaPresentationDuration counts to. end is the first
-// position of the path's own grid starting at or past To (positionPast), so
+// position of the path's own grid starting at or past To (timing.PositionPast), so
 // the position holding an off-grid To is the programme's last (#1577). ticks
 // is To in the track's timescale, where the last position is trimmed: audio,
 // whose last frame runs over by its phase (TIME-4), and video when To is off
@@ -220,56 +235,64 @@ func viewOf(entry api.ProgrammeEntry, state string, playable bool) programmeView
 // To (TIME-3), and for a thumbnail track, whose sheets are cut by position
 // (serveSheet); an I-frame track is cut as video, its one sample shortened
 // (endAt). It holds whatever the window's floor (programmeSpan). ok is false
-// on a live path, and on a programme path naming no row or one not started,
-// whose segments keep the live answer: its documents are refused already.
+// on a live path, and on a programme path naming no row or one not started, or
+// whose log does not project at the view instant, whose segments keep the live
+// answer: its documents are refused already. holdUntil is endRefusedFrom's.
+//
+// The row and the path's grid come from one read of the log (#1627): events
+// when the caller has read it already (gridOf's), or this function's own read
+// when it is nil, so a programme path's request reads the log once.
 //
 // It holds media alone. dash.js 5.2.1 can end a stream one segment early
 // (#1532's 1532-debug.md): the last append reopens the MediaSource, and media
 // past the stated duration then has it seek back half a second and pause.
-func (o *Origin) programmeEnd(r *http.Request, ref api.TrackRef) (end int64, ticks uint64, ok bool) {
+func (o *Origin) programmeEnd(
+	r *http.Request, ref api.TrackRef, events []api.TimelineEvent,
+) (end int64, ticks uint64, holdUntil time.Time, ok bool) {
 	from := chi.URLParam(r, "from")
 	if from == "" {
-		return 0, 0, false
+		return 0, 0, time.Time{}, false
 	}
 	nowMS, err := monitor.ViewTime(r, o.clk)
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, time.Time{}, false
 	}
-	window, err := o.programmeSpan(ref.Channel, from, nowMS, false)
+	start, err := programmeStart(from)
+	if err != nil || o.windowFor(ref.Channel) <= 0 {
+		return 0, 0, time.Time{}, false
+	}
+	if events == nil {
+		if events, err = o.timeline.QueryChannel(ref.Channel, time.Time{}, time.Time{}); err != nil {
+			return 0, 0, time.Time{}, false
+		}
+	}
+	now := time.UnixMilli(nowMS).UTC()
+	window, err := programmeSpan(startedBy(events, now), start, time.Time{}, false)
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, time.Time{}, false
 	}
-	in, _, err := o.projectedInput(ref.Channel, protocolDASHTimeline, "", nowMS)
+	// The projection every document is rendered from (projectedInput's): a log
+	// that does not project at this instant keeps the live answer.
+	lock, err := api.TimingLockAt(events, now)
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, time.Time{}, false
 	}
-	grid, init, opened := configurationOf(in.Events, ref)
+	grid, init, opened := configurationOf(events, ref)
 	if !opened {
-		return 0, 0, false
+		return 0, 0, time.Time{}, false
 	}
-	end = positionPast(grid, window.To)
+	end = timing.PositionPast(grid, window.To)
+	holdUntil = endRefusedFrom(r, lock.Grid, window.To, now)
 	timescale := grid.Timescale
 	switch _, derived := iframe.ParentOf(ref.Track); {
 	case derived == iframe.KindThumbnail:
-		return end, 0, true
+		return end, 0, holdUntil, true
 	case paramsets.KindOf(init.ParamSets) == paramsets.KindAudio:
 		timescale = timing.AudioTimescale
 	case timing.InstantOfSegment(grid, end).Equal(window.To):
-		return end, 0, true
+		return end, 0, holdUntil, true
 	}
-	return end, uint64(timing.TicksIn(window.To.Sub(grid.AvailabilityStart), timescale)), true
-}
-
-// positionPast is the first position of grid that starts at or past to: a
-// programme's positions are the ones below it, so one whose To is off the grid
-// ends on the position holding To, served trimmed at To (decision, user,
-// 2026-11-02, #1577).
-func positionPast(grid api.GridConfig, to time.Time) int64 {
-	end := timing.SegmentAt(grid, to)
-	if timing.InstantOfSegment(grid, end).Before(to) {
-		end++
-	}
-	return end
+	return end, uint64(timing.TicksIn(window.To.Sub(grid.AvailabilityStart), timescale)), holdUntil, true
 }
 
 // endAt is an fMP4 segment cut at end, in its track's ticks: everything from

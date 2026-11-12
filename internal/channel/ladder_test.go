@@ -150,6 +150,7 @@ func durationAtTimescale(ticks, timescale int64) time.Duration {
 // wrong value — a client asked to choose the lowest bitrate fetches the highest.
 // Nothing in the stream states it, so the declaration is the only path.
 func TestEachRenditionCarriesTheBandwidthItWasDeclaredWith(t *testing.T) {
+	t.Parallel()
 	run := runLadder(t, ladderFixture(readFixture(t)), ladderTracks())
 
 	declared := map[api.TrackID]int{}
@@ -219,6 +220,7 @@ func TestEachRenditionCarriesTheBandwidthItWasDeclaredWith(t *testing.T) {
 // wiring that dropped the measurement anywhere between the segment writer and
 // the renderer would still satisfy everything above it.
 func TestBothProtocolsStateTheSameBitrateForEveryRendition(t *testing.T) {
+	t.Parallel()
 	run := runLadder(t, ladderFixture(readFixture(t)), ladderTracks())
 
 	declared := map[api.TrackID]int{}
@@ -316,6 +318,7 @@ func attributeAfter(t *testing.T, body, prefix string) int {
 // The grid does not bend to the GOP (TIME-1), so one of the two numbers has to move
 // and both of them are in the reason.
 func TestAMisalignedGOPFailsTheChannelNamingBothNumbers(t *testing.T) {
+	t.Parallel()
 	options := sinkOptions(store.NewMemory(store.Options{}), newTimeline(t), sinkEpoch)
 	options.Tracks = ladderTracks()
 	options.SegmentDuration = 3 * time.Second
@@ -353,6 +356,7 @@ func TestAMisalignedGOPFailsTheChannelNamingBothNumbers(t *testing.T) {
 //
 // Fixture claim: renditions-disagree-on-cadence.
 func TestOneRenditionWithItsOwnCadenceFailsTheChannel(t *testing.T) {
+	t.Parallel()
 	options := sinkOptions(store.NewMemory(store.Options{}), newTimeline(t), sinkEpoch)
 	options.Tracks = ladderTracks()
 
@@ -383,6 +387,7 @@ func TestOneRenditionWithItsOwnCadenceFailsTheChannel(t *testing.T) {
 //
 // Fixture claim: cadence-changes-mid-run.
 func TestAMidRunCadenceThatNoLongerDividesDFailsTheChannel(t *testing.T) {
+	t.Parallel()
 	options := sinkOptions(store.NewMemory(store.Options{}), newTimeline(t), sinkEpoch)
 	options.Tracks = ladderTracks()
 
@@ -406,6 +411,7 @@ func TestAMidRunCadenceThatNoLongerDividesDFailsTheChannel(t *testing.T) {
 // restarts at -g 25, a 1 s cadence whose IDRs still land on every 2 s boundary. A
 // changed cadence is not the defect; one d cannot use is.
 func TestAMidRunCadenceThatStillDividesDRuns(t *testing.T) {
+	t.Parallel()
 	options := sinkOptions(store.NewMemory(store.Options{}), newTimeline(t), sinkEpoch)
 	options.Tracks = ladderTracks()
 
@@ -461,6 +467,7 @@ func withCadenceChange(units []fixtureUnit, track api.TrackID, at, every int) []
 // source aligns the legs' IDRs by construction — so it takes two independent
 // encoders, or one leg restarted, to produce.
 func TestARenditionWhoseIDRsMissTheGridFailsTheChannel(t *testing.T) {
+	t.Parallel()
 	options := sinkOptions(store.NewMemory(store.Options{}), newTimeline(t), sinkEpoch)
 	options.Tracks = ladderTracks()
 
@@ -496,6 +503,7 @@ func TestARenditionWhoseIDRsMissTheGridFailsTheChannel(t *testing.T) {
 // rendition nobody knows about. The reason has to carry the address, because that is
 // the field that was mistyped.
 func TestStrictRejectsTheChannelNamingTheTrackWhoseInputNeverArrived(t *testing.T) {
+	t.Parallel()
 	options := sinkOptions(store.NewMemory(store.Options{}), newTimeline(t), sinkEpoch)
 	options.Tracks = ladderTracks()
 	options.Tracks[2].input = "lo"
@@ -527,6 +535,7 @@ func TestStrictRejectsTheChannelNamingTheTrackWhoseInputNeverArrived(t *testing.
 // described, the missing track is flagged, and the state is DEGRADED in the metric
 // and in the log from the first row.
 func TestDegradedGoesOnAirWithoutTheTrackAndSaysSo(t *testing.T) {
+	t.Parallel()
 	segments, events := store.NewMemory(store.Options{}), newTimeline(t)
 	tracker := &recordingStates{}
 
@@ -591,6 +600,7 @@ func TestDegradedGoesOnAirWithoutTheTrackAndSaysSo(t *testing.T) {
 // any track reached and a track two segments behind it has missed a whole one while
 // its neighbours produced.
 func TestARenditionLostMidStreamDegradesAndRecovers(t *testing.T) {
+	t.Parallel()
 	tracker := &recordingStates{}
 
 	// The capture is six seconds, which is three segments at the default d, so the
@@ -652,6 +662,7 @@ func TestARenditionLostMidStreamDegradesAndRecovers(t *testing.T) {
 // channel, which is exactly what the old comment warned a time-based rule would
 // do. So this stays, as the guard on that.
 func TestASilentLadderIsJudgedOnTheChannelsOwnClock(t *testing.T) {
+	t.Parallel()
 	tracker := &recordingStates{}
 
 	// The whole ladder stops at four seconds.

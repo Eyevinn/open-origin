@@ -131,6 +131,7 @@ func eachShape(feeds []timingshapes.Feed, judge func(timingshapes.Feed)) {
 // TestEveryInvariantHoldsAfterEveryUnitOfEachNamedShape is criterion 1 over
 // the named shapes, on the oracle's stage.
 func TestEveryInvariantHoldsAfterEveryUnitOfEachNamedShape(t *testing.T) {
+	t.Parallel()
 	tallies := newTallies()
 	eachShape(timingshapes.Named(), func(f timingshapes.Feed) {
 		judgeInvariants(tallies, f, oracleOptions(t, f), mediaUnits(f.Units()), "")
@@ -142,6 +143,7 @@ func TestEveryInvariantHoldsAfterEveryUnitOfEachNamedShape(t *testing.T) {
 // the oracle's draw: its budget of shapes from every family, from the logged
 // seed.
 func TestEveryInvariantHoldsAfterEveryUnitOfTheOraclesDraw(t *testing.T) {
+	t.Parallel()
 	shapes, seed := oracleBudget(t)
 	t.Logf("ORACLE_SEED=%d ORACLE_SHAPES=%d", seed, shapes)
 	r := rand.New(rand.NewSource(seed))
@@ -163,6 +165,7 @@ func TestEveryInvariantHoldsAfterEveryUnitOfTheOraclesDraw(t *testing.T) {
 // d·N, as those doors refuse a fragment off it. Its expected reds are listed
 // under the invariant's ID and " inherited".
 func TestEveryInvariantHoldsOnAnInheritedTimeline(t *testing.T) {
+	t.Parallel()
 	tallies := newTallies()
 	var admitted []timingshapes.Feed
 	for _, f := range timingshapes.Named() {
@@ -224,6 +227,7 @@ func inheritedUnits(f timingshapes.Feed) []api.MediaUnit {
 // check judges the stopped stage once, at abandon, and counts what violated
 // says there (gap 5): a stop's red is not left to the runner alone.
 func TestConservationHoldsWhenTheStageIsAbandonedMidShape(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	abandoned := map[string]int{}
 	eachShape(timingshapes.Named(), func(f timingshapes.Feed) {
@@ -283,6 +287,7 @@ func TestConservationHoldsWhenTheStageIsAbandonedMidShape(t *testing.T) {
 // follows it; and a stream's end is judged by the abandon flush ends in, not
 // a second time by flush.
 func TestAStopIsJudgedOnceOnTheStateItStopsIn(t *testing.T) {
+	t.Parallel()
 	f := timingshapes.Named()[0]
 	o, units := oracleOptions(t, f), mediaUnits(f.Units())
 	o.TimingInvariants = true
@@ -334,6 +339,7 @@ func TestAStopIsJudgedOnceOnTheStateItStopsIn(t *testing.T) {
 // the pacer holds anything. lastPlaced names a unit the pacer still holds or one that
 // went out, so B1 and every other invariant hold.
 func TestAStopThatCatchesThePacerBreaksNoInvariant(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	judged := 0
 	eachShape(timingshapes.Named(), func(f timingshapes.Feed) {
@@ -389,6 +395,7 @@ const pacedStops = 40
 // abandon counts what it held (#658). The other such unit, one a stop finds
 // while the pacer drains, is TestConservationHoldsWhenTheStageIsAbandonedMidShape's.
 func TestAUnitTheStageFaultsOnIsCounted(t *testing.T) {
+	t.Parallel()
 	o := oracleOptions(t, timingshapes.Named()[0])
 	o.MaxHeld = 4
 	s, err := newStage(o)
@@ -474,6 +481,7 @@ const releasesPerField = 3
 // violated and watched each answer the same twice and leave every field of the
 // stage, and of the watch they are given, as they found it.
 func TestViolatedWritesNothingAndReadsOnlyTheStage(t *testing.T) {
+	t.Parallel()
 	checked := 0
 	for _, f := range timingshapes.Named() {
 		s, err := newStage(oracleOptions(t, f))
@@ -515,6 +523,7 @@ func TestViolatedWritesNothingAndReadsOnlyTheStage(t *testing.T) {
 // the channel anchoring on the sibling breaks no invariant. The sibling's
 // frames alternate with audio until a reference IDR would be held there.
 func TestAReferenceIDRHeldWhereTheCountEndsCameAfterTheWait(t *testing.T) {
+	t.Parallel()
 	f := timingshapes.Named()[0]
 	for _, g := range timingshapes.Named() {
 		if len(g.Legs) > 1 && g.Audio {

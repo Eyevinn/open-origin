@@ -129,6 +129,7 @@ func (c *countingRefusals) UnitsUnanchorable(track api.TrackID, seg int64) {
 // are one boundary, the reconfiguration, and no re-anchor is counted for it
 // (TestARestartWithNewSettingsIsOneBoundaryAndNotTwo).
 func TestARefusedLegIsPackagedUnderItsRestartedEncodesInit(t *testing.T) {
+	t.Parallel()
 	const (
 		restartAt    = 100
 		siblingsGone = 160

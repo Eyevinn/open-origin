@@ -31,6 +31,7 @@ import (
 // The outlier is now dropped from the held run, counted once, before classify
 // reads it, and the run re-anchors as the control does.
 func TestALoneOutlierInARestartsDebounceWindowLeavesItsReanchor(t *testing.T) {
+	t.Parallel()
 	for _, video := range []bool{true, false} {
 		f := restartFixture{before: 20 * time.Second, gap: 10 * time.Second, after: 20 * time.Second, videoReturns: video}
 		options := twoTracks()
@@ -90,6 +91,7 @@ func TestALoneOutlierInARestartsDebounceWindowLeavesItsReanchor(t *testing.T) {
 // video frames after the control's as the run had held by then, the outlier
 // included (4).
 func TestALoneVideoOutlierInARestartsDebounceWindowOpensFramesLater(t *testing.T) {
+	t.Parallel()
 	const nth = 3
 	f := restartFixture{before: 20 * time.Second, gap: 10 * time.Second, after: 20 * time.Second, videoReturns: true}
 	options := twoTracks()

@@ -156,6 +156,48 @@ func TestABrokenOutputIdentityIsWarnedAndCountedOnce(t *testing.T) {
 	}
 }
 
+// TestTheTFDTChainIsHeldInsideOneAnchor pins the chain's anchor clause (#1473,
+// probe B1 of the milestone #4 close-out audit): TIME-3 chains a position's tfdt
+// to the previous one's end inside one Interval, so a position opening on a new
+// Interval's anchor starts a chain of its own. The one-tick break above, with
+// every v720 position after the broken one moved onto a new anchor that maps
+// each unit to the same grid time, is counted nowhere.
+func TestTheTFDTChainIsHeldInsideOneAnchor(t *testing.T) {
+	placed := placeOnTheGrid(t, readUnitFixture(t, healthyFixture))
+	at, first, moved := -1, int64(-1), false
+	for i, gu := range placed {
+		if gu.Unit.TrackID != "v720" {
+			continue
+		}
+		if first < 0 {
+			first = gu.Segment
+		}
+		if gu.Segment == first+1 && !gu.Unit.RandomAccess && at < 0 {
+			at = i
+		}
+		if gu.Segment < first+2 {
+			continue
+		}
+		if !moved && !gu.Unit.RandomAccess {
+			t.Fatal("the healthy capture's third video position opens on no keyframe, so no Interval can open there")
+		}
+		old := gu.Anchor
+		anchor := timing.Anchor{PTS: old.PTS + old.Timescale, Timescale: old.Timescale, At: old.At.Add(time.Second)}
+		if anchor.GridTime(gu.Grid, gu.Unit.DTS, timing.VideoTimescale) != old.GridTime(gu.Grid, gu.Unit.DTS, timing.VideoTimescale) {
+			t.Fatal("the new anchor moves a unit's decode time")
+		}
+		placed[i].Anchor, placed[i].Boundary = anchor, gu.Boundary || !moved
+		moved = true
+	}
+	if at < 0 || !moved {
+		t.Fatal("the healthy capture has no second and third video position")
+	}
+	report, logged := identityRun(t, placed, PolicyShort, at, func(f *fragmenter) { f.tfdt++ })
+	if len(report.violations) > 0 || strings.Contains(logged, "packager: a position's") {
+		t.Errorf("a break across a new anchor counted %v, want nothing\n%s", report.violations, logged)
+	}
+}
+
 // TestAOneSamplePositionStartsTheChain is N9 on #1420 (#1259 decision 4): a
 // track's first position holding one sample, which the deadline backstop
 // completes before any step measures a frame, has no frame to hold its own
@@ -208,20 +250,79 @@ func TestAOneSamplePositionStartsTheChain(t *testing.T) {
 	}
 }
 
-// TestALaddersBoundariesOnOneAnchorKeepTheAnchorsBeforeIt: every track's first
-// unit on a new anchor carries its Boundary, so a five-track ladder hands the
-// packager five on one anchor. Noted once each, they evicted the four anchors
-// before it, and a position still open across the re-anchors read its own
-// Interval's anchor as a track's re-map.
-func TestALaddersBoundariesOnOneAnchorKeepTheAnchorsBeforeIt(t *testing.T) {
-	var intervals intervalAnchors
-	earlier := timing.Anchor{PTS: 1}
-	intervals.note(earlier)
-	for range 5 {
-		intervals.note(timing.Anchor{PTS: 2})
+// TestFiveIntervalsOpeningInsideOnePositionAreReadAsItsSeam is #1632's
+// criterion 2: five Intervals open while v720's second position is open, each
+// on the a-main unit that carries its Boundary, and the rest of the position
+// comes on the first of them with none, as a unit the closed Interval carries
+// does. Each anchor maps every unit to the grid time it had. Marked on an
+// Interval's anchor, the position holds a re-anchor's seam, so its media two
+// frames past the EXTINF is counted nowhere; marked a track's own re-map, it is
+// held to the EXTINF and counted once. A memory of the last four anchors had
+// lost the first by the fifth and counted the seam.
+func TestFiveIntervalsOpeningInsideOnePositionAreReadAsItsSeam(t *testing.T) {
+	healthy := placeOnTheGrid(t, readUnitFixture(t, healthyFixture))
+	base := healthy[0].Anchor
+	// v720's second position's opener, and its first unit after five a-main
+	// units have followed that opener.
+	opener, inside, first, audio := -1, -1, int64(-1), 0
+	for i, gu := range healthy {
+		switch {
+		case gu.Anchor != base || gu.OnInterval:
+			t.Fatalf("unit %d is not on the capture's first anchor, which no break set", i)
+		case gu.Unit.TrackID != "v720":
+			if opener >= 0 {
+				audio++
+			}
+		case first < 0:
+			first = gu.Segment
+		case gu.Segment == first+1 && opener < 0:
+			opener = i
+		case gu.Segment == first+1 && audio >= 5 && inside < 0:
+			inside = i
+		}
 	}
-	if !intervals.opened(earlier) {
-		t.Error("the ladder's boundaries on one anchor evicted the Interval anchor before it")
+	if inside < 0 {
+		t.Fatal("the healthy capture's second video position holds no unit five audio units past its opener")
+	}
+	anchor := func(k int64) timing.Anchor {
+		return timing.Anchor{PTS: base.PTS + k*base.Timescale, Timescale: base.Timescale, At: base.At.Add(time.Duration(k) * time.Second)}
+	}
+	for _, c := range []struct {
+		name       string
+		onInterval bool
+		want       []string
+	}{
+		{"an Interval's anchor", true, nil},
+		{"a track's own re-map", false, []string{"v720/" + IdentityEXTINFSum}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			placed := slices.Clone(healthy)
+			opened := int64(0)
+			for i := opener + 1; i < len(placed); i++ {
+				gu := &placed[i]
+				timescale := int64(timing.AudioTimescale)
+				if gu.Unit.TrackID == "v720" {
+					timescale = timing.VideoTimescale
+					if i < inside {
+						continue
+					}
+					gu.Anchor, gu.OnInterval = anchor(1), c.onInterval
+				} else {
+					gu.Boundary = opened < 5
+					opened = min(opened+1, 5)
+					gu.Anchor, gu.OnInterval = anchor(opened), true
+				}
+				if gu.Anchor.GridTime(gu.Grid, gu.Unit.PTS, timescale) != base.GridTime(gu.Grid, gu.Unit.PTS, timescale) {
+					t.Fatalf("unit %d's new anchor moves it on the grid", i)
+				}
+			}
+			report, logged := identityRun(t, placed, PolicyShort, inside, func(f *fragmenter) {
+				f.tfdt += uint64(2 * f.frameDuration)
+			})
+			if !slices.Equal(report.violations, c.want) {
+				t.Errorf("counted %v, want %v\n%s", report.violations, c.want, logged)
+			}
+		})
 	}
 }
 

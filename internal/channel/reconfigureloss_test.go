@@ -166,6 +166,7 @@ func startReconfiguringChannel(t *testing.T, maxDuration time.Duration) *starved
 // channel that never gets there is a channel whose whole-outage alarm is
 // unreachable, which is what the live run measured as thirty seconds of silence.
 func TestAChannelThatLosesItsInputWhileReconfiguringStillFills(t *testing.T) {
+	t.Parallel()
 	const maxFiller = 10 * time.Second
 
 	run := startReconfiguringChannel(t, maxFiller)
@@ -268,6 +269,7 @@ func TestAChannelThatLosesItsInputWhileReconfiguringStillFills(t *testing.T) {
 // One outage arms one alarm, so the count is the assertion and not merely the
 // value.
 func TestAnOutageAFormatChangeInterruptsIsStillOneOutage(t *testing.T) {
+	t.Parallel()
 	const maxFiller = 6 * time.Second
 
 	run := startReconfiguringChannel(t, maxFiller)
@@ -369,6 +371,7 @@ func TestAnOutageAFormatChangeInterruptsIsStillOneOutage(t *testing.T) {
 // switched to slate over its own format change would be GEN-7 firing on a
 // boundary instead of on an outage.
 func TestAPushedHandoverIsDegradedForAPollAndNoLonger(t *testing.T) {
+	t.Parallel()
 	run := startReconfiguringChannel(t, 10*time.Second)
 
 	// The same in-cell reconfiguration, but the feed is paced across it the way a
@@ -545,6 +548,7 @@ func intervalAnchors(t *testing.T, run *starvedRun) []time.Time {
 // Both are read after Drain has returned rather than between the polls, because
 // the reporter is written on the sink's goroutine (see recordingStates.clk).
 func TestAConfigurationOpeningBetweenPollsIsNotCalledSilentEarly(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name     string
 		polls    int

@@ -19,6 +19,7 @@ import (
 // not a setting. The stage honours whatever the policy says, and every other
 // channel test builds its own policy, so only this row reads the derived one.
 func TestTheChannelJudgesOneFrame(t *testing.T) {
+	t.Parallel()
 	for _, cfg := range []config.ChannelConfig{
 		{},
 		{SegmentDuration: config.Duration(6 * time.Second), Carriage: config.CarriageInband},
@@ -37,6 +38,7 @@ func TestTheChannelJudgesOneFrame(t *testing.T) {
 // v-alpha; only input a first, its tracks in the order written, gives v-zeta.
 // In every lane the orders agree, so a pick by any of them passed (#1478).
 func TestTheReferenceVideoIsTheFirstVideoDeclaredInInputNameOrder(t *testing.T) {
+	t.Parallel()
 	cfg := config.ChannelConfig{Inputs: map[string]config.Input{
 		"b": {Tracks: []config.Track{{Name: "v-0", Kind: "video"}}},
 		"a": {Tracks: []config.Track{
@@ -65,6 +67,7 @@ func TestTheReferenceVideoIsTheFirstVideoDeclaredInInputNameOrder(t *testing.T) 
 // the channel runs the whole feed and publishes every position the on-rate feed
 // does.
 func TestASteadyOffNominalRateStaysOnAir(t *testing.T) {
+	t.Parallel()
 	const ppm = 570
 	drain := func(t *testing.T, units []fixtureUnit) []int64 {
 		t.Helper()

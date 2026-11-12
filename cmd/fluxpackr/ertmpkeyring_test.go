@@ -53,6 +53,7 @@ func TestAnERTMPPublishReadsNoStreamKeyReference(t *testing.T) {
 	t.Setenv("FLUXPACKR_TEST_RTMP_OTHER_TENANT_KEY", "the-other-tenants-key")
 	for _, arrival := range generationArrivals {
 		t.Run(arrival, func(t *testing.T) {
+			t.Parallel()
 			app := fmt.Sprintf("reads%d", time.Now().UnixNano())
 			keyFile := writeStreamKeyFile(t, "the-stream-key")
 			document := ertmpReapplyDocument(t, map[string]string{
@@ -114,6 +115,7 @@ func TestAnERTMPPublishReadsNoStreamKeyReference(t *testing.T) {
 func TestAnERTMPStreamKeyRewrittenBehindItsReferenceIsTheNextGenerations(t *testing.T) {
 	for _, arrival := range generationArrivals {
 		t.Run(arrival, func(t *testing.T) {
+			t.Parallel()
 			app := fmt.Sprintf("rotated%d", time.Now().UnixNano())
 			keyFile := writeStreamKeyFile(t, "the-first-stream-key")
 			node := newReapplyNode(t, reapplyRig{

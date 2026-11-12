@@ -17,6 +17,7 @@ import (
 // waiting, retrying, or rebuilding the pipeline changes that, because both numbers
 // are stable: one is configured and the other is what the encoder is doing.
 func TestAStableGOPThatDoesNotDivideDNeverYieldsACleanSegment(t *testing.T) {
+	t.Parallel()
 	grid := mustGrid(t, 25, 1)
 
 	err := GOPDividesSegment(grid, TicksIn(1920*time.Millisecond, VideoTimescale))
@@ -34,6 +35,7 @@ func TestAStableGOPThatDoesNotDivideDNeverYieldsACleanSegment(t *testing.T) {
 // and an IDR on every second boundary meets it just as well — a segment needs a
 // random-access point at its start, not at every point in it.
 func TestTheGOPsThatDoDivideDAreAccepted(t *testing.T) {
+	t.Parallel()
 	grid := mustGrid(t, 25, 1)
 
 	for _, gop := range []time.Duration{
@@ -56,6 +58,7 @@ func TestTheGOPsThatDoDivideDAreAccepted(t *testing.T) {
 // TestAnUnmeasuredGOPIsNotAVerdict: zero means the cadence was never established,
 // and a channel must never be failed on a number nobody measured.
 func TestAnUnmeasuredGOPIsNotAVerdict(t *testing.T) {
+	t.Parallel()
 	grid := mustGrid(t, 25, 1)
 
 	err := GOPDividesSegment(grid, 0)
@@ -73,6 +76,7 @@ func TestAnUnmeasuredGOPIsNotAVerdict(t *testing.T) {
 // continue where the old one stopped, so the wall-clock instant that number names
 // has to be identical on every track — at the first segment and a decade later.
 func TestTheSameSegmentNumberIsTheSameInstantInEveryVariant(t *testing.T) {
+	t.Parallel()
 	grid := mustGrid(t, 25, 1)
 
 	tracks := map[api.TrackID]int64{
@@ -115,6 +119,7 @@ func TestTheSameSegmentNumberIsTheSameInstantInEveryVariant(t *testing.T) {
 // The message has to carry the track as well as the arithmetic, because the track
 // is what the operator can change.
 func TestATrackWhoseTimescaleCannotCarryTheGridIsNamedWithBothNumbers(t *testing.T) {
+	t.Parallel()
 	grid, err := NewGrid(api.GridConfig{
 		// 2.002 s: the segment duration that makes 30000/1001 fps a whole number
 		// of frames per segment.
@@ -160,6 +165,7 @@ func TestATrackWhoseTimescaleCannotCarryTheGridIsNamedWithBothNumbers(t *testing
 // segment boundary can actually land on is a real random-access point, not a
 // configured intention.
 func TestTheStageMeasuresTheEncodersIDRCadence(t *testing.T) {
+	t.Parallel()
 	// Four seconds of 25 fps with an IDR every 50 frames, which is the baseline
 	// capture's -g 50 and the cadence examples/single-track.cue is written for.
 	var units []api.MediaUnit
@@ -193,6 +199,7 @@ func TestTheStageMeasuresTheEncodersIDRCadence(t *testing.T) {
 // alignment check stays quiet — which is the safe direction, because failing a
 // channel on a cadence that was never established is worse than not checking.
 func TestAnIrregularIDRIsNotACadence(t *testing.T) {
+	t.Parallel()
 	// IDRs at frames 0, 50, 63, 100: a steady 2 s cadence with one stray in it.
 	stray := map[int]bool{0: true, 50: true, 63: true, 100: true}
 
@@ -216,6 +223,7 @@ func TestAnIrregularIDRIsNotACadence(t *testing.T) {
 // every second, and a segment boundary may land on any of them — so one second is
 // the correct answer and two would be the wrong one.
 func TestARegularMidGOPIDRIsTheRealCadence(t *testing.T) {
+	t.Parallel()
 	var units []api.MediaUnit
 	for frame := range 101 {
 		units = append(units, videoUnit(frame, frame%25 == 0))
@@ -234,6 +242,7 @@ func TestARegularMidGOPIDRIsTheRealCadence(t *testing.T) {
 // interval with a transport break inside it says nothing about the encoder, so
 // the measurement restarts at the IDR that follows the break.
 func TestAnIDRIntervalTornByALossIsNotACadence(t *testing.T) {
+	t.Parallel()
 	// A 2 s cadence with two outages of 100 frames each, each swallowing one
 	// IDR: frames 0 and 50 arrive, 51–149 do not, 150 arrives flagged by the
 	// demux, 151–249 do not, 250 arrives flagged, then 251–400 cleanly. The
@@ -271,6 +280,7 @@ func TestAnIDRIntervalTornByALossIsNotACadence(t *testing.T) {
 // on #1257): the jittered 2 s GOP locks as 50 frames, and a GOP that truly does
 // not divide d, 48 frames, still locks as 1.92 s and is still refused.
 func TestAMillisecondJitteredCadenceLocksInWholeFrames(t *testing.T) {
+	t.Parallel()
 	const ms = MPEG2TSTimescale / 1000
 	for _, tc := range []struct {
 		name    string
@@ -324,6 +334,7 @@ func TestAMillisecondJitteredCadenceLocksInWholeFrames(t *testing.T) {
 // 0.834 s, which the held units carried and PKG-6 refused against d = 5.005 s.
 // The grid resets them, and the cadence is counted in its frames: 25 × 1001/30 ms.
 func TestAMillisecondClockLocksNoCadenceBeforeTheGrid(t *testing.T) {
+	t.Parallel()
 	const gop = 25
 	units := quantisedVideoUnits(1500)
 	for i := range units {
@@ -362,6 +373,7 @@ func TestAMillisecondClockLocksNoCadenceBeforeTheGrid(t *testing.T) {
 // 1001 ms). Thrown away, a GOP of 30 frames had none for its first 90 units,
 // and misplaced, blind while there is no cadence, missed a step there.
 func TestAMillisecondClockCadenceIsCountedFromTheFirstFrame(t *testing.T) {
+	t.Parallel()
 	for _, gop := range []int{25, 30} {
 		units := quantisedVideoUnits(600)
 		for i := range units {
@@ -419,6 +431,7 @@ var segmentDurationTable = []time.Duration{
 // stopped firing for one rate would still pass an assertion written about the
 // rate that found it.
 func TestWhichRateAndSegmentDurationPairsHoldWholeFrames(t *testing.T) {
+	t.Parallel()
 	var out strings.Builder
 	out.WriteString("# Which (frameRate, segmentDuration) pairs hold a whole number of frames, and\n")
 	out.WriteString("# therefore which channels can be filled at all (GEN-7) and can have an IDR\n")
@@ -485,6 +498,7 @@ func TestWhichRateAndSegmentDurationPairsHoldWholeFrames(t *testing.T) {
 // refusal — so this stays the reason the refusal exists rather than becoming a
 // second opinion about it.
 func TestAGridThatHoldsNoWholeFrameCanHoldNoGOPCadenceEither(t *testing.T) {
+	t.Parallel()
 	rate := api.Rational{Num: 30000, Den: 1001}
 	grid := unbuildableGridWith(t, 2*VideoTimescale, rate)
 	if err := SegmentHoldsWholeFrames(grid.Config()); err == nil {

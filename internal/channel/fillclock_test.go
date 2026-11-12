@@ -37,6 +37,7 @@ func (r *recordingSlate) Generate(target api.SlateTarget, span api.SlateSpan) ([
 // byte. Counted from each track's own fill start instead, the video tracks'
 // clocks run a position behind the regenerated ones and the bytes differ.
 func TestEveryTrackCountsTheOverlayFromTheSpansStart(t *testing.T) {
+	t.Parallel()
 	units := ladderFixture(readFixture(t))
 	caught := fixtureSpan(units)
 	var audioFirst []fixtureUnit

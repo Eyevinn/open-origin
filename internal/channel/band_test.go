@@ -37,6 +37,7 @@ import (
 // A rendition off the grid from its first segment is not judged by the band: the
 // sink's PKG-6 check stops the channel on it (decision 1).
 func TestALegOutsideTheBandStaysOffTheAirNotTheChannel(t *testing.T) {
+	t.Parallel()
 	const fixtureClock = 90 // ticks per millisecond
 	for _, tc := range []struct {
 		name      string

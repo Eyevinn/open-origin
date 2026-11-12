@@ -26,6 +26,7 @@ import (
 // the nil would turn every method the wrapper does not define into a call on a
 // nil embedded interface — a panic where the contract promises silence.
 func TestAnnouncingRefusalsWithoutAHealthStoreDoesNotPanic(t *testing.T) {
+	t.Parallel()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	report := announceRefusals(nil, log, api.ChannelID("c1"), timing.NewScriptedClock(time.Time{}))
@@ -46,6 +47,7 @@ func TestAnnouncingRefusalsWithoutAHealthStoreDoesNotPanic(t *testing.T) {
 // operator who configured nothing gets has to remain the clock, which is what
 // the schema defaults the field to.
 func TestTheOverlayKnobReachesTheGenerator(t *testing.T) {
+	t.Parallel()
 	appearance := func(overlay bool) config.FillerAppearance {
 		return config.FillerAppearance{Pattern: "bars", Color: "#000000", Overlay: overlay}
 	}
@@ -70,6 +72,7 @@ func TestTheOverlayKnobReachesTheGenerator(t *testing.T) {
 // reconfigures the appearance has to get the picture they now ask for, on the
 // live span and on the read of a past one alike.
 func TestAChannelKeepsOneGeneratorUntilItsAppearanceChanges(t *testing.T) {
+	t.Parallel()
 	bars := config.ChannelConfig{}
 	bars.Filler.Appearance = config.FillerAppearance{Pattern: "bars", Overlay: true}
 	blue := bars
@@ -93,6 +96,7 @@ func TestAChannelKeepsOneGeneratorUntilItsAppearanceChanges(t *testing.T) {
 // counted: each declared track, and the I-frame track derived from each video
 // one, 2V+A. A ladder that grows or shrinks gets a generator sized for it.
 func TestAChannelsGeneratorIsSizedFromItsDeclaredTracks(t *testing.T) {
+	t.Parallel()
 	ladder := func(videos, audios int) config.ChannelConfig {
 		var tracks []config.Track
 		for i := range videos {
@@ -132,6 +136,7 @@ func TestAChannelsGeneratorIsSizedFromItsDeclaredTracks(t *testing.T) {
 // `splice` would go on air behaving correctly for a channel that asked for
 // nothing.
 func TestTheFillerBlocksGOPPolicyIsCarriedIntoTheSink(t *testing.T) {
+	t.Parallel()
 	for _, policy := range []string{"short", "pad", "splice"} {
 		if got := fillerThresholds(config.Filler{GOPPolicy: policy}).GOPPolicy; got != policy {
 			t.Errorf("a channel document asking for %q reaches the sink as %q", policy, got)
@@ -158,6 +163,7 @@ func TestTheFillerBlocksGOPPolicyIsCarriedIntoTheSink(t *testing.T) {
 // no longer accepts makes a correct document unloadable, and neither failure
 // names the drift. Both directions are read out here.
 func TestTheSchemaAndThePackagerSpellGOPPolicyTheSameWay(t *testing.T) {
+	t.Parallel()
 	const document = `
 listeners: cmafIngest: {host: "127.0.0.1", port: 9000}
 channels: news: {
@@ -198,6 +204,7 @@ channels: news: {
 // since its last line, and every line after the first says how many the
 // silence between covered.
 func TestARecurringRefusalIsAnnouncedAgainWithItsCount(t *testing.T) {
+	t.Parallel()
 	var lines bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&lines, nil))
 	clock := timing.NewScriptedClock(time.Date(2026, time.September, 7, 12, 0, 0, 0, time.UTC))
@@ -254,6 +261,7 @@ func (discardingReporter) SegmentRefused(api.TrackID, int64, error) {}
 // v720-thumbs, the second no image track at all, so no channel takes a decode
 // load it did not ask for.
 func TestOnlyTheChannelDeclaringThumbnailsDeclaresAnImageTrack(t *testing.T) {
+	t.Parallel()
 	channel := func(port int, thumbnails bool) string {
 		return fmt.Sprintf(`{
 	frameRate:       "25"

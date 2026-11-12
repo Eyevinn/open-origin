@@ -108,6 +108,7 @@ func periodElements(mpd string) map[string]string {
 }
 
 func TestAResumeIsMarkedExactlyWhenItsAnchorMovedTheMap(t *testing.T) {
+	t.Parallel()
 	documents := []string{"hls/v720.m3u8", "hls/a-main.m3u8", "dash/manifest.mpd"}
 	for _, policy := range []string{"", api.PeriodPerInterval} {
 		for _, arm := range resumeArms {

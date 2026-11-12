@@ -150,6 +150,7 @@ func runReconfigureChangingAt(t *testing.T, changeAt int) trunkRun {
 // DASH Period — which on this log is a second ConfigurationOpened row rather
 // than a moved one, since the log is append-only (HA-4).
 func TestAParamsetChangeMintsANewConfiguration(t *testing.T) {
+	t.Parallel()
 	run := runReconfigure(t)
 
 	if got := run.ConfigID(); got != 2 {
@@ -218,6 +219,7 @@ func TestAParamsetChangeMintsANewConfiguration(t *testing.T) {
 // handover does not move when the change does: under the old floor both runs
 // hand over at the same position, one past the channel's own start.
 func TestAReconfigurationHandsOverWhereItsOwnContentBegins(t *testing.T) {
+	t.Parallel()
 	for _, changeAt := range []int{2 * reconfGOP, 3 * reconfGOP} {
 		t.Run(fmt.Sprintf("frame-%d", changeAt), func(t *testing.T) {
 			run := runReconfigureChangingAt(t, changeAt)
@@ -268,6 +270,7 @@ func TestAReconfigurationHandsOverWhereItsOwnContentBegins(t *testing.T) {
 // the clean 48 kHz epoch returning. Hostile input must not turn that honest init
 // refusal into a stage failure or close the Configuration that is still valid.
 func TestAnUnpackageableFormatEpochDoesNotRestartOrReplaceTheConfiguration(t *testing.T) {
+	t.Parallel()
 	segments := store.NewMemory(store.Options{})
 	events := timeline.New()
 	t.Cleanup(func() { _ = events.Close() })
@@ -343,6 +346,7 @@ func TestAnUnpackageableFormatEpochDoesNotRestartOrReplaceTheConfiguration(t *te
 // sees, so each is counted on the sink edge — exactly that many, because the
 // fixture knows how many units of the track fall inside the quarantine.
 func TestEveryUnitAnUnpackageableEpochDropsIsCounted(t *testing.T) {
+	t.Parallel()
 	segments := store.NewMemory(store.Options{})
 	events := timeline.New()
 	t.Cleanup(func() { _ = events.Close() })
@@ -410,6 +414,7 @@ func TestEveryUnitAnUnpackageableEpochDropsIsCounted(t *testing.T) {
 // Configuration's Interval has to say so, and nothing on this boundary may
 // claim the channel went STOPPED — it never did.
 func TestTheOldConfigurationClosesAsAReconfigurationNotAStop(t *testing.T) {
+	t.Parallel()
 	run := runReconfigure(t)
 
 	var closedFirst *api.IntervalClosed
@@ -448,6 +453,7 @@ func TestTheOldConfigurationClosesAsAReconfigurationNotAStop(t *testing.T) {
 // of the old Configuration closes short and the new one opens cleanly — a
 // reconfiguration must not lose a track's production on either side of it.
 func TestBothTracksCompleteAcrossTheReconfigurationBoundary(t *testing.T) {
+	t.Parallel()
 	run := runReconfigure(t)
 
 	firstConfigSegments := storedSegmentsUnderConfig(t, run.segments, 1, "v720")

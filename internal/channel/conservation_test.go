@@ -193,6 +193,7 @@ func (c *conservationTags) balance(run *starvedRun) {
 }
 
 func TestEveryFedUnitIsPublishedOrCounted(t *testing.T) {
+	t.Parallel()
 	single := func(o *SinkOptions) { o.Tracks = declaredFixtureTracks() }
 
 	t.Run("plain ladder", func(t *testing.T) {

@@ -1,6 +1,8 @@
 package channel
 
 import (
+	"slices"
+
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -66,9 +68,34 @@ type pendingReconfigure struct {
 	// grid and anchor are the triggering unit's — the first evidence of the
 	// change, not whichever unit ends up completing the wait — because the
 	// boundary belongs where the change was first seen (ADR-0008), not where
-	// the last sibling happened to catch up.
+	// the last sibling happened to catch up. A track-set add is the one
+	// exception: see adds.
 	grid   timing.Grid
 	anchor timing.Anchor
+
+	// adds is a track-set add the video has no part in: a declared non-video
+	// track the Configuration opened without has stated its first epoch, with
+	// expected video to wait for. Its boundary goes at the expected video's
+	// next random-access point that opens a position, not at the triggering
+	// unit (ADR-0008's track-added amendment, #1878): put at the trigger, which
+	// can sit anywhere inside a position, it cut every video track's position
+	// short and opened the new Configuration mid-GOP, so video lost that
+	// position and the takeover was announced up to a whole position in the
+	// past. A random-access point inside a position, which a GOP shorter than d
+	// has, would cut it the same way. Until each expected video track reaches
+	// such a point it stays on the old Configuration (keepsOld), and the added
+	// track's units from before that point are dropped at the replay, below the
+	// handover, and counted.
+	adds bool
+
+	// atRAP says the first expected video random-access point has been seen
+	// and opened, grid and anchor re-seated on it; reached is which expected
+	// video tracks have reached theirs; last is the position each expected
+	// video track was last placed in, seeded from the sink's segmentOpened, so
+	// that a unit placed in a later one opens it. All are the add wait's alone.
+	atRAP   bool
+	reached map[api.TrackID]bool
+	last    map[api.TrackID]int64
 }
 
 func newPendingReconfigure(placed timing.GridUnit, expectedVideo []api.TrackID) *pendingReconfigure {
@@ -78,7 +105,52 @@ func newPendingReconfigure(placed timing.GridUnit, expectedVideo []api.TrackID) 
 		expectedVideo: expectedVideo,
 		grid:          placed.Grid,
 		anchor:        placed.Anchor,
+		reached:       map[api.TrackID]bool{},
+		last:          map[api.TrackID]int64{},
 	}
+}
+
+// keepsOld reports whether a unit seen during a track-set add's wait still
+// belongs to the Configuration the add has not yet left, and so goes to it
+// rather than being held. Always false outside an add: every other wait holds
+// every unit.
+//
+// An expected video track belongs to the old Configuration up to its own next
+// random-access point that opens a position, the first unit placed in a later
+// position than the track's last; that unit and every later one of the track
+// are held, and the first such unit seats the boundary. The added track is
+// always held.
+// Any other track the old Configuration carries belongs to it below the
+// boundary — below the trigger's next position while no random-access point
+// has been seen, which is where PKG-6 puts the latest one can come.
+func (p *pendingReconfigure) keepsOld(placed timing.GridUnit) bool {
+	if !p.adds {
+		return false
+	}
+	track := placed.Unit.TrackID
+	if _, added := p.sets[track]; added {
+		return false
+	}
+	if slices.Contains(p.expectedVideo, track) {
+		if p.reached[track] {
+			return false
+		}
+		last, seen := p.last[track]
+		p.last[track] = placed.Segment
+		if !placed.Unit.RandomAccess || seen && placed.Segment == last {
+			return true
+		}
+		p.reached[track] = true
+		if !p.atRAP {
+			p.atRAP = true
+			p.opened, p.grid, p.anchor = placed.Segment, placed.Grid, placed.Anchor
+		}
+		return false
+	}
+	if p.atRAP {
+		return placed.Segment < p.opened
+	}
+	return placed.Segment <= p.opened
 }
 
 // states reports whether this epoch is already recorded for the track — the
@@ -106,7 +178,23 @@ func (p *pendingReconfigure) hold(placed timing.GridUnit) {
 // expectedVideo could ever hold — commits on the unit that opened it, exactly
 // as before this file coalesced anything: there is no sibling leg to wait for,
 // so waiting would only add latency.
+//
+// A track-set add (adds) waits instead for every expected video track to
+// reach a random-access point that opens a position. Its bound is the ladder
+// wait's, one position later while no such point has been seen: PKG-6 makes
+// every video track's GOP divide d, so a producing video track has one where
+// the trigger's next position opens, and a unit placed past that position is
+// evidence none is coming. The add then commits where the trigger put it. Only
+// a held unit is that evidence, so an added track that falls silent on a video
+// track that never carries a random-access point waits until either speaks;
+// such a video already breaks PKG-6.
 func (p *pendingReconfigure) ready(placed timing.GridUnit, isVideo func(api.TrackID) bool) bool {
+	if p.adds {
+		if !p.atRAP {
+			return placed.Segment > p.opened+1
+		}
+		return placed.Segment > p.opened || allVideo(p.expectedVideo, p.reached)
+	}
 	touchesVideo := false
 	for track := range p.sets {
 		if isVideo(track) {
@@ -121,8 +209,13 @@ func (p *pendingReconfigure) ready(placed timing.GridUnit, isVideo func(api.Trac
 		// The bound: see pendingReconfigure.opened.
 		return true
 	}
-	for _, track := range p.expectedVideo {
-		if _, spoken := p.sets[track]; !spoken {
+	return allVideo(p.expectedVideo, p.sets)
+}
+
+// allVideo reports whether every expected video track is in seen.
+func allVideo[V any](expected []api.TrackID, seen map[api.TrackID]V) bool {
+	for _, track := range expected {
+		if _, ok := seen[track]; !ok {
 			return false
 		}
 	}

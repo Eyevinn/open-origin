@@ -62,6 +62,7 @@ var x265Pairs = []struct {
 // where it is reached and counted. The sample is an IDR slice and nothing else,
 // which is what every HEVC sample is by the time it reaches the sink.
 func TestAnHEVCEpochIsAbsorbedOnlyIfItCodesTheSameSlices(t *testing.T) {
+	t.Parallel()
 	idr := []byte{0x26, 0x01, 0xaf}
 	for _, tc := range x265Pairs {
 		t.Run(tc.name, func(t *testing.T) {
@@ -107,6 +108,7 @@ func TestAnHEVCEpochIsAbsorbedOnlyIfItCodesTheSameSlices(t *testing.T) {
 // TestAConfigurationIsNotResumedByAnEncoderThatCodesOtherSlices's reason: a
 // resume would store the encoder's init over the one it left, under the same key.
 func TestAnHEVCConfigurationIsResumedOnlyByAnEncoderThatCodesTheSameSlices(t *testing.T) {
+	t.Parallel()
 	grid := mustGrid(t)
 	for _, tc := range x265Pairs {
 		t.Run(tc.name, func(t *testing.T) {

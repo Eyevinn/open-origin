@@ -30,6 +30,7 @@ import (
 // control's IDR, as many frames after the control's as the run had held, the
 // lost one included.
 func TestAUnitLostEarlyInARestartLeavesItsReanchor(t *testing.T) {
+	t.Parallel()
 	cells := []struct {
 		track api.TrackID
 		video bool

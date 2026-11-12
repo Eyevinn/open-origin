@@ -24,6 +24,7 @@ import (
 // to the clock's drift within maxTrackAnchorAVSkew, the bound reanchorTrack
 // itself keeps a re-mapped track to, and at 0 ppm to that bound alone.
 func TestAPerTrackAnchorOnADriftingClockCarriesTheClocksDrift(t *testing.T) {
+	t.Parallel()
 	const restartAt, after = 3000 * time.Second, 60 * time.Second
 	for _, ppm := range []float64{0, +50, +500, -500} {
 		rate := 1 + ppm/1e6

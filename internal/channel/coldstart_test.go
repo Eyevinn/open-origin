@@ -121,6 +121,7 @@ func startDeclared(t *testing.T) *starvedRun {
 // "conformant" a unit test can hold, and the form the conformance oracles in
 // #11 then run against the same bytes.
 func TestADeclaringChannelIsOnAirWithinTenSecondsOfStart(t *testing.T) {
+	t.Parallel()
 	const deadline = 10 * time.Second
 
 	watch := &freshnessWatch{produced: map[api.TrackID][]time.Time{}}
@@ -238,6 +239,7 @@ func restartInstantAfter(run *starvedRun) time.Time {
 // it compares the grid, the track set and the records, and all three are pure
 // functions of the declaration.
 func TestTheDeclaredConfigurationIsTheSameOneAfterARestart(t *testing.T) {
+	t.Parallel()
 	segments, events := store.NewMemory(store.Options{}), newEvents(t)
 
 	first := startDeclaredOn(t, segments, events, func(*SinkOptions) {})
@@ -301,6 +303,7 @@ func TestTheDeclaredConfigurationIsTheSameOneAfterARestart(t *testing.T) {
 // this states is the one that holds the moment there is a database behind it.
 // Section 8.11 of docs/developer-guide.md states both halves.
 func TestARestartWithAnEditedDeclarationMintsANewConfiguration(t *testing.T) {
+	t.Parallel()
 	segments, events := store.NewMemory(store.Options{}), newEvents(t)
 
 	first := startDeclaredOn(t, segments, events, func(*SinkOptions) {})
@@ -357,6 +360,7 @@ func TestARestartWithAnEditedDeclarationMintsANewConfiguration(t *testing.T) {
 // from and therefore the only definition under which the criterion's own words
 // — the init segment is unchanged — can be true.
 func TestMediaMatchingTheDeclaredFormatIsAdoptedWithNoConfigurationChange(t *testing.T) {
+	t.Parallel()
 	run := startDeclared(t)
 	run.starve(fillTimeout + 2*sinkSegment)
 
@@ -396,6 +400,7 @@ func TestMediaMatchingTheDeclaredFormatIsAdoptedWithNoConfigurationChange(t *tes
 // ConfigID, a new init stored under it, and a configuration row on the timeline
 // — rather than real media written under an init that does not describe it.
 func TestMediaInAnotherFormatIsACleanConfigurationBoundary(t *testing.T) {
+	t.Parallel()
 	run := startDeclared(t)
 	run.starve(fillTimeout + 2*sinkSegment)
 
@@ -447,6 +452,7 @@ func TestMediaInAnotherFormatIsACleanConfigurationBoundary(t *testing.T) {
 // nobody has told what ladder it would be serving, and going on air with one
 // would be exactly what README's Quickstart refuses.
 func TestAChannelThatDeclaredNothingStillFailsByName(t *testing.T) {
+	t.Parallel()
 	run := startDeclaredOn(t, store.NewMemory(store.Options{}), newEvents(t), func(o *SinkOptions) {
 		o.FrameRate = api.Rational{}
 	})
@@ -488,6 +494,7 @@ func TestAChannelThatDeclaredNothingStillFailsByName(t *testing.T) {
 // read once at the end of the run cannot see a row that was advertised, was a
 // 404, and then had a later position written above it.
 func TestAColdStartedChannelServesEveryPositionItAdvertisedFromTheFirstRow(t *testing.T) {
+	t.Parallel()
 	offsets := []time.Duration{
 		0,
 		sinkSegment / 5,
@@ -577,6 +584,7 @@ func TestAColdStartedChannelServesEveryPositionItAdvertisedFromTheFirstRow(t *te
 // assertion narrow enough to name the boundary would pass over a fix that moved
 // the hole rather than closed it.
 func TestTheJoinToAnAdoptedEncoderServesEveryPositionItAdvertises(t *testing.T) {
+	t.Parallel()
 	run := startDeclaredOn(t, store.NewMemory(store.Options{}), newEvents(t), func(*SinkOptions) {})
 	origin := originOver(t, run)
 	run.starve(fillTimeout + 2*sinkSegment)
@@ -667,6 +675,7 @@ func TestTheJoinToAnAdoptedEncoderServesEveryPositionItAdvertises(t *testing.T) 
 //
 // Both are a second span for an outage that ended when this feed arrived.
 func TestAJoinWhoseAudioArrivesAfterItsVideoIsStillOneSpan(t *testing.T) {
+	t.Parallel()
 	for _, shape := range []struct {
 		name string
 		// start is where the process starts on the grid, which places the
@@ -736,6 +745,7 @@ func TestAJoinWhoseAudioArrivesAfterItsVideoIsStillOneSpan(t *testing.T) {
 // feed that really came back without its audio has that position, and every one
 // after it, filled.
 func TestAJoinThatBringsNoAudioIsFilledFromItsHandover(t *testing.T) {
+	t.Parallel()
 	run := startDeclared(t)
 	run.starve(fillTimeout + 2*sinkSegment)
 
@@ -781,6 +791,7 @@ func TestAJoinThatBringsNoAudioIsFilledFromItsHandover(t *testing.T) {
 // the cold start's Configuration opening with a tick still to come inside its
 // handover position; from a boundary, that tick falls past it.
 func TestAHandoverNothingIsArrivingOnIsFilledOnTheFirstTick(t *testing.T) {
+	t.Parallel()
 	run := startDeclaredAtOn(t, sinkEpoch.Add(1500*time.Millisecond), store.NewMemory(store.Options{}),
 		newEvents(t), func(*SinkOptions) {})
 	for range 20 {
@@ -988,6 +999,7 @@ func audioOnlyFeed(t *testing.T, at time.Time) []api.MediaUnit {
 // push rather than observe from then on and decideAbsent is never reached again.
 // This asserts the declaring channel reaches the same kind of verdict.
 func TestAColdStartedChannelFedNoVideoFailsByNameRatherThanStopping(t *testing.T) {
+	t.Parallel()
 	run := startDeclared(t)
 	run.starve(fillTimeout + 2*sinkSegment)
 

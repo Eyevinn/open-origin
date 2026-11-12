@@ -11,6 +11,7 @@ import (
 // watermark the playlist's top waits on (#662). internal/hls's phase sweep is
 // what shows each bound holds in a playlist.
 func TestTheMinimumWindowIsThreeTargetDurationsOfWholeSegmentsAndTheGrace(t *testing.T) {
+	t.Parallel()
 	for _, each := range []struct {
 		d, want time.Duration
 	}{
@@ -32,6 +33,7 @@ func TestTheMinimumWindowIsThreeTargetDurationsOfWholeSegmentsAndTheGrace(t *tes
 // SheetSpan·d, T = TargetDuration(S), plus DeadlineGraceSegments·d. internal/hls's
 // image phase sweep shows the bound holds in a playlist.
 func TestTheMinimumThumbnailWindowIsThreeTargetDurationsOfWholeSheetsAndTheGrace(t *testing.T) {
+	t.Parallel()
 	for _, each := range []struct {
 		d, want time.Duration
 	}{

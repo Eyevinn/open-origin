@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
-  attach, BADGES, block, bufferAhead, clock, dashSettings, documentURL, due, dueIn, GROUPS, lags, hashFor, hhmm, imageStream, MIN_BLOCK,
+  attach, BADGES, block, bufferAhead, clock, dashSettings, documentURL, due, dueIn, EVENTS_MAX, GROUPS, lags, hashFor, hhmm, imageStream, logEvent, MIN_BLOCK,
   mode, NOW_AT, nowBar, programme, RETRY_MS, route, rowButtons, scrollTo, scrub, sheets, stateNote, TICK_GAP, ticks, tileAt, timeline,
   TITLE_MIN,
 } from './viewer.mjs';
@@ -374,10 +374,33 @@ test('a list that has not caught up with its schedule\'s turn is asked about aga
 test('the retry holds only while the channel was writing up to the turn, and never in a hole', () => {
   const stopped = [{ ...guide[0] }, { ...guide[2], from: '2026-11-02T11:00:00Z', to: '2026-11-02T11:30:00Z' }];
   assert.equal(lags(turned, stopped), false, 'the last recorded row ends before the turn: not writing');
-  assert.equal(lags(turned, [guide[2]]), false, 'nothing recorded');
+  assert.equal(lags(turned, [guide[2]]), false, 'nothing recorded, and not LIVE');
   assert.equal(lags({ id: 'svt1', programme: { now: null } }, beforeRow), false, 'a hole in the schedule');
   assert.equal(lags({ id: 'svt1' }, beforeRow), false, 'no programme block');
   assert.equal(due([{ id: 'svt1', programme: {} }], { svt1: beforeRow }, at('2026-11-02T10:30:01Z')), 29 * MIN + 59000);
+});
+
+test('a LIVE channel with no airing row for the programme on now is asked about again, whatever is recorded (#1634)', () => {
+  const live = { ...turned, state: 'LIVE' };
+  const at1 = at('2026-11-02T10:30:01Z');
+  const stopped = [{ ...guide[0] }, { ...guide[2], from: '2026-11-02T11:00:00Z', to: '2026-11-02T11:30:00Z' }];
+  const nothing = [{ ...guide[2], from: '2026-11-02T11:00:00Z', to: '2026-11-02T11:30:00Z' }];
+  for (const [name, rows] of [['nothing recorded', nothing], ['recorded behind the turn', stopped], ['recorded up to the turn', beforeRow]]) {
+    assert.equal(lags(live, rows), true, name);
+    assert.equal(due([live], { svt1: rows }, at1), RETRY_MS, name);
+  }
+  assert.equal(lags(live, [guide[2]]), true, 'nothing recorded, one upcoming row');
+  const caught = [...beforeRow.slice(0, 2), { ...guide[2], state: 'airing' }];
+  assert.equal(lags(live, caught), false, 'it stops by itself when the airing row appears');
+  assert.equal(due([live], { svt1: caught }, at1), 29 * MIN + 59000, 'then dueIn');
+  const down = { ...turned, state: 'FILLER' };
+  assert.equal(lags(down, nothing), false, 'a channel that is not LIVE keeps the narrower rule');
+  assert.equal(lags(down, stopped), false);
+  assert.equal(lags({ ...turned, state: 'DEGRADED' }, nothing), false, 'a DEGRADED channel is not LIVE either');
+  assert.equal(lags(down, beforeRow), true, 'recorded up to the turn');
+  assert.equal(lags({ id: 'svt1', state: 'LIVE', programme: { now: null } }, nothing), false, 'a LIVE hole in the schedule');
+  assert.equal(lags({ id: 'svt1', state: 'LIVE' }, nothing), false, 'a LIVE channel with no programme block');
+  assert.equal(lags(live, undefined), false, 'a list not loaded');
 });
 
 test('dash.js catches up to the live edge on live only, as hack/player does', () => {
@@ -624,4 +647,40 @@ test('each engine says what instant its currentTime 0 stands for, once it has re
   s = stubs();
   s.video.getStartDate = () => new Date(at(from));
   assert.equal(attach('native', live, 'live', s.lib).origin(), at(from));
+});
+
+// A pane stub that counts what is done to its children: the DOM operations a log costs.
+function paneStub() {
+  const pane = { children: [], ops: 0, append(n) { pane.ops++; n.remove = () => { pane.ops++; pane.children.splice(pane.children.indexOf(n), 1); }; pane.children.push(n); },
+    get firstChild() { return pane.children[0]; } };
+  return pane;
+}
+
+test('the events log keeps the newest EVENTS_MAX, and a render adds one line, not a rebuild', () => {
+  assert.equal(EVENTS_MAX, 1000);
+  const list = [], pane = paneStub();
+  const shown = () => true, line = (e) => ({ n: e.n });
+  for (let n = 0; n < 10000; n++) logEvent(list, { n }, pane, shown, line);
+  assert.equal(list.length, EVENTS_MAX);
+  assert.equal(list[0].n, 9000);
+  assert.equal(list[EVENTS_MAX - 1].n, 9999);
+  assert.deepEqual(pane.children.map((c) => c.n), list.map((e) => e.n), 'the pane holds the stored list');
+  assert.equal(pane.ops, EVENTS_MAX + 2 * (10000 - EVENTS_MAX), 'one append, and past the cap one removal, per event');
+});
+
+test('a level filter hides lines, never the newest ones behind old ones', () => {
+  const list = [], pane = paneStub();
+  const shown = (e) => e.level !== 'info', line = (e) => ({ n: e.n });
+  logEvent(list, { n: 0, level: 'warn' }, pane, shown, line, 3);
+  for (let n = 1; n <= 5; n++) logEvent(list, { n, level: 'info' }, pane, shown, line, 3);
+  assert.deepEqual(list.map((e) => e.n), [3, 4, 5]);
+  assert.equal(pane.children.length, 0, 'the warn left the stored list, and its line left the pane');
+  logEvent(list, { n: 6, level: 'warn' }, pane, shown, line, 3);
+  assert.deepEqual(pane.children.map((c) => c.n), [6]);
+  logEvent(list, { n: 7, level: 'info' }, null, shown, line, 3);
+  assert.deepEqual(list.map((e) => e.n), [5, 6, 7], 'no pane (hidden, or closed): stored only');
+  assert.equal(pane.children.length, 1);
+  const stale = paneStub();
+  logEvent([{ n: 0, level: 'warn' }], { n: 1, level: 'info' }, stale, shown, line, 1);
+  assert.equal(stale.children.length, 0, 'a pane the toggle has not rebuilt yet may be empty: no throw');
 });

@@ -25,6 +25,7 @@ import (
 // threshold sized for one segment per delivery is 5 s, below the 6 s gap, so a
 // poll in every gap called the channel's tracks silent.
 func TestASegmentGranularInputIsNotCalledSilentBetweenDeliveriesOfSeveralSegments(t *testing.T) {
+	t.Parallel()
 	const k = 3
 	run := startLadderWith(t, func(o *SinkOptions) {
 		o.SegmentGranular = true
@@ -49,6 +50,7 @@ func TestASegmentGranularInputIsNotCalledSilentBetweenDeliveriesOfSeveralSegment
 // that k = 1, the CMAF-Ingest door and every input that is not segment-granular
 // keep what they had.
 func TestTheSilenceThresholdWidensByTheSegmentsOnePulledDeliveryCarries(t *testing.T) {
+	t.Parallel()
 	ms := func(n int) time.Duration { return time.Duration(n) * time.Millisecond }
 	for _, row := range []struct {
 		what      string
@@ -73,6 +75,7 @@ func TestTheSilenceThresholdWidensByTheSegmentsOnePulledDeliveryCarries(t *testi
 // sink's own threshold, the one presence and the detector read: a 4 s source
 // at d = 1 s.
 func TestTheSinksSilenceIsSizedByThePulledSourcesSegment(t *testing.T) {
+	t.Parallel()
 	sink := NewSink(SinkOptions{SegmentDuration: time.Second, SegmentGranular: true, SourceSegment: 4 * time.Second})
 	if got, want := sink.starvationThreshold(), 8500*time.Millisecond; got != want {
 		t.Errorf("the sink's silence threshold is %s, want %s (d/2 + 2·4·d)", got, want)
@@ -83,6 +86,7 @@ func TestTheSinksSilenceIsSizedByThePulledSourcesSegment(t *testing.T) {
 // its second consumer, from the field the first read writes: an hls-pull
 // channel on arrival-time, d left at 2 s, whose source lists 6 s segments.
 func TestTheArbitersSilenceIsSizedByThePulledSourcesSegment(t *testing.T) {
+	t.Parallel()
 	cfg, err := config.Load(config.FromBytes("config.cue", []byte(`
 channels: news: {
 	anchorSource: "arrival-time"
@@ -113,6 +117,7 @@ channels: news: {
 // arrival-time, d left at 2 s, whose first read found 6 s segments (k = 3).
 // Only the sink runs; no source is started, so no origin is needed.
 func TestAStagedPulledChannelIsSizedByItsSourcesSegment(t *testing.T) {
+	t.Parallel()
 	cfg, err := config.Load(config.FromBytes("config.cue", []byte(`
 channels: news: {
 	anchorSource: "arrival-time"
@@ -181,6 +186,7 @@ channels: news: {
 // breaks at Silence (13 s), the threshold the fill was entered at. Two deliveries
 // are dropped, because one (a 12 s gap) is inside that threshold and fills nothing.
 func TestAFillAfterMissingSegmentsEndsAtSeveralSegmentsPerDelivery(t *testing.T) {
+	t.Parallel()
 	const k, deliveries = 3, 9
 	span := k * sinkSegment
 	units := inDeliveriesOf(repeated(ladderFixture(readFixture(t)), deliveries), k)

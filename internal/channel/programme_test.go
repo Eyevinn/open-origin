@@ -33,6 +33,7 @@ func programmesOn(t *testing.T, events *timeline.InProcess) map[api.ProgrammeID]
 // Programme the first one recorded, and reads the log back before it appends,
 // so the log holds one row for it, not one per generation.
 func TestAConfigurationChangeInsideAProgrammeRecordsItOnce(t *testing.T) {
+	t.Parallel()
 	segments := store.NewMemory(store.Options{})
 	events := newEvents(t)
 	options := sinkOptions(segments, events, sinkEpoch)
@@ -65,6 +66,7 @@ func TestAConfigurationChangeInsideAProgrammeRecordsItOnce(t *testing.T) {
 // profile reads back an empty log, since the log dies with the process, so it
 // cannot record a second row whether or not the rebuild exists.
 func TestAChannelRestartInsideAProgrammeRecordsItOnce(t *testing.T) {
+	t.Parallel()
 	segments, events := store.NewMemory(store.Options{}), newEvents(t)
 	withSchedule := func(o *SinkOptions) { o.Schedule = schedule.New("ch-a", nil) }
 

@@ -39,6 +39,7 @@ func (p panicsOnProduce) SegmentProduced(track api.TrackID, seg int64, at time.T
 // complete position off, which is #611's floor lost (#724's case, reachable in
 // standalone). The writer closes whatever the packager does.
 func TestAGenerationWhosePackagerPanicsOnCloseStillClosesItsInterval(t *testing.T) {
+	t.Parallel()
 	segments := store.NewMemory(store.Options{})
 	events := timeline.New()
 	t.Cleanup(func() { _ = events.Close() })
@@ -105,6 +106,7 @@ func (p panicsOnSecondVideoSegment) SegmentProduced(track api.TrackID, seg int64
 // change closes its writer as a reconfiguration, and a panic in the packager's
 // close must not skip the IntervalClosed that close appends.
 func TestAGenerationWhosePackagerPanicsOnAReconfigureStillClosesItsInterval(t *testing.T) {
+	t.Parallel()
 	segments := store.NewMemory(store.Options{})
 	events := timeline.New()
 	t.Cleanup(func() { _ = events.Close() })

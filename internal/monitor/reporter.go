@@ -1078,7 +1078,7 @@ func (c *channelHealth) residualOf(track api.TrackID) *residualHistogram {
 // step is not visible in it (docs/runbook.md, Reading the input's shape). Half
 // a frame at 29.97 and 59.94 fps falls between edges and is read at the next
 // one up (decision 6 on #1259).
-var ResidualBuckets = []float64{0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.04}
+var ResidualBuckets = [...]float64{0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.04}
 
 // residualSides are the histogram's side label values: an early residual is
 // negative, and 0 is late, so a clean feed fills side="late"'s first bucket.
@@ -1087,7 +1087,7 @@ var residualSides = [2]string{"early", "late"}
 // residualHistogram is one track's residual distribution, per side, held as
 // cumulative-ready bucket counts over ResidualBuckets.
 type residualHistogram struct {
-	buckets [2][]uint64
+	buckets [2][len(ResidualBuckets)]uint64
 	count   [2]uint64
 	sum     [2]float64
 }
@@ -1099,9 +1099,6 @@ func (h *residualHistogram) observe(residual time.Duration) {
 	side := 1
 	if residual < 0 {
 		side, residual = 0, -residual
-	}
-	if h.buckets[side] == nil {
-		h.buckets[side] = make([]uint64, len(ResidualBuckets))
 	}
 	seconds := residual.Seconds()
 	for i, bound := range ResidualBuckets {
@@ -1117,11 +1114,7 @@ func (h *residualHistogram) observe(residual time.Duration) {
 func (h *residualHistogram) side(side int) (count uint64, sum float64, buckets map[float64]uint64) {
 	buckets = make(map[float64]uint64, len(ResidualBuckets))
 	for i, bound := range ResidualBuckets {
-		if h.buckets[side] != nil {
-			buckets[bound] = h.buckets[side][i]
-		} else {
-			buckets[bound] = 0
-		}
+		buckets[bound] = h.buckets[side][i]
 	}
 	return h.count[side], h.sum[side], buckets
 }

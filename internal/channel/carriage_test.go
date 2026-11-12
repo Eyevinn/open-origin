@@ -22,6 +22,7 @@ import (
 // api.ClassificationPolicy and stopped there would pass every one of those
 // tests and ship avc1 to a channel that asked for avc3.
 func TestTheChannelDocumentsCarriageReachesTheInitBytes(t *testing.T) {
+	t.Parallel()
 	out := classificationPolicy(config.ChannelConfig{Carriage: config.CarriageOutOfBand})
 	if out.InbandParamSets {
 		t.Error("an out-of-band channel produced a policy asking for inband parameter sets")

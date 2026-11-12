@@ -293,10 +293,9 @@ func (h *Harness) startLadderLegOnEach(leg ladderLeg, others ...*Harness) {
 	}()
 	// The sender writes to h's port for its leg, so that port stands as the
 	// copier's for the one call, as newFlipRelay does with the matrix's.
-	// ladderLegPort above has already refused an input that is none of these.
 	// Restored by defer, so a failed start still leaves Close's port check on
 	// the tap's port and not the copier's.
-	relay := map[string]*int{"hi": &h.ports.RelayHi, "mid": &h.ports.RelayMid, "lo": &h.ports.RelayLo}[leg.input]
+	relay := h.ladderLegRelay(leg.input)
 	defer func(saved int) { *relay = saved }(*relay)
 	*relay = socket.LocalAddr().(*net.UDPAddr).Port
 	h.startLadderSenders(leg)

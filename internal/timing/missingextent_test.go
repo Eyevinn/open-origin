@@ -22,6 +22,7 @@ import (
 // below the window's first position and nothing above the live edge the caller
 // passes.
 func TestMissingSegmentsEnumeratesOnlyTheListableRun(t *testing.T) {
+	t.Parallel()
 	grid := api.GridConfig{SegmentDuration: 2 * VideoTimescale, Timescale: VideoTimescale, AvailabilityStart: Epoch()}
 	now := Epoch().Add(1_000_000 * 2 * time.Second)
 	edge := SegmentAt(grid, now) - 1
@@ -50,6 +51,7 @@ func TestMissingSegmentsEnumeratesOnlyTheListableRun(t *testing.T) {
 // retired namespace — asks about one position of a span a million positions
 // long and gets the span's answer, far below any window too.
 func TestIsMissingAnswersOnePositionWithoutAWindow(t *testing.T) {
+	t.Parallel()
 	grid := api.GridConfig{SegmentDuration: 2 * VideoTimescale, Timescale: VideoTimescale, AvailabilityStart: Epoch()}
 	now := Epoch().Add(1_000_000 * 2 * time.Second)
 	edge := SegmentAt(grid, now) - 1

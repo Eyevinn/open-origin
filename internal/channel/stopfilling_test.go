@@ -20,6 +20,7 @@ import (
 // the fill to write the position after it — which closes the held one — and would
 // publish a filled position past the boundary it was asked to stop at.
 func TestAGracefulStopOfAChannelAlreadyOnFillerStopsAtItsFilledBoundary(t *testing.T) {
+	t.Parallel()
 	units := ladderFixture(readFixture(t))
 	run, graceful := startStoppableLadder(t, filled)
 

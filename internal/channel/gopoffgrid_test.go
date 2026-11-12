@@ -96,6 +96,7 @@ func assertGOPRefused(t *testing.T, err error, gop string) {
 //
 // Fixture claim: cadence-longer-than-d.
 func TestAThreeSecondGOPIntoATwoSecondGridIsRefusedOnItsThirdKeyframe(t *testing.T) {
+	t.Parallel()
 	const gop = 75 // frames: 3 s at 25 fps
 	whole := gopFeed(t, every(gop))
 
@@ -132,6 +133,7 @@ func TestAThreeSecondGOPIntoATwoSecondGridIsRefusedOnItsThirdKeyframe(t *testing
 // TestAMidRunCadenceThatStillDividesDRuns is the 1 s case arriving mid-run; this is
 // the channel starting on it.
 func TestGOPsThatDivideTheGridAreAccepted(t *testing.T) {
+	t.Parallel()
 	for _, arm := range []struct {
 		name string
 		gop  int
@@ -156,6 +158,7 @@ func TestGOPsThatDivideTheGridAreAccepted(t *testing.T) {
 //
 // Fixture claim: scene-cut-irregular.
 func TestAnIrregularSceneCutBetweenCadenceKeyframesChangesNothing(t *testing.T) {
+	t.Parallel()
 	offsets := []int{13, 29, 41, 7, 22, 31, 18}
 	cuts := map[int]bool{}
 	for i, offset := range offsets {
@@ -201,6 +204,7 @@ func TestAnIrregularSceneCutBetweenCadenceKeyframesChangesNothing(t *testing.T) 
 //
 // Fixture claim: scene-cut-regular-pair.
 func TestARegularPairOfSceneCutsIsTheShorterCadenceAndIsRefused(t *testing.T) {
+	t.Parallel()
 	_, err := drainGOP(t, gopFeed(t, func(frame int) bool { return frame%50 == 0 || frame == 120 || frame == 140 }))
 	assertGOPRefused(t, err, "800ms")
 }

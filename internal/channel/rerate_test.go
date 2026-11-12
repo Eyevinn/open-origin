@@ -34,6 +34,7 @@ import (
 // ConfigurationOpened row, one format adoption counted as "rate", and
 // fluxpackr_reanchors_total flat.
 func TestASettledFrameRateMintsAConfigurationAndNoInterval(t *testing.T) {
+	t.Parallel()
 	segments := store.NewMemory(store.Options{})
 	events := timeline.New()
 	t.Cleanup(func() { _ = events.Close() })

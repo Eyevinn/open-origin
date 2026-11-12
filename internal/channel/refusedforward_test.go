@@ -56,6 +56,7 @@ func (s refusingSession) AppendChunk(track api.TrackID, seg int64, chunk []byte)
 // (probes A1 and A2 survived). The reporter here is the one Stages hands a
 // sink: announceRefusals around the node's Health, read back off /metrics.
 func TestAStoreRefusalMovesTheChannelsRefusedCounter(t *testing.T) {
+	t.Parallel()
 	const refused api.TrackID = "v540"
 
 	health := monitor.NewHealth(timing.NewScriptedClock(sinkEpoch))

@@ -55,6 +55,7 @@ func linesNaming(logged, msg string, track api.TrackID) []string {
 // The reference (v1080) and v540 lose nothing, and the channel does not
 // re-anchor: v720 is not the reference.
 func TestALegThatLeavesTheBandIsRefusedUntilItsKeyframesOpenTheirPositions(t *testing.T) {
+	t.Parallel()
 	const (
 		out, back = 2 * ladderGOP, 6 * ladderGOP // v720's frames stamped late
 		returned  = back + ladderGOP             // its first keyframe that opens its position again
@@ -169,6 +170,7 @@ func placedOffSync(placed []GridUnit, track api.TrackID) int {
 // where v720's last unit sat, a keyframe behind it read as opening its
 // position, and came back with an INFO.
 func TestTheReferenceMovingTheMapNeitherShowsNorHidesALegsDeparture(t *testing.T) {
+	t.Parallel()
 	const out = 2 * ladderGOP
 	for _, tc := range []struct {
 		name   string
@@ -225,6 +227,7 @@ func TestTheReferenceMovingTheMapNeitherShowsNorHidesALegsDeparture(t *testing.T
 				})
 			}
 			placed := runStage(t, units, options)
+			markedByBreak(t, placed, legHi) // #1956: the units a later break carries
 
 			got := boundaryUnits(placed)
 			if len(got) == 0 || (!tc.jitter && len(got) != 1) ||
@@ -262,6 +265,7 @@ func TestTheReferenceMovingTheMapNeitherShowsNorHidesALegsDeparture(t *testing.T
 // v540's units came first. The same units are refused in both orders, and at
 // most floor(25 / 20) = 1 is placed off a sync sample.
 func TestASiblingTheReferenceLeavesAFrameEarlyIsRefusedInEveryOrder(t *testing.T) {
+	t.Parallel()
 	legs := []authorityLeg{{id: legHi, stepped: true}, {id: legLo, double: true}}
 	refused := map[string]int{}
 	for _, order := range [][]api.TrackID{{legHi, legLo}, {legLo, legHi}} {
@@ -300,6 +304,7 @@ func TestASiblingTheReferenceLeavesAFrameEarlyIsRefusedInEveryOrder(t *testing.T
 // step's rate locked was 500/11. Undeclared now, or declared 30000/1001, it
 // locks 30000/1001 and v540 never leaves the band.
 func TestALegBandDoesNotJudgeComesBackOnAKeyframeThatOpensItsPosition(t *testing.T) {
+	t.Parallel()
 	const (
 		gop, frames, q = 60, 30 * 60, 10 // frames of a GOP of d, frames, the jitter's ms
 		frame          = 3003            // 30000/1001 fps on a 90 kHz clock
@@ -609,6 +614,7 @@ func TestASiblingAheadOfItsMapLeavesThePacerOnTheNewAnchor(t *testing.T) {
 			for _, c := range clocked {
 				placed = append(placed, c.GridUnit)
 			}
+			markedByBreak(t, placed, legHi) // #1956: the units replaceCarried re-places
 			boundaries := boundaryUnits(placed)
 			if len(boundaries) != 1 {
 				t.Fatalf("opened %d Intervals, want the reference's one: %v", len(boundaries), describe(boundaries))

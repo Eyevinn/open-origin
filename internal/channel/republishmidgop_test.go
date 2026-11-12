@@ -18,6 +18,7 @@ import "testing"
 //
 // Fixture claim: republish-mid-gop.
 func TestARepublishMidGOPReAnchorsAsOneOnAGOPBoundaryDoes(t *testing.T) {
+	t.Parallel()
 	// 5 s at 25 fps: frame 25 of the GOP that opened at frame 100, and one
 	// second into the grid position that opened at 4 s.
 	const handover = 125

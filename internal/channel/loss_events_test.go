@@ -41,6 +41,7 @@ func filledNow(run *lossRun, verdict fill) int {
 // added to observe's switch, or a case folded in beside SourceLost, fails here
 // by name.
 func TestARepublishOrASwitchLeavesTheLossVerdictAlone(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []api.SourceEventKind{api.SourceRepublished, api.SourceSwitched} {
 		t.Run(string(kind), func(t *testing.T) {
 			// A channel that is up and has been delivering: the state the
@@ -87,6 +88,7 @@ func TestARepublishOrASwitchLeavesTheLossVerdictAlone(t *testing.T) {
 // proof that time is passing, and that is the whole of what an unrecognised
 // event may do.
 func TestAnUnrecognisedEventKindIsInertExceptForTheEdge(t *testing.T) {
+	t.Parallel()
 	run := newLossRun(t, defaultPolicy())
 	run.on(sinkSegment)
 

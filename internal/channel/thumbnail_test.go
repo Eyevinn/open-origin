@@ -212,6 +212,7 @@ func near(a, b uint8) bool { return a+4 >= b && b+4 >= a }
 // grid sheet 0 holds positions 0, 5 and 10, on a 3.2 s grid 0, 3 and 6, and it
 // is stored under its last tile's position.
 func TestASheetHoldsTheDecodesOfItsThreeTilePositions(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		d     time.Duration
 		tiles []int64
@@ -247,6 +248,7 @@ func TestASheetHoldsTheDecodesOfItsThreeTilePositions(t *testing.T) {
 // tile and by no earlier one, never twice, and when that position is never
 // packaged it is written by the next one, with that tile blank and uncounted.
 func TestASheetIsWrittenOnceWhenItsLastTilesPositionIsPackaged(t *testing.T) {
+	t.Parallel()
 	t.Run("in order", func(t *testing.T) {
 		stage, sheets, _ := stageOn(2*time.Second, &greyDecoder{})
 		for position := range int64(46) {
@@ -298,6 +300,7 @@ func TestASheetIsWrittenOnceWhenItsLastTilesPositionIsPackaged(t *testing.T) {
 // reasons is its own row, since A22 pages on a tile's panic by reason="panic"
 // (#996) and a budget refusal is not a malformed IDR (#1004).
 func TestAFailedDecodeIsOneBlankTileCountedOnce(t *testing.T) {
+	t.Parallel()
 	for _, failed := range []preview.Reason{
 		preview.ReasonDecode, preview.ReasonPanic, preview.ReasonBudget, preview.ReasonUnsupported,
 	} {
@@ -337,6 +340,7 @@ func TestAFailedDecodeIsOneBlankTileCountedOnce(t *testing.T) {
 // decoded picture is scaled straight to that slot rather than to its pixel
 // grid's 320x256 first.
 func TestAnAnamorphicTrackIsTiledAtItsDisplayAspect(t *testing.T) {
+	t.Parallel()
 	pal169 := api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{
 		0x67, 0x64, 0x00, 0x1e, 0xac, 0xd9, 0x40, 0xb4, 0x12, 0x6c, 0x10, 0x40, 0x00, 0x00, 0x03, 0x00,
 		0x40, 0x00, 0x00, 0x0c, 0x83, 0xc5, 0x8b, 0x65, 0x80,
@@ -367,6 +371,7 @@ func TestAnAnamorphicTrackIsTiledAtItsDisplayAspect(t *testing.T) {
 // writes none. The stage is the one the sink builds, so the channel is the
 // sink's own log attribute.
 func TestATilesDecodePanicIsLoggedOnce(t *testing.T) {
+	t.Parallel()
 	sets, err := slate.SynthesiseAVC(960, 540, api.Rational{Num: 25, Den: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -413,6 +418,7 @@ func TestATilesDecodePanicIsLoggedOnce(t *testing.T) {
 // permit held, the tap still returns at once for every position, and each tile
 // the queue has no room for is counted under queue.
 func TestABlockedDecoderNeverDelaysDeliver(t *testing.T) {
+	t.Parallel()
 	decoder := &greyDecoder{block: make(chan struct{}), entered: make(chan struct{})}
 	stage, _, counts := stageOn(2*time.Second, decoder)
 	stage.start(t.Context(), &sheetStore{}, 0)
@@ -463,6 +469,7 @@ func TestABlockedDecoderNeverDelaysDeliver(t *testing.T) {
 // the first later packaged position, because the renderers list an image
 // track's sheets by its watermark alone and a skipped one would 404.
 func TestASheetInsideAGapIsWrittenBlank(t *testing.T) {
+	t.Parallel()
 	stage, sheets, counts := stageOn(2*time.Second, &greyDecoder{})
 	for position := range int64(11) {
 		stage.handle(t.Context(), tileAt(stage, position))
@@ -489,6 +496,7 @@ func TestASheetInsideAGapIsWrittenBlank(t *testing.T) {
 // hours writes the gap's sheets from the live window's floor, not from where
 // the tile track left off, since no document lists a sheet below the window.
 func TestAJumpWritesNoSheetTheWindowHasPassed(t *testing.T) {
+	t.Parallel()
 	stage, sheets, _ := stageOn(2*time.Second, &greyDecoder{})
 	stage.window = func() int64 { return 30 }
 	for position := range int64(11) {
@@ -509,6 +517,7 @@ func TestAJumpWritesNoSheetTheWindowHasPassed(t *testing.T) {
 // would leave every sheet between the two floors listed and 404. A lookup that
 // reads 0, a channel the snapshot no longer holds, floors at the built window.
 func TestAJumpWritesEverySheetTheLiveWindowLists(t *testing.T) {
+	t.Parallel()
 	sets, err := slate.SynthesiseAVC(960, 540, api.Rational{Num: 25, Den: 1})
 	if err != nil {
 		t.Fatalf("synthesising the tile track: %v", err)
@@ -573,6 +582,7 @@ func TestAJumpWritesEverySheetTheLiveWindowLists(t *testing.T) {
 // tile track that is first delivered a sheet later still has the sheet before
 // written, blank, rather than listed and 404.
 func TestAStageWritesFromItsRunsFirstPosition(t *testing.T) {
+	t.Parallel()
 	stage, sheets, _ := stageOn(2*time.Second, &greyDecoder{})
 	stage.start(t.Context(), sheets, 0)
 	for position := int64(20); position <= 25; position++ {
@@ -597,6 +607,7 @@ func TestAStageWritesFromItsRunsFirstPosition(t *testing.T) {
 // tile counted as no_idr, once, and its sheet is still written on time. A
 // position that is not a tile's is not counted, whatever opens it.
 func TestATilePositionThatDoesNotOpenOnAnIDRIsCounted(t *testing.T) {
+	t.Parallel()
 	decoder := &greyDecoder{}
 	stage, sheets, counts := stageOn(2*time.Second, decoder)
 	stage.start(t.Context(), sheets, 0)
@@ -634,6 +645,7 @@ func TestATilePositionThatDoesNotOpenOnAnIDRIsCounted(t *testing.T) {
 // declares none, says so in one line, and still reports every reason at zero;
 // so does one whose tile track's picture the decode budget refuses (#1158).
 func TestAThumbnailTrackIsDeclaredOnlyWhereThereIsAPictureToTile(t *testing.T) {
+	t.Parallel()
 	avc := func(width, height int) api.ParamSets {
 		sets, err := slate.SynthesiseAVC(width, height, api.Rational{Num: 25, Den: 1})
 		if err != nil {
@@ -721,6 +733,7 @@ func TestAThumbnailTrackIsDeclaredOnlyWhereThereIsAPictureToTile(t *testing.T) {
 // thumbnailInit's and carries no CMAF bytes, where borrowing its parent would
 // build a video init nobody serves.
 func TestAnImageTrackHasNoSampleEntryToDescribe(t *testing.T) {
+	t.Parallel()
 	sets, err := slate.SynthesiseAVC(960, 540, api.Rational{Num: 25, Den: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -831,6 +844,7 @@ func sheetsOfAGracefulStop(t *testing.T) []int64 {
 // A key with no sheet below the newest held one floors the same way, since
 // the stage never writes below that sheet.
 func TestARestartResumesTheImageTracksWatermark(t *testing.T) {
+	t.Parallel()
 	graceful := sheetsOfAGracefulStop(t)
 	for _, tc := range []struct {
 		name          string
@@ -870,6 +884,7 @@ func TestARestartResumesTheImageTracksWatermark(t *testing.T) {
 // over inherited media is written. After a crash that lost the sheet at 115,
 // whose media is on the volume, the stage starts above it.
 func TestAResumedStageWritesItsDowntimeBlank(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		media  []int64
@@ -906,6 +921,7 @@ func TestAResumedStageWritesItsDowntimeBlank(t *testing.T) {
 // decoded so far and the rest blank, without decoding anything more; and it
 // writes no sheet whose key was not delivered.
 func TestAStageClosedAfterAKeyPositionWritesItsSheet(t *testing.T) {
+	t.Parallel()
 	decoder := &greyDecoder{block: make(chan struct{}), entered: make(chan struct{})}
 	defer close(decoder.block)
 	stage, sheets, _ := stageOn(2*time.Second, decoder)
@@ -940,6 +956,7 @@ func TestAStageClosedAfterAKeyPositionWritesItsSheet(t *testing.T) {
 // third blank, so the last sheet of a Configuration is not written all black
 // (#1004).
 func TestAStageClosedMidSheetKeepsTheTilesItDecoded(t *testing.T) {
+	t.Parallel()
 	decoder := &greyDecoder{block: make(chan struct{}), blockFrom: 10, entered: make(chan struct{})}
 	defer close(decoder.block)
 	stage, sheets, counts := stageOn(2*time.Second, decoder)
@@ -982,6 +999,7 @@ func TestAStageClosedMidSheetKeepsTheTilesItDecoded(t *testing.T) {
 // ends before the downtime's key at 610, which the stage writes blank
 // (review-995 B3), so the watermark is that sheet.
 func TestAResumedImageWatermarkIsTheSeedOrAHeldSheet(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	segments, spill := spillingStore(t, dir)
 	first := editedTrunkRun(t, segments, newEvents(t), sinkEpoch, func(*SinkOptions) {})
@@ -1036,6 +1054,7 @@ func TestAResumedImageWatermarkIsTheSeedOrAHeldSheet(t *testing.T) {
 // resume's hole and unlisted; where only the downtime does, the stage writes
 // it blank and lists it.
 func TestAResumedImageTrackListsOnlyTheSheetsItHolds(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		firstAt    time.Duration
@@ -1232,6 +1251,7 @@ func (c *countingDecoder) times(payload []byte) int {
 // and it reaches the volume's committed packs, where no filled media position
 // goes (ARC-2), because the image track is never marked filler.
 func TestAFilledSheetIsTheSlateItDeliveredAndIsArchived(t *testing.T) {
+	t.Parallel()
 	segments, spill := spillingStore(t, t.TempDir())
 	generator := &slateByPosition{SlateGenerator: slate.New(slate.Options{}), idrs: map[api.TrackID]map[int64][]byte{}}
 	decoder := &countingDecoder{Decoder: preview.New(preview.Options{Cells: preview.NewCells()}), decoded: map[string]int{}}

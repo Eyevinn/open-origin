@@ -31,6 +31,7 @@ import (
 // it, because both start from the track's expected position and a fragmenter
 // that has completed nothing has none.
 func TestAReconfigurationOnAPFrameListsNoPositionThatAnswers404(t *testing.T) {
+	t.Parallel()
 	// Frame 75 is mid-GOP: the GOPs open at 0, 50, 100 and 150.
 	const changeAt = reconfGOP + reconfGOP/2
 	run := runReconfigureChangingAt(t, changeAt)

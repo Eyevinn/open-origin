@@ -127,6 +127,8 @@ var deliberatelyZero = map[string]string{
 		"Handler: an HTTP door gets the http.Server the pair gets, a TCP door gets its accept " +
 		"loop and no server at all (bindDoor's doc). The walk sees composite literals only, and " +
 		"a conditional assignment is outside it either way.",
+	"boundServer@bindDoor.draining": "a door is closed, not drained (DrainDelivery's doc), so " +
+		"nothing ever closes it; only the pair's requests carry one (drainingOf, #1932).",
 }
 
 // TestDeliveryWiresEveryFieldOfEveryOptionStructItBuilds is #212 over

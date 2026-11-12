@@ -23,6 +23,7 @@ import (
 // existed at all. The assertion that matters is the negative: no rendering
 // contains ":0".
 func TestTheStartDeadlineDefectNamesAnAddressTheDocumentContains(t *testing.T) {
+	t.Parallel()
 	for _, want := range []struct {
 		what     string
 		declared config.Address
@@ -101,6 +102,7 @@ func TestTheStartDeadlineDefectNamesAnAddressTheDocumentContains(t *testing.T) {
 // stream key, and neither the reference nor anything resolved from it may appear
 // in a rendering that reaches a log line and a control-plane body.
 func TestEveryDeclaredInputDescribesItselfAndNamesNoCredential(t *testing.T) {
+	t.Parallel()
 	const passphrase, streamKey = "a-passphrase-of-at-least-ten-characters", "a-stream-key"
 
 	cfg := config.ChannelConfig{Inputs: map[string]config.Input{
@@ -198,6 +200,7 @@ func TestEveryDeclaredInputDescribesItselfAndNamesNoCredential(t *testing.T) {
 // and neither relates the two — so the third document is a document a node will
 // run, and the transport check got it wrong in the opposite direction.
 func TestAnInputSaysWhetherItsChannelReadsTheGridOrEstimatesIt(t *testing.T) {
+	t.Parallel()
 	const arrivalCMAF = `
 channels: news: inputs: contribution: {
 	address: {transport: "cmaf-ingest", path: "/live/news"}

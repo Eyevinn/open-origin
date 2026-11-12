@@ -229,6 +229,7 @@ func initFor(opened api.ConfigurationOpened, track api.TrackID) (api.InitRef, bo
 // change — staggered, never in the same call — settle into one new
 // Configuration rather than the six the live channel produced.
 func TestALadderWideResolutionChangeMintsExactlyOneConfiguration(t *testing.T) {
+	t.Parallel()
 	units := ladderReconfigureUnits(200, map[int][]api.TrackID{2 * reconfGOP: coalesceVideoLegs})
 	run := runLadder(t, units, ladderTracks())
 
@@ -280,6 +281,7 @@ func TestALadderWideResolutionChangeMintsExactlyOneConfiguration(t *testing.T) {
 // rather than wedging the channel behind two legs that were never going to
 // speak.
 func TestASingleLadderLegChangingAloneStillReconfigures(t *testing.T) {
+	t.Parallel()
 	units := ladderReconfigureUnits(200, map[int][]api.TrackID{2 * reconfGOP: {"v1080"}})
 	run := runLadder(t, units, ladderTracks())
 
@@ -325,6 +327,7 @@ func TestASingleLadderLegChangingAloneStillReconfigures(t *testing.T) {
 // window, the same fact TestAResolutionChangeKeepsBothProtocolsContinuous
 // checks against a live channel.
 func TestAPriorLadderPeriodSurvivesASecondLadderWideReconfiguration(t *testing.T) {
+	t.Parallel()
 	units := ladderReconfigureUnits(700, map[int][]api.TrackID{
 		2 * reconfGOP: coalesceVideoLegs,
 		8 * reconfGOP: coalesceVideoLegs,
@@ -414,6 +417,7 @@ func intervalHandovers(t *testing.T, run trunkRun) map[api.ConfigID]int64 {
 // into the positions it owns, and is still described by the document once its
 // successor exists.
 func TestTwoReconfigurationsInsideOneGridCellEachOwnAPosition(t *testing.T) {
+	t.Parallel()
 	units := ladderReconfigureUnits(700, map[int][]api.TrackID{
 		2 * reconfGOP:    coalesceVideoLegs,
 		2*reconfGOP + 12: coalesceVideoLegs,
@@ -528,6 +532,7 @@ func advertisedPositions(playlist string) []string {
 // truncated out of both documents exactly as internal/dash/period.go intends,
 // and everything still advertised is something a client can fetch.
 func TestAConfigurationSupersededBeforeItWroteReservesNoPosition(t *testing.T) {
+	t.Parallel()
 	units := ladderReconfigureUnits(700, map[int][]api.TrackID{
 		2 * reconfGOP:    coalesceVideoLegs,
 		2*reconfGOP + 12: coalesceVideoLegs,
@@ -656,6 +661,7 @@ func withoutAudioAfter(units []fixtureUnit, frame int) []fixtureUnit {
 // internal/dash/period.go truncates it away, which is what that truncation is
 // for, and the document keeps only Configurations a client can fetch through.
 func TestAConfigurationThatDescribedOnlySomeTracksDoesNotHoldItsPosition(t *testing.T) {
+	t.Parallel()
 	units := withoutAudioAfter(ladderReconfigureUnits(700, map[int][]api.TrackID{
 		2 * reconfGOP:    coalesceVideoLegs,
 		2*reconfGOP + 12: coalesceVideoLegs,

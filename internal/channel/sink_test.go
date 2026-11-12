@@ -62,6 +62,7 @@ func TestTheTrunkWritesSegmentsAndBoundaryEvents(t *testing.T) {
 // the MPD names, this directory is a playable channel with no process running, which
 // is the whole of ARC-3's claim about the read side made concrete.
 func TestTheTrunkProducesPlayableBytes(t *testing.T) {
+	t.Parallel()
 	written := runTrunk(t)
 
 	origin, err := output.NewOrigin(output.OriginOptions{
@@ -92,6 +93,7 @@ func TestTheTrunkProducesPlayableBytes(t *testing.T) {
 // TestTheConfigurationIsOpenedFromWhatTheStreamSaid: no generation exists before the
 // stream has described itself, which is what retires M0's placeholder empty grid.
 func TestTheConfigurationIsOpenedFromWhatTheStreamSaid(t *testing.T) {
+	t.Parallel()
 	written := runTrunk(t)
 
 	lock, err := api.TimingLockAt(written.timelineEvents(t), sinkEpoch.Add(time.Hour))
@@ -147,6 +149,7 @@ func TestTheConfigurationIsOpenedFromWhatTheStreamSaid(t *testing.T) {
 // TestTheInitSegmentsAreStoredBeforeTheyAreAnnounced: an announced init a client
 // cannot fetch is a manifest promising bytes that are not there.
 func TestTheInitSegmentsAreStoredBeforeTheyAreAnnounced(t *testing.T) {
+	t.Parallel()
 	written := runTrunk(t)
 
 	for _, ref := range written.inits(t) {
@@ -171,6 +174,7 @@ func TestTheInitSegmentsAreStoredBeforeTheyAreAnnounced(t *testing.T) {
 // a new init and a new DASH Period in front of every player for a two-second
 // supervisor blip.
 func TestARestartReusesTheConfigurationRatherThanMintingOne(t *testing.T) {
+	t.Parallel()
 	segments := store.NewMemory(store.Options{})
 	events := timeline.New()
 	defer func() { _ = events.Close() }()
@@ -203,6 +207,7 @@ func TestARestartReusesTheConfigurationRatherThanMintingOne(t *testing.T) {
 // TestASegmentNumberNeverRegressesAcrossARestart: the store's monotonic cursor is
 // the enforcement, and this is the test that it is never asked to refuse anything.
 func TestASegmentNumberNeverRegressesAcrossARestart(t *testing.T) {
+	t.Parallel()
 	segments := store.NewMemory(store.Options{})
 	events := timeline.New()
 	defer func() { _ = events.Close() }()
@@ -227,6 +232,7 @@ func TestASegmentNumberNeverRegressesAcrossARestart(t *testing.T) {
 // this channel, so the sink returns it as-is for the supervisor to recognize.
 // Retrying it with backoff would be a node arguing with the fence.
 func TestAFencedWriterIsADemotionAndNotAFault(t *testing.T) {
+	t.Parallel()
 	segments := store.NewMemory(store.Options{})
 	events := timeline.New()
 	defer func() { _ = events.Close() }()
@@ -256,6 +262,7 @@ func TestAFencedWriterIsADemotionAndNotAFault(t *testing.T) {
 // empty one is not one. It is the state of a node being set up rather than a fault,
 // and what makes it visible is that channel_state never leaves STOPPED.
 func TestAChannelWithNoDeclaredTracksDrains(t *testing.T) {
+	t.Parallel()
 	segments := store.NewMemory(store.Options{})
 	events := timeline.New()
 	defer func() { _ = events.Close() }()

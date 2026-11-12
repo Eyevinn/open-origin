@@ -144,24 +144,12 @@ func overlapping(in api.ManifestInput, chain []timing.ConfigSpan) []timing.Confi
 	}
 	for len(chain) > 1 {
 		last := chain[len(chain)-1]
-		if last.Handover < positionPast(last.Grid, in.Window.To) {
+		if last.Handover < timing.PositionPast(last.Grid, in.Window.To) {
 			break
 		}
 		chain = chain[:len(chain)-1]
 	}
 	return chain
-}
-
-// positionPast is the first position of grid that starts at or past to: a
-// programme's positions are the ones below it, so one whose To is off the grid
-// ends on the position holding To, listed and served trimmed at To (decision,
-// user, 2026-11-02, #1577).
-func positionPast(grid api.GridConfig, to time.Time) int64 {
-	end := timing.SegmentAt(grid, to)
-	if timing.InstantOfSegment(grid, end).Before(to) {
-		end++
-	}
-	return end
 }
 
 // anchoredAt is timing.AnchoredAt with this renderer's floor: a Configuration

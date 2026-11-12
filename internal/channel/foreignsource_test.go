@@ -39,6 +39,7 @@ func (s *foreignSource) Close() error { return nil }
 // never build, so the loss read as every track: the video's open position was
 // padded behind slate and the channel said FILLER while its video kept arriving.
 func TestAForeignSourcesSourceLostFillsOnlyTheInputItNames(t *testing.T) {
+	t.Parallel()
 	units := ladderFixture(readFixture(t))
 	run := startLadderWith(t, func(o *SinkOptions) {
 		filled(o)

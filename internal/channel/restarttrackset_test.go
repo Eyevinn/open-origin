@@ -21,6 +21,7 @@ import (
 // namespace a player already holds, with no Period or discontinuity in front of
 // it, and with nothing red (#1169).
 func TestARestartThatAddsATrackOpensANewConfiguration(t *testing.T) {
+	t.Parallel()
 	segments := store.NewMemory(store.Options{})
 	events := timeline.New()
 	defer func() { _ = events.Close() }()

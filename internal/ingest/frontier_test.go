@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -277,6 +278,28 @@ func TestAStandbysViewSetsNoClock(t *testing.T) {
 	}
 	if lag := standby.Lag(edgeAt(8)); lag != 3*edgeD {
 		t.Errorf("an input's view lags %v, want the channel's 3·d", lag)
+	}
+}
+
+// TestAnInputsViewAnswersTheChannelsCountsAndTarget is ING-7 of #1613: a branch's
+// view, as withPDTOf builds it, forwards counts and Target to its channel's
+// Frontier as it does read and Listed, and does not answer from the empty map
+// of its own.
+func TestAnInputsViewAnswersTheChannelsCountsAndTarget(t *testing.T) {
+	channel := NewFrontier(edgeWindow, edgeD)
+	view := CompositeOptions{Frontier: channel}.withPDTOf(InputSpec{Name: "a"}, &atomic.Pointer[arbiter]{}).Frontier
+	if view == channel || view.to != channel {
+		t.Fatalf("withPDTOf built %p, want a view of the channel's Frontier %p", view, channel)
+	}
+	channel.Listed("v", edgeAt(5), 4*time.Second, edgeAt(8))
+	if !view.counts("v", edgeAt(8)) {
+		t.Error("the view says a track listed on the channel does not count")
+	}
+	if view.counts("a", edgeAt(8)) {
+		t.Error("the view says a track never listed counts")
+	}
+	if got, want := view.Target(), 4*time.Second; got != want {
+		t.Errorf("the view's T is %v, want the channel's %v", got, want)
 	}
 }
 

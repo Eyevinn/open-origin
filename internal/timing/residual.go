@@ -34,21 +34,15 @@ type noise struct {
 	alarmed  bool
 }
 
-// residual is how far ticks, counted in timescale, sits from the nearest slot of
-// the grid's frame lattice: signed, early negative, and a tie at exactly half a
-// frame read as late. ticks is measured from a position's boundary, which is a
+// residual is offFrame as a duration: how far ticks, counted in timescale, sits
+// from the nearest slot of the grid's frame lattice, early negative. ticks is measured from a position's boundary, which is a
 // lattice slot because a segment holds whole frames (NewGrid refuses any other
 // d), so the product below stays small. False when the rate has no whole frame
 // duration.
 func (g Grid) residual(ticks, timescale int64) (time.Duration, bool) {
-	frame, err := g.frameDuration()
-	if err != nil || frame <= 0 || timescale <= 0 {
+	r, ok := g.offFrame(ticks, timescale)
+	if !ok {
 		return 0, false
-	}
-	period := frame * timescale
-	r := (ticks*g.cfg.Timescale%period + period) % period
-	if 2*r > period {
-		r -= period
 	}
 	return time.Duration(r * int64(time.Second) / (g.cfg.Timescale * timescale)), true
 }

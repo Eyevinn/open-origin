@@ -12,6 +12,7 @@ import (
 // fragment boundary between two grid positions costs it nothing and a door that
 // refused one (off-grid) would break a channel that works today.
 func TestSegmentDurationForHandsADoorAGridOnlyOnAnInheritedAnchor(t *testing.T) {
+	t.Parallel()
 	cfg := config.ChannelConfig{SegmentDuration: config.Duration(2 * time.Second)}
 	for _, tc := range []struct {
 		anchor string

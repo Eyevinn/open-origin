@@ -211,6 +211,7 @@ func TestARotatedRestartOnlySecretIsInTheAnswerAndTheWarning(t *testing.T) {
 	const field = "listeners.cmafIngest.auth.credentialRef"
 	for _, arrival := range generationArrivals {
 		t.Run(arrival, func(t *testing.T) {
+			t.Parallel()
 			key := filepath.Join(t.TempDir(), "credential")
 			writeFile(t, key, "the-started-credential")
 			document := reapplyDocument + fmt.Sprintf(

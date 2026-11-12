@@ -170,6 +170,7 @@ func TestAnERTMPStreamKeyRotatedLiveEndsThePublishAdmittedWithTheOldKey(t *testi
 	t.Setenv("FLUXPACKR_TEST_RTMP_STEADY_KEY", steadyKey)
 	for _, arrival := range generationArrivals {
 		t.Run(arrival, func(t *testing.T) {
+			t.Parallel()
 			app := fmt.Sprintf("rotrtmp%d", time.Now().UnixNano())
 			steady := app + "steady"
 			keyFile := writeStreamKeyFile(t, oldKey)

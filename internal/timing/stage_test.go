@@ -25,6 +25,7 @@ import (
 var stageEpoch = time.Date(2026, time.August, 14, 11, 0, 0, 600_000_000, time.UTC)
 
 func TestTheAnchorSnapsAGOPStartIDRsArrivalDownToTheGridBoundary(t *testing.T) {
+	t.Parallel()
 	grid := mustGrid(t, 25, 1)
 
 	anchor, err := SnapToGrid(grid, api.MediaUnit{
@@ -57,6 +58,7 @@ func TestTheAnchorSnapsAGOPStartIDRsArrivalDownToTheGridBoundary(t *testing.T) {
 // point, because a segment can only start on one. Anchoring on anything else would
 // put the grid's origin where no segment can begin.
 func TestOnlyAGOPStartIDRCanAnchorAnInterval(t *testing.T) {
+	t.Parallel()
 	grid := mustGrid(t, 25, 1)
 
 	_, err := SnapToGrid(grid, api.MediaUnit{
@@ -74,6 +76,7 @@ func TestOnlyAGOPStartIDRCanAnchorAnInterval(t *testing.T) {
 // anchor is not derived by counting IDRs, because counting is fragile to stray and
 // extra ones. Once an Interval is anchored, a later IDR is an ordinary unit.
 func TestAStrayMidSegmentIDRNeverMovesTheAnchor(t *testing.T) {
+	t.Parallel()
 	units := []api.MediaUnit{
 		videoUnit(0, true),
 		videoUnit(1, false),
@@ -97,6 +100,7 @@ func TestAStrayMidSegmentIDRNeverMovesTheAnchor(t *testing.T) {
 // segment it could start, which is the same rule as "a segment can only start on an
 // IDR".
 func TestTheStageDropsUnitsBeforeTheAnchoringIDR(t *testing.T) {
+	t.Parallel()
 	units := []api.MediaUnit{
 		videoUnit(0, false),
 		videoUnit(1, false),
@@ -117,6 +121,7 @@ func TestTheStageDropsUnitsBeforeTheAnchoringIDR(t *testing.T) {
 // or a container boundary is routinely not a frame duration, and a rate read off
 // that one step yields a frame duration the grid cannot express.
 func TestTheFrameRateIsLockedOnlyWhenTwoStepsAgree(t *testing.T) {
+	t.Parallel()
 	// One anomalous step, then a steady 25 fps.
 	units := []api.MediaUnit{
 		{TrackID: "v720", PTS: 0, DTS: 0, ArrivalTS: stageEpoch, RandomAccess: true},
@@ -156,6 +161,7 @@ func TestTheFrameRateIsLockedOnlyWhenTwoStepsAgree(t *testing.T) {
 // steps happened to agree. Decode timestamps advance by one frame duration per
 // frame whatever the reordering does, so the second step agrees with the first.
 func TestPictureReorderingDoesNotChangeTheLockedFrameRate(t *testing.T) {
+	t.Parallel()
 	units := reorderedVideoUnits(200, 50)
 
 	// The fixture's own two claims, checked here rather than trusted, because a
@@ -219,6 +225,7 @@ func TestPictureReorderingDoesNotChangeTheLockedFrameRate(t *testing.T) {
 // a measured one is the MUST-fix Apple's mediastreamvalidator raised over this
 // file's neighbour.
 func TestTheFrameRateIsOneLegsOwnAndNotTheLaddersInterleave(t *testing.T) {
+	t.Parallel()
 	// The measured shape: the leg carrying the audio numbered its video one AAC
 	// frame off its siblings'. See skewedLadder.
 	units := skewedLadder(200, map[api.TrackID]int64{legHi: audioStep})
@@ -282,6 +289,7 @@ func TestTheFrameRateIsOneLegsOwnAndNotTheLaddersInterleave(t *testing.T) {
 //
 // Fixture claim: independent-mux-offsets.
 func TestAMixedRateLadderTakesTheAnchoringLegsRate(t *testing.T) {
+	t.Parallel()
 	const frames = 200
 
 	options := StageOptions{
@@ -353,6 +361,7 @@ func TestAMixedRateLadderTakesTheAnchoringLegsRate(t *testing.T) {
 // CUE schema constrains the field to two values. This fails if that ever stops
 // being true.
 func TestAudioNeverFeedsTheVideoFrameRate(t *testing.T) {
+	t.Parallel()
 	options := StageOptions{
 		Classification:  api.ClassificationPolicy{JudgeFrames: 1},
 		SegmentDuration: 2 * VideoTimescale,
@@ -394,6 +403,7 @@ func TestAudioNeverFeedsTheVideoFrameRate(t *testing.T) {
 // timestamps cannot regress it — the two clocks are the same number here — and this
 // is where a reader looking for that property finds it stated.
 func TestAStreamWithoutPictureReorderingLocksItsFrameRate(t *testing.T) {
+	t.Parallel()
 	var units []api.MediaUnit
 	for frame := range 200 {
 		units = append(units, videoUnit(frame, frame%50 == 0))
@@ -424,6 +434,7 @@ func TestAStreamWithoutPictureReorderingLocksItsFrameRate(t *testing.T) {
 // decode timestamps, so here it is measured: the same reordered fixture that locked
 // 12.5 fps for a 25 fps feed locks its 2 s cadence correctly, before and after.
 func TestPictureReorderingDoesNotChangeTheMeasuredIDRCadence(t *testing.T) {
+	t.Parallel()
 	placed := runStage(t, reorderedVideoUnits(200, 50), videoOnly())
 	if len(placed) == 0 {
 		t.Fatal("the stage emitted nothing, so no cadence was ever measured")
@@ -442,6 +453,7 @@ func TestPictureReorderingDoesNotChangeTheMeasuredIDRCadence(t *testing.T) {
 // TestSegmentNumbersAreTheGridPositionOfEachTrack is the stage's golden: two tracks
 // on their own timescales, placed on one grid.
 func TestSegmentNumbersAreTheGridPositionOfEachTrack(t *testing.T) {
+	t.Parallel()
 	var units []api.MediaUnit
 	// Six seconds of 25 fps video and 48 kHz AAC, interleaved by decode time the way
 	// a transport delivers them.
@@ -501,6 +513,7 @@ func TestSegmentNumbersAreTheGridPositionOfEachTrack(t *testing.T) {
 // far in the first place — it is dropped and counted, and every honest unit
 // after it is placed normally.
 func TestACorruptPTSIsDroppedRatherThanPoisoningTheHighWaterMark(t *testing.T) {
+	t.Parallel()
 	// A steady run first, so the rate is locked and the grid built well before
 	// the corruption — exactly the shape Test 4 recorded: a channel that had
 	// been running cleanly hit one bitflipped PES header.
@@ -556,6 +569,7 @@ func TestACorruptPTSIsDroppedRatherThanPoisoningTheHighWaterMark(t *testing.T) {
 // arrival agree exactly — as every fixture in this file already arranges —
 // must never be refused.
 func TestOrdinaryJitterNeverTripsThePlausibilityClamp(t *testing.T) {
+	t.Parallel()
 	var units []api.MediaUnit
 	for frame := 0; frame < 10; frame++ {
 		units = append(units, videoUnit(frame, frame == 0))
@@ -582,6 +596,7 @@ func TestOrdinaryJitterNeverTripsThePlausibilityClamp(t *testing.T) {
 // a frame jittered half a frame late followed by one half a frame early (the
 // oracle's jitter family), and a step back of one frame (its step family).
 func TestATrackNeverPlacesOneDecodeTimeTwiceInARow(t *testing.T) {
+	t.Parallel()
 	const at = 100
 	for _, c := range []struct {
 		name  string
@@ -635,6 +650,7 @@ func TestATrackNeverPlacesOneDecodeTimeTwiceInARow(t *testing.T) {
 // that IDR: refused, its sets rode on the next P frame (#719 one layer down)
 // and pts_implausible moved on a healthy switch.
 func TestAConfigurationOpeningIDROnTheLastDecodeTimeIsPlaced(t *testing.T) {
+	t.Parallel()
 	const at = 160 // mid-GOP: the leg it took over from sent a P frame of that instant
 	sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68, 0xeb}}}
 	for _, paced := range []bool{false, true} {
@@ -689,6 +705,7 @@ func TestAConfigurationOpeningIDROnTheLastDecodeTimeIsPlaced(t *testing.T) {
 // the jump replaced. One of them repeated is refused, and writes no opening
 // against the new anchor's cell, which the sibling's misplaced would read.
 func TestARepeatInFlightWritesNoOpeningOnTheNewAnchor(t *testing.T) {
+	t.Parallel()
 	const (
 		frames = 500
 		idr    = 300
@@ -758,6 +775,7 @@ func TestARepeatInFlightWritesNoOpeningOnTheNewAnchor(t *testing.T) {
 // it against — refusing it on a fact this stage does not have would be worse
 // than letting it through.
 func TestAUnitWithNoArrivalStampIsNotRefused(t *testing.T) {
+	t.Parallel()
 	var units []api.MediaUnit
 	for frame := 0; frame < 5; frame++ {
 		units = append(units, videoUnit(frame, frame == 0))
@@ -772,6 +790,7 @@ func TestAUnitWithNoArrivalStampIsNotRefused(t *testing.T) {
 }
 
 func TestPlacedUnitsReportSignedClockSkewAndAVDrift(t *testing.T) {
+	t.Parallel()
 	units := []api.MediaUnit{
 		videoUnit(0, true),
 		videoUnit(1, false),
@@ -805,6 +824,7 @@ func TestPlacedUnitsReportSignedClockSkewAndAVDrift(t *testing.T) {
 }
 
 func TestAVDriftReportsTheReferenceTracksRelativeTimestampOffset(t *testing.T) {
+	t.Parallel()
 	audio := audioUnit(3)
 	audio.PTS += 900 // 10 ms on the 90 kHz source clock; arrival stays aligned.
 	audio.DTS += 900
@@ -911,6 +931,7 @@ func (r *recordingReporter) TimingInvariantViolated(invariant string, n int) {
 // this stage has: a stream that never states a rate is not a stream this channel can
 // package, and dropping the held units would silently package a hole.
 func TestTheStageStopsRatherThanGrowingItsBuffer(t *testing.T) {
+	t.Parallel()
 	// Every unit is an IDR at the same timestamp, so no step is ever positive.
 	units := make([]api.MediaUnit, 40)
 	for i := range units {
@@ -1073,6 +1094,7 @@ func sortInt64s(values []int64) {
 // how a cold-started channel receiving audio and no video reached
 // hub.LifecycleStopped with an empty reason, no log line and no restart (#75).
 func TestTheStageSaysWhyItGaveUpOnItsBuffer(t *testing.T) {
+	t.Parallel()
 	// Every unit is an IDR at the same timestamp, so no step is ever positive
 	// and the grid is never built — the shape a stream with no video has by
 	// construction, since nothing in it can ever anchor an interval.
@@ -1105,6 +1127,7 @@ func TestTheStageSaysWhyItGaveUpOnItsBuffer(t *testing.T) {
 // run carrying encoder B's sets, then a failover whose first forwarded unit
 // restates A's: the next P-frame would otherwise be described by B's.
 func TestAUnitStatingItsOwnEpochRetiresTheOneCarried(t *testing.T) {
+	t.Parallel()
 	older := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x4d}, {0x68, 0xee}}}
 	newer := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68, 0xeb}}}
 	s := &stage{}

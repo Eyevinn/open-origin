@@ -42,6 +42,7 @@ func loadedChannel(t *testing.T, document string) config.ChannelConfig {
 // default is asserted so that a document that says nothing is known to say 120 ms
 // rather than to fall through to a library.
 func TestAnSRTCallersLatencyReachesTheDial(t *testing.T) {
+	t.Parallel()
 	for name, row := range map[string]struct {
 		latency string
 		want    time.Duration
@@ -76,6 +77,7 @@ channels: "ch-a": inputs: main: {
 // active interleaves two sources, and an active read as a standby carries
 // nothing until it has "failed over" to itself.
 func TestAStandbyInputIsAStandbyLegAndAnActiveOneIsNot(t *testing.T) {
+	t.Parallel()
 	specs := inputs(loadedChannel(t, redundantChannel("")))
 
 	want := map[string]bool{"main": false, "backup": true}
@@ -99,6 +101,7 @@ func TestAStandbyInputIsAStandbyLegAndAnActiveOneIsNot(t *testing.T) {
 // leave a channel that asked for "preferred" on its standby for good after the
 // first failover, and nothing on the channel would say why.
 func TestTheChannelsSwitchBackReachesTheRedundancyArbiter(t *testing.T) {
+	t.Parallel()
 	for name, row := range map[string]struct {
 		switchBack string
 		want       string

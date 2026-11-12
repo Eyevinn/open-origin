@@ -28,6 +28,7 @@ import (
 // Unpaced, because the property is the classifier's and a fast clock's lead is
 // inside the pacer's 30 s bound at two hours anyway (TIME-5, defaultlead_test.go).
 func TestASkewedClockIsLetDriftAndNeverReanchored(t *testing.T) {
+	t.Parallel()
 	const frames = 2 * 60 * 60 * 25 // two hours at 25 fps
 
 	options := videoOnly()

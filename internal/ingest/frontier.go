@@ -132,6 +132,9 @@ func (f *Frontier) read(t time.Time) (at, floor time.Time, ok bool) {
 // counts says whether track's listing counts toward the clock at t: listed, and
 // not yet the cap plus 3·T behind the wall clock (read's own test).
 func (f *Frontier) counts(track api.TrackID, t time.Time) bool {
+	if f.to != nil {
+		return f.to.counts(track, t)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	l, ok := f.listed[track]
@@ -158,6 +161,9 @@ func (f *Frontier) cap(target time.Duration) time.Duration {
 func (f *Frontier) Target() time.Duration {
 	if f == nil {
 		return 0
+	}
+	if f.to != nil {
+		return f.to.Target()
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()

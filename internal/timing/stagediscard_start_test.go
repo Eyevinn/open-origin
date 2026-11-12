@@ -21,6 +21,7 @@ import (
 // IDR maps below the anchor taken from it. Both used to be dropped on no
 // series.
 func TestAChannelStartingCountsWhatItsFirstAnchorLeavesBehind(t *testing.T) {
+	t.Parallel()
 	const join, frames = 12, 400 // the first IDR is frame 50
 	var units []api.MediaUnit
 	for frame := join; frame < frames; frame++ {
@@ -74,6 +75,7 @@ func TestAChannelStartingCountsWhatItsFirstAnchorLeavesBehind(t *testing.T) {
 // delivered at once, ahead of the wall clock, so the pacer still holds it when
 // the input closes, and a stream's end drops what the clock never reached.
 func TestAStreamsEndCountsThePacersTail(t *testing.T) {
+	t.Parallel()
 	const frames, burst = 400, 25
 	units := make([]api.MediaUnit, 0, frames)
 	for frame := range frames {
@@ -104,6 +106,7 @@ func TestAStreamsEndCountsThePacersTail(t *testing.T) {
 // the context is cancelled with the input still open; every unit the stage
 // did not emit is counted on StageEdge.
 func TestAStageStoppedByItsContextCountsWhatItHeld(t *testing.T) {
+	t.Parallel()
 	const frames, burst = 400, 25
 	units := make([]api.MediaUnit, 0, frames)
 	for frame := range frames {
@@ -150,6 +153,7 @@ func TestAStageStoppedByItsContextCountsWhatItHeld(t *testing.T) {
 // stream that ends before any IDR could anchor it leaves what the stage held
 // waiting for one, and that was dropped on no series.
 func TestAStreamThatEndsBeforeItsFirstAnchorCountsWhatItHeld(t *testing.T) {
+	t.Parallel()
 	var units []api.MediaUnit
 	for frame := range 100 {
 		units = append(units, audioUnit(frame))
@@ -173,6 +177,7 @@ func TestAStreamThatEndsBeforeItsFirstAnchorCountsWhatItHeld(t *testing.T) {
 // cancelled with the stage blocked. Every unit the stage took in and did not
 // hand on is counted on StageEdge, paced and unpaced.
 func TestAStageWhoseSendFailsCountsWhatWasInFlight(t *testing.T) {
+	t.Parallel()
 	const frames, read = 400, 30
 	for _, paced := range []bool{false, true} {
 		units := make([]api.MediaUnit, 0, frames)

@@ -38,6 +38,7 @@ import (
 // Readiness is read at every poll of eighty seconds of fill, which spans more
 // than one gap between sheets.
 func TestAThumbnailTrackIsNeitherFreshnessNorReadiness(t *testing.T) {
+	t.Parallel()
 	var health *monitor.Health
 	run := startLadderWith(t, func(o *SinkOptions) {
 		filled(o)

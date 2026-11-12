@@ -548,6 +548,7 @@ channels: news: inputs: main: {
 `
 	for _, arrival := range strictSecretArrivals {
 		t.Run(arrival, func(t *testing.T) {
+			t.Parallel()
 			// burst wires resolve, as serve always does; the rig binds no rtmp
 			// door because the document declares none.
 			node := newReapplyNode(t, reapplyRig{burst: true})

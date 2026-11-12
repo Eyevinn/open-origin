@@ -116,6 +116,7 @@ func strandingLadderAt(restartAt, frames, delay, tail int, offset int64, phase t
 // position the resuming feed's next unit then sits below — which is exactly the
 // order the packager refuses, one segment of real audio at a time.
 func TestTheRetiredEncodesTailIsNotPlacedThroughTheAnchorThatReplacedIt(t *testing.T) {
+	t.Parallel()
 	const (
 		restartAt = 100 // four seconds in, on a GOP boundary
 		delay     = 12  // past Debounce, so the anchor is already replaced
@@ -197,6 +198,7 @@ func TestTheRetiredEncodesTailIsNotPlacedThroughTheAnchorThatReplacedIt(t *testi
 // better here; the bound is what keeps "cannot do better" from becoming "does
 // nothing at all".
 func TestAudioThatNeverRestartedResumesWithinOneSegmentOfTheVideosReanchor(t *testing.T) {
+	t.Parallel()
 	const restartAt = 100
 
 	units := restartLadder(restartAt, 200, legLo, legMid, legHi)
@@ -245,6 +247,7 @@ func TestAudioThatNeverRestartedResumesWithinOneSegmentOfTheVideosReanchor(t *te
 // the track is read off it, and the new encode's audio, re-mapped onto that
 // offset, sits about a second off its video for the rest of the Interval.
 func TestARetiredTailInsideTheToleranceIsNotPlaced(t *testing.T) {
+	t.Parallel()
 	const (
 		restartAt = 100
 		delay     = 12
@@ -362,6 +365,7 @@ func (c tornReturn) units() []api.MediaUnit {
 // arms are the two shapes #1099's review measured off the filler lane's gates
 // (eea07456, 227e65fc).
 func TestATornReturnsAudioResumesAtTheVideosPosition(t *testing.T) {
+	t.Parallel()
 	for _, arm := range []struct {
 		name  string
 		shape tornReturn
@@ -460,6 +464,7 @@ func signalledSpliceAhead() []api.MediaUnit {
 // step off, explains it better, so read as the closed Interval's tail a
 // segment of it was dropped on the re-anchor's edge.
 func TestASignalledSplicesAudioAheadOfItsVideoIsNotTheTail(t *testing.T) {
+	t.Parallel()
 	units := signalledSpliceAhead()
 	options := lateReturnOptions(true)
 	report := &recordingReporter{}
@@ -487,6 +492,7 @@ func TestASignalledSplicesAudioAheadOfItsVideoIsNotTheTail(t *testing.T) {
 // after it were published against an IDR that never was. The anchoring IDR and
 // the frames after it are the new timeline's, at every grid phase.
 func TestAReanchorsOwnIDRIsNotTheClosedIntervalsTail(t *testing.T) {
+	t.Parallel()
 	const frames, at = 500, 263
 	for _, tc := range []struct {
 		name string
@@ -551,6 +557,7 @@ func TestAReanchorsOwnIDRIsNotTheClosedIntervalsTail(t *testing.T) {
 // when the anchoring run emitted nothing (its IDR stranded as the closed
 // Interval's tail, #1121), the anchor moved with no Boundary at all.
 func TestEveryTrackOpensTheIntervalItsAnchorMovedTo(t *testing.T) {
+	t.Parallel()
 	type shape struct {
 		name      string
 		units     []api.MediaUnit
@@ -640,6 +647,7 @@ func TestEveryTrackOpensTheIntervalItsAnchorMovedTo(t *testing.T) {
 // packager refuses (#186's harm). The track did not lead its video in the
 // closed Interval, so its own lead does not explain the placement.
 func TestARetiredTailBeyondTheToleranceIsNotPlaced(t *testing.T) {
+	t.Parallel()
 	const (
 		restartAt = 100
 		delay     = 12

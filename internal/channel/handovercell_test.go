@@ -37,6 +37,7 @@ import (
 // the audio leg's hole was listed bare all the same: the collision is not the
 // cause.
 func TestATrackWithNothingInTheHandoverCellIsListedAsAGap(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		changeAt int // the frame the new sets ride on; a-main is silent from it to the cell's end
@@ -144,6 +145,7 @@ func playlistAdvertised(origin *output.Origin, at time.Time, track string, id ap
 // off the log's watermarks when the log survived and off the volume's packs
 // when only the volume did.
 func TestAResumedTrackStartingPastTheHandoverGapsNothingTheStoreHolds(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// runs returns the first run's store and log, and a function giving the

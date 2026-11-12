@@ -22,6 +22,7 @@ const lateReturnLine = "a track returned on its own timeline later than the drif
 // that Interval from one nothing explains. A return on time, one whose IDR
 // stays on the map in force (#1421), and an encoder restart say nothing.
 func TestALateReturnThatMovesTheMapSaysSoOnce(t *testing.T) {
+	t.Parallel()
 	restartThenLate := lateReturn(1000, lateCut{from: 503, to: 690, late: 1300 * time.Millisecond})
 	for _, unit := range lateReturn(500, lateCut{from: 250, to: 440, late: 1900 * time.Millisecond}) {
 		unit.ArrivalTS = unit.ArrivalTS.Add(40500 * time.Millisecond)

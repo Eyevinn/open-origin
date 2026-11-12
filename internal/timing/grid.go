@@ -175,8 +175,9 @@ func (g Grid) WithinHalfFrame(ticks, timescale int64) bool {
 	return 2*magnitude(ticks)*g.cfg.Timescale <= frame*timescale
 }
 
-// offFrame is how far ticks, counted in timescale, is from a whole number of
-// video frames at the grid's rate, on a scale that compares exactly between two
+// offFrame is how far ticks, counted in timescale, is from the nearest whole
+// number of video frames at the grid's rate: signed, early negative, and a tie at
+// exactly half a frame read as late, on a scale that compares exactly between two
 // calls with the same timescale. False when the rate has no whole frame
 // duration.
 func (g Grid) offFrame(ticks, timescale int64) (int64, bool) {
@@ -186,7 +187,10 @@ func (g Grid) offFrame(ticks, timescale int64) (int64, bool) {
 	}
 	period := frame * timescale
 	r := (ticks*g.cfg.Timescale%period + period) % period
-	return min(r, period-r), true
+	if 2*r > period {
+		r -= period
+	}
+	return r, true
 }
 
 // FramesPerSegment is how many whole video frames fit in a segment, and how many
@@ -720,4 +724,20 @@ func gcd(a, b int64) int64 {
 		return -a
 	}
 	return a
+}
+
+// PositionPast is the first position of grid that starts at or past to: a
+// programme's positions are the ones below it, so one whose To is off the grid
+// ends on the position holding To, listed and served trimmed at To (decision,
+// user, 2026-11-02, #1577).
+//
+// It is the one definition for every place that bounds a programme: the HLS
+// EXTINF and DASH S@d lists, and the bytes' cut in internal/output. They must
+// name the same position, so none of them keeps a copy.
+func PositionPast(grid api.GridConfig, to time.Time) int64 {
+	end := SegmentAt(grid, to)
+	if InstantOfSegment(grid, end).Before(to) {
+		end++
+	}
+	return end
 }

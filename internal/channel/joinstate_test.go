@@ -29,6 +29,7 @@ import (
 // asserted at the poll the audio's window closes by, which is the other half:
 // the fix may not buy the missing DEGRADED by holding the whole channel back.
 func TestAHealthyJoinGoesFromFillerStraightToLive(t *testing.T) {
+	t.Parallel()
 	for _, shape := range []struct {
 		name string
 		lag  time.Duration
@@ -60,6 +61,7 @@ func TestAHealthyJoinGoesFromFillerStraightToLive(t *testing.T) {
 // released track reported on slate for as long as any sibling was still in its
 // window.
 func TestATrackLaterThanAPollIsReleasedOnItsOwnPoll(t *testing.T) {
+	t.Parallel()
 	join := joinWithLaggingAudio(t, 1500*time.Millisecond)
 
 	if degraded, want := join.entered(monitor.ChannelDegraded), join.videoReleased; degraded != want {

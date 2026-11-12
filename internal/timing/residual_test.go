@@ -45,6 +45,7 @@ var oneMillisecondJitter = time.Duration(math.Sqrt(2.0/3.0) * float64(time.Milli
 // half a frame reads late, at 25 fps and at 29.97, where a frame is not a whole
 // number of milliseconds.
 func TestTheResidualIsTheFramesSignedDistanceFromItsLatticeSlot(t *testing.T) {
+	t.Parallel()
 	const (
 		ms    = VideoTimescale / 1000
 		frame = VideoTimescale / 25
@@ -82,6 +83,7 @@ func TestTheResidualIsTheFramesSignedDistanceFromItsLatticeSlot(t *testing.T) {
 // shadow counter. The gauge is reported at 0 before the first frame, for every
 // declared video track and no audio one (decision 1 on #1259).
 func TestACleanFeedHasNoResidualAndNoNoise(t *testing.T) {
+	t.Parallel()
 	report := &recordingReporter{}
 	options := twoTracks()
 	options.Report = report
@@ -111,6 +113,7 @@ func TestACleanFeedHasNoResidualAndNoNoise(t *testing.T) {
 // and every residual is inside ±2 ms: the frame's own jitter against the
 // anchoring IDR's.
 func TestTheNoiseGaugeReadsTheInjectedSigma(t *testing.T) {
+	t.Parallel()
 	for seed := int64(1); seed <= 10; seed++ {
 		report := &recordingReporter{}
 		options := twoTracks()
@@ -136,6 +139,7 @@ func TestTheNoiseGaugeReadsTheInjectedSigma(t *testing.T) {
 // a clean feed is a jump the stage judges and the band, 0 there, does not. The
 // jump stands either way: the counter decides nothing.
 func TestTheShadowCounterCountsOnlyJumpsInsideTheBand(t *testing.T) {
+	t.Parallel()
 	t.Run("jitter", func(t *testing.T) {
 		counted, opened := 0, 0
 		for seed := int64(1); seed <= 10; seed++ {
@@ -175,6 +179,7 @@ func TestTheShadowCounterCountsOnlyJumpsInsideTheBand(t *testing.T) {
 // so at 25 fps (half a frame 20 ms) a = 4.8 ms reaches it and a = 4.6 ms never
 // does.
 func TestTheNoiseAlarmFiresAtHalfAFrame(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		amplitude time.Duration
 		fires     bool

@@ -26,6 +26,7 @@ var pushGrid = api.GridConfig{
 }
 
 func TestAnAnchorPushedPastACollidingHandoverKeepsItsMap(t *testing.T) {
+	t.Parallel()
 	// The shape TestAResolutionChangeKeepsBothProtocolsContinuous measured: two
 	// Configurations minted inside one cell against one anchor, the second
 	// carrying the first's own pinned pair.
@@ -51,6 +52,7 @@ func TestAnAnchorPushedPastACollidingHandoverKeepsItsMap(t *testing.T) {
 }
 
 func TestAnAnchorClearOfEveryHandoverIsNotPushed(t *testing.T) {
+	t.Parallel()
 	// The ordinary case, which is every reconfiguration that is more than one
 	// segment from the one before it: nothing to clear, so nothing moves. It is
 	// asserted because a push nobody needed would cost a whole segment of live
@@ -67,6 +69,7 @@ func TestAnAnchorClearOfEveryHandoverIsNotPushed(t *testing.T) {
 }
 
 func TestAnAnchorBehindItsPredecessorIsPushedClearOfEveryPositionItOwns(t *testing.T) {
+	t.Parallel()
 	// A push of more than one cell is not reachable from an arrival-snapped
 	// anchor, because arrivals only move forwards — but the rule is stated over
 	// positions rather than over arrivals, and a rule that only holds for the
@@ -87,6 +90,7 @@ func TestAnAnchorBehindItsPredecessorIsPushedClearOfEveryPositionItOwns(t *testi
 }
 
 func TestAnAnchorOnAGridWithNoArithmeticIsNotPushed(t *testing.T) {
+	t.Parallel()
 	// A grid that states no timescale states no positions either, so there is no
 	// collision to resolve. It returns the anchor rather than a zero one: the
 	// caller is opening a Configuration, and a fabricated anchor is worse than
@@ -104,6 +108,7 @@ func TestAnAnchorOnAGridWithNoArithmeticIsNotPushed(t *testing.T) {
 // a unit's grid position is read through the anchor, so a PTS→grid that shifted
 // by a cell would renumber everything this run is about to write.
 func TestAnAnchorPulledBackToAnAdoptedPositionKeepsItsMap(t *testing.T) {
+	t.Parallel()
 	opened := api.TimingAnchor{PTS: 900_000, At: time.Unix(1_000_000, 0).UTC()}
 	opens := SegmentAt(pushGrid, opened.At)
 
@@ -121,6 +126,7 @@ func TestAnAnchorPulledBackToAnAdoptedPositionKeepsItsMap(t *testing.T) {
 // nobody resumed, and a position at or above where the anchor already opens must
 // leave it exactly where the stream put it.
 func TestAnAnchorIsNotPulledForwardIsTheMintCase(t *testing.T) {
+	t.Parallel()
 	opened := api.TimingAnchor{PTS: 900_000, At: time.Unix(1_000_000, 0).UTC()}
 	opens := SegmentAt(pushGrid, opened.At)
 

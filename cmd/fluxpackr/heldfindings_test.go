@@ -70,6 +70,7 @@ func applyWindow(t *testing.T, node *reapplyNode, arrival, window string) string
 func TestAWindowPastTheQuotaIsHeldWhicheverWayItArrives(t *testing.T) {
 	for _, arrival := range []string{"PUT", "SIGHUP"} {
 		t.Run(arrival, func(t *testing.T) {
+			t.Parallel()
 			node := newReapplyNode(t, reapplyRig{document: windowWarnDocument})
 			answer := applyWindow(t, node, arrival, "600s")
 			if generation := node.configs.Generation(); generation != 2 {

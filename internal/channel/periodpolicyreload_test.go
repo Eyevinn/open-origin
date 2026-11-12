@@ -43,6 +43,7 @@ channels: "ch-b": {}
 // waits for Interval 2 in the log, which is where the writer read its policy,
 // and lands before any unit of the second restart is sent.
 func TestAPeriodPolicyEditAppliesFromTheNextInterval(t *testing.T) {
+	t.Parallel()
 	load := func(policy string) *config.Config {
 		cfg, err := config.Load(config.FromBytes("config.cue", []byte(fmt.Sprintf(periodPolicyDocument, policy))))
 		if err != nil {

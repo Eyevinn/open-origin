@@ -44,6 +44,7 @@ func silentSink(t *testing.T) (*Sink, *timing.ScriptedClock, chan api.MediaUnit)
 // carried and Phase 4 was assigned: the strict policy has to reject the channel by
 // name even though there is no media to measure the grace against.
 func TestAChannelWhereNothingArrivesReachesItsStartVerdict(t *testing.T) {
+	t.Parallel()
 	sink, clock, in := silentSink(t)
 
 	drained := make(chan error, 1)
@@ -74,6 +75,7 @@ func TestAChannelWhereNothingArrivesReachesItsStartVerdict(t *testing.T) {
 // timeout. A mux whose PSI cadence is slow, or a feed that starts a few seconds
 // after the process does, must not be rejected for being slower than one poll.
 func TestASilentChannelIsNotFailedBeforeItsGrace(t *testing.T) {
+	t.Parallel()
 	sink, clock, in := silentSink(t)
 
 	drained := make(chan error, 1)
@@ -111,6 +113,7 @@ func TestASilentChannelIsNotFailedBeforeItsGrace(t *testing.T) {
 // rejection applies whatever the policy says, and the wall-clock deadline must
 // reach the same conclusion the arrival-measured path does.
 func TestTheDegradedPolicyStillRejectsAChannelWithNoInputAtAll(t *testing.T) {
+	t.Parallel()
 	segments := store.NewMemory(store.Options{})
 	events := timeline.New()
 	t.Cleanup(func() { _ = events.Close() })

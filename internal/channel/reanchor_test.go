@@ -136,6 +136,7 @@ func runRestart(t *testing.T) trunkRun {
 // TestAPTSJumpClosesTheIntervalAndOpensTheNext is the outline's unticked box:
 // IntervalClosed{AnchorBroken} plus IntervalOpened, on the same Configuration.
 func TestAPTSJumpClosesTheIntervalAndOpensTheNext(t *testing.T) {
+	t.Parallel()
 	run := runRestart(t)
 	events := run.timelineEvents(t)
 
@@ -202,6 +203,7 @@ func TestAPTSJumpClosesTheIntervalAndOpensTheNext(t *testing.T) {
 // describes, so nothing was configured differently and minting a ConfigID would
 // move the storage namespace and orphan every segment written so far.
 func TestARestartThatChangedNothingKeepsItsConfiguration(t *testing.T) {
+	t.Parallel()
 	run := runRestart(t)
 
 	if got := run.ConfigID(); got != 1 {
@@ -225,6 +227,7 @@ func TestARestartThatChangedNothingKeepsItsConfiguration(t *testing.T) {
 // moved that origin would renumber every segment already written and every
 // segment number already in a client's playlist.
 func TestTheGridDoesNotMoveAcrossAReanchor(t *testing.T) {
+	t.Parallel()
 	run := runRestart(t)
 
 	var grids []api.GridConfig
@@ -262,6 +265,7 @@ func TestTheGridDoesNotMoveAcrossAReanchor(t *testing.T) {
 // monotonic cursor for the life of the Configuration, which is the failure
 // 356ff1c's clamp was hiding.
 func TestBothTracksKeepProducingAcrossAReanchor(t *testing.T) {
+	t.Parallel()
 	run := runRestart(t)
 
 	for _, track := range []api.TrackID{"v720", "a-main"} {
@@ -282,6 +286,7 @@ func TestBothTracksKeepProducingAcrossAReanchor(t *testing.T) {
 // the run — a re-anchor that published one would make an operator's dashboard and
 // a view service replaying the log both report an outage that never happened.
 func TestAReanchorIsNotTheChannelStopping(t *testing.T) {
+	t.Parallel()
 	run := runRestart(t)
 
 	stopped := 0
@@ -302,6 +307,7 @@ func TestAReanchorIsNotTheChannelStopping(t *testing.T) {
 // zero. It is the counter the manual verification checks, so a channel-level
 // re-anchor that did not move it would be unverifiable from outside.
 func TestTheReanchorCounterMoves(t *testing.T) {
+	t.Parallel()
 	segments := store.NewMemory(store.Options{})
 	events := timeline.New()
 	t.Cleanup(func() { _ = events.Close() })
@@ -351,6 +357,7 @@ func TestTheReanchorCounterMoves(t *testing.T) {
 // it — one boundary in the stream showing up as two in the log, which is a
 // timeline no follower can reconstruct the truth from.
 func TestARestartWithNewSettingsIsOneBoundaryAndNotTwo(t *testing.T) {
+	t.Parallel()
 	segments := store.NewMemory(store.Options{})
 	events := timeline.New()
 	t.Cleanup(func() { _ = events.Close() })
@@ -428,6 +435,7 @@ func (c *countingReanchors) Reanchored(intervalID uint64, cause timing.ReanchorC
 // it once, as an ERROR naming the channel and the track whose unit opened it;
 // a boundary with a cause is counted under it and says nothing.
 func TestACauselessReanchorIsSaidAsAnErrorAndCountedAsTimeline(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		stamped, want timing.ReanchorCause
 		errors        int
@@ -601,6 +609,7 @@ func drainUnits(t *testing.T, units []api.MediaUnit) trunkRun {
 //
 // Fixture claim: audio-leads-video-at-reanchor.
 func TestALeadingAudioFrameWritesNoSegmentBelowTheReanchor(t *testing.T) {
+	t.Parallel()
 	run := drainUnits(t, restartAfterOutage(sinkEpoch, restartFrame, outageFrames, reconfAudioStep))
 
 	opened := reanchoredInterval(t, run)
@@ -909,6 +918,7 @@ func (r *refusalRecorder) refusals() []refusal {
 // ratchet for the same reason: nothing is ever published above the clock, so
 // there is no high-water in the future for the next restart to inherit.
 func TestARestartBehindWhatWasPublishedRefusesNoSegment(t *testing.T) {
+	t.Parallel()
 	report := newRefusalRecorder()
 
 	segments := store.NewMemory(store.Options{})

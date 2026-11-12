@@ -28,6 +28,7 @@ import (
 var rateTable = broadcastRates
 
 func TestEveryBroadcastRateHasAnIntegerFrameDurationInTheGridTimescale(t *testing.T) {
+	t.Parallel()
 	var out strings.Builder
 	out.WriteString("# TIME-2's claim, checked: every broadcast rate has an exact integer frame\n")
 	out.WriteString("# duration in 240000. The remainder column is a different question — whether\n")
@@ -98,6 +99,7 @@ func TestEveryBroadcastRateHasAnIntegerFrameDurationInTheGridTimescale(t *testin
 // derive it: 29.97 fps against a 2 s grid can never put an IDR on every boundary,
 // so since #189 there is no such grid to be had, and 2.002 s is the d there is.
 func TestAThousandAndOneRateNeedsATwoPointZeroZeroTwoSecondSegment(t *testing.T) {
+	t.Parallel()
 	rate := api.Rational{Num: 30000, Den: 1001}
 
 	_, err := NewGrid(api.GridConfig{
@@ -151,6 +153,7 @@ func TestAThousandAndOneRateNeedsATwoPointZeroZeroTwoSecondSegment(t *testing.T)
 // offers is parsed back out of the sentence and has to build a grid at that rate.
 // Advice that fails the check it is advice about is worse than no advice.
 func TestNewGridRefusesEveryPairThatHoldsNoWholeFrame(t *testing.T) {
+	t.Parallel()
 	// The golden's durations plus 1.5 s, which is the misfit that is neither a
 	// 1001-rate nor a 1.001-family d and so is the third shape's only witness,
 	// and 2.1 s, whose next whole-frame d at 30000/1001 is 63 frames and no
@@ -230,6 +233,7 @@ func TestNewGridRefusesEveryPairThatHoldsNoWholeFrame(t *testing.T) {
 // whose frame duration is fractional in 240000 is one the grid cannot express, and
 // approximating it is what accumulates into a frame of drift every half hour.
 func TestARateThatDoesNotDivideTheTimescaleIsRefused(t *testing.T) {
+	t.Parallel()
 	_, err := NewGrid(api.GridConfig{
 		SegmentDuration:   2 * VideoTimescale,
 		Timescale:         VideoTimescale,
@@ -248,6 +252,7 @@ func TestARateThatDoesNotDivideTheTimescaleIsRefused(t *testing.T) {
 // frame is not a grid, and it is the one segment-versus-frame relation this package
 // does refuse — the rest is the alignment check's business.
 func TestASegmentShorterThanAFrameIsRefused(t *testing.T) {
+	t.Parallel()
 	// 25 fps is 9600 ticks a frame.
 	_, err := NewGrid(api.GridConfig{
 		SegmentDuration:   9599,
@@ -269,6 +274,7 @@ func TestASegmentShorterThanAFrameIsRefused(t *testing.T) {
 // Rounding that would give a manifest a segment duration the media does not have, and
 // the drift would only surface in a conformance run.
 func TestTrackSegmentDurationIsExactOrItIsAnError(t *testing.T) {
+	t.Parallel()
 	twoSeconds := api.GridConfig{
 		SegmentDuration:   2 * VideoTimescale,
 		Timescale:         VideoTimescale,
@@ -325,6 +331,7 @@ func TestTrackSegmentDurationIsExactOrItIsAnError(t *testing.T) {
 // the tick after it. Two segments sharing a number is two sets of bytes sharing a
 // storage key.
 func TestSegmentNumbersAreFloorDivisionEvenBeforeTheGridOrigin(t *testing.T) {
+	t.Parallel()
 	grid := mustGrid(t, 25, 1)
 
 	cases := map[int64]int64{
@@ -347,6 +354,7 @@ func TestSegmentNumbersAreFloorDivisionEvenBeforeTheGridOrigin(t *testing.T) {
 // TestPresentationStartIsTheSegmentsGridStart is TIME-3's tfdt value: d·N, not a
 // running decode-time sum.
 func TestPresentationStartIsTheSegmentsGridStart(t *testing.T) {
+	t.Parallel()
 	grid := mustGrid(t, 25, 1)
 
 	for _, seg := range []int64{0, 1, 42, 883_612_800} {
@@ -359,6 +367,7 @@ func TestPresentationStartIsTheSegmentsGridStart(t *testing.T) {
 // TestAudioKeepsItsOwnTimescale is TIME-2's other half: the same wall-clock
 // boundaries, counted in the units the track's samples are measured in.
 func TestAudioKeepsItsOwnTimescale(t *testing.T) {
+	t.Parallel()
 	grid := mustGrid(t, 25, 1)
 
 	audio, err := grid.Track(AudioTimescale)
@@ -393,6 +402,7 @@ func TestAudioKeepsItsOwnTimescale(t *testing.T) {
 // a wall-clock instant into grid ticks and back, and the naive one-line form of
 // that conversion overflows an int64 for any instant within decades of now.
 func TestAGridPositionSurvivesTheRoundTripThroughAnInstant(t *testing.T) {
+	t.Parallel()
 	grid := mustGrid(t, 25, 1)
 
 	for _, instant := range []time.Time{
@@ -434,6 +444,7 @@ func TestAGridPositionSurvivesTheRoundTripThroughAnInstant(t *testing.T) {
 // is deliberately not the epoch: renderers receive the origin from GridConfig and
 // must not accidentally derive a position from Unix time itself.
 func TestGridConfigConversionsUseFloorDivisionAtEveryBoundary(t *testing.T) {
+	t.Parallel()
 	origin := time.Date(2026, time.August, 14, 11, 0, 0, 0, time.UTC)
 	grid := api.GridConfig{
 		SegmentDuration:   2 * VideoTimescale,
@@ -474,6 +485,7 @@ func TestGridConfigConversionsUseFloorDivisionAtEveryBoundary(t *testing.T) {
 // binary floating point, and it is also not in any table this code carries — it
 // falls out of reducing the observed step.
 func TestTheRateIsReadOffTheBitstreamExactly(t *testing.T) {
+	t.Parallel()
 	cases := map[int64]api.Rational{
 		3600: {Num: 25, Den: 1},
 		3750: {Num: 24, Den: 1},
@@ -498,6 +510,7 @@ func TestTheRateIsReadOffTheBitstreamExactly(t *testing.T) {
 // whole number of frames floors, so two nodes cut the same chunks (HA-4). 500 ms at
 // 25 fps is 12.5 frames, and 12 is the answer on every node.
 func TestFramesPerChunkIsAFrameCountAndNotWallTime(t *testing.T) {
+	t.Parallel()
 	// Each case carries the d its rate holds whole frames of, because since #189
 	// there is no grid at the other pairing to ask this of — 29.97 fps lives on
 	// 2.002 s. The answer does not depend on d either way: a chunk is a frame
@@ -588,6 +601,7 @@ func mustGridWith(t *testing.T, segment int64, rate api.Rational) Grid {
 // the nearest writable one as its whole-frames refusal does, and accepts every d
 // an operator types exactly.
 func TestASegmentDurationThatPutsAPositionOffAWholeNanosecondIsRefused(t *testing.T) {
+	t.Parallel()
 	grid := func(num, den, ticks int64) api.GridConfig {
 		return api.GridConfig{
 			SegmentDuration:   ticks,
@@ -630,6 +644,39 @@ func TestASegmentDurationThatPutsAPositionOffAWholeNanosecondIsRefused(t *testin
 			}
 			if !strings.Contains(err.Error(), "nanoseconds") || !strings.HasSuffix(err.Error(), each.offer) {
 				t.Errorf("the refusal does not say why or does not end %q: %v", each.offer, err)
+			}
+		})
+	}
+}
+
+// TestPositionPastEndsAnOffGridToOnThePositionHoldingIt is ADR-0016's rule on the
+// one function the HLS and DASH documents and the served bytes share: an on-grid To
+// ends on the position it begins, an off-grid To on the next one, and a To before
+// the grid's origin on position 0 or the position it begins.
+func TestPositionPastEndsAnOffGridToOnThePositionHoldingIt(t *testing.T) {
+	origin := time.Date(2026, time.August, 14, 11, 0, 0, 0, time.UTC)
+	grid := api.GridConfig{
+		SegmentDuration:   2 * VideoTimescale,
+		Timescale:         VideoTimescale,
+		FrameRate:         api.Rational{Num: 25, Den: 1},
+		AvailabilityStart: origin,
+	}
+	for _, c := range []struct {
+		name string
+		to   time.Time
+		want int64
+	}{
+		{"on the grid", origin.Add(10 * time.Second), 5},
+		{"one nanosecond past a position", origin.Add(10*time.Second + time.Nanosecond), 6},
+		{"one nanosecond before a position", origin.Add(10*time.Second - time.Nanosecond), 5},
+		{"the origin", origin, 0},
+		{"one nanosecond past the origin", origin.Add(time.Nanosecond), 1},
+		{"one nanosecond before the origin", origin.Add(-time.Nanosecond), 0},
+		{"on the grid before the origin", origin.Add(-4 * time.Second), -2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := PositionPast(grid, c.to); got != c.want {
+				t.Errorf("PositionPast(%s) = %d, want %d", c.to.Sub(origin), got, c.want)
 			}
 		})
 	}

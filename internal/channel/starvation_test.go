@@ -273,6 +273,7 @@ const lastArrival = 6 * time.Second
 // the state now changes on the sink's existing injected-clock cadence, before
 // the conservative packager deadline records a missing media span.
 func TestAChannelWhoseWholeLadderStopsIsDegraded(t *testing.T) {
+	t.Parallel()
 	run := startLadder(t)
 	run.feed(ladderFixture(readFixture(t)))
 
@@ -346,6 +347,7 @@ func TestAChannelWhoseWholeLadderStopsIsDegraded(t *testing.T) {
 // re-anchor or a reconfiguration: the same Configuration resumes on later grid
 // positions.
 func TestAStarvedChannelIsLiveAgainWhenItsInputsComeBack(t *testing.T) {
+	t.Parallel()
 	const outage = 20 * time.Second
 
 	units := ladderFixture(readFixture(t))
@@ -441,6 +443,7 @@ func loggedState(t *testing.T, events *timeline.InProcess, want api.ChannelState
 // quiet for a second. The flap was reachable on this fixture and nowhere else,
 // which is why nothing outside it ever saw it.
 func TestAHealthyLadderIsNeverCalledDegradedOrMissing(t *testing.T) {
+	t.Parallel()
 	run := startLadder(t)
 	run.feedPaced(ladderFixture(readFixture(t)))
 	if err := run.stop(); err != nil {

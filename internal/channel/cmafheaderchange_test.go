@@ -57,6 +57,7 @@ var cmafHeaderChangeReanchors = regexp.MustCompile(
 // Configuration, no re-anchor, the two meeting with no position between them,
 // and fluxpackr_segments_filled_total flat throughout.
 func TestAChangedCMAFIngestHeaderOnAContinuousTfdtOpensOneConfigurationAndFillsNothing(t *testing.T) {
+	t.Parallel()
 	const (
 		path      = "/live/ch-a/v720"
 		step      = reconfVideoStep // 25 fps at 90 kHz

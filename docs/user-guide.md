@@ -57,6 +57,11 @@ insertion, subtitles, low-latency modes, multi-node HA and MoQ.
   `BANDWIDTH`.
 - A hidden timestamp step costs at least one segment, listed `EXT-X-GAP`, with one discontinuity
   (ADR-0008's correction of 2026-10-19).
+- A segment request past a programme's end, on its programme path after To, is held and answers
+  404 at To + 3·d (6 s at `d` = 2 s), once `manifest.mpd` is static: dash.js meeting that 404 sooner
+  can never end the stream (#1899). A drain answers every held request at once. At `d` ≥ 10 s a
+  hold can last 30 s or more, and a CDN whose origin timeout is shorter answers 504 instead of the 404
+  (#1932).
 - What an input must do, and the open limits: [Input requirements](#input-requirements).
 
 ## 3. Quickstart: your first live channel
@@ -409,7 +414,7 @@ stage are `docs/internal/timing-replay-2026-10-26.md`.
 - The first start faults when the audio held before the first video keyframe plus the start's own
   hold reach the same 512 units, with or without a declared `frameRate`, on every clock: one AAC
   track at 48 kHz leading its video by L s holds 46.9·L. The loader cannot see arrival order, so nothing refuses
-  it at load. #1465 carries the stage-side bound (#1886).
+  it at load (#1886).
 - A ladder leg's media is refused after the reference re-anchors when media arrives faster than real
   time across that re-anchor (the feed causes in [runbook §7](runbook.md#7-watched-but-not-alarmed)
   name it). A burst that crosses the reference's re-anchor is refused from about 5 s when it starts at

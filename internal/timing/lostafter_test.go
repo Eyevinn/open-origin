@@ -14,6 +14,7 @@ import (
 // lostAfter reads the built grid's rate rather than the declared one (review
 // N5 on #1083).
 func TestLostAfterIsTheStagesOwn(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		d         time.Duration
 		rate      api.Rational

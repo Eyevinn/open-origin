@@ -37,6 +37,7 @@ import (
 // fragment cleared it: one LIVE→DEGRADED→LIVE cycle per fragment, for as long as
 // the channel ran.
 func TestASegmentGranularInputIsNotCalledSilentBetweenDeliveries(t *testing.T) {
+	t.Parallel()
 	run := startLadderWith(t, func(o *SinkOptions) { o.SegmentGranular = true })
 	run.feedPaced(inWholeSegments(ladderFixture(readFixture(t))))
 	if err := run.stop(); err != nil {
@@ -77,6 +78,7 @@ func TestASegmentGranularInputIsNotCalledSilentBetweenDeliveries(t *testing.T) {
 // needs no clock: the flicker happens inside one batch's pushes and is over
 // before any poll.
 func TestASegmentGranularDeliveryMayPutOneTrackAWholeSegmentAhead(t *testing.T) {
+	t.Parallel()
 	for _, shape := range []struct {
 		what     string
 		granular bool
@@ -120,6 +122,7 @@ func TestASegmentGranularDeliveryMayPutOneTrackAWholeSegmentAhead(t *testing.T) 
 // the arithmetic, because the number is what every transport that is not
 // CMAF-Ingest must not notice.
 func TestTheSilenceThresholdOnlyWidensForASegmentGranularInput(t *testing.T) {
+	t.Parallel()
 	const segment, poll = 2 * time.Second, time.Second
 
 	if got, want := starvationThreshold(segment, poll, false, 0), time.Second; got != want {

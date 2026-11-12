@@ -51,6 +51,7 @@ func (p *fillProbe) sawWithLead(lead time.Duration, tracks ...api.TrackID) {
 // filled and no deadline fires. Only the stamps those units carry are older
 // than the threshold, because the stage held them that long on purpose.
 func TestATrackTheStageIsStillDeliveringIsNotCalledSilent(t *testing.T) {
+	t.Parallel()
 	probe := newFillProbe(t)
 
 	for poll := range 8 {
@@ -84,6 +85,7 @@ func TestATrackTheStageIsStillDeliveringIsNotCalledSilent(t *testing.T) {
 // starvationThreshold is written to guarantee a verdict by d after the last
 // accepted unit, and two polls is d.
 func TestASilenceVerdictStillLandsWithinASegmentOfTheLastDelivery(t *testing.T) {
+	t.Parallel()
 	probe := newFillProbe(t)
 	probe.clock.Advance(pollStep)
 	probe.sawWithLead(pacedLead, "v1", "a1")

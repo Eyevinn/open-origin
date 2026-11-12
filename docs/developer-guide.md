@@ -127,7 +127,9 @@ field-trial rig tests, the operator console's JS tests under Node 18 or later (`
 from the Prometheus module the Makefile pins, which that first build downloads). The exception is
 `doc-refs`, which fetches both remotes' refs to prove that every commit, branch and tag a Markdown
 file cites is still served by one; from a `git archive` copy and under GitHub Actions it says it
-skipped. Everything else is an explicit lane. The decision table:
+skipped. Its targets are independent, so `make -j8 check` runs them side by side: on a Mac it
+took 90 s where one after another took 175-204 s, with the same verdicts; under `-j` the output of
+the targets interleaves. Everything else is an explicit lane. The decision table:
 
 | You touched… | Run before pushing | What catches you if you don't |
 |---|---|---|
@@ -472,7 +474,7 @@ accepted with ADR-0008's 2026-10-12 addendum). `cmaf-ingest-tfdt` never re-maps.
 
 ### 8.16 An encoder that restarts: which way its timeline moved
 
-`anomalous` (`internal/timing/stage.go`) judges a restart against the track's last placed unit, with
+`anomalous` (`internal/timing/evidence.go`) judges a restart against the track's last placed unit, with
 `DriftTolerance` = `d`/2 and `Debounce` = 8:
 
 - **Behind by more than the tolerance:** held, and the channel re-anchors with one discontinuity.

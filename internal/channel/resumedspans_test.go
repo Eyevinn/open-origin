@@ -245,6 +245,7 @@ func assertNothingBetweenTheRunsIsListedBare(t *testing.T, r resumedRuns, cause 
 // and four cells later sees every one of them that way, permanently, while the
 // origin serves all three.
 func TestAResumeClosesTheSpanItsPredecessorLeftOpen(t *testing.T) {
+	t.Parallel()
 	// The fixture's last position ends at 6 s; a teardown at 8 s is one d
 	// after it and before the backstop's 10 s deadline for that position.
 	r := resumeOverSurvivingLog(t, lastArrival+sinkSegment)
@@ -311,6 +312,7 @@ func TestAResumeClosesTheSpanItsPredecessorLeftOpen(t *testing.T) {
 // so that cell, and every cell up to this run's handover, is owned by nobody
 // until this run says so.
 func TestAResumeMarksTheCellItsPredecessorEndedIn(t *testing.T) {
+	t.Parallel()
 	r := resumeOverSurvivingLog(t, lastArrival+4*sinkSegment)
 
 	lastCompleted := slices.Max(r.firstWrote)

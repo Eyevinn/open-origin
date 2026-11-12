@@ -98,6 +98,7 @@ func runFlipWith(t *testing.T, units []api.MediaUnit, options StageOptions) flip
 // and no other unit is released later than in the control. A flip inside the
 // bound is placed as before.
 func TestATimestampCorruptedUnderTheClampIsCountedAndDropped(t *testing.T) {
+	t.Parallel()
 	const (
 		reorder   = 4 * videoStep
 		segment   = 2 * MPEG2TSTimescale
@@ -167,6 +168,7 @@ func TestATimestampCorruptedUnderTheClampIsCountedAndDropped(t *testing.T) {
 // way it is counted once. Forward by less than a segment it is inside the
 // symmetric bound and placed, the accepted edge (user, 2026-10-07).
 func TestADecodeTimestampCorruptedOnABFrameFeedIsCountedOnce(t *testing.T) {
+	t.Parallel()
 	for _, paced := range []bool{true, false} {
 		for _, shift := range []int64{1 << 17, 1 << 20, -(1 << 17), -(1 << 20)} {
 			t.Run(fmt.Sprintf("paced=%t/shift=%v", paced, ticksDuration(shift, MPEG2TSTimescale)), func(t *testing.T) {
@@ -194,6 +196,7 @@ func TestADecodeTimestampCorruptedOnABFrameFeedIsCountedOnce(t *testing.T) {
 // outlier positions off, uncounted, as before #727; every concealing release
 // now refuses its outliers.
 func TestAnOutlierInARunThatDidNotCorroborateIsCounted(t *testing.T) {
+	t.Parallel()
 	units := flipFeed(false, func(u *api.MediaUnit) { u.PTS += 5 * MPEG2TSTimescale; u.DTS = u.PTS })
 	for i := flipAt + 1; i <= flipAt+7; i++ {
 		units[i].ArrivalTS = units[i].ArrivalTS.Add(5 * time.Second)
@@ -217,6 +220,7 @@ func TestAnOutlierInARunThatDidNotCorroborateIsCounted(t *testing.T) {
 // layer down by the packager's settled-position guard, and no corrupt
 // timestamp: nothing is counted implausible.
 func TestAStretchReDeliveredFromBehindIsNotCounted(t *testing.T) {
+	t.Parallel()
 	units := flipFeed(false, nil)
 	var again []api.MediaUnit
 	for i := flipAt - 37; i < flipAt-32; i++ {
@@ -235,6 +239,7 @@ func TestAStretchReDeliveredFromBehindIsNotCounted(t *testing.T) {
 // held unit before it. Dropping the outliers out of the run before releasing
 // it handed them to an earlier unit.
 func TestAnOutliersParameterSetsGoForward(t *testing.T) {
+	t.Parallel()
 	sets := &api.ParamSets{Codec: "avc1", Records: [][]byte{{0x67, 0x64}, {0x68, 0xee}}}
 	units := flipFeed(false, func(u *api.MediaUnit) {
 		u.PTS += 5 * MPEG2TSTimescale

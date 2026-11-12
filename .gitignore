@@ -6,6 +6,9 @@
 
 # Test and coverage output.
 coverage.out
+
+# make lint's golangci-lint cache, one per checkout.
+/.lintcache/
 *.test
 __pycache__/
 

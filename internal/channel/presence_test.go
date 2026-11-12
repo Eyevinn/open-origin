@@ -82,6 +82,7 @@ func (p *fillProbe) fill(tracks ...api.TrackID) {
 // channel that is serving nothing. Starvation is evidence about the input; only
 // the fill decision is a statement about the output.
 func TestAStarvedChannelIsDegradedUntilSomethingFillsIt(t *testing.T) {
+	t.Parallel()
 	probe := newFillProbe(t)
 	if state := probe.presence.State(); state != monitor.ChannelLive {
 		t.Fatalf("state = %q on a channel with both tracks producing, want LIVE", state)
@@ -102,6 +103,7 @@ func TestAStarvedChannelIsDegradedUntilSomethingFillsIt(t *testing.T) {
 // live and audio filled is a channel serving real media, and calling it FILLER
 // would tell an operator the programme is off air while most of it is on.
 func TestOneFilledTrackIsDegradedAndNotFiller(t *testing.T) {
+	t.Parallel()
 	probe := newFillProbe(t)
 
 	for range 4 {
@@ -133,6 +135,7 @@ func TestOneFilledTrackIsDegradedAndNotFiller(t *testing.T) {
 // A filled track is producing; its *input* is not, and "which of my renditions
 // lost its feed" is the next thing asked after DEGRADED.
 func TestAFilledTrackStaysMissingWhileSlateFlows(t *testing.T) {
+	t.Parallel()
 	probe := newFillProbe(t)
 	probe.starve()
 	probe.fill("v1", "a1")
@@ -168,6 +171,7 @@ func TestAFilledTrackStaysMissingWhileSlateFlows(t *testing.T) {
 // missedDeadline has, for the same reason: the verdict map comes from another
 // object, and a generation's track set is the Configuration's to define.
 func TestFillIgnoresTracksTheConfigurationDoesNotDeclare(t *testing.T) {
+	t.Parallel()
 	probe := newFillProbe(t)
 	probe.starve()
 	probe.presence.fill(map[api.TrackID]bool{"v1": true, "a1": true, "v-ghost": true})
@@ -188,6 +192,7 @@ func TestFillIgnoresTracksTheConfigurationDoesNotDeclare(t *testing.T) {
 // the moment either does, every deterministic test in this package that outlives
 // a frozen clock is one refactor from silently becoming a timing test.
 func TestTheChannelStateSurvivesAClockThatNeverAdvances(t *testing.T) {
+	t.Parallel()
 	probe := newFillProbe(t)
 
 	// Video runs two whole segments ahead on the grid while the clock stands
@@ -230,6 +235,7 @@ func TestTheChannelStateSurvivesAClockThatNeverAdvances(t *testing.T) {
 // is asserted is the pairing of the two packager facts and not a method call
 // the sink never makes.
 func TestAMissedDeadlineIsAnsweredByACompletedSegmentAndNotByAUnit(t *testing.T) {
+	t.Parallel()
 	probe := newFillProbe(t)
 	watch := stallWatch{to: probe.presence}
 

@@ -40,6 +40,7 @@ func openedConfigurations(events []api.TimelineEvent) []api.ConfigurationOpened 
 // The rate change is rerate_test.go's encoder; the segmentDuration change is
 // dchangeinvariants_test.go's 2 s → 4 s restart.
 func TestANewConfigurationKeepsTheEpochAsItsAvailabilityStart(t *testing.T) {
+	t.Parallel()
 	t.Run("a rate change", func(t *testing.T) {
 		segments, events := store.NewMemory(store.Options{}), newTimeline(t)
 		options := sinkOptions(segments, events, sinkEpoch)
@@ -112,6 +113,7 @@ func assertEpochOnEveryConfiguration(t *testing.T, logged []api.TimelineEvent, w
 // pass's first unit, which is a random-access point restating the parameter
 // sets: the shape of an encoder leg that comes up a few seconds late.
 func TestADeclaredTrackThatArrivesAfterADegradedStartOpensOneConfiguration(t *testing.T) {
+	t.Parallel()
 	segments, events := store.NewMemory(store.Options{}), newTimeline(t)
 	tracker := &recordingStates{}
 
@@ -190,6 +192,7 @@ func lateTrack(t *testing.T, units []fixtureUnit, track api.TrackID) []fixtureUn
 // every channel test green. The capture steps at 25 fps; the declaration says
 // 50.
 func TestADeclaredFrameRateHoldsOnTheArrivalAnchor(t *testing.T) {
+	t.Parallel()
 	segments, events := store.NewMemory(store.Options{}), newTimeline(t)
 	options := sinkOptions(segments, events, sinkEpoch)
 	declared := api.Rational{Num: 50, Den: 1}

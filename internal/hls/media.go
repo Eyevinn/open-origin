@@ -327,7 +327,7 @@ func closed(in api.ManifestInput, runs []mediaRun, chain []timing.ConfigSpan, tr
 		return false
 	}
 	last := runs[len(runs)-1]
-	if last.listed.Last != positionPast(last.span.Grid, in.Window.To)-1 {
+	if last.listed.Last != timing.PositionPast(last.span.Grid, in.Window.To)-1 {
 		return false
 	}
 	watermark, claimed := in.PackagedThrough[track]
@@ -435,7 +435,7 @@ func mediaRuns(
 	for _, config := range spans {
 		listed := timing.SegmentRun{First: 0, Last: timing.SegmentAt(config.Grid, edge) - 1}
 		if !in.Window.To.IsZero() {
-			listed.Last = min(listed.Last, positionPast(config.Grid, in.Window.To)-1)
+			listed.Last = min(listed.Last, timing.PositionPast(config.Grid, in.Window.To)-1)
 		}
 		if !in.Window.From.IsZero() {
 			listed.First = timing.SegmentAt(config.Grid, in.Window.From)

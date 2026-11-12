@@ -17,6 +17,7 @@ import (
 // removal or rejection forgets it (hub.Options.Forget), and the other channels'
 // entries stay the objects they were.
 func TestARemovedChannelsGeneratorLeavesTheTable(t *testing.T) {
+	t.Parallel()
 	cfg := config.ChannelConfig{}
 	cfg.Filler.Appearance = config.FillerAppearance{Pattern: "bars"}
 

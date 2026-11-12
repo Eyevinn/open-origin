@@ -103,6 +103,7 @@ var mustBeWired = []string{
 
 // TestTheStagesWireEveryFieldOfEveryOptionStructTheyBuild is #205.
 func TestTheStagesWireEveryFieldOfEveryOptionStructTheyBuild(t *testing.T) {
+	t.Parallel()
 	testsupport.Wiring{
 		NotWiring:        notWiring,
 		ZeroValue:        zeroValue,

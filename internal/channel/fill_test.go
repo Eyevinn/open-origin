@@ -78,6 +78,7 @@ func startFilledLadder(t *testing.T) *starvedRun {
 // and it pays the loss timeout. The state they converge on is
 // TestSourceLostAndSilenceReachTheSameState's.
 func TestATransportLossFillsWithoutWaitingOutTheLossTimeout(t *testing.T) {
+	t.Parallel()
 	units := ladderFixture(readFixture(t))
 	caught := fixtureSpan(units)
 
@@ -146,6 +147,7 @@ func fixtureSpan(units []fixtureUnit) time.Duration {
 // re-initialisation at the switchover, which is the one thing GEN-4 exists to
 // avoid.
 func TestAFilledTrackEntersTheSinkUnderTheLiveConfiguration(t *testing.T) {
+	t.Parallel()
 	run := startFilledLadder(t)
 	run.feed(ladderFixture(readFixture(t)))
 	run.starve(20 * time.Second)
@@ -190,6 +192,7 @@ func TestAFilledTrackEntersTheSinkUnderTheLiveConfiguration(t *testing.T) {
 // a hole — an EXT-X-GAP in HLS and a 404 in a $Number$ DASH Period — and a
 // repeated one is an overlap the archive cannot resolve at harvest (ADR-0004).
 func TestLiveToFillerToLiveIsOneUnbrokenRun(t *testing.T) {
+	t.Parallel()
 	const outage = 20 * time.Second
 
 	units := ladderFixture(readFixture(t))
@@ -253,6 +256,7 @@ func TestLiveToFillerToLiveIsOneUnbrokenRun(t *testing.T) {
 // to deliver on it, moves with where the loss lands against the deadline poll,
 // and on one phase the joining track's row passed by luck (#603).
 func TestTheFillerSpanIsBracketedOnTheTimeline(t *testing.T) {
+	t.Parallel()
 	units := ladderFixture(readFixture(t))
 	last := units[len(units)-1].arrivalOffset
 	const phases = 8
@@ -359,6 +363,7 @@ func fillerSpanIsBracketed(t *testing.T, fed, units []fixtureUnit) {
 // Holding no position, the span gives a catch-up view nothing to regenerate and a
 // harvest nothing to elide.
 func TestAFillThatGeneratesNothingStillBracketsASpan(t *testing.T) {
+	t.Parallel()
 	const (
 		cut  = 4130 * time.Millisecond
 		back = 5540 * time.Millisecond
@@ -421,6 +426,7 @@ func TestAFillThatGeneratesNothingStillBracketsASpan(t *testing.T) {
 // still leaves a closed span, rather than no span or one a replay reads as
 // running.
 func TestAFillThatGeneratesNothingIsClosedOnShutdown(t *testing.T) {
+	t.Parallel()
 	const cut = 4130 * time.Millisecond
 
 	var before []fixtureUnit
@@ -463,6 +469,7 @@ func TestAFillThatGeneratesNothingIsClosedOnShutdown(t *testing.T) {
 // nothing, which TestAStarvedChannelIsLiveAgainWhenItsInputsComeBack already
 // covers.
 func TestRecoveryReanchorsIntoANewIntervalWithoutMovingTheGrid(t *testing.T) {
+	t.Parallel()
 	const outage = 20 * time.Second
 
 	units := ladderFixture(readFixture(t))
@@ -534,6 +541,7 @@ func TestRecoveryReanchorsIntoANewIntervalWithoutMovingTheGrid(t *testing.T) {
 // track is now named from its own first filled position: that real position is
 // a 404, and every filled position still regenerates byte for byte.
 func TestATrackIsNamedInASpanFromItsOwnFirstFilledPosition(t *testing.T) {
+	t.Parallel()
 	units := ladderFixture(readFixture(t))
 	span := fixtureSpan(units)
 	for _, video := range []api.TrackID{"v1080", "v720", "v540"} {
@@ -585,6 +593,7 @@ func TestATrackIsNamedInASpanFromItsOwnFirstFilledPosition(t *testing.T) {
 // took video as filled from the span's start to its end. It now leaves where
 // its part began, and its real positions are a 404 on a store miss.
 func TestATrackNamedButNeverFilledLeavesTheSpanWhereItBegan(t *testing.T) {
+	t.Parallel()
 	const (
 		cut  = 4130 * time.Millisecond
 		back = 5540 * time.Millisecond
@@ -644,6 +653,7 @@ func TestATrackNamedButNeverFilledLeavesTheSpanWhereItBegan(t *testing.T) {
 // filled at is a 404 on a node holding nothing, and every filled one
 // regenerates byte for byte.
 func TestASpanHeldWhileTheMediaIsAheadOfTheClockNamesOnlyWhatItFills(t *testing.T) {
+	t.Parallel()
 	for _, early := range []time.Duration{0, time.Second, 2 * time.Second, 3 * time.Second} {
 		t.Run(early.String(), func(t *testing.T) {
 			run := startFilledLadder(t)
@@ -724,6 +734,7 @@ func getFrom(t *testing.T, view *output.Origin, track api.TrackID, seg int64) in
 // them rather than slate cached for an hour over live picture. Its filled
 // positions before the return still regenerate, and audio's still do.
 func TestATrackThatRecoversInsideAnOpenSpanIsNotSlateOnAStoreMiss(t *testing.T) {
+	t.Parallel()
 	const outage = 20 * time.Second
 
 	units := ladderFixture(readFixture(t))
@@ -833,6 +844,7 @@ func TestATrackThatRecoversInsideAnOpenSpanIsNotSlateOnAStoreMiss(t *testing.T) 
 // Two shapes: the whole ladder returning, and video returning first and then
 // audio while the span stays open for it.
 func TestTheLastFilledPositionBeforeRealMediaRegeneratesByteForByte(t *testing.T) {
+	t.Parallel()
 	const outage = 20 * time.Second
 	units := ladderFixture(readFixture(t))
 	span := fixtureSpan(units)
@@ -930,6 +942,7 @@ func requireRealMediaAfterTheFill(t *testing.T, run *starvedRun, track api.Track
 // whose fill had stopped short would have nothing to discard, and would pass by
 // measuring nothing.
 func TestARealUnitBeatsAGeneratedOneForTheSameGridPosition(t *testing.T) {
+	t.Parallel()
 	const outage = 20 * time.Second
 
 	units := ladderFixture(readFixture(t))
@@ -995,6 +1008,7 @@ func filledThrough(run *starvedRun, track api.TrackID, seg int64) bool {
 // reconciliation against the archive can be run against, since a filled segment
 // is never stored (ARC-2).
 func TestAFilledChannelReportsFillerPerTrackAndPerChannel(t *testing.T) {
+	t.Parallel()
 	run := startFilledLadder(t)
 	run.feed(ladderFixture(readFixture(t)))
 	run.starve(20 * time.Second)
@@ -1068,6 +1082,7 @@ func TestAFilledChannelReportsFillerPerTrackAndPerChannel(t *testing.T) {
 // an operator to for this case, and on an outage the generator can cover it
 // moves by at most one per track, the landed position.
 func TestAnUnfillableLadderStillReachesTheDeadlineBackstop(t *testing.T) {
+	t.Parallel()
 	refusing := &unfillableSlate{}
 	run := startLadderWith(t, func(o *SinkOptions) {
 		filled(o)
@@ -1137,6 +1152,7 @@ const (
 // prediction off and on both fill since hi265 v0.6.0 (#111), and the same
 // stream coded interlaced is a channel that will not.
 func TestAnHEVCConfigurationIsFillable(t *testing.T) {
+	t.Parallel()
 	grid, err := timing.NewGrid(ladderGrid(), 500*time.Millisecond)
 	if err != nil {
 		t.Fatalf("building the grid: %v", err)
@@ -1188,6 +1204,7 @@ func TestAnHEVCConfigurationIsFillable(t *testing.T) {
 // than opening a Configuration, going on air, and serving an empty ladder under a
 // grid nothing could ever have been packaged on.
 func TestAGridThatHoldsNoWholeFrameNeverOpensAConfiguration(t *testing.T) {
+	t.Parallel()
 	run := startDeclaredOn(t, store.NewMemory(store.Options{}), newEvents(t), func(o *SinkOptions) {
 		o.FrameRate = api.Rational{Num: 30000, Den: 1001}
 	})
@@ -1265,6 +1282,7 @@ func (u *unfillableSlate) Generate(api.SlateTarget, api.SlateSpan) ([]api.MediaU
 // counter moving for the one the generator would not take. FILLER is the only
 // reading that would be flatly false, and it is what the old rule published.
 func TestAPartlyUnfillableLadderReportsBothHalves(t *testing.T) {
+	t.Parallel()
 	const refused api.TrackID = "a-main"
 
 	run := startLadderWith(t, func(o *SinkOptions) {
@@ -1327,6 +1345,7 @@ func TestAPartlyUnfillableLadderReportsBothHalves(t *testing.T) {
 // which is the case that has nobody left still starved to hold the channel
 // degraded while the rest are covered.
 func TestAFillIsNamedBeforeItsFirstUnitIsDelivered(t *testing.T) {
+	t.Parallel()
 	units := ladderFixture(readFixture(t))
 	run := startFilledLadder(t)
 	run.feed(units)
@@ -1391,6 +1410,7 @@ func (p partialSlate) Generate(target api.SlateTarget, span api.SlateSpan) ([]ap
 // What it catches is the failure that matters: a fill that produces every other
 // position, or stops, moves this to 2d and upwards immediately.
 func TestASlateChannelStaysFresh(t *testing.T) {
+	t.Parallel()
 	const span = 30 * time.Second
 
 	watch := &freshnessWatch{produced: map[api.TrackID][]time.Time{}}
@@ -1439,6 +1459,7 @@ func TestASlateChannelStaysFresh(t *testing.T) {
 // Configuration as well as under the old one, and the channel never read LIVE in
 // between.
 func TestAFillCrossesAConfigurationBoundary(t *testing.T) {
+	t.Parallel()
 	run := startLadderWith(t, func(o *SinkOptions) {
 		filled(o)
 		o.Tracks = declaredFixtureTracks()
@@ -1819,6 +1840,7 @@ func damagedLadder(t *testing.T) []fixtureUnit {
 // channel publishes those and a `pad` or `splice` channel publishes fifty. A
 // policy that failed to arrive would read as `short` on every one of them.
 func TestTheChannelsGOPPolicyReachesTheSegmentsItPublishes(t *testing.T) {
+	t.Parallel()
 	for _, policy := range []struct {
 		name  string
 		frame []int
@@ -1863,6 +1885,7 @@ func TestTheChannelsGOPPolicyReachesTheSegmentsItPublishes(t *testing.T) {
 // round is a segment that still has fifty frames and still spans two seconds and
 // which a player either cannot seek into or seeks into and sees nothing.
 func TestAPaddedRemainderIsNotSomethingAPlayerCanSeekTo(t *testing.T) {
+	t.Parallel()
 	for _, policy := range []struct {
 		name string
 		sync bool
@@ -1932,6 +1955,7 @@ func segmentSamples(t *testing.T, body []byte) []mp4.Sample {
 // boundary is recorded the same way whichever policy published the segment
 // before it.
 func TestADamagedPositionIsNeverAdvertisedAbsent(t *testing.T) {
+	t.Parallel()
 	for _, policy := range []string{"short", "pad", "splice"} {
 		t.Run(policy, func(t *testing.T) {
 			run := startLadderWith(t, func(o *SinkOptions) {
@@ -2006,6 +2030,7 @@ func TestADamagedPositionIsNeverAdvertisedAbsent(t *testing.T) {
 //
 // Fixture claim: media-returns-behind-the-clock.
 func TestMediaReturningIntoAFilledPositionIsTheFillersToKeep(t *testing.T) {
+	t.Parallel()
 	const outage = 20 * time.Second
 
 	for _, arm := range []struct {
@@ -2102,6 +2127,7 @@ func TestMediaReturningIntoAFilledPositionIsTheFillersToKeep(t *testing.T) {
 // any position the feed skips, on the unit path, at the instant the skip is
 // known.
 func TestTheTickLeavesAPositionToMediaThatIsFlowingIntoIt(t *testing.T) {
+	t.Parallel()
 	const outage = 20 * time.Second
 
 	units := ladderFixture(readFixture(t))
@@ -2169,6 +2195,7 @@ func TestTheTickLeavesAPositionToMediaThatIsFlowingIntoIt(t *testing.T) {
 // Here the lead is half a poll, inside Silence on every tick, and the heartbeat
 // lands six tenths of a poll after the tick, which puts the same stamps past it.
 func TestAHeartbeatDoesNotBreakARecoveryWhoseStampsTrailTheClock(t *testing.T) {
+	t.Parallel()
 	const (
 		outage = 20 * time.Second
 		lead   = pollStep / 2
@@ -2266,6 +2293,7 @@ func slateSamples(t *testing.T, units []fixtureUnit, track api.TrackID, seg int6
 // reproduces that asymmetry, and nothing needs to: the hole was the bound's,
 // and the bound is one number for every track.
 func TestAChannelThatFailsOverFasterThanTheDefaultStillFillsWhatItIsBehindBy(t *testing.T) {
+	t.Parallel()
 	units := ladderFixture(readFixture(t))
 	run := startLadderWith(t, func(o *SinkOptions) {
 		filled(o)

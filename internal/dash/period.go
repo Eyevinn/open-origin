@@ -205,7 +205,7 @@ func intervalPeriods(in api.ManifestInput, first periodSpan, now time.Time) []pe
 // so it is narrowed to the same tracks here.
 func programmePeriods(in api.ManifestInput, spans []periodSpan) []periodSpan {
 	spans = slices.DeleteFunc(spans, func(s periodSpan) bool {
-		return s.start >= positionPast(s.Grid, in.Window.To)
+		return s.start >= timing.PositionPast(s.Grid, in.Window.To)
 	})
 	for i, span := range spans {
 		if from := timing.SegmentAt(span.Grid, in.Window.From); span.start < from {

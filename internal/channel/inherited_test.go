@@ -63,6 +63,7 @@ type inheritedReport struct {
 func (r *inheritedReport) Reanchored(uint64, timing.ReanchorCause) { r.reanchors++ }
 
 func TestATrunkOnAnInheritedTimelineNumbersEverySegmentByItsOwnTfdt(t *testing.T) {
+	t.Parallel()
 	run, _ := runInherited(t, readFixture(t))
 
 	for _, track := range []api.TrackID{"v720", "a-main"} {
@@ -134,6 +135,7 @@ func TestATrunkOnAnInheritedTimelineNumbersEverySegmentByItsOwnTfdt(t *testing.T
 // own timestamp says. The gap becomes missing segments, which is the honest
 // answer: those positions were never produced.
 func TestAReconnectingEncoderThatContinuesItsTfdtOpensNoInterval(t *testing.T) {
+	t.Parallel()
 	units := readFixture(t)
 
 	// Six positions of nothing — twelve seconds — and then the same encoder
@@ -300,6 +302,7 @@ func runTrunkWith(
 // the DASH template starts it at the same instant, HLS lists it at 2.000, and no
 // video position is recorded concealed.
 func TestAnInheritedReorderedChannelServesWhatItsManifestsSay(t *testing.T) {
+	t.Parallel()
 	const (
 		cut  = 4 * time.Second // the arrival of position 2's IDR: positions 0 and 1 are whole
 		back = 10 * time.Second
@@ -466,6 +469,7 @@ func boolCount(b bool) int {
 // the encoder's own tfdt, with its IDR offset normalised to 0 (the packager's
 // normOf; TestAnInheritedReorderedChannelServesWhatItsManifestsSay is why).
 func TestAnInheritedTimelineKeepsAReorderedEncodersWholeGOPInItsOwnPosition(t *testing.T) {
+	t.Parallel()
 	units := readFixtureFile(t, "testdata/units-bframes.fixture")
 	const (
 		frames = 50

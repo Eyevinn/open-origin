@@ -1,6 +1,6 @@
 # Discontinuity detection & classification: conceal / re-anchor / reconfigure
 
-**Status:** accepted — feeds ADR-0004; refines DEMUX-10, TIME-3/5/8, GEN-8 — amended by #959 (2026-10-12): a source clock's drift is not corrected, and TIME-5's re-anchor clause is refused — corrected by #1031 (2026-10-14): a fast clock is re-anchored at the lead cap, not stopped — noted by #1065 (2026-10-16): the debounce and the skip at the lead cap are accepted departures, and the costs of the timing epic (#1060) — corrected by the #1060 coverage audit (2026-10-16): the two-boundary cost of a corrupted SPS, the PMT's part in classification, and followers' adoption of the policy — corrected by #1156 (2026-10-19): a hidden step can cost more than one segment — noted by #1260 (2026-10-28): the input contract's thresholds and their sources — corrected by #1486 (2026-10-29): the lip-sync row's source — corrected by #1416 (2026-11-11): the reference wait's count
+**Status:** accepted — feeds ADR-0004; refines DEMUX-10, TIME-3/5/8, GEN-8 — amended by #959 (2026-10-12): a source clock's drift is not corrected, and TIME-5's re-anchor clause is refused — corrected by #1031 (2026-10-14): a fast clock is re-anchored at the lead cap, not stopped — noted by #1065 (2026-10-16): the debounce and the skip at the lead cap are accepted departures, and the costs of the timing epic (#1060) — corrected by the #1060 coverage audit (2026-10-16): the two-boundary cost of a corrupted SPS, the PMT's part in classification, and followers' adoption of the policy — corrected by #1156 (2026-10-19): a hidden step can cost more than one segment — noted by #1260 (2026-10-28): the input contract's thresholds and their sources — corrected by #1486 (2026-10-29): the lip-sync row's source — corrected by #1416 (2026-11-11): the reference wait's count — amended by #1878 (2026-11-12): a track-set add opens at the video's next random-access point
 
 > **Note, 2026-10-02.** This ADR is appended to, not rewritten. Its "drift is absorbed (drop/pad,
 > TIME-5)" under *Frame-rate specifics* names a mechanism the tree no longer has; the addendum at the
@@ -339,22 +339,22 @@ setting (`classificationPolicy`, `internal/channel/stages.go:924-947`).
 | Evidence buffer | 256 units a track | `defaultMaxSuspect`, `stage.go:468` | argued at that line (a debounce plus one GOP's wait at 25 fps); runbook A26 reads it |
 | Plausibility clamp | 60 s | `stage.go:450` | runbook A16, "Where both numbers come from" |
 | Lead cap | 30 s | `defaultMaxLead`, `stage.go:484` | the 2026-10-14 correction (#1031); its skip accepted as #1045 |
-| Timestamps that disagree | PTS and DTS a segment or more apart | `offsetImplausible`, `stage.go:2116` | #727 (user, 2026-10-07) |
-| Keyframe interval | divides d, measured once two consecutive intervals agree | `observeGOP`, `stage.go:1707` | decision 2; REQUIREMENTS.md's TIME-9 note (#1258) |
-| Lip-sync | max(20 ms, half a frame) | the packager's `normOf`, `internal/packager/fragment.go:1525`; `maxTrackAnchorAVSkew`, `stage.go:3422` | ADR-0012's 2026-10-04 amendment and 2026-10-26 note (decision 28) |
-| The band | a keyframe more than half a frame early, or one of the leg's own frames or more late, for one segment | `band`, `stage.go:4654`; `noteBand`, `:4747`; `outsideBand`, `:4718`, on the paths `band` is not asked on (#1450) | #1262 (user, 2026-10-28); ADR-0012's note of that day |
+| Timestamps that disagree | PTS and DTS a segment or more apart | `offsetImplausible`, `evidence.go:31` | #727 (user, 2026-10-07) |
+| Keyframe interval | divides d, measured once two consecutive intervals agree | `observeGOP`, `cadence.go:106` | decision 2; REQUIREMENTS.md's TIME-9 note (#1258) |
+| Lip-sync | max(20 ms, half a frame) | the packager's `normOf`, `internal/packager/fragment.go:1525`; `maxTrackAnchorAVSkew`, `reanchor.go:447` | ADR-0012's 2026-10-04 amendment and 2026-10-26 note (decision 28) |
+| The band | a keyframe more than half a frame early, or one of the leg's own frames or more late, for one segment | `band`, `band.go:89`; `noteBand`, `:194`; `outsideBand`, `:165`, on the paths `band` is not asked on (#1450) | #1262 (user, 2026-10-28); ADR-0012's note of that day |
 | Waiting for the reference video | one segment or 256 held units, whichever ends first | `chooseAnchor`, `stage.go:1242-1247` | #1390 (user, 2026-10-27); the longer wait is #1416 |
 
-**#1125's S4, the misplaced-IDR thresholds** (`misplaced`, `stage.go:1972-2011`; `noteOpening`,
-`:2050-2095`). Named: each is the cut rule's half a frame or the locked cadence, and there is no
+**#1125's S4, the misplaced-IDR thresholds** (`misplaced`, `cadence.go:302-364`; `noteOpening`,
+`:403-448`). Named: each is the cut rule's half a frame or the locked cadence, and there is no
 other number. An IDR is on the lattice within half its track's frame of a whole GOP from the anchor
-(`onLattice`, `:2003-2006`; decision 10). An IDR one locked cadence after its position's opener, to
-within `WithinHalfFrame`, is judged (`unclaimed` and `next`, `:1989-1997`; #1384, #1410), and only
+(`onLattice`, `:352-358`; decision 10). An IDR one locked cadence after its position's opener, to
+within `WithinHalfFrame`, is judged (`unclaimed` and `next`, `:334-338`; #1384, #1410), and only
 where that cadence divides d (`again`, `next`; decision 2). The frame an opener's gap is measured in
 is the median step of the track's placed window, not the smallest one S4 named, and a gap counts
-past half that frame (`:2073-2085`; #1384). `repeats` takes a step equal to the cadence (`:2007-2008`;
+past half that frame (`:418-440`; #1384). `repeats` takes a step equal to the cadence (`:360-361`;
 #1097). The sibling veto at half a frame is retired: `misplaced` judges the timeline, and only the
-reference video's misplaced IDR moves the map (`realign`, `:2026`; #1262).
+reference video's misplaced IDR moves the map (`realign`, `:379`; #1262).
 
 **S5, the d/4 refresh around an `interval` Period.** Named: a re-anchor's Period is marked a takeover
 (`internal/dash/period.go:183`), so it takes the Configuration handover's cadence, d/4 for two
@@ -393,7 +393,7 @@ The #1065 note's open list is closed or owned: #1102 by #1261, #1103 by #1257, #
 ## Correction (2026-10-29, #1486): the lip-sync row's source
 
 Appended, nothing above is rewritten. The addendum's Lip-sync row gives max(20 ms, half a frame) at
-`maxTrackAnchorAVSkew` (`internal/timing/stage.go:3422`), but that constant is a flat 20 ms: a residue
+`maxTrackAnchorAVSkew` (`internal/timing/reanchor.go:447`), but that constant is a flat 20 ms: a residue
 bound on how far a per-track anchor may leave a track from its Interval's offset once applied, and not
 the lip-sync bound. What holds max(20 ms, half a frame) is law 5 of the timing oracle (`lipSync` and
 `lipSyncHolds`, `internal/timing/oracle_test.go`), over the packager's `normOf`
@@ -413,3 +413,45 @@ names its rate in two agreeing steps (#1853). At `DefaultMaxHeld` and 25 fps, on
 that is about 5.2 s for two legs and one AAC track and 4.1 s for three. The one-segment bound by
 arrival and the fallback to the first IDR stand. Lines are at `7d39b3ed`: `chooseAnchor` and
 `waitEnd`, `internal/timing/stage.go:1346-1410`.
+
+## Amendment (2026-11-12, #1878): a track-set add opens at the video's next random-access point
+
+**Status:** accepted. Decided by the user on 2026-11-12 on #1878. Appended, nothing above is
+rewritten; *Boundary placement* stands for every change but this one.
+
+When a declared non-video track that a degraded start went on air without states its first epoch,
+and the Configuration carries video, the boundary that adopts it goes at the video's next
+random-access point that opens a position, not at the unit that stated the epoch. Put at that unit,
+which can sit anywhere
+inside a position, the boundary cut every video track's position short and opened the new
+Configuration mid-GOP: video lost the position, and the takeover was announced as far in the past as
+the unit sat into its position (1.75 s at unit level on the capture, 2.6–2.9 s on a node in #1878).
+
+- **Where it lands.** Each video track stays on the old Configuration up to its own next
+  random-access point that opens a position, the first one placed in a later position than the
+  track's last. A random-access point inside a position, which a GOP shorter than d has, would cut
+  that position the same way, so it is not one. The first such point seats the boundary and the new
+  Configuration's grid and anchor. The other tracks the old Configuration carries stay on it below
+  the boundary.
+- **What it costs.** The added track's units from the trigger to the boundary have no Configuration
+  to go to. They are dropped below the handover and counted on the sink edge, as every other drop
+  there is (#658): up to a position of the added track's media, 10 units at unit level when it
+  arrives 1.75 s into a 2 s position. With a GOP shorter than d the drop can be up to one GOP longer
+  than it would be to the video's next random-access point, since the ones inside the position are
+  passed over: 78 units at unit level with a 1 s GOP and the audio 0.29 s into a 2 s position, 33 of
+  them before the mid-position random-access point.
+- **Its bound.** PKG-6 makes every video track's GOP divide d, so a producing video track has a
+  random-access point that opens a position at the latest where the trigger's next position opens. A
+  unit placed past that position with none seen is evidence none is coming, and the add then commits
+  where the trigger put it, as before, and at the cost it had before: the trigger's video position
+  is cut there, and the cut segment is never advertised and counted on no edge. Only a unit placed is
+  that evidence: an added track that falls silent after its first unit, on a video track that
+  carries no random-access point at all, waits until either speaks; such a video already breaks
+  PKG-6.
+- **Unchanged.** An epoch restated by a track already on air (an audio ASC restatement) commits at
+  once, a video track's epoch keeps the ladder's sibling wait, and a channel with no video has nothing
+  to wait for.
+
+Lines are at `2afa5094`: `pendingReconfigure.adds`, `keepsOld` and `ready`,
+`internal/channel/reconfigure.go:76-213`; the trigger, `internal/channel/sink.go:1767-1768`; the
+tests, `internal/channel/trackadd_test.go`.

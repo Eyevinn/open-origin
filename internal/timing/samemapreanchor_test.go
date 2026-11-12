@@ -81,6 +81,7 @@ func lateReturn(frames int, cuts ...lateCut) []api.MediaUnit {
 // force. A return late enough that its IDR arrives a position on moves the map
 // by that position, and still opens one.
 func TestALateReturnWhoseIDRStaysOnTheAnchorsMapOpensNoInterval(t *testing.T) {
+	t.Parallel()
 	const frames = 1000
 	for _, tc := range []struct {
 		name       string
@@ -185,6 +186,7 @@ func audioOffItsVideo(placed []GridUnit) int {
 // the map by d, the second lands its IDR on the map in force, and the third
 // returns 2 s late.
 func TestALateReturnAfterASameMapReleaseKeepsTheAudioOnItsVideosMap(t *testing.T) {
+	t.Parallel()
 	options := twoTracks()
 	options.Classification = ladderPolicy()
 	placed := runStage(t, lateReturn(1300,
@@ -207,6 +209,7 @@ func TestALateReturnAfterASameMapReleaseKeepsTheAudioOnItsVideosMap(t *testing.T
 // (TIME-1). Here the encoder stopped for 10 s and came back at 50 fps on the
 // wall clock, 1.3 s late, so its IDR snaps onto the map in force.
 func TestARateChangeOnTheMapInForceStillOpensAConfiguration(t *testing.T) {
+	t.Parallel()
 	at := func(pts int64) time.Time {
 		return stageEpoch.Add(time.Duration(pts) * time.Second / time.Duration(MPEG2TSTimescale))
 	}
@@ -256,6 +259,7 @@ func TestARateChangeOnTheMapInForceStillOpensAConfiguration(t *testing.T) {
 // The audio still sits 1.88 s off here, on the override its first return was
 // given, as at the epic's base, where the re-anchor left the same override.
 func TestAnAudioOverrideAfterASameMapReleaseStaysWithinTheFeedsLateness(t *testing.T) {
+	t.Parallel()
 	const latest = 3640 * time.Millisecond
 	options := twoTracks()
 	options.Classification = ladderPolicy()
@@ -294,6 +298,7 @@ func TestAnAudioOverrideAfterASameMapReleaseStaysWithinTheFeedsLateness(t *testi
 // judged from zero, inside a segment plus the tolerance, and placed late on
 // the restart's anchor.
 func TestALateReturnAfterARestartBelowASameMapReleaseIsStillHeld(t *testing.T) {
+	t.Parallel()
 	options := twoTracks()
 	options.Classification = ladderPolicy()
 	units := lateReturn(1000, lateCut{from: 503, to: 690, late: 1300 * time.Millisecond})
@@ -327,6 +332,7 @@ func TestALateReturnAfterARestartBelowASameMapReleaseIsStillHeld(t *testing.T) {
 // video's release on. What the audio placed during the
 // hold stays where the override put it, and no returning unit is refused.
 func TestALateReturnWithNoIDRInItsHoldPutsTheAudioBackOnItsVideosMap(t *testing.T) {
+	t.Parallel()
 	for _, end := range []int{670, 680} {
 		t.Run(fmt.Sprintf("cut ends at frame %d", end), func(t *testing.T) {
 			options := twoTracks()
@@ -364,6 +370,7 @@ func TestALateReturnWithNoIDRInItsHoldPutsTheAudioBackOnItsVideosMap(t *testing.
 // the next IDR was dropped. Kept, the offset the Interval began with judges the
 // on-time return as the continuation it is.
 func TestAnOnTimeReturnAfterANoIDRReleaseIsPlacedWhereItBelongs(t *testing.T) {
+	t.Parallel()
 	options := twoTracks()
 	options.Classification = ladderPolicy()
 	units := lateReturn(1500,

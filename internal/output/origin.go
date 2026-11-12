@@ -1054,7 +1054,7 @@ func (o *Origin) serveMedia(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusBadRequest, "a segment number must be an integer\n")
 		return
 	}
-	o.stream(w, r, ref, number)
+	o.stream(w, r, ref, number, nil)
 }
 
 // serveMediaByTime is the same bytes under the address dash/timeline.mpd's
@@ -1087,7 +1087,7 @@ func (o *Origin) serveMediaByTime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	grid, ok := o.gridOf(ref)
+	grid, events, ok := o.gridOf(ref)
 	if !ok {
 		writeText(w, http.StatusNotFound, "no such segment\n")
 		return
@@ -1100,7 +1100,7 @@ func (o *Origin) serveMediaByTime(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusNotFound, "no segment starts at that time\n")
 		return
 	}
-	o.stream(w, r, ref, at/d)
+	o.stream(w, r, ref, at/d, events)
 }
 
 // gridOf is the grid the path's own Configuration recorded, not the one in
@@ -1115,17 +1115,18 @@ func (o *Origin) serveMediaByTime(w http.ResponseWriter, r *http.Request) {
 // way; the projection's grid is the floor for a row that states none, as in
 // timing.ConfigChain. The events come from the same projection every manifest is
 // rendered from, so a request answers against the same log a client just read
-// its document out of.
-func (o *Origin) gridOf(ref api.TrackRef) (api.GridConfig, bool) {
+// its document out of. They are returned for programmeEnd, so a programme
+// path's request reads the log once (#1627).
+func (o *Origin) gridOf(ref api.TrackRef) (api.GridConfig, []api.TimelineEvent, bool) {
 	in, _, err := o.projectedInput(ref.Channel, protocolDASHTimeline, "", o.clk.Now().UnixMilli())
 	if err != nil {
-		return api.GridConfig{}, false
+		return api.GridConfig{}, nil, false
 	}
 	grid := in.Grid
 	if recorded, _, opened := configurationOf(in.Events, ref); opened && recorded.SegmentDuration > 0 {
 		grid = recorded
 	}
-	return grid, grid.SegmentDuration > 0
+	return grid, in.Events, grid.SegmentDuration > 0
 }
 
 // serveSheet serves a thumbnail track's sheet as the JPEG it was stored as.
@@ -1153,7 +1154,7 @@ func (o *Origin) serveSheet(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusNotFound, "only a thumbnail track has sheets\n")
 		return
 	}
-	grid, ok := o.gridOf(ref)
+	grid, events, ok := o.gridOf(ref)
 	if !ok || grid.Timescale <= 0 {
 		writeText(w, http.StatusNotFound, "no such sheet\n")
 		return
@@ -1167,7 +1168,7 @@ func (o *Origin) serveSheet(w http.ResponseWriter, r *http.Request) {
 	}
 	// A programme's paths serve no sheet starting at or past its stated end
 	// (decision, user, 2026-11-03, #1577), as stream serves no position there.
-	if end, _, programme := o.programmeEnd(r, ref); programme && sheet*span >= end {
+	if end, _, _, programme := o.programmeEnd(r, ref, events); programme && sheet*span >= end {
 		writeText(w, http.StatusNotFound, "no such sheet in this programme\n")
 		return
 	}
@@ -1179,6 +1180,55 @@ func (o *Origin) serveSheet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	copyStored(w, r, reader, "image/jpeg")
+}
+
+// endRefusedFrom is the earliest instant a programme path refuses a position at
+// or past its end, To + 2·d + MUP (decision, user, 2026-11-11, #1899), and the
+// zero time where a refusal is answered at once: a view time the request pins
+// (#338), or an instant before To, when the programme has not ended and nothing
+// is about to change. Past the bound holdEndRefusal waits for nothing.
+//
+// manifest.mpd stays dynamic until To + 2·d (internal/dash's static, #1587
+// option B), and a client following it refetches within its
+// @minimumUpdatePeriod, whose longest is d (internal/dash's updatePeriod). grid
+// is the timing lock's in force when the request arrives (api.TimingLockAt at
+// its view instant), the grid a document rendered at that instant takes both
+// of its d's from (projectedInput's lock.Grid), not the path's own
+// Configuration's, which a Configuration changing d near To would make differ.
+// One that opens during the hold is not seen. A refusal answered
+// sooner can be dash.js 5.2.1's final retry of the position past To while its
+// document is still dynamic: it blacklists the one BaseURL for good, the
+// track's request is lost with no end to complete it at, and endOfStream is
+// never signalled, so `ended` never fires (#1899's report).
+func endRefusedFrom(r *http.Request, grid api.GridConfig, to, now time.Time) time.Time {
+	until := to.Add(3 * timing.SegmentDuration(grid))
+	if monitor.ViewTimePinned(r) || now.Before(to) {
+		return time.Time{}
+	}
+	return until
+}
+
+// holdEndRefusal holds a refusal past a programme's end until until
+// (endRefusedFrom), on the node's clock, until the client goes away, or until
+// its listener's drain begins (drainingOf), which answers it at once rather
+// than spend the drain's deadline on it (decision, user, 2026-11-12, #1932). A
+// held refusal costs the goroutine net/http already runs for the connection, at
+// most 3·d of it, and shows in the delivery histogram as a slow 404.
+func (o *Origin) holdEndRefusal(ctx context.Context, until time.Time) {
+	if until.IsZero() {
+		return
+	}
+	wait := until.Sub(o.clk.Now())
+	if wait <= 0 {
+		return
+	}
+	ticker := o.clk.NewTicker(wait)
+	defer ticker.Stop()
+	select {
+	case <-ctx.Done():
+	case <-drainingOf(ctx):
+	case <-ticker.Ticks():
+	}
 }
 
 // isThumbnail is whether a track is a thumbnail track, by the one name rule
@@ -1209,8 +1259,9 @@ func (o *Origin) trackRef(w http.ResponseWriter, r *http.Request) (api.TrackRef,
 }
 
 // stream copies a segment to the client, blocking at the live edge until the
-// writer completes it or abandons it.
-func (o *Origin) stream(w http.ResponseWriter, r *http.Request, ref api.TrackRef, seg int64) {
+// writer completes it or abandons it. events is the channel's log when the
+// route has read it already (gridOf), nil otherwise (programmeEnd).
+func (o *Origin) stream(w http.ResponseWriter, r *http.Request, ref api.TrackRef, seg int64, events []api.TimelineEvent) {
 	// A thumbnail track stores JPEG sheets under grid positions, so a .m4s
 	// address on a stored one would serve it as video/mp4. Its sheets are
 	// served as .jpg. (A miss is refused already: filledPosition never
@@ -1219,9 +1270,11 @@ func (o *Origin) stream(w http.ResponseWriter, r *http.Request, ref api.TrackRef
 		writeText(w, http.StatusNotFound, "a thumbnail track is served as .jpg sheets\n")
 		return
 	}
-	// A programme's paths serve no media past its stated end (programmeEnd).
-	end, ticks, programme := o.programmeEnd(r, ref)
+	// A programme's paths serve no media past its stated end (programmeEnd),
+	// and refuse it no earlier than endRefusedFrom (#1899).
+	end, ticks, holdUntil, programme := o.programmeEnd(r, ref, events)
 	if programme && seg >= end {
+		o.holdEndRefusal(r.Context(), holdUntil)
 		writeText(w, http.StatusNotFound, "no such segment in this programme\n")
 		return
 	}

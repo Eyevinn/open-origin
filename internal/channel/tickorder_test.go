@@ -36,6 +36,7 @@ import (
 // segment before its position's end, so its verdict comes a tick before its
 // deadline and the order is not what saves it.
 func TestTheFillClosesTheLandedPositionOnTheTickItsDeadlineFalls(t *testing.T) {
+	t.Parallel()
 	units := ladderFixture(readFixture(t))
 
 	unfilled, backstop := startStampedLadder(t, func(*SinkOptions) {})

@@ -34,6 +34,7 @@ import (
 // video and audio, which the sink takes, and five more once the sink has
 // returned at the stop, which only the pipeline's drain reads.
 func TestWhatAPipelineDrainsAfterTheSinkReturnsIsCountedOnSink(t *testing.T) {
+	t.Parallel()
 	const before, after = 6, 5
 	tracks := []api.TrackID{"v720", "a-main"}
 

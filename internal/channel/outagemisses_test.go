@@ -31,6 +31,7 @@ import (
 // mid and late in its position, and each runs silent (the loss timeout
 // decides) and told (SourceLost decides at once).
 func TestAFillableOutageMissesAtMostOnePositionPerTrack(t *testing.T) {
+	t.Parallel()
 	for _, cut := range []time.Duration{
 		3 * time.Second, 4500 * time.Millisecond, 5300 * time.Millisecond, lastArrival + time.Millisecond,
 	} {

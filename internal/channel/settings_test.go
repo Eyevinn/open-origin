@@ -80,6 +80,7 @@ func loadDeclared(t *testing.T, port, pid int) config.ChannelConfig {
 // notices. The chunk cadence is read off the segment: 50 frames at 25-frame
 // chunks is two fragments, where the 500 ms default is five.
 func TestADocumentsLanguageBandwidthAndChunkReachWhatAPlayerIsServed(t *testing.T) {
+	t.Parallel()
 	segments, events := store.NewMemory(store.Options{}), newEvents(t)
 	clock := timing.NewScriptedClock(sinkEpoch)
 	_, sink := Stages(Options{Store: segments, Timeline: events})(hub.StageOptions{
@@ -139,6 +140,7 @@ func TestADocumentsLanguageBandwidthAndChunkReachWhatAPlayerIsServed(t *testing.
 // the capture does not carry must leave the track with nothing, because the pin
 // is what stops the demux falling back to the first stream of the kind.
 func TestADeclaredPIDSelectsThatElementaryStream(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile("testdata/capture.ts")
 	if err != nil {
 		t.Fatalf("reading the capture: %v", err)
@@ -180,6 +182,7 @@ func TestADeclaredPIDSelectsThatElementaryStream(t *testing.T) {
 // SourceHeartbeat. At the document's 100ms it arrives at once; at the 5s
 // default it cannot arrive inside the two seconds this waits.
 func TestADocumentsHeartbeatIntervalIsTheSourcesCadence(t *testing.T) {
+	t.Parallel()
 	source, _ := Stages(Options{})(hub.StageOptions{
 		ID:     "ch-a",
 		Config: loadDeclared(t, freePort(t), captureVideoPID),
@@ -217,6 +220,7 @@ func TestADocumentsHeartbeatIntervalIsTheSourcesCadence(t *testing.T) {
 // drawn in. slateAppearance({pattern: "color", color: "#0000ff"}) is a solid
 // {0,0,255}; either copy dropped is the default's bars, or black.
 func TestADocumentsFillerSettingsReachTheDetectorAndTheSlate(t *testing.T) {
+	t.Parallel()
 	filler := loadDeclared(t, 5000, captureVideoPID).Filler
 
 	if got := fillerThresholds(filler).Hysteresis; got != 3*time.Second {
@@ -238,6 +242,7 @@ func TestADocumentsFillerSettingsReachTheDetectorAndTheSlate(t *testing.T) {
 // verdict is the wall-clock deadline's. Under "degraded" the channel opens
 // without v540, where the strict default fails it by name.
 func TestADocumentsDegradedStartPolicyGoesOnAirWithoutAnAbsentTrack(t *testing.T) {
+	t.Parallel()
 	cfg, err := config.Load(config.FromBytes("config.cue", []byte(`
 channels: "ch-a": {
 	startPolicy: "degraded"
@@ -297,6 +302,7 @@ channels: "ch-a": {
 // TestASecondPublisherReplacesTheFirstAndTheBranchReAnchors, from this same
 // field; dropped here, the door would refuse the second publisher instead.
 func TestADocumentsRepublishPolicyReachesTheDoor(t *testing.T) {
+	t.Parallel()
 	cfg, err := config.Load(config.FromBytes("config.cue", []byte(`
 listeners: rtmp: {host: "127.0.0.1", port: 1935}
 channels: "ch-a": inputs: main: {

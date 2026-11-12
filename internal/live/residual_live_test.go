@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/packager"
 )
 
 // Concern: the PTS-residual histogram reads the input's injected arrival error
@@ -176,7 +178,7 @@ func TestTheResidualHistogramReadsTheInput(t *testing.T) {
 				}
 			}
 			for _, track := range []string{"v1080", "a-main"} {
-				for _, identity := range []string{"tfdt-chain", "extinf-sum"} {
+				for _, identity := range packager.Identities() {
 					key := `fluxpackr_output_identity_violations_total{channel="` + arm.channel + `",identity="` +
 						identity + `",track="` + track + `"}`
 					if v, ok := metrics[key]; !ok || v != 0 {

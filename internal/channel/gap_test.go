@@ -51,6 +51,7 @@ import (
 // stay marked: a real hole, honestly advertised, rather than slate published
 // behind a marker telling clients to skip it.
 func TestNoGapIsAdvertisedOverAPositionTheOriginServes(t *testing.T) {
+	t.Parallel()
 	for _, timeout := range []time.Duration{fillTimeout, 3 * sinkSegment, 5 * sinkSegment} {
 		t.Run(timeout.String(), func(t *testing.T) {
 			const outage = 24 * time.Second
@@ -218,6 +219,7 @@ func probeCode(t *testing.T, origin *output.Origin, track api.TrackID, seg int64
 // written so that the fill's first tick lands one position above the lost one
 // and writes only it, which is the one-poll window at its widest.
 func TestAPositionIsRuledBeforeAnythingIsPublishedAboveIt(t *testing.T) {
+	t.Parallel()
 	units := lostHeadLadder(t, 4*time.Second)
 	run := startLadderWith(t, func(o *SinkOptions) {
 		filled(o)
@@ -341,6 +343,7 @@ func trackTimescale(track api.TrackID) float64 {
 // later it will. Reading it is reading the frontier, which is #27's subject and
 // not this one's.
 func TestEveryListedPositionReadsAsTheDocumentSaysItDoes(t *testing.T) {
+	t.Parallel()
 	// nominal is d as a playlist states it, which relation (ii) needs as a
 	// second reading: a video tfdt is grid-locked at d·N whatever the position
 	// holds, so the grid's own figure is what the spacing falls back to.

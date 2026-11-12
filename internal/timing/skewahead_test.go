@@ -63,6 +63,7 @@ func fastClockFeed(frames int, ppm int64) []api.MediaUnit {
 // is the one internal/channel's classificationPolicy derives for a 2 s grid
 // (ladderPolicy: half a segment of drift tolerance, a debounce of eight).
 func TestAFastClockIsRefusedAtTheLeadBoundAndThenReanchored(t *testing.T) {
+	t.Parallel()
 	const frames = 3200 * 25 // 3200 s of media at 25 fps
 
 	report := &skewTrace{}

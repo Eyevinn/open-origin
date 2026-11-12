@@ -35,9 +35,11 @@ The page's layout and words are the user's, approved from five mockups on 2026-1
   track's newest complete sheet.
 - **The debug tab**, on the watch page, collapsed until clicked. Events: the player library's and the
   video element's events, warnings and errors, filtered all / warn / error (a level and those above
-  it), copied as JSON. Stats: position, buffer ahead, behind the live edge, rendition, bitrate,
-  dropped frames. Node: the channel's state and now/next from `/api/streams`, and its raw programme
-  list.
+  it), copied as JSON. The log keeps the newest 1000 events, n = 1000 being the user's choice (#1633;
+  no derivation is claimed: the pane is hidden on the other tabs and while the section is closed, and
+  sizes to its content); Copy JSON copies the shown lines of that list, and each new event adds one
+  line. Stats: position, buffer ahead, behind the live edge, rendition, bitrate, dropped frames.
+  Node: the channel's state and now/next from `/api/streams`, and its raw programme list.
 - **A phone** (700 px and below) has no guide: the watch page with channel tabs under the player,
   each with its now title, and the debug tab at its foot. It opens on the first channel live.
 
@@ -57,9 +59,10 @@ The guide and the tabs reload when the earliest airing programme of any channel 
 airing when the next starts, by the viewer's clock: the schedule sets the pace, not a timer. If the
 node still lists the programme airing then, the page asks again each second until it turns. It
 also asks each second while `/api/streams` names a programme on now that the channel's list does not
-yet list airing, and only while the list's last recorded programme ends at that one's start: the
-node writes a programme's row at the first segment it completes after the start (user,
-2026-11-02). A reload that fails asks again a second later.
+yet list airing, and only while the channel is `LIVE` whatever its list records (user, 2026-11-03),
+or the list's last recorded programme ends at that one's start: the node writes a programme's row at
+the first segment it completes after the start (user, 2026-11-02). It stops when the row appears. A
+reload that fails asks again a second later.
 
 ## The laptop rig
 

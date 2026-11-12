@@ -23,6 +23,7 @@ import (
 // one IDR step, which locks no cadence, so checkGOP never fails the channel
 // before the rate it published can be read (#1169).
 func TestADeclaredFrameRateOverridesTheFeedItContradicts(t *testing.T) {
+	t.Parallel()
 	segments := store.NewMemory(store.Options{})
 	events := timeline.New()
 	defer func() { _ = events.Close() }()

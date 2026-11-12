@@ -15,6 +15,7 @@ import (
 // carries the agreed value, and the fallback for a channel with no inputs at
 // all, which has no transport to ask.
 func TestTheStageTakesItsSourceTimescaleFromTheChannelsInputs(t *testing.T) {
+	t.Parallel()
 	for _, each := range []struct {
 		name  string
 		specs []ingest.InputSpec
@@ -55,6 +56,7 @@ func TestTheStageTakesItsSourceTimescaleFromTheChannelsInputs(t *testing.T) {
 // inputs() is the one construction site, so it is the one place the transport's
 // timescale is read — an operator's document never carries the field.
 func TestEveryInputSpecLeavesTheConstructionSiteCarryingItsTimescale(t *testing.T) {
+	t.Parallel()
 	cfg := socketConfig(15000)
 	cfg.Inputs["standby"] = config.Input{
 		Address: config.Address{Transport: "rtp", Host: "127.0.0.1", Port: 15002},

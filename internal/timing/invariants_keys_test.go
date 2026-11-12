@@ -22,6 +22,7 @@ import (
 // invariant once and no other. A state that holds or emits a unit more counts
 // it in (w.in), so D1 holds of it. A new key with no crafted state fails here.
 func TestEachInvariantKeyHasAStateThatBreaksItAlone(t *testing.T) {
+	t.Parallel()
 	// Two video legs and one audio track on one clock, nothing wrong with any:
 	// Named's base with a second leg, no defect cut into it.
 	f := timingshapes.Feed{

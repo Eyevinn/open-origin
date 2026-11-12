@@ -32,6 +32,7 @@ func inheritedGrid(t *testing.T) Grid {
 // is refused by SnapToGrid with the error it has always refused it with: an
 // inherited timeline is not a better arrival stamp, it is a different fact.
 func TestTheInheritedAnchorReadsNoArrivalStamp(t *testing.T) {
+	t.Parallel()
 	grid := inheritedGrid(t)
 	// A fragment boundary at position 4: 4 × 180000 ticks of 90 kHz.
 	unit := api.MediaUnit{TrackID: "v720", DTS: 4 * 180000, PTS: 4 * 180000, RandomAccess: true}
@@ -63,6 +64,7 @@ func TestTheInheritedAnchorReadsNoArrivalStamp(t *testing.T) {
 // random-access point whichever anchor establishes it, so the rule ADR-0002
 // states for the arrival snap is the same rule here.
 func TestOnlyARandomAccessUnitCanInheritATimeline(t *testing.T) {
+	t.Parallel()
 	_, err := InheritTimeline(inheritedGrid(t), api.MediaUnit{
 		TrackID: "v720", DTS: 180000, RandomAccess: false,
 	}, MPEG2TSTimescale)
@@ -78,6 +80,7 @@ func TestOnlyARandomAccessUnitCanInheritATimeline(t *testing.T) {
 // SegmentInstantsAgree already reads for PKG-6), so the refusal is its refusal
 // and carries both numbers.
 func TestASegmentDurationThatLeavesARemainderInTheSourceTimescaleIsRefused(t *testing.T) {
+	t.Parallel()
 	// 2.002 s — the ×1001 grid, 480480 ticks of 240000 — because it is the d
 	// that separates the timescales that divide it from the one that does not.
 	grid := mustGridWith(t, 480480, api.Rational{Num: 30000, Den: 1001})
@@ -119,6 +122,7 @@ func TestASegmentDurationThatLeavesARemainderInTheSourceTimescaleIsRefused(t *te
 // packager cannot place without re-fragmenting it, which it does not do — so the
 // sentinel is named and the door drops the fragment (see internal/ingest).
 func TestAFragmentBoundaryOffTheGridIsRefusedByName(t *testing.T) {
+	t.Parallel()
 	grid := inheritedGrid(t)
 	// One frame past position 3's boundary, which is the shape an encoder that
 	// fragments on its GOP rather than on the channel's d produces.
@@ -141,6 +145,7 @@ func TestAFragmentBoundaryOffTheGridIsRefusedByName(t *testing.T) {
 // on nothing either node measured — not an arrival, not a rate, not which
 // fragment each node happened to anchor on.
 func TestTheInheritedSegmentIsADivisionOfTwoIntegersTheEncoderChose(t *testing.T) {
+	t.Parallel()
 	grid := inheritedGrid(t)
 	const d = 180000
 
@@ -180,6 +185,7 @@ func TestTheInheritedSegmentIsADivisionOfTwoIntegersTheEncoderChose(t *testing.T
 // a real encoder's numbers: two tracks, 90 kHz, and an audio clock whose
 // positions are not multiples of the video frame duration.
 func TestTheInheritedAnchorPlacesEveryUnitAtItsOwnTimestampOverD(t *testing.T) {
+	t.Parallel()
 	grid := inheritedGrid(t)
 	const d = 180000 // 2 s at 90 kHz
 
@@ -317,6 +323,7 @@ func inheritedFeed(positions int) []api.MediaUnit {
 // are never called. The same feed on the arrival-time path enters all three,
 // which is what makes this a bypass rather than a removal.
 func TestAnInheritedTimelineReachesNoEstimationAndTheArrivalPathStillDoes(t *testing.T) {
+	t.Parallel()
 	feed := inheritedFeed(3)
 
 	inherited := feedStage(t, inheritedOptions(), feed)
@@ -357,6 +364,7 @@ func TestAnInheritedTimelineReachesNoEstimationAndTheArrivalPathStillDoes(t *tes
 // output, not the constructor's — the anchor the latch established maps every
 // later unit of both tracks onto the position its own timestamp names.
 func TestAnInheritedTimelinePlacesEveryUnitAtItsOwnTimestampOverD(t *testing.T) {
+	t.Parallel()
 	const d = 2 * MPEG2TSTimescale
 
 	placed := runStage(t, inheritedFeed(3), inheritedOptions())
@@ -388,6 +396,7 @@ func TestAnInheritedTimelinePlacesEveryUnitAtItsOwnTimestampOverD(t *testing.T) 
 // position N all the same (tfdt / d), and every unit of it is placed there: by
 // its decode time, not its presentation time.
 func TestAnInheritedTimelinePlacesAReorderedFragmentByItsDecodeTime(t *testing.T) {
+	t.Parallel()
 	const (
 		d     = 2 * MPEG2TSTimescale
 		frame = MPEG2TSTimescale / 25
@@ -437,6 +446,7 @@ func TestAnInheritedTimelinePlacesAReorderedFragmentByItsDecodeTime(t *testing.T
 // the shape that never went through one — anchors on the next boundary and the
 // units ahead of it are dropped, the way a leading partial GOP always is.
 func TestAnInheritedTimelineHoldsUntilAFragmentBoundaryCanAnchorIt(t *testing.T) {
+	t.Parallel()
 	const d = 2 * MPEG2TSTimescale
 
 	units := []api.MediaUnit{
@@ -466,6 +476,7 @@ func TestAnInheritedTimelineHoldsUntilAFragmentBoundaryCanAnchorIt(t *testing.T)
 // one — so the stage refuses to start rather than falling back to an estimate it
 // does not make. The loader refuses such a channel by name a layer earlier.
 func TestAnInheritedTimelineNeedsADeclaredFrameRate(t *testing.T) {
+	t.Parallel()
 	options := inheritedOptions()
 	options.FrameRate = api.Rational{}
 
@@ -514,6 +525,7 @@ func feedStage(t *testing.T, options StageOptions, units []api.MediaUnit) *stage
 // a wrapped product here would put a negative anchor in the log rather than
 // failing anywhere a test would see.
 func TestAnAbsoluteEpochScaleTimestampRescalesWithoutOverflowing(t *testing.T) {
+	t.Parallel()
 	// 2026-09-16T12:00:00Z in 90 kHz ticks, which is what an encoder counting
 	// from the epoch emits.
 	const ticks = 1789646400 * 90000

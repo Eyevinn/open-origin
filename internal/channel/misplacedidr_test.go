@@ -58,6 +58,7 @@ func steppedFeed(at int, step int64) []fixtureUnit {
 // periodPolicy "interval", with one Period, and it reports no state but LIVE
 // while the feed runs.
 func TestAMisplacedIDRIsOneDiscontinuityAndOnePeriodAndTheChannelStaysLive(t *testing.T) {
+	t.Parallel()
 	segments, events := store.NewMemory(store.Options{}), newEvents(t)
 	run := startTrunkOn(t, sinkEpoch, segments, events, func(o *SinkOptions) {
 		o.PeriodPolicy = func(api.ChannelID) string { return api.PeriodPerInterval }
