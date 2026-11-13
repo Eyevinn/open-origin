@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 )
 
 var inputActive = regexp.MustCompile(
@@ -82,7 +83,7 @@ func TestAManualChannelRestartedByANonLiveEditComesUpOnTheActive(t *testing.T) {
 
 	// heartbeatInterval is in the hash and not in config.LiveFields, so the
 	// edit is a restart and not an update.
-	ctx, release := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	plan := l.channels.Reconcile(ctx, loadLedgerDocument(t, document("2s")))
 	if len(plan) != 1 || plan[0].Action != hub.ReconcileRestart {

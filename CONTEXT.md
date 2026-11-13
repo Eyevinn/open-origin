@@ -291,3 +291,10 @@ most one `hls-pull` input (user, 2026-10-26, #1379). The channel is held unbuilt
 playlist read, which decides the declared tracks it builds and, unless one is written, its segment duration.
 _Avoid_: "relay" or "bridge" (the external rigs it replaced), "HLS ingest" unqualified (the node
 takes no HLS pushed to it), "poller"
+
+**Operator console**:
+The web UI the node embeds (MON-3): a client page with no build step, served from the control listener
+over its own JSON routes, where the operator reads stream and channel state, plays a channel from the
+delivery origin the listener mounts under `/origin/`, and edits Channel configs and templates through the
+Control API. It has no route of its own that changes anything.
+_Avoid_: "portal" (the field-trial rig's page already uses the word), "dashboard" (a Grafana dashboard is a separate thing the node does not ship)

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -47,7 +48,7 @@ channels: {
 	recorder.reset()
 	clock.Advance(5 * time.Second)
 
-	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	reconcile, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	plan := channels.Reconcile(reconcile, mustLoad(t, `
 channels: {
@@ -121,7 +122,7 @@ channels: {
 	recorder.reset()
 	clock.Advance(5 * time.Second)
 
-	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	reconcile, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	plan := channels.Reconcile(reconcile, mustLoad(t, `
 channels: {
@@ -195,7 +196,7 @@ channels: "ch-a": {heartbeatInterval: "1h", window: "60s", segmentDuration: "2s"
 	before := channels.Snapshot()
 	clock.Advance(5 * time.Second)
 
-	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	reconcile, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	plan := channels.Reconcile(reconcile, mustLoad(t, `
 channels: "ch-a": {heartbeatInterval: "1h", window: "30m", segmentDuration: "4s"}
@@ -243,7 +244,7 @@ channels: {
 	recorder.reset()
 	clock.Advance(time.Second)
 
-	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	reconcile, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	plan := channels.Reconcile(reconcile, mustLoad(t, `
 node: maxChannels: 2
@@ -303,7 +304,7 @@ channels: "ch-old": heartbeatInterval: "1h"
 	defer cancel()
 	channels.Start(ctx)
 
-	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	reconcile, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	plan := channels.Reconcile(reconcile, mustLoad(t, `
 node: maxChannels: 1
@@ -343,7 +344,7 @@ channels: "ch-a": heartbeatInterval: "1h"
 	defer cancel()
 	channels.Start(ctx)
 
-	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	reconcile, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	channels.Reconcile(reconcile, mustLoad(t, `
 node: role: "view"
@@ -378,7 +379,7 @@ func TestAnUnchangedGenerationIsEntirelyUnchanged(t *testing.T) {
 	channels.Start(ctx)
 	before := channels.Snapshot()
 
-	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	reconcile, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	for _, step := range channels.Reconcile(reconcile, mustLoad(t, document)) {
 		if step.Action != ReconcileUnchanged {
@@ -411,7 +412,7 @@ func TestTheHubReportsTheGenerationItIsRunning(t *testing.T) {
 	channels.Start(ctx)
 
 	next := mustLoad(t, `node: maxChannels: 9`+"\n"+`channels: "ch-a": {}`)
-	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	reconcile, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	channels.Reconcile(reconcile, next)
 
@@ -477,7 +478,7 @@ func TestAReapplyStopsAtOnceRatherThanAtAPositionBoundary(t *testing.T) {
 
 	// Ample, so a reapply that waited for a boundary would be caught by the
 	// assertions below rather than by this deadline.
-	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	reconcile, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	plan := channels.Reconcile(reconcile, mustLoad(t, `channels: {}`))
 
@@ -557,7 +558,7 @@ channels: {
 		}
 	}
 
-	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	reconcile, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	// 23 units is four short of the three channels together, so exactly one has
 	// to go: ch-c, weighed last, does not fit behind ch-a and ch-b.
@@ -599,7 +600,7 @@ channels: {
 	// decides the same thing. A gate that shed a channel and then re-admitted it
 	// on the next SIGHUP would be taking a channel off air and putting it back
 	// for no edit the operator made.
-	again, releaseAgain := context.WithTimeout(t.Context(), 5*time.Second)
+	again, releaseAgain := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer releaseAgain()
 	for _, step := range channels.Reconcile(again, lowered) {
 		if step.Action != want[step.Channel] {
@@ -659,7 +660,7 @@ func TestARestartIsNotRefusedForTheUnitsItIsAboutToGiveBack(t *testing.T) {
 	defer cancel()
 	channels.Start(ctx)
 
-	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	reconcile, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	plan := channels.Reconcile(reconcile, mustLoad(t, fmt.Sprintf(ladderGeneration, 24, thirdRung)))
 
@@ -697,7 +698,7 @@ func TestALadderThatOutgrowsTheBudgetIsRefused(t *testing.T) {
 	defer cancel()
 	channels.Start(ctx)
 
-	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	reconcile, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	plan := channels.Reconcile(reconcile, mustLoad(t, fmt.Sprintf(ladderGeneration, 20, thirdRung)))
 
@@ -739,7 +740,7 @@ func TestAHeavyChannelIsSwappedForTwoLightOnesInOneGeneration(t *testing.T) {
 	defer cancel()
 	channels.Start(ctx)
 
-	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	reconcile, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	plan := channels.Reconcile(reconcile, mustLoad(t, `
 node: maxUnits: 18
@@ -827,7 +828,7 @@ channels: {
 	// 14 affords ch-a and ch-b (13) and not ch-c behind them.
 	lowered := mustLoad(t, fmt.Sprintf(generation, 14))
 
-	first, release := context.WithTimeout(t.Context(), 5*time.Second)
+	first, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	before := channels.Reconcile(first, lowered)
 
@@ -845,7 +846,7 @@ channels: {
 		}
 	}
 
-	second, releaseSecond := context.WithTimeout(t.Context(), 5*time.Second)
+	second, releaseSecond := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer releaseSecond()
 	after := channels.Reconcile(second, lowered)
 
@@ -913,7 +914,7 @@ func TestTheNodeEndsWhereThePlanSaidItWouldOnACrowdedGeneration(t *testing.T) {
 	}
 	recorder.reset()
 
-	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	reconcile, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	plan := channels.Reconcile(reconcile, mustLoad(t, "node: maxUnits: 14\nchannels: {"+
 		fmt.Sprintf(channel, "ch-a", 5000)+fmt.Sprintf(channel, "ch-b", 5001)+"}"))
@@ -1082,7 +1083,7 @@ channels: {
 	}
 	recorder.reset()
 
-	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	reconcile, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	plan := channels.Reconcile(reconcile, mustLoad(t, generation))
 
@@ -1162,7 +1163,7 @@ channels: {
 	channels.Start(ctx)
 	recorder.await(t, 8)
 
-	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	reconcile, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	plan := channels.Reconcile(reconcile, mustLoad(t, `
 node: maxChannels: 2

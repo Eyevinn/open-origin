@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -43,7 +44,7 @@ func TestASourceLostNamesTheInputItCameFrom(t *testing.T) {
 		}
 	}()
 
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(testsupport.WaitCap(t))
 	for {
 		select {
 		case <-deadline:

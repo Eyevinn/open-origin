@@ -78,3 +78,50 @@ func TestTheAVDriftGaugeFollowsAnAudioClockThatDriftsAfterTheAnchor(t *testing.T
 		}
 	}
 }
+
+// TestAnInheritedTimelineReportsNoAVDriftAndKeepsItsSkews is #1672: on an
+// inherited timeline (hls-pull PDT, CMAF-Ingest tfdt) a unit's arrival is the
+// instant its whole object came in (a fetch or a POST), so the two reference
+// skews differ by the phase between the two objects plus how far apart the two
+// tracks' latest units sit within them. Neither is lip-sync, so the stage
+// reports no A/V drift there, while the skews themselves stay stage state
+// (reanchorTrack reads the reference video's). The arrival-time path is the
+// test above, unchanged.
+func TestAnInheritedTimelineReportsNoAVDriftAndKeepsItsSkews(t *testing.T) {
+	const (
+		d = 2 * MPEG2TSTimescale
+		// The audio object of each position comes in this long after the video
+		// one (the #1324 trial's pull channel read a 0.39 s median). It is not
+		// what the row needs: within one object the latest video unit already
+		// sits up to d from each audio unit, so a zero phase reports too.
+		fetchPhase = 390 * time.Millisecond
+	)
+	units := inheritedFeed(3)
+	for i := range units {
+		// One fetch instant for every unit of a position's object, the way
+		// hlspull.go stamps decodeItem's arrival: the end of the position.
+		position := units[i].PTS / d
+		units[i].ArrivalTS = stageEpoch.Add(time.Duration(position+1) * 2 * time.Second)
+		if units[i].TrackID == "a-main" {
+			units[i].ArrivalTS = units[i].ArrivalTS.Add(fetchPhase)
+		}
+	}
+	report := &driftSeries{recordingReporter: &recordingReporter{}}
+	options := inheritedOptions()
+	options.Report = report
+
+	s := feedStage(t, options, units)
+	if len(report.readings) != 0 {
+		t.Errorf("an inherited-timeline stage reported A/V drift %d times (%v); its arrivals are "+
+			"object arrivals, so the reading is object phase and not lip-sync, and must not be reported",
+			len(report.readings), report.readings)
+	}
+	if !s.haveReferenceVideo || !s.haveReferenceAudio {
+		t.Errorf("the reference skews were not kept (video %v, audio %v): only the report is "+
+			"gated, the skews are state reanchorTrack reads", s.haveReferenceVideo, s.haveReferenceAudio)
+	}
+	if len(report.clockSkew) != 2 {
+		t.Errorf("IngestClockSkew was reported for %d tracks, want both: only A/V drift is gated",
+			len(report.clockSkew))
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -211,7 +212,7 @@ func TestAPanickingReporterDoesNotTakeDownTheNode(t *testing.T) {
 			bound := false
 			for !bound {
 				select {
-				case <-time.After(15 * time.Second):
+				case <-time.After(testsupport.WaitCap(t)):
 					t.Fatal("the source never reported that it bound its input")
 				case event, open := <-events:
 					if !open {
@@ -236,7 +237,7 @@ func TestAPanickingReporterDoesNotTakeDownTheNode(t *testing.T) {
 			// which reports it a few statements later.
 			awaitContainment := func() {
 				t.Helper()
-				deadline := time.After(15 * time.Second)
+				deadline := time.After(testsupport.WaitCap(t))
 				for {
 					if strings.Contains(logs.String(), ErrSourcePanic.Error()) {
 						return
@@ -265,7 +266,7 @@ func TestAPanickingReporterDoesNotTakeDownTheNode(t *testing.T) {
 
 				select {
 				case <-reporter.fired:
-				case <-time.After(15 * time.Second):
+				case <-time.After(testsupport.WaitCap(t)):
 					t.Fatal("the reporter was never called, so this run proves nothing about containment")
 				}
 				// Before the cancel, deliberately. A branch that has been told to
@@ -285,7 +286,7 @@ func TestAPanickingReporterDoesNotTakeDownTheNode(t *testing.T) {
 			// stopped.
 			select {
 			case <-drained:
-			case <-time.After(15 * time.Second):
+			case <-time.After(testsupport.WaitCap(t)):
 				t.Fatal("the source never closed its output after the contained panic: something " +
 					"upstream is blocked on a send nobody receives, which is a wedged channel " +
 					"rather than a dead one")

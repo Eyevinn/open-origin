@@ -1298,6 +1298,14 @@ func TestANodeRestartRepublishesTheSameGridOnEveryTransport(t *testing.T) {
 		runCell(t, arm.name, arm.cell(), arm.feed.chunked, 1, func(t *testing.T, sender string) {
 			r := startMatrix(t, scenarioSpec{Transport: arm.transport, Framing: arm.framing, LossTimeout: "10s",
 				Passphrase: arm.transport == "srt"}, sender)
+			if arm.transport == "cmaf-ingest" {
+				// Declared ahead of declareOutageNoise's #232 line, which the
+				// same WARN would match first: the sweep takes the first match.
+				r.expectsWarning("reason=fragment-malformed",
+					"the node's graceful stop closes the encoder's in-flight POST inside a fragment, "+
+						"or the encoder cuts it between Drain and closeIngest, and the door refuses "+
+						"that fragment-malformed (#1958, #1790; user, 2026-11-12, #1960)")
+			}
 			r.declareOutageNoise()
 			r.expectsTruncationDiscards(anyAmount, "the encoder is taken away with the node wherever the stream is, "+
 				"and the one that reconnects can open on an IDR inside the position the old one left open")

@@ -382,7 +382,8 @@ func runComposite(
 	}
 
 	bound := false
-	deadline := time.After(5 * time.Second)
+	limit := time.Now().Add(testsupport.WaitCap(t))
+	deadline := time.After(time.Until(limit))
 	for !bound {
 		select {
 		case <-deadline:
@@ -433,12 +434,12 @@ func runComposite(
 
 	select {
 	case <-enough:
-	case <-time.After(10 * time.Second):
+	case <-time.After(time.Until(limit)):
 		cancel()
 		<-drained
 		mu.Lock()
 		defer mu.Unlock()
-		t.Fatalf("%d access units arrived in ten seconds, want %d", len(collected), wantUnits)
+		t.Fatalf("%d access units arrived before the test's deadline, want %d", len(collected), wantUnits)
 	}
 
 	cancel()
@@ -995,7 +996,7 @@ func TestTheGoroutineBudgetIsFourPerBranchPlusOne(t *testing.T) {
 	for range inputs {
 		select {
 		case <-events:
-		case <-time.After(5 * time.Second):
+		case <-time.After(testsupport.WaitCap(t)):
 			cancel()
 			t.Fatal("the source never reported that it bound all three inputs")
 		}
@@ -1056,7 +1057,8 @@ func runLadder(
 	}
 
 	tried := map[string]bool{}
-	deadline := time.After(5 * time.Second)
+	limit := time.Now().Add(testsupport.WaitCap(t))
+	deadline := time.After(time.Until(limit))
 	for len(tried) < len(inputs) {
 		select {
 		case <-deadline:
@@ -1120,12 +1122,12 @@ func runLadder(
 
 	select {
 	case <-enough:
-	case <-time.After(10 * time.Second):
+	case <-time.After(time.Until(limit)):
 		cancel()
 		<-drained
 		mu.Lock()
 		defer mu.Unlock()
-		t.Fatalf("%d access units arrived in ten seconds as %v, want %d with every one of %v represented",
+		t.Fatalf("%d access units arrived before the test's deadline as %v, want %d with every one of %v represented",
 			len(collected), seen, wantUnits, expect)
 	}
 

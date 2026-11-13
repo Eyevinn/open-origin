@@ -21,6 +21,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/testroutes"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -212,7 +213,7 @@ func (n *mutableNode) reload(t *testing.T) {
 		n.store.Swap(next)
 		adopt(config.OpenDocument(n.sources...))
 
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 		defer cancel()
 		n.channels.Reconcile(ctx, next)
 		return nil, nil
@@ -336,7 +337,7 @@ func idleStages(o hub.StageOptions) (hub.Source, hub.Sink) {
 // would make the update-versus-restart assertions below measure a race.
 func awaitRunning(t *testing.T, channels *hub.Hub, want int) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for {
 		running := 0
 		for _, state := range channels.Snapshot() {
@@ -1488,9 +1489,9 @@ func TestQuiesceWaitsForTheLockNoLongerThanTheDrainDeadline(t *testing.T) {
 	go transactions.Quiesce(ctx, func() { close(stopped) })
 	select {
 	case <-stopped:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		transactions.mu.Unlock()
-		t.Fatal("Quiesce was still waiting for the transaction lock 5s past a 50ms drain deadline: " +
+		t.Fatal("Quiesce was still waiting for the transaction lock long past a 50ms drain deadline: " +
 			"a holder stuck outside its reconcile would hold the drain open forever (#577)")
 	}
 
@@ -1503,7 +1504,7 @@ func TestQuiesceWaitsForTheLockNoLongerThanTheDrainDeadline(t *testing.T) {
 	}()
 	select {
 	case <-acquired:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("after a Quiesce that gave up waiting, the transaction lock was never released")
 	}
 }
@@ -1581,7 +1582,7 @@ func TestSIGHUPReadsWhatTheAPIWroteAndChangesNothing(t *testing.T) {
 		t.Errorf("the reapply produced generation %d, want 3", generation)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer cancel()
 	plan := renderPlan(node.channels.Reconcile(ctx, reloaded))
 	for _, step := range plan {

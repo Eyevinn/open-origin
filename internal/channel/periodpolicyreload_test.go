@@ -10,6 +10,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/store"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -87,9 +88,9 @@ func TestAPeriodPolicyEditAppliesFromTheNextInterval(t *testing.T) {
 
 	send(units)
 	send(restartedAfter(units, 10*time.Second))
-	for deadline := time.Now().Add(placeBarrier); len(opened()) < 2; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); len(opened()) < 2; time.Sleep(time.Millisecond) {
 		if !time.Now().Before(deadline) {
-			t.Fatalf("the first restart opened %d Intervals inside %s, want 2", len(opened()), placeBarrier)
+			t.Fatalf("the first restart opened %d Intervals before the test's deadline, want 2", len(opened()))
 		}
 	}
 	configs.Swap(load(api.PeriodPerConfiguration))

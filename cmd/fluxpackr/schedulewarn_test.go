@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 )
 
 // A concern file: serve wires the node's logger into the schedules table, so a
@@ -53,15 +55,15 @@ channels: b: {
 		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
 		select {
 		case <-served:
-		case <-time.After(10 * time.Second):
-			t.Error("serve had not returned 10s after SIGTERM")
+		case <-time.After(testsupport.WaitCap(t)):
+			t.Error("serve never returned after SIGTERM")
 		}
 	})
 
 	// The channel's schedule poll loop reads the file when the channel starts;
 	// the loop waits for the WARN line that read logs (#1402).
 	const line = "the channel's schedule file could not be read"
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		if response, err := http.Get("http://" + control + "/metrics"); err == nil {
 			_, _ = io.Copy(io.Discard, response.Body)
 			_ = response.Body.Close()
@@ -75,5 +77,5 @@ channels: b: {
 			return
 		}
 	}
-	t.Errorf("the node logged no %q in 10s for an unparsable schedule file:\n%s", line, log)
+	t.Errorf("the node logged no %q by the test's deadline for an unparsable schedule file:\n%s", line, log)
 }

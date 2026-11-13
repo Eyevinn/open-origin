@@ -9,6 +9,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/preview"
 	"github.com/Eyevinn/fluxpackr/internal/slate"
 	"github.com/Eyevinn/fluxpackr/internal/store"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timeline"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -179,7 +180,7 @@ func TestAFullPreviewCellNeverBlocksTheWriter(t *testing.T) {
 
 	select {
 	case <-done:
-	case <-time.After(30 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("a thousand writes into an unread preview cell did not finish: the cell can block the media path")
 	}
 	if got := cell.Latest().Seq; got != 1000 {

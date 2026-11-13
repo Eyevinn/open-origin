@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -45,7 +46,7 @@ func TestAStopUnderBackpressureBalancesTheCMAFIngestLedger(t *testing.T) {
 		go func() {
 			produced <- session.branch.produce(ctx, &unitSession{branch: session.branch, producer: session})
 		}()
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(testsupport.WaitCap(t))
 		for len(session.branch.out) < tc.forwarded || len(session.units) > 0 {
 			if time.Now().After(deadline) {
 				t.Fatalf("the branch never blocked on the trunk: %d forwarded, %d still buffered",

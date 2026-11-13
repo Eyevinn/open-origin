@@ -57,6 +57,8 @@ func FuzzPreviewDecode(f *testing.F) {
 
 		budget := Budget{Deadline: 5 * time.Second, MaxPixels: defaultMaxPixels}
 		cells := NewCells()
+		// Nothing steps this clock: a hung decode shows as the run's timeout,
+		// not as ReasonBudget (#1433).
 		decoder := New(Options{
 			Cells:   cells,
 			Clock:   timing.NewScriptedClock(epoch),
@@ -341,17 +343,12 @@ func TestTenThousandRefusedDecodesLeaveTheHeapFlat(t *testing.T) {
 
 	seen := map[Reason]int{}
 	reached := 0
-	var slowest time.Duration
 	drive := func(n int) {
 		for i := range n {
 			latest := corpus[i%len(corpus)]
 			cell.Put(latest.Codec, latest.Records, latest.Payload, epoch)
 			clock.Advance(time.Second)
-			started := time.Now()
 			_, err := decoder.JPEG(t.Context(), "ch")
-			if elapsed := time.Since(started); elapsed > slowest {
-				slowest = elapsed
-			}
 			if err == nil {
 				t.Fatalf("corpus entry %d decoded; this run proves nothing about refusals", i%len(corpus))
 			}
@@ -396,19 +393,16 @@ func TestTenThousandRefusedDecodesLeaveTheHeapFlat(t *testing.T) {
 				refusedDecodes, reason)
 		}
 	}
-	// No budget overrun, stated as the budget itself rather than as a number of
-	// this test's own: the deadline is what every one of these ten thousand calls
-	// promised to return inside, and the promise is the assertion.
-	if slowest > decoder.limits.Load().budget.Deadline {
-		t.Errorf("the slowest of %d refusals took %s, past the %s budget it promised",
-			refusedDecodes, slowest, decoder.limits.Load().budget.Deadline)
-	}
+	// No elapsed bound on these ten thousand calls: the deadline is on the
+	// decoder's clock, which is scripted here, so how long real compute took on
+	// this machine is not this test's verdict (user decision, 2026-11-09, #1433).
+	// That the deadline fires is TestADecodeThatOverrunsTheDeadlineIsAbandonedNotAwaited.
 	if reached == 0 {
 		t.Errorf("no refusal in %d decodes reached a decoder; the corpus never gets past the budget",
 			refusedDecodes)
 	}
-	t.Logf("%d refused decodes by reason: %v, of which %d reached the decoder; slowest %s against a %s budget",
-		refusedDecodes, seen, reached, slowest, decoder.limits.Load().budget.Deadline)
+	t.Logf("%d refused decodes by reason: %v, of which %d reached the decoder",
+		refusedDecodes, seen, reached)
 
 	// A tolerance rather than equality: the heap is a live allocator and the
 	// test's own frames are in it. What is being refused is *accumulation* — a

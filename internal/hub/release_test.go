@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -79,7 +80,7 @@ func TestAChannelThatEndsWhileConfiguredIsReleased(t *testing.T) {
 			channels.Start(t.Context())
 			select {
 			case <-calls.first:
-			case <-time.After(5 * time.Second):
+			case <-time.After(testsupport.WaitCap(t)):
 				t.Fatalf("ch-a ended %s and was never released", tc.want)
 			}
 			stopHub(t, channels)
@@ -181,7 +182,7 @@ func TestALeftoverEndingAfterItsReplacementStartedIsNotARelease(t *testing.T) {
 	close(stall)
 	select {
 	case <-settled.seen:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("ch-a's leftover never finished")
 	}
 
@@ -218,7 +219,7 @@ func TestAChannelThatFailsBesideALeftoverIsReleasedWhenTheLeftoverEnds(t *testin
 		channels.mu.RUnlock()
 		select {
 		case <-replacement.ended():
-		case <-time.After(5 * time.Second):
+		case <-time.After(testsupport.WaitCap(t)):
 			t.Error("ch-a's replacement never ended")
 		}
 		if released, _ := calls.counts(); len(released) != 0 {
@@ -228,7 +229,7 @@ func TestAChannelThatFailsBesideALeftoverIsReleasedWhenTheLeftoverEnds(t *testin
 	close(stall)
 	select {
 	case <-settled.seen:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("ch-a's leftover never finished")
 	}
 
@@ -265,12 +266,12 @@ func TestALeftoverEndingInsideTheDrainReleasesNothing(t *testing.T) {
 		channels.mu.RUnlock()
 		select {
 		case <-replacement.ended():
-		case <-time.After(5 * time.Second):
+		case <-time.After(testsupport.WaitCap(t)):
 			t.Error("ch-a's replacement never ended")
 		}
 		// The drain, while the leftover is still on the books: its pipeline
 		// has ended, so Stop does not wait on it.
-		stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		stop, cancel := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 		defer cancel()
 		if err := channels.Stop(stop); err != nil {
 			t.Errorf("Stop: %v", err)
@@ -279,7 +280,7 @@ func TestALeftoverEndingInsideTheDrainReleasesNothing(t *testing.T) {
 	close(stall)
 	select {
 	case <-settled.seen:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("ch-a's leftover never finished")
 	}
 
@@ -295,7 +296,7 @@ func TestALeftoverEndingInsideTheDrainReleasesNothing(t *testing.T) {
 func startBesideTheLeftover(t *testing.T, channels *Hub) {
 	t.Helper()
 	channels.clk.(*timing.ScriptedClock).Advance(channels.cfg.Listeners.DrainTimeout.Duration())
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for {
 		channels.mu.RLock()
 		started := channels.channels["ch-a"].ended() != nil

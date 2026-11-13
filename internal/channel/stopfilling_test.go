@@ -3,6 +3,8 @@ package channel
 import (
 	"testing"
 	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 )
 
 // TestAGracefulStopOfAChannelAlreadyOnFillerStopsAtItsFilledBoundary is the
@@ -43,10 +45,10 @@ func TestAGracefulStopOfAChannelAlreadyOnFillerStopsAtItsFilledBoundary(t *testi
 		if err != nil {
 			t.Fatalf("a graceful stop of a filling channel returned %v", err)
 		}
-	case <-time.After(stopBarrier):
-		t.Fatalf("a channel on filler asked to stop inside a position it had already filled was still "+
-			"running %s of real time later with its clock stopped; it was waiting for the fill to write "+
-			"the position after", stopBarrier)
+	case <-time.After(testsupport.WaitCap(t)):
+		t.Fatal("a channel on filler asked to stop inside a position it had already filled was still " +
+			"running at the test's deadline with its clock stopped; it was waiting for the fill to write " +
+			"the position after")
 	}
 
 	written := run.written()

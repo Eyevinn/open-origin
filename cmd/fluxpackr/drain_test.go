@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -20,6 +21,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/output"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -382,7 +384,7 @@ func TestADrainStopsTheChannelsAfterATransactionInFlight(t *testing.T) {
 	}()
 	select {
 	case <-paused:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatalf("the transaction never reached its reconcile:\n%s", node.log)
 	}
 
@@ -402,7 +404,7 @@ func TestADrainStopsTheChannelsAfterATransactionInFlight(t *testing.T) {
 		if err != nil {
 			t.Errorf("drain: %v", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatalf("the drain never finished after the transaction did:\n%s", node.log)
 	}
 
@@ -471,7 +473,7 @@ func TestAReloadQueuedBehindATransactionIsRefusedOnceTheDrainBegins(t *testing.T
 	}()
 	select {
 	case <-paused:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatalf("the transaction never reached its reconcile:\n%s", node.log)
 	}
 
@@ -497,17 +499,17 @@ func TestAReloadQueuedBehindATransactionIsRefusedOnceTheDrainBegins(t *testing.T
 
 	drained := make(chan error, 1)
 	go func() { drained <- node.supervision.drain(nil) }()
-	for deadline := time.Now().Add(10 * time.Second); node.supervision.readiness.Ready(); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); node.supervision.readiness.Ready(); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			finish()
-			t.Fatalf("readiness had not failed 10s after the drain began:\n%s", node.log)
+			t.Fatalf("readiness had not failed by the test's deadline after the drain began:\n%s", node.log)
 		}
 	}
 	finish()
 	<-committed
 	select {
 	case <-reloaded:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatalf("the reload never returned:\n%s", node.log)
 	}
 	select {
@@ -515,7 +517,7 @@ func TestAReloadQueuedBehindATransactionIsRefusedOnceTheDrainBegins(t *testing.T
 		if err != nil {
 			t.Errorf("drain: %v", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatalf("the drain never finished:\n%s", node.log)
 	}
 
@@ -564,18 +566,25 @@ func hangingStages(hang <-chan struct{}) hub.Stages {
 // out, and only then began a drain that spent another. drainTimeout is one
 // deadline from the signal: readiness fails at once, and the loop returns inside
 // it.
+//
+// Both are orders, not elapsed times, since the deadlines are wall-clock
+// contexts (#1826). Readiness fails while the reapply's stop is still in flight,
+// before it runs out and says so; inline, it failed only after. That the drain
+// and the reconcile in flight end at one deadline is
+// TestAReconcileNeverRunsPastTheShutdownDeadline's, on the deadlines themselves.
 func TestASIGTERMDuringAReapplyFailsReadinessAtOnceAndDrainsInsideOneDeadline(t *testing.T) {
 	const deadline = time.Second
 	hang := make(chan struct{})
 	t.Cleanup(func() { close(hang) })
-	reconciling := make(chan struct{})
+	stopping := make(chan struct{})
 	var once atomic.Bool
 	node := newReapplyNode(t, reapplyRig{
 		document: reapplyDocument + fmt.Sprintf(drainChannel, deadline),
 		stages:   hangingStages(hang),
 		trace: func(event hub.TraceEvent) {
-			if event.Kind == "reconcile" && once.CompareAndSwap(false, true) {
-				close(reconciling)
+			if event.Kind == "lifecycle" && event.Channel == "b" && event.Detail == "stopping" &&
+				once.CompareAndSwap(false, true) {
+				close(stopping)
 			}
 		},
 	})
@@ -590,43 +599,38 @@ func TestASIGTERMDuringAReapplyFailsReadinessAtOnceAndDrainsInsideOneDeadline(t 
 	looped := make(chan error, 1)
 	go func() { looped <- node.supervision.loop(signals) }()
 	signals <- syscall.SIGHUP
-	select {
-	case <-reconciling:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the reapply never reached its reconcile:\n%s", node.log)
-	}
 	// Inside the reconcile's stop of the old b, which hangs until its deadline.
-	time.Sleep(deadline / 3)
+	select {
+	case <-stopping:
+	case <-time.After(testsupport.WaitCap(t)):
+		t.Fatalf("the reapply never began its stop of the old b:\n%s", node.log)
+	}
 
-	signalled := time.Now()
+	const ranOut = "channel did not finish draining"
 	signals <- syscall.SIGTERM
 	var readyz string
-	for time.Since(signalled) < deadline {
+	for capped := time.After(testsupport.WaitCap(t)); ; time.Sleep(5 * time.Millisecond) {
 		answer := httptest.NewRecorder()
 		node.control.ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 		if readyz = fmt.Sprintf("%d %q", answer.Code, answer.Body); answer.Code == http.StatusServiceUnavailable &&
 			strings.HasPrefix(answer.Body.String(), "draining") {
 			break
 		}
-		time.Sleep(5 * time.Millisecond)
+		select {
+		case <-capped:
+			t.Fatalf("/readyz still answered %s long after SIGTERM:\n%s", readyz, node.log)
+		default:
+		}
 	}
-	failed := time.Since(signalled)
-	t.Logf("/readyz answered %s %s after SIGTERM", readyz, failed)
-	if failed > deadline/5 {
-		t.Errorf("/readyz answered %s only %s after SIGTERM: readiness fails at the signal, not after the "+
-			"reapply in flight (#577, NFR-13)", readyz, failed)
+	if strings.Contains(node.log.String(), ranOut) {
+		t.Errorf("/readyz answered %s only after the reapply's stop ran out: readiness fails at the signal, "+
+			"not after the reapply in flight (#577, NFR-13):\n%s", readyz, node.log)
 	}
 
 	select {
 	case <-looped:
-	case <-time.After(5 * deadline):
-		t.Fatalf("the signal loop had not returned %s after SIGTERM:\n%s", 5*deadline, node.log)
-	}
-	elapsed := time.Since(signalled)
-	t.Logf("the signal loop returned %s after SIGTERM, against drainTimeout %s", elapsed, deadline)
-	if elapsed > deadline+deadline*2/5 {
-		t.Errorf("the signal loop returned %s after SIGTERM, past drainTimeout %s: the reapply in flight "+
-			"and the drain share one deadline from the signal (#577)", elapsed, deadline)
+	case <-time.After(testsupport.WaitCap(t)):
+		t.Fatalf("the signal loop never returned after SIGTERM:\n%s", node.log)
 	}
 }
 
@@ -652,9 +656,15 @@ func TestAReconcileNeverRunsPastTheShutdownDeadline(t *testing.T) {
 	}
 	select {
 	case <-inFlight.Done():
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("a reconcile in flight at the signal kept its own hour-long deadline past the shutdown one")
 	}
+	// Its own hour would end it with DeadlineExceeded; the shutdown cuts it.
+	if err := inFlight.Err(); !errors.Is(err, context.Canceled) {
+		t.Errorf("the reconcile in flight ended with %v, want the shutdown's cut (context.Canceled)", err)
+	}
+	// The deadline is a wall-clock context (#1433 keeps it there), so not-early
+	// is a lower bound, which load can only make later.
 	if early := time.Until(at); early > 0 {
 		t.Errorf("the reconcile in flight was cut %s before the shutdown deadline", early)
 	}

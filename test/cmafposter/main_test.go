@@ -10,7 +10,21 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 )
+
+// jumpClock is a scripted clock on which every wait ends the instant it is asked
+// for: NewTicker(d) moves the clock d and hands back a tick already due. A feed on
+// it posts at exactly the instants its schedule chose, so a test asserts the
+// schedule itself and not how fast the machine running it was (#1433).
+type jumpClock struct{ *timing.ScriptedClock }
+
+func (c jumpClock) NewTicker(d time.Duration) timing.Ticker {
+	ticker := c.ScriptedClock.NewTicker(d)
+	c.Advance(d)
+	return ticker
+}
 
 // The fixture is what gen.go says it is, and the two tracks disagree about
 // their timescale — which is the measurement the receiver's wire-learned
@@ -265,6 +279,7 @@ func TestARefusedFragmentDoesNotStopTheTrack(t *testing.T) {
 		shape: "per-fragment",
 		loops: 3,
 		pace:  false,
+		clock: timing.SystemClock{},
 	}
 	if err := feed.run(); err != nil {
 		t.Fatalf("the feeder gave up: %v", err)
@@ -298,9 +313,12 @@ func TestAScriptedRestartEndsTheSessionWhereItHasGotTo(t *testing.T) {
 
 	// The instant has already passed, so the session ends before its first
 	// fragment — the header having gone out first, as §6.2 item 6 requires of
-	// every reconnect.
+	// every reconnect. The instants are on the feeder's clock, a scripted one
+	// whose epoch is long past on the wall clock (#1826).
+	epoch := time.Unix(0, 0)
+	clock := jumpClock{timing.NewScriptedClock(epoch)}
 	posted := 0
-	f := feeder{track: tracks[0], restartAt: time.Now().Add(-time.Second)}
+	f := feeder{track: tracks[0], restartAt: epoch.Add(-time.Second), clock: clock}
 	reached, err := f.each(0, func([]byte) error { posted++; return nil })
 	if !errors.Is(err, errRestartScripted) {
 		t.Fatalf("a session past its scripted restart ended with %v, want %v", err, errRestartScripted)
@@ -315,13 +333,71 @@ func TestAScriptedRestartEndsTheSessionWhereItHasGotTo(t *testing.T) {
 	// And a restart instant that has not arrived changes nothing: the session
 	// runs to the end of its loops exactly as it does without the flag.
 	posted = 0
-	f = feeder{track: tracks[0], loops: 2, restartAt: time.Now().Add(time.Hour)}
+	f = feeder{track: tracks[0], loops: 2, restartAt: epoch.Add(time.Hour), clock: clock}
 	if _, err := f.each(0, func([]byte) error { posted++; return nil }); err != nil {
 		t.Fatalf("a session short of its scripted restart ended with %v", err)
 	}
 	if want := 1 + 2*len(tracks[0].Fragments); posted != want {
 		t.Errorf("%d objects were posted, want the header and %d fragments (%d)",
 			posted, 2*len(tracks[0].Fragments), want)
+	}
+}
+
+// -stallafter is a track that goes quiet once, as an encoder whose output stops
+// while its clock runs on: at its instant on the feeder's clock it posts nothing
+// for -stallfor, then skips the fragments the silence covered, so it comes back
+// on its own timeline where the clock now is. Here the silence is the fixture's
+// two fragments from the third on, so the fifth is the next one posted, at the
+// instant it would have been anyway (#1826).
+func TestAStallGoesQuietAtItsInstantAndSkipsTheFragmentsItCovered(t *testing.T) {
+	tracks, err := readFixture("testdata")
+	if err != nil {
+		t.Fatalf("reading the fixture: %v", err)
+	}
+	track := tracks[0]
+	count := len(track.Fragments)
+	const loops = 4
+	epoch := time.Unix(0, 0)
+	starts := []time.Time{epoch} // where the default pace puts each fragment
+	for index := range loops * count {
+		span := time.Duration(durationOf(t, track.Fragments[index%count])) * time.Second /
+			time.Duration(track.Timescale)
+		starts = append(starts, starts[index].Add(span))
+	}
+	stallAt := starts[2]
+	clock := jumpClock{timing.NewScriptedClock(epoch)}
+	f := feeder{track: track, pace: true, loops: loops, clock: clock, stallAt: &stallAt,
+		stallFor: starts[4].Sub(starts[2])}
+
+	type post struct {
+		at   time.Time
+		tfdt uint64
+	}
+	var posted []post
+	header := true
+	if _, err := f.each(0, func(body []byte) error {
+		if header {
+			header = false
+			return nil
+		}
+		posted = append(posted, post{clock.Now(), mustDecodeTime(t, body)})
+		return nil
+	}); err != nil {
+		t.Fatalf("each: %v", err)
+	}
+	var want []post
+	for _, index := range []int{0, 1, 4, 5, 6, 7} {
+		tfdt := mustDecodeTime(t, track.Fragments[index%count]) + uint64(index/count)*track.Duration
+		want = append(want, post{starts[index], tfdt})
+	}
+	if len(posted) != len(want) {
+		t.Fatalf("%d fragments were posted, want %d: %v", len(posted), len(want), posted)
+	}
+	for i := range want {
+		if !posted[i].at.Equal(want[i].at) || posted[i].tfdt != want[i].tfdt {
+			t.Errorf("post %d was tfdt %d at %s, want tfdt %d at %s", i, posted[i].tfdt,
+				posted[i].at.Sub(epoch), want[i].tfdt, want[i].at.Sub(epoch))
+		}
 	}
 }
 
@@ -350,6 +426,7 @@ func TestAWallclockFeedPostsEachFragmentWhenItsLastSampleEnds(t *testing.T) {
 		live:  true,
 		loops: 1,
 		from:  uint64(base.Unix()*scale + int64(base.Nanosecond())*scale/int64(time.Second)),
+		clock: jumpClock{timing.NewScriptedClock(now)},
 	}
 
 	from, err := f.liveFrom(now)
@@ -368,17 +445,14 @@ func TestAWallclockFeedPostsEachFragmentWhenItsLastSampleEnds(t *testing.T) {
 	}
 
 	var posted []time.Time
-	if _, err := f.each(from, func([]byte) error { posted = append(posted, time.Now()); return nil }); err != nil {
+	if _, err := f.each(from, func([]byte) error { posted = append(posted, f.clock.Now()); return nil }); err != nil {
 		t.Fatalf("each: %v", err)
 	}
 	if len(posted) != 2 {
 		t.Fatalf("%d objects were posted, want the CMAF header and fragment 1", len(posted))
 	}
-	if posted[1].Before(end) {
-		t.Errorf("fragment 1 was posted %v before its last sample ends", end.Sub(posted[1]))
-	}
-	if late := posted[1].Sub(end); late > 200*time.Millisecond {
-		t.Errorf("fragment 1 was posted %v after its last sample ends", late)
+	if !posted[1].Equal(end) {
+		t.Errorf("fragment 1 was posted %v from the instant its last sample ends, want at it", posted[1].Sub(end))
 	}
 }
 
@@ -394,18 +468,16 @@ func TestTheDefaultPaceDoesNotAccumulateEachPostsCost(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading the fixture: %v", err)
 	}
-	// The same fragments read in ticks a hundred times shorter, so a 2 s
-	// fragment paces as 20 ms and the test runs in under a second.
 	track := tracks[0]
-	track.Timescale *= 100
 	const loops = 15
-	const cost = 10 * time.Millisecond // each post's cost: half a fragment
-	f := feeder{track: track, pace: true, loops: loops}
+	const cost = time.Second // each post's cost: half a fragment
+	clock := jumpClock{timing.NewScriptedClock(time.Unix(0, 0))}
+	f := feeder{track: track, pace: true, loops: loops, clock: clock}
 
 	var posted []time.Time
 	if _, err := f.each(0, func([]byte) error {
-		posted = append(posted, time.Now())
-		time.Sleep(cost)
+		posted = append(posted, clock.Now())
+		clock.Advance(cost)
 		return nil
 	}); err != nil {
 		t.Fatalf("each: %v", err)
@@ -425,10 +497,10 @@ func TestTheDefaultPaceDoesNotAccumulateEachPostsCost(t *testing.T) {
 		media += time.Duration(span) * time.Second / time.Duration(track.Timescale)
 	}
 	lag := fragments[len(fragments)-1].Sub(fragments[0]) - media
-	// A sleep per fragment lags by every post's cost at least, one per fragment
-	// before the last; a schedule lags by one sleep's overshoot. The bound is a
-	// third of the floor the sleep per fragment cannot get under.
-	if bound := cost * time.Duration(len(fragments)-1) / 3; lag > bound {
+	// A sleep per fragment lags by every post's cost, one per fragment before
+	// the last. A schedule does not lag at all: on a scripted clock its waits end
+	// exactly where it asked, so any lag is the schedule's own.
+	if lag != 0 {
 		t.Errorf("the last of %d fragments was posted %v behind the fixture's own clock (%v of media); "+
 			"each post's cost is accumulating", len(fragments), lag, media)
 	}

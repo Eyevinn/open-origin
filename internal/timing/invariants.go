@@ -250,7 +250,10 @@ func (s *stage) violated(w watch) []string {
 	}
 
 	// A5: a replaced or overridden anchor has opened an Interval, or a track
-	// has a map of its own (law 2).
+	// has a map of its own (law 2). It holds only until the first re-anchor's
+	// Boundary: w.boundaries counts every Boundary emitted since the watch
+	// began and is never reset, so once one has gone out A5 can no longer fail.
+	// A2 judges the channel anchor after that, on each move.
 	if s.reanchored && w.boundaries == 0 && !s.owesBoundary() && !w.overridden && len(s.trackAnchors) == 0 &&
 		!slices.ContainsFunc(w.emitted, func(gu GridUnit) bool { return gu.Boundary }) {
 		broke("A5", "reanchored, and no Interval Boundary was emitted or owed and no track has a map of its own")

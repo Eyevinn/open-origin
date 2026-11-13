@@ -42,9 +42,9 @@ func (h *heldLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// waitForLines reports whether n lines were written within ten seconds.
-func (h *heldLog) waitForLines(n int) bool {
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+// waitForLines reports whether n lines were written before t's wait cap.
+func (h *heldLog) waitForLines(t testing.TB, n int) bool {
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 		h.mu.Lock()
 		written := len(h.lines)
 		h.mu.Unlock()
@@ -134,7 +134,7 @@ func TestABurstPastTheWatcherBufferLeavesTheTimelineLogComplete(t *testing.T) {
 	appendRow(later)
 	want = append(want, later)
 
-	if !held.waitForLines(len(want)) {
+	if !held.waitForLines(t, len(want)) {
 		t.Errorf("the row appended after the burst was never logged")
 	}
 	if got := held.reasons(t); !slices.Equal(got, want) {
@@ -156,7 +156,7 @@ func TestRepeatedBurstsLeaveNoGoroutineOfTheTimelineLogBehind(t *testing.T) {
 	burst := func(label string) {
 		t.Helper()
 		logged += len(heldBurst(held, appendRow, label))
-		if !held.waitForLines(logged) {
+		if !held.waitForLines(t, logged) {
 			t.Fatalf("the timeline log did not catch up with %s", label)
 		}
 	}

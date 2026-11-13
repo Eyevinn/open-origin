@@ -41,7 +41,7 @@ func TestADecodeInFlightFinishesOnTheBudgetItStartedWith(t *testing.T) {
 	<-inside
 
 	h.SetLimits(0, Budget{Deadline: time.Millisecond, MaxPixels: 2000})
-	time.Sleep(50 * time.Millisecond)
+	h.clock.Advance(50 * time.Millisecond)
 	finish()
 
 	if err := <-answered; err != nil {

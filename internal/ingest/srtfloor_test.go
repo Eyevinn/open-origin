@@ -4,18 +4,20 @@ import (
 	"bytes"
 	"errors"
 	"net"
+	"syscall"
 	"testing"
 	"time"
 
 	srt "github.com/datarhei/gosrt"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 )
 
 // The SRT floor this package reads against, asserted at compile time and then
 // measured.
 //
-// github.com/datarhei/gosrt v0.11.0 enters go.mod with this file as its
+// github.com/datarhei/gosrt entered go.mod at v0.11.0 with this file as its
 // importer, on internal/slate/hi265floor_test.go's model and for its reason: a
 // module nothing imports is a module `go mod tidy` deletes, and rather than
 // import the library for nothing, this pins the exact surface the SRT task was
@@ -25,7 +27,7 @@ import (
 //
 // **It is datarhei/gosrt and not Eyevinn/gosrt.** The fork named in
 // REQUIREMENTS.md's dependency table is v0.4.1 and stale; the upstream this
-// pins is v0.11.0 and is where the protocol work happens. The correction is a
+// pins is v0.13.0 and is where the protocol work happens. The correction is a
 // dated finding for the epic's docs sweep and not this file's to make, so
 // nothing outside go.mod and this test says so yet.
 //
@@ -43,6 +45,10 @@ var (
 	_ func(string, string, srt.Config) (srt.Listener, error) = srt.Listen
 	_ func(string, string, srt.Config) (srt.Conn, error)     = srt.Dial
 	_ func() srt.Config                                      = srt.DefaultConfig
+
+	// The door sizes its UDP socket through this hook, new in v0.12.0: it runs
+	// on the raw socket before the bind (#1359).
+	_ func(string, string, syscall.RawConn) error = srt.Config{}.ListenerControl
 )
 
 // The two interfaces, method by method, so that a shape change fails here
@@ -263,7 +269,7 @@ func TestAnEncryptedSRTMessageSurvivesTheHandshakeTheDoorWillPerform(t *testing.
 			t.Errorf("the message arrived as %d bytes, want the %d written unchanged",
 				len(got.payload), len(payload))
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("no message reached the accept side")
 	}
 }
@@ -293,7 +299,7 @@ func TestAnSRTListenerCloseEndsAcceptWithItsOwnError(t *testing.T) {
 		if !errors.Is(acceptErr, srt.ErrListenerClosed) {
 			t.Errorf("Accept2 after Close = %v, want srt.ErrListenerClosed", acceptErr)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("Accept2 did not return after the listener was closed")
 	}
 }

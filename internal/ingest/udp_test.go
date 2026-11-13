@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -255,11 +256,11 @@ func TestAUnicastInputDropsAndCountsADatagramFromASourceItsAllowlistDoesNotName(
 					wantDrops = 0
 					select {
 					case <-read:
-					case <-time.After(5 * time.Second):
+					case <-time.After(testsupport.WaitCap(t)):
 						t.Fatal("no datagram from a listed source reached the demuxer")
 					}
 				} else {
-					for deadline := time.Now().Add(5 * time.Second); recorder.dropped(TSIngestEdge) < sent &&
+					for deadline := time.Now().Add(testsupport.WaitCap(t)); recorder.dropped(TSIngestEdge) < sent &&
 						time.Now().Before(deadline); {
 						time.Sleep(time.Millisecond)
 					}
@@ -352,12 +353,12 @@ func TestAMulticastInputDropsAUnicastDatagramFromASourceItsAllowlistDoesNotName(
 			if tc.delivered {
 				select {
 				case <-read:
-				case <-time.After(5 * time.Second):
+				case <-time.After(testsupport.WaitCap(t)):
 					t.Fatal("a datagram from a listed source never reached the demuxer")
 				}
 			} else {
 				wantDrops = 1
-				for deadline := time.Now().Add(5 * time.Second); recorder.dropped(TSIngestEdge) < 1 &&
+				for deadline := time.Now().Add(testsupport.WaitCap(t)); recorder.dropped(TSIngestEdge) < 1 &&
 					time.Now().Before(deadline); {
 					time.Sleep(time.Millisecond)
 				}

@@ -15,7 +15,7 @@
 // here rather than advisory: a capacity-one token channel (not a mutex and a
 // comment) means at most one decode node-wide; a pixel budget read off the SPS
 // *before* any slice is decoded means an oversized bitstream is refused rather
-// than half-reconstructed; a wall-clock deadline and a `recover` sit on the
+// than half-reconstructed; a deadline and a `recover` sit on the
 // decoding goroutine's own boundary; and a failed decode marks *those bytes*
 // tried, so a permanently malformed IDR costs exactly one decode for as long as
 // it is the newest one — not one per request and not one per cadence tick.

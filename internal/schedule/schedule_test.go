@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -483,8 +484,8 @@ func TestALiveScheduleEditKeepsTheReadersOnTheHeldScheduleUntilTheSwap(t *testin
 	answers("a second before the follower's tick", clock.Advance(PollInterval-time.Second))
 
 	clock.Advance(time.Second)
-	if !clock.SettleTicks(10 * time.Second) {
-		t.Fatal("the follower did not take its tick in 10s")
+	if !clock.SettleTicks(testsupport.WaitCap(t)) {
+		t.Fatal("the follower did not take its tick within the wait cap")
 	}
 	swapped := followed.current.Load()
 	if swapped == held || schedules.Lookup("svt1", edited) != swapped {
@@ -492,8 +493,8 @@ func TestALiveScheduleEditKeepsTheReadersOnTheHeldScheduleUntilTheSwap(t *testin
 	}
 	// The new schedule's loop reads at once; its next tick proves that read done.
 	clock.Advance(PollInterval)
-	if !clock.SettleTicks(10 * time.Second) {
-		t.Fatal("the new schedule's loop did not take its tick in 10s")
+	if !clock.SettleTicks(testsupport.WaitCap(t)) {
+		t.Fatal("the new schedule's loop did not take its tick within the wait cap")
 	}
 	if now, _ := schedules.Lookup("svt1", edited).NowNext(clock.Now()); now == nil || now.Title != "A" {
 		t.Errorf("after the swap's first read: now %v, want A", now)

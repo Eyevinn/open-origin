@@ -16,6 +16,7 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -59,7 +60,7 @@ func TestAFailedTLSHandshakeLeavesARunningChannelAlone(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	channels.Start(ctx)
 	t.Cleanup(func() {
-		stop, release := context.WithTimeout(context.Background(), 5*time.Second)
+		stop, release := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 		defer release()
 		_ = channels.Stop(stop)
 		cancel()
@@ -79,21 +80,21 @@ func TestAFailedTLSHandshakeLeavesARunningChannelAlone(t *testing.T) {
 	go func() {
 		defer close(watched)
 		returned <- <-served
-		stop, release := context.WithTimeout(context.Background(), 5*time.Second)
+		stop, release := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 		defer release()
 		_ = channels.Stop(stop)
 	}()
 	t.Cleanup(func() {
-		drain, release := context.WithTimeout(context.Background(), 5*time.Second)
+		drain, release := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 		defer release()
 		_ = drainBoth(drain, listeners)
 		<-watched
 	})
 	addr := listeners.PublicAddr()
 
-	before, ok := segmentsPast(&completed, firstSegment+2)
+	before, ok := segmentsPast(t, &completed, firstSegment+2)
 	if !ok {
-		t.Fatalf("the channel completed no segment within 5s of starting (last %d)", before)
+		t.Fatalf("the channel completed no segment by the test's deadline after starting (last %d)", before)
 	}
 	requireSegmentOverTLS(t, addr, roots, before)
 
@@ -123,8 +124,8 @@ func TestAFailedTLSHandshakeLeavesARunningChannelAlone(t *testing.T) {
 
 	// Past the next two positions before any verdict, so a channel that is
 	// going to be stopped has had the time to be.
-	if after, ok := segmentsPast(&completed, before); !ok {
-		t.Errorf("the channel completed no segment past %d within 5s of the failed handshakes (last %d)",
+	if after, ok := segmentsPast(t, &completed, before); !ok {
+		t.Errorf("the channel completed no segment past %d by the test's deadline after the failed handshakes (last %d)",
 			before, after)
 	} else {
 		requireSegmentOverTLS(t, addr, roots, after)
@@ -205,11 +206,12 @@ func channelConfig(t *testing.T) *config.Config {
 	return cfg
 }
 
-// segmentsPast polls, for up to 5s, until the channel has completed at least
+// segmentsPast polls, up to testsupport.WaitCap(t), until the channel has completed at least
 // two positions past from, so a boundary was crossed rather than merely
 // reached. It returns the last position completed and whether that happened.
-func segmentsPast(completed *atomic.Int64, from int64) (int64, bool) {
-	deadline := time.Now().Add(5 * time.Second)
+func segmentsPast(t *testing.T, completed *atomic.Int64, from int64) (int64, bool) {
+	t.Helper()
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for time.Now().Before(deadline) {
 		if got := completed.Load(); got >= from+2 {
 			return got, true

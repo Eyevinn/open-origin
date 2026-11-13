@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 )
 
 // The eRTMP door's two deadlines beside its idle one (#285): readHeaderTimeout
@@ -35,7 +36,9 @@ func TestAnRTMPPeerThatNeverHandshakesIsClosedAtReadHeaderTimeout(t *testing.T) 
 	}
 	defer func() { _ = conn.Close() }()
 
-	_ = conn.SetReadDeadline(began.Add(3 * time.Second))
+	// No ceiling but the test's own deadline (#1433): nothing else on this door
+	// closes a peer before routing, so a build without the deadline fails here.
+	_ = conn.SetReadDeadline(time.Now().Add(testsupport.WaitCap(t)))
 	if _, err := conn.Read(make([]byte, 1)); errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("a silent peer is still connected after %s with a %s readHeaderTimeout",
 			time.Since(began), header)

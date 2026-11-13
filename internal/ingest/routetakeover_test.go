@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 )
 
 // The route-takeover clauses on every door with a routing table (#730 item 1,
@@ -261,7 +262,7 @@ func awaitCleanup(t *testing.T, hungUp <-chan struct{}) {
 	t.Helper()
 	select {
 	case <-hungUp:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the cleanup never ran: the connection parked on its entry was not hung up")
 	}
 }

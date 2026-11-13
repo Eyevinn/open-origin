@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -475,13 +476,13 @@ func degradedSpan(t *testing.T, run *starvedRun) (time.Time, time.Time) {
 func waitForConfigurations(t *testing.T, run *starvedRun, n int) {
 	t.Helper()
 
-	for deadline := time.Now().Add(placeBarrier); ; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); ; time.Sleep(time.Millisecond) {
 		opened := len(configurationsOpened(t, run))
 		if opened >= n {
 			return
 		}
 		if !time.Now().Before(deadline) {
-			t.Fatalf("the log records %d Configurations inside %s, want %d", opened, placeBarrier, n)
+			t.Fatalf("the log records %d Configurations before the test's deadline, want %d", opened, n)
 		}
 	}
 }

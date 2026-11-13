@@ -26,6 +26,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/preview"
 	"github.com/Eyevinn/fluxpackr/internal/slate"
 	"github.com/Eyevinn/fluxpackr/internal/store"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -434,7 +435,7 @@ func TestABlockedDecoderNeverDelaysDeliver(t *testing.T) {
 	tap(0)
 	select {
 	case <-decoder.entered:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the stage never started decoding position 0")
 	}
 	// The decode of position 0 holds the permit from here on. A queue of one
@@ -449,7 +450,7 @@ func TestABlockedDecoderNeverDelaysDeliver(t *testing.T) {
 	}()
 	select {
 	case <-tapped:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("deliver's tap waited on a decoder holding the permit")
 	}
 
@@ -590,7 +591,7 @@ func TestAStageWritesFromItsRunsFirstPosition(t *testing.T) {
 			TrackID: "v720", RandomAccess: true, Payload: []byte{byte(position)},
 		}}, api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67}}}, time.Time{})
 	}
-	for deadline := time.Now().Add(10 * time.Second); len(sheets.written()) < 2; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); len(sheets.written()) < 2; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			break
 		}
@@ -619,7 +620,7 @@ func TestATilePositionThatDoesNotOpenOnAnIDRIsCounted(t *testing.T) {
 	for position := range int64(11) {
 		tap(position, position != 5 && position != 7)
 	}
-	for deadline := time.Now().Add(10 * time.Second); len(sheets.written()) == 0; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); len(sheets.written()) == 0; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("sheet 0 was never written")
 		}
@@ -810,7 +811,7 @@ func sheetsOfAGracefulStop(t *testing.T) []int64 {
 		}}, api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67}}}, time.Time{})
 		// One tile at a time, so the queue never drops one: this is about the
 		// close, not the queue.
-		for deadline := time.Now().Add(10 * time.Second); position%5 == 0 && position < 115 &&
+		for deadline := time.Now().Add(testsupport.WaitCap(t)); position%5 == 0 && position < 115 &&
 			!containsPosition(decoder.positions(), position); time.Sleep(time.Millisecond) {
 			if time.Now().After(deadline) {
 				t.Fatalf("position %d was never decoded", position)
@@ -819,7 +820,7 @@ func sheetsOfAGracefulStop(t *testing.T) []int64 {
 	}
 	select {
 	case <-decoder.entered:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the stage never started decoding position 115")
 	}
 	stage.close()
@@ -933,7 +934,7 @@ func TestAStageClosedAfterAKeyPositionWritesItsSheet(t *testing.T) {
 	}
 	select {
 	case <-decoder.entered:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the stage never started decoding position 0")
 	}
 	stage.close()
@@ -970,7 +971,7 @@ func TestAStageClosedMidSheetKeepsTheTilesItDecoded(t *testing.T) {
 	// and 5 are decoded.
 	select {
 	case <-decoder.entered:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the stage never started decoding position 10")
 	}
 	stage.close()
@@ -1297,7 +1298,7 @@ func TestAFilledSheetIsTheSlateItDeliveredAndIsArchived(t *testing.T) {
 		t.Fatalf("eighty seconds of fill on %s held no whole sheet", tile)
 	}
 	key := timing.SheetPosition(opened[0].Grid, sheet)
-	for deadline := time.Now().Add(placeBarrier); ; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); ; time.Sleep(time.Millisecond) {
 		if _, _, err := segments.Read(ref, key); err == nil {
 			break
 		}

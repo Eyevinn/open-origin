@@ -24,6 +24,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
 	"github.com/Eyevinn/fluxpackr/internal/testroutes"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timeline"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -153,7 +154,7 @@ func TestAReadAtTheLiveEdgeBlocksAndThenReturnsGrowingBytes(t *testing.T) {
 		if body != "chunk-onechunk-two" {
 			t.Errorf("the live-edge read returned %q, want both chunks", body)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("a read at the live edge never returned after the segment completed")
 	}
 }

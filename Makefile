@@ -479,6 +479,24 @@ conventions:
 			echo "TIME-10: durations and timeouts are measured on the monotonic reading time.Now carries and time.Since uses;"; \
 			echo "a test cannot step the wall clock under a reading, so this rule is what holds it (#980)"; fail=1; }; \
 	done; \
+	wallcmp=$$(grep -rInE --include='*_test.go' $(NOT_REPOSITORY_CONTENT) \
+		-e 'time\.After\([0-9]|context\.WithTimeout\([^)]*, *[0-9]+ *\* *time\.|time\.NewTimer\([0-9]' \
+		-e 'context\.WithTimeout\(context\.[A-Za-z]+\(\), *[0-9]+ *\* *time\.|context\.WithTimeout\(t\.Context\(\), *[0-9]+ *\* *time\.' \
+		-e 'time\.Now\(\)\.Add\([0-9]' -e 'SettleTicks\([0-9]' . \
+		| grep -vE '^\./internal/(live|timing)/' \
+		| sed -E 's|^\./||; s|^([^:]*):[0-9]+:[[:space:]]*|\1: |' \
+		| awk 'FNR==NR { if ($$0 !~ /^#/ && $$0 != "") keep[$$0]++; next } \
+			{ if (keep[$$0] > 0) keep[$$0]--; else print "NEW " $$0 } \
+			END { for (l in keep) for (i = 0; i < keep[l]; i++) print "GONE " l }' hack/wallclock-allowlist.txt - | LC_ALL=C sort); \
+	wallnew=$$(printf '%s\n' "$$wallcmp" | sed -n 's/^NEW //p'); \
+	[ -z "$$wallnew" ] || { \
+		echo "a unit test waits on a literal wall-clock duration (#1902, #1433); these lines are in no entry of hack/wallclock-allowlist.txt."; \
+		echo "A wait for something that should come takes testsupport.WaitCap(t); a deadline the test needs to run out is added to the list, and graded in the PR that adds it:"; \
+		echo "$$wallnew"; fail=1; }; \
+	wallgone=$$(printf '%s\n' "$$wallcmp" | sed -n 's/^GONE //p'); \
+	[ -z "$$wallgone" ] || { \
+		echo "hack/wallclock-allowlist.txt pins lines no *_test.go holds any more (#1902): a line was edited or removed. Update or strike the entry:"; \
+		echo "$$wallgone"; fail=1; }; \
 	declared=$$(grep -ohE '^(\| *[A-Z][A-Z0-9]{1,7}-[0-9]{1,4} *\| *P[0-9]|- \*\*[A-Z][A-Z0-9]{1,7}-[0-9]{1,4})' REQUIREMENTS.md \
 		| grep -oE '[A-Z][A-Z0-9]{1,7}-[0-9]{1,4}' | sort -u); \
 	anchored=$$(grep -rhoE '\b[A-Z][A-Z0-9]{1,7}-[0-9]{1,4}\b' --include='*.go' --include='*.cue' \
@@ -610,15 +628,42 @@ handover-facts: check oracle-check
 	@echo 'check: green'
 	@echo 'oracle-check: green and current'
 
+# LIVE_WITH_SKIP_SUMMARY runs the go test command line $(1) for `live` and
+# `live-player` (#1621): it echoes and streams the run as before, then lists
+# every `--- SKIP` with the last line its test logged (t.Skip's reason; the
+# teardown sweep's lines, logged by a cleanup after a lane that ran then
+# skipped, are passed over), and exits with go test's own status. No pipefail
+# is set, so that status crosses the pipe through a file. No listed line starts
+# with `--- SKIP`, so a count of those lines over the output still counts each
+# skip once. The trap removes the log on any exit, an interrupt included, and
+# the echo is printf's, so dash's echo does not read backslashes in $(1).
+LIVE_SKIP_SUMMARY_AWK = \
+	/^=== (RUN|CONT|NAME) / { cur = $$3; if ($$2 == "RUN") why[cur] = ""; keep = 0; next }; \
+	/^ *--- SKIP: / { n++; who[n] = $$3; said[n] = why[$$3]; keep = 0; next }; \
+	/^ *--- / { keep = 0; next }; \
+	/^    [^ ]/ && /\.go:[0-9]+: / { keep = !($$2 == "teardown" && $$3 ~ /^sweep/); if (keep) why[cur] = substr($$0, 5); next }; \
+	/^        [^ ]/ && keep { sub(/^ +/, ""); why[cur] = why[cur] " " $$0; next }; \
+	{ keep = 0 }; \
+	END { if (n) { printf "make %s: %d skipped\n", target, n; \
+		for (i = 1; i <= n; i++) printf "  %s: %s\n", who[i], (said[i] == "" ? "(no reason logged)" : said[i]) } }
+define LIVE_WITH_SKIP_SUMMARY
+@printf '%s\n' '$(subst ','\'',$(1))'
+@log=$$(mktemp "$${TMPDIR:-/tmp}/fluxpackr-$@.XXXXXX") || exit 1; \
+	trap 'rm -f "$$log" "$$log.status"' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; \
+	{ $(1) 2>&1; echo $$? >"$$log.status"; } | tee "$$log"; \
+	awk -v target='$@' '$(LIVE_SKIP_SUMMARY_AWK)' "$$log"; \
+	exit "$$(cat "$$log.status")"
+endef
+
 ## live: run the evidence-driven live scenarios with repository-built code.
 ## NEEDS FFMPEG. It is intentionally outside check.
 live: build
 	@command -v ffmpeg >/dev/null || { echo "make live needs ffmpeg"; exit 1; }
 	@command -v python3 >/dev/null || { echo "make live needs python3"; exit 1; }
 	@case "$(LIVE_TIMEOUT_SECONDS)" in ''|*[!0-9]*|0) echo "LIVE_TIMEOUT_SECONDS must be a positive integer"; exit 2;; esac
-	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPEAT=$(LIVE_REPEAT) \
+	$(call LIVE_WITH_SKIP_SUMMARY,FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPEAT=$(LIVE_REPEAT) \
 		LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) LIVE_CORRUPTION_SECONDS=$(LIVE_CORRUPTION_SECONDS) \
-		go test -tags live -count=1 -v -timeout $(LIVE_TIMEOUT_SECONDS)s -parallel $(LIVE_PARALLEL) ./internal/live $(GO_TEST_RUN)
+		go test -tags live -count=1 -v -timeout $(LIVE_TIMEOUT_SECONDS)s -parallel $(LIVE_PARALLEL) ./internal/live $(GO_TEST_RUN))
 
 ## live-senders: the transport matrix over every sender that can carry each
 ## transport (#273) — ffmpeg, GStreamer, tsduck, and ffmpeg with the B-frame
@@ -890,9 +935,9 @@ live-player: build
 	@command -v python3 >/dev/null || { echo "make live-player needs python3"; exit 1; }
 	@command -v node >/dev/null || { echo "make live-player needs Node; see hack/player/README.md"; exit 1; }
 	@test -d hack/player/node_modules || { echo "hack/player/node_modules is missing; run: npm ci --prefix hack/player"; exit 1; }
-	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) LIVE_PLAYER=1 \
+	$(call LIVE_WITH_SKIP_SUMMARY,FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) LIVE_PLAYER=1 \
 		go test -tags live -count=1 -v -parallel $(LIVE_PLAYER_PARALLEL) -timeout $(LIVE_PLAYER_TIMEOUT) ./internal/live \
-		-run '$(LIVE_PLAYER_RUN)'
+		-run '$(LIVE_PLAYER_RUN)')
 
 ## live-player-diagnose: measure the pinned dead-rendition scenario through the
 ## one committed --control server, and retain the evidence. Same prerequisites

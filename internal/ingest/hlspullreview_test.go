@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -67,10 +68,10 @@ func TestAnArrivalTimeInputIsDeliveredWhateverItsOriginsPDTSays(t *testing.T) {
 	}
 	select {
 	case <-units:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		reporter.mu.Lock()
 		defer reporter.mu.Unlock()
-		t.Fatalf("no unit in 5 s from an origin whose PDT is 60 s behind; fetch failures %v", reporter.fetchFailures)
+		t.Fatalf("no unit ever came from an origin whose PDT is 60 s behind; fetch failures %v", reporter.fetchFailures)
 	}
 	reporter.mu.Lock()
 	defer reporter.mu.Unlock()
@@ -97,6 +98,10 @@ func TestAnHLSPullInputDeliversAWholeSegmentAtATime(t *testing.T) {
 // deadline itself and counted once as a timeout. Headers not come by T/2 draw
 // one hedge on a new connection beside the first (the user's decision of
 // 2026-10-30), so those two are two requests and the streaming body one.
+//
+// The deadline is a wall-clock context (#1433 keeps it there), so "no shorter"
+// is asserted as a lower bound, which load can only make later, and "at the
+// deadline" as the deadline's own word, a timeout (#1826).
 func TestEachAttemptIsBoundedByItsPositionsDeadlineAlone(t *testing.T) {
 	const target = 400 * time.Millisecond
 	var mu sync.Mutex
@@ -125,7 +130,7 @@ func TestEachAttemptIsBoundedByItsPositionsDeadlineAlone(t *testing.T) {
 
 	for path, want := range map[string]string{"/late-headers": "late", "/slow-body": "slow body"} {
 		at, _ := url.Parse(server.URL + path)
-		if body, ok := f.fetch(t.Context(), at, time.Now().Add(3*target), false); !ok || string(body) != want {
+		if body, ok := f.fetch(t.Context(), at, time.Now().Add(testsupport.WaitCap(t)), false); !ok || string(body) != want {
 			t.Errorf("%s inside its deadline: %q, %t", path, body, ok)
 		}
 	}
@@ -136,8 +141,6 @@ func TestEachAttemptIsBoundedByItsPositionsDeadlineAlone(t *testing.T) {
 	}
 	if early := time.Until(deadline); early > target/10 {
 		t.Errorf("a request the origin never answered was given up %v before its position's deadline", early)
-	} else if over := -early; over > target/10 {
-		t.Errorf("a request the origin never answered was held %v past its position's deadline", over)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -226,7 +229,7 @@ func TestAnOriginsURIIsShownWithoutItsQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.close()
-	_, err = p.get(t.Context(), master, FetchedPlaylist, time.Second, time.Now().Add(time.Second), RefusedPlaylistTooLarge)
+	_, err = p.get(t.Context(), master, FetchedPlaylist, time.Second, time.Now().Add(testsupport.WaitCap(t)), RefusedPlaylistTooLarge)
 	shown = append(shown, fmt.Sprint(err))
 
 	for _, line := range shown {
@@ -244,6 +247,10 @@ func TestAnOriginsURIIsShownWithoutItsQuery(t *testing.T) {
 // is loaded and counts no failure; one that never answers ends at T, is
 // counted once as a timeout, and is loaded again T/2 later, at T + T/2, so the
 // idle check runs at most T/2 past it (ADR-0015, the audit's gap 9 on #1369).
+//
+// T is a wall-clock context's deadline (#1433 keeps it there), so "ends at T"
+// is asserted as a lower bound, which load can only make later, and as the
+// deadline's own word, a timeout (#1826).
 func TestAPlaylistIsBoundedByItsWholeWithinTAlone(t *testing.T) {
 	const target = 400 * time.Millisecond
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -278,8 +285,8 @@ func TestAPlaylistIsBoundedByItsWholeWithinTAlone(t *testing.T) {
 
 	began := time.Now()
 	wait := at("/dead.m3u8").step(t.Context())
-	if took := time.Since(began); took < 9*target/10 || took > 3*target/2 {
-		t.Errorf("a playlist never answered took %v, want T = %v", took, target)
+	if took := time.Since(began); took < 9*target/10 {
+		t.Errorf("a playlist never answered was given up after %v, before T = %v", took, target)
 	}
 	if wait != target/2 {
 		t.Errorf("a playlist never answered is loaded again %v after T, want T/2 = %v", wait, target/2)

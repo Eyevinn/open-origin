@@ -3,12 +3,13 @@ package hub
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -45,12 +46,25 @@ channels: {"ch-a": {}, "ch-b": {}}
 
 // TestTheExcessChannelsAreRejectedAtCapacity: an operator who configures more
 // channels than the node is sized for gets an honest answer, not two hundred
-// channels thrashing.
+// channels thrashing. It is a fault the operator must see, so it is logged at
+// WARN: only the hold-out awaiting a first read is INFO (the user's N7 on
+// #1248, firstread_test.go).
 func TestTheExcessChannelsAreRejectedAtCapacity(t *testing.T) {
-	channels, _ := runningHub(t, `
+	var logged lockedLog
+	channels := New(Options{
+		Stages: NullStages,
+		Config: mustLoad(t, `
 node: maxChannels: 2
 channels: {"ch-a": {}, "ch-b": {}, "ch-c": {}}
-`)
+`),
+		Clock:  scriptedClock(),
+		Logger: slog.New(slog.NewTextHandler(&logged, nil)),
+	})
+	startAndStop(t, channels)
+	if text := logged.String(); !strings.Contains(text,
+		`level=WARN msg="channel not admitted" channel=ch-c reason=at_capacity`) {
+		t.Errorf("ch-c's rejection at capacity was not logged at WARN:\n%s", text)
+	}
 
 	want := map[api.ChannelID]Lifecycle{
 		"ch-a": LifecycleRunning,
@@ -299,7 +313,7 @@ func startAndStop(t *testing.T, channels *Hub) {
 	ctx, cancel := context.WithCancel(t.Context())
 	channels.Start(ctx)
 	t.Cleanup(func() {
-		stop, release := context.WithTimeout(context.Background(), 5*time.Second)
+		stop, release := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 		defer release()
 		if err := channels.Stop(stop); err != nil {
 			t.Errorf("Stop: %v", err)

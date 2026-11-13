@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	srt "github.com/datarhei/gosrt"
@@ -160,6 +161,12 @@ const (
 // parser's table and the fuzz target, which is where a defence against a
 // non-gosrt peer belongs anyway.
 const maxStreamID = srt.MAX_STREAMID_SIZE
+
+// srtReceiveBuffer is the SO_RCVBUF a door asks for on its UDP socket: libsrt's
+// SRTO_UDP_RCVBUF default, 8192 packets of 1500 bytes, and not gosrt's
+// ReceiverBufferSize, which is SRTO_RCVBUF, the protocol's own buffer. The OS
+// clamps it to its cap and the door logs both at bind (#1359, user 2026-10-26).
+const srtReceiveBuffer = 8192 * 1500
 
 // srtStreamIDPrefix is SRT's own Access Control convention: a streamid beginning
 // "#!::" is a comma-separated list of key=value pairs, of which "r" is the
@@ -366,16 +373,18 @@ type srtReader struct {
 	// gives up on a packet it can no longer deliver in time and delivers the
 	// one after it; that is a gap at the demux edge and never a stall, so the
 	// skip in sequence numbers is reported as it is read. Not the library's
-	// PktRecvDrop: gosrt v0.11.0 counts there every retransmission that
+	// PktRecvDrop: gosrt v0.13.0 counts there every retransmission that
 	// arrives after its packet was received, acknowledged or delivered — a
-	// duplicate, or a late copy of a hole TSBPD already skipped — and counts
-	// the skipped hole itself nowhere (congestion/live/receive.go), so it
+	// duplicate, or a late copy of a hole TSBPD already skipped — so it
 	// counts copies that arrived rather than packets that did not (#1352).
+	// The skipped hole itself is PktRecvLost, new in v0.12.0, which this reader
+	// does not read (congestion/live/receive.go).
 	//
 	// One hole is outside this count: one ahead of a connection's first
 	// delivered packet, since the reader seeds next from that packet. The
 	// initial sequence number the handshake agreed would close it, and gosrt
-	// v0.11.0 keeps it private (#1359 asks for it).
+	// v0.13.0 still keeps it private: counting it is owed until a gosrt tag
+	// exposes it (#1359, user 2026-11-09).
 	next circular.Number
 	seen bool
 
@@ -385,7 +394,10 @@ type srtReader struct {
 	// (connection.go), and they are not the peer-idle timeout's job: that one
 	// is reset by any packet, and a live peer acknowledges and keepalives
 	// whether or not it has media, so an encoder whose capture has stalled
-	// never reaches it. Zero on both is no bound.
+	// never reaches it. With a gosrt peer that has no media, gosrt repeats a
+	// confirmed ACK and its ACKACK once a second (v0.13.0; v0.12.0 sent
+	// none), so this holds for an idleTimeout above a second. Zero on both is
+	// no bound.
 	//
 	// deadline closes the connection when a read outlasts its bound, which is
 	// the only way to end a blocked Read, and expired records that it did so
@@ -751,7 +763,7 @@ func describeRejection(code srt.RejectionReason) srtRejection {
 	return srtRejection{"an unnamed code", RejectedOther, "a code this build does not name"}
 }
 
-// srtRejectPrefix is how gosrt v0.11.0 renders a rejected dial: an unwrapped
+// srtRejectPrefix is how gosrt v0.13.0 renders a rejected dial: an unwrapped
 // fmt.Errorf of the handshake type, whose String() writes a reject code in base
 // 32 ("REJECT (vj)" is 1011). The library exposes no typed reason on Dial, so
 // the code is read back out of that text — and a gosrt that changed the text
@@ -1114,6 +1126,14 @@ func NewSRTDoor(options SRTDoorOptions) (*SRTDoor, error) {
 	// declare one of its own — so it is set in the accept path, on the request,
 	// after the streamid has said which input this is for.
 
+	// Every connection the door admits shares this one UDP socket, which gosrt
+	// leaves on the OS default (#1359).
+	var granted int
+	config.ListenerControl = func(_, _ string, conn syscall.RawConn) (err error) {
+		granted, err = sizeReceiveBuffer(conn, srtReceiveBuffer)
+		return err
+	}
+
 	address := net.JoinHostPort(options.Host, strconv.Itoa(options.Port))
 	listener, err := srt.Listen("srt", address, config)
 	if err != nil {
@@ -1124,12 +1144,17 @@ func NewSRTDoor(options SRTDoorOptions) (*SRTDoor, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
+	log = log.With("door", TransportSRT, "address", listener.Addr().String())
+	// INFO and not WARN although the OS usually grants less than asked: darwin
+	// does on every bind, and the grant is a reading, not a fault.
+	log.Info("the srt door bound its socket", "receive_buffer_asked_bytes", srtReceiveBuffer,
+		"receive_buffer_granted_bytes", granted)
 	return &SRTDoor{
 		listener: listener,
 		options:  options,
 		limiter:  limiter,
 		parse:    parseStreamID,
-		log:      log.With("door", TransportSRT, "address", listener.Addr().String()),
+		log:      log,
 		routes:   map[SRTRoute]*srtRegistration{},
 		said:     newRefusalLog(options.Clock),
 	}, nil

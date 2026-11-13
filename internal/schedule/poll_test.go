@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 )
 
@@ -104,8 +105,8 @@ func TestRunPollsOnItsClockUntilItsContextEnds(t *testing.T) {
 	// user, 2026-10-22): a second short of it, the rewrite is still unread.
 	writeXMLTV(t, path, utc("2026-10-22T13:01:00Z"), scheduleB)
 	early := clock.Advance(PollInterval - time.Second)
-	if !clock.SettleTicks(10 * time.Second) {
-		t.Fatal("Run did not take its tick in 10s")
+	if !clock.SettleTicks(testsupport.WaitCap(t)) {
+		t.Fatal("Run did not take its tick within the wait cap")
 	}
 	select {
 	case <-reads:

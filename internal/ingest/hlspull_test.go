@@ -22,6 +22,7 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -32,10 +33,10 @@ import (
 // this one is the smallest shape that exercises the same code: one-second
 // video segments on a 90 kHz track, listed once ended, PDT on each.
 
-// pullOrigin is a live HLS CMAF origin over one video track, sliding with the
-// wall clock: segment n's tfdt is n seconds of the track's own clock from 0,
-// its PDT base+n seconds, and it is listed once that PDT plus a second has
-// passed.
+// pullOrigin is a live HLS CMAF origin over one video track, sliding with its
+// clock (the wall clock's, unless a test gives it the session's): segment n's
+// tfdt is n seconds of the track's own clock from 0, its PDT base+n seconds,
+// and it is listed once that PDT plus a second has passed.
 type pullOrigin struct {
 	t       *testing.T
 	init    []byte
@@ -43,19 +44,22 @@ type pullOrigin struct {
 	window  int
 	missing int64 // a segment answered 404 while listed; -1 is none
 	skew    int64 // seconds every PDT is written behind the node's clock
+	now     func() time.Time
 
 	mu       sync.Mutex
 	requests map[string]int
 }
 
-func newPullOrigin(t *testing.T) *pullOrigin {
+func newPullOrigin(t *testing.T) *pullOrigin { return newPullOriginOn(t, time.Now) }
+
+func newPullOriginOn(t *testing.T, now func() time.Time) *pullOrigin {
 	return &pullOrigin{
 		t: t, init: encodeInit(t, testAVCInit(t, 90000)),
-		base: time.Now().Unix() - 6, window: 5, missing: -1, requests: map[string]int{},
+		base: now().Unix() - 6, window: 5, missing: -1, now: now, requests: map[string]int{},
 	}
 }
 
-func (o *pullOrigin) edge() int64 { return time.Now().Unix() - o.base - 1 }
+func (o *pullOrigin) edge() int64 { return o.now().Unix() - o.base - 1 }
 
 func (o *pullOrigin) segment(n int64) []byte {
 	return testFragment(o.t, uint32(n+1), uint64(n)*90000, testVideoSamples(25, 3600), 64)
@@ -159,7 +163,7 @@ func TestAForeignHostIsRefusedUnlessAllowHostsNamesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.close()
-	_, err = p.get(t.Context(), p.master, FetchedPlaylist, time.Second, time.Now().Add(time.Second),
+	_, err = p.get(t.Context(), p.master, FetchedPlaylist, time.Second, time.Now().Add(testsupport.WaitCap(t)),
 		RefusedPlaylistTooLarge)
 	if reason, _ := RefusedReason(err); reason != RefusedHostNotAllowed {
 		t.Errorf("a redirect to a host the rule does not admit: got %v, want %s", err, RefusedHostNotAllowed)
@@ -172,7 +176,7 @@ func TestAForeignHostIsRefusedUnlessAllowHostsNamesIt(t *testing.T) {
 	}
 	defer allowed.close()
 	if _, err := allowed.get(t.Context(), allowed.master, FetchedPlaylist, time.Second,
-		time.Now().Add(time.Second), RefusedPlaylistTooLarge); err != nil {
+		time.Now().Add(testsupport.WaitCap(t)), RefusedPlaylistTooLarge); err != nil {
 		t.Errorf("the same redirect with the host in allowHosts: %v", err)
 	}
 }
@@ -200,8 +204,8 @@ func TestAnOversizedOrMalformedPlaylistIsRefusedAndGrowsNoMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.close()
-	_, err = p.get(t.Context(), p.master, FetchedPlaylist, 5*time.Second, time.Now().Add(5*time.Second),
-		RefusedPlaylistTooLarge)
+	wait := testsupport.WaitCap(t) // the product's refusal ends this, not a budget (#1433)
+	_, err = p.get(t.Context(), p.master, FetchedPlaylist, wait, time.Now().Add(wait), RefusedPlaylistTooLarge)
 	if reason, _ := RefusedReason(err); reason != RefusedPlaylistTooLarge {
 		t.Errorf("a playlist past the budget: got %v, want %s", err, RefusedPlaylistTooLarge)
 	}
@@ -241,8 +245,8 @@ func TestAFetchedSegmentOverTheDoorsBudgetIsRefusedWithTheDoorsReason(t *testing
 	}
 	defer p.close()
 	at, _ := url.Parse(big.URL + "/v/0.m4s")
-	_, err = p.get(t.Context(), at, FetchedSegment, 5*time.Second, time.Now().Add(5*time.Second),
-		RefusedFragmentTooLarge)
+	wait := testsupport.WaitCap(t) // the product's refusal ends this, not a budget (#1433)
+	_, err = p.get(t.Context(), at, FetchedSegment, wait, time.Now().Add(wait), RefusedFragmentTooLarge)
 	if !hasReason(err, RefusedFragmentTooLarge) {
 		t.Errorf("a segment of the budget plus one byte: got %v, want %s", err, RefusedFragmentTooLarge)
 	}
@@ -276,7 +280,7 @@ func TestAFailedRequestIsCountedUnderTheClassOfItsFailure(t *testing.T) {
 	defer p.close()
 	for path, want := range map[string]string{"/404": FetchHTTP4xx, "/503": FetchHTTP5xx, "/slow": FetchTimeout} {
 		at, _ := url.Parse(server.URL + path)
-		_, err := p.get(t.Context(), at, FetchedSegment, 100*time.Millisecond, time.Now().Add(time.Second),
+		_, err := p.get(t.Context(), at, FetchedSegment, 100*time.Millisecond, time.Now().Add(testsupport.WaitCap(t)),
 			RefusedFragmentTooLarge)
 		var failed *errFetchFailed
 		if !errors.As(err, &failed) || failed.reason != want || failed.object != FetchedSegment {
@@ -291,7 +295,7 @@ func TestAFailedRequestIsCountedUnderTheClassOfItsFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = gone.get(t.Context(), at, FetchedSegment, time.Second, time.Now().Add(time.Second), RefusedFragmentTooLarge)
+	_, err = gone.get(t.Context(), at, FetchedSegment, time.Second, time.Now().Add(testsupport.WaitCap(t)), RefusedFragmentTooLarge)
 	var failed *errFetchFailed
 	if !errors.As(err, &failed) || failed.reason != FetchConnect {
 		t.Errorf("a closed server: got %v, want %s", err, FetchConnect)
@@ -348,7 +352,7 @@ func TestAFailedRequestNamesWhereItStoppedAndOnWhichConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = gone.get(t.Context(), at, FetchedSegment, time.Second, time.Now().Add(time.Second), RefusedFragmentTooLarge)
+	_, err = gone.get(t.Context(), at, FetchedSegment, time.Second, time.Now().Add(testsupport.WaitCap(t)), RefusedFragmentTooLarge)
 	var failed *errFetchFailed
 	if !errors.As(err, &failed) || !strings.Contains(failed.detail, "(no connection yet)") {
 		t.Errorf("a closed server: got %v, want a failure before any connection", err)
@@ -359,9 +363,13 @@ func TestAFailedRequestNamesWhereItStoppedAndOnWhichConnection(t *testing.T) {
 // hung on its headers on the shared connection is sent again on a new one,
 // which answers it, even past a redirect; one answered in time is sent once;
 // one the origin answers late with a failure fails at once, as unhedged; and
-// when both hang, the shared one's failure is the one returned.
+// when both hang, the shared one's failure is the one returned. "At once" is an
+// order, not an elapsed time (#1826): the late failure comes once the hedge is
+// at the origin, and is returned while the hedge still hangs there with an hour
+// of its deadline left.
 func TestARequestWithNoHeadersAfterHalfTIsSentAgainOnANewConnection(t *testing.T) {
 	release := make(chan struct{})
+	refusedHedged := make(chan struct{}) // the hedge of /refused is at the origin
 	var mu sync.Mutex
 	seen := map[string][]string{} // path → the remote address of each request
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -374,10 +382,15 @@ func TestARequestWithNoHeadersAfterHalfTIsSentAgainOnANewConnection(t *testing.T
 			http.Redirect(w, r, "/hop", http.StatusFound)
 			return
 		case r.URL.Path == "/refused" && first:
-			time.Sleep(150 * time.Millisecond)
+			select {
+			case <-refusedHedged:
+			case <-r.Context().Done():
+				return
+			}
 			http.NotFound(w, r)
 			return
 		case r.URL.Path == "/refused":
+			close(refusedHedged)
 			<-r.Context().Done()
 			return
 		}
@@ -425,8 +438,10 @@ func TestARequestWithNoHeadersAfterHalfTIsSentAgainOnANewConnection(t *testing.T
 			err  error
 		}
 		done := make(chan result, 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
 		go func() {
-			body, h, err := p.hedged(t.Context(), request{target: at, object: FetchedSegment,
+			body, h, err := p.hedged(ctx, request{target: at, object: FetchedSegment,
 				deadline: time.Now().Add(deadline), tooLarge: RefusedFragmentTooLarge}, half, clock)
 			done <- result{body, h, err}
 		}()
@@ -439,8 +454,14 @@ func TestARequestWithNoHeadersAfterHalfTIsSentAgainOnANewConnection(t *testing.T
 			}
 			clock.Advance(half)
 		}
-		r := <-done
-		return r.body, r.h, r.err
+		select {
+		case r := <-done:
+			return r.body, r.h, r.err
+		case <-time.After(testsupport.WaitCap(t)):
+			cancel() // the hung requests end, so the server's Close does not hold the failure past the test's timeout
+			t.Fatalf("%s: never answered inside its %s deadline", at.Path, deadline)
+			return nil, hedge{}, nil
+		}
 	}
 
 	for _, c := range []struct {
@@ -469,11 +490,10 @@ func TestARequestWithNoHeadersAfterHalfTIsSentAgainOnANewConnection(t *testing.T
 	}
 
 	at, _ := url.Parse(server.URL + "/refused")
-	began := time.Now()
-	_, h, err := run(at, 2*time.Second, "/refused")
+	_, h, err := run(at, time.Hour, "/refused")
 	var answered *errFetchFailed
-	if !errors.As(err, &answered) || answered.reason != FetchHTTP4xx || h.won != HedgeNeither || time.Since(began) > time.Second {
-		t.Errorf("answered late with a 404: got %v, %+v after %v, want the 404 at once", err, h, time.Since(began))
+	if !errors.As(err, &answered) || answered.reason != FetchHTTP4xx || h.won != HedgeNeither {
+		t.Errorf("answered late with a 404: got %v, %+v, want the 404 while the hedge still hangs", err, h)
 	}
 
 	at, _ = url.Parse(server.URL + "/both")
@@ -547,7 +567,7 @@ func TestAPullerKeepsOneIdleConnectionPerTrack(t *testing.T) {
 	}
 	defer p.close()
 	target, _ := url.Parse(server.URL + "/1.m4s")
-	ask := request{target: target, object: FetchedSegment, deadline: time.Now().Add(20 * time.Second),
+	ask := request{target: target, object: FetchedSegment, deadline: time.Now().Add(testsupport.WaitCap(t)),
 		tooLarge: RefusedFragmentTooLarge}
 	for range rounds {
 		current.Store(&gate{need: tracks, all: make(chan struct{})})
@@ -738,18 +758,22 @@ func TestASegmentCompletedAfterItsDeadlineIsCountedOnTheEdgeAndNeverOffered(t *t
 // answers 404 retried, counted per request and given up, with no loss
 // reported and the segments after it delivered. On the PDT anchor each
 // segment is placed on its PDT by a fixed offset; on the arrival anchor (the
-// #1247 lead's case) its tfdt is left as the origin wrote it.
+// #1247 lead's case) its tfdt is left as the origin wrote it. The session and
+// the origin run on a session clock (#1874), so the silence the missing
+// segment costs is the session's own retries and loads, whatever the runner's
+// round trips take, and is measured against the 3·T idle bound.
 func TestAPulledInputDeliversItsSegmentsAndAMissingOneCostsOnlyItself(t *testing.T) {
 	for _, inherited := range []bool{true, false} {
 		t.Run(map[bool]string{true: "hls-program-date-time", false: "arrival-time"}[inherited], func(t *testing.T) {
-			origin := newPullOrigin(t)
+			clock := newSessionClock(t)
+			origin := newPullOriginOn(t, clock.Now)
 			origin.missing = origin.edge() + 2
 			server := httptest.NewServer(origin)
 			defer server.Close()
 
 			reporter := &recordingReporter{}
 			options := CompositeOptions{
-				Channel: "pulled", Clock: timing.SystemClock{}, Heartbeat: time.Hour, Report: reporter,
+				Channel: "pulled", Clock: clock, Heartbeat: time.Hour, Report: reporter,
 				Inputs: []InputSpec{pulledInput(server.URL)},
 			}
 			if inherited {
@@ -766,13 +790,13 @@ func TestAPulledInputDeliversItsSegmentsAndAMissingOneCostsOnlyItself(t *testing
 			if inherited {
 				shift = origin.base * 90000
 			}
-			firsts := map[int64]bool{}
-			deadline := time.After(20 * time.Second)
-			for !firsts[shift+(origin.missing+2)*90000] {
+			firsts := map[int64]time.Time{} // each IDR's DTS → its arrival
+			deadline := time.After(testsupport.WaitCap(t))
+			for firsts[shift+(origin.missing+2)*90000].IsZero() {
 				select {
 				case unit := <-units:
 					if unit.RandomAccess {
-						firsts[unit.DTS] = true
+						firsts[unit.DTS] = unit.ArrivalTS
 					}
 				case event := <-events:
 					if event.Kind == api.SourceLost {
@@ -783,12 +807,21 @@ func TestAPulledInputDeliversItsSegmentsAndAMissingOneCostsOnlyItself(t *testing
 				}
 			}
 			for _, n := range []int64{origin.missing - 1, origin.missing + 1, origin.missing + 2} {
-				if !firsts[shift+n*90000] {
+				if firsts[shift+n*90000].IsZero() {
 					t.Errorf("segment %d's IDR is not at %d: got %v", n, shift+n*90000, firsts)
 				}
 			}
-			if firsts[shift+origin.missing*90000] {
+			if !firsts[shift+origin.missing*90000].IsZero() {
 				t.Errorf("the missing segment %d delivered", origin.missing)
+			}
+			// From the segment before the missing one to the one after it, on the
+			// session clock: at least the 2·T two segments take, so the clock
+			// moved through the session's waits, and inside the 3·T idle bound.
+			const target = time.Second // the origin's EXT-X-TARGETDURATION
+			before, after := firsts[shift+(origin.missing-1)*90000], firsts[shift+(origin.missing+1)*90000]
+			if silence := after.Sub(before); silence < 2*target || silence >= 3*target {
+				t.Errorf("the missing segment cost %v of silence, want at least 2·T and less than the 3·T idle "+
+					"bound, T = %v", silence, target)
 			}
 			reporter.mu.Lock()
 			failed := reporter.fetchFailures["origin segment http-4xx"]
@@ -896,13 +929,16 @@ func TestOnThePDTAnchorASegmentListedPastItsDeadlineIsCountedLateOnTheEdge(t *te
 
 // TestALoadsSegmentsStillInTimeAreFetchedBeforeOnesPastTheirDeadline is #1286's
 // revised order (review r1 of #1288, B1): one PDT-anchor load lists segment 1
-// past its deadline and segment 2 with about 250 ms left, on an origin that
-// answers a segment in 150 ms. Segment 2 is fetched first and delivered;
-// segment 1 after it, counted late on the hls-pull edge. Fetched in listed
-// order, segment 1's 150 ms spent segment 2's slack and lost it as a timeout.
+// past its deadline and segment 2 with about 250 ms left. Segment 2 is fetched
+// first and delivered; segment 1 after it, counted late on the hls-pull edge.
+// Fetched in listed order, a slow origin's answer to segment 1 spent segment 2's
+// slack and lost it as a timeout. The order is the origin's record of the
+// requests, not a race of its latency against the slack (#1826).
 func TestALoadsSegmentsStillInTimeAreFetchedBeforeOnesPastTheirDeadline(t *testing.T) {
 	const grid = 900 // 10 ms in delivered ticks, so a deadline sits within 10 ms of where it is put
 	origin := newPullOrigin(t)
+	var mu sync.Mutex
+	var requested []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/media.m3u8":
@@ -916,7 +952,9 @@ func TestALoadsSegmentsStillInTimeAreFetchedBeforeOnesPastTheirDeadline(t *testi
 		case "/init.mp4":
 			_, _ = w.Write(origin.init)
 		case "/1.m4s", "/2.m4s":
-			time.Sleep(150 * time.Millisecond)
+			mu.Lock()
+			requested = append(requested, r.URL.Path)
+			mu.Unlock()
 			_, _ = w.Write(origin.segment(int64(r.URL.Path[1] - '0')))
 		default:
 			http.NotFound(w, r)
@@ -931,10 +969,16 @@ func TestALoadsSegmentsStillInTimeAreFetchedBeforeOnesPastTheirDeadline(t *testi
 	f := &follower{s: s, track: "v", playlist: playlist, joined: true, next: 1}
 	f.step(t.Context())
 
+	mu.Lock()
+	order := fmt.Sprint(requested)
+	mu.Unlock()
+	if want := "[/2.m4s /1.m4s]"; order != want {
+		t.Errorf("segments requested in the order %s, want %s: the one still in time first", order, want)
+	}
 	reporter.mu.Lock()
 	defer reporter.mu.Unlock()
 	if len(reporter.fetchFailures) != 0 {
-		t.Errorf("an origin that served every request in 150 ms was counted %v", reporter.fetchFailures)
+		t.Errorf("an origin that served every request was counted %v", reporter.fetchFailures)
 	}
 	if got := len(s.units); got != 25 {
 		t.Errorf("segment 2, in time, offered %d units, want its 25", got)

@@ -56,9 +56,13 @@ type Reporter interface {
 	// implied a grid position too far from where its wall-clock arrival says it
 	// belongs to be an ordinary jitter or drift, or its two timestamps or its
 	// neighbours say its own is corrupt (offsetImplausible, releaseConcealed,
-	// #727). The unit is dropped rather than packaged, which is what keeps a
-	// single corrupted timestamp from becoming the store's high-water mark for
-	// the life of the Configuration.
+	// #727), or it sits on the decode time its track placed last and opens no
+	// new parameter-set epoch (#1702, #1715), on any input but Enhanced RTMP,
+	// which passes the repeat on and counts it on
+	// fluxpackr_ingest_dts_repeats_total (#1786). A refused unit is dropped
+	// rather than packaged, which is what keeps a single corrupted timestamp
+	// from becoming the store's high-water mark for the life of the
+	// Configuration.
 	PTSImplausible(track api.TrackID, seg int64)
 
 	// UnitsUnanchorable reports a unit of a *corroborated* timeline shift this
@@ -2171,7 +2175,12 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 			s.options.Report.IngestClockSkew(unit.TrackID, skew)
 		}
 	}
-	if s.options.Report != nil && s.haveReferenceVideo && s.haveReferenceAudio {
+	// No A/V drift on an inherited timeline (#1672): its arrival instants are
+	// object arrivals (a fetch or a POST), one per object, so the two skews
+	// differ by the objects' phase and their units' places within them, not by
+	// any lip-sync. The skews above stay: they are state, not only the gauge.
+	if s.options.Report != nil && !s.options.InheritedTimeline &&
+		s.haveReferenceVideo && s.haveReferenceAudio {
 		drift := s.latestReferenceVideoSkew - s.latestReferenceAudioSkew
 		if drift < 0 {
 			drift = -drift

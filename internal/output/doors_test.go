@@ -17,6 +17,7 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 )
 
 // The contribution doors (m3-contribution AD-4). A door is a node-level ingest
@@ -229,7 +230,7 @@ func TestATCPDoorsAcceptLoopIsHandedTheBoundListener(t *testing.T) {
 				if got != addr {
 					t.Errorf("the accept loop was handed %s, want the door's own %s", got, addr)
 				}
-			case <-time.After(20 * time.Second):
+			case <-time.After(testsupport.WaitCap(t)):
 				t.Fatal("the accept loop was never called; a registered TCP door is never served")
 			}
 
@@ -242,7 +243,7 @@ func TestATCPDoorsAcceptLoopIsHandedTheBoundListener(t *testing.T) {
 				t.Fatalf("writing to the door: %v", err)
 			}
 			echo := make([]byte, 5)
-			if err := conn.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
+			if err := conn.SetReadDeadline(time.Now().Add(testsupport.WaitCap(t))); err != nil {
 				t.Fatalf("setting a read deadline: %v", err)
 			}
 			if _, err := io.ReadFull(conn, echo); err != nil {
@@ -289,7 +290,7 @@ func TestTheContributionDoorsStopAcceptingWithDelivery(t *testing.T) {
 	go func() { _, _ = getStatus(listeners.PublicAddr(), "/segment") }()
 	<-entered
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 	defer cancel()
 	delivery := make(chan error, 1)
 	go func() { delivery <- listeners.DrainDelivery(ctx) }()
@@ -339,10 +340,9 @@ func TestAContributionSessionStillOpenDoesNotSpendDeliverysDeadline(t *testing.T
 	go func() { _, _ = getStatus(listeners.IngestAddrs()[0].Addr, "/ingest") }()
 	<-entered
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 	defer cancel()
 
-	started := time.Now()
 	if err := listeners.DrainDelivery(ctx); err != nil {
 		t.Errorf("DrainDelivery = %v with a contribution session still open, want nil: a door's "+
 			"sessions are internal/ingest's to end, and waiting for one here spends the node's "+
@@ -351,11 +351,9 @@ func TestAContributionSessionStillOpenDoesNotSpendDeliverysDeadline(t *testing.T
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		t.Error("the delivery phase used the whole deadline; the door waited for its session")
 	}
-	// Nothing in flight on delivery itself, so the phase is over in
-	// milliseconds. A door that waited would be visible as seconds.
-	if elapsed := time.Since(started); elapsed > 5*time.Second {
-		t.Errorf("the delivery phase took %v with nothing of delivery's in flight", elapsed)
-	}
+	// The session is held open until the test is over, so a door that waited
+	// for it would spend the deadline: the two checks above, which are orders,
+	// not an elapsed time on the wall clock (#1826).
 
 	if err := listeners.DrainControl(ctx); err != nil {
 		t.Errorf("DrainControl: %v", err)
@@ -423,7 +421,7 @@ func TestAContributionDoorThatDiesLeavesTheNodeServing(t *testing.T) {
 		t.Errorf("the door's failure is in no log line, so nothing can see it happen:\n%s", lines)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 	defer cancel()
 	if err := drainBoth(ctx, listeners); err != nil {
 		t.Errorf("draining after a door died: %v", err)
@@ -487,7 +485,7 @@ func startWithDoors(t *testing.T, cfg config.ListenersConfig, doors ...IngestDoo
 func stop(t *testing.T, listeners *Listeners, served <-chan error) {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 	defer cancel()
 	if err := drainBoth(ctx, listeners); err != nil {
 		t.Errorf("draining: %v", err)
@@ -515,7 +513,7 @@ func dialDoor(addr string, roots *x509.CertPool) (net.Conn, error) {
 func requireDoorRefuses(t *testing.T, addr string, release chan struct{}, when string) {
 	t.Helper()
 
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for time.Now().Before(deadline) {
 		conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
 		if err != nil {

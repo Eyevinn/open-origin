@@ -21,6 +21,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/ingest"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -100,7 +101,7 @@ func requireSRTKey(t *testing.T, door *ingest.SRTDoor, channel, key, why string)
 	startSRTBranch(t, channel, ingest.Address{
 		Transport: ingest.TransportSRT, Mode: ingest.SRTModeListener, StreamID: channel + "/hi",
 	})
-	for deadline := time.Now().Add(10 * time.Second); ; {
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); ; {
 		conn, err := dialSRT(door, channel, "")
 		if err == nil {
 			_ = conn.Close()
@@ -221,7 +222,7 @@ func TestAnSRTCallerInputAddedAfterStartupDialsWithItsOwnKey(t *testing.T) {
 					t.Errorf("a caller added after startup dialled its peer %s; it was never given its own key",
 						outcome)
 				}
-			case <-time.After(10 * time.Second):
+			case <-time.After(testsupport.WaitCap(t)):
 				t.Fatal("the caller never dialled its peer")
 			}
 		})
@@ -285,7 +286,7 @@ func TestAnSRTInputRemovedByAGenerationKeepsItsKeyUntilItHasStopped(t *testing.T
 			}
 			select {
 			case <-paused:
-			case <-time.After(10 * time.Second):
+			case <-time.After(testsupport.WaitCap(t)):
 				close(release)
 				t.Fatalf("the removal never reached its reconcile:\n%s", node.log)
 			}

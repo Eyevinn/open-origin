@@ -24,6 +24,7 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 )
 
 // MON-8 (b), asserted against a certificate authority this test makes itself.
@@ -430,7 +431,7 @@ func startWith(t *testing.T, cfg config.ListenersConfig) *Listeners {
 	served := make(chan error, 1)
 	go func() { served <- listeners.Serve() }()
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 		defer cancel()
 		_ = drainBoth(ctx, listeners)
 		<-served

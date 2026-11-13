@@ -13,8 +13,8 @@ import "strings"
 // A red invariant is re-evaluated on every unit, so a WARN per unit floods
 // (#1467's 92 lines in 4 s). The invariants are stated per anchor, so the
 // anchor is the reset: one WARN per invariant per anchor, and the counter per
-// unit (lead, 2026-11-09). The reset is the anchor or its break generation
-// (#1836), the stage's view of an
+// judgement (lead, 2026-11-09). The reset is the anchor or its break
+// generation (#1836), the stage's view of an
 // Interval: an Interval's identity is the sink's, stamped after this stage
 // (GridUnit.IntervalID), so one a Configuration change or a key rotation opens
 // without moving the anchor resets nothing here, and the span before the

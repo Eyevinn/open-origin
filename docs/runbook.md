@@ -311,8 +311,9 @@ and a dropped reference frame holds the picture to the end of its GOP. On an eRT
 one is not refused here: it is passed on and counted on `fluxpackr_ingest_dts_repeats_total`, and
 the packager drops an audio repeat on `fluxpackr_dropped_units_total{edge="packager"}` and ends a
 video repeat's position early, the rest concealed (#1786; the user's decision of 2026-11-10).
-Still placed uncounted: a flip on the first unit after a silence, on the only unit a re-anchor releases, or on that track's next unit;
-duplicates re-delivered from behind the last unit placed go to the packager's settled-position WARN.
+Still placed uncounted: a flip on the first unit after a silence, on the only unit a re-anchor
+releases, or on that track's next unit; duplicates re-delivered from behind the last unit placed
+go to the packager's settled-position WARN.
 A ladder leg whose encoder restarted alone is [A26](#a26-media-this-node-could-not-anchor)'s, not
 this.
 
@@ -341,6 +342,37 @@ as continuity errors and concealment instead.
 `fluxpackr_ingest_datagrams_per_second` and `fluxpackr_ingest_rate_age_seconds` say whether the input
 is bursty, reordering or delivering less. One stray 28-byte datagram every 5 s on a UDP input is a
 neighbouring RTP input's RTCP on port + 1: move one input.
+
+**SRT inputs on many channels.** Every SRT connection shares the door's one UDP socket, and a socket
+too small for the door's traffic loses media on every channel at once, with the network clean
+(#1359). The door asks for 12,288,000 bytes, libsrt's default, and the OS clamps the ask to its cap.
+The INFO line `the srt door bound its socket` at start gives `receive_buffer_asked_bytes` and
+`receive_buffer_granted_bytes`. Linux doubles what it took, as its allowance for overhead, and
+reports that, so a default `net.core.rmem_max` of 212,992 reads as 425,984; macOS caps at
+`kern.ipc.maxsockbuf` (8,388,608 by default). A grant below the ask is the cap: raise
+`net.core.rmem_max` (Linux) or `kern.ipc.maxsockbuf` (macOS) and restart the node. On a host that
+drops, `netstat -su` counts the drops as receive buffer errors (Linux) or "dropped due to full
+socket buffers" (macOS).
+
+**SRT loss before the first packet.** On an SRT input `ingest-demux` counts the sequence numbers
+skipped between one delivered packet and the next. A hole ahead of a connection's first delivered
+packet, such as loss in a burst at connect, is not counted, because gosrt v0.13.0 keeps the
+connection's initial sequence number private. Until gosrt exposes it (#1359, criterion 3, owed; #1745), the
+count starts at the first delivered packet and undercounts a bad start.
+
+**SRT latency on a long path.** An SRT input's negotiated latency (`srt_latency_ms` in
+`/api/streams`) is the whole window in which a lost packet can be retransmitted, so it has to cover
+the path. Haivision's SRT guide sizes it as a multiple of the round trip: about 4 × RTT on a network
+with little loss, and more as loss grows
+(<https://doc.haivision.com/SRT/1.5.3/Haivision/rtt-multiplier>). Since gosrt v0.13.0 (#1359), the
+node holds a packet exactly that latency past its arrival, as libsrt does. Before it, the two modes
+were off in opposite directions. The listener door held each packet for the sender's handshake time
+on top of the latency, at least one round trip, so a latency sized below the path was partly
+covered. A caller held it for less than the latency, by about two round trips (measured against a
+gosrt peer), so on a long path it had little or no window at all. A latency too short for the path
+shows here as holes on `edge="ingest-demux"` while the input stays connected and the path loses
+packets. Raise `listeners.srt.latency`, the input's `address.latency` for a caller, or the sender's
+own, towards 4 × RTT: the larger end wins.
 
 ### A28 media discarded continuously
 
@@ -481,25 +513,26 @@ abs(fluxpackr_ingest_clock_skew_seconds)
 ### Reading the input's shape
 
 Four series say what a video track's timestamps look like before they cost anything, and a fifth
-what any track's do on eRTMP. None is alarmed and the node acts on none. A step does not show here: on the reference video it is an
-[A18](#a18-re-anchor-churn) re-anchor, and on another leg an [A26](#a26-media-this-node-could-not-anchor)
-refusal. The half-frame line depends on the frame rate, which no series carries, so scope any rule
-to channels of one rate.
+what any track's do on eRTMP. One is alarmed, [A29](#a29-pts-residual-past-2-ms), and the node acts
+on none. A step does not show here: on the reference video it is an [A18](#a18-re-anchor-churn)
+re-anchor, and on another leg an [A26](#a26-media-this-node-could-not-anchor) refusal. The
+half-frame line depends on the frame rate, which no series carries, so scope any rule to channels
+of one rate.
 
 - **`fluxpackr_ingest_pts_residual_seconds{track,side}`**: each frame's distance from the nearest
   lattice slot, at most half a frame; a clean feed fills `side="late"`'s `le="0.0005"` bucket only.
-  RTMP's whole-millisecond stamps reach just under 1 ms. Past 1 ms on another transport, the encoder
-  or a muxer stamps on a clock coarser than the frame. The share past 1 ms:
-
-  ```promql
-  1 - sum by (channel, track) (rate(fluxpackr_ingest_pts_residual_seconds_bucket{le="0.001"}[10m]))
-    / sum by (channel, track) (rate(fluxpackr_ingest_pts_residual_seconds_count[10m]))
-  ```
-
+  RTMP's whole-millisecond stamps reach just under 1 ms. The residual is the frame's stamp against
+  the anchoring keyframe's, so stamps each up to 1 ms off either way reach 2 ms. Past 2 ms, the
+  stamps are coarser than the millisecond-stamp line's 1 ms, or the rate is off the declared one
+  over a long GOP; up to half a frame that is still inside the jitter clause:
+  [A29](#a29-pts-residual-past-2-ms).
 - **`fluxpackr_ingest_frame_noise_seconds{track}`**: σ of the residuals frame to frame. When 3σ
   reaches half a frame the node logs `timing: the input's frame-to-frame noise reached half a frame`
   (and `fell back below half a frame`); past it the cut rule cannot tell jitter from a jump. Fix the
-  encoder's timestamping.
+  encoder's timestamping. No rule reads it: half a frame is 20 ms at 25 fps and 8.3 ms at 60 fps,
+  and without a rate on the series one threshold is wrong for every rate but one. The WARN is the
+  signal; on a fleet of one rate, alarm on `3 * fluxpackr_ingest_frame_noise_seconds` reaching half
+  its frame.
 - **`fluxpackr_ingest_jumps_within_noise_total{track}`**: jumps the noise band would have absorbed;
   each still opened an Interval. Most of A18's count landing here means the re-anchors are jitter.
 - **`fluxpackr_ingest_dts_repeats_total{track}`**: units an eRTMP input sent on the decode time its
@@ -531,6 +564,12 @@ fluxpackr_av_drift_seconds > 0.1
 
 The series is the difference between the reference audio's and video's anchoring skews, not a
 perceived lip-sync error, so 100 ms is set above EBU R37's 40/60 ms to stay clear of its own noise.
+It exists on `arrival-time` channels only. On an inherited timeline (`hls-program-date-time`,
+`cmaf-ingest-tfdt`) every unit of an object carries the instant the whole object came in, so the
+difference would be the phase between the audio and video objects plus how far apart the two
+tracks' latest units sit within them (a 0.39 s median on one hls-pull trial channel), not lip-sync.
+The node reports none there, a restart onto such an anchor drops the last reading, and the
+console's A/V drift trend for such a channel holds no point.
 One offset is accepted: on an arrival-anchored channel whose audio timeline alone restarts on a
 drifting clock, the re-mapped audio sits the drift since the anchor off its pictures until the next
 channel re-anchor (150 ms after fifty minutes at 50 ppm; developer guide §8.15). **What to do:** play
@@ -635,6 +674,38 @@ real time" readings of the metric tables below.
 **What to do.** For video, look at that leg's encoder (or the reference's, if the reference stepped):
 every input of a channel must share the reference's clock. For audio, file the channel, track and
 window.
+
+### A29 PTS residual past 2 ms
+
+```promql
+1 - sum without (side, le) (rate(fluxpackr_ingest_pts_residual_seconds_bucket{le="0.002"}[10m]))
+  / sum without (side) (rate(fluxpackr_ingest_pts_residual_seconds_count[10m]))
+  > 0
+```
+
+`for: 10m`, **ticket**.
+
+A know-your-input ticket, tighter than the contract: any share of a video track's frames more than
+2 ms off their lattice slot ([Reading the input's shape](#reading-the-inputs-shape)). Stamps up to
+half a frame off (20 ms at 25 fps) are inside the contract's jitter clause
+([user guide](user-guide.md#input-requirements); ADR-0008's 2026-10-28 addendum), and the node
+absorbs them. **Why 2 ms, and why any share:** the line is the millisecond-stamp row's 1 ms read
+twice, because the residual is the difference of two stamps, the frame's and the anchoring
+keyframe's. A feed whose stamps stay within that row puts none past 2 ms: the residual lane's ±1 ms
+jitter arm (`TestTheResidualHistogramReadsTheInput`, at `9e2f087e`) put 17.9 % of its residuals past
+1 ms and none past 2 ms, and its clean arm none past 0.5 ms. So the share is `> 0`, and no rate is
+tuned on a rig. `for: 10m` and the ticket are [A16](#a16-ingest-clock-skew)'s and
+[A17](#a17-audio-video-drift)'s: the node acts on no residual and the channel is still serving. One
+stray frame does not ticket: it holds the share above 0 for less than the 10 m window, and so for
+less than the `for:`.
+
+**What to do.** Read the track's buckets and `fluxpackr_ingest_frame_noise_seconds` to see how far
+out the frames sit. Two causes reach here. An encoder or a muxer stamping on a clock coarser than
+1 ms: fix its timestamping. Or a frame rate off the channel's declared one (accepted, TIME-5) over a
+long GOP, whose residual walks away from each keyframe: 29.97 fps into a channel declared 30 reached
+1.97 ms at GOP 60, and by the same arithmetic reaches about 4 ms at GOP 120; declare the rate the
+encoder sends. The re-anchors such a feed causes show on [A18](#a18-re-anchor-churn), and
+`fluxpackr_ingest_jumps_within_noise_total` says how many of them were jitter.
 
 ### A20 delivery server errors
 
@@ -832,7 +903,11 @@ is fetched again before each next segment, and its track carries no media while 
 | `idle` | nothing served for three target durations | the origin or the path; all tracks idle reports the input lost |
 
 First-read refusals hold the channel at `awaiting_first_read` and retry, so a fixed origin needs no
-restart. What the origin failed to serve is `fluxpackr_pull_fetch_failures_total{object,reason}`
+restart. While a read fails, the channel's `reason` in `/api/streams` and the console is
+`awaiting_first_read: ` and the last failure's sentence, cut at 64 characters: a refusal's reason and
+the start of its detail, or which fetch failed and how (`connect`, `timeout`, `http-4xx`, `http-5xx`),
+the URL itself usually cut off. The whole sentence, with the failed request, is in the WARN `the
+first read of an hls-pull channel failed`. What the origin failed to serve is `fluxpackr_pull_fetch_failures_total{object,reason}`
 (`http-4xx`, `http-5xx`, `timeout`, `connect`), with the WARN `an hls-pull request was not served by
 the origin`. A segment is retried until its position's deadline, then given up (logged); one that
 arrives late is dropped on `fluxpackr_dropped_units_total{edge="hls-pull"}`. A request with no
@@ -960,7 +1035,7 @@ ignores it. Reasons, checked in this order after `awaiting_first_read`:
 | `role_does_not_run_channels` | `node.role` is `view` or `worker` (ADR-0013) | usually nothing |
 | `at_capacity` | `node.maxChannels` already admitted | raise it, or move the channel |
 | `over_budget` | this channel's weight would take the node past `node.maxUnits` | raise it, or move a heavy channel |
-| `awaiting_first_read` | an `hls-pull` channel whose first playlist read is not applied yet (ADR-0015); INFO, not WARN | nothing while the origin answers; otherwise read `the first read of an hls-pull channel failed` |
+| `awaiting_first_read` | an `hls-pull` channel whose first playlist read is not applied yet (ADR-0015); INFO, not WARN. While a read fails, `/api/streams` writes the last failure after it: `awaiting_first_read: <sentence>` (section 7) | nothing while the origin answers; otherwise read the sentence, and for the failed request the WARN `the first read of an hls-pull channel failed` |
 
 `over_budget` carries its arithmetic on the channel's entry:
 
@@ -989,14 +1064,14 @@ measure at the count you will run. The table is generated from `internal/hub/cos
 | Channel with `thumbnails: true` — measured 2026-10-14 (`make calibrate-weights`) | `weightThumbnails` | 1 |
 | Input over UDP | `weightInputUDP` | 1 |
 | Input over RTP | `weightInputRTP` | 2 |
-| Input over SRT — re-measured 2026-10-25 (`make calibrate-weights`, three sittings): RSS 1.0×, CPU 2.8–3.1× udp's, but on a twenty-channel arm losing media (#1352), so it stays 2 pending a re-sit | `weightInputSRT` | 2 |
+| Input over SRT — re-sat 2026-11-09 on the Linux gate box at the sized door (`make calibrate-weights`, three sittings, #1359): RSS 0.9–1.1×, CPU 1.5× udp's with no media lost, so the rule reads 2, as the user decided on 2026-11-10 (#1359), with the caveats that the box-wide `Udp RcvbufErrors` moved in every twenty-channel arm while no sequence was skipped at read, and that the grant was measured with `rmem_max` raised, not on a default Linux | `weightInputSRT` | 2 |
 | Input over eRTMP — measured 2026-10-25 (`make calibrate-weights`, three sittings): RSS 1.2×, CPU 0.7× udp's on the same media (#1347) | `weightInputRTMP` | 1 |
 | Input over CMAF-Ingest — measured 2026-10-24 (`make calibrate-weights`, three sittings): RSS 1.2×, CPU 0.9× udp's on the same media (#1320) | `weightInputCMAFIngest` | 1 |
 | Input over hls-pull — tracks CMAF-Ingest's (#1283); measured beside it 2026-10-24: RSS 1.2×, CPU 1.0× udp's (#1320) | `weightInputHLSPull` | 1 |
 | **The reference channel**: HD video, one audio track, one UDP input | `ReferenceChannelUnits` | 14 |
 <!-- END GENERATED -->
 
-SRT costs at least twice UDP's CPU and no more memory, so an all-SRT node hits a CPU ceiling before
+SRT costs about one and a half times UDP's CPU and no more memory, so an all-SRT node hits a CPU ceiling before
 `maxUnits` says so. `weightInputRTP` is unmeasured: the scale lanes feed UDP. Video is bucketed by
 declared bandwidth, not resolution, because `resolution` is usually empty. The preview decoder has
 one node-wide permit and no per-channel term. `thumbnails: true` costs one unit, which under-prices

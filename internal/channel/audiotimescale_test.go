@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -172,7 +173,7 @@ func TestAChannelWhoseSegmentStartsOffAWholeNanosecondFailsNamingTheNanoseconds(
 	}()
 	var err error
 	stopped := false
-	deadline := time.After(placeBarrier)
+	deadline := time.After(testsupport.WaitCap(t))
 	select {
 	case <-fed:
 		close(run.said)
@@ -187,8 +188,8 @@ func TestAChannelWhoseSegmentStartsOffAWholeNanosecondFailsNamingTheNanoseconds(
 	case <-deadline:
 	}
 	if !stopped {
-		t.Fatalf("the sink had not stopped %s after the feed began: the grid was built, "+
-			"so this d was not refused", placeBarrier)
+		t.Fatalf("the sink had not stopped before the test's deadline after the feed began: the grid was built, " +
+			"so this d was not refused")
 	}
 
 	if !errors.Is(err, hub.ErrPermanentDefect) {

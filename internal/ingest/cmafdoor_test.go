@@ -3,6 +3,7 @@ package ingest
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -25,8 +26,11 @@ import (
 
 	"github.com/Eyevinn/mp4ff/bits"
 	"github.com/Eyevinn/mp4ff/mp4"
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/hpack"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -144,7 +148,7 @@ func TestBothPostShapesReachTheSameUnitsThroughTheDoor(t *testing.T) {
 	drain := func(session *cmafSession, want int) []api.MediaUnit {
 		t.Helper()
 		var units []api.MediaUnit
-		deadline := time.After(5 * time.Second)
+		deadline := time.After(testsupport.WaitCap(t))
 		for len(units) < want {
 			select {
 			case unit := <-session.units:
@@ -461,7 +465,7 @@ func TestAnOversizeFragmentIsRefusedAndTheSessionKeepsGoing(t *testing.T) {
 		if unit.DTS != 7200 {
 			t.Errorf("the unit after the refusal has DTS %d, want 7200", unit.DTS)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("no unit arrived after the refusal")
 	}
 }
@@ -596,7 +600,7 @@ func TestAPostThatEndsInsideABoxIsReportedAsALossAtOnce(t *testing.T) {
 		if !strings.Contains(err.Error(), "encoder-a") {
 			t.Errorf("the loss does not name the input: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("a POST that ended inside a box reported no loss")
 	}
 }
@@ -621,7 +625,7 @@ func TestAResumedPostContinuesTheEncodersOwnTimeline(t *testing.T) {
 
 	select {
 	case <-first.connected:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the first POST did not report a connection")
 	}
 	if unit := <-first.units; unit.DTS != 90000 {
@@ -644,7 +648,7 @@ func TestAResumedPostContinuesTheEncodersOwnTimeline(t *testing.T) {
 
 	select {
 	case <-second.connected:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the resumed POST did not report a connection")
 	}
 	if unit := <-second.units; unit.DTS != 900000 {
@@ -721,7 +725,7 @@ func TestARestartedCMAFBranchTakesItsRouteFromAPredecessorThatHasNotDetached(t *
 	}
 	receive := func(session *cmafSession, want int) {
 		t.Helper()
-		deadline := time.After(5 * time.Second)
+		deadline := time.After(testsupport.WaitCap(t))
 		for got := 0; got < want; got++ {
 			select {
 			case <-session.units:
@@ -1001,7 +1005,7 @@ func TestEachFragmentOfALongRunningPostCarriesItsOwnArrivalInstant(t *testing.T)
 	}
 
 	var arrivals []time.Time
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(testsupport.WaitCap(t))
 	for range 4 {
 		select {
 		case unit := <-session.units:
@@ -1120,7 +1124,7 @@ func TestAFragmentThatPanicsTheDecoderCostsOneRequestAndTheDoorGoesOnAccepting(t
 	}
 	select {
 	case <-session.units:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("no unit arrived after the contained panic")
 	}
 }
@@ -1425,7 +1429,7 @@ func TestAWallclockTfdtPassesAndAZeroBasedOneIsFineOnArrivalTime(t *testing.T) {
 		if unit.DTS != int64(live) {
 			t.Errorf("the unit's DTS is %d, want the encoder's own %d", unit.DTS, live)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("a wall-clock fragment produced no unit")
 	}
 
@@ -1438,7 +1442,7 @@ func TestAWallclockTfdtPassesAndAZeroBasedOneIsFineOnArrivalTime(t *testing.T) {
 	}
 	select {
 	case <-byArrival.units:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("a zero-based fragment on an arrival-time channel produced no unit")
 	}
 
@@ -1712,7 +1716,7 @@ func TestAnEncoderRetryingWhileTheBranchRebindsIsHeldAndThenServed(t *testing.T)
 		if got.StatusCode != 200 {
 			t.Errorf("the held request was answered %d once the branch was back, want 200", got.StatusCode)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the held request was never answered after the branch bound again")
 	}
 	if len(refusals.byWho) != 0 {
@@ -1755,16 +1759,20 @@ func TestAnEncoderIsToldToComeBackWhenTheRebindOutlastsTheDoorsPatience(t *testi
 	// grace is out, because that is then the truth about it — answered at once
 	// rather than after the door's patience, since there is no longer anything
 	// to be patient for.
+	//
+	// The hold is on the wall clock (awaitRebind; #1433 keeps it there), so "at
+	// once" is asserted as what a hold ends in, not how long it took (#1826): an
+	// expired mark held as a rebind answers 503 and counts RefusedRebinding again.
 	clock.Advance(rebindGrace)
-	began := time.Now()
 	if got := post(t, door, "/live/ch1/v1080",
 		encodeInit(t, testAVCInit(t, 90000)), nil).StatusCode; got != http.StatusNotFound {
 		t.Errorf("a POST %s after the branch went away was answered %d, want 404: the patience is "+
 			"a courtesy to an encoder whose receiver is coming back, not a permanent answer",
 			rebindGrace, got)
 	}
-	if held := time.Since(began); held > rebindHold {
-		t.Errorf("an unknown path was held %s before its 404; an expired mark is not a rebind", held)
+	if got := refusals.count(TransportCMAFIngest, RefusedRebinding); got != 1 {
+		t.Errorf("the rebind window was counted %d times under %q once it had expired, want the one "+
+			"before: an expired mark is not a rebind: %v", got, RefusedRebinding, refusals.byWho)
 	}
 	if got := refusals.count(TransportCMAFIngest, RefusedPathUnknownChannel); got != 1 {
 		t.Errorf("the expired window was counted %d times under %q, want 1: %v",
@@ -1993,7 +2001,7 @@ func TestAQuietTrackTheWatchdogCountedIsNotCountedAgainByItsReadDeadline(t *test
 // reads the scripted clock's tick on its own goroutine.
 func waitForIdleCount(t *testing.T, refusals *recordingRefusals, want int) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for refusals.count(TransportCMAFIngest, RefusedIdle) < want {
 		if time.Now().After(deadline) {
 			t.Fatalf("the idle bound was counted %d times, want %d: %v",
@@ -2220,7 +2228,7 @@ func TestAChunkedPostCutInsideAnMdatIsALossAndNotARefusal(t *testing.T) {
 		if err == nil {
 			t.Fatal("Produce returned no error, so the branch would report no SourceLost")
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("a chunked POST cut inside an mdat reported no loss")
 	}
 }
@@ -2230,9 +2238,12 @@ func TestAChunkedPostCutInsideAnMdatIsALossAndNotARefusal(t *testing.T) {
 // terminating zero chunk read) and a cut as io.ErrUnexpectedEOF, so:
 //   - a body cut short is the input going away: a loss and no refusal (#1491);
 //   - a reset connection is the same (#1787 O1);
-//   - a body complete by its framing that still ends inside a box, a box header
-//     or after a moof is the peer's malformed fragment: refused, and no loss
-//     (#1784, #1787).
+//   - a body complete by its framing that still ends inside a box, a box header,
+//     after a moof, or after a styp with only prft or emsg boxes since, is the
+//     peer's malformed fragment: refused, and no loss (#1784, #1787, #1790 O-b,
+//     #1951);
+//   - a body complete by its framing that ends between whole fragments is a
+//     success.
 func TestTheDoorTellsACutBodyFromACompleteMalformedOne(t *testing.T) {
 	init := encodeInit(t, testAVCInit(t, 90000))
 	fragment := testFragment(t, 1, 0, testVideoSamples(2, 3600), 512)
@@ -2246,6 +2257,29 @@ func TestTheDoorTellsACutBodyFromACompleteMalformedOne(t *testing.T) {
 	moofOnly := append(append([]byte{}, init...), fragment[:moofLen]...)      // a moof, no mdat
 	partialMdat := append(append([]byte{}, init...), fragment[:moofLen+5]...) // a moof, 5 bytes of an mdat header
 	largesize := []byte{0, 0, 0, 1, 'm', 'd', 'a', 't'}                       // the first 8 bytes of a largesize mdat header
+	// A fragment that opened with its styp and never started its media (#1790 O-b).
+	styp := []byte{0, 0, 0, 16, 's', 't', 'y', 'p', 'c', 'm', 'f', 's', 0, 0, 0, 0}
+	stypOnly := append(append([]byte{}, init...), styp...)
+	// The same, with a prft, an emsg or both after the styp: they reset the
+	// fragment's position and still leave it begun (#1951).
+	encode := func(box mp4.Box) []byte {
+		var out bytes.Buffer
+		if err := box.Encode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Bytes()
+	}
+	prft := encode(mp4.CreatePrftBox(1, 0, 1, mp4.NTP64(1<<32), 0))
+	emsg := encode(&mp4.EmsgBox{Version: 1, TimeScale: 90000, ID: 1, SchemeIDURI: "urn:fluxpackr:test", Value: "1"})
+	concat := func(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
+	stypPrft := concat(init, styp, prft)
+	stypEmsg := concat(init, styp, emsg)
+	stypPrftEmsg := concat(init, styp, prft, emsg)
+	// A whole fragment led by all three: a per-fragment POST ending between
+	// fragments, which stays a success.
+	ledFragment := concat(init, styp, prft, emsg, fragment)
+	// Any other box after a styp ends the item, as before #1951: not widened.
+	stypPrftFree := concat(init, styp, prft, []byte{0, 0, 0, 8, 'f', 'r', 'e', 'e'})
 
 	const head = "POST /live/ch1/v1080 HTTP/1.1\r\nHost: x\r\n"
 	chunk := func(b []byte, declared int) string { return fmt.Sprintf("%x\r\n%s", declared, b) }
@@ -2256,9 +2290,10 @@ func TestTheDoorTellsACutBodyFromACompleteMalformedOne(t *testing.T) {
 		return head + "Transfer-Encoding: chunked\r\n\r\n" + chunk(b, len(b)) + "\r\n0\r\n\r\n"
 	}
 	const (
-		loss    = iota // a cut: reported as a loss, nothing refused
-		refused        // the peer's malformed fragment: counted, no loss
-		reset          // the connection reset mid-body: a loss, nothing refused
+		loss     = iota // a cut: reported as a loss, nothing refused
+		refused         // the peer's malformed fragment: counted, no loss
+		reset           // the connection reset mid-body: a loss, nothing refused
+		accepted        // a body that ends between whole items: 200, no loss, nothing refused
 	)
 	for _, tc := range []struct {
 		name string
@@ -2285,6 +2320,19 @@ func TestTheDoorTellsACutBodyFromACompleteMalformedOne(t *testing.T) {
 		{"chunked complete, a moof with no mdat", whole(moofOnly), refused},
 		{"content-length exact, the start of a largesize mdat header alone", exact(largesize), refused},
 		{"chunked complete, the start of a largesize mdat header alone", whole(largesize), refused},
+		{"content-length exact, ends right after a styp", exact(stypOnly), refused},
+		{"chunked complete, ends right after a styp", whole(stypOnly), refused},
+		{"content-length exact, ends after a styp and a prft", exact(stypPrft), refused},
+		{"chunked complete, ends after a styp and a prft", whole(stypPrft), refused},
+		{"content-length exact, ends after a styp and an emsg", exact(stypEmsg), refused},
+		{"chunked complete, ends after a styp and an emsg", whole(stypEmsg), refused},
+		{"content-length exact, ends after a styp, a prft and an emsg", exact(stypPrftEmsg), refused},
+		{"chunked complete, ends after a styp, a prft and an emsg", whole(stypPrftEmsg), refused},
+
+		{"content-length exact, a fragment led by styp, prft and emsg", exact(ledFragment), accepted},
+		{"chunked complete, a fragment led by styp, prft and emsg", whole(ledFragment), accepted},
+		{"content-length exact, a styp, a prft and a free box", exact(stypPrftFree), accepted},
+		{"chunked complete, a styp, a prft and a free box", whole(stypPrftFree), accepted},
 
 		{"content-length reset inside an mdat",
 			head + fmt.Sprintf("Content-Length: %d\r\n\r\n", len(cut)+200) + string(cut), reset},
@@ -2305,6 +2353,7 @@ func TestTheDoorTellsACutBodyFromACompleteMalformedOne(t *testing.T) {
 			if _, err := io.WriteString(conn, tc.wire); err != nil {
 				t.Fatal(err)
 			}
+			var answer []byte
 			if tc.want == reset {
 				// RST and not FIN: a zero linger makes Close reset the connection.
 				if err := conn.(*net.TCPConn).SetLinger(0); err != nil {
@@ -2317,9 +2366,8 @@ func TestTheDoorTellsACutBodyFromACompleteMalformedOne(t *testing.T) {
 				if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
 					t.Fatal(err)
 				}
-				_, _ = io.Copy(io.Discard, conn) // the door has answered when it has read the body
+				answer, _ = io.ReadAll(conn) // the door has answered when it has read the body
 			}
-
 			done := make(chan error, 1)
 			go func() {
 				var units []api.MediaUnit
@@ -2331,18 +2379,32 @@ func TestTheDoorTellsACutBodyFromACompleteMalformedOne(t *testing.T) {
 					}
 				}
 			}()
-			if tc.want == refused {
-				// A refusal is not a loss: the branch is told nothing, so
-				// Produce has nothing to return and this wait is for an event
-				// that must not come.
+			if tc.want == refused || tc.want == accepted {
+				// Neither a refusal nor a success is a loss: the branch is told
+				// nothing beyond any units, so this wait is for an event that
+				// must not come. A loss is answered 200 with nothing refused
+				// too (the peer is gone, so nothing is written), and this wait
+				// is what tells a success from it.
 				select {
 				case err := <-done:
-					t.Errorf("a malformed fragment was also reported as a loss: %v", err)
+					t.Errorf("the body was also reported as a loss: %v", err)
 				case <-time.After(500 * time.Millisecond):
+				}
+				if tc.want == accepted {
+					if !bytes.HasPrefix(answer, []byte("HTTP/1.1 200 ")) {
+						t.Errorf("the door answered %q, want 200: a body that ends between whole items is a success", answer)
+					}
+					if len(refusals.byWho) != 0 {
+						t.Errorf("refusals %v, want none", refusals.byWho)
+					}
+					return
 				}
 				if got := refusals.count(TransportCMAFIngest, RefusedFragmentMalformed); got != 1 {
 					t.Errorf("%s = %d, want 1: a body complete by its framing that ends inside a box is a malformed fragment: %v",
 						RefusedFragmentMalformed, got, refusals.byWho)
+				}
+				if !bytes.HasPrefix(answer, []byte("HTTP/1.1 400 ")) {
+					t.Errorf("the door answered %q, want 400", answer)
 				}
 				return
 			}
@@ -2351,13 +2413,358 @@ func TestTheDoorTellsACutBodyFromACompleteMalformedOne(t *testing.T) {
 				if err == nil {
 					t.Fatal("Produce returned no error, so the branch would report no SourceLost")
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(testsupport.WaitCap(t)):
 				t.Fatal("a cut body reported no loss")
 			}
 			if got := refusals.count(TransportCMAFIngest, RefusedFragmentMalformed); got != 0 {
 				t.Errorf("%s = %d, want 0: a cut body is not a malformed fragment: %v",
 					RefusedFragmentMalformed, got, refusals.byWho)
 			}
+		})
+	}
+}
+
+// watchedBody is a request body that says when the door has read a given number
+// of its bytes, and keeps the error its last read returned for the log.
+type watchedBody struct {
+	io.ReadCloser
+	mu      sync.Mutex
+	read    int
+	at      int
+	reached chan struct{}
+	err     error
+}
+
+func (b *watchedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.read += n
+	if b.read >= b.at && b.reached != nil {
+		close(b.reached)
+		b.reached = nil
+	}
+	if err != nil {
+		b.err = err
+	}
+	return n, err
+}
+
+// cutMidFragment POSTs a CMAF header and most of a fragment to the door over a
+// real connection — HTTP/2 on TLS, or HTTP/1 — and, once the door has read every
+// byte sent, ends the request with end: by cancelling it, by dropping the
+// connection it rides on, by ending its body, or by closing the server. It returns when the door's
+// handler has returned, with the error the door's last body read saw.
+func cutMidFragment(t *testing.T, door *CMAFIngestDoor, h2 bool, declared bool,
+	end func(server *httptest.Server, cancel context.CancelFunc, conn net.Conn, body *io.PipeWriter)) error {
+
+	t.Helper()
+	good := append(encodeInit(t, testAVCInit(t, 90000)), testFragment(t, 1, 0, testVideoSamples(2, 3600), 512)...)
+	cut := good[:len(good)-200]
+
+	reached := make(chan struct{})
+	served := make(chan struct{})
+	var body *watchedBody
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(served)
+		if want := map[bool]int{true: 2, false: 1}[h2]; r.ProtoMajor != want {
+			t.Errorf("the request arrived over HTTP/%d, want HTTP/%d", r.ProtoMajor, want)
+		}
+		body = &watchedBody{ReadCloser: r.Body, at: len(cut), reached: reached}
+		r.Body = body
+		door.ServeHTTP(w, r)
+	}))
+	server.EnableHTTP2 = h2
+	dialed := make(chan net.Conn, 1)
+	var transport *http.Transport
+	if h2 {
+		server.StartTLS()
+		transport = server.Client().Transport.(*http.Transport).Clone()
+		config := transport.TLSClientConfig.Clone()
+		config.NextProtos = []string{"h2"}
+		config.ServerName = "127.0.0.1"
+		transport.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			raw, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			dialed <- raw
+			conn := tls.Client(raw, config)
+			return conn, conn.HandshakeContext(ctx)
+		}
+	} else {
+		server.Start()
+		transport = &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			raw, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err == nil {
+				dialed <- raw
+			}
+			return raw, err
+		}}
+	}
+	defer server.Close()
+	defer transport.CloseIdleConnections()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	reader, writer := io.Pipe()
+	defer func() { _ = writer.Close() }()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/live/ch1/v1080", reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.ContentLength = -1
+	if declared {
+		request.ContentLength = int64(len(good))
+	}
+	go func() {
+		if response, err := transport.RoundTrip(request); err == nil {
+			_ = response.Body.Close()
+		}
+	}()
+	go func() { _, _ = writer.Write(cut) }()
+
+	select {
+	case <-reached:
+	case <-time.After(testsupport.WaitCap(t)):
+		t.Fatal("the door never read the bytes sent")
+	}
+	end(server, cancel, <-dialed, writer)
+	select {
+	case <-served:
+	case <-time.After(testsupport.WaitCap(t)):
+		t.Fatal("the door's handler never returned")
+	}
+	body.mu.Lock()
+	defer body.mu.Unlock()
+	return body.err
+}
+
+// The ends cutMidFragment cuts a POST with.
+var (
+	cutByReset = func(_ *httptest.Server, cancel context.CancelFunc, _ net.Conn, _ *io.PipeWriter) { cancel() }
+	cutByDrop  = func(_ *httptest.Server, _ context.CancelFunc, conn net.Conn, _ *io.PipeWriter) { _ = conn.Close() }
+	// END_STREAM, or HTTP/1's end of body, short of the declared Content-Length.
+	cutShort = func(_ *httptest.Server, _ context.CancelFunc, _ net.Conn, body *io.PipeWriter) { _ = body.Close() }
+	// The node closing every connection under the door, as closeIngest does.
+	cutByTheNode = func(server *httptest.Server, _ context.CancelFunc, _ net.Conn, _ *io.PipeWriter) {
+		_ = server.Config.Close()
+	}
+)
+
+// refusedAndNotLost is the user's answer on #1960 for a POST cut inside a
+// fragment by an HTTP/2 reset or drop, by the node's own close, or by the peer
+// while the node drains: refused fragment-malformed once, which is deny's WARN
+// "a cmaf-ingest request was refused", and nothing told to the branch.
+func refusedAndNotLost(t *testing.T, refusals *recordingRefusals, session *cmafSession, err error) {
+	t.Helper()
+	t.Logf("the body's last read error: %T: %v", err, err)
+	if got := refusals.count(TransportCMAFIngest, RefusedFragmentMalformed); got != 1 {
+		refusals.mu.Lock()
+		defer refusals.mu.Unlock()
+		t.Errorf("%s = %d, want 1 (user, 2026-11-12, #1960): %v", RefusedFragmentMalformed, got, refusals.byWho)
+	}
+	select {
+	case lost := <-session.lost:
+		t.Errorf("a loss was reported (%v), want the refusal alone (user, 2026-11-12, #1960)", lost)
+	default:
+	}
+}
+
+// Over HTTP/2 a POST reset or dropped inside a fragment, with or without a
+// Content-Length, is refused fragment-malformed and is not a loss (row 1, user,
+// 2026-11-12, #1960). Go's h2 server body reports a RST_STREAM as an
+// http2StreamError and a dropped connection as "client disconnected", neither
+// io.ErrUnexpectedEOF nor ECONNRESET. An h2 encoder that dies mid-POST gets no
+// immediate SourceLost; the user accepted that.
+func TestOverHTTP2APostResetOrDroppedInsideAFragmentIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		declared bool
+		end      func(*httptest.Server, context.CancelFunc, net.Conn, *io.PipeWriter)
+	}{
+		{"content-length declared, the stream reset", true, cutByReset},
+		{"no content-length, the stream reset", false, cutByReset},
+		{"content-length declared, the connection dropped", true, cutByDrop},
+		{"no content-length, the connection dropped", false, cutByDrop},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+			_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
+			refusedAndNotLost(t, refusals, session, cutMidFragment(t, door, true, tc.declared, tc.end))
+		})
+	}
+}
+
+// Over HTTP/2 an END_STREAM short of the declared Content-Length is a loss and
+// not a refusal, the HTTP/2 form of HTTP/1's body cut short of it (user,
+// 2026-11-12, #1790: "short body = loss"). Go's h2 server ends that body with an
+// error that has no type of its own, which doorBody matches by its words; this
+// row goes red if Go rewords it.
+func TestOverHTTP2ABodyShortOfItsContentLengthIsALoss(t *testing.T) {
+	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
+	err := cutMidFragment(t, door, true, true, cutShort)
+	t.Logf("the body's last read error: %T: %v", err, err)
+	if err == nil || !strings.Contains(err.Error(), h2ShortOf) || !strings.Contains(err.Error(), h2ShortWrote) {
+		t.Errorf("the body's last read error is %v, want one worded %q…%q: Go reworded it, so doorBody no "+
+			"longer tells a short body from a reset", err, h2ShortOf, h2ShortWrote)
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedFragmentMalformed); got != 0 {
+		t.Errorf("%s = %d, want 0: an h2 body short of its Content-Length is a loss, not a malformed fragment",
+			RefusedFragmentMalformed, got)
+	}
+	select {
+	case <-session.lost:
+	default:
+		t.Error("the door returned and told the branch nothing, so it would report no SourceLost")
+	}
+}
+
+// Over HTTP/2 a POST whose DATA runs past the Content-Length it declared is the
+// peer's malformed request (RFC 9113 §8.1.1), not an input that went away: Go's
+// h2 server stops the body with an error of its own and resets the stream
+// PROTOCOL_ERROR, and the door refuses it fragment-malformed (decision on #1790:
+// only a body short of its Content-Length is a loss).
+// Go's client will not send past a declared length, so this row speaks raw
+// frames: HEADERS with a content-length, then DATA carrying most of a fragment,
+// then DATA with END_STREAM that crosses the declared length.
+func TestOverHTTP2ABodyLongerThanItsContentLengthIsRefused(t *testing.T) {
+	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
+	good := append(encodeInit(t, testAVCInit(t, 90000)), testFragment(t, 1, 0, testVideoSamples(2, 3600), 512)...)
+	first := len(good) - 400
+
+	reached := make(chan struct{})
+	served := make(chan struct{})
+	var body *watchedBody
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(served)
+		body = &watchedBody{ReadCloser: r.Body, at: first, reached: reached}
+		r.Body = body
+		door.ServeHTTP(w, r)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+
+	conn, err := tls.Dial("tcp", server.Listener.Addr().String(),
+		&tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := io.WriteString(conn, http2.ClientPreface); err != nil {
+		t.Fatal(err)
+	}
+	framer := http2.NewFramer(conn, conn)
+	var block bytes.Buffer
+	encoder := hpack.NewEncoder(&block)
+	for _, field := range [][2]string{{":method", "POST"}, {":scheme", "https"}, {":authority", "127.0.0.1"},
+		{":path", "/live/ch1/v1080"}, {"content-length", strconv.Itoa(len(good) - 200)}} {
+		if err := encoder.WriteField(hpack.HeaderField{Name: field[0], Value: field[1]}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(framer.WriteSettings(),
+		framer.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, BlockFragment: block.Bytes(), EndHeaders: true}),
+		framer.WriteData(1, false, good[:first])); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-reached:
+	case <-time.After(testsupport.WaitCap(t)):
+		t.Fatal("the door never read the first DATA frame")
+	}
+	if err := framer.WriteData(1, true, good[first:]); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-served:
+	case <-time.After(testsupport.WaitCap(t)):
+		t.Fatal("the door's handler never returned")
+	}
+	body.mu.Lock()
+	t.Logf("the body's last read error: %T: %v", body.err, body.err)
+	body.mu.Unlock()
+
+	if got := refusals.count(TransportCMAFIngest, RefusedFragmentMalformed); got != 1 {
+		t.Errorf("%s = %d, want 1: a body longer than its declared Content-Length is the peer's malformed request: %v",
+			RefusedFragmentMalformed, got, refusals.byWho)
+	}
+	select {
+	case err := <-session.lost:
+		t.Errorf("a loss was reported (%v): the peer sent too much, the source did not go away", err)
+	default:
+	}
+}
+
+// At node shutdown the node closes the door's connections under any POST still
+// being read (Drain, then output.Listeners.closeIngest). That POST is refused
+// fragment-malformed and is not a loss, over HTTP/1, where the read sees
+// net.ErrClosed, and over HTTP/2 (row 3, user, 2026-11-12, #1960: "Refuse,
+// declare WARN"). The drain and restart live lanes declare the WARN.
+func TestAPostTheNodeClosesAtShutdownIsRefused(t *testing.T) {
+	for _, h2 := range []bool{false, true} {
+		t.Run(map[bool]string{false: "HTTP/1", true: "HTTP/2"}[h2], func(t *testing.T) {
+			door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+			_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
+			err := cutMidFragment(t, door, h2, true,
+				func(server *httptest.Server, cancel context.CancelFunc, conn net.Conn, body *io.PipeWriter) {
+					door.Drain()
+					cutByTheNode(server, cancel, conn, body)
+				})
+			if !h2 && !errors.Is(err, net.ErrClosed) {
+				t.Errorf("the body's last read error is %v, want net.ErrClosed: the row did not reach its shape", err)
+			}
+			refusedAndNotLost(t, refusals, session, err)
+		})
+	}
+}
+
+// Outside a drain the node closes a door's connections only on Serve's failure
+// path. An HTTP/1 POST it closes there reads net.ErrClosed, and is refused
+// fragment-malformed and not a loss (row 4, user, 2026-11-12, #1960), unlike
+// the peer's own reset or mid-box EOF, which is a loss (#1491).
+func TestOverHTTP1APostTheNodeClosesOutsideADrainIsRefused(t *testing.T) {
+	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
+	err := cutMidFragment(t, door, false, true, cutByTheNode)
+	if !errors.Is(err, net.ErrClosed) {
+		t.Errorf("the body's last read error is %v, want net.ErrClosed: the row did not reach its shape", err)
+	}
+	refusedAndNotLost(t, refusals, session, err)
+}
+
+// A peer's cut inside a fragment in the window between Drain and closeIngest is
+// refused fragment-malformed and is not a loss, over HTTP/1 and HTTP/2 alike
+// (row 5, user, 2026-11-12, #1960: "Refuse both, declare WARN"). Over HTTP/1 the
+// same cut outside a drain is a loss (#1491).
+func TestAPeersCutWhileTheNodeDrainsIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		h2       bool
+		declared bool
+		end      func(*httptest.Server, context.CancelFunc, net.Conn, *io.PipeWriter)
+	}{
+		{"HTTP/1, content-length declared, the connection dropped", false, true, cutByDrop},
+		{"HTTP/1, chunked, the connection dropped", false, false, cutByDrop},
+		{"HTTP/2, content-length declared, the stream reset", true, true, cutByReset},
+		{"HTTP/2, no content-length, the connection dropped", true, false, cutByDrop},
+		{"HTTP/2, the stream ended short of its content-length", true, true, cutShort},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+			_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
+			err := cutMidFragment(t, door, tc.h2, tc.declared,
+				func(server *httptest.Server, cancel context.CancelFunc, conn net.Conn, body *io.PipeWriter) {
+					door.Drain()
+					tc.end(server, cancel, conn, body)
+				})
+			if errors.Is(err, net.ErrClosed) {
+				t.Errorf("the body's last read error is %v: the node closed it, not the peer", err)
+			}
+			refusedAndNotLost(t, refusals, session, err)
 		})
 	}
 }

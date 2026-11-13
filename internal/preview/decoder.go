@@ -38,10 +38,9 @@ type Options struct {
 	// Cadence throttles refresh. Zero takes defaultCadence.
 	Cadence time.Duration
 
-	// Clock is what the cadence window is measured on, so a test can step past
-	// it without sleeping. It is deliberately *not* what the decode deadline is
-	// measured on — see decode.
-	Clock timing.Clock
+	// Clock is what the cadence window and the decode deadline are measured on,
+	// so a test can step past either without sleeping — see hardened.
+	Clock timing.Scheduler
 }
 
 // Picture is one answer to `/preview.jpg`.
@@ -71,7 +70,7 @@ type Picture struct {
 //   - One decode node-wide, held by a capacity-one channel. Not a mutex and a
 //     comment: a token that a goroutine takes and returns is a thing a reviewer
 //     can count, and decoder_test.go counts it at runtime through the work seam.
-//   - A wall-clock deadline and a pixel budget, the second of them applied to the
+//   - A deadline and a pixel budget, the second of them applied to the
 //     sequence parameter set before any slice is decoded (budget.go).
 //   - A recover on the decoding goroutine's own boundary, so a panic inside
 //     hi264 becomes a counted, skipped decode and never reaches the HTTP handler,
@@ -80,7 +79,7 @@ type Picture struct {
 //     the same access unit is never decoded again.
 type Decoder struct {
 	cells *Cells
-	clock timing.Clock
+	clock timing.Scheduler
 
 	// limits is the cadence and the budget, swapped whole by SetLimits when a
 	// reload changes the document's preview block (#534). JPEG loads it once, so
@@ -425,11 +424,11 @@ func (d *Decoder) decode(ctx context.Context, latest *IDR, budget Budget) ([]byt
 // picture. counted says whether it moves the fluxpackr_preview_* series, which
 // only `/preview.jpg`'s decodes do (see Image).
 //
-// The deadline is measured with a real timer and not with the injected clock,
-// and the split is deliberate: the cadence is *policy* and a test scripts it, but
-// the deadline is a watchdog over real compute on real bytes, and a scripted clock
-// cannot make hi264 finish. The two knobs answer different questions and only one
-// of them can honestly be pinned.
+// The deadline is a one-shot ticker on the injected clock, as the cadence is
+// (user decision, 2026-11-09, #1433). On the node that clock is the real one, so
+// the deadline still bounds real compute; under a scripted clock a test fires it
+// by advancing, and a decode's verdict no longer depends on how fast the machine
+// running the test is. The 2 s default keeps its measured derivation (budget.go).
 //
 // One deadline covers the whole attempt — the wait for the permit and the decode
 // behind it — so a request can never take longer than the budget however busy the
@@ -457,14 +456,14 @@ func hardened[T any](ctx context.Context, d *Decoder, latest *IDR, budget Budget
 		return none, fail(err)
 	}
 
-	deadline := time.NewTimer(budget.Deadline)
+	deadline := d.clock.NewTicker(budget.Deadline)
 	defer deadline.Stop()
 
 	select {
 	case d.token <- struct{}{}:
 	case <-ctx.Done():
 		return none, cancelled("waiting for the node's decode permit")
-	case <-deadline.C:
+	case <-deadline.Ticks():
 		return none, fail(failed(ReasonBudget,
 			"another decode held the node's single decode permit for the whole %s budget", budget.Deadline))
 	}
@@ -513,7 +512,7 @@ func hardened[T any](ctx context.Context, d *Decoder, latest *IDR, budget Budget
 		return result.result, nil
 	case <-ctx.Done():
 		return none, cancelled("while the decode ran")
-	case <-deadline.C:
+	case <-deadline.Ticks():
 		return none, fail(failed(ReasonBudget,
 			"the decode did not finish inside the %s budget", budget.Deadline))
 	}

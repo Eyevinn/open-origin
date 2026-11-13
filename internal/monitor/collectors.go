@@ -358,7 +358,7 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		avDrift: prometheus.NewDesc(
 			"fluxpackr_av_drift_seconds",
-			"Absolute difference between the latest signed PTS-grid-minus-arrival skew of the reference audio and video tracks.",
+			"Absolute difference between the latest signed PTS-grid-minus-arrival skew of the reference audio and video tracks; arrival-time anchors only.",
 			[]string{"channel"}, nil,
 		),
 		residual: prometheus.NewDesc(

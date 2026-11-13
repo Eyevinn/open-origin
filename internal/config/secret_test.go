@@ -72,6 +72,10 @@ func TestNoResolutionFailureQuotesTheValue(t *testing.T) {
 		"neither field set":       {},
 	} {
 		t.Run(name, func(t *testing.T) {
+			// Root reads a 0o000 file, so the refusal this row asserts cannot happen.
+			if ref.File != "" && os.Geteuid() == 0 {
+				t.Skip("root can read a file with mode 0")
+			}
 			got, err := ResolveSecret(ref)
 			if err == nil {
 				t.Fatalf("ResolveSecret(%v) = %q with no error", ref, got)

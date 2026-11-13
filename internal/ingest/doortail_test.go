@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -29,7 +30,7 @@ func stopMidBatch(t *testing.T, b *branch, open session, forwarded int) {
 	ctx, cancel := context.WithCancel(context.Background())
 	produced := make(chan error, 1)
 	go func() { produced <- b.produce(ctx, open) }()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for len(b.out) < forwarded {
 		if time.Now().After(deadline) {
 			t.Fatalf("the branch never blocked on the trunk: %d forwarded", len(b.out))

@@ -273,7 +273,9 @@ func TestAnAVCChannelHi264CannotReconstructIsUnprocessable(t *testing.T) {
 
 // TestAnHEVCChannelsLatestIDRIsServedAsAJPEG is the criterion the whole task
 // turns on, at the surface an operator actually uses: 200 and image/jpeg on an
-// HEVC channel, inside the node's configured deadline.
+// HEVC channel. The node's deadline is on its clock and is not asserted here as
+// a wall-clock elapsed bound (user decision, 2026-11-09, #1433): that it fires is
+// internal/preview's TestADecodeThatOverrunsTheDeadlineIsAbandonedNotAwaited.
 func TestAnHEVCChannelsLatestIDRIsServedAsAJPEG(t *testing.T) {
 	cells := preview.NewCells()
 	handler, clock := previewControl(t, cells)
@@ -281,9 +283,7 @@ func TestAnHEVCChannelsLatestIDRIsServedAsAJPEG(t *testing.T) {
 	records, payload := monitorTestHEVCIDR(t)
 	cells.For(previewChannel).Put(api.CodecHEVC, records, payload, clock.Now())
 
-	started := time.Now()
 	response := do(t, handler, http.MethodGet, "/preview.jpg?channel=ch-a", nil)
-	elapsed := time.Since(started)
 
 	if response.Code != http.StatusOK {
 		t.Fatalf("/preview.jpg on an HEVC channel = %d (%s)", response.Code, response.Body.String())
@@ -297,13 +297,6 @@ func TestAnHEVCChannelsLatestIDRIsServedAsAJPEG(t *testing.T) {
 	}
 	if got := image.Bounds(); got.Dx() != 64 || got.Dy() != 64 {
 		t.Errorf("the picture is %v, want the channel's own 64x64", got)
-	}
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("loading the built-in configuration: %v", err)
-	}
-	if deadline := cfg.Preview.Deadline.Duration(); elapsed > deadline {
-		t.Errorf("the HEVC decode took %s, past this node's %s deadline", elapsed, deadline)
 	}
 }
 

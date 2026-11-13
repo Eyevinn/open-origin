@@ -284,9 +284,14 @@ type Reporter interface {
 
 	// PTSImplausible reports a unit internal/timing refused to place: its own
 	// PTS implied a grid position too far from its wall-clock arrival to be
-	// ordinary jitter. Non-zero means a track is receiving corrupt timestamps —
-	// upstream, not a fault here — the same reading SegmentRefused gives for a
-	// corruption the store caught one layer later.
+	// ordinary jitter, its PTS was a segment or more from its DTS, it left its
+	// neighbours' timeline (#727), or it repeated the decode time its track
+	// placed last without opening a new parameter-set epoch (any input but
+	// Enhanced RTMP, which counts the repeat on
+	// fluxpackr_ingest_dts_repeats_total instead; #1702, #1715, #1786).
+	// Non-zero means a track is receiving corrupt timestamps — upstream, not a
+	// fault here — the same reading SegmentRefused gives for a corruption the
+	// store caught one layer later.
 	PTSImplausible(track api.TrackID, seg int64)
 
 	// DTSRepeated reports a unit internal/timing passed on although its track
@@ -802,9 +807,12 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 // The channel-scoped readings (state, anchor, the SDT readout, the
 // transport edges' counters, every edge's depth) are not keyed by a track or an
 // input and are left alone. A stage edge's counters are, and get a zero for
-// each declared track (#768). The one exception is the thumbnail-failures
+// each declared track (#768). The exceptions are the thumbnail-failures
 // family, which describes an optional feature: a Configuration without
-// thumbnails drops it, and one with them keeps its counts (#1140).
+// thumbnails drops it, and one with them keeps its counts (#1140); and the A/V
+// drift gauge, which is the latest reading of a stage now replaced and which an
+// inherited-timeline stage never makes again, so it is dropped until the new
+// stage places both reference tracks (#1672).
 func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string, thumbnails bool) Reporter {
 	reporter := h.Channel(id)
 	h.edit(id, func(c *channelHealth) {
@@ -860,6 +868,7 @@ func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string, t
 		if !thumbnails {
 			clear(c.thumbnailFailures)
 		}
+		c.avDrift, c.hasAVDrift = 0, false
 	})
 	return reporter
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -215,7 +216,7 @@ func TestAPanicOnOneLegCostsThatConnectionAndTheOtherLegKeepsProducing(t *testin
 			// wait rather than round the loop again.
 			lost := 0
 			var carried error
-			deadline := time.After(10 * time.Second)
+			deadline := time.After(testsupport.WaitCap(t))
 			for lost == 0 {
 				select {
 				case <-deadline:
@@ -258,7 +259,7 @@ func TestAPanicOnOneLegCostsThatConnectionAndTheOtherLegKeepsProducing(t *testin
 			for range 3 {
 				select {
 				case healthy.paced <- struct{}{}:
-				case <-time.After(5 * time.Second):
+				case <-time.After(testsupport.WaitCap(t)):
 					t.Fatal("the healthy leg stopped taking work after the other one panicked")
 				}
 			}
@@ -269,7 +270,7 @@ func TestAPanicOnOneLegCostsThatConnectionAndTheOtherLegKeepsProducing(t *testin
 						t.Errorf("the trunk carried %s after the panic, want the healthy leg's v540",
 							unit.TrackID)
 					}
-				case <-time.After(5 * time.Second):
+				case <-time.After(testsupport.WaitCap(t)):
 					t.Fatal("no unit reached the trunk from the healthy leg after the panic")
 				}
 			}
@@ -322,7 +323,7 @@ func TestTheTwoLegChannelsGoroutineBudgetIsFourPerInputPlusOne(t *testing.T) {
 	for _, each := range []*guardedSession{poisoned, healthy} {
 		select {
 		case each.paced <- struct{}{}:
-		case <-time.After(5 * time.Second):
+		case <-time.After(testsupport.WaitCap(t)):
 			t.Fatal("a leg never took work")
 		}
 	}

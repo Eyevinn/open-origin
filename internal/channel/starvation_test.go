@@ -7,6 +7,7 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/store"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timeline"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -158,7 +159,7 @@ func (r *starvedRun) feedPlaced(count int, send func()) {
 
 	before := r.sink.Units()
 	send()
-	for deadline := time.Now().Add(placeBarrier); r.sink.Units() < before+int64(count); {
+	for deadline := time.Now().Add(testsupport.WaitCap(r.t)); r.sink.Units() < before+int64(count); {
 		if len(r.drained) > 0 {
 			// Drain has returned, so nothing is left to place these. The caller
 			// judges that; a barrier that kept waiting would only turn it into
@@ -166,8 +167,8 @@ func (r *starvedRun) feedPlaced(count int, send func()) {
 			return
 		}
 		if !time.Now().Before(deadline) {
-			r.t.Fatalf("the sink placed %d of %d fed units inside %s",
-				r.sink.Units()-before, count, placeBarrier)
+			r.t.Fatalf("the sink placed %d of %d fed units before the test's deadline",
+				r.sink.Units()-before, count)
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -185,7 +186,7 @@ func (r *starvedRun) feedPlaced(count int, send func()) {
 // about the product.
 //
 // Nothing about the assertions depends on how long the wait takes: every
-// instant they read is off the scripted clock. tickBarrier is there so that a
+// instant they read is off the scripted clock. awaitPoll's cap is there so that a
 // sink which has stopped reading fails an assertion rather than hanging the
 // package.
 func (r *starvedRun) starve(d time.Duration) {
@@ -199,15 +200,16 @@ func (r *starvedRun) starve(d time.Duration) {
 			return
 		}
 		r.clock.Advance(pollStep)
-		if !awaitPoll(r.clock, r.drained, tickBarrier) {
-			r.t.Fatalf("the sink did not finish the poll at %s inside %s of real time",
-				r.clock.Now().Sub(sinkEpoch), tickBarrier)
+		if !awaitPoll(r.t, r.clock, r.drained) {
+			r.t.Fatalf("the sink did not finish the poll at %s before the test's deadline",
+				r.clock.Now().Sub(sinkEpoch))
 		}
 	}
 }
 
 // awaitPoll waits for a sink to have finished the poll the last advance
-// delivered to it, and reports whether it got there inside cap.
+// delivered to it, and reports whether it got there before t's deadline, less a
+// tenth (testsupport.WaitCap, #1433).
 //
 // It is two waits and the first is the one no tick barrier can express: a clock
 // whose consumer has not asked for its cadence yet has no pending tick to wait
@@ -219,8 +221,9 @@ func (r *starvedRun) starve(d time.Duration) {
 // done is the run's Drain channel. A channel that has already stopped has no
 // cadence left to wait for and has had every tick it is going to get, so this
 // answers yes for one rather than turning a deliberate stop into a timeout.
-func awaitPoll(clock *timing.ScriptedClock, done <-chan error, cap time.Duration) bool {
-	for deadline := time.Now().Add(cap); clock.Tickers() == 0; {
+func awaitPoll(t testing.TB, clock *timing.ScriptedClock, done <-chan error) bool {
+	deadline := time.Now().Add(testsupport.WaitCap(t))
+	for clock.Tickers() == 0 {
 		if len(done) > 0 {
 			return true
 		}
@@ -229,7 +232,7 @@ func awaitPoll(clock *timing.ScriptedClock, done <-chan error, cap time.Duration
 		}
 		time.Sleep(time.Millisecond)
 	}
-	return clock.SettleTicks(cap) || len(done) > 0
+	return clock.SettleTicks(time.Until(deadline)) || len(done) > 0
 }
 
 // stop closes both of the source's channels, which is a channel being stopped
@@ -248,17 +251,12 @@ const (
 	pollStep    = sinkSegment / 2
 )
 
-// tickBarrier and placeBarrier are the longest the harness waits for one poll
-// to be processed and for one fed run to be placed. They are caps on waits for
-// observed facts and not sleeps, so a fast run spends almost none of them and a
-// run under `-race` — where a grid position's per-rendition IDRs take an order
-// of magnitude longer — spends what it needs. Both are generously past any
-// measured figure, and both exist so that a sink which has stopped reading
+// The harness's waits for one poll to be processed and for one fed run to be
+// placed are capped by testsupport.WaitCap, the test's own deadline less a tenth
+// (#1433), not by a constant. They are caps on waits for observed facts and not
+// sleeps, so a fast run spends almost none of them and a run under `-race`
+// spends what it needs; they exist so that a sink which has stopped reading
 // fails an assertion rather than hanging the package.
-const (
-	tickBarrier  = 5 * time.Second
-	placeBarrier = 30 * time.Second
-)
 
 // lastArrival is when the capture stops. The fixture is six seconds of media.
 const lastArrival = 6 * time.Second

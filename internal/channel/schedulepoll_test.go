@@ -130,8 +130,8 @@ channels: b: {
 	poll := func() {
 		t.Helper()
 		clock.Advance(schedule.PollInterval)
-		if !clock.SettleTicks(10 * time.Second) {
-			t.Fatal("a poll's ticks were not settled in 10s")
+		if !clock.SettleTicks(testsupport.WaitCap(t)) {
+			t.Fatal("a poll's ticks were not settled within the wait cap")
 		}
 	}
 

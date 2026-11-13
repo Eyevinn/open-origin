@@ -14,6 +14,7 @@ import (
 	"github.com/bluenviron/gortmplib"
 
 	"github.com/Eyevinn/fluxpackr/internal/ingest"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 )
 
 // This file is #456: the eRTMP door's stream keys are resolved once per applied
@@ -205,14 +206,14 @@ func (n *reapplyNode) publishRTMP(t *testing.T, app, key string) string {
 	if err != nil {
 		t.Fatalf("parsing the publish target: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer cancel()
 	client := &gortmplib.Client{URL: target, Publish: true}
 	if err := client.Initialize(ctx); err == nil {
 		client.Close()
 	}
 
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 		after := n.rtmpRefusals(t)
 		switch {
 		case maps.Equal(before, after):

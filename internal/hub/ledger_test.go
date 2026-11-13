@@ -27,6 +27,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/ingest"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/store"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timeline"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -239,7 +240,7 @@ func (l *ledger) retire(cfg config.ChannelConfig) {
 // a fed-out channel only the clock brings.
 func (l *ledger) stop() {
 	l.t.Helper()
-	ctx, release := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, release := context.WithTimeout(context.Background(), testsupport.WaitCap(l.t))
 	defer release()
 	stopped := make(chan error, 1)
 	go func() { stopped <- l.channels.Stop(ctx) }()
@@ -346,13 +347,13 @@ func (f *feeder) bind() {
 	f.l.t.Helper()
 	for _, track := range f.tracks {
 		body := header(f.l.t, track, f.edits)
-		for deadline := time.Now().Add(5 * time.Second); ; {
+		for deadline := time.Now().Add(testsupport.WaitCap(f.l.t)); ; {
 			code := f.l.post(f.path, track, body)
 			if code == http.StatusOK {
 				break
 			}
 			if !time.Now().Before(deadline) {
-				f.l.t.Fatalf("the door answered %s's header on %s %d for five seconds", track, f.path, code)
+				f.l.t.Fatalf("the door answered %s's header on %s %d until the test's deadline", track, f.path, code)
 			}
 			time.Sleep(time.Millisecond)
 		}
@@ -542,14 +543,14 @@ func (l *ledger) scrape() string {
 // detector otherwise makes of this rig.
 func (l *ledger) caughtUp() {
 	l.t.Helper()
-	for idle, deadline := 0, time.Now().Add(10*time.Second); idle < 3; {
+	for idle, deadline := 0, time.Now().Add(testsupport.WaitCap(l.t)); idle < 3; {
 		if m := trunkDepth.FindStringSubmatch(l.scrape()); m != nil && m[1] == "0" {
 			idle++
 		} else {
 			idle = 0
 		}
 		if !time.Now().Before(deadline) {
-			l.t.Fatal("a leg forwarder was still blocked on the trunk after ten seconds")
+			l.t.Fatal("a leg forwarder was still blocked on the trunk at the test's deadline")
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -588,7 +589,7 @@ func (l *ledger) drained() {
 		return n
 	}
 	last, since := progress(), time.Now()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+	for deadline := time.Now().Add(testsupport.WaitCap(l.t)); time.Now().Before(deadline); {
 		time.Sleep(20 * time.Millisecond)
 		if now := progress(); now != last {
 			last, since = now, time.Now()
@@ -596,16 +597,16 @@ func (l *ledger) drained() {
 			return
 		}
 	}
-	l.t.Fatal("the feed was still moving through the node after ten seconds")
+	l.t.Fatal("the feed was still moving through the node at the test's deadline")
 }
 
 // awaitSegments waits until the store holds n segments of the track.
 func (l *ledger) awaitSegments(track api.TrackID, n int) {
 	l.t.Helper()
 	ref := api.TrackRef{Channel: ledgerChannel, ConfigID: 1, Track: track}
-	for deadline := time.Now().Add(10 * time.Second); len(l.segments.SegmentNumbers(ref)) < n; {
+	for deadline := time.Now().Add(testsupport.WaitCap(l.t)); len(l.segments.SegmentNumbers(ref)) < n; {
 		if !time.Now().Before(deadline) {
-			l.t.Fatalf("%s holds %d segments after ten seconds, want %d",
+			l.t.Fatalf("%s holds %d segments at the test's deadline, want %d",
 				track, len(l.segments.SegmentNumbers(ref)), n)
 		}
 		time.Sleep(time.Millisecond)
@@ -811,7 +812,7 @@ func TestEveryAdmittedUnitIsPublishedOrCountedFromTheDoorToTheSegment(t *testing
 		f.postSeconds(6)
 		l.drained()
 		wait := f.flood(60)
-		ctx, release := context.WithTimeout(t.Context(), 10*time.Second)
+		ctx, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 		defer release()
 		l.channels.Reconcile(ctx, loadLedgerDocument(t,
 			ledgerDocument("", ledgerInput("main", path, "active", ledgerVideo))))

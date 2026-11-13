@@ -13,6 +13,7 @@ import (
 	srt "github.com/datarhei/gosrt"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 )
 
@@ -245,7 +246,7 @@ func TestAListenerInputReportsTheLatencyItsConnectionNegotiated(t *testing.T) {
 
 	// The branch registers its route on its own goroutine, so the dial is
 	// retried rather than raced.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for {
 		conn, err := rig.dial("ladder/hi", "")
 		if err == nil {
@@ -262,7 +263,7 @@ func TestAListenerInputReportsTheLatencyItsConnectionNegotiated(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the listener-mode dial failed: %v", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the listener-mode dial never returned")
 	}
 

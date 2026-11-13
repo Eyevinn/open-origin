@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -99,7 +100,7 @@ func TestTheFirstUnitAfterARebindThatFollowedALossIsADiscontinuity(t *testing.T)
 	}()
 
 	var first, second []api.MediaUnit
-	deadline := time.After(10 * time.Second)
+	deadline := time.After(testsupport.WaitCap(t))
 	for len(second) == 0 || len(second) < len(first) {
 		select {
 		case unit := <-out:

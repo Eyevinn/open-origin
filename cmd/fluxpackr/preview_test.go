@@ -13,6 +13,7 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/preview"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -22,10 +23,9 @@ import (
 // them off its default (10s, 2s, 8912896) and reads the consequence, so a copy
 // replaced by its default fails the arm that moved it.
 //
-// The deadline arm is the one on the real clock, because the decoder measures its
-// deadline on a real timer: a 1920x1088 decode and JPEG encode was measured at
-// 71 ms (internal/preview/budget.go), which no run finishes inside 1ms and every
-// run finishes inside the default 2s.
+// The deadline arm steps the decoder's clock by 1ms while a 1920x1088 decode
+// runs (decodeOnTheClock): the decoder's deadline is on that clock (#1433), so
+// under deadline: "1ms" it fires and under the default 2s it does not.
 func TestThePreviewBlockBoundsTheNodesDecoder(t *testing.T) {
 	for _, arm := range []struct {
 		name, document string
@@ -72,8 +72,10 @@ func TestThePreviewBlockBoundsTheNodesDecoder(t *testing.T) {
 			check: func(t *testing.T, decoder *preview.Decoder, cell *preview.Cell, clock *timing.ScriptedClock) {
 				records, payload := previewTestIDR(t, 1920, 1088)
 				cell.Put(api.CodecAVC, records, payload, clock.Now())
-				if _, err := decoder.JPEG(t.Context(), "ch-a"); err == nil ||
-					!strings.Contains(err.Error(), "inside the 1ms budget") {
+				// The step can land before the decode takes the free permit, so
+				// either of the decoder's two budget refusals is the deadline's.
+				if err := decodeOnTheClock(t, decoder, clock, "ch-a", time.Millisecond); err == nil ||
+					!strings.Contains(err.Error(), "1ms budget") {
 					t.Errorf("a 1080p decode under deadline: \"1ms\" answered %v, want the deadline's refusal", err)
 				}
 			},
@@ -119,4 +121,44 @@ func previewTestIDR(t *testing.T, width, height int) (records [][]byte, payload 
 		payload = append(payload, nalu...)
 	}
 	return records, payload
+}
+
+// decodeOnTheClock asks decoder for channel's JPEG and, once the decode has armed
+// its deadline on clock, steps clock by step and returns the answer. The deadline
+// is on the decoder's injected clock (#1433), so a deadline no longer than step
+// fires while the decode runs, and a longer one lets the decode answer. The step
+// follows the arming by the poll's millisecond, and the 1920x1088 decodes these
+// tests ask for take 71 ms (internal/preview/budget.go).
+func decodeOnTheClock(t *testing.T, decoder *preview.Decoder, clock *timing.ScriptedClock,
+	channel api.ChannelID, step time.Duration,
+) error {
+	t.Helper()
+	armed := clock.Tickers() + 1
+	answered := make(chan error, 1)
+	go func() {
+		_, err := decoder.JPEG(t.Context(), channel)
+		answered <- err
+	}()
+
+	limit := time.Now().Add(testsupport.WaitCap(t))
+	for clock.Tickers() < armed {
+		select {
+		case err := <-answered:
+			t.Fatalf("the decode of %s answered %v without arming a deadline on the decoder's clock", channel, err)
+		default:
+		}
+		if time.Now().After(limit) {
+			t.Fatalf("the decode of %s never armed its deadline on the decoder's clock", channel)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	clock.Advance(step)
+
+	select {
+	case err := <-answered:
+		return err
+	case <-time.After(time.Until(limit)):
+		t.Fatalf("the decode of %s had not answered before the test's deadline", channel)
+		return nil
+	}
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/slate"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -186,7 +187,7 @@ func feedOrFail(t *testing.T, run *starvedRun, units []api.MediaUnit) {
 			}
 		}
 	}()
-	for deadline := time.Now().Add(placeBarrier); run.sink.Units() < before+int64(len(units)); {
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); run.sink.Units() < before+int64(len(units)); {
 		select {
 		case err := <-run.drained:
 			t.Fatalf("the sink stopped after placing %d of %d fed units: %v",
@@ -194,7 +195,7 @@ func feedOrFail(t *testing.T, run *starvedRun, units []api.MediaUnit) {
 		default:
 		}
 		if !time.Now().Before(deadline) {
-			t.Fatalf("the sink placed %d of %d fed units inside %s", run.sink.Units()-before, len(units), placeBarrier)
+			t.Fatalf("the sink placed %d of %d fed units before the test's deadline", run.sink.Units()-before, len(units))
 		}
 		time.Sleep(time.Millisecond)
 	}

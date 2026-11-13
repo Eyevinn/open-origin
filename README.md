@@ -145,8 +145,7 @@ flowchart LR
 A channel is a sequence of **Configurations** (packaging identity: framerate, segment duration,
 track set, codec, init) and, inside each, **Intervals** (a real-content span held together by one
 timing anchor and one at-rest key), with **filler spans** in between. The grid never breaks, and
-`availabilityStartTime` never moves — not across encoder restarts, not across node restarts, not
-across key rotation.
+`availabilityStartTime` never moves — not across encoder restarts, not across node restarts.
 
 ```
                 ──── one dense, continuous grid within a Configuration ────▶

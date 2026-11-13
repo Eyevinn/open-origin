@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 )
 
@@ -51,7 +52,7 @@ func TestASegmentListedOnAForeignHostIsRefusedAndNeverRequested(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	deadline := time.After(20 * time.Second)
+	deadline := time.After(testsupport.WaitCap(t))
 	for refusals.count(TransportHLSPull, RefusedHostNotAllowed) == 0 && reached.Load() == 0 {
 		select {
 		case <-units:
@@ -133,7 +134,7 @@ func TestARedirectToAnotherSpellingOfAnAllowedHostIsFollowed(t *testing.T) {
 			return (&net.Dialer{}).DialContext(ctx, network, at)
 		}
 		target, _ := url.Parse(p.master.String() + "?to=" + url.QueryEscape("http://"+hop+":"+port+"/media.m3u8"))
-		_, err = p.get(t.Context(), target, FetchedPlaylist, time.Second, time.Now().Add(5*time.Second),
+		_, err = p.get(t.Context(), target, FetchedPlaylist, time.Second, time.Now().Add(testsupport.WaitCap(t)),
 			RefusedPlaylistTooLarge)
 		p.close()
 		if reason, _ := RefusedReason(err); (allowed && err != nil) || (!allowed && reason != RefusedHostNotAllowed) {

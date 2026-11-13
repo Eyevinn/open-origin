@@ -41,7 +41,8 @@ mid-run, and the channel stays failed until the encoder is fixed and the channel
 
 **Not yet built:** AV1 slate (an AV1 channel goes `DEGRADED` with every video position gapped
 through an outage), AV1 and VP9 ingest, SMPTE 2022-1/-7 and hot/hot merging (ING-7), DRM, ad
-insertion, subtitles, low-latency modes, multi-node HA and MoQ.
+insertion, subtitles, low-latency modes, FAST channel assembly and its programme metadata (AD-9),
+recordings (ARC-5), multi-node HA and MoQ.
 
 **Known rough edges:**
 
@@ -52,11 +53,14 @@ insertion, subtitles, low-latency modes, multi-node HA and MoQ.
 - A frame-rate change with no timestamp jump and no new parameter set is not noticed (DEMUX-10).
 - A ladder with mixed frame rates declares the anchoring leg's rate on every variant.
 - AAC segments hold whole frames, so they are within one frame of `d` (94, 94, 94, 93 frames at
-  48 kHz and 2 s), not exactly `d`.
+  48 kHz and 2 s), not exactly `d`. No edit list is written, so an audio segment's `tfdt` is its
+  first frame's own decode time, up to one AAC frame (21 ms at 48 kHz) after `d·N` (TIME-4's note).
 - A slate-only cold-started channel advertises a measured `AVERAGE-BANDWIDTH` far below its declared
   `BANDWIDTH`.
-- A hidden timestamp step costs at least one segment, listed `EXT-X-GAP`, with one discontinuity
-  (ADR-0008's correction of 2026-10-19).
+- A hidden timestamp step opens one discontinuity. A step that lands on a keyframe and re-anchors
+  there costs no position; otherwise it costs up to one segment under a frame, and up to two of
+  video and one of audio at a frame or more, listed `EXT-X-GAP` (ADR-0008's correction of
+  2026-10-19 and its input-contract addendum of 2026-10-28).
 - A segment request past a programme's end, on its programme path after To, is held and answers
   404 at To + 3·d (6 s at `d` = 2 s), once `manifest.mpd` is static: dash.js meeting that 404 sooner
   can never end the stream (#1899). A drain answers every held request at once. At `d` ≥ 10 s a
@@ -245,7 +249,9 @@ is chosen by what the connection presents; `examples/contribution-doors.cue` sho
 refused route is logged by its declared parts only, since encoders carry credentials in routes.
 
 **SRT** runs as listener or caller. A disconnect is a fact, so an outage opens filler in tens of
-milliseconds (section 6.1).
+milliseconds (section 6.1). The SRT loss count (`edge="ingest-demux"`) starts at a connection's first
+delivered packet: loss before it is not counted until gosrt exposes the initial sequence number
+(#1359, #1745; runbook [A10](runbook.md#a10-sustained-ingest-loss)).
 
 | Field | Default | What it decides |
 |---|---|---|
@@ -295,7 +301,10 @@ timeline. Its one credential is door-wide, so the door is single-tenant: run a n
 **HLS pull** (`transport: "hls-pull"`, ADR-0015) reads an origin's master playlist and fetches the
 CMAF segments behind it. The channel waits as `rejected`, `awaiting_first_read`, until the first
 read selects its tracks (and, on `hls-program-date-time`, takes the source's segment duration); an
-edit of `window`, `anchorSource`, `segmentDuration` or the pulled input reads again. Each playlist is
+edit of `window`, `anchorSource`, `segmentDuration` or the pulled input reads again. While the read
+fails, `/api/streams`' `reason`, which the console's card and header show, is
+`awaiting_first_read: ` and the last failure's sentence, cut at 64 characters, which can cut off a
+failed fetch's URL: the node's WARN log has the whole sentence. Each playlist is
 joined at its newest segment, and a segment never served costs only its position.
 
 | Field or rule | Default | What it decides |
@@ -333,12 +342,12 @@ addendum of 2026-10-28.
 - **Jitter: half a frame.** Keyframe jitter up to half a frame is absorbed; beyond it is a step, and
   an offset that persists opens an Interval on its keyframe.
 - **Renditions:** on `arrival-time` the reference video (the first declared video track, inputs in
-  name order) sets the map, and every other rendition must keep its keyframes no more than half a
-  frame early and less than one frame late against it. One that starts with its units arriving
-  less than two segments behind or ahead of the instants they map to is placed on the map from its
-  first unit; further off, it is refused as one outside the band is, and a strict start fails on it
-  (#1459, #1794). On the encoder-timed anchors
-  renditions agree as closely as their encoders' clocks.
+  name order; no setting chooses another) sets the map, and every other rendition must keep its
+  keyframes no more than half a frame early and less than one frame late against it. One that
+  starts with its units arriving less than two segments behind or ahead of the instants they map
+  to is placed on the map from its first unit; further off, it is refused as one outside the band
+  is, and a strict start fails on it (#1459, #1794). On the encoder-timed anchors renditions agree
+  as closely as their encoders' clocks.
 - **Video and audio share one timestamp alignment** (ADR-0012). Audio stepped apart from its video is
   outside the contract.
 
@@ -706,7 +715,7 @@ delivered for one `lossTimeout`.
 
 | Port | Purpose | Endpoints |
 |---|---|---|
-| `:8080` (control) | operators only; `/healthz` and `/readyz`'s status to anyone (the `/readyz` reason needs the token) | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/channels/{id}/events?from=&to=&exclude=&limit=` (one channel's timeline events in `[from, to)`, RFC 3339, and what was in force at `from`; by default the channel's `window` ending now; a span over 12 h is a 400; the span bounds the time, not the count: a channel concealing every position of a track writes one `concealed` event per position; `exclude` leaves out the event kinds it names, comma-separated or repeated (`configuration`, `interval`, `filler`, `programme`, `state`, `missing`, `concealed`, `pdt`; another name is a 400), and `limit`, given once, keeps the newest that many and adds `"truncated": true` when it left older ones out; with neither, every event of the span; the console's timeline asks with `exclude=concealed`, its recent-events list with `limit=40`), `/api/channels/{id}/series?name=&name=…&from=&to=` (the console's trends, any of 28 series in five groups: `freshness`, `produced`, `missed`, `filled`, `refused`, `missing`; `bitrate`, `datagrams`, `jitter`, `reordered`, `srtlatency`, `pullfailures`, `pullhedges`, `active`; `reanchors`, `avdrift`, `unanchorable`, `implausible`, `clockskew`; `dropped`, `queue`; `resident`, `evictions`, `spillpacks`, `spillrefused`, `spillreadfailures`, `spillbytes`, `timeshift`; queried from `prometheus.url` across every node it scrapes that runs the channel, each line the highest node's; by default the hour ending now, at 240 points and no finer than the scrape interval; another name, or a span over 24 h, is a 400; a Prometheus that is unreachable, slower than 5 s or holding fewer than two samples of the channel in the last 5 m is a 200 whose `error` says why, with no series and no `step`, never a 5xx, so an open console raises no [A21](runbook.md#a21-control-listener-errors)), `/api/channels/{id}/schedule?from=&to=` (every entry of the channel's planned schedule that overlaps `[from, to)`, as the feed plans them, of two with the same start the first in the file, one that overlaps another listed beside it, each whole, with its title, from and to; by default the 12 h from now; a span over 12 h is a 400; a schedule file not read yet answers no entries), `/api/channels/{id}/catchup` (each programme `/channels/{id}/programmes` lists as recorded or airing, with the timeline's counts over its span, the airing one's to now: `filler_seconds`, `segments_missing`, `segments_concealed` and `reanchors`; the console's health column), `/api/node/series?name=&name=…&from=&to=` (the overview's node trends, any of `units`, `delivery`, `deliveryp95`, `deliveryp95all`, `holds`, `control`, `controlp95`, `refusals`, `previews`, `previewfailures`, `previewp95`, `tlsexpiry`, `tlsrenewals`, `slew`, `cpu`, `rss` and `goroutines`, from `prometheus.url` with one line per scraped instance, since the node cannot tell which target is itself; otherwise on the channel series route's terms), `/api/config`, `POST /api/config/validate`, `PUT /api/config`, `PUT\|DELETE /api/config/channels/{id}`, `PUT\|DELETE /api/config/templates/{id}`, `GET /api/config/channels/{id}` and `/templates/{id}` (one member's own CUE text and the `ETag` to save it against), `GET /api/config/channels/{id}/evaluated` and `/templates/{id}/evaluated` (each field of the member declared as an expression, the value the node runs for it, and the text declared, under the member read's `ETag`), `/` (the operator console) and `/app/*` (its modules), `/origin/*` (GET and HEAD: the delivery origin's routes, for the console's player; counted in the delivery metrics like any viewer, and also in `fluxpackr_control_requests_total`, so an origin 5xx served there counts toward [A20](runbook.md#a20-delivery-server-errors) and also fires [A21](runbook.md#a21-control-listener-errors)), `/preview.jpg` |
+| `:8080` (control) | operators only; `/healthz` and `/readyz`'s status to anyone (the `/readyz` reason needs the token) | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/channels/{id}/events?from=&to=&exclude=&limit=` (one channel's timeline events in `[from, to)`, RFC 3339, and what was in force at `from`; by default the channel's `window` ending now; a span over 12 h is a 400; the span bounds the time, not the count: a channel concealing every position of a track writes one `concealed` event per position; `exclude` leaves out the event kinds it names, comma-separated or repeated (`configuration`, `interval`, `filler`, `programme`, `state`, `missing`, `concealed`, `pdt`; another name is a 400), and `limit`, given once, keeps the newest that many and adds `"truncated": true` when it left older ones out; with neither, every event of the span; the console's timeline asks with `exclude=concealed`, its recent-events list with `limit=40`), `/api/channels/{id}/series?name=&name=…&from=&to=` (the console's trends, any of 28 series in five groups: `freshness`, `produced`, `missed`, `filled`, `refused`, `missing`; `bitrate`, `datagrams`, `jitter`, `reordered`, `srtlatency`, `pullfailures`, `pullhedges`, `active`; `reanchors`, `avdrift`, `unanchorable`, `implausible`, `clockskew`; `dropped`, `queue`; `resident`, `evictions`, `spillpacks`, `spillrefused`, `spillreadfailures`, `spillbytes`, `timeshift`; queried from `prometheus.url` across every node it scrapes that runs the channel, each line the highest node's; by default the hour ending now, at 240 points and no finer than the scrape interval; another name, or a span over 24 h, is a 400; with no `prometheus.url` it is a 404; a Prometheus that is unreachable, slower than 5 s or holding fewer than two samples of the channel in the last 5 m is a 200 whose `error` says why, with no series and no `step`, never a 5xx, so an open console raises no [A21](runbook.md#a21-control-listener-errors)), `/api/channels/{id}/schedule?from=&to=` (every entry of the channel's planned schedule that overlaps `[from, to)`, as the feed plans them, of two with the same start the first in the file, one that overlaps another listed beside it, each whole, with its title, from and to; by default the 12 h from now; a span over 12 h is a 400; a schedule file not read yet answers no entries), `/api/channels/{id}/catchup` (each programme `/channels/{id}/programmes` lists as recorded or airing, with the timeline's counts over its span, the airing one's to now: `filler_seconds`, `segments_missing`, `segments_concealed` and `reanchors`; the console's health column), `/api/node/series?name=&name=…&from=&to=` (the overview's node trends, any of `units`, `delivery`, `deliveryp95`, `deliveryp95all`, `holds`, `control`, `controlp95`, `refusals`, `previews`, `previewfailures`, `previewp95`, `tlsexpiry`, `tlsrenewals`, `slew`, `cpu`, `rss` and `goroutines`, from `prometheus.url` with one line per scraped instance, since the node cannot tell which target is itself; otherwise on the channel series route's terms), `/api/config`, `POST /api/config/validate`, `PUT /api/config`, `PUT\|DELETE /api/config/channels/{id}`, `PUT\|DELETE /api/config/templates/{id}`, `GET /api/config/channels/{id}` and `/templates/{id}` (one member's own CUE text and the `ETag` to save it against), `GET /api/config/channels/{id}/evaluated` and `/templates/{id}/evaluated` (each field of the member declared as an expression, the value the node runs for it, and the text declared, under the member read's `ETag`), `/` (the operator console) and `/app/*` (its modules), `/origin/*` (GET and HEAD: the delivery origin's routes, for the console's player; counted in the delivery metrics like any viewer, and also in `fluxpackr_control_requests_total`, so an origin 5xx served there counts toward [A20](runbook.md#a20-delivery-server-errors) and also fires [A21](runbook.md#a21-control-listener-errors)), `/preview.jpg` |
 | `:8081` (public) | players/CDN only | `/channels/{ch}/hls/index.m3u8`, `/channels/{ch}/hls/{track}.m3u8`, `/channels/{ch}/dash/manifest.mpd`, `/channels/{ch}/dash/timeline.mpd`, `/channels/{ch}/{configID}/{track}/init-{v}.mp4`, `…/{number}.m4s`, `…/time/{time}.m4s`, `…/{number}.jpg`, `/channels/{ch}/programmes`, `/channels/{ch}/programmes/{from}/…` (one programme's documents) |
 
 - **Gzip is negotiated for the four documents only** (`Vary: Accept-Encoding`); segments are never
@@ -764,7 +773,7 @@ are the exception. Their counters exist only after the first missed deadline or 
 each is drawn as a flat zero line. The segdir sparkline is one line, every track's bytes summed.
 A Prometheus that is unreachable, slow or too young to chart the channel is named where the chart
 would be, with the reason, and raises no alert; without `prometheus.url` the console says it draws
-no trends.
+no trends, because the node keeps no history of its own: a trend is a query to Prometheus.
 
 **The console plays a channel's past programmes back as catch-up.** The Programme and service
 section's table holds every programme `GET /channels/{id}/programmes` lists over the channel's
@@ -799,9 +808,24 @@ carries the shape of each input's timestamps: runbook
 `GET /channels/{ch}/programmes` lists the channel's Programmes overlapping its window and the
 schedule's next; `/channels/{ch}/programmes/{from}/…` serves the channel's routes over one
 Programme, from its start (`from` as the list spells it; `?nowMS` pins the instant, as for live).
-Six behaviours differ from
+Eight behaviours differ from
 what a player, a CDN or a script expects, each a decision and not an accident:
 
+- **A programme's last position is cut at To, and nothing past To is served.** On a programme path a
+  GET of a track's last position is cut at To: always on audio, whose last frame can run over To,
+  and on video and I-frame tracks when To is off the segment grid, where the position holding To is
+  the last. It waits for the position to complete and is answered whole, with a `Content-Length` and
+  `public, max-age=3600`, so its bytes and length can differ from the stored object's. The live
+  route, and a programme that runs on past it, serve the same position as stored. A HEAD of it is
+  not cut and answers at once with no length, as a stored segment's HEAD does (one regenerated from
+  a past filler span states its whole length). A position at or past the end is 404 `no such segment
+  in this programme` on GET and HEAD, and a thumbnail sheet starting at or past To is 404 `no such
+  sheet in this programme`; the sheet holding To is served whole. The path alone decides this,
+  whatever the clock, once the Programme's row exists and has started. The start is not cut: a
+  `From` off the grid starts the documents at the position holding it, up to d before `From`, and
+  the durations count from that position's start. The prefix is a second URL for the same media
+  where one position's bytes can differ: a CDN rule keyed on the whole path keeps the two apart
+  ([ADR-0016](adr/0016-programme-last-position-trim.md); #1532, #1577, #1626).
 - **A closed programme's HLS playlist is `EVENT` + `ENDLIST`, never `VOD`.** RFC 8216 §6.2.1 lets a
   server add `ENDLIST` between reloads and never retype the playlist, so a player already playing
   the airing programme's playlist is never handed a retyped one. Expect `EVENT` from a playlist that

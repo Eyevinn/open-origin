@@ -5,6 +5,7 @@ package live
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -89,10 +90,41 @@ func (h *Harness) startLadderSenders(legs ...ladderLeg) {
 	h.t.Helper()
 	processes := make([]*Process, len(legs))
 	for i, leg := range legs {
-		args := []string{"-hide_banner", "-loglevel", "error", "-re",
-			"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25"}
+		processes[i] = h.startLadderProcess(leg)
+	}
+	for i, process := range processes {
+		h.waitForLadderProcess(process, legs[i].input)
+	}
+}
+
+// startLadderEncoder starts the legs from one ffmpeg, one output each, then
+// waits for it to encode. Each output has its own encoder, size, offset and
+// jitter, as startLadderSenders' legs do, and the outputs are written frame by
+// frame together, so the exec race between two processes started one after the
+// other (ladderOffset) is not between the legs' arrivals (#1454).
+func (h *Harness) startLadderEncoder(legs ...ladderLeg) {
+	h.t.Helper()
+	var inputs []string
+	for _, leg := range legs {
+		inputs = append(inputs, leg.input)
+	}
+	h.waitForLadderProcess(h.startLadderProcess(legs...), strings.Join(inputs, "+"))
+}
+
+// startLadderProcess starts one ffmpeg writing one output per leg, to each
+// leg's port. The first it starts is h.feed, unless the harness has one.
+func (h *Harness) startLadderProcess(legs ...ladderLeg) *Process {
+	h.t.Helper()
+	args := []string{"-hide_banner", "-loglevel", "error", "-re",
+		"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25"}
+	if slices.ContainsFunc(legs, func(leg ladderLeg) bool { return leg.audio }) {
+		args = append(args, "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000")
+	}
+	var inputs []string
+	for _, leg := range legs {
+		args = append(args, "-map", "0:v")
 		if leg.audio {
-			args = append(args, "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000", "-map", "0:v", "-map", "1:a")
+			args = append(args, "-map", "1:a")
 		}
 		args = append(args, "-s:v", leg.size)
 		args = append(args, h.videoEncoder()...)
@@ -112,24 +144,28 @@ func (h *Harness) startLadderSenders(legs ...ladderLeg) {
 		if leg.offset != 0 {
 			args = append(args, "-output_ts_offset", strconv.FormatFloat(leg.offset.Seconds(), 'f', -1, 64))
 		}
-		args = append(args, "-avoid_negative_ts", "disabled", "-f", "mpegts", fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", h.ladderLegPort(leg.input)),
-			"-progress", "pipe:1", "-nostats")
-		process := startProcess(h.t, "ffmpeg ladder "+leg.input, "ffmpeg", args...)
-		if i == 0 && h.feed == nil {
-			h.feed = process
-		} else {
-			h.t.Cleanup(func() { stopProcess(process) })
-		}
-		processes[i] = process
+		args = append(args, "-avoid_negative_ts", "disabled", "-f", "mpegts", fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", h.ladderLegPort(leg.input)))
+		inputs = append(inputs, leg.input)
 		h.t.Logf("ladder leg %s: %s, offset %s, jitter ±%d ms, seed %d, step %s at video packet %d",
 			leg.input, leg.size, leg.offset, leg.jitter, leg.seed, leg.step, leg.stepAt)
 	}
-	for i, process := range processes {
-		h.WaitFor(15*time.Second, "ladder leg "+legs[i].input+" encoding", func() (bool, string, error) {
-			log := processText(process)
-			return strings.Contains(log, "frame="), log, nil
-		})
+	args = append(args, "-progress", "pipe:1", "-nostats")
+	process := startProcess(h.t, "ffmpeg ladder "+strings.Join(inputs, "+"), "ffmpeg", args...)
+	if h.feed == nil {
+		h.feed = process
+	} else {
+		h.t.Cleanup(func() { stopProcess(process) })
 	}
+	return process
+}
+
+// waitForLadderProcess waits for one ladder ffmpeg to encode.
+func (h *Harness) waitForLadderProcess(process *Process, legs string) {
+	h.t.Helper()
+	h.WaitFor(15*time.Second, "ladder leg "+legs+" encoding", func() (bool, string, error) {
+		log := processText(process)
+		return strings.Contains(log, "frame="), log, nil
+	})
 }
 
 // videoPTS is every video PES PTS this tap has read, in arrival order.

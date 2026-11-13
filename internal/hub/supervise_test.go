@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -62,7 +63,7 @@ func TestAPanicRestartsTheChannelOnADeterministicBackoff(t *testing.T) {
 		t.Errorf("restarts = %d, want %d", got, want)
 	}
 
-	stop, release := context.WithTimeout(t.Context(), 5*time.Second)
+	stop, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	if err := channels.Stop(stop); err != nil {
 		t.Fatalf("Stop: %v", err)
@@ -166,7 +167,7 @@ channels: "ch-a": heartbeatInterval: "1h"
 	channels.Start(ctx)
 	recorder.await(t, 3)
 
-	stop, release := context.WithTimeout(t.Context(), 5*time.Second)
+	stop, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	if err := channels.Stop(stop); err != nil {
 		t.Fatalf("Stop while backing off: %v", err)
@@ -356,7 +357,7 @@ func (p *panickyStages) build(o StageOptions) (Source, Sink) {
 func stopHub(t *testing.T, channels *Hub) {
 	t.Helper()
 
-	stop, release := context.WithTimeout(context.Background(), 5*time.Second)
+	stop, release := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 	defer release()
 	if err := channels.Stop(stop); err != nil {
 		t.Fatalf("Stop: %v", err)

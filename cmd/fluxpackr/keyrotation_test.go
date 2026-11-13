@@ -19,6 +19,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/demux"
 	"github.com/Eyevinn/fluxpackr/internal/ingest"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -153,7 +154,7 @@ func startSRTListener(t *testing.T, channel string) {
 // it never does.
 func admitSRT(t *testing.T, door *ingest.SRTDoor, channel, key string) srt.Conn {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); ; time.Sleep(20 * time.Millisecond) {
 		conn, err := dialSRT(door, channel, key)
 		if err == nil {
 			t.Cleanup(func() { _ = conn.Close() })
@@ -395,7 +396,7 @@ func publishH264(t *testing.T, target string) func([]byte) error {
 	}
 	var client *gortmplib.Client
 	for attempt := 0; client == nil; attempt++ {
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 		client = &gortmplib.Client{URL: parsed, Publish: true}
 		err := client.Initialize(ctx)
 		cancel()

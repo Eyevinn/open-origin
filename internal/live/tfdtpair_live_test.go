@@ -255,6 +255,16 @@ func TestACMAFIngestPairWithIdenticalTfdtsSwitchesWithoutOpeningAnInterval(t *te
 			present, nondeterministic, body)
 	}
 
+	// An inherited timeline's arrivals are object arrivals, so its A/V drift
+	// would read the phase between the two tracks' POSTs: the node exports no
+	// such series there (#1672), and A17 cannot fire on this channel.
+	if drift, present, _, err := h.metric(`fluxpackr_av_drift_seconds{channel="ladder"}`); err != nil {
+		t.Errorf("reading the A/V drift series: %v", err)
+	} else if present {
+		t.Errorf("fluxpackr_av_drift_seconds{channel=\"ladder\"} = %v on a cmaf-ingest-tfdt channel, want "+
+			"absent: its arrivals are POSTs, not lip-sync (runbook A17)", drift)
+	}
+
 	// And the switch cost no numbering: a re-anchor that reused a position is
 	// refused per segment for the life of the channel, so this is the reading
 	// that says the zero above is a switch that worked rather than a switch

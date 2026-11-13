@@ -14,6 +14,7 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -124,7 +125,7 @@ func TestAClientThatGoesAwayDoesNotCutTheDrainShort(t *testing.T) {
 
 	select {
 	case <-stopping:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the transaction never began stopping the channel it removes")
 	}
 	disconnect()
@@ -145,7 +146,7 @@ func TestAClientThatGoesAwayDoesNotCutTheDrainShort(t *testing.T) {
 	var written *httptest.ResponseRecorder
 	select {
 	case written = <-answered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the transaction did not answer once the channel had drained")
 	}
 	if written.Code != http.StatusOK {

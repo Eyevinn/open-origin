@@ -15,6 +15,7 @@ import (
 	"github.com/bluenviron/gortmplib/pkg/message"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 )
 
@@ -152,7 +153,7 @@ func TestNoERTMPRefusalWritesAStringItDoesNotDeclare(t *testing.T) {
 		{name: "a publisher that stops sending", reason: RefusedIdle, want: "reaped a publisher",
 			act: func(t *testing.T, rig *ertmpRig) {
 				connect(rig.listener.Addr().String(), ingestCanary, "publish", key).send(t, rig.listener.Addr())
-				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				ctx, cancel := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 				defer cancel()
 				if open, err := rig.open(ctx); err == nil {
 					_ = produceUntilERTMPFails(t, open, 10*time.Second)

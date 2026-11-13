@@ -24,6 +24,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/preview"
 	"github.com/Eyevinn/fluxpackr/internal/schedule"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
 // maxConfigDocument bounds the dry-run body. A control endpoint that reads an
@@ -138,6 +139,11 @@ type Options struct {
 	// would refuse it, and nothing kept for a generation the node never runs:
 	// Load's own keeps what a transaction commits (#1635). Nil is config.Load.
 	DryRunLoad func(...config.Source) (*config.Config, error)
+
+	// FirstReadFailure is the last failure of the first read a channel held out
+	// as awaiting_first_read waits for, or "" while none is held: /api/streams'
+	// reason carries it after the token (#1639). Nil is none held.
+	FirstReadFailure func(api.ChannelID) string
 
 	// WindowFit says whether a generation's windows fit the tier this node
 	// started with: one finding per window that has to fit in RAM, or one for
@@ -305,6 +311,8 @@ func NewControlHandler(o Options) *ControlPlane {
 		auth:         o.Auth,
 		transactions: newTransactions(o),
 		dryRunLoad:   o.DryRunLoad,
+
+		firstReadFailure: o.FirstReadFailure,
 	}
 	if h.dryRunLoad == nil {
 		h.dryRunLoad = config.Load
@@ -437,6 +445,9 @@ type controlHandler struct {
 
 	// dryRunLoad is Options.DryRunLoad, config.Load when nil.
 	dryRunLoad func(...config.Source) (*config.Config, error)
+
+	// firstReadFailure is Options.FirstReadFailure.
+	firstReadFailure func(api.ChannelID) string
 
 	// clock is read once per response — in snapshot(); for a request that
 	// names no to, in eventsSpan (events.go) and seriesSpan (series.go); for

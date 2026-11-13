@@ -11,6 +11,7 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -91,7 +92,7 @@ func TestAFailedChannelReAdmittedInsideTheWindowIsNotReleased(t *testing.T) {
 	}
 	select {
 	case <-resumed:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the re-admitted ch-a never opened its write session")
 	}
 	held := spill.quotaTotal()
@@ -212,7 +213,7 @@ func failingChannelOver(t *testing.T, resumed chan struct{}) (*Memory, *Spill, s
 	channels.Start(t.Context())
 	select {
 	case <-failed:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("ch-a never failed")
 	}
 	select {
@@ -245,7 +246,7 @@ func holdsNamespace(memory *Memory, channel api.ChannelID) bool {
 
 func stopTerminalHub(t *testing.T, channels *hub.Hub) {
 	t.Helper()
-	stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	stop, cancel := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 	defer cancel()
 	if err := channels.Stop(stop); err != nil {
 		t.Errorf("Stop: %v", err)

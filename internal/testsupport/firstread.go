@@ -14,8 +14,8 @@ type Observer interface {
 }
 
 // AwaitFirstRead waits until the schedule current returns reports a read as of
-// clock's instant, and returns that schedule; it fails t, naming what, after 10s
-// of wall time. current is asked again on every look, so a caller waiting on
+// clock's instant, and returns that schedule; it fails t, naming what, once
+// WaitCap has passed. current is asked again on every look, so a caller waiting on
 // whatever a table holds sees a schedule the table swapped in meanwhile.
 //
 // It spins on the wall clock, which a scripted cadence otherwise never does
@@ -25,13 +25,13 @@ type Observer interface {
 // advanced the clock settles its ticks first and then waits here.
 func AwaitFirstRead[S Observer](t testing.TB, clock interface{ Now() time.Time }, what string, current func() S) S {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(WaitCap(t)); ; time.Sleep(time.Millisecond) {
 		schedule := current()
 		if _, read := schedule.Observed(clock.Now()); read {
 			return schedule
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s had not been read in 10s", what)
+			t.Fatalf("%s had not been read before the test's deadline", what)
 		}
 	}
 }

@@ -455,7 +455,7 @@ func probeArgument(t *testing.T, method string, typ reflect.Type, flag bool) ref
 // stage — it is refused before the permit, so nothing is decoded and no budget
 // is spent — and which reason lands is immaterial here, because the label set is
 // closed and the family name is what these tests resolve.
-func previewWithOneFailure(t *testing.T, clock timing.Clock) *preview.Decoder {
+func previewWithOneFailure(t *testing.T, clock timing.Scheduler) *preview.Decoder {
 	t.Helper()
 
 	cells := preview.NewCells()

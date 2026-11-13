@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -46,6 +47,10 @@ func requireDocker(t *testing.T) {
 	if err := exec.Command("docker", "info").Run(); err != nil {
 		t.Skip("the Docker daemon is not answering; start Docker Desktop")
 	}
+	info, _ := exec.Command("docker", "info", "--format", "{{.OperatingSystem}}").Output()
+	if reason := consoleDockerSkip(runtime.GOOS, string(info)); reason != "" {
+		t.Skip(reason)
+	}
 	if err := exec.Command("docker", "image", "inspect", consolePrometheusImage).Run(); err != nil {
 		t.Skip("the pinned Prometheus image is not pulled; run: docker pull " + consolePrometheusImage)
 	}
@@ -56,9 +61,9 @@ func requireDocker(t *testing.T) {
 // names, and removes the container at cleanup. It returns the container's name.
 //
 // Docker Desktop's host.docker.internal reaches the Mac's loopback, which every
-// template binds the control plane to (measured on #1513). On any other Docker
-// the container shares the host's network instead and listens on the loopback
-// port itself.
+// template binds the control plane to (measured on #1513). On any other Docker,
+// which requireDocker admits only off macOS (#1549), the container shares the
+// host's network instead and listens on the loopback port itself.
 func startPrometheus(t *testing.T, h *Harness) string {
 	t.Helper()
 	name := fmt.Sprintf("fluxpackr-live-prometheus-%d-%d", os.Getpid(), h.ports.Prometheus)

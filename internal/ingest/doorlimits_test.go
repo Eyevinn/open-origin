@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/datarhei/gosrt"
 )
@@ -482,7 +483,7 @@ func ertmpLimitedDoor(t *testing.T, limits Limits) (net.Addr, *recordingDoor) {
 func dialAndWaitForRefusal(t *testing.T, addr net.Addr, counted *recordingDoor, reason string) error {
 	t.Helper()
 
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for time.Now().Before(deadline) {
 		conn, err := net.Dial("tcp", addr.String())
 		if err == nil {

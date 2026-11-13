@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -130,7 +131,7 @@ func TestABranchClosesBothChannelsWhenItStopsForAnyReason(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("ranging the closed source's channels did not terminate")
 	}
 }
@@ -230,7 +231,7 @@ func TestEveryUnitIsStampedFromTheInjectedClockOnBothSeamShapes(t *testing.T) {
 			select {
 			case unit := <-out:
 				got = append(got, unit)
-			case <-time.After(10 * time.Second):
+			case <-time.After(testsupport.WaitCap(t)):
 				t.Fatalf("the producer delivered %d of %d units", len(got), len(producer.units))
 			}
 		}

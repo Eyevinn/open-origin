@@ -21,6 +21,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/preview"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -134,6 +135,34 @@ func TestAReloadThatDoesNotLoadAdoptsNothing(t *testing.T) {
 	}
 }
 
+// TestAFirstReadReappliesTheHeldChainNotTheFile is the user's B7 on #1248 at
+// supervision.reapplyHeld, what a resolved first read calls under the control
+// plane's lock (serve's reads.start): it applies the chain the running
+// generation was loaded from, so an edit of the file nobody has applied does not
+// land with it. firstread_test.go's
+// TestAReadIsReappliedFromTheChainTheNodeRunsNotFromTheDisk proves the held
+// chain keeps the bytes it was loaded from; this proves the re-apply loads it.
+func TestAFirstReadReappliesTheHeldChainNotTheFile(t *testing.T) {
+	node := newReapplyNode(t, reapplyRig{})
+	node.supervision.firstReads = newFirstReads()
+	node.control.Reload(node.supervision.reload) // a generation whose chain firstReads holds
+
+	unapplied := reapplyDocument + "\nchannels: unapplied: frameRate: \"25\"\n"
+	if err := os.WriteFile(node.path, []byte(unapplied), 0o600); err != nil {
+		t.Fatalf("editing the document behind the node's back: %v", err)
+	}
+	before := node.configs.Generation()
+	node.control.Reload(node.supervision.reapplyHeld)
+
+	cfg, generation := node.configs.Current()
+	if generation == before {
+		t.Fatalf("the re-apply applied no generation, so this proves nothing:\n%s", node.log)
+	}
+	if _, read := cfg.Channels["unapplied"]; read {
+		t.Error("the re-apply loaded the file's unapplied edit, not the chain the node runs")
+	}
+}
+
 // TestASIGHUPReloadIsSerialisedWithAControlTransaction is #451: a reload and a
 // transaction arriving together must leave the hub on the generation
 // /api/config reports.
@@ -183,7 +212,7 @@ channels: b: {heartbeatInterval: "1h", window: "60s"}
 	}()
 	select {
 	case <-paused:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		close(release)
 		t.Fatalf("the reload never reached its reconcile:\n%s", node.log)
 	}

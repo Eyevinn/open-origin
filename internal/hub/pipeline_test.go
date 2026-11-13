@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -305,7 +306,7 @@ func TestTheTapOutlivesASinkThatHasAlreadyReturned(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Run = %v, want nil", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("Run never returned: the tap is wedged sending to a sink that is gone")
 	}
 }

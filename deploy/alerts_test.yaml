@@ -1862,6 +1862,10 @@ tests:
                 A coarse instrument for a lipsync question. It says the two reference
                 tracks disagree about when they arrived, which is where a lipsync
                 fault would start; confirming one needs a player.
+                The series exists on arrival-time channels only: on an inherited
+                timeline (hls-pull, CMAF-Ingest tfdt) a unit's arrival is the instant
+                its whole object came in, fetched or POSTed, so it would read the
+                phase between the audio and video objects, not lipsync.
               runbook_url: "docs/runbook.md#a17-audio-video-drift"
 
   # 2. Exactly 100 ms.
@@ -2138,4 +2142,109 @@ tests:
           - labels: 'ALERTS{alertname="FluxpackrMediaDiscardedContinuously",alertstate="firing",instance="n1",job="fluxpackr",channel="ch2",edge="ertmp-ingest",severity="ticket"}'
             value: 1
           - labels: 'ALERTS{alertname="FluxpackrMediaDiscardedContinuously",alertstate="firing",instance="n1",job="fluxpackr",channel="ch4",edge="hls-pull",severity="ticket"}'
+            value: 1
+
+  # ----------------------------------------------------------------------- A29
+  # FluxpackrIngestResidualPastTwoMilliseconds, any share of residuals past
+  # le="0.002" over 10m, for: 10m, ticket (#1641). The histogram is per side,
+  # and the rule sums the sides. 25 fps is 375 residuals a scrape. A rate needs
+  # two samples, so a share that holds from the first one is true from 1m and
+  # fires at 11m.
+  #
+  # The shapes are the residual lane's two arms at 9e2f087e
+  # (internal/live/residual_live_test.go): clean, every residual in
+  # side="late"'s le="0.0005"; ±1 ms jitter, 1825 early (1235 within 1 ms, all
+  # within 2 ms) and 2725 late (2500 within 1 ms, all within 2 ms).
+
+  # 1. ch/v puts 10 of every 375 residuals past 2 ms, on the late side only:
+  #    silent at 10m, ticketing from 11m, one alert for the two sides, named
+  #    by the node it came from.
+  - name: "A29 1 a share of residuals past 2 ms for ten minutes tickets"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_ingest_pts_residual_seconds_count{instance="n1",job="fluxpackr",channel="ch",track="v",side="late"}'
+        values: '0+300x120'
+      - series: 'fluxpackr_ingest_pts_residual_seconds_bucket{instance="n1",job="fluxpackr",channel="ch",track="v",side="late",le="0.002"}'
+        values: '0+290x120'
+      - series: 'fluxpackr_ingest_pts_residual_seconds_count{instance="n1",job="fluxpackr",channel="ch",track="v",side="early"}'
+        values: '0+75x120'
+      - series: 'fluxpackr_ingest_pts_residual_seconds_bucket{instance="n1",job="fluxpackr",channel="ch",track="v",side="early",le="0.002"}'
+        values: '0+75x120'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: FluxpackrIngestResidualPastTwoMilliseconds, exp_alerts: []}
+      - eval_time: 11m
+        alertname: FluxpackrIngestResidualPastTwoMilliseconds
+        exp_alerts:
+          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, track: v, severity: ticket}
+            exp_annotations:
+              summary: "ch/v has frames more than 2 ms off their lattice slots"
+              description: >-
+                A frame's residual is its stamp against the anchoring keyframe's.
+                The millisecond-stamp line allows each stamp 1 ms off, so a feed
+                within it puts none past 2 ms. A share past it is stamps coarser
+                than that line, or a rate off the declared one over a long GOP:
+                still inside the contract's half-frame jitter clause, so the node
+                absorbs it and acts on none. Check the encoder's timestamping and
+                the channel's declared rate.
+              runbook_url: "docs/runbook.md#a29-pts-residual-past-2-ms"
+
+  # 2. The lane's ±1 ms jitter arm on "jitter" (150 early a scrape, 100 within
+  #    1 ms; 225 late, 205 within 1 ms; every one within 2 ms: 18.7 % past
+  #    1 ms), its clean arm on "clean", and a track with no new frames on
+  #    "idle", whose share is 0/0. None tickets: the line is 2 ms, not 1 ms.
+  - name: "A29 2 the jitter arm's shape, a clean feed and an idle track stay quiet"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_ingest_pts_residual_seconds_count{instance="n1",job="fluxpackr",channel="jitter",track="v",side="early"}'
+        values: '0+150x120'
+      - series: 'fluxpackr_ingest_pts_residual_seconds_bucket{instance="n1",job="fluxpackr",channel="jitter",track="v",side="early",le="0.001"}'
+        values: '0+100x120'
+      - series: 'fluxpackr_ingest_pts_residual_seconds_bucket{instance="n1",job="fluxpackr",channel="jitter",track="v",side="early",le="0.002"}'
+        values: '0+150x120'
+      - series: 'fluxpackr_ingest_pts_residual_seconds_count{instance="n1",job="fluxpackr",channel="jitter",track="v",side="late"}'
+        values: '0+225x120'
+      - series: 'fluxpackr_ingest_pts_residual_seconds_bucket{instance="n1",job="fluxpackr",channel="jitter",track="v",side="late",le="0.001"}'
+        values: '0+205x120'
+      - series: 'fluxpackr_ingest_pts_residual_seconds_bucket{instance="n1",job="fluxpackr",channel="jitter",track="v",side="late",le="0.002"}'
+        values: '0+225x120'
+      - series: 'fluxpackr_ingest_pts_residual_seconds_count{instance="n1",job="fluxpackr",channel="clean",track="v",side="early"}'
+        values: '0x120'
+      - series: 'fluxpackr_ingest_pts_residual_seconds_bucket{instance="n1",job="fluxpackr",channel="clean",track="v",side="early",le="0.002"}'
+        values: '0x120'
+      - series: 'fluxpackr_ingest_pts_residual_seconds_count{instance="n1",job="fluxpackr",channel="clean",track="v",side="late"}'
+        values: '0+375x120'
+      - series: 'fluxpackr_ingest_pts_residual_seconds_bucket{instance="n1",job="fluxpackr",channel="clean",track="v",side="late",le="0.002"}'
+        values: '0+375x120'
+      - series: 'fluxpackr_ingest_pts_residual_seconds_count{instance="n1",job="fluxpackr",channel="idle",track="v",side="late"}'
+        values: '4550x120'
+      - series: 'fluxpackr_ingest_pts_residual_seconds_bucket{instance="n1",job="fluxpackr",channel="idle",track="v",side="late",le="0.002"}'
+        values: '4550x120'
+    alert_rule_test:
+      - {eval_time: 11m, alertname: FluxpackrIngestResidualPastTwoMilliseconds, exp_alerts: []}
+      - {eval_time: 29m, alertname: FluxpackrIngestResidualPastTwoMilliseconds, exp_alerts: []}
+
+  # 3. One scrape at 5m15s carries 5 residuals past 2 ms on an otherwise clean
+  #    feed. The rule sees it (pending at 10m) and holds it for less than its
+  #    window, 6m to 14m, so it never reaches the for: and never tickets.
+  - name: "A29 3 one stray burst past 2 ms does not ticket"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_ingest_pts_residual_seconds_count{instance="n1",job="fluxpackr",channel="ch",track="v",side="late"}'
+        values: '0+375x120'
+      - series: 'fluxpackr_ingest_pts_residual_seconds_bucket{instance="n1",job="fluxpackr",channel="ch",track="v",side="late",le="0.002"}'
+        values: '0+375x20 7870+375x99'
+    alert_rule_test:
+      - {eval_time: 15m, alertname: FluxpackrIngestResidualPastTwoMilliseconds, exp_alerts: []}
+      - {eval_time: 29m, alertname: FluxpackrIngestResidualPastTwoMilliseconds, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 10m
+        expr: 'ALERTS{alertname="FluxpackrIngestResidualPastTwoMilliseconds"}'
+        exp_samples:
+          - labels: 'ALERTS{alertname="FluxpackrIngestResidualPastTwoMilliseconds",alertstate="pending",instance="n1",job="fluxpackr",channel="ch",track="v",severity="ticket"}'
             value: 1

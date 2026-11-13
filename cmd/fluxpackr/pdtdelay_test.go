@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 )
 
 // An hls-program-date-time channel's manifest.mpd is a SegmentTimeline document
@@ -81,13 +83,13 @@ channels: news: {
 		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
 		select {
 		case <-served:
-		case <-time.After(10 * time.Second):
-			t.Error("serve had not returned 10s after SIGTERM")
+		case <-time.After(testsupport.WaitCap(t)):
+			t.Error("serve never returned after SIGTERM")
 		}
 	})
 
 	var last string
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		response, err := http.Get("http://" + public + "/channels/news/dash/manifest.mpd")
 		if err != nil {
 			continue
@@ -99,5 +101,5 @@ channels: news: {
 			return
 		}
 	}
-	t.Errorf("no manifest.mpd of the channel carried suggestedPresentationDelay=\"PT6S\" (2·d + T) in 15s; last:\n%s\n%s", last, log)
+	t.Errorf("no manifest.mpd of the channel carried suggestedPresentationDelay=\"PT6S\" (2·d + T) by the test's deadline; last:\n%s\n%s", last, log)
 }

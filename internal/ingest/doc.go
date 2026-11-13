@@ -1,8 +1,8 @@
 // Package ingest owns the wire: every api.IngestSource implementation — TS over
-// UDP and multicast, RTP, SRT, Enhanced RTMP, DASH-IF CMAF-Ingest, later MoQ —
+// UDP and multicast, RTP, SRT, Enhanced RTMP, DASH-IF CMAF-Ingest, HLS pull, later MoQ —
 // together with the per-source jitter and reorder window, input redundancy and
 // failover between two sources for one program, and the hardening that treats
-// every byte as adversarial (ING-1..14).
+// every byte as adversarial (ING-1..15).
 //
 // Two contracts are this package's alone to keep:
 //
@@ -54,8 +54,8 @@
 // nothing and says so: the honest state of a node being set up rather than a
 // channel that looks alive and carries no media (see CompositeOptions.Inputs).
 //
-// Governed by: ING-1..14, MEDIA-1, MEDIA-2, MEDIA-3, NFR-3, NFR-4, NFR-6,
-// NFR-13, MON-11; ADR-0002, ADR-0012, ADR-0013.
+// Governed by: ING-1..15, MEDIA-1, MEDIA-2, MEDIA-3, NFR-3, NFR-4, NFR-6,
+// NFR-13, MON-11; ADR-0002, ADR-0012, ADR-0013, ADR-0015.
 //
 // Vocabulary (CONTEXT.md): arrival time is not media time — ArrivalTS is the
 // wall clock at which a unit reached this node and is what a "Timing anchor" is

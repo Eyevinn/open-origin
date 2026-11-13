@@ -11,6 +11,7 @@ import (
 	srt "github.com/datarhei/gosrt"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -108,7 +109,7 @@ func TestTheSRTDoorsIdleTimeoutIsThePeerIdleTimeoutItsConnectionsGet(t *testing.
 	var taken srtConnection
 	select {
 	case taken = <-arriving:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the connection never reached the registered input")
 	}
 	t.Cleanup(func() { _ = taken.conn.Close() })
@@ -160,7 +161,7 @@ func srtDeadlineSource(t *testing.T, header, read time.Duration) (<-chan api.Sou
 		}
 	}()
 
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for {
 		peer, err := rig.dial("ladder/hi", "")
 		if err == nil {

@@ -271,8 +271,9 @@ import "time"
 	// who wants to look at the failed leg before trusting it again wants. No
 	// endpoint or field moves a running channel back: a DELETE then PUT of the
 	// channel, an edit to any of its fields but the live ones (window, hlsWindow,
-	// presentationDelay, periodPolicy, schedule), or a node restart builds
-	// the group again on the active. "preferred" returns to the active as soon
+	// presentationDelay, periodPolicy, schedule; on an hls-pull channel a window
+	// edit is not live, it stops the channel until its first read applies), or a
+	// node restart builds the group again on the active. "preferred" returns to the active as soon
 	// as it has been healthy for the filler hysteresis window.
 	//
 	// Under either policy a standby that has never delivered is never switched
@@ -301,8 +302,9 @@ import "time"
 	// schedule is where the channel's planned Programmes come from (DEMUX-12):
 	// one source and no fallback chain. Absent, the node generates an hourly
 	// schedule, one Programme per UTC hour titled "<channel> HH:00", so every
-	// channel has one. It is a live field, as window is: editing, adding or
-	// removing it restarts nothing, and the running channel reads the new
+	// channel has one. It is a live field, as window is (on an hls-pull channel a
+	// window edit stops the channel for a new first read, a schedule edit does
+	// not): editing, adding or removing it restarts nothing, and the running channel reads the new
 	// source within one poll (decision, user, 2026-10-27, #1423).
 	schedule?: #Schedule
 

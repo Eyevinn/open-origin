@@ -484,6 +484,32 @@ func TestTimingAndFormatHealthAreExportedAtTheirOwningScopes(t *testing.T) {
 	}
 }
 
+// TestAStageBuildDropsTheLastAVDriftReading is #1672's restart: an
+// arrival-time channel reconfigured onto an inherited anchor gets a stage that
+// never reports A/V drift, so a reading kept across Open would be exported,
+// frozen at its last arrival-time value, until the process ends, and would
+// fire A17 on a channel whose runbook entry says it has no series.
+func TestAStageBuildDropsTheLastAVDriftReading(t *testing.T) {
+	const series = `fluxpackr_av_drift_seconds{channel="ch-a"}`
+	tracks, inputs := []api.TrackID{"v720", "a-main"}, []string{"primary"}
+	health := NewHealth(timing.NewScriptedClock(healthEpoch))
+
+	health.Open("ch-a", tracks, inputs, false).AVDrift(390 * time.Millisecond)
+	if exported := scrape(t, health); !strings.Contains(exported, series+" 0.39") {
+		t.Fatalf("the first stage's reading is not exported:\n%s", exported)
+	}
+
+	reopened := health.Open("ch-a", tracks, inputs, false)
+	if exported := scrape(t, health); strings.Contains(exported, series) {
+		t.Errorf("a stage build kept the replaced stage's A/V drift reading:\n%s", exported)
+	}
+	// The new stage's own reading is exported as before.
+	reopened.AVDrift(20 * time.Millisecond)
+	if exported := scrape(t, health); !strings.Contains(exported, series+" 0.02") {
+		t.Errorf("the new stage's reading is not exported:\n%s", exported)
+	}
+}
+
 // TestAnSRTCallersRejectedDialsAndNegotiatedLatencyAreExportedPerInput is
 // #272's two series at the collector: rejected dials counted per input and
 // reason, and the negotiated latency held per input.

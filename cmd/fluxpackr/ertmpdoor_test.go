@@ -20,6 +20,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/ingest"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/output"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -225,8 +226,10 @@ func TestTheRTMPDoorsHandshakeDeadlineIsTheDocumentsReadHeaderTimeout(t *testing
 // listeners.rtmp.idleTimeout is the door's patience with a publisher that has
 // stopped sending, from the document to the socket (#287). A copy that was
 // skipped leaves zero, no bound, which the live lanes see; a copy hard-coded to
-// the schema's five seconds passed every gate. So the document says one second
-// and a frozen publisher must be lost well before five.
+// the schema's five seconds passed every gate. So the document says one second,
+// and the door that reaps the frozen publisher says it did so at one second. The
+// door's deadline is a socket's, on the wall clock (#1433), so when is only a
+// lower bound, which load can only lengthen; what is the door's own word.
 func TestTheRTMPDoorReapsAFrozenPublisherAtTheDocumentsIdleTimeout(t *testing.T) {
 	const idle = time.Second
 	t.Setenv("FLUXPACKR_TEST_RTMP_KEY", "the-reaped-stream-key")
@@ -243,7 +246,10 @@ channels: %[1]s: inputs: hi: {
 	if err != nil {
 		t.Fatalf("loading the document: %v", err)
 	}
-	accept, err := ertmpDoorFor(t, cfg)
+	logged := make(logLines, 64)
+	clock := timing.NewScriptedClock(ertmpDoorEpoch)
+	accept, _, err := ertmpAccept(config.NewStore(cfg), clock, monitor.NewHealth(clock),
+		slog.New(slog.NewTextHandler(logged, nil)))
 	if err != nil {
 		t.Fatalf("building the rtmp engine: %v", err)
 	}
@@ -273,7 +279,7 @@ channels: %[1]s: inputs: hi: {
 	publishAndFreeze(t, listener.Addr().String()+"/"+channel+"#the-reaped-stream-key", frozen)
 	select {
 	case <-units:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("no media arrived from the publisher")
 	}
 	close(frozen)
@@ -283,24 +289,50 @@ channels: %[1]s: inputs: hi: {
 		}
 	}()
 
-	deadline := time.After(3 * idle)
-	for {
+	capped := time.After(testsupport.WaitCap(t))
+	for lost := false; !lost; {
 		select {
 		case event := <-events:
 			if event.Kind != api.SourceLost {
 				continue
 			}
+			lost = true
 			if waited := time.Since(began); waited < idle/2 {
 				t.Errorf("a publisher frozen under a %s idleTimeout was lost after %s", idle, waited)
 			}
 			if event.Err == nil || !strings.Contains(event.Err.Error(), "idle timeout") {
 				t.Errorf("the frozen publisher was lost with %v, want the door's idle timeout", event.Err)
 			}
-			return
-		case <-deadline:
-			t.Fatalf("a publisher frozen for %s is still connected; the document's idleTimeout is %s", 3*idle, idle)
+		case <-capped:
+			t.Fatalf("a frozen publisher was never lost; the document's idleTimeout is %s", idle)
 		}
 	}
+	for {
+		select {
+		case line := <-logged:
+			if !strings.Contains(line, "reaped a publisher") {
+				continue
+			}
+			if want := "idleTimeout=" + idle.String(); !strings.Contains(line, want) {
+				t.Errorf("the door reaped the frozen publisher saying %q, want %s from the document", line, want)
+			}
+			return
+		case <-capped:
+			t.Fatal("the door never said it reaped the frozen publisher")
+		}
+	}
+}
+
+// logLines is a log destination that sends each line it is written on, while
+// it has room.
+type logLines chan string
+
+func (l logLines) Write(p []byte) (int, error) {
+	select {
+	case l <- string(p):
+	default:
+	}
+	return len(p), nil
 }
 
 // publishAndFreeze publishes AVC to target until frozen is closed, then holds

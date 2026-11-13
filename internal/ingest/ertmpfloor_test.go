@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
+
 	"github.com/bluenviron/gortmplib"
 	"github.com/bluenviron/gortmplib/pkg/amf0"
 	"github.com/bluenviron/gortmplib/pkg/codecs"
@@ -200,7 +202,7 @@ func TestAPublisherDeclaresItsRoutingPairInTheURLAndNotInAnAppField(t *testing.T
 			t.Errorf("the accepted URL's path is %q, want %q — the app is every element but the "+
 				"last and the stream key is the last", got, want)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("no publish reached the server")
 	}
 }
@@ -229,7 +231,7 @@ func TestAPlayersDeclaredCodecListNamesTheFourRefusedOnes(t *testing.T) {
 		URL:     mustParseRTMP(t, listener, "/live", "secret-key"),
 		Publish: false,
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 	defer cancel()
 	// The connection is dropped by the handler above, so Initialize fails: the
 	// list is what this test is for, not the play.
@@ -251,7 +253,7 @@ func TestAPlayersDeclaredCodecListNamesTheFourRefusedOnes(t *testing.T) {
 				t.Errorf("the declared list %v does not name %q", list, want)
 			}
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("no connect reached the server")
 	}
 }
@@ -325,7 +327,7 @@ func TestTracksAreKnownOnlyAfterTheSequenceHeaders(t *testing.T) {
 		if len(encoded) == 0 {
 			t.Error("the re-encoded AudioSpecificConfig is empty")
 		}
-	case <-time.After(30 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the publisher's tracks were never read")
 	}
 }
@@ -464,7 +466,7 @@ func publishERTMPHEVC(t *testing.T, addr net.Addr, app, key string, feed ertmpHE
 		return err
 	}
 	client := &gortmplib.Client{URL: target, Publish: true}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 	defer cancel()
 	if err := client.Initialize(ctx); err != nil {
 		return err
@@ -562,7 +564,7 @@ func publishERTMPTLS(
 	if roots != nil {
 		client.TLSConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 	defer cancel()
 	if err := client.Initialize(ctx); err != nil {
 		return err

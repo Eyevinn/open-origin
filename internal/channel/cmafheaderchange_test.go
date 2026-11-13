@@ -22,6 +22,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/ingest"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/store"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -121,8 +122,8 @@ func TestAChangedCMAFIngestHeaderOnAContinuousTfdtOpensOneConfigurationAndFillsN
 		cancel()
 		select {
 		case <-drained:
-		case <-time.After(10 * time.Second):
-			t.Error("the sink did not return within ten seconds of its cancellation")
+		case <-time.After(testsupport.WaitCap(t)):
+			t.Error("the sink never returned after its cancellation")
 		}
 	})
 
@@ -135,9 +136,9 @@ func TestAChangedCMAFIngestHeaderOnAContinuousTfdtOpensOneConfigurationAndFillsN
 	}
 	// The branch binds on its own goroutine, so the first header is posted until
 	// the door routes it.
-	for deadline := time.Now().Add(5 * time.Second); post(cmafHeader(t, reconf720SPS)) != http.StatusOK; {
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); post(cmafHeader(t, reconf720SPS)) != http.StatusOK; {
 		if time.Now().After(deadline) {
-			t.Fatal("the door did not route the first CMAF header within five seconds")
+			t.Fatal("the door did not route the first CMAF header by the test's deadline")
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -162,9 +163,9 @@ func TestAChangedCMAFIngestHeaderOnAContinuousTfdtOpensOneConfigurationAndFillsN
 			t.Fatalf("the door answered media second %d %d", second, code)
 		}
 		posted += rate
-		for deadline := time.Now().Add(10 * time.Second); taken.Load() < posted; {
+		for deadline := time.Now().Add(testsupport.WaitCap(t)); taken.Load() < posted; {
 			if time.Now().After(deadline) {
-				t.Fatalf("the sink has taken %d of the %d units posted after ten seconds", taken.Load(), posted)
+				t.Fatalf("the sink has taken %d of the %d units posted at the test's deadline", taken.Load(), posted)
 			}
 			time.Sleep(time.Millisecond)
 		}

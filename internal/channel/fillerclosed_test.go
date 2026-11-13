@@ -168,8 +168,8 @@ func TestALossAfterAnOwedRowsBoundaryKeepsTheIngestsPositions(t *testing.T) {
 				lost := run.clock.Now().Add(arm.stalled)
 				run.said <- api.SourceEvent{Kind: api.SourceLost, At: lost, Detail: "test"}
 				run.clock.Advance(arm.stalled)
-				if !awaitPoll(run.clock, run.drained, tickBarrier) {
-					t.Fatalf("the sink did not finish the stale poll inside %s", tickBarrier)
+				if !awaitPoll(t, run.clock, run.drained) {
+					t.Fatal("the sink did not finish the stale poll before the test's deadline")
 				}
 			}
 			run.starve(3 * sinkSegment)

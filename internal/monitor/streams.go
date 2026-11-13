@@ -366,10 +366,25 @@ func (h *controlHandler) snapshot() streamsResponse {
 	}
 	for _, state := range states {
 		channel := renderChannel(state, contentOf(content, state.ID), cfg.Readiness)
+		channel.Reason = h.reason(state)
 		channel.Programme = renderProgramme(h.schedules, cfg, state.ID, at)
 		response.Channels = append(response.Channels, channel)
 	}
 	return response
+}
+
+// reason is the channel's reason token, and for a channel held out for its first
+// read while a failure of that read is held, the token and the failure's
+// sentence after it, through sanitise like the other free text here (#1639).
+// The hub's State.Reason stays the token: only this body carries the sentence.
+func (h *controlHandler) reason(state hub.State) string {
+	if state.Reason != hub.ReasonAwaitingFirstRead || h.firstReadFailure == nil {
+		return state.Reason
+	}
+	if failure := h.firstReadFailure(state.ID); failure != "" {
+		return state.Reason + ": " + sanitise(failure)
+	}
+	return state.Reason
 }
 
 func renderChannel(state hub.State, content ContentHealth, policy config.ReadinessConfig) channelState {

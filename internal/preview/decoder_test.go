@@ -14,6 +14,7 @@ import (
 	"github.com/Eyevinn/hi264/pkg/yuv"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -99,6 +100,34 @@ func reasons() []Reason {
 	return []Reason{ReasonBudget, ReasonPanic, ReasonDecode, ReasonUnsupported}
 }
 
+// overrun runs call, waits until it has armed one more deadline on the scripted
+// clock than were armed when it started, steps the clock by deadline, and returns
+// call's answer. The deadline is on the injected clock (#1433), so this is how a
+// test fires it: on an observed fact, never a sleep a loaded runner can outlast.
+func (h *harness) overrun(t *testing.T, deadline time.Duration, call func() error) error {
+	t.Helper()
+	armed := h.clock.Tickers() + 1
+	answered := make(chan error, 1)
+	go func() { answered <- call() }()
+
+	limit := time.Now().Add(testsupport.WaitCap(t))
+	for h.clock.Tickers() < armed {
+		if time.Now().After(limit) {
+			t.Fatal("the decode never armed its deadline on the decoder's clock")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	h.clock.Advance(deadline)
+
+	select {
+	case err := <-answered:
+		return err
+	case <-time.After(time.Until(limit)):
+		t.Fatalf("a decode was still waited on after its %s deadline had passed on the decoder's clock", deadline)
+		return nil
+	}
+}
+
 // put delivers an access unit the way the media path would.
 func (h *harness) put(channel api.ChannelID) {
 	h.cells.For(channel).Put(api.CodecAVC, [][]byte{{0x67}}, []byte{0, 0, 0, 1, 0x65}, h.clock.Now())
@@ -158,7 +187,7 @@ func TestAtMostOneDecodeRunsNodeWide(t *testing.T) {
 
 // --- Property 2: hard budgets ----------------------------------------------
 
-// TestADecodeThatOverrunsTheDeadlineIsAbandonedNotAwaited pins the wall-clock
+// TestADecodeThatOverrunsTheDeadlineIsAbandonedNotAwaited pins the deadline
 // half. The work here never returns, which is the shape of the input this budget
 // exists for: a decoder that spins is indistinguishable from a healthy quiet node
 // unless something stops waiting for it.
@@ -172,19 +201,12 @@ func TestADecodeThatOverrunsTheDeadlineIsAbandonedNotAwaited(t *testing.T) {
 	})
 	h.put("ch-a")
 
-	answered := make(chan error, 1)
-	go func() {
+	err := h.overrun(t, 200*time.Millisecond, func() error {
 		_, err := h.JPEG(t.Context(), "ch-a")
-		answered <- err
-	}()
-
-	select {
-	case err := <-answered:
-		if got := reasonOf(t, err); got != ReasonBudget {
-			t.Fatalf("a decode that never returned was reported as %q, want %q", got, ReasonBudget)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("a decode that never returns was waited on forever: the deadline is not on the goroutine boundary")
+		return err
+	})
+	if got := reasonOf(t, err); got != ReasonBudget {
+		t.Fatalf("a decode that never returned was reported as %q, want %q", got, ReasonBudget)
 	}
 }
 

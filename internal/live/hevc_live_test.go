@@ -5,6 +5,7 @@ package live
 import (
 	"bytes"
 	"fmt"
+	"net"
 	"regexp"
 	"slices"
 	"strings"
@@ -306,6 +307,56 @@ func lateReturns(h *Harness) int {
 	return count
 }
 
+// heldReturn is how late the held-return arm's last cycle delivers its feed:
+// past the drift tolerance (d/2, internal/channel's classificationPolicy) by
+// three seconds, 7.5 times under MaxLead (30 s) and 15 times under the
+// plausibility clamp (60 s).
+const heldReturn = 2 * hevcSegment
+
+// holdLeg puts a cut leg back as restoreLeg does, except that every datagram
+// reaches the node late by late after this relay read it (#1445). A tap cut
+// alone returns on time with its timeline stepped by the outage, so the node
+// re-anchors on nothing; held, the step arrives behind its Interval's offset,
+// which is the return the stage holds as late and re-anchors on.
+func holdLeg(t *testing.T, h *Harness, leg string, late time.Duration) {
+	t.Helper()
+	relay, input := h.legPorts(leg)
+	portHandover.RLock()
+	conn := h.reservation.takeUDP(relay)
+	portHandover.RUnlock()
+	if conn == nil {
+		t.Fatalf("the %s leg's relay port %d was not reclaimed by its cut, so there is no socket to hold", leg, relay)
+	}
+	// Kept as the leg's tap, so the harness closes it with the others before
+	// its teardown asks whether the relay port was let go.
+	tap := &udpPTSTap{conn: conn, done: make(chan struct{})}
+	h.taps[leg] = tap
+	type datagram struct {
+		due  time.Time
+		body []byte
+	}
+	queue := make(chan datagram, 1<<14)
+	go func() {
+		defer close(tap.done)
+		defer close(queue)
+		buf := make([]byte, 64<<10)
+		for {
+			n, _, err := conn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			queue <- datagram{time.Now().Add(late), bytes.Clone(buf[:n])}
+		}
+	}()
+	go func() {
+		target := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: input}
+		for held := range queue {
+			time.Sleep(time.Until(held.due))
+			_, _ = conn.WriteToUDP(held.body, target)
+		}
+	}()
+}
+
 // TestAnHEVCChannelFillsAndRecoversTwentyTimes is the epic's headline live
 // criterion, and every clause of it is asserted from outside the process.
 func TestAnHEVCChannelFillsAndRecoversTwentyTimes(t *testing.T) {
@@ -313,6 +364,10 @@ func TestAnHEVCChannelFillsAndRecoversTwentyTimes(t *testing.T) {
 	h := newHarnessWith(t, "filler", feedChoice{videoEncoder: encoderX265})
 	h.expectsFillerReturnDiscards(requiredAtEvents, "each of the twenty outages ends in a return into filled positions: 2227 to 3560 units in "+
 		"the run that first counted it")
+	h.expectsReanchors("ladder", 1, "held return", requiredAtEvents, "the held-return arm's last cycle comes back "+
+		"later than the drift tolerance, which re-anchors by design (#1445)")
+	h.expectsReanchorDiscards(boundedByEvents, "the held return re-anchors, and its units ahead of the returning IDR, "+
+		"which no Interval can place, are discarded: 34 v720 and 17 a-main units in the run that first counted it (#1445)")
 	waitForLive(t, h, "v720", "a-main")
 	waitForPublishedHLSPlaylists(t, h)
 	waitForCompletedSegments(t, h, "v720", "a-main")
@@ -363,8 +418,18 @@ func TestAnHEVCChannelFillsAndRecoversTwentyTimes(t *testing.T) {
 		gapPolls += observation.gaps
 		judgeGapsAcrossSpans(t, h, observation, openings, hevcSegment)
 
-		h.restoreLeg("hi")
-		h.restoreLeg("mid")
+		// The last cycle is the held-return arm (#1445): both legs come back
+		// heldReturn late, so the node holds one return as late and re-anchors
+		// on it, and the allowance below is exercised at a count of one. Last,
+		// because every later return would have to be held as late again to
+		// stay on the map it moves.
+		if cycle == hevcCycles {
+			holdLeg(t, h, "hi", heldReturn)
+			holdLeg(t, h, "mid", heldReturn)
+		} else {
+			h.restoreLeg("hi")
+			h.restoreLeg("mid")
+		}
 		waitForLive(t, h, tracks...)
 
 		// Per cycle rather than at the end, for the reason M2's soak states: a
@@ -419,25 +484,28 @@ func TestAnHEVCChannelFillsAndRecoversTwentyTimes(t *testing.T) {
 	// playlist-level assertion in this suite, and both were holes in served
 	// media.
 	//
-	// The re-anchor arm of that epic is deliberately **not** called here, and
-	// the reason is a property of the outage this lane produces rather than an
-	// omission. Cutting a tap under a running encoder returns PTS that continues
-	// the anchor already in force, so TIME-8 has nothing to re-anchor and no
-	// interval.closed row is written for it — the commoner of the two recoveries
-	// an operator sees, and the one M2's switchover scenario runs as its first
-	// arm for exactly that reason. assertBytesEitherSideOfEachReanchor fails a
-	// scenario with no boundaries in it, correctly: it is written for a lane that
-	// restarts an encoder, and calling it here would be asserting the presence of
-	// a discontinuity this lane exists to show does not happen.
+	// The re-anchor arm of that epic is not called here. Cutting a tap under a
+	// running encoder returns PTS that continues the anchor already in force, so
+	// on cycles 1 to 19 TIME-8 has nothing to re-anchor and no interval.closed
+	// row is written — the commoner of the two recoveries an operator sees, and
+	// the one M2's switchover scenario runs as its first arm for that reason.
+	// Cycle 20 is the held-return arm: its return comes back later than the
+	// drift tolerance and re-anchors by design, so every run now has exactly one
+	// boundary. Whether to call assertBytesEitherSideOfEachReanchor on it is left
+	// to a later change (#1445's review, N1).
 	//
 	// The one Interval a cut may open is declared (#1432): a return the node held
 	// as later than its drift tolerance whose IDR moves the map re-anchors by
 	// design (#253, ADR-0002), and the node says so in one line per such return.
 	// Each line allows one row, read from the node, never from a constant here;
-	// any other row is red.
+	// any other row is red. The held-return arm makes the count one at least.
 	assertHealthyPositionsAreWhole(t, h, records, hevcSegment, tracks...)
 	boundaries, late := recordsOfType(records, "interval.closed"), lateReturns(h)
 	t.Logf("%d interval.closed rows, %d returns the node held as late", len(boundaries), late)
+	if late == 0 {
+		t.Errorf("the held-return arm brought both legs back %s late and the node held no return as late: "+
+			"the allowance below was not exercised", heldReturn)
+	}
 	if len(boundaries) != late {
 		t.Errorf("twenty tap cuts under a running encoder produced %d interval.closed rows and the node "+
 			"held %d returns as late; a recovery that continues the encoder's own timeline has nothing "+

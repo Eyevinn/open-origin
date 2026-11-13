@@ -13,6 +13,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/slate"
 	"github.com/Eyevinn/fluxpackr/internal/store"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -201,7 +202,7 @@ func TestADocumentsHeartbeatIntervalIsTheSourcesCadence(t *testing.T) {
 		}
 	}()
 
-	deadline := time.After(2 * time.Second)
+	deadline := time.After(testsupport.WaitCap(t))
 	for {
 		select {
 		case event := <-sourceEvents:
@@ -209,7 +210,7 @@ func TestADocumentsHeartbeatIntervalIsTheSourcesCadence(t *testing.T) {
 				return
 			}
 		case <-deadline:
-			t.Fatal("no heartbeat inside 2s of a source whose document asks for one every 100ms")
+			t.Fatal("no heartbeat ever came from a source whose document asks for one every 100ms")
 		}
 	}
 }

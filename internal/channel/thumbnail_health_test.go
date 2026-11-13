@@ -16,6 +16,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/iframe"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/preview"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -73,7 +74,7 @@ func TestAThumbnailTrackIsNeitherFreshnessNorReadiness(t *testing.T) {
 	// Two sheets, so the run held a whole gap between them: what a -thumbs
 	// freshness reading would have gone stale across. They are written off the
 	// stage's own goroutine, so the wait is for the store to hold them.
-	for deadline := time.Now().Add(placeBarrier); len(run.segments.SegmentNumbers(thumbs)) < 2; {
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); len(run.segments.SegmentNumbers(thumbs)) < 2; {
 		if time.Now().After(deadline) {
 			t.Fatalf("eighty seconds of fill stored %s at %v, want two sheets",
 				thumbs.Track, run.segments.SegmentNumbers(thumbs))

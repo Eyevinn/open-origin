@@ -13,6 +13,7 @@ import (
 	"github.com/bluenviron/gortmplib/pkg/codecs"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -66,20 +67,13 @@ func TestAWedgedPublisherIsEndedByTheDoorsIdleDeadline(t *testing.T) {
 	drainERTMP(t, open, 10)
 
 	wedged.freeze()
-	began := time.Now()
-	err = produceUntilERTMPFails(t, open, 10*time.Second)
-	waited := time.Since(began)
-
+	// No wall-clock ceiling (#1433): this rig sets no handshake deadline, so the
+	// idle deadline is the only clock that can end the session, and errERTMPIdle
+	// says it was that one. The wait is capped by the test's own deadline.
+	err = produceUntilERTMPFails(t, open, testsupport.WaitCap(t))
 	if !errors.Is(err, errERTMPIdle) {
 		t.Fatalf("a frozen publisher ended the session with %v, want the door's idle timeout; "+
 			"an unnamed error means the loss says \"i/o timeout\" in the operator's log", err)
-	}
-	// A ceiling and not an equality: the deadline is re-armed per read, so the
-	// bound is measured from the last byte and not from the freeze. Two of them
-	// is generous on a loaded machine, and this rig sets no handshake deadline,
-	// so a build with no idle one has no other clock to have hit.
-	if waited > 4*ertmpIdleBound {
-		t.Errorf("the door took %s to end a publisher frozen with a %s idle timeout", waited, ertmpIdleBound)
 	}
 
 	waitForERTMPRefusal(t, rig, TransportERTMP+"/"+RefusedIdle)
@@ -124,7 +118,7 @@ func TestAReapedPublisherGivesItsDoorSlotBack(t *testing.T) {
 	drainERTMP(t, open, 10)
 
 	wedged.freeze()
-	if err := produceUntilERTMPFails(t, open, 10*time.Second); !errors.Is(err, errERTMPIdle) {
+	if err := produceUntilERTMPFails(t, open, testsupport.WaitCap(t)); !errors.Is(err, errERTMPIdle) {
 		t.Fatalf("the first publisher ended with %v, want the door's idle timeout", err)
 	}
 	// What the branch does with a lost session, and the only place the slot is
@@ -141,7 +135,7 @@ func TestAReapedPublisherGivesItsDoorSlotBack(t *testing.T) {
 	// refuses at admission and a route nothing is ever delivered to: without
 	// the deadline the branch waits for an arrival that cannot come, and a test
 	// that waited with it would hang instead of failing.
-	awaiting, stopAwaiting := context.WithTimeout(t.Context(), 20*time.Second)
+	awaiting, stopAwaiting := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer stopAwaiting()
 	second, err := rig.open(awaiting)
 	if err != nil {
@@ -264,7 +258,7 @@ func publishERTMPAndFreeze(t *testing.T, addr net.Addr, app, key string) *wedged
 		defer close(wedged.done)
 
 		client := &gortmplib.Client{URL: target, Publish: true}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 		defer cancel()
 		if err := client.Initialize(ctx); err != nil {
 			return

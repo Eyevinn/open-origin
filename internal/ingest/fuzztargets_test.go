@@ -21,7 +21,7 @@ import (
 // `Fuzz` prefix, or moved into a build-tagged file, and no gate anywhere says a
 // word. The lane would simply get smaller.
 //
-// So these two tests are the list, in the one form that cannot rot: the seven
+// So these two tests are the list, in the one form that cannot rot: the nine
 // targets this package owns by name, and a floor on how many the tree has. The
 // floor moves up when a target is added and is never lowered to make a change
 // fit — the rule auth_test.go's route count is under, and for the same reason.
@@ -35,7 +35,7 @@ import (
 
 // fuzzTargetFloor is how many native Go fuzz targets this repository has.
 //
-// Twenty at this tip: twelve over the transport-stream demux and the preview
+// Twenty at this tip: thirteen over the transport-stream demux and the preview
 // decoder, which predate this epic; six in this package, one per new parser plus
 // FuzzRTPDepacketize; and one over the mp4ff parameter-set wrap, which #158
 // found was where the allocations mp4ff v0.56.0 bounded are actually reached.
@@ -43,7 +43,8 @@ import (
 // tile is made from (#479). Twenty-four since #1090's three law targets, which
 // search a property over generated inputs rather than a parser over bytes, and
 // twenty-five since its fourth, law 1's, which landed with the fix it exposed
-// (#1239). Twenty-seven since FuzzHLSPullPlace, over hls-pull's PDT placement (#1335).
+// (#1239). Twenty-six since FuzzHLSPlaylist, over hls-pull's playlist parser (#1248), and
+// twenty-seven since FuzzHLSPullPlace, over hls-pull's PDT placement (#1335).
 const fuzzTargetFloor = 27
 
 // ingestFuzzTargets is every fuzz target in this package, named.
@@ -100,7 +101,7 @@ func TestEveryNewParserIsAFuzzTargetAndTheFloorNeverDrops(t *testing.T) {
 		}
 	}
 
-	// The converse: an eighth target in this package is a target this list does
+	// The converse: a tenth target in this package is a target this list does
 	// not name, which is how the list stays the list rather than a sample.
 	for name, where := range found {
 		if where != filepath.Join("internal", "ingest") {

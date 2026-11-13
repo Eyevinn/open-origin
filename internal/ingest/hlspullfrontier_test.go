@@ -18,9 +18,12 @@ import (
 // lasts 1 s records the track's edge as P + 1 s (ADR-0015, "Each load records
 // the track's newest listed edge"), so the channel's lag read at the load is the
 // load's instant less P + 1 s. The edge at P alone would run the channel one
-// segment further behind, inside the cap, where no other test sees it.
+// segment further behind, inside the cap, where no other test sees it. The load's
+// instant is the channel's clock, a scripted one here, so the lag is exact
+// (#1826).
 func TestAFollowersListedEdgeIsTheNewestPDTPlusItsEXTINF(t *testing.T) {
-	pdt := time.Now().Add(-3 * time.Second).Truncate(time.Millisecond)
+	clock := timing.NewScriptedClock(time.Now().Truncate(time.Millisecond))
+	pdt := clock.Now().Add(-3 * time.Second)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprintf(w, "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:7\n"+
 			"#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-PROGRAM-DATE-TIME:%s\n#EXTINF:1.000,\n7.m4s\n",
@@ -29,23 +32,15 @@ func TestAFollowersListedEdgeIsTheNewestPDTPlusItsEXTINF(t *testing.T) {
 	defer server.Close()
 	s := testPullSession(t, server.URL, &bytes.Buffer{}, &recordingReporter{})
 	s.grid = deliveredTimescale
+	s.branch.options.Clock = clock
 	frontier := NewFrontier(60*time.Second, time.Second)
 	s.branch.options.Frontier = frontier
 	playlist, _ := url.Parse(server.URL + "/media.m3u8")
 	// joined past the listed segment, so the load fetches nothing.
 	f := &follower{s: s, track: "v", playlist: playlist, joined: true, next: 8}
-	before := time.Now()
 	f.step(t.Context())
-	after := time.Now()
-	edge := pdt.Add(time.Second)
-	// The lag is the load's instant less the edge, wherever it is read. Lag
-	// mixes a monotonic difference into a wall-clock one, which can differ by
-	// a microsecond: a millisecond's slack, against the second P8 moves it.
-	const slack = time.Millisecond
-	low, high := before.Sub(edge)-slack, after.Sub(edge)+slack
-	if lag := frontier.Lag(time.Now()); lag < low || lag > high {
-		t.Errorf("the lag after one load is %v, want the load's instant less PDT + EXTINF, in [%v, %v]",
-			lag, low, high)
+	if lag, want := frontier.Lag(clock.Now()), clock.Now().Sub(pdt.Add(time.Second)); lag != want {
+		t.Errorf("the lag after one load is %v, want the load's instant less PDT + EXTINF, %v", lag, want)
 	}
 }
 

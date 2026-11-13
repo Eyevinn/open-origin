@@ -8,8 +8,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -36,7 +36,7 @@ channels: {"ch-a": {}, "ch-b": {}, "ch-c": {}}
 	defer cancel()
 	channels.Start(ctx)
 
-	stop, release := context.WithTimeout(t.Context(), 5*time.Second)
+	stop, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	if err := channels.Stop(stop); err != nil {
 		t.Fatalf("Stop: %v", err)
@@ -158,7 +158,7 @@ func TestAStopAsksForTheBoundaryBeforeItCancels(t *testing.T) {
 	defer cancel()
 	channels.Start(ctx)
 
-	stop, release := context.WithTimeout(t.Context(), 5*time.Second)
+	stop, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	if err := channels.Stop(stop); err != nil {
 		t.Fatalf("Stop: %v", err)
@@ -217,7 +217,7 @@ channels: "ch-a": heartbeatInterval: "1h"
 	defer cancel()
 	channels.Start(ctx)
 
-	stop, release := context.WithTimeout(t.Context(), 5*time.Second)
+	stop, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	if err := channels.Stop(stop); err != nil {
 		t.Fatalf("Stop: %v", err)
@@ -277,7 +277,7 @@ func TestAReconcileAfterStopStartsNothing(t *testing.T) {
 				stopHub(t, channels)
 			}
 
-			reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+			reconcile, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 			defer release()
 			channels.Reconcile(reconcile, mustLoad(t, next))
 
@@ -403,7 +403,7 @@ func TestWhatAStopDiscardsFromTheSinksInputIsCounted(t *testing.T) {
 	defer cancel()
 	channels.Start(ctx)
 
-	stop, release := context.WithTimeout(t.Context(), 5*time.Second)
+	stop, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	if err := channels.Stop(stop); err != nil {
 		t.Fatalf("Stop: %v", err)

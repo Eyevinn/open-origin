@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/channel"
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/ingest"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 )
 
@@ -27,12 +29,16 @@ import (
 // firstReadOrigin is an HLS origin of two video renditions, 4 and 1 Mb/s, each
 // listing two segments of extinf under target, and the count of its master's
 // reads.
-func firstReadOrigin(t *testing.T, target int, extinf string) (*httptest.Server, *atomic.Int64) {
+func firstReadOrigin(t *testing.T, target int, extinf string) (*httptest.Server, *masterReads) {
 	t.Helper()
-	var masters atomic.Int64
+	masters := &masterReads{at: make(chan time.Time, 16)}
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/master.m3u8" {
 			masters.Add(1)
+			select {
+			case masters.at <- time.Now():
+			default:
+			}
 			_, _ = io.WriteString(w, "#EXTM3U\n"+
 				"#EXT-X-STREAM-INF:BANDWIDTH=4000000\nv4000/media.m3u8\n"+
 				"#EXT-X-STREAM-INF:BANDWIDTH=1000000\nv1000/media.m3u8\n")
@@ -42,7 +48,14 @@ func firstReadOrigin(t *testing.T, target int, extinf string) (*httptest.Server,
 			"#EXTINF:%[2]s,\n9.m4s\n#EXTINF:%[2]s,\n10.m4s\n", target, extinf)
 	}))
 	t.Cleanup(origin.Close)
-	return origin, &masters
+	return origin, masters
+}
+
+// masterReads counts an origin's master playlist reads, and says when each
+// came on at while it has room.
+type masterReads struct {
+	atomic.Int64
+	at chan time.Time
 }
 
 // pulledChannel is one channel "news" on anchor with one hls-pull input
@@ -74,8 +87,14 @@ channels: news: {
 // re-apply is refused, and reports each call on the channel returned.
 func startReads(t *testing.T, reads *firstReads, refuse func() bool) <-chan bool {
 	t.Helper()
+	return startReadsLogging(t, reads, slog.DiscardHandler, refuse)
+}
+
+// startReadsLogging is startReads, with reads logging to handler.
+func startReadsLogging(t *testing.T, reads *firstReads, handler slog.Handler, refuse func() bool) <-chan bool {
+	t.Helper()
 	reapplied := make(chan bool, 16)
-	reads.start(t.Context(), slog.New(slog.DiscardHandler), nil, func() {
+	reads.start(t.Context(), slog.New(handler), nil, func() {
 		if refuse != nil && refuse() {
 			reapplied <- false
 			return
@@ -103,13 +122,15 @@ func loadApplied(t *testing.T, reads *firstReads, sources ...config.Source) *con
 	return cfg
 }
 
-func awaitReapply(t *testing.T, reapplied <-chan bool, within time.Duration) bool {
+// awaitReapply returns whether the next re-apply applied, or fails t if none
+// ever comes (testsupport.WaitCap).
+func awaitReapply(t *testing.T, reapplied <-chan bool) bool {
 	t.Helper()
 	select {
 	case applied := <-reapplied:
 		return applied
-	case <-time.After(within):
-		t.Fatalf("no re-apply in %s", within)
+	case <-time.After(testsupport.WaitCap(t)):
+		t.Fatal("no re-apply ever came")
 		return false
 	}
 }
@@ -119,23 +140,27 @@ func awaitReapply(t *testing.T, reapplied <-chan bool, within time.Duration) boo
 // input loads held out until its first read; the read writes the source's d and
 // drops the track the cap leaves out; every load after it applies that, so a
 // reload never loads the channel unresolved again; and an edit of the pulled
-// half reads the origin again.
+// half reads the origin again: its inputs, and its window, anchor or d (#1248
+// B5, pulledKey), each on its own, and once the node runs the edit, it asks
+// the origin again.
 func TestAFirstReadIsAppliedAtEveryLaterLoadUntilThePulledHalfIsEdited(t *testing.T) {
-	origin, _ := firstReadOrigin(t, 4, "3.200")
-	document := func(maxBandwidth int) config.Source {
-		return pulledChannel(origin.URL, "hls-program-date-time", maxBandwidth, "")
+	origin, masters := firstReadOrigin(t, 4, "3.200")
+	const pdt = "hls-program-date-time"
+	document := func(anchor string, maxBandwidth int, extra string) config.Source {
+		return pulledChannel(origin.URL, anchor, maxBandwidth, extra)
 	}
 
 	reads := newFirstReads()
-	before := loadApplied(t, reads, document(2_000_000))
+	before := loadApplied(t, reads, document(pdt, 2_000_000, ""))
 	if news := before.Channels["news"]; !news.AwaitingFirstRead() || !news.SegmentDurationUnresolved() {
 		t.Fatalf("before its read the channel is awaiting %t, unresolved %t; want both",
 			news.AwaitingFirstRead(), news.SegmentDurationUnresolved())
 	}
-	awaitReapply(t, startReads(t, reads, nil), 10*time.Second)
+	reapplied := startReads(t, reads, nil)
+	awaitReapply(t, reapplied)
 
 	for i := range 2 {
-		after, err := reads.load(document(2_000_000))
+		after, err := reads.load(document(pdt, 2_000_000, ""))
 		if err != nil {
 			t.Fatalf("load %d after the read: %v", i, err)
 		}
@@ -153,13 +178,50 @@ func TestAFirstReadIsAppliedAtEveryLaterLoadUntilThePulledHalfIsEdited(t *testin
 		_ = news.Hash() // a resolved channel is digested without a panic
 	}
 
-	edited, err := reads.load(document(5_000_000))
+	// Each edit moves its own field of the key alone: on d left to the source,
+	// an anchor or d edit would also move whether d is the source's.
+	edited := func(on string, edits map[string]config.Source) {
+		t.Helper()
+		for field, edit := range edits {
+			cfg, err := reads.load(edit)
+			if err != nil {
+				t.Fatalf("the %s edit %s: %v", field, on, err)
+			}
+			if !cfg.Channels["news"].AwaitingFirstRead() {
+				t.Errorf("an edited %s %s kept the read made under the old one", field, on)
+			}
+		}
+	}
+	edited("on d left to the source", map[string]config.Source{
+		"maxBandwidth": document(pdt, 5_000_000, ""),
+		"window":       document(pdt, 2_000_000, `window: "120s"`),
+	})
+
+	// An edit the node runs is read again: the origin is asked, and the read is
+	// kept for the edited channel.
+	written := document(pdt, 2_000_000, `segmentDuration: "3.2s"`)
+	asked := masters.Load()
+	if cfg := loadApplied(t, reads, written); !cfg.Channels["news"].AwaitingFirstRead() {
+		t.Fatal("writing d kept the read made with d left to the source")
+	}
+	if !awaitReapply(t, reapplied) {
+		t.Fatal("the re-apply after the edit's read was refused")
+	}
+	if masters.Load() <= asked {
+		t.Error("the edited channel was re-applied without a new read of the origin")
+	}
+	again, err := reads.load(written)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !edited.Channels["news"].AwaitingFirstRead() {
-		t.Error("an edited maxBandwidth kept the read made under the old one")
+	if again.Channels["news"].AwaitingFirstRead() {
+		t.Fatal("a load after the edit's read left the channel awaiting it")
 	}
+
+	edited("on a written d", map[string]config.Source{
+		"anchorSource":    document("arrival-time", 2_000_000, `segmentDuration: "3.2s"`),
+		"segmentDuration": document(pdt, 2_000_000, `segmentDuration: "6.4s"`),
+	})
 }
 
 // TestALoadTheNodeNeverRunsLeavesAWaitingChannelReading is B3 of #1284's
@@ -182,10 +244,10 @@ func TestALoadTheNodeNeverRunsLeavesAWaitingChannelReading(t *testing.T) {
 
 	refusals := 1
 	reapplied := startReads(t, reads, func() bool { refusals--; return refusals >= 0 })
-	if awaitReapply(t, reapplied, 10*time.Second) {
+	if awaitReapply(t, reapplied) {
 		t.Fatal("the first re-apply was meant to be refused")
 	}
-	if !awaitReapply(t, reapplied, 10*time.Second) {
+	if !awaitReapply(t, reapplied) {
 		t.Fatal("after a refused re-apply the read never asked again")
 	}
 	if reads.waiting("news", news) {
@@ -223,7 +285,7 @@ func TestTheDryRunsLoadAppliesAHeldRead(t *testing.T) {
 	origin, _ := firstReadOrigin(t, 4, "3.200")
 	reads := newFirstReads()
 	loadApplied(t, reads, pulledChannel(origin.URL, "hls-program-date-time", 0, ""))
-	awaitReapply(t, startReads(t, reads, nil), 10*time.Second)
+	awaitReapply(t, startReads(t, reads, nil))
 
 	candidate := pulledChannel(origin.URL, "hls-program-date-time", 0, `presentationDelay: "2s"`)
 	if _, err := config.Load(candidate); err != nil {
@@ -265,7 +327,7 @@ func TestAnArrivalTimeChannelOnAnOffGridOriginStarts(t *testing.T) {
 	origin, _ := firstReadOrigin(t, 4, "3.200")
 	reads := newFirstReads()
 	loadApplied(t, reads, pulledChannel(origin.URL, "arrival-time", 0, ""))
-	if !awaitReapply(t, startReads(t, reads, nil), 5*time.Second) {
+	if !awaitReapply(t, startReads(t, reads, nil)) {
 		t.Fatal("the re-apply was refused")
 	}
 	cfg, err := reads.load(reads.held()...)
@@ -286,7 +348,7 @@ func TestARemovedChannelForgetsItsRead(t *testing.T) {
 	document := pulledChannel(origin.URL, "hls-program-date-time", 0, "")
 	reads := newFirstReads()
 	loadApplied(t, reads, document)
-	awaitReapply(t, startReads(t, reads, nil), 10*time.Second)
+	awaitReapply(t, startReads(t, reads, nil))
 
 	loadApplied(t, reads, config.FromBytes("config.cue", []byte("channels: {}\n")))
 	again, err := reads.load(document)
@@ -340,23 +402,198 @@ channels: news: {
 		t.Fatalf("a standby left with v1000 of v4000 and v1000: got %v, want the loader's refusal", err)
 	}
 
+	// One pulled input reads the master once per attempt. The retry is paced on
+	// the wall clock (firstReads.run's time.After), so its T/2 = 3 s is a lower
+	// bound, which load can only lengthen: the origin stamps each read, and the
+	// read after the refused one comes no sooner than 3 s after it.
 	reapplied := startReads(t, reads, nil)
-	time.Sleep(2500 * time.Millisecond)
+	nextRead := func() time.Time {
+		t.Helper()
+		select {
+		case at := <-masters.at:
+			return at
+		case <-time.After(testsupport.WaitCap(t)):
+			t.Fatalf("the master was read %d times, and never again", masters.Load())
+			return time.Time{}
+		}
+	}
+	nextRead() // readFirst's, above
+	refused := nextRead()
+	if gap := nextRead().Sub(refused); gap < 3*time.Second {
+		t.Errorf("the read was retried %s after a refusal under T = 6 s; want T/2 = 3 s", gap)
+	}
 	select {
 	case <-reapplied:
 		t.Error("the refused read was re-applied")
 	default:
 	}
-	// One pulled input reads per attempt; at T/2 = 3 s, one attempt in 2.5 s.
-	if got := masters.Load(); got > 2 {
-		t.Errorf("the master was read %d times in 2.5 s after a refusal under T = 6 s; want one attempt", got)
+}
+
+// TestAHeldOutChannelHoldsItsReadsLastFailureUntilAReadIsKept is #1639: a
+// channel waiting for its first read holds the read's last failure for
+// /api/streams' reason, a refusal without its "ingest: hls-pull refused"
+// prefix and a dead origin's as its error says it, and holds none once a read
+// is kept, though the re-apply that follows is refused and the channel waits;
+// none once the channel is removed or its pulled half edited, none of a removed
+// channel's when it is declared again, and a read of an old key leaves the
+// current key's failure as it is.
+func TestAHeldOutChannelHoldsItsReadsLastFailureUntilAReadIsKept(t *testing.T) {
+	t.Run("a refused read, then a read kept", func(t *testing.T) {
+		var extinf atomic.Value
+		extinf.Store("3.200")
+		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/master.m3u8" {
+				_, _ = io.WriteString(w, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4000000\nv4000/media.m3u8\n"+
+					"#EXT-X-STREAM-INF:BANDWIDTH=1000000\nv1000/media.m3u8\n")
+				return
+			}
+			_, _ = fmt.Fprintf(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:9\n"+
+				"#EXTINF:%[1]s,\n9.m4s\n#EXTINF:%[1]s,\n10.m4s\n", extinf.Load())
+		}))
+		t.Cleanup(origin.Close)
+		reads := newFirstReads()
+		loadApplied(t, reads, pulledChannel(origin.URL, "hls-program-date-time", 0, `segmentDuration: "2s"`))
+		reapplied := startReads(t, reads, func() bool { return true })
+
+		want := "segment-duration-off-grid: the source's segments are 3.2s, which the channel's " +
+			"segmentDuration 2s does not divide"
+		if got := heldFailure(t, reads); got != want {
+			t.Errorf("held failure %q, want %q", got, want)
+		}
+		extinf.Store("4.000")
+		if awaitReapply(t, reapplied) {
+			t.Fatal("the re-apply was not refused")
+		}
+		if got := reads.failure("news"); got != "" {
+			t.Errorf("a kept read's channel holds failure %q, want none", got)
+		}
+	})
+	t.Run("a dead origin", func(t *testing.T) {
+		origin := httptest.NewServer(http.NotFoundHandler())
+		origin.Close()
+		reads := newFirstReads()
+		loadApplied(t, reads, pulledChannel(origin.URL, "arrival-time", 0, ""))
+		startReads(t, reads, nil)
+		// The fetch that failed and how: what the reason's cut keeps. The cut
+		// itself is the monitor's (TestStreamsCarriesTheFirstReadFailureAfterTheToken).
+		want := "ingest: an hls-pull playlist fetch failed (connect): "
+		if got := heldFailure(t, reads); !strings.HasPrefix(got, want) {
+			t.Errorf("held failure %q, want the failed fetch's, starting %q", got, want)
+		}
+	})
+	t.Run("a removed channel, one declared again, an old key's late failure, and an edit", func(t *testing.T) {
+		// /a refuses at 3.2 s and /b at 3.6 s. While hang is set, /a's master
+		// waits for free; /c's always waits for its request to end.
+		var hang atomic.Bool
+		release, once := make(chan struct{}), sync.Once{}
+		free := func() { once.Do(func() { close(release) }) }
+		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			prefix, extinf := r.URL.Path[:2], map[string]string{"/a": "3.200", "/b": "3.600"}[r.URL.Path[:2]]
+			if strings.HasSuffix(r.URL.Path, "/master.m3u8") {
+				switch {
+				case prefix == "/c":
+					<-r.Context().Done()
+					return
+				case prefix == "/a" && hang.Load():
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				_, _ = io.WriteString(w, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4000000\nv4000/media.m3u8\n"+
+					"#EXT-X-STREAM-INF:BANDWIDTH=1000000\nv1000/media.m3u8\n")
+				return
+			}
+			_, _ = fmt.Fprintf(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:9\n"+
+				"#EXTINF:%[1]s,\n9.m4s\n#EXTINF:%[1]s,\n10.m4s\n", extinf)
+		}))
+		t.Cleanup(origin.Close)
+		t.Cleanup(free)
+		document := func(path string) config.Source {
+			return pulledChannel(origin.URL+path, "hls-program-date-time", 0, `segmentDuration: "2s"`)
+		}
+		refusal := func(seconds string) string {
+			return "segment-duration-off-grid: the source's segments are " + seconds +
+				"s, which the channel's segmentDuration 2s does not divide"
+		}
+		reads := newFirstReads()
+		loadApplied(t, reads, document("/a"))
+		warned := make(logLines, 16)
+		startReadsLogging(t, reads, slog.NewTextHandler(warned, &slog.HandlerOptions{Level: slog.LevelWarn}), nil)
+		if got := heldFailure(t, reads); got != refusal("3.2") {
+			t.Fatalf("held failure %q, want %q", got, refusal("3.2"))
+		}
+
+		loadApplied(t, reads, config.FromBytes("config.cue", []byte("channels: {}\n")))
+		if got := reads.failure("news"); got != "" {
+			t.Errorf("a removed channel holds failure %q, want none", got)
+		}
+		// Its read ends at its next waiting check, T/2 = 2 s after it failed.
+		for deadline := time.Now().Add(testsupport.WaitCap(t)); ; time.Sleep(10 * time.Millisecond) {
+			reads.mu.Lock()
+			_, running := reads.running["news"]
+			reads.mu.Unlock()
+			if !running {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the removed channel's read still runs at the test's deadline")
+			}
+		}
+		hang.Store(true)
+		loadApplied(t, reads, document("/a"))
+		if got := reads.failure("news"); got != "" {
+			t.Errorf("a channel declared again under the same key holds the removed one's failure %q, want none", got)
+		}
+
+		// The /a read hangs while the edit to /b is read and fails; then the /a
+		// read fails too, and must leave /b's failure as it is.
+		loadApplied(t, reads, document("/b"))
+		if got := heldFailure(t, reads); got != refusal("3.6") {
+			t.Fatalf("held failure %q, want %q", got, refusal("3.6"))
+		}
+		free()
+		// The /a run logs its failure after the write it may make. The first
+		// 3.2 s WARN was the removed run's; the second is this one's.
+		deadline := time.After(testsupport.WaitCap(t))
+		for seen := 0; seen < 2; {
+			select {
+			case err := <-warned:
+				if strings.Contains(err, refusal("3.2")) {
+					seen++
+				}
+			case <-deadline:
+				t.Fatal("no WARN from the old key's read by the test's deadline")
+			}
+		}
+		if got := reads.failure("news"); got != refusal("3.6") {
+			t.Fatalf("once a read of the old key failed, the channel holds failure %q, want %q", got, refusal("3.6"))
+		}
+
+		loadApplied(t, reads, document("/c"))
+		if got := reads.failure("news"); got != "" {
+			t.Errorf("an edited pulled half holds the old key's failure %q, want none", got)
+		}
+	})
+}
+
+// heldFailure is the first failure reads holds for news, by the test's deadline.
+func heldFailure(t *testing.T, reads *firstReads) string {
+	t.Helper()
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if failure := reads.failure("news"); failure != "" {
+			return failure
+		}
 	}
+	t.Fatal("no failure held by the test's deadline")
+	return ""
 }
 
 // readFirst is the first read run makes for ch.
 func readFirst(t *testing.T, ch config.ChannelConfig) (ingest.FirstRead, error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer cancel()
 	return ingest.ReadFirst(ctx, channel.InputSpecs(ch), ch.SegmentDuration.Duration(), timing.SystemClock{})
 }

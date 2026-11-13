@@ -40,17 +40,21 @@ const (
 	ReconcileStart ReconcileAction = "start"
 
 	// ReconcileRestart is a channel whose ChannelConfig changed in a way the
-	// running pipeline captured, or one in a terminal lifecycle that a reapply
+	// running pipeline captured (an hls-pull channel's anchorSource,
+	// segmentDuration, window or pulled input is a ReconcileReject instead, see
+	// config.LiveFields), or one in a terminal lifecycle that a reapply
 	// is entitled to try again — which is how an operator recovers a failed
 	// channel.
 	ReconcileRestart ReconcileAction = "restart"
 
 	// ReconcileUpdate is a channel whose ChannelConfig changed only in fields it
-	// re-reads from the live snapshot (config.LiveFields). The goroutine is not
-	// touched: window, hlsWindow and presentationDelay are already in effect,
-	// because the origin resolves them per request, and the store's janitor and the thumbnail
-	// stage resolve window per sweep and per jump, and periodPolicy takes effect from the next Interval the writer
-	// opens. The only thing left to do is record the new hash so /api/streams stops
+	// re-reads from the live snapshot (config.LiveFields), and which is not
+	// awaiting a first read. The goroutine is not touched: the edit is already in
+	// effect, because each consumer of those fields resolves them per use
+	// (config.LiveFields and RestartHash say which, and why). On a channel with
+	// an hls-pull input a window edit is a ReconcileReject, not an update: see
+	// config.LiveFields.
+	// The only thing left to do is record the new hash so /api/streams stops
 	// reporting the old one.
 	//
 	// It is a distinct action from Unchanged rather than folded into it, because
@@ -333,7 +337,8 @@ func (h *Hub) plan(next *config.Config) ([]ReconcileStep, map[api.ChannelID]*Rej
 			steps = append(steps, ReconcileStep{Channel: id, Action: ReconcileStart, To: hash})
 		case state.RestartHash == chCfg.RestartHash() && !isTerminal(state.Lifecycle):
 			// The hash moved but only in fields the channel re-reads live
-			// (config.LiveFields), and the channel is healthy — so the edit is
+			// (config.LiveFields), the channel is healthy and is not awaiting a
+			// first read (the reject case above this one) — so the edit is
 			// already in effect and tearing the pipeline down would cost a
 			// visible restart to deliver a change that has already happened.
 			//

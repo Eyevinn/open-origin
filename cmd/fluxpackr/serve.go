@@ -195,7 +195,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// It is also where a signalled start ends (#772): the reclaim is the one step
 	// of the start that grows with the volume, and the last before anything binds
 	// or writes, so a start stopped here has nothing to drain.
-	if start.reclaim(logger, spill, cfg) {
+	if start.reclaim(logger, spill, cfg, clock) {
 		return nil
 	}
 	warnIfTheWindowDoesNotFit(logger, cfg.Node, cfg)
@@ -415,6 +415,9 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		// The dry run's: the same reads applied, nothing staged, so a dry run
 		// between a transaction's load and its commit voids nothing (#1635).
 		DryRunLoad: reads.check,
+		// The last failure of a held-out channel's first read, which
+		// /api/streams' reason carries (#1639).
+		FirstReadFailure: reads.failure,
 		// Judged as reconcileGeneration judges it, and held with the generation
 		// it judged (#775).
 		WindowFit: windowFit(cfg.Node),
@@ -569,12 +572,12 @@ func (w *startWatch) end() (reload bool, stopped os.Signal) {
 // SIGTERM or SIGINT arrived before the reclaim finished. The reclaim takes no
 // context: it is one call into the tier, and a sweep cut between two unlinks is
 // what a node killed at that moment leaves, which the next start's reclaim
-// already settles. So it is waited out for at most drainTimeout, the deadline a
+// already settles. So it is waited out for at most drainTimeout on clock, the deadline a
 // drain would have had, counted from when the wait sees the signal: the signal
 // itself, if the reclaim was running, or the reclaim's start, if the signal came
 // during the load before it. Past it the process exits without the reclaim, as
 // an orchestrator's SIGKILL at that deadline would have made it.
-func (w *startWatch) reclaim(logger *slog.Logger, tier store.WriteThrough, cfg *config.Config) bool {
+func (w *startWatch) reclaim(logger *slog.Logger, tier store.WriteThrough, cfg *config.Config, clock timing.Scheduler) bool {
 	reclaimed := make(chan struct{})
 	go func() {
 		defer close(reclaimed)
@@ -584,9 +587,11 @@ func (w *startWatch) reclaim(logger *slog.Logger, tier store.WriteThrough, cfg *
 	case <-reclaimed:
 	case <-w.stopped:
 		deadline := cfg.Listeners.DrainTimeout.Duration()
+		expiry := clock.NewTicker(deadline) // one-shot, on the node's clock (#1433)
+		defer expiry.Stop()
 		select {
 		case <-reclaimed:
-		case <-time.After(deadline):
+		case <-expiry.Ticks():
 			logger.Warn("the start was interrupted while it reclaimed the spill directory, which did not "+
 				"finish inside the drain deadline; exiting without it, and the next start reclaims again",
 				"signal", w.signal.String(), "deadline", deadline.String(), "segdir", cfg.Node.SegDir)
@@ -1408,7 +1413,7 @@ func logLevel(cfg config.LoggingConfig) slog.Level {
 // block. It is a function rather than a literal inside serve so that a test can
 // build the node's own decoder from a loaded document (#287). Every later
 // generation's install moves the bounds (#534, resolveGeneration, previewLimits).
-func newPreviewer(cells *preview.Cells, clock timing.Clock, budget config.PreviewConfig) *preview.Decoder {
+func newPreviewer(cells *preview.Cells, clock timing.Scheduler, budget config.PreviewConfig) *preview.Decoder {
 	cadence, limits := previewLimits(budget)
 	return preview.New(preview.Options{
 		Cells:   cells,

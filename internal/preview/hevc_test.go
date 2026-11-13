@@ -16,6 +16,7 @@ import (
 	"github.com/Eyevinn/mp4ff/hevc"
 	dto "github.com/prometheus/client_model/go"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -700,7 +701,7 @@ func TestAnHEVCCodingTreeBlockOutsideAnnexAIsRefusedBeforeHi265(t *testing.T) {
 					t.Fatalf("a coding tree block of %s was refused as %q, want %q naming CtbLog2SizeY: %v",
 						illegal.size, got, ReasonDecode, err)
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(testsupport.WaitCap(t)):
 				t.Fatalf("a coding tree block of %s reached hi265, which has not come back", illegal.size)
 			}
 		})
@@ -722,7 +723,7 @@ func TestAnHEVCCodingTreeBlockOutsideAnnexAIsRefusedBeforeHi265(t *testing.T) {
 				if err != nil {
 					t.Errorf("a coding tree block of %s did not decode: %v", legal.size, err)
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(testsupport.WaitCap(t)):
 				t.Fatalf("a coding tree block of %s has not decoded", legal.size)
 			}
 			if _, err := (Budget{}.withDefaults()).admitHEVCSPS(legal.encoderSet); err != nil {

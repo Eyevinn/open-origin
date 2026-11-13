@@ -29,6 +29,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/demux/es"
 	"github.com/Eyevinn/fluxpackr/internal/demux/pes"
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -99,7 +100,7 @@ func (w *ertmpLockedCapture) Write(body []byte) (int, error) {
 // a sleep standing in for one.
 func waitForERTMPRefusal(t *testing.T, rig *ertmpRig, want string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for time.Now().Before(deadline) {
 		if slices.Contains(rig.refusals.counted(), want) {
 			return
@@ -111,7 +112,7 @@ func waitForERTMPRefusal(t *testing.T, rig *ertmpRig, want string) {
 
 func waitForAnyERTMPRefusal(t *testing.T, rig *ertmpRig) string {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for time.Now().Before(deadline) {
 		if counted := rig.refusals.counted(); len(counted) > 0 {
 			return counted[0]
@@ -470,7 +471,7 @@ func TestAPublishBecomesAccessUnitsInMilliseconds(t *testing.T) {
 		// The publisher's write fails once the session is closed, which is the
 		// expected end and not a failure of this test.
 		_ = err
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Error("the publisher did not finish")
 	}
 }
@@ -959,7 +960,7 @@ func TestAConnectDeclaringARefusedCodecIsRefusedBeforeItIsAccepted(t *testing.T)
 		URL:     mustParseRTMP(t, rig.listener, "/live", "the-key"),
 		Publish: false,
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 	defer cancel()
 	if err := client.Initialize(ctx); err == nil {
 		client.Close()
@@ -1126,7 +1127,7 @@ func TestAPlayOnTheContributionDoorIsRefused(t *testing.T) {
 	// A client that declares no codec list, so gate one lets it through to the
 	// action — which is what makes this the play refusal and not the codec one.
 	client := &gortmplib.Client{URL: mustParseRTMP(t, rig.listener, "/live", "the-key"), Publish: false}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 	defer cancel()
 	_ = client.Initialize(ctx)
 	client.Close()
@@ -1358,7 +1359,7 @@ func TestADisconnectIsAnImmediateSourceLostAndTheNextPublishIsAReconnect(t *test
 func collectERTMPEvents(t *testing.T, b *branch, want api.SourceEventKind) []api.SourceEvent {
 	t.Helper()
 	var seen []api.SourceEvent
-	deadline := time.After(20 * time.Second)
+	deadline := time.After(testsupport.WaitCap(t))
 	for {
 		select {
 		case event, open := <-b.Events():
@@ -1468,7 +1469,7 @@ func TestAPanicInOneConnectionLeavesTheDoorAccepting(t *testing.T) {
 	_ = conn.Close()
 
 	// The door is still accepting, and the second connection is served.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for served.Load() == 0 && time.Now().Before(deadline) {
 		second, err := net.Dial("tcp", listener.Addr().String())
 		if err != nil {
@@ -1489,7 +1490,7 @@ func TestAPanicInOneConnectionLeavesTheDoorAccepting(t *testing.T) {
 		if err != nil {
 			t.Errorf("the accept loop returned %v on a deliberate close, want nil", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the accept loop did not return when its listener closed")
 	}
 }
@@ -1528,7 +1529,7 @@ func TestTheDoorsConnectionBoundRefusesAndIsCountedByTheLimiter(t *testing.T) {
 	}
 	defer func() { _ = held.Close() }()
 
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for time.Now().Before(deadline) {
 		second, err := net.Dial("tcp", listener.Addr().String())
 		if err == nil {
@@ -1723,7 +1724,7 @@ func TestAPublisherWhoseAudioConfigTheReaderRefusesIsCountedAndNeverRouted(t *te
 		{ID: audioTrack, Kind: demux.KindAudio},
 	})
 
-	go publishERTMPAudio(rig.listener.Addr(), ertmpUncarriableASC())
+	go publishERTMPAudio(t, rig.listener.Addr(), ertmpUncarriableASC())
 
 	// The dial is what runs the gate, and it fails: no session, so no producer
 	// and no callback.
@@ -1744,13 +1745,13 @@ func TestAPublisherWhoseAudioConfigTheReaderRefusesIsCountedAndNeverRouted(t *te
 // reader reaches its tracks and the gate runs at all. A nil config publishes no
 // track and leaves as soon as the publish is accepted. Every failure is the
 // ordinary end, since the door is expected to refuse what this sends.
-func publishERTMPAudio(addr net.Addr, config *mpeg4audio.AudioSpecificConfig) {
+func publishERTMPAudio(t testing.TB, addr net.Addr, config *mpeg4audio.AudioSpecificConfig) {
 	target, err := url.Parse("rtmp://" + addr.String() + "/live#the-key")
 	if err != nil {
 		return
 	}
 	client := &gortmplib.Client{URL: target, Publish: true}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 	defer cancel()
 	if err := client.Initialize(ctx); err != nil {
 		return
@@ -1790,7 +1791,7 @@ func publishERTMPUntil(t *testing.T, addr net.Addr, app, key string, done <-chan
 		return
 	}
 	client := &gortmplib.Client{URL: target, Publish: true}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 	defer cancel()
 	if err := client.Initialize(ctx); err != nil {
 		return

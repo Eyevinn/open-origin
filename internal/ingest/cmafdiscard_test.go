@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -39,7 +40,7 @@ func TestASessionClosedUnderAPOSTCountsWhatItDropped(t *testing.T) {
 
 	delivered := make(chan error, 1)
 	go func() { delivered <- session.deliver("v1080", items[1], arrival) }()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for len(session.units) < buffered {
 		if time.Now().After(deadline) {
 			t.Fatalf("the POST never filled the session's buffer; it holds %d", len(session.units))

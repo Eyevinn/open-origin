@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 )
 
 // TestAFailedSegmentIsRetriedUntilItsDeadlineAndIsNeverARefusal is #1334: the
@@ -18,9 +20,8 @@ import (
 // classification (a failed request is a fetch failure, never a refusal, so
 // fluxpackr_ingest_refusals_total stays flat). The origin answers 404 twice,
 // then serves. T is 200 ms, so a retry waits 100 ms and the third request is
-// sent about 200 ms in; the deadline is 2 s out (10 T). Three attempts land at
-// 0 + 100 + 100 ms, a tenth of the deadline, so no timing is tuned: only a
-// loop that gives up early can miss the third.
+// sent about 200 ms in; the deadline is the test's wait cap (#1876), so no
+// timing is tuned: only a loop that gives up early can miss the third.
 func TestAFailedSegmentIsRetriedUntilItsDeadlineAndIsNeverARefusal(t *testing.T) {
 	const target = 200 * time.Millisecond
 	var mu sync.Mutex
@@ -45,7 +46,7 @@ func TestAFailedSegmentIsRetriedUntilItsDeadlineAndIsNeverARefusal(t *testing.T)
 	f := &follower{s: s, track: "v", target: target}
 
 	at, _ := url.Parse(server.URL + "/seg.m4s")
-	body, ok := f.fetch(t.Context(), at, time.Now().Add(10*target), false)
+	body, ok := f.fetch(t.Context(), at, time.Now().Add(testsupport.WaitCap(t)), false)
 	if !ok || string(body) != "segment" {
 		t.Errorf("a segment served on its third request inside its deadline: %q, %t", body, ok)
 	}

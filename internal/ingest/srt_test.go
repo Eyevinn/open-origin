@@ -15,6 +15,7 @@ import (
 	"github.com/datarhei/gosrt/packet"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -28,7 +29,7 @@ var srtEpoch = time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC)
 // door has finished naming why.
 func waitForRefusal(t *testing.T, door *recordingDoor, reason string) int {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for time.Now().Before(deadline) {
 		if got := door.count(TransportSRT, reason); got > 0 {
 			return got
@@ -428,7 +429,7 @@ func newSRTRig(t *testing.T, shape func(*SRTDoorOptions), tweak ...func(*SRTDoor
 			if err != nil {
 				t.Errorf("Serve returned %v after a deliberate Close, want nil", err)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(testsupport.WaitCap(t)):
 			t.Error("Serve did not return after the door was closed")
 		}
 	})
@@ -579,7 +580,7 @@ func TestAConnectionIsRoutedToTheInputItsStreamIDNames(t *testing.T) {
 	var taken srtConnection
 	select {
 	case taken = <-arriving:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("no connection reached the registered route")
 	}
 	if taken.held == nil {
@@ -864,7 +865,7 @@ func TestAPanicInTheStreamIDParserCostsOneConnectionAndTheDoorGoesOnAccepting(t 
 	case taken := <-arriving:
 		_ = taken.conn.Close()
 		taken.held.Close()
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the connection after the panic was never routed")
 	}
 
@@ -914,7 +915,7 @@ func TestAPanicAfterABranchTakesAnSRTConnectionReleasesItAndTheNextIsAdmitted(t 
 	}
 	conn := &statsPanicConn{srtCloseSignal{closed: make(chan struct{})}}
 	route := routeOf(b)
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); ; time.Sleep(10 * time.Millisecond) {
 		rig.door.mu.Lock()
 		registration := rig.door.routes[route]
 		if registration != nil {
@@ -935,7 +936,7 @@ func TestAPanicAfterABranchTakesAnSRTConnectionReleasesItAndTheNextIsAdmitted(t 
 	}
 	select {
 	case <-conn.closed:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the connection a panicking dialSRT had taken was left open")
 	}
 	if held.open() {
@@ -977,7 +978,7 @@ func TestAChannelStoppingRemovesItsRouteAndLeavesEveryOtherChannelConnected(t *t
 	defer func() { _ = held.Close() }()
 	select {
 	case <-staying:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the staying channel never received its connection")
 	}
 
@@ -985,7 +986,7 @@ func TestAChannelStoppingRemovesItsRouteAndLeavesEveryOtherChannelConnected(t *t
 
 	// The stopped channel's route is gone, and a connection for it is refused
 	// as a stopped one rather than accepted into a queue nobody reads.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for {
 		conn, err := rig.dial("stopping/hi", "")
 		if err != nil {
@@ -1075,7 +1076,7 @@ func TestAConnectionAdmittedWhileItsChannelStopsIsClosedAndReturnsItsSlot(t *tes
 			stop := func() {
 				removed.Store(row.removed)
 				cancel()
-				deadline := time.Now().Add(5 * time.Second)
+				deadline := time.Now().Add(testsupport.WaitCap(t))
 				for {
 					door.mu.Lock()
 					_, still := door.routes[route]
@@ -1120,11 +1121,11 @@ func TestAConnectionAdmittedWhileItsChannelStopsIsClosedAndReturnsItsSlot(t *tes
 			}()
 			select {
 			case <-ended:
-			case <-time.After(10 * time.Second):
+			case <-time.After(testsupport.WaitCap(t)):
 				t.Error("the connection admitted into a stopped channel was never closed")
 			}
 
-			deadline := time.Now().Add(5 * time.Second)
+			deadline := time.Now().Add(testsupport.WaitCap(t))
 			for {
 				door.limiter.mu.Lock()
 				held := door.limiter.held
@@ -1168,7 +1169,7 @@ func TestASecondConnectionForOneRouteKeepsTheIncumbent(t *testing.T) {
 
 	// The slot fills on the door's goroutine, so the second dial has to come
 	// after it: poll on the refusal rather than on a sleep.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for time.Now().Before(deadline) {
 		second, err := rig.dial("ladder/hi", "")
 		if err != nil {
@@ -1216,7 +1217,7 @@ func TestASecondCallerWhileTheInputIsBoundIsRefusedAndNotParked(t *testing.T) {
 	var incumbent srtConnection
 	select {
 	case incumbent = <-bound:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the first connection never reached the input")
 	}
 
@@ -1243,7 +1244,7 @@ func TestASecondCallerWhileTheInputIsBoundIsRefusedAndNotParked(t *testing.T) {
 	defer func() { _ = next.Close() }()
 	select {
 	case <-bound:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the next connection never reached the input")
 	}
 }
@@ -1343,7 +1344,7 @@ func TestADisconnectIsASourceLostCarryingThePeerAndNoCredential(t *testing.T) {
 	// dial as soon as the source has started. The registration happens on the
 	// branch's own goroutine, so the dial is retried rather than raced.
 	var peer srt.Conn
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for {
 		peer, err = rig.dial("ladder/hi", passphrase)
 		if err == nil {
@@ -1424,7 +1425,7 @@ func TestADisconnectIsASourceLostCarryingThePeerAndNoCredential(t *testing.T) {
 func awaitEvent(t *testing.T, events <-chan api.SourceEvent, want api.SourceEventKind) api.SourceEvent {
 	t.Helper()
 
-	deadline := time.After(20 * time.Second)
+	deadline := time.After(testsupport.WaitCap(t))
 	for {
 		select {
 		case event, open := <-events:
@@ -1491,7 +1492,7 @@ func TestTheDoorsDeclaredLatencyIsWhatAnAdmittedPeerNegotiates(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 	select {
 	case <-arriving:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the connection never reached the registered input")
 	}
 
@@ -1503,5 +1504,77 @@ func TestTheDoorsDeclaredLatencyIsWhatAnAdmittedPeerNegotiates(t *testing.T) {
 	}
 	if got := rig.door.Latency(); got != declared {
 		t.Errorf("the door reports a latency of %s, want %s", got, declared)
+	}
+}
+
+// TestAGosrtPeerWithNoMediaOutlivesThePeerIdleTimeout holds the liveness the
+// door's payload bounds are written against (srtdeadline_test.go's header): a
+// gosrt caller that never writes stays connected through the door's peer-idle
+// timeout on acknowledgements alone, so the clock that ends it is the door's
+// readHeaderTimeout, and the loss names it. gosrt v0.12.0 broke that: it
+// dropped every periodic ACK the peer had confirmed, both ends went silent,
+// and the peer ended at the idle timeout with a bare EOF (#1359 review r1, B1).
+// v0.13.0 (datarhei/gosrt fc7ea45c9a) repeats a confirmed ACK once a second,
+// which is why the idle timeout here is above a second.
+//
+// Not parallel: InstallSRT swaps the package's one door, as in every test
+// that installs one.
+func TestAGosrtPeerWithNoMediaOutlivesThePeerIdleTimeout(t *testing.T) {
+	const idle, header = 2500 * time.Millisecond, 4 * time.Second
+	rig := newSRTRig(t, func(o *SRTDoorOptions) { o.IdleTimeout, o.ReadHeaderTimeout = idle, header })
+	restore := InstallSRT(&SRTSettings{Door: rig.door})
+	t.Cleanup(func() { InstallSRT(restore) })
+
+	source := Composite(CompositeOptions{
+		Channel:   "ladder",
+		Clock:     timing.NewScriptedClock(srtEpoch),
+		Heartbeat: time.Hour,
+		Inputs: []InputSpec{{
+			Name:      "hi",
+			Address:   Address{Transport: TransportSRT, Mode: SRTModeListener, StreamID: "ladder/hi"},
+			Tracks:    []demux.TrackBinding{{ID: "v1080", Kind: demux.KindVideo}},
+			Timescale: SourceTimescale(TransportSRT),
+		}},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	units, events, err := source(ctx)
+	if err != nil {
+		t.Fatalf("starting an SRT listener-mode source: %v", err)
+	}
+	go func() {
+		for range units {
+		}
+	}()
+
+	for registered := time.Now().Add(testsupport.WaitCap(t)); ; time.Sleep(20 * time.Millisecond) {
+		peer, err := rig.dial("ladder/hi", "")
+		if err == nil {
+			t.Cleanup(func() { _ = peer.Close() })
+			break
+		}
+		if time.Now().After(registered) {
+			t.Fatalf("the branch never registered its route: %v", err)
+		}
+	}
+	awaitEvent(t, events, api.SourceConnected)
+	began := time.Now()
+
+	timeout := time.After(header + 3*time.Second)
+	for {
+		select {
+		case event := <-events:
+			if event.Kind != api.SourceLost {
+				continue
+			}
+			if event.Err == nil || !strings.Contains(event.Err.Error(), "readHeaderTimeout") {
+				t.Fatalf("a gosrt peer with no media was lost after %s with %v; it must outlive the %s "+
+					"peer-idle timeout and be ended by the %s readHeaderTimeout",
+					time.Since(began).Round(100*time.Millisecond), event.Err, idle, header)
+			}
+			return
+		case <-timeout:
+			t.Fatalf("no SourceLost within %s of a %s readHeaderTimeout", header+3*time.Second, header)
+		}
 	}
 }

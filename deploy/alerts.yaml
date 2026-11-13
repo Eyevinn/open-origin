@@ -446,6 +446,10 @@ groups:
             A coarse instrument for a lipsync question. It says the two reference
             tracks disagree about when they arrived, which is where a lipsync
             fault would start; confirming one needs a player.
+            The series exists on arrival-time channels only: on an inherited
+            timeline (hls-pull, CMAF-Ingest tfdt) a unit's arrival is the instant
+            its whole object came in, fetched or POSTed, so it would read the
+            phase between the audio and video objects, not lipsync.
           runbook_url: "docs/runbook.md#a17-audio-video-drift"
 
       - alert: FluxpackrReanchorChurn
@@ -491,6 +495,26 @@ groups:
             The counter is absent until its first increment, and the rule
             reads that first one too (#397).
           runbook_url: "docs/runbook.md#a19-format-churn"
+
+      - alert: FluxpackrIngestResidualPastTwoMilliseconds
+        expr: >-
+          1 - sum without (side, le) (rate(fluxpackr_ingest_pts_residual_seconds_bucket{le="0.002"}[10m]))
+            / sum without (side) (rate(fluxpackr_ingest_pts_residual_seconds_count[10m]))
+          > 0
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.channel }}/{{ $labels.track }} has frames more than 2 ms off their lattice slots"
+          description: >-
+            A frame's residual is its stamp against the anchoring keyframe's.
+            The millisecond-stamp line allows each stamp 1 ms off, so a feed
+            within it puts none past 2 ms. A share past it is stamps coarser
+            than that line, or a rate off the declared one over a long GOP:
+            still inside the contract's half-frame jitter clause, so the node
+            absorbs it and acts on none. Check the encoder's timestamping and
+            the channel's declared rate.
+          runbook_url: "docs/runbook.md#a29-pts-residual-past-2-ms"
 
   # ---------------------------------------------------------------- delivery
   - name: fluxpackr-delivery

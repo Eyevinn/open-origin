@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -90,14 +91,14 @@ func (c *conservationTags) sendFixture(run *starvedRun, units []fixtureUnit) {
 // stage drops.
 func (c *conservationTags) settle(run *starvedRun) {
 	run.t.Helper()
-	for deadline := time.Now().Add(placeBarrier); ; {
+	for deadline := time.Now().Add(testsupport.WaitCap(run.t)); ; {
 		reached := run.sink.Units() + int64(run.states.droppedOn("timing")+run.states.droppedOn("timing-reanchor"))
 		if reached >= int64(len(c.fed)) || len(run.drained) > 0 {
 			return
 		}
 		if !time.Now().Before(deadline) {
-			run.t.Fatalf("%d of %d fed units reached the sink or a stage drop inside %s",
-				reached, len(c.fed), placeBarrier)
+			run.t.Fatalf("%d of %d fed units reached the sink or a stage drop before the test's deadline",
+				reached, len(c.fed))
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -151,7 +152,7 @@ func (c *conservationTags) balance(run *starvedRun) {
 		dropped                            map[string]int
 		published, droppedAll, unaccounted int
 	)
-	for deadline := time.Now().Add(tickBarrier); ; {
+	for deadline := time.Now().Add(testsupport.WaitCap(run.t)); ; {
 		seen, dropped, published, droppedAll = c.published(run), map[string]int{}, 0, 0
 		for _, edge := range monitor.AllEdges() {
 			if n := run.states.droppedOn(edge); n != 0 {

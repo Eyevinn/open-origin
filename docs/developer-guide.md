@@ -260,6 +260,9 @@ Each rule says whether a machine or a reviewer enforces it.
 - **A cadence is scripted** (*review*; `make race` under load): drive a `timing.Scheduler` with
   `ScriptedClock.Advance` and wait on `SettleTicks`, not `PendingTicks` (`awaitPoll` in
   `internal/channel/starvation_test.go`).
+- **A unit test's real-time wait is capped by the run's own deadline** (*review*; `make conventions` for a literal cap): a poll or select on
+  an observed fact gives up at `testsupport.WaitCap(t)`, never at a constant tuned on one machine; an
+  elapsed bound on real compute is dropped for the scripted deadline it stood in for (#1433).
 - **Live scenarios assert relations, not constants** (*review*): wait 2·d, never `4s`, timed from the
   harness's own action.
 - **Land a timed signal off the producer** (*review*): `requireThePackagerJustClosedAPosition`, never

@@ -14,6 +14,8 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/store"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -62,9 +64,9 @@ func serveInProcess(t *testing.T, stdout *signalAtServing) (*lockedLog, <-chan e
 	return log, served
 }
 
-// waitForLine waits up to 10s for line in log.
-func waitForLine(log *lockedLog, line string) bool {
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+// waitForLine waits for line in log until the test's deadline draws near.
+func waitForLine(t testing.TB, log *lockedLog, line string) bool {
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 		if strings.Contains(log.String(), line) {
 			return true
 		}
@@ -77,8 +79,8 @@ func waitForLine(log *lockedLog, line string) bool {
 // exactly one reapply.
 func TestASIGHUPBeforeTheSignalLoopIsItsFirstReapply(t *testing.T) {
 	log, served := serveInProcess(t, &signalAtServing{sig: syscall.SIGHUP})
-	if !waitForLine(log, "configuration applied") {
-		t.Errorf("no reapply 10s after a SIGHUP sent before the signal loop:\n%s", log)
+	if !waitForLine(t, log, "configuration applied") {
+		t.Errorf("no reapply within the wait cap after a SIGHUP sent before the signal loop:\n%s", log)
 	}
 	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 		t.Fatal(err)
@@ -88,8 +90,8 @@ func TestASIGHUPBeforeTheSignalLoopIsItsFirstReapply(t *testing.T) {
 		if err != nil {
 			t.Fatalf("serve: %v\n%s", err, log)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatalf("serve had not returned 10s after SIGTERM:\n%s", log)
+	case <-time.After(testsupport.WaitCap(t)):
+		t.Fatalf("serve never returned after SIGTERM:\n%s", log)
 	}
 	if applied := strings.Count(log.String(), "configuration applied"); applied != 1 {
 		t.Errorf("a SIGHUP before the signal loop led to %d reapplies, want 1:\n%s", applied, log)
@@ -107,8 +109,8 @@ func TestASIGTERMBeforeTheSignalLoopDrainsAndExitsCleanly(t *testing.T) {
 		if err != nil {
 			t.Fatalf("serve: %v, want nil (exit 0)\n%s", err, log)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatalf("serve had not returned 10s after a SIGTERM sent before the signal loop:\n%s", log)
+	case <-time.After(testsupport.WaitCap(t)):
+		t.Fatalf("serve never returned after a SIGTERM sent before the signal loop:\n%s", log)
 	}
 	logged := log.String()
 	for _, line := range []string{"the start was interrupted; draining what it had started",
@@ -135,15 +137,15 @@ func TestALoopRunsTheReloadTheStartOwesItAsItsFirstReapply(t *testing.T) {
 	signals := make(chan os.Signal, 1)
 	looped := make(chan error, 1)
 	go func() { looped <- node.supervision.loop(signals) }()
-	reapplied := waitForLine(node.log, "configuration applied")
+	reapplied := waitForLine(t, node.log, "configuration applied")
 	signals <- syscall.SIGTERM
 	select {
 	case err := <-looped:
 		if err != nil {
 			t.Errorf("loop: %v", err)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the loop had not returned 10s after SIGTERM:\n%s", node.log)
+	case <-time.After(testsupport.WaitCap(t)):
+		t.Fatalf("the loop never returned after SIGTERM:\n%s", node.log)
 	}
 	if applied := strings.Count(node.log.String(), "configuration applied"); !reapplied || applied != 1 {
 		t.Errorf("a reload the start owed led to %d reapplies, want 1:\n%s", applied, node.log)
@@ -165,8 +167,8 @@ func TestALoopDrainsAStartThatWasInterrupted(t *testing.T) {
 		if err != nil {
 			t.Errorf("loop: %v", err)
 		}
-	case <-time.After(10 * time.Second):
-		t.Errorf("the loop had not drained 10s after it began on an interrupted start:\n%s", node.log)
+	case <-time.After(testsupport.WaitCap(t)):
+		t.Errorf("the loop never drained after it began on an interrupted start:\n%s", node.log)
 		signals <- syscall.SIGTERM
 		<-looped
 	}
@@ -214,19 +216,19 @@ func TestASIGHUPDuringTheDrainIsRefusedWithALine(t *testing.T) {
 	signals <- syscall.SIGTERM
 	select {
 	case <-sealer.entered:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatalf("the drain never reached the seal:\n%s", node.log)
 	}
 
 	signals <- syscall.SIGHUP
-	refused := waitForLine(node.log, "reload refused: this node is draining")
+	refused := waitForLine(t, node.log, "reload refused: this node is draining")
 	release()
 	select {
 	case err := <-looped:
 		if err != nil {
 			t.Errorf("drain: %v", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatalf("the drain never finished:\n%s", node.log)
 	}
 	logged := node.log.String()
@@ -251,26 +253,25 @@ func (r *slowReclaimer) ReclaimPreviousRuns([]api.ChannelID) (store.Reclamation,
 
 // TestAStartStoppedDuringTheReclaimEndsThere is where a signalled start ends
 // (#772): after the reclaim, before anything binds, with readiness failed from
-// the signal; and a reclaim that outlasts the drain deadline is not waited past
-// it.
+// the signal; and a reclaim that outlasts the drain deadline is waited out to
+// that deadline on the node's clock and not past it (#1433).
 func TestAStartStoppedDuringTheReclaimEndsThere(t *testing.T) {
 	const deadline = 200 * time.Millisecond
 	cfg := drainOnly(t, deadline)
 	for _, tc := range []struct {
-		name     string
-		signal   os.Signal
-		tier     store.WriteThrough
-		ends     bool
-		line     string
-		atLeast  time.Duration
-		withinOf time.Duration
+		name   string
+		signal os.Signal
+		tier   store.WriteThrough
+		ends   bool
+		line   string
+		waits  bool
 	}{
 		{name: "not signalled", tier: nil, ends: false},
 		{name: "SIGTERM, RAM-only", signal: syscall.SIGTERM, ends: true,
 			line: "the start was interrupted before anything was serving"},
 		{name: "SIGINT, reclaim past the deadline", signal: syscall.SIGINT, ends: true,
 			tier: &slowReclaimer{release: make(chan struct{})},
-			line: "did not finish inside the drain deadline", atLeast: deadline, withinOf: 5 * deadline},
+			line: "did not finish inside the drain deadline", waits: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			log := &lockedLog{}
@@ -283,9 +284,35 @@ func TestAStartStoppedDuringTheReclaimEndsThere(t *testing.T) {
 				signals <- tc.signal
 				<-w.stopped
 			}
-			begun := time.Now()
-			ends := w.reclaim(logger, tc.tier, cfg)
-			took := time.Since(begun)
+			clock := timing.NewScriptedClock(time.Unix(0, 0))
+			answered := make(chan bool, 1)
+			go func() { answered <- w.reclaim(logger, tc.tier, cfg, clock) }()
+			limit := time.Now().Add(testsupport.WaitCap(t))
+			if tc.waits {
+				for clock.Tickers() == 0 {
+					select {
+					case <-answered:
+						t.Fatal("the reclaim returned without arming its drain deadline on the node's clock")
+					case <-time.After(time.Millisecond):
+					}
+					if time.Now().After(limit) {
+						t.Fatal("the reclaim never armed its drain deadline on the node's clock")
+					}
+				}
+				clock.Advance(deadline - time.Nanosecond)
+				select {
+				case <-answered:
+					t.Fatalf("the reclaim returned %s into a %s drain deadline", deadline-time.Nanosecond, deadline)
+				default:
+				}
+				clock.Advance(time.Nanosecond)
+			}
+			var ends bool
+			select {
+			case ends = <-answered:
+			case <-time.After(time.Until(limit)):
+				t.Fatalf("the reclaim had not returned once its %s drain deadline passed on the node's clock", deadline)
+			}
 			if slow, ok := tc.tier.(*slowReclaimer); ok {
 				close(slow.release)
 			}
@@ -297,9 +324,6 @@ func TestAStartStoppedDuringTheReclaimEndsThere(t *testing.T) {
 			}
 			if !strings.Contains(log.String(), tc.line) {
 				t.Errorf("no %q:\n%s", tc.line, log)
-			}
-			if took < tc.atLeast || (tc.withinOf > 0 && took > tc.withinOf) {
-				t.Errorf("reclaim returned after %s, want between %s and %s", took, tc.atLeast, tc.withinOf)
 			}
 		})
 	}

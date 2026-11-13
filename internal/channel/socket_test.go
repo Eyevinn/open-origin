@@ -15,6 +15,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/store"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timeline"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -80,7 +81,7 @@ func TestACapturedStreamOverASocketBecomesSegmentsAndAManifest(t *testing.T) {
 
 	select {
 	case <-bound:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the source never reported that it bound its input")
 	}
 
@@ -209,7 +210,7 @@ func send(t *testing.T, port int) {
 func waitForSegments(t *testing.T, segments *store.Memory, want int) {
 	t.Helper()
 
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for time.Now().Before(deadline) {
 		enough := true
 		for _, track := range []api.TrackID{"a-main", "v720"} {
@@ -226,7 +227,7 @@ func waitForSegments(t *testing.T, segments *store.Memory, want int) {
 	for _, track := range []api.TrackID{"a-main", "v720"} {
 		t.Logf("track %s holds %d segments", track, len(storedSegments(t, segments, track)))
 	}
-	t.Fatalf("neither track reached %d segments in ten seconds", want)
+	t.Fatalf("neither track reached %d segments by the test's deadline", want)
 }
 
 // storedSegments lists the segment numbers one track holds, in order.

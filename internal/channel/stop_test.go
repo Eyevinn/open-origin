@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -24,11 +25,10 @@ import (
 // reason: a stop is a statement about time passing, so the channel has to be
 // open, and the clock it reads has to be the injected one.
 
-// stopBarrier is the longest these tests wait for a sink to stop at its
-// boundary. It is a cap on a wait for an observed fact rather than a sleep — a
-// passing run spends almost none of it — and it is there so that a sink which
-// never stops fails by name instead of hanging the package.
-const stopBarrier = 30 * time.Second
+// The longest these tests wait for a sink to stop at its boundary is
+// testsupport.WaitCap: a cap on a wait for an observed fact rather than a sleep
+// (a passing run spends almost none of it), there so that a sink which never
+// stops fails by name before the test binary's deadline (#1433).
 
 // midPosition is where these tests interrupt the six-second capture: half way
 // into the second grid position, so the boundary the channel has to reach is a
@@ -487,9 +487,9 @@ func (r *starvedRun) feedPaced(units []fixtureUnit) {
 			return
 		}
 		r.clock.Advance(pollStep)
-		if !awaitPoll(r.clock, r.drained, tickBarrier) {
-			r.t.Fatalf("the sink did not finish the poll at %s inside %s of real time",
-				r.clock.Now().Sub(sinkEpoch), tickBarrier)
+		if !awaitPoll(r.t, r.clock, r.drained) {
+			r.t.Fatalf("the sink did not finish the poll at %s before the test's deadline",
+				r.clock.Now().Sub(sinkEpoch))
 		}
 	}
 }
@@ -523,9 +523,8 @@ func (r *starvedRun) awaitDrain() error {
 	select {
 	case err := <-r.drained:
 		return err
-	case <-time.After(stopBarrier):
-		r.t.Fatalf("the sink did not stop inside %s of real time after it was asked to stop at its boundary",
-			stopBarrier)
+	case <-time.After(testsupport.WaitCap(r.t)):
+		r.t.Fatal("the sink did not stop before the test's deadline after it was asked to stop at its boundary")
 		return nil
 	}
 }

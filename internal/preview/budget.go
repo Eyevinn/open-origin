@@ -29,7 +29,7 @@ type Reason string
 // The four causes MON-4 names, and nothing else may be one.
 const (
 	// ReasonBudget is a decode refused before it began, or abandoned when the
-	// wall-clock deadline expired.
+	// deadline expired.
 	ReasonBudget Reason = "budget"
 
 	// ReasonPanic is a panic recovered at the decoding goroutine's boundary.
@@ -117,7 +117,7 @@ func noDecoderFor(codec api.CodecID) *Failure {
 // noticed.
 type Budget struct {
 	// Deadline bounds one decode end to end — parse, reconstruct, and JPEG
-	// encode — on the wall clock.
+	// encode — on the decoder's clock, the real one on the node.
 	Deadline time.Duration
 
 	// MaxPixels bounds the coded picture the SPS may ask for, in luma samples.

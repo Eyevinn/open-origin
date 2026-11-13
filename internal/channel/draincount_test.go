@@ -6,11 +6,11 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -90,7 +90,7 @@ func TestWhatAPipelineDrainsAfterTheSinkReturnsIsCountedOnSink(t *testing.T) {
 	defer cancel()
 	channels.Start(ctx)
 
-	stop, release := context.WithTimeout(t.Context(), 5*time.Second)
+	stop, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	if err := channels.Stop(stop); err != nil {
 		t.Fatalf("Stop: %v", err)

@@ -90,9 +90,9 @@ func TestASilentChannelIsNotFailedBeforeItsGrace(t *testing.T) {
 	// either (#20).
 	for range 4 {
 		clock.Advance(time.Second)
-		if !awaitPoll(clock, drained, tickBarrier) {
-			t.Fatalf("the sink did not finish the poll at %s inside %s of real time",
-				clock.Now(), tickBarrier)
+		if !awaitPoll(t, clock, drained) {
+			t.Fatalf("the sink did not finish the poll at %s before the test's deadline",
+				clock.Now())
 		}
 		if len(drained) > 0 {
 			t.Fatalf("Drain returned %v inside the start grace", <-drained)
@@ -153,9 +153,9 @@ func waitForVerdict(t *testing.T, clock *timing.ScriptedClock, drained <-chan er
 
 	for elapsed := time.Duration(0); elapsed < budget; elapsed += time.Second {
 		clock.Advance(time.Second)
-		if !awaitPoll(clock, drained, tickBarrier) {
-			t.Fatalf("the sink did not finish the poll at %s inside %s of real time",
-				clock.Now(), tickBarrier)
+		if !awaitPoll(t, clock, drained) {
+			t.Fatalf("the sink did not finish the poll at %s before the test's deadline",
+				clock.Now())
 		}
 		if len(drained) > 0 {
 			return

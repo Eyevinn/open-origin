@@ -4,7 +4,8 @@
 hierarchy, with the packager's-clock limit it carries; amended 2026-10-23: a track whose sample
 step is not constant in its own timescale is a second condition on byte identity, documented and not
 fixed; amended 2026-10-24 by ADR-0015 (#1342): on `hls-program-date-time` the backstop concludes a
-position on the origin's live edge, not the wall clock
+position on the origin's live edge, not the wall clock; corrected 2026-11-10 (#1647): "nearest" is a
+floor
 
 Segment number = `floor(T_grid(frame) / d)`, where `T_grid` comes from the timing anchor (TIME-8) —
 the map from inbound media time onto the epoch grid. Anchoring from **local first-arrival time** is
@@ -176,3 +177,15 @@ it places, before that unit can move it, so the three readers `internal/timing`'
 `DeadlineGraceSegments` names still meet at that number. The renderers' MissingSegments frontier
 is the backstop's published ruling on that anchor (#1343, ADR-0015's 2026-10-25 amendment). The grid and every position are unchanged. Only when a position is
 judged moves.
+
+## Correction (2026-11-10, #1647): "nearest" is a floor
+
+The Decision's first bullet says the anchor is the arrival "snapped to the nearest grid boundary",
+and its own formula, `floor(t_arrival / d)`, says otherwise. The arrival is snapped down to the
+boundary of the segment that contains it: the anchoring picture is stamped at that boundary, and its
+arrival lies in [0, d) after it, never before. The code floors (`SnapToGrid`,
+`internal/timing/anchor.go:79-109`, through `Grid.Segment`'s `floorDiv`,
+`internal/timing/grid.go:442-443`), and `TestAnIntervalNotJudgedSnapsItsKeyframesArrival`
+(`internal/timing/stepboundary_test.go:1714-1722`) pins it. Read "nearest" as "the boundary at or
+before". The straddle cost the Decision names is unchanged: two nodes whose arrivals fall either
+side of one boundary still differ by one segment. Appended, nothing above is rewritten.

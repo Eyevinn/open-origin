@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 )
 
 // TestServeRefusesAnOpenControlPlane is MON-10's startup refusal seen from the
@@ -90,8 +92,8 @@ func refuse(t *testing.T, path string) (stdout, stderr string, code int) {
 	select {
 	case got := <-done:
 		return got.stdout, got.stderr, got.code
-	case <-time.After(10 * time.Second):
-		t.Fatalf("serve did not return within 10s: it started the node it was supposed to refuse")
+	case <-time.After(testsupport.WaitCap(t)):
+		t.Fatal("serve did not return before the test's deadline: it started the node it was supposed to refuse")
 		return "", "", 0
 	}
 }

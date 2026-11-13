@@ -642,7 +642,10 @@ func (c ChannelConfig) ProjectedWindowBytes() int64 {
 // Hash is the whole restart decision. Reconcile compares the hash of a channel's
 // old and new configuration: equal means untouched and unnotified, different
 // means restart that channel and only that channel — which is how NFR-4's
-// isolation claim becomes a diff rather than care.
+// isolation claim becomes a diff rather than care. A channel with an hls-pull
+// input has a decision before this one: an edit of its anchorSource,
+// segmentDuration, window or pulled input is rejected, not restarted (see
+// LiveFields).
 //
 // Every field is folded in explicitly, with its name, so that adding a field and
 // forgetting to hash it is caught by the reflective test beside this file rather
@@ -655,14 +658,17 @@ func (c ChannelConfig) Hash() string {
 // left out, so that reconcile can tell "this edit needs the pipeline rebuilt"
 // from "this edit is already in effect". Equal RestartHash with a changed Hash
 // is the update case: nothing is torn down, and the channel's own record picks
-// up the new snapshot.
+// up the new snapshot. A channel with an hls-pull input has one exception,
+// stated at LiveFields.
 //
 // LiveFields is the whole difference and it is five fields today — window,
 // hlsWindow, presentationDelay, periodPolicy and schedule. A field belongs there only if every consumer
 // resolves it from config.Store per use; window qualifies because all of its
-// consumers do (internal/output's channelWindow per request, internal/store's
-// Retention per sweep, the thumbnail stage's floor on each jump) and it is the
-// knob Phase 5 exists to make turnable,
+// consumers do, except on a channel with an hls-pull input (internal/output's
+// channelWindow per request, internal/store's Retention per sweep, the
+// thumbnail stage's floor on each jump; the pulled source's playlist bound,
+// internal/channel's playlistEntries, is built when the pipeline is) and it is
+// the knob Phase 5 exists to make turnable,
 // hlsWindow and presentationDelay because their one consumer each, internal/output's
 // HLS window and DASH delay lookups, does too, periodPolicy because its one consumer, the writer, reads it as each
 // Interval opens, and schedule because the channel's poll loop reads it at each
@@ -708,6 +714,15 @@ func (c ChannelConfig) EffectiveHLSWindow() time.Duration {
 // live snapshot, in the JSON spelling an operator sees. It is exported so the
 // test that pins RestartHash against Hash can state the difference as data
 // rather than as a second copy of the list.
+//
+// Being in it makes an edit in effect without a rebuild on every channel but one
+// with an hls-pull input. There the first read depends on window, anchorSource,
+// segmentDuration and the pulled input, so an edit of any of them (window is the
+// only live field among them) loads the channel awaiting a first read, and
+// reconcile rejects it before either hash is compared (AwaitingFirstRead; hub's
+// awaitingFirstRead; cmd/fluxpackr's pulledKey). The running channel is stopped
+// and is off air until its read applies and a reapply starts it again. The other
+// four live fields stay updates on such a channel.
 func LiveFields() []string {
 	return []string{"window", "hlsWindow", "presentationDelay", "periodPolicy", "schedule"}
 }

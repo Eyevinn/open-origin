@@ -10,6 +10,8 @@ import (
 	"github.com/bluenviron/gortmplib/pkg/bytecounter"
 	"github.com/bluenviron/gortmplib/pkg/handshake"
 	"github.com/bluenviron/gortmplib/pkg/message"
+
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 )
 
 // A refused play logs the app and never the stream name (#504, OPS-5).
@@ -201,7 +203,7 @@ func handshakeRTMP(t *testing.T, addr net.Addr) *message.ReadWriter {
 		t.Fatalf("dialling the door: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(testsupport.WaitCap(t)))
 
 	counted := bytecounter.NewReadWriter(conn)
 	if _, _, err := handshake.DoClient(counted, false, false); err != nil {
@@ -213,7 +215,7 @@ func handshakeRTMP(t *testing.T, addr net.Addr) *message.ReadWriter {
 // waitForLogLine polls the capture until it holds want, on a deadline.
 func waitForLogLine(t *testing.T, lines *ertmpLogCapture, want string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for !strings.Contains(lines.text(), want) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the door never logged %q; the log is:\n%s", want, lines.text())

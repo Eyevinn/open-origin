@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -65,7 +66,7 @@ func serveInBackground(ctx context.Context, origin *Origin, path string) <-chan 
 // hold's ticker is the only one this origin's clock hands out.
 func awaitHold(t *testing.T, clock *timing.ScriptedClock, path string) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); clock.Tickers() == 0; {
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); clock.Tickers() == 0; {
 		if time.Now().After(deadline) {
 			t.Fatalf("GET %s was never held", path)
 		}
@@ -90,7 +91,7 @@ func stepUntilAnswered(t *testing.T, clock *timing.ScriptedClock, path string,
 	started := clock.Now()
 	for range 100 {
 		clock.Advance(holdPoll)
-		if !clock.SettleTicks(5 * time.Second) {
+		if !clock.SettleTicks(testsupport.WaitCap(t)) {
 			t.Fatalf("GET %s: the hold did not take its tick at %s", path, clock.Now().Sub(started))
 		}
 		if clock.Tickers() > 0 {
@@ -99,7 +100,7 @@ func stepUntilAnswered(t *testing.T, clock *timing.ScriptedClock, path string,
 		select {
 		case response := <-done:
 			return response, clock.Now().Sub(started)
-		case <-time.After(5 * time.Second):
+		case <-time.After(testsupport.WaitCap(t)):
 			t.Fatalf("GET %s ended its hold at %s and never answered", path, clock.Now().Sub(started))
 		}
 	}
@@ -213,7 +214,7 @@ func TestAManifestWithSomethingToListIsNotHeld(t *testing.T) {
 				if request.want == http.StatusOK && !strings.Contains(response.Body.String(), lists) {
 					t.Errorf("GET %s lists nothing:\n%s", path, response.Body)
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(testsupport.WaitCap(t)):
 				t.Fatalf("GET %s%s at +%s was held; nothing advances this clock", path, request.pin, request.at)
 			}
 			if clock.Tickers() != 0 || holds(t, metrics, "listed")+holds(t, metrics, "expired") != 0 {
@@ -236,7 +237,7 @@ func TestAClientThatGoesAwayEndsItsHold(t *testing.T) {
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(testsupport.WaitCap(t)):
 			t.Fatalf("GET %s was still held after its client went away", path)
 		}
 		if clock.Tickers() != 0 {
@@ -261,7 +262,7 @@ func TestAHoldPastTheCapIsRefused(t *testing.T) {
 		if response.Code != http.StatusNotFound {
 			t.Errorf("GET past the cap = %d, want the nothing-listed 404:\n%s", response.Code, response.Body)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("GET past the cap was held")
 	}
 	if clock.Tickers() != 0 || holds(t, metrics, "refused") != 1 || origin.held.Load() != maxHolds {

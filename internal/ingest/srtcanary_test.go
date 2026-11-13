@@ -10,6 +10,7 @@ import (
 	srt "github.com/datarhei/gosrt"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -142,7 +143,7 @@ func TestNoSRTRefusalWritesAStreamIDItDoesNotDeclare(t *testing.T) {
 				row.setup(t, rig)
 			}
 
-			deadline := time.Now().Add(5 * time.Second)
+			deadline := time.Now().Add(testsupport.WaitCap(t))
 			for {
 				conn, err := rig.dial(row.streamID, row.key)
 				if err != nil {

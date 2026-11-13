@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -52,7 +53,7 @@ func TestNullPipelineEventTrace(t *testing.T) {
 	// function of the advances rather than of goroutine scheduling.
 	clock.Advance(2 * time.Second)
 
-	stop, release := context.WithTimeout(t.Context(), 5*time.Second)
+	stop, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	if err := channels.Stop(stop); err != nil {
 		t.Fatalf("Stop: %v", err)
@@ -167,7 +168,7 @@ func TestTheNullPipelineCarriesNoMedia(t *testing.T) {
 	channels.Start(ctx)
 	clock.Advance(3 * time.Second)
 
-	stop, release := context.WithTimeout(t.Context(), 5*time.Second)
+	stop, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	if err := channels.Stop(stop); err != nil {
 		t.Fatalf("Stop: %v", err)
@@ -197,7 +198,7 @@ func TestStoppingAChannelLeavesNoGoroutineBehind(t *testing.T) {
 	channels.Start(ctx)
 	clock.Advance(10 * time.Second)
 
-	stop, release := context.WithTimeout(t.Context(), 5*time.Second)
+	stop, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	if err := channels.Stop(stop); err != nil {
 		t.Fatalf("Stop: %v", err)
@@ -224,7 +225,7 @@ func TestChannelsStartInAStableOrder(t *testing.T) {
 	defer cancel()
 	channels.Start(ctx)
 	t.Cleanup(func() {
-		stop, release := context.WithTimeout(context.Background(), 5*time.Second)
+		stop, release := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 		defer release()
 		_ = channels.Stop(stop)
 	})
@@ -264,10 +265,11 @@ func (r *traceRecorder) record(event TraceEvent) {
 
 func (r *traceRecorder) await(t *testing.T, n int) {
 	t.Helper()
+	deadline := time.After(testsupport.WaitCap(t))
 	for range n {
 		select {
 		case <-r.arrivals:
-		case <-time.After(10 * time.Second):
+		case <-deadline:
 			t.Fatalf("waited for %d trace events; got:\n%s", n, r.rendered())
 		}
 	}

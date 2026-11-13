@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -69,7 +70,7 @@ func TestAPastEndRefusalIsHeldUntilToPlus3d(t *testing.T) {
 				if response.Code != http.StatusNotFound {
 					t.Errorf("GET %s %s = %d, want 404: %q", request.path, request.name, response.Code, response.Body)
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(testsupport.WaitCap(t)):
 				t.Fatalf("GET %s %s was held, want it answered at once", request.path, request.name)
 			}
 			if clock.Tickers() != 0 {
@@ -100,7 +101,7 @@ func TestAHeldPastEndRefusalEndsWhenTheClientGoesAway(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatalf("GET %s stayed held after its client went away", path)
 	}
 	if clock.Tickers() != 0 {
@@ -141,7 +142,7 @@ func TestADeliveryDrainAnswersAHeldPastEndRefusalAtOnce(t *testing.T) {
 	}()
 	awaitHold(t, clock, path)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 	defer cancel()
 	if err := listeners.DrainDelivery(ctx); err != nil {
 		t.Errorf("DrainDelivery = %v with a past-end refusal held, want nil: the drain waited on the hold", err)

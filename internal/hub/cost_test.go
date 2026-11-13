@@ -379,7 +379,7 @@ func weightTable() string {
 		{"Channel with `thumbnails: true` — measured 2026-10-14 (`make calibrate-weights`)", "weightThumbnails", weightThumbnails},
 		{"Input over UDP", "weightInputUDP", weightInputUDP},
 		{"Input over RTP", "weightInputRTP", weightInputRTP},
-		{"Input over SRT — re-measured 2026-10-25 (`make calibrate-weights`, three sittings): RSS 1.0×, CPU 2.8–3.1× udp's, but on a twenty-channel arm losing media (#1352), so it stays 2 pending a re-sit", "weightInputSRT", weightInputSRT},
+		{"Input over SRT — re-sat 2026-11-09 on the Linux gate box at the sized door (`make calibrate-weights`, three sittings, #1359): RSS 0.9–1.1×, CPU 1.5× udp's with no media lost, so the rule reads 2, as the user decided on 2026-11-10 (#1359), with the caveats that the box-wide `Udp RcvbufErrors` moved in every twenty-channel arm while no sequence was skipped at read, and that the grant was measured with `rmem_max` raised, not on a default Linux", "weightInputSRT", weightInputSRT},
 		{"Input over eRTMP — measured 2026-10-25 (`make calibrate-weights`, three sittings): RSS 1.2×, CPU 0.7× udp's on the same media (#1347)", "weightInputRTMP", weightInputRTMP},
 		{"Input over CMAF-Ingest — measured 2026-10-24 (`make calibrate-weights`, three sittings): RSS 1.2×, CPU 0.9× udp's on the same media (#1320)", "weightInputCMAFIngest", weightInputCMAFIngest},
 		{"Input over hls-pull — tracks CMAF-Ingest's (#1283); measured beside it 2026-10-24: RSS 1.2×, CPU 1.0× udp's (#1320)", "weightInputHLSPull", weightInputHLSPull},

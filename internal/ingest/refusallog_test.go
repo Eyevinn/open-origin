@@ -11,6 +11,7 @@ import (
 
 	srt "github.com/datarhei/gosrt"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 )
 
@@ -133,7 +134,7 @@ func TestTheERTMPDoorLogsARefusalUnderTheOneRule(t *testing.T) {
 		_ = publishERTMP(t, rig.listener.Addr(), app, "a-guess", ertmpFeed{frames: 1, stepMS: 40})
 		select {
 		case <-closed:
-		case <-time.After(10 * time.Second):
+		case <-time.After(testsupport.WaitCap(t)):
 			t.Fatal("the door never hung up the refused publish")
 		}
 	}

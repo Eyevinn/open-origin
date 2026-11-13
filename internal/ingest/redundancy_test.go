@@ -11,6 +11,7 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
 	"github.com/Eyevinn/fluxpackr/internal/loss"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -2039,7 +2040,7 @@ func TestCancelledTrunkCountsEachLegsHeldUnitOnItsDoor(t *testing.T) {
 	done := make(chan struct{})
 	go func() { merge(ctx, legs, out, report{to: rep}, "trunk", nil); close(done) }()
 	// Each leg's unit is held once the trunk edge's depth reads two.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for rep.maxDepth("trunk") < 2 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}

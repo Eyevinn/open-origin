@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -140,7 +141,7 @@ func TestAStopTheReapplysDeadlineCutStaysOnTheBooks(t *testing.T) {
 				if err != nil {
 					t.Errorf("Stop after the leftover ended = %v, want nil", err)
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(testsupport.WaitCap(t)):
 				t.Fatal("Stop did not return after ch-a's old pipeline ended")
 			}
 			if got := stuck.Load(); got != 0 {
@@ -152,7 +153,7 @@ func TestAStopTheReapplysDeadlineCutStaysOnTheBooks(t *testing.T) {
 			}
 			select {
 			case <-forgot:
-			case <-time.After(5 * time.Second):
+			case <-time.After(testsupport.WaitCap(t)):
 				t.Fatal("the removed ch-a was never forgotten after its old pipeline ended")
 			}
 			forgetMu.Lock()
@@ -228,7 +229,7 @@ func TestALeftoverDoesNotForgetTheChannelReinstalledUnderItsID(t *testing.T) {
 	close(stall)
 	select {
 	case <-settled.seen:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("ch-a's leftover never finished")
 	}
 
@@ -335,7 +336,7 @@ func TestARestartsReplacementWaitsForTheLeftoverOrOneDrainDeadline(t *testing.T)
 				}
 				clock.Advance(time.Second)
 			}
-			deadline := time.Now().Add(5 * time.Second)
+			deadline := time.Now().Add(testsupport.WaitCap(t))
 			for builds.Load() != 2 {
 				if time.Now().After(deadline) {
 					t.Fatalf("after %s the replacement never started (%d builds)", arm, builds.Load())

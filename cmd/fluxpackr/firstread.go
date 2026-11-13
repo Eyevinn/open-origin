@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -51,6 +52,7 @@ type firstReads struct {
 	wanted  map[api.ChannelID]pending // the channels the running generation holds out
 	sources []config.Source           // the running generation's chain, held (config.Source.Held)
 	staged  *staged                   // the last load's, until its generation is applied
+	failed  map[api.ChannelID]failure // each read's last failure, until a read is kept (#1639)
 
 	// Set by start; nil before it, when load applies facts and starts no read.
 	ctx      context.Context
@@ -78,10 +80,28 @@ type firstRead struct {
 	read ingest.FirstRead
 }
 
+// failure is a read's last failure and the key it was read for.
+type failure struct {
+	key, sentence string
+}
+
 func newFirstReads() *firstReads {
 	return &firstReads{
 		facts: map[api.ChannelID]firstRead{}, running: map[api.ChannelID]string{}, wanted: map[api.ChannelID]pending{},
+		failed: map[api.ChannelID]failure{},
 	}
+}
+
+// failure is the last failure of the read the running generation holds id out
+// for, its error without the refusal's "ingest: hls-pull refused" prefix, or ""
+// while none is held: /api/streams' reason carries it (#1639).
+func (f *firstReads) failure(id api.ChannelID) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if failed, held := f.failed[id]; held && f.wanted[id].key == failed.key {
+		return failed.sentence
+	}
+	return ""
 }
 
 // start lets applied begin reads, for the life of ctx. reapply re-applies the
@@ -267,6 +287,9 @@ func (f *firstReads) run(id api.ChannelID, key string, ch config.ChannelConfig) 
 		if f.running[id] == key {
 			delete(f.running, id)
 		}
+		if f.failed[id].key == key {
+			delete(f.failed, id)
+		}
 		f.mu.Unlock()
 	}()
 
@@ -292,6 +315,14 @@ func (f *firstReads) run(id api.ChannelID, key string, ch config.ChannelConfig) 
 			if reason, refused := ingest.RefusedReason(err); refused && refusals != nil {
 				refusals.DoorRefused(ingest.TransportHLSPull, reason)
 			}
+			// A read of a key the generation no longer holds the channel out
+			// for leaves the current key's failure as it is.
+			f.mu.Lock()
+			if f.wanted[id].key == key {
+				f.failed[id] = failure{key: key,
+					sentence: strings.TrimPrefix(err.Error(), "ingest: "+ingest.TransportHLSPull+" refused ")}
+			}
+			f.mu.Unlock()
 			// Once per cause, and a minute apart while it lasts: a dead origin
 			// is read again every second.
 			if now := time.Now(); err.Error() != said || now.Sub(saidAt) >= time.Minute {
@@ -331,5 +362,8 @@ func (f *firstReads) keep(id api.ChannelID, key string, ch config.ChannelConfig,
 		}
 	}
 	f.facts[id] = firstRead{key: key, read: read}
+	if f.failed[id].key == key {
+		delete(f.failed, id)
+	}
 	return nil
 }

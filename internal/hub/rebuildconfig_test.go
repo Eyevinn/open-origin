@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -48,7 +49,7 @@ func TestAWindowOnlyUpdateDoesNotRaceARebuild(t *testing.T) {
 		t.Fatal("the rebuild never reached its stage builder")
 	}
 
-	reconcile, release := context.WithTimeout(context.Background(), 5*time.Second)
+	reconcile, release := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 	defer release()
 	plan := channels.Reconcile(reconcile, mustLoad(t, `channels: "ch-a": {heartbeatInterval: "1h", window: "30m"}`))
 	close(stages.release)

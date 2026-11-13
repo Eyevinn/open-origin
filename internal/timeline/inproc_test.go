@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -150,7 +151,7 @@ func TestWatchFansOutToEveryWatcher(t *testing.T) {
 						failures[i] = "watcher saw " + string(got.Event.Type()) + ", want " + string(want.Type())
 						return
 					}
-				case <-time.After(10 * time.Second):
+				case <-time.After(testsupport.WaitCap(t)):
 					failures[i] = "the watcher never received " + string(want.Type())
 					return
 				}
@@ -208,7 +209,7 @@ func TestARecordCarriesTheScopeItWasWrittenUnder(t *testing.T) {
 			if got.Scope.Channel != want {
 				t.Errorf("watched record from %q, want %q", got.Scope.Channel, want)
 			}
-		case <-time.After(10 * time.Second):
+		case <-time.After(testsupport.WaitCap(t)):
 			t.Fatalf("no record for %q reached the watcher", want)
 		}
 	}
@@ -231,7 +232,7 @@ func TestAWatcherIsReleasedWhenItsContextEnds(t *testing.T) {
 		if open {
 			t.Error("a cancelled watcher still received an event")
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("a cancelled watcher's channel was never closed")
 	}
 
@@ -273,7 +274,7 @@ func TestARecordWatcherThatStopsReadingIsDisconnected(t *testing.T) {
 			if open {
 				received++
 			}
-		case <-time.After(10 * time.Second):
+		case <-time.After(testsupport.WaitCap(t)):
 			t.Fatalf("the writer never disconnected a watcher %d rows past its %d-row buffer;"+
 				" it received %d records and the channel is still open",
 				appended-watcherBuffer, watcherBuffer, received)
@@ -350,7 +351,7 @@ func TestAWatcherThatRecoversFromItsCountMissesNoRecordAndSeesNoneTwice(t *testi
 			t.Errorf("after %d recoveries the reader holds %d records, want the log's %d in append order",
 				rewatched, len(got), len(want))
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatalf("the reader never read the %d records appended", appenders*rows)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 )
 
 // The eRTMP door's context registrations: the route's withdraw when a branch's
@@ -65,7 +66,7 @@ func TestARestartedChannelsRouteSurvivesItsPredecessorsLateWithdraw(t *testing.T
 	predecessorCtx.fire()
 	select {
 	case <-orphan.closed:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the predecessor's withdraw never ran: the publisher waiting on its route was not hung up")
 	}
 	rig.route = successor
@@ -78,7 +79,7 @@ func TestARestartedChannelsRouteSurvivesItsPredecessorsLateWithdraw(t *testing.T
 		open session
 		err  error
 	}
-	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
+	ctx, stop := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer stop()
 	opened := make(chan result, 1)
 	go func() {
@@ -137,7 +138,7 @@ func TestAPublishThatFailsToStartLeavesNoHangUpRegistered(t *testing.T) {
 			rig := newERTMPRig(t, "live", "the-key", "refuse", []demux.TrackBinding{
 				{ID: audioTrack, Kind: demux.KindAudio},
 			})
-			go publishERTMPAudio(rig.listener.Addr(), attempt.config)
+			go publishERTMPAudio(t, rig.listener.Addr(), attempt.config)
 
 			ctx := newRegistrationCountingContext(t)
 			var err error
@@ -145,7 +146,7 @@ func TestAPublishThatFailsToStartLeavesNoHangUpRegistered(t *testing.T) {
 				var publisher *ertmpPublisher
 				select {
 				case publisher = <-rig.route.arrivals:
-				case <-time.After(10 * time.Second):
+				case <-time.After(testsupport.WaitCap(t)):
 					t.Fatal("the door never routed the publish")
 				}
 				_ = publisher.conn.Close()
@@ -186,12 +187,12 @@ func TestAPublishWhoseStartPanicsReleasesItsConnectionAndRoute(t *testing.T) {
 	rig := newERTMPRig(t, "live", "the-key", "refuse", []demux.TrackBinding{
 		{ID: audioTrack, Kind: demux.KindAudio},
 	})
-	go publishERTMPAudio(rig.listener.Addr(), nil)
+	go publishERTMPAudio(t, rig.listener.Addr(), nil)
 
 	var publisher *ertmpPublisher
 	select {
 	case publisher = <-rig.route.arrivals:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the door never routed the publish")
 	}
 	socket := publisher.conn

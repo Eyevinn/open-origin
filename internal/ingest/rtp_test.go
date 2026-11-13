@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -254,7 +255,7 @@ func TestTheRTPDoorIgnoresItsSendersRTCP(t *testing.T) {
 			for range tc.delivered {
 				select {
 				case <-read:
-				case <-time.After(5 * time.Second):
+				case <-time.After(testsupport.WaitCap(t)):
 					t.Fatal("the type-33 packet sent last never reached the demuxer")
 				}
 			}

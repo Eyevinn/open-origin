@@ -64,7 +64,10 @@ func TestImageTakesTheSamePermitAsJPEG(t *testing.T) {
 	h.SetLimits(0, Budget{Deadline: 100 * time.Millisecond})
 
 	h.put("ch-a")
-	if _, err := h.JPEG(t.Context(), "ch-a"); err == nil {
+	if err := h.overrun(t, 100*time.Millisecond, func() error {
+		_, err := h.JPEG(t.Context(), "ch-a")
+		return err
+	}); err == nil {
 		t.Fatal("a /preview.jpg decode succeeded while a tile decode held the node's permit")
 	} else if got := reasonOf(t, err); got != ReasonBudget {
 		t.Fatalf("a /preview.jpg decode behind a tile decode failed as %q, want %q", got, ReasonBudget)
@@ -73,7 +76,10 @@ func TestImageTakesTheSamePermitAsJPEG(t *testing.T) {
 		t.Fatalf("the /preview.jpg work ran %d times while a tile decode held the permit", calls)
 	}
 
-	if _, err := h.Image(t.Context(), idr); err == nil {
+	if err := h.overrun(t, 100*time.Millisecond, func() error {
+		_, err := h.Image(t.Context(), idr)
+		return err
+	}); err == nil {
 		t.Fatal("a second tile decode succeeded while the first held the node's permit")
 	} else if got := reasonOf(t, err); got != ReasonBudget {
 		t.Fatalf("a second tile decode failed as %q, want %q", got, ReasonBudget)

@@ -1086,9 +1086,51 @@ type budgetReader struct {
 	framed bool
 	// complete is that framed EOF having been seen.
 	complete bool
-	// reset is the peer having reset the connection: an input that went away,
-	// whatever the box in hand was.
-	reset bool
+	// gone is the input having gone away, whatever the box in hand was: the
+	// peer reset the connection, or the door's body said so (errBodyGone).
+	gone bool
+}
+
+// errBodyGone marks a CMAF-Ingest request body's read error as the input going
+// away rather than the peer sending something wrong. See doorBody.
+var errBodyGone = errors.New("ingest: the cmaf-ingest request body went away before it was complete")
+
+// doorBody is the CMAF-Ingest door's request body, which marks the one HTTP/2
+// read error that says the input went away (#1491) beyond the ECONNRESET
+// budgetReader reads itself: an END_STREAM short of the declared Content-Length,
+// the HTTP/2 form of HTTP/1's body cut short of it (user, 2026-11-12, #1790).
+//
+// Every other HTTP/2 read error, and net.ErrClosed over HTTP/1, is left as it is,
+// and readBoxes refuses it fragment-malformed (user, 2026-11-12, #1960): a
+// RST_STREAM (an http2StreamError), a dropped connection ("client
+// disconnected"), DATA past the Content-Length (the peer's malformed request,
+// RFC 9113 §8.1.1), and the node closing the connection under a POST, at
+// shutdown or on Serve's failure path.
+// An h2 encoder that dies mid-POST therefore gets no immediate SourceLost; the
+// user accepted that.
+type doorBody struct {
+	from io.Reader
+	h2   bool
+}
+
+// h2ShortOf and h2ShortWrote are how Go's h2 server (net/http's h2_bundle.go,
+// endStream) words the error it ends a body with at an END_STREAM short of the
+// declared Content-Length: "request declared a Content-Length of %d but only
+// wrote %d bytes". It has no type or value of its own to match, so it is matched
+// by its words, and TestOverHTTP2ABodyShortOfItsContentLengthIsALoss goes red if
+// Go rewords it.
+const (
+	h2ShortOf    = "request declared a Content-Length of "
+	h2ShortWrote = " but only wrote "
+)
+
+func (b doorBody) Read(p []byte) (int, error) {
+	n, err := b.from.Read(p)
+	if err != nil && b.h2 &&
+		strings.Contains(err.Error(), h2ShortOf) && strings.Contains(err.Error(), h2ShortWrote) {
+		err = fmt.Errorf("%w: %w", errBodyGone, err)
+	}
+	return n, err
 }
 
 func (r *budgetReader) Read(p []byte) (int, error) {
@@ -1108,8 +1150,8 @@ func (r *budgetReader) Read(p []byte) (int, error) {
 	if r.framed && errors.Is(err, io.EOF) {
 		r.complete = true
 	}
-	if errors.Is(err, syscall.ECONNRESET) {
-		r.reset = true
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, errBodyGone) {
+		r.gone = true
 	}
 	r.remaining -= int64(n)
 	r.read += int64(n)
@@ -1405,6 +1447,9 @@ func readBoxes(
 	var (
 		moof *mp4.MoofBox
 		at   uint64 // the next box's position in item-local coordinates
+		// begun is a styp having opened a fragment that only prft and emsg
+		// boxes have followed since: they reset at and leave it begun (#1951).
+		begun bool
 	)
 	for {
 		if moof == nil && at == 0 {
@@ -1413,7 +1458,7 @@ func readBoxes(
 		boxStart := reader.read
 		header, err := mp4.DecodeHeader(reader)
 		switch {
-		case errors.Is(err, io.EOF) && moof == nil && at == 0 && (!framed || reader.read == boxStart):
+		case errors.Is(err, io.EOF) && moof == nil && at == 0 && (!framed || reader.read == boxStart && !begun):
 			// The body ended between items: a per-fragment POST completing, or
 			// a long-running one the encoder closed at a fragment boundary.
 			return nil
@@ -1424,6 +1469,13 @@ func readBoxes(
 			return refuse(RefusedFragmentMalformed,
 				"the body ended after %d bytes of a box header, with a moof pending: %t",
 				reader.read-boxStart, moof != nil)
+		case reader.complete && errors.Is(err, io.EOF) && (at != 0 || begun):
+			// The framing was met right after a styp, or after a styp and then
+			// prft or emsg boxes: a fragment begun that never started its media,
+			// the peer's as the cases above are (#1790 O-b; the styp-led prft and
+			// emsg by the user's decision on #1951). Other boxes after a styp
+			// end the item as before.
+			return refuse(RefusedFragmentMalformed, "the body ended after a styp, with no moof or mdat")
 		case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
 			return errIngestTruncated
 		case err != nil:
@@ -1431,7 +1483,7 @@ func readBoxes(
 			if errors.As(err, &refused) {
 				return err
 			}
-			if reader.reset {
+			if reader.gone {
 				return errIngestTruncated
 			}
 			if errors.Is(err, os.ErrDeadlineExceeded) {
@@ -1460,7 +1512,7 @@ func readBoxes(
 			if errors.Is(err, os.ErrDeadlineExceeded) {
 				return errIngestIdle
 			}
-			if reader.reset {
+			if reader.gone {
 				return errIngestTruncated
 			}
 			if reader.ended && !reader.complete && uint64(reader.read-boxStart) < header.Size {
@@ -1516,6 +1568,7 @@ func readBoxes(
 				at = 0
 			}
 		}
+		begun = moof == nil && (header.Name == "styp" || begun && (header.Name == "prft" || header.Name == "emsg"))
 	}
 }
 
@@ -3533,12 +3586,12 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// next fragment of a per-fragment encoder, and a deadline left armed on it
 	// would cut that encoder between two perfectly healthy requests.
 	var (
-		body io.Reader = r.Body
+		body io.Reader = doorBody{from: r.Body, h2: r.ProtoMajor == 2}
 		idle *idleBody
 	)
 	if d.idle > 0 {
 		controller := http.NewResponseController(w)
-		idle = &idleBody{from: r.Body, idle: d.idle, set: controller.SetReadDeadline}
+		idle = &idleBody{from: body, idle: d.idle, set: controller.SetReadDeadline}
 		body = idle
 		defer func() { _ = controller.SetReadDeadline(time.Time{}) }()
 	}
@@ -3641,6 +3694,15 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		d.deny(w, r, refuse(RefusedRequestDeadline,
 			"the whole-request readTimeout expired while track %s was still delivering; this "+
 				"door's own clock is sourceIdleTimeout", track))
+	case errors.Is(err, errIngestTruncated) && d.draining.Load():
+		// A peer's cut inside a fragment while the node is draining, in the
+		// window between Drain and output.Listeners.closeIngest: refused
+		// fragment-malformed over HTTP/1 and HTTP/2 alike, not a loss (user,
+		// 2026-11-12, #1960). The node closing the POST itself at closeIngest
+		// is refused by readBoxes already. The drain and restart live lanes
+		// declare the WARN this logs (#1958, #1790).
+		d.deny(w, r, refuse(RefusedFragmentMalformed,
+			"the body was cut inside a fragment while the node is draining"))
 	case errors.Is(err, errIngestTruncated):
 		// The dropped connection. There is no status to answer with — the peer
 		// is gone — but the branch above must hear about it at once, which is

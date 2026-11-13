@@ -94,6 +94,59 @@ func TestStreamsReportsAChannelThatIsNotRunning(t *testing.T) {
 	testgolden.Assert(t, "one-failed-one-rejected", response.Body.Bytes())
 }
 
+// TestStreamsCarriesTheFirstReadFailureAfterTheToken is #1639: a channel held out
+// as awaiting_first_read while its read's last failure is held reads the token
+// and that sentence, through sanitise (64 runes, control and format characters
+// dropped), which keeps a failed fetch's object and reason and cuts its URL; one
+// held with no failure, and a refusal of another reason, keep the bare token.
+func TestStreamsCarriesTheFirstReadFailureAfterTheToken(t *testing.T) {
+	long := "segment-duration-off-grid: the source's segments are 3.2s,\u202e which the" +
+		" channel's segmentDuration 2s does not divide"
+	failures := map[api.ChannelID]string{
+		"failed":   "idle: nothing served for three target durations",
+		"long":     long,
+		"capacity": "a failure no read of this channel holds",
+		"dead": "ingest: an hls-pull playlist fetch failed (connect): GET http://127.0.0.1:18190/master.m3u8: " +
+			"dial tcp 127.0.0.1:18190: connect: connection refused",
+	}
+	handler, _ := control(t, config.Load, scripted{
+		{ID: "failed", Lifecycle: hub.LifecycleRejected, Reason: hub.ReasonAwaitingFirstRead, Since: stateEpoch},
+		{ID: "long", Lifecycle: hub.LifecycleRejected, Reason: hub.ReasonAwaitingFirstRead, Since: stateEpoch},
+		{ID: "dead", Lifecycle: hub.LifecycleRejected, Reason: hub.ReasonAwaitingFirstRead, Since: stateEpoch},
+		{ID: "held", Lifecycle: hub.LifecycleRejected, Reason: hub.ReasonAwaitingFirstRead, Since: stateEpoch},
+		{ID: "capacity", Lifecycle: hub.LifecycleRejected, Reason: hub.ReasonAtCapacity, Since: stateEpoch},
+	}, func(o *Options) {
+		o.FirstReadFailure = func(id api.ChannelID) string { return failures[id] }
+	})
+
+	var body struct {
+		Channels []struct {
+			ID     string `json:"id"`
+			Reason string `json:"reason"`
+		} `json:"channels"`
+	}
+	response := do(t, handler, http.MethodGet, "/api/streams", nil)
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decoding /api/streams: %v\n%s", err, response.Body)
+	}
+	want := map[string]string{
+		"failed": "awaiting_first_read: idle: nothing served for three target durations",
+		"long":   "awaiting_first_read: segment-duration-off-grid: the source's segments are 3.2s, which…",
+		// A failed fetch keeps which fetch and how; its URL is cut off.
+		"dead":     "awaiting_first_read: ingest: an hls-pull playlist fetch failed (connect): GET http://…",
+		"held":     hub.ReasonAwaitingFirstRead,
+		"capacity": hub.ReasonAtCapacity,
+	}
+	if len(body.Channels) != len(want) {
+		t.Fatalf("the body carries %d channels, want %d", len(body.Channels), len(want))
+	}
+	for _, channel := range body.Channels {
+		if channel.Reason != want[channel.ID] {
+			t.Errorf("%s's reason is %q, want %q", channel.ID, channel.Reason, want[channel.ID])
+		}
+	}
+}
+
 // TestStreamsCarriesTheBudgetBehindAnOverBudgetRefusal: the second sizing gate's
 // refusal is three numbers, and they have to be renderable by a machine rather
 // than greppable in a log line. This is the assertion that they reach the wire —

@@ -319,11 +319,11 @@ func TestSegmentsCompleteWhileTheScheduleFileHangs(t *testing.T) {
 	// read from ever reaching an end until the test lets it go. SettleTicks is no
 	// barrier here: the poll it would wait out is the one this test holds hung.
 	var hung *os.File
-	for deadline := time.Now().Add(10 * time.Second); hung == nil; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); hung == nil; time.Sleep(time.Millisecond) {
 		if opened, err := os.OpenFile(file, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
 			hung = opened
 		} else if time.Now().After(deadline) {
-			t.Fatalf("the poll loop did not open the schedule file in 10s: %v", err)
+			t.Fatalf("the poll loop did not open the schedule file by the test's deadline: %v", err)
 		}
 	}
 	t.Cleanup(func() { _ = hung.Close() })
@@ -335,7 +335,7 @@ func TestSegmentsCompleteWhileTheScheduleFileHangs(t *testing.T) {
 	}()
 	select {
 	case <-written:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("a segment's completion waited on the schedule's hung read")
 	}
 	if rows := programmeRows(t, events); len(rows) != 1 || rows[0].Title != "On air" {
@@ -391,8 +391,8 @@ func rewriteGuide(t *testing.T, plan *schedule.Schedule, clk *timing.ScriptedClo
 		t.Fatal(err)
 	}
 	read := clk.Advance(schedule.PollInterval)
-	if !clk.SettleTicks(10 * time.Second) {
-		t.Fatal("the schedule's poll loop had not finished its poll in 10s")
+	if !clk.SettleTicks(testsupport.WaitCap(t)) {
+		t.Fatal("the schedule's poll loop had not finished its poll within the wait cap")
 	}
 	if observed, _ := plan.Observed(read); !observed.Equal(read) {
 		t.Fatalf("the poll at %v read the rewrite at %v, want at the poll", read, observed)

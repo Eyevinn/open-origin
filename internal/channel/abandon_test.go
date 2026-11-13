@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/store"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timeline"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -183,7 +184,7 @@ func TestAPanicBelowTheSinkReleasesAReaderAtTheLiveEdge(t *testing.T) {
 			t.Errorf("the released reader got %d bytes, want the %d that were written before the "+
 				"generation died", got.read, available)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatalf("a reader parked at the live edge of %s segment %d was never released after the "+
 			"generation died: the write session outlived the sink, and nothing below the store "+
 			"bounds that wait — ReadAt has no deadline and the public listener's writeTimeout is 0s",

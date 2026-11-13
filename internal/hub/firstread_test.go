@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -107,7 +108,7 @@ channels: {
 		t.Errorf("the two hold-outs were not each logged once at INFO:\n%s", text)
 	}
 
-	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	reconcile, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	plan := channels.Reconcile(reconcile, unresolved(0))
 	for _, step := range plan {

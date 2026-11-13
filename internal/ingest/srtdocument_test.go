@@ -12,6 +12,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/ingest"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 )
 
@@ -64,7 +65,7 @@ channels: c: inputs: main: {
 	// refusal is counted is what waits for it.
 	config := srt.DefaultConfig()
 	config.StreamId = "c/main"
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for refusals.count(ingest.RefusedPeer) == 0 {
 		if conn, err := srt.Dial("srt", door.Addr(), config); err == nil {
 			_ = conn.Close()

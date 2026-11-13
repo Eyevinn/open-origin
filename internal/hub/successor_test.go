@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -62,7 +63,7 @@ func TestASourceNeverStartsBesideItsPredecessorsLiveRun(t *testing.T) {
 		t.Helper()
 		select {
 		case <-started:
-		case <-time.After(10 * time.Second):
+		case <-time.After(testsupport.WaitCap(t)):
 			t.Fatalf("the source was never started for %s", what)
 		}
 	}
@@ -98,7 +99,7 @@ channels: "ch-a": heartbeatInterval: %q
 	for attempt := 1; attempt <= supervised; attempt++ {
 		select {
 		case <-restarting:
-		case <-time.After(10 * time.Second):
+		case <-time.After(testsupport.WaitCap(t)):
 			t.Fatalf("the channel never armed supervised restart %d", attempt)
 		}
 		clock.Advance(time.Second)

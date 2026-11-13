@@ -35,7 +35,7 @@ func TestTheFirstReadCarriesTheLongestSegmentOfEveryRendition(t *testing.T) {
 
 	reads := newFirstReads()
 	loadApplied(t, reads, document)
-	if !awaitReapply(t, startReads(t, reads, nil), 5*time.Second) {
+	if !awaitReapply(t, startReads(t, reads, nil)) {
 		t.Fatal("the re-apply was refused")
 	}
 	cfg, err := reads.load(reads.held()...)
@@ -61,7 +61,7 @@ func TestTheFirstReadCarriesTheSourcesSegmentToTheChannel(t *testing.T) {
 	origin, _ := firstReadOrigin(t, 6, "6.000")
 	reads := newFirstReads()
 	loadApplied(t, reads, pulledChannel(origin.URL, "arrival-time", 0, ""))
-	if !awaitReapply(t, startReads(t, reads, nil), 5*time.Second) {
+	if !awaitReapply(t, startReads(t, reads, nil)) {
 		t.Fatal("the re-apply was refused")
 	}
 	cfg, err := reads.load(reads.held()...)

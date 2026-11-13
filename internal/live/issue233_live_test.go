@@ -296,6 +296,14 @@ func TestIssue233ATrackThatReconnectsAloneKeepsItsMedia(t *testing.T) {
 		})
 	waitForLive(t, r.Harness, r.tracks()...)
 	waitForPublishedHLSPlaylists(t, r.Harness)
+	// An arrival-time channel exports the A/V drift (#1672's other half): the
+	// gauge appears once both reference tracks place, so it is waited for, and
+	// before the reconnect below, which is not this check's to span.
+	r.WaitFor(60*time.Second, "fluxpackr_av_drift_seconds on an arrival-time channel",
+		func() (bool, string, error) {
+			_, present, body, err := r.metric(`fluxpackr_av_drift_seconds{channel="ladder"}`)
+			return present, body, err
+		})
 	before := ParseMetrics(mustScrape(t, r.Harness))
 
 	// The poster says when it has done it, so the lane waits on the event

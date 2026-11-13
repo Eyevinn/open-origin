@@ -90,6 +90,38 @@ func TestAnHLSPullChannelPackagesTheLadderUnderItsCap(t *testing.T) {
 		t.Errorf("the capped channel declares the rendition over its cap: %s is exported", over)
 	}
 	assertNoPullRefusals(t, h)
+
+	// The PDT anchor is an inherited timeline: its arrivals are fetches, one per
+	// object, so the two reference tracks' skews differ by the fetches' phase and
+	// the node exports no A/V drift there (#1672). An absence read before the
+	// reference tracks place would pass on a stage that reports, so each channel
+	// is first held until every declared track has a skew: the drift is reported
+	// in the pass that sets the second reference's.
+	for channel, tracks := range map[string][]string{
+		"capped":   {"v2000", "v1000", "a0", "a1"},
+		"uncapped": {"v4000", "v2000", "v1000", "a0", "a1"},
+	} {
+		h.WaitFor(60*time.Second, channel+": every declared track to have placed a unit", func() (bool, string, error) {
+			body, err := h.metrics()
+			if err != nil {
+				return false, "", err
+			}
+			skews := ParseMetrics(body)
+			for _, track := range tracks {
+				if _, ok := skews[fmt.Sprintf(`fluxpackr_ingest_clock_skew_seconds{channel=%q,track=%q}`, channel, track)]; !ok {
+					return false, string(body), nil
+				}
+			}
+			return true, string(body), nil
+		})
+		series := fmt.Sprintf(`fluxpackr_av_drift_seconds{channel=%q}`, channel)
+		if drift, present, _, err := h.metric(series); err != nil {
+			t.Errorf("reading %s: %v", series, err)
+		} else if present {
+			t.Errorf("%s = %v on an hls-program-date-time channel, want absent: its arrivals "+
+				"are fetches, not lip-sync (runbook A17)", series, drift)
+		}
+	}
 	h.Close()
 }
 

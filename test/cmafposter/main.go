@@ -65,6 +65,8 @@ import (
 	"time"
 
 	"github.com/Eyevinn/mp4ff/mp4"
+
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 )
 
 // destinations is a repeatable -url: one publishing point per node.
@@ -172,6 +174,7 @@ func main() {
 					auth:          *auth,
 					loops:         *loops,
 					pace:          *pace,
+					clock:         timing.SystemClock{},
 					live:          *wallclock,
 					from:          uint64(base) * uint64(track.Timescale),
 					oversizeAt:    0,
@@ -643,6 +646,24 @@ type feeder struct {
 	// stall.
 	stallAt  *time.Time
 	stallFor time.Duration
+
+	// clock is what the pace waits on, both the default one and -wallclock's:
+	// the real clock in production, and a test scripts it so the schedule is asserted
+	// on the instants the feeder chose, not on how fast the machine ran (#1433).
+	clock timing.Scheduler
+}
+
+// waitUntil blocks until the feeder's clock reaches at. The wait is a one-shot
+// ticker on that clock, the shape internal/hub/reconcile.go uses for a timer.
+func (f feeder) waitUntil(at time.Time) {
+	clock := f.clock
+	wait := at.Sub(clock.Now())
+	if wait <= 0 {
+		return
+	}
+	ticker := clock.NewTicker(wait)
+	defer ticker.Stop()
+	<-ticker.Ticks()
 }
 
 // endOf is the wall-clock instant fragment index ends on this track's own
@@ -716,11 +737,11 @@ func (f feeder) run() error {
 	from := 0
 	if f.live {
 		var err error
-		if from, err = f.liveFrom(time.Now()); err != nil {
+		if from, err = f.liveFrom(f.clock.Now()); err != nil {
 			return err
 		}
 	}
-	began := time.Now()
+	began := f.clock.Now()
 	restarted := false
 	for attempt := range maxFeederAttempts {
 		if f.restartAfter > 0 && !restarted {
@@ -876,13 +897,13 @@ func (f feeder) each(from int, post func([]byte) error) (int, error) {
 	// after it. A sleep per fragment fell behind the fixture's own clock at a
 	// different rate per track, and fluxpackr_av_drift_seconds ramped past A17's
 	// threshold on a healthy channel (#1035).
-	deadline := time.Now()
+	deadline := f.clock.Now()
 	for index := from; f.loops == 0 || index < f.loops*count; index++ {
-		if f.stallAt != nil && !f.stallAt.IsZero() && !time.Now().Before(*f.stallAt) {
+		if f.stallAt != nil && !f.stallAt.IsZero() && !f.clock.Now().Before(*f.stallAt) {
 			*f.stallAt = time.Time{}
 			log.Printf("cmafposter: track %s: going quiet for %s at fragment %d, on purpose",
 				f.track.Name, f.stallFor, index+1)
-			time.Sleep(f.stallFor)
+			f.waitUntil(f.clock.Now().Add(f.stallFor))
 			// The fragments the silence covered are skipped, so the track
 			// comes back on its own timeline where the wall clock now is.
 			for quiet := time.Duration(0); quiet < f.stallFor; index++ {
@@ -892,7 +913,7 @@ func (f feeder) each(from int, post func([]byte) error) (int, error) {
 				}
 				quiet += time.Duration(span) * time.Second / time.Duration(f.track.Timescale)
 			}
-			deadline = time.Now()
+			deadline = f.clock.Now()
 			index--
 			continue
 		}
@@ -925,9 +946,9 @@ func (f feeder) each(from int, post func([]byte) error) (int, error) {
 			if err != nil {
 				return index, err
 			}
-			time.Sleep(time.Until(end))
+			f.waitUntil(end)
 		}
-		if !f.restartAt.IsZero() && !time.Now().Before(f.restartAt) {
+		if !f.restartAt.IsZero() && !f.clock.Now().Before(f.restartAt) {
 			return index, errRestartScripted
 		}
 		if err := post(body); err != nil {
@@ -939,7 +960,7 @@ func (f feeder) each(from int, post func([]byte) error) (int, error) {
 				return index, err
 			}
 			deadline = deadline.Add(time.Duration(span) * time.Second / time.Duration(f.track.Timescale))
-			time.Sleep(time.Until(deadline))
+			f.waitUntil(deadline)
 		}
 	}
 	return count * f.loops, nil

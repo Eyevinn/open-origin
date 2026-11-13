@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 )
 
 // These are #781's door mechanics under a rotated key, at unit level: what the
@@ -80,7 +82,7 @@ func TestARotatedERTMPKeyHangsUpEachPublishOnItsOwn(t *testing.T) {
 	})
 	select {
 	case <-stalled.entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the first rotated publish was never hung up")
 	}
 	if !closedWithin(client, time.Second) {
@@ -107,7 +109,7 @@ func TestADeliveryHangsUpAStalePublishOutsideTheRouterLock(t *testing.T) {
 	go func() { delivered <- r.deliver(id, &ertmpPublisher{conn: fresh}, func() bool { return true }) }()
 	select {
 	case <-stalled.entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the stale publish was never hung up")
 	}
 
@@ -165,7 +167,7 @@ func TestARotatedSRTKeyFreesTheQueueForTheNewKeysDial(t *testing.T) {
 			t.Errorf("the input was handed %s, the cut session, and not the new key's dial from %s",
 				taken.peer, rotated.LocalAddr())
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("nothing was handed to the input")
 	}
 }
@@ -196,7 +198,7 @@ func TestAnSRTKeyRotatedDuringAdmissionEndsTheSession(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = leaked.Close() })
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for rig.report.count(TransportSRT, RefusedEncryption) == 0 {
 		select {
 		case taken := <-arriving:
@@ -241,7 +243,7 @@ func TestAnERTMPKeyRotatedDuringTheHandoverRefusesThePublish(t *testing.T) {
 	}
 
 	want := "ertmp/" + RefusedStreamKey
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testsupport.WaitCap(t))
 	for !slices.Contains(rig.refusals.counted(), want) {
 		rig.router.mu.Lock()
 		held := rig.route.held

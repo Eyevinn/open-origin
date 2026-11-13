@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 )
 
 // The HTTP listeners' timeouts and bind host, from the document to the socket
@@ -28,7 +29,15 @@ func TestAClientThatNeverFinishesItsHeadersIsClosedAtReadHeaderTimeout(t *testin
 	listeners, served := startWithDoors(t, cfg)
 	defer stop(t, listeners, served)
 
+	// The ceiling is the next timeout, not a number (#1433): the fallback arms
+	// readTimeout after accept, so a close it makes is seen no sooner than
+	// readTimeout after the dial began, and only readHeaderTimeout closes earlier.
+	next := cfg.Public.ReadTimeout.Duration()
+	if control := cfg.Control.ReadTimeout.Duration(); control != next {
+		t.Fatalf("the fixture's readTimeouts differ (%s, %s); the ceiling below assumes one", next, control)
+	}
 	for name, addr := range map[string]string{"public": listeners.PublicAddr(), "control": listeners.ControlAddr()} {
+		began := time.Now()
 		conn, err := net.Dial("tcp", addr)
 		if err != nil {
 			t.Fatalf("dialling the %s listener: %v", name, err)
@@ -36,12 +45,11 @@ func TestAClientThatNeverFinishesItsHeadersIsClosedAtReadHeaderTimeout(t *testin
 		if _, err := conn.Write([]byte("GET /healthz HTTP/1.1\r\nHost: fluxpackr\r\n")); err != nil {
 			t.Fatalf("writing half a header to the %s listener: %v", name, err)
 		}
-		began := time.Now()
-		_ = conn.SetReadDeadline(began.Add(3 * time.Second))
+		_ = conn.SetReadDeadline(time.Now().Add(testsupport.WaitCap(t)))
 		_, err = conn.Read(make([]byte, 1))
 		waited := time.Since(began)
 		_ = conn.Close()
-		if errors.Is(err, os.ErrDeadlineExceeded) || waited > time.Second {
+		if errors.Is(err, os.ErrDeadlineExceeded) || waited >= next {
 			t.Errorf("the %s listener held a half-sent header for %s (%v); its readHeaderTimeout is %s",
 				name, waited, err, header)
 		}

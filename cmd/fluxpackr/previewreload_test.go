@@ -63,16 +63,15 @@ var previewReloadArms = []previewReloadArm{
 		},
 	},
 	{
-		// From a deadline no 1080p decode finishes inside (71 ms measured,
-		// internal/preview/budget.go) to one every decode does, so neither side
-		// of the probe is a race against the machine.
+		// From a deadline the probe's 1ms step on the decoder's clock fires to
+		// one it does not (decodeOnTheClock).
 		name: "deadline",
 		from: `preview: deadline: "1ms"`,
 		to:   `preview: deadline: "30s"`,
 		probe: func(t *testing.T, node *reapplyNode, channel api.ChannelID) bool {
 			records, payload := previewTestIDR(t, 1920, 1088)
 			node.previews.For(channel).Put(api.CodecAVC, records, payload, node.previewClock.Now())
-			_, err := node.preview.JPEG(t.Context(), channel)
+			err := decodeOnTheClock(t, node.preview, node.previewClock, channel, time.Millisecond)
 			// A decode that overran 1ms keeps the node's permit until it returns,
 			// so the next probe under 1ms may be refused for the permit instead:
 			// either way the refusal names the 1ms budget.

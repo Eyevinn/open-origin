@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
+
 	srt "github.com/datarhei/gosrt"
 	"github.com/datarhei/gosrt/packet"
 )
@@ -59,7 +61,7 @@ func TestARestartedSRTBranchTakesItsRouteFromAPredecessorsLateDeregistration(t *
 	predecessorCtx.fire()
 	select {
 	case <-orphan.closed:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the predecessor's deregistration never ran: the connection queued on its route was not closed")
 	}
 

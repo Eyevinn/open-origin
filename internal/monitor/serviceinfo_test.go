@@ -19,6 +19,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/schedule"
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -205,8 +206,8 @@ func TestABrokenScheduleKeepsNowAndNextWhileItsAgeRisesToStale(t *testing.T) {
 		t.Fatal(err)
 	}
 	deps.Clock.Advance(schedule.PollInterval)
-	if !deps.Clock.SettleTicks(10 * time.Second) {
-		t.Fatal("the poll loop had not finished its poll in 10s")
+	if !deps.Clock.SettleTicks(testsupport.WaitCap(t)) {
+		t.Fatal("the poll loop had not finished its poll within the wait cap")
 	}
 	if !strings.Contains(logged.String(), "level=WARN") {
 		t.Fatalf("the poll of the broken rewrite logged no WARN line:\n%s", logged.String())

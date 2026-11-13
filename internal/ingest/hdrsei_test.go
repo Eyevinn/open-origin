@@ -20,6 +20,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/demux/es"
 	"github.com/Eyevinn/fluxpackr/internal/demux/pes"
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -267,7 +268,7 @@ func publishHDRCapture(t *testing.T, addr net.Addr, units []api.MediaUnit, vps, 
 		return err
 	}
 	client := &gortmplib.Client{URL: target, Publish: true}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 	defer cancel()
 	if err := client.Initialize(ctx); err != nil {
 		return err

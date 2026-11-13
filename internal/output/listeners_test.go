@@ -18,6 +18,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/testroutes"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timeline"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 )
@@ -311,7 +312,7 @@ func TestBothPortsAnswerRequestsMadeBeforeServeWasCalled(t *testing.T) {
 				"accepts from Bind, so a refusal here means the port only exists once Serve runs", name, err)
 		}
 		t.Cleanup(func() { _ = conn.Close() })
-		if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		if err := conn.SetDeadline(time.Now().Add(testsupport.WaitCap(t))); err != nil {
 			t.Fatalf("setting a deadline on the %s connection: %v", name, err)
 		}
 		request := "GET /readyz HTTP/1.1\r\nHost: " + addr + "\r\nConnection: close\r\n\r\n"
@@ -337,7 +338,7 @@ func TestBothPortsAnswerRequestsMadeBeforeServeWasCalled(t *testing.T) {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 	defer cancel()
 	if err := drainBoth(ctx, listeners); err != nil {
 		t.Errorf("draining: %v", err)
@@ -390,7 +391,7 @@ func TestOneListenerFailingStopsTheOther(t *testing.T) {
 		if strings.Contains(err.Error(), "public") {
 			t.Errorf("Serve returned %v, which reports the listener it shut down deliberately as a failure too", err)
 		}
-	case <-time.After(20 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("Serve never returned after the control listener failed: the surviving listener " +
 			"was never brought down, so the node keeps half-running and monitoring calls it healthy")
 	}
@@ -404,7 +405,7 @@ func TestOneListenerFailingStopsTheOther(t *testing.T) {
 func TestShutdownReturnsWhenNothingIsInFlight(t *testing.T) {
 	listeners, served := startServing(t, controlRoutes(), http.NewServeMux())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 	defer cancel()
 
 	if err := drainBoth(ctx, listeners); err != nil {
@@ -486,7 +487,7 @@ func TestTheControlPlaneOutlivesDeliveryDuringADrain(t *testing.T) {
 	go func() { _, _ = getStatus(listeners.PublicAddr(), "/segment") }()
 	<-entered
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 	defer cancel()
 	delivery := make(chan error, 1)
 	go func() { delivery <- listeners.DrainDelivery(ctx) }()
@@ -646,7 +647,7 @@ func start(t *testing.T, control, public http.Handler) *Listeners {
 	t.Helper()
 	listeners, served := startServing(t, control, public)
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), testsupport.WaitCap(t))
 		defer cancel()
 		_ = drainBoth(ctx, listeners)
 		<-served

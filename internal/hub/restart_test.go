@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -118,7 +119,7 @@ channels: "ch-a": heartbeatInterval: "1h"
 	// The same document: nothing about the channel changed, and it is restarted
 	// anyway, because a terminal channel is exactly what a reapply exists to
 	// reconsider.
-	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	reconcile, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	plan := channels.Reconcile(reconcile, mustLoad(t, document))
 
@@ -269,7 +270,7 @@ channels: "ch-b": heartbeatInterval: "1h"
 	channels.Start(ctx)
 	recorder.await(t, 4)
 
-	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	reconcile, release := context.WithTimeout(t.Context(), testsupport.WaitCap(t))
 	defer release()
 	plan := channels.Reconcile(reconcile, mustLoad(t, after+`channels: "ch-a": heartbeatInterval: "1h"
 channels: "ch-b": heartbeatInterval: "30m"

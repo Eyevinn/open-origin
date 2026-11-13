@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -292,7 +293,7 @@ func TestAReaderBlockedOnAnIncompleteSegmentInAnEvictedPartitionIsReleased(t *te
 		if !errors.Is(got, ErrAbandoned) {
 			t.Errorf("the blocked reader got %v, want %v", got, ErrAbandoned)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("a reader blocked on an evicted partition's incomplete segment was never released")
 	}
 
