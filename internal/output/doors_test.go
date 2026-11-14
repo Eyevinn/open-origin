@@ -256,19 +256,20 @@ func TestATCPDoorsAcceptLoopIsHandedTheBoundListener(t *testing.T) {
 	}
 }
 
-// TestTheContributionDoorsStopAcceptingWithDelivery is the drain's placement,
-// and both halves of it are assertions a reordering fails.
+// TestTheContributionDoorsCloseAfterTheChannelPhase is the drain's placement,
+// and both halves of it are assertions a reordering fails (NFR-13, SM3, #1724).
 //
-// With delivery: a door that went on accepting after the public port had gone
-// would admit a new encoder to a node that is leaving, and one that closed a
-// phase earlier would cut the feed the segment still going out is made from. So
-// the door is checked while the delivery phase is still running, not after it.
+// After the channel phase: a door closed with delivery, or earlier, would cut
+// the feed the position each channel is still writing is made from. A new
+// session is refused by the door itself (internal/ingest's Drain), so the
+// listener is checked open while the delivery phase is still running and after
+// it, and closed only by CloseIngest.
 //
 // And the control plane still answers across it, which is the guarantee
 // TestTheControlPlaneOutlivesDeliveryDuringADrain pins for the pair, read over
 // a node that now has a third door: a door closing must not be observable as
 // the control plane going dark.
-func TestTheContributionDoorsStopAcceptingWithDelivery(t *testing.T) {
+func TestTheContributionDoorsCloseAfterTheChannelPhase(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	public := http.NewServeMux()
@@ -295,18 +296,29 @@ func TestTheContributionDoorsStopAcceptingWithDelivery(t *testing.T) {
 	delivery := make(chan error, 1)
 	go func() { delivery <- listeners.DrainDelivery(ctx) }()
 
-	// The delivery phase is still running — the response above is still going
-	// out — and the door has already stopped accepting.
-	requireDoorRefuses(t, addr, release,
-		"while delivery was still draining; a contribution door stops accepting with delivery, "+
-			"not in the phase after it (NFR-4)")
-	requireControlAnswers(t, listeners, release,
-		"while a contribution door was being closed; closing a door must not take the control plane with it")
+	// The delivery phase is still running, and the door still serves.
+	if code, err := getStatus(addr, "/ingest"); err != nil || code != http.StatusOK {
+		close(release)
+		t.Fatalf("the door answered %d, %v while delivery was draining; a contribution door closes "+
+			"after the channel phase, not with delivery", code, err)
+	}
 
 	close(release)
 	if err := <-delivery; err != nil {
 		t.Fatalf("DrainDelivery: %v", err)
 	}
+	// The channel phase: the door still serves the feeds the channels write from.
+	if code := status(t, addr, "/ingest"); code != http.StatusOK {
+		t.Fatalf("the door answered %d after DrainDelivery; it closed before the channel phase", code)
+	}
+
+	if err := listeners.CloseIngest(); err != nil {
+		t.Fatalf("CloseIngest: %v", err)
+	}
+	requireDoorRefuses(t, addr, nil, "after CloseIngest returned")
+	requireControlAnswers(t, listeners, nil,
+		"after a contribution door was closed; closing a door must not take the control plane with it")
+
 	if err := listeners.DrainControl(ctx); err != nil {
 		t.Errorf("DrainControl: %v", err)
 	}
@@ -355,6 +367,9 @@ func TestAContributionSessionStillOpenDoesNotSpendDeliverysDeadline(t *testing.T
 	// for it would spend the deadline: the two checks above, which are orders,
 	// not an elapsed time on the wall clock (#1826).
 
+	if err := listeners.CloseIngest(); err != nil {
+		t.Errorf("CloseIngest = %v with a contribution session still open, want nil", err)
+	}
 	if err := listeners.DrainControl(ctx); err != nil {
 		t.Errorf("DrainControl: %v", err)
 	}

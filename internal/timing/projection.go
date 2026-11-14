@@ -376,12 +376,17 @@ func TargetDuration(d time.Duration) time.Duration {
 // and the positions listed cannot come from two readings of the window. A
 // caller asking about one position asks IsMissing, which walks nothing.
 //
-// internal/packager only ever appends two rows for one outage — one when the
-// span opens, one amending it with the true extent when the track recovers or
-// the Configuration ends — so a span recorded under exactly one row has not
-// closed yet, and its own To is a lower bound rather than the current truth. A
-// span with a second row has closed, and its recorded extent is exact:
-// extending past it would relabel real segments produced after recovery.
+// internal/packager appends two rows for one outage — one when the span opens,
+// one amending it with the true extent when the track recovers or the
+// Configuration ends (closeMissingSpan) — and a resuming internal/channel run
+// appends two more with the same From (unsettled). A span recorded under
+// exactly one row has not closed yet, and its own To is a lower bound rather
+// than the current truth. A span with a second row has closed, and its recorded
+// extent is exact: extending past it would relabel real segments produced after
+// recovery. A Configuration that ends with nothing open but positions its last
+// completion never reached, an encoder restarted at another size, leaves
+// exactly one row (closeMissingSpan amends an open span to two), and that span
+// stays open: it is the caller's run, ending at the handover, that bounds it.
 //
 // The extension stops at the backstop's own frontier — DeadlineGraceSegments
 // behind the view instant — and not at the live edge, because it is an estimate

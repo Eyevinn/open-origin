@@ -182,6 +182,10 @@ type ertmpRigOptions struct {
 	keys       func() []ERTMPKey
 	delivering func()
 
+	// draining is the door's ERTMPDoorOptions.Draining, nil for a node that
+	// never drains.
+	draining func() bool
+
 	// limits are the door's bounds. The zero value is no limit, which is what
 	// every test that is not about a bound wants.
 	limits Limits
@@ -247,6 +251,7 @@ func newERTMPRigWith(t *testing.T, o ertmpRigOptions) *ertmpRig {
 		Report:            refusals,
 		Logger:            logger,
 		Routes:            router,
+		Draining:          o.draining,
 	})
 	if err != nil {
 		t.Fatalf("building the rtmp door: %v", err)

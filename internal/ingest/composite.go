@@ -440,14 +440,21 @@ type leg struct {
 // one is preferable to stalling the goroutine that would report the recovery.
 // The drop is said once for the reason branch.once exists: a channel being torn
 // down produces this line as fast as the relay can write it.
+//
+// On a redundant pair a leg's Lost, Connected and Reconnected go to the arbiter
+// and no further: the pair speaks to the channel with one voice, the arbiter's
+// switch and its own Lost and Reconnected (arbiter.voice, #1723). Relayed, a
+// standby's flap latched the channel's tracks and filled them while the active
+// still carried.
 func relayEvents(l leg, events chan<- api.SourceEvent, decide *arbiter) {
 	said := false
 	for event := range l.events {
 		if decide != nil {
-			// Before the forward, so the arbiter's own api.SourceSwitched is
-			// ordered after the SourceLost that caused it on the one channel a
-			// consumer reads both from.
 			decide.observed(l.name, event)
+			switch event.Kind {
+			case api.SourceLost, api.SourceConnected, api.SourceReconnected:
+				continue
+			}
 		}
 		select {
 		case events <- event:
@@ -518,9 +525,8 @@ type branch struct {
 	events chan api.SourceEvent
 
 	// starting and stopping make Start once and Close idempotent. Close has to
-	// be: merge's panic path drains a branch's channel while the branch is
-	// still sending, and a Close that released a transport twice would turn a
-	// contained panic into a second failure on the way out.
+	// be: it is reached from more than one teardown, and a Close that released
+	// a transport twice would be a second failure on the way out.
 	starting sync.Once
 	stopping sync.Once
 	stop     func()
@@ -528,6 +534,10 @@ type branch struct {
 	// bound records that this branch has had a session, so the second one
 	// reports SourceReconnected rather than SourceConnected.
 	bound bool
+
+	// endCurrent ends the session run is in (endSession).
+	ending     sync.Mutex
+	endCurrent context.CancelCauseFunc
 
 	said                  map[string]bool
 	reportedFormatChanges map[api.TrackID]int
@@ -655,15 +665,15 @@ func (b *branch) Describe() api.SourceInfo {
 
 // Close stops the branch and releases its transport, idempotently.
 //
-// Idempotence is load-bearing rather than tidy. merge's panic path drains a
-// branch's channel because the branch still owns it and is still sending, so a
-// Close can be reached from the drain and from the ordinary teardown, and a
-// second release of a socket is a second failure on a path that is already
-// recovering from one.
+// Idempotence is load-bearing rather than tidy: a Close can be reached from
+// more than one teardown, and a second release of a socket is a second failure
+// on a path that is already stopping. merge's panic path does not close a
+// branch: it ends the branch's session (endSession), because the branch's
+// context is live (#1989).
 //
 // It returns without waiting. A Close that blocked until the read loop returned
-// would deadlock against exactly the drain it has to survive: the drain is what
-// unblocks the branch's send, and it is the caller.
+// would deadlock against a caller that is also the receiver: the receive is
+// what unblocks the branch's send.
 func (b *branch) Close() error {
 	b.stopping.Do(func() {
 		if b.stop != nil {
@@ -732,7 +742,24 @@ func (b *branch) run(ctx context.Context) {
 		// with a stack in the log rather than a silent stop — visible to the
 		// heartbeat, the channel state, and the restart policy that already
 		// watch this edge.
-		err := guard("the "+b.input.Name+" input", func() error { return b.session(ctx) })
+		current, end := context.WithCancelCause(ctx)
+		b.ending.Lock()
+		b.endCurrent = end
+		b.ending.Unlock()
+		err := guard("the "+b.input.Name+" input", func() error { return b.session(ctx, current) })
+		// Cleared before the cause is read, so an endSession either lands
+		// first and its cause replaces the session's own error, even one the
+		// session had already returned (a hang-up racing the panic), or finds no
+		// session and says so: its panic is never swallowed by a session already
+		// over.
+		b.ending.Lock()
+		b.endCurrent = nil
+		b.ending.Unlock()
+		if cause := context.Cause(current); cause != nil && ctx.Err() == nil {
+			// endSession ended it, and its cause is what the SourceLost carries.
+			err = cause
+		}
+		end(nil)
 		if ctx.Err() != nil {
 			return
 		}
@@ -797,9 +824,32 @@ func (b *branch) wait(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// session opens the transport once and produces until it fails or the context
-// ends.
-func (b *branch) session(ctx context.Context) error {
+// endSession ends the session run is in, so that run reports cause as a
+// SourceLost and rebinds, as it does for a session that failed. It is merge's
+// door for a panic contained on this branch's trunk-edge forwarder (#1989): the
+// branch's context is live, so the chain must not end (SH2), and the session that
+// fed the unit is the one thing that is over. A rebind builds a fresh producer
+// and demuxer, so the parameter-set epoch the lost unit carried is announced
+// again. A call between sessions ends nothing and returns false, so the caller
+// still logs the cause: the session that fed the unit had already ended and its
+// SourceLost said something else.
+func (b *branch) endSession(cause error) bool {
+	b.ending.Lock()
+	defer b.ending.Unlock()
+	if b.endCurrent == nil {
+		return false
+	}
+	b.endCurrent(cause)
+	return true
+}
+
+// session opens the transport once and produces until it fails, current ends,
+// or the context does.
+//
+// The dial takes the branch's context and not current: a door's routing entry
+// is owned by the context that registered it and outlives one session by design
+// (ertmpRouter.await), and the session's own close releases what is per session.
+func (b *branch) session(ctx, current context.Context) error {
 	open, err := b.dial(ctx, b)
 	if err != nil {
 		return err
@@ -816,7 +866,7 @@ func (b *branch) session(ctx context.Context) error {
 	})
 	b.log.Info("bound the input")
 
-	return b.produce(ctx, open)
+	return b.produce(current, open)
 }
 
 // produce is the branch's hot loop: whatever the transport has, out as access
@@ -1131,9 +1181,30 @@ func merge(
 			// this contains is not an input one: it is the injected Reporter,
 			// somebody else's code called on the media path. A monitoring bug
 			// must cost metrics, never the node (guard.go).
-			if err := guarded("the trunk edge for "+l.name, func() {
-				forwardLeg(ctx, l, out, to, edge, &waiting, decide, cont)
-			}); err != nil {
+			for {
+				err := guarded("the trunk edge for "+l.name, func() {
+					forwardLeg(ctx, l, out, to, edge, &waiting, decide, cont)
+				})
+				if err == nil {
+					return
+				}
+				// A branch's context is still live, so its chain must not end
+				// (SH2): the leg ends the session that fed the unit and goes on
+				// forwarding, and the branch reports the panic as a SourceLost,
+				// logs it with its stack and rebinds, the door a panic in its own
+				// session leaves by (run). That costs a redialDelay of media
+				// per panic, and a reporter that panics on every unit becomes
+				// a once-a-second SourceLost (#1989).
+				// A unit can reach the forwarder just before its session ends of
+				// itself, so the panic can find no session to end: it is logged
+				// here, because no SourceLost will carry it.
+				if s, ok := l.source.(interface{ endSession(error) bool }); ok {
+					if !s.endSession(err) {
+						l.log.Error("the trunk edge panicked between sessions", "error", err)
+					}
+					continue
+				}
+				// Any other source has no session to end, so this leg is over.
 				l.log.Error("the trunk edge stopped", "error", err)
 				// The source owns the channel it is still sending into, so the
 				// receive has to continue even though the forwarding has
@@ -1148,6 +1219,7 @@ func merge(
 				_ = l.source.Close()
 				for range l.units {
 				}
+				return
 			}
 		}(each)
 	}
@@ -1231,7 +1303,7 @@ func (f *legForwarder) take(unit api.MediaUnit) {
 		// hearing this leg: a discarded unit, and a switch away from it
 		// with no unit in between (#651). The whole unit and not its arrival
 		// alone, because a switch-back is made on the returning leg's video
-		// random-access unit (arbiter.returning, #825).
+		// random-access unit (reassess's opener, #825).
 		claimed, regained, back := f.decide.saw(f.name, unit)
 		if !claimed || regained {
 			if f.owed == nil {
@@ -1296,7 +1368,11 @@ func (f *legForwarder) emit(unit api.MediaUnit, opens bool) {
 		f.to.DTSRecurred(f.name, unit.TrackID)
 	}
 	if f.edge != "" {
-		f.to.QueueDepth(f.edge, int(f.waiting.Add(1)))
+		depth := int(f.waiting.Add(1))
+		// Deferred, so a Reporter that panics on this depth leaves the count as
+		// it found it: the leg forwards again after a contained panic (merge).
+		defer func() { f.to.QueueDepth(f.edge, int(f.waiting.Add(-1))) }()
+		f.to.QueueDepth(f.edge, depth)
 	}
 	select {
 	case <-f.ctx.Done():
@@ -1308,8 +1384,5 @@ func (f *legForwarder) emit(unit api.MediaUnit, opens bool) {
 		// ends with this context.
 		f.to.droppedUnits(f.door, []api.MediaUnit{unit})
 	case f.out <- unit:
-	}
-	if f.edge != "" {
-		f.to.QueueDepth(f.edge, int(f.waiting.Add(-1)))
 	}
 }

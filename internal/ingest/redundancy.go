@@ -171,10 +171,10 @@ type arbiter struct {
 	// and under a zero hysteresis it is believed back on its very first one.
 	lost map[string]bool
 
-	// video is each leg's declared video tracks, and returning is set while a
-	// preferred switch-back has been decided but not yet made (#825, #718 item
-	// 2's option b): the actives are believed back, and the standby keeps the
-	// channel until an active delivers a unit that opens it. A unit opens it
+	// video is each leg's declared video tracks, which a preferred switch-back
+	// waits on once it is decided (#825, #718 item 2's option b): the actives
+	// are believed back, and the standby keeps the channel until an active
+	// delivers a unit that opens it (reassess's opener). A unit opens it
 	// when it is a random-access unit on one of that active's declared video
 	// tracks — the first such unit to arrive, on whichever video track carries
 	// it; a group whose actives declare no video track has nothing to wait for
@@ -182,7 +182,7 @@ type arbiter struct {
 	// saw, so the unit is forwarded from the returning leg carrying the sets it
 	// owes (#605/#651) and is the first the channel hears from it.
 	//
-	// returning is re-derived on every evaluation rather than latched: an
+	// The wait is re-derived on every evaluation rather than latched: an
 	// active that dies or stops qualifying before its unit arrives — its
 	// verdict goes down, or the run it was believed on breaks — clears it, the
 	// standby keeps the channel, and the return has to be believed afresh. A
@@ -191,8 +191,16 @@ type arbiter struct {
 	// A CMAF-Ingest leg's fragments open on an IDR and every unit of one shares
 	// its arrival, so a return believed on a fragment's first unit is made on
 	// that unit, and one believed between fragments on the next one's.
-	video     map[string]map[api.TrackID]bool
-	returning bool
+	video map[string]map[api.TrackID]bool
+
+	// silent is every declared active the pair last told the channel was
+	// lost: no leg the channel is on carries its tracks, the transport of the
+	// leg that should having said so (voice).
+	silent []string
+
+	// detail is the Detail of the pair's own Lost and Reconnected, per
+	// declared active: its address and name, the form a leg's Detail takes.
+	detail map[string]string
 
 	// back is whether the last switch was a switch-back made on an opening
 	// unit, which a leg it hands the channel to continues from that unit rather
@@ -220,6 +228,7 @@ type arbiter struct {
 // fluxpackr_input_active is absent rather than pinned at 1.
 func newArbiter(o CompositeOptions, events chan<- api.SourceEvent, log *slog.Logger) *arbiter {
 	var actives, standbys, order []string
+	detail := map[string]string{}
 	video := map[string]map[api.TrackID]bool{}
 	for _, input := range o.Inputs {
 		order = append(order, input.Name)
@@ -235,6 +244,7 @@ func newArbiter(o CompositeOptions, events chan<- api.SourceEvent, log *slog.Log
 			standbys = append(standbys, input.Name)
 			continue
 		}
+		detail[input.Name] = input.Address.String() + " input " + input.Name
 		actives = append(actives, input.Name)
 	}
 	if len(standbys) == 0 || len(actives) == 0 {
@@ -253,6 +263,7 @@ func newArbiter(o CompositeOptions, events chan<- api.SourceEvent, log *slog.Log
 		firstUnit:  make(map[string]time.Time, len(order)),
 		lost:       make(map[string]bool, len(order)),
 		video:      video,
+		detail:     detail,
 		opened:     opened,
 		thresholds: o.Redundancy.Loss,
 		order:      order,
@@ -324,13 +335,13 @@ func (a *arbiter) claims(name string) bool {
 // saw folds one unit in and reports whether it may be forwarded, whether it is
 // the leg's first claimed unit since a switch took the channel away from it,
 // and, on that unit, whether the switch that gave the channel back was a
-// switch-back made on an opening unit (returning).
+// switch-back made on an opening unit.
 //
 // The claim is read *after* the verdict, which is the one ordering that makes a
 // switch lossless: the unit that arrives on the standby at the instant the
 // arbiter moves is forwarded rather than discarded, so the trunk sees the two
 // legs' media meet with nothing in between. It is also what lets a switch-back
-// be made on the returning leg's opening unit itself (returning).
+// be made on the returning leg's opening unit itself.
 func (a *arbiter) saw(name string, unit api.MediaUnit) (claimed, regained, back bool) {
 	at := unit.ArrivalTS
 	a.mu.Lock()
@@ -353,6 +364,7 @@ func (a *arbiter) saw(name string, unit api.MediaUnit) (claimed, regained, back 
 		opener = name
 	}
 	moved := a.reassess(opener)
+	said := a.voice()
 	claimed = a.claims(name)
 	regained = claimed && a.lost[name]
 	if regained {
@@ -367,6 +379,7 @@ func (a *arbiter) saw(name string, unit api.MediaUnit) (claimed, regained, back 
 	a.mu.Unlock()
 
 	a.announce(moved)
+	a.say(said)
 	return claimed, regained, back
 }
 
@@ -385,9 +398,62 @@ func (a *arbiter) observed(name string, event api.SourceEvent) {
 		d.Observe(event)
 	}
 	moved := a.reassess("")
+	said := a.voice()
 	a.mu.Unlock()
 
 	a.announce(moved)
+	a.say(said)
+}
+
+// voice is the pair's own SourceLost for each declared active whose tracks no
+// leg the channel is on carries any more, and its SourceReconnected for each
+// one whose tracks a leg carries again. They are the one Lost and Reconnected
+// the channel hears from a pair (relayEvents, #1723), each naming its active,
+// which the channel maps to the tracks that active declares (lostTracks).
+//
+// The standby carries every active's tracks while it carries the channel, and
+// each active its own while the actives do. A leg carries while its transport
+// has not said it is lost since it last said it was connected: the latch its
+// detector keeps, and not the debounced verdict, so the loss and its return
+// reach the channel when a leg's would have, and a silence stays the channel's
+// own clause to read. On a pair with one active that is one Lost when no leg
+// the channel is on carries. On a split ladder, an active lost while a sibling
+// carries and no healthy standby takes over fills its own tracks at once and
+// none of its sibling's (#1992).
+func (a *arbiter) voice() []api.SourceEvent {
+	var said []api.SourceEvent
+	for _, active := range a.actives {
+		carrier := active
+		if a.onStandby != "" {
+			carrier = a.onStandby
+		}
+		silent := a.legs[carrier].Down(carrier, false)
+		if silent == slices.Contains(a.silent, active) {
+			continue
+		}
+		kind := api.SourceReconnected
+		if silent {
+			kind = api.SourceLost
+			a.silent = append(a.silent, active)
+		} else {
+			a.silent = slices.DeleteFunc(a.silent, func(name string) bool { return name == active })
+		}
+		said = append(said, api.SourceEvent{Kind: kind, At: a.clock.Now(), Detail: a.detail[active], Input: active})
+	}
+	return said
+}
+
+// say offers voice's events, without waiting for one to be taken, for
+// announce's reason.
+func (a *arbiter) say(events []api.SourceEvent) {
+	for _, event := range events {
+		select {
+		case a.events <- event:
+		default:
+			a.log.Warn("the source's event channel is full; dropping a transport event",
+				"kind", string(event.Kind))
+		}
+	}
 }
 
 // switchover is one decision, carried out of the lock so the emit, the gauge and
@@ -400,7 +466,7 @@ type switchover struct {
 
 // reassess advances every leg's edge, re-decides every leg, and returns the one
 // switch it concluded, or nil. opener is the leg whose unit this evaluation
-// rides when that unit may open a switch-back (returning), and empty otherwise.
+// rides when that unit may open a switch-back, and empty otherwise.
 //
 // Every leg's edge and not only the arriving one: where nothing is arriving on
 // a leg there is no neighbour to measure it against, so the injected clock is
@@ -448,7 +514,6 @@ func (a *arbiter) reassess(opener string) *switchover {
 		return nil
 	}
 
-	a.returning = false
 	if a.down(a.onStandby) {
 		// The standby itself has gone. Returning to a healthy active is a
 		// failover and not a switch-back, so the policy does not gate it: the
@@ -468,7 +533,7 @@ func (a *arbiter) reassess(opener string) *switchover {
 		// for the hysteresis window *and* the window's spacing from the last
 		// transition, so an outside observer times the return at max(the run,
 		// the spacing) exactly as a fill's recovery is timed. The switch itself
-		// waits for an active's opening unit (returning), and only while the
+		// waits for an active's opening unit, and only while the
 		// run the return was believed on is unbroken: an active that lost its
 		// socket or went quiet since has stopped qualifying, and a verdict held
 		// up by the hysteresis spacing does not make it qualify again.
@@ -488,7 +553,6 @@ func (a *arbiter) reassess(opener string) *switchover {
 			a.back = true
 			return moved
 		}
-		a.returning = true
 	}
 	return nil
 }

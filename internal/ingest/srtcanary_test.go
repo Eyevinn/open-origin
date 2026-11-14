@@ -113,6 +113,8 @@ func TestNoSRTRefusalWritesAStreamIDItDoesNotDeclare(t *testing.T) {
 			key: "wrong-" + ingestCanary, shape: keyed, setup: register()},
 		{name: "a second caller for a held input", reason: RefusedRepublish, streamID: declared,
 			setup: occupy, retry: true, want: "an srt connection was refused"},
+		{name: "a new connection while the node drains", reason: RefusedDraining, streamID: declared,
+			setup: func(t *testing.T, rig *srtRig) { rig.register(t, "srt-in/main"); rig.door.Drain() }},
 
 		{name: "over the attempt bound", reason: RefusedAttempts, streamID: declared,
 			shape: func(o *SRTDoorOptions) { o.Limits = Limits{AttemptsPerMinute: 1} },

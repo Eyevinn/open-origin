@@ -537,7 +537,7 @@ func (l *Listeners) Serve() error {
 	second := <-stopped
 	// Whatever stopped the pair stops the doors: a node that has stopped
 	// delivering must not go on admitting contribution. On the drain's path they
-	// are closed already (DrainDelivery), and closing a closed door is all the
+	// are closed already (CloseIngest), and closing a closed door is all the
 	// second call costs.
 	_ = l.closeIngest()
 	doors.Wait()
@@ -599,12 +599,13 @@ func (s *boundServer) serve() error {
 // sending work before the process stops accepting it.
 //
 // The order they are called in is a guarantee and not an accident, and the
-// drain has three phases rather than two:
+// drain has four phases rather than two:
 //
-//	readiness fails
-//	  -> DrainDelivery    the contribution doors stop accepting, and the
-//	                      responses already going out finish
-//	  -> channels stop    the segment being produced finishes
+//	readiness fails       the contribution doors refuse new sessions
+//	  -> DrainDelivery    the responses already going out finish
+//	  -> channels stop    the segment being produced finishes, on the feeds
+//	                      the doors kept
+//	  -> CloseIngest      the contribution doors close
 //	  -> DrainControl     last, so all of the above can be watched
 //
 // The control plane therefore outlives *everything*, not merely delivery.
@@ -623,19 +624,19 @@ func (s *boundServer) serve() error {
 // to make the swap fail, and why supervision.drain in cmd/fluxpackr is the one
 // place that names the order.
 //
-// A contribution door stops accepting *with* delivery, in the same phase and at
-// the start of it, and it is closed rather than drained. Neither half of that is
-// arbitrary. With delivery, because a door still accepting after the public port
-// had gone would admit a new encoder to a node that is leaving, and one closed a
-// phase earlier would cut the feed the segment still going out is made from.
-// Closed rather than drained, because a contribution session has no end of its
-// own — a CMAF-Ingest POST is one request for the life of the channel, and an
-// eRTMP connection the same — so a door that waited for its sessions would
-// spend the whole of the node's one deadline and leave delivery and the control
-// plane none of it, with the overrun reported as delivery's. A door therefore
-// never returns ErrDrainDeadline and can never be the reason delivery overran
-// (NFR-4, the same isolation Serve states for a door that dies). The orderly
-// end of a session is internal/ingest's, behind the handler or the accept loop.
+// A contribution door refuses new sessions from the start of the drain and is
+// closed after the channel phase (NFR-13, SM3, #1724). Neither half of that is
+// arbitrary. The refusal is internal/ingest's, each door's Drain answering
+// `draining`, because a door still accepting would admit a new encoder to a
+// node that is leaving. The close comes after the channels stop, because a
+// door closed earlier would cut the feed the position each channel is still
+// writing is made from. Closed rather than drained, because a contribution
+// session has no end of its own — a CMAF-Ingest POST is one request for the
+// life of the channel, and an eRTMP connection the same — so a door that
+// waited for its sessions would spend the whole of the node's one deadline. A
+// channel's stop ends its sessions instead, and CloseIngest drops what is left
+// and spends none of the deadline, so a door never returns ErrDrainDeadline
+// (NFR-4, the same isolation Serve states for a door that dies).
 //
 // ctx is one deadline for the node rather than one per phase, and that follows
 // from the same order: a delivery drain that spends the whole deadline leaves
@@ -646,12 +647,14 @@ func (s *boundServer) serve() error {
 // on and leaves the other listener alone. That last part is what keeps a
 // delivery overrun from taking the control plane down early, which would lose
 // the observability the order exists to buy.
-func (l *Listeners) DrainDelivery(ctx context.Context) error {
-	return errors.Join(l.closeIngest(), l.public.drain(ctx))
-}
+func (l *Listeners) DrainDelivery(ctx context.Context) error { return l.public.drain(ctx) }
+
+// CloseIngest closes every contribution door and drops what it had open. See
+// DrainDelivery: it runs after the channel phase and before DrainControl.
+func (l *Listeners) CloseIngest() error { return l.closeIngest() }
 
 // DrainControl drains the control listener. See DrainDelivery: it is the last
-// of the drain's three phases, and calling it earlier is the one reordering
+// of the drain's phases, and calling it earlier is the one reordering
 // that costs an operator something.
 func (l *Listeners) DrainControl(ctx context.Context) error { return l.control.drain(ctx) }
 
@@ -690,8 +693,8 @@ func (l *Listeners) close() error {
 
 // closeIngest stops every contribution door accepting and drops what it had
 // open, spending none of any deadline (see DrainDelivery). It is called twice on
-// every path that drains — once by the delivery phase and once by Serve on its
-// way out — so it is idempotent: a door closed already is a net.ErrClosed this
+// every path that drains — once by CloseIngest after the channel phase and once
+// by Serve on its way out — so it is idempotent: a door closed already is a net.ErrClosed this
 // ignores rather than an error to report.
 func (l *Listeners) closeIngest() error {
 	var errs []error

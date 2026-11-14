@@ -104,7 +104,8 @@ ffplay 'http://127.0.0.1:8081/channels/demo/hls/index.m3u8'
 ```
 
 `SIGTERM` fails readiness, drains, and lets each channel finish its segment within
-`listeners.drainTimeout`, so a stop takes up to one segment duration.
+`listeners.drainTimeout`, so a stop takes up to one segment duration. Meanwhile every door refuses
+a new session as `draining` and keeps the live ones until their channel stops.
 
 ### Trying the awkward moments by hand
 

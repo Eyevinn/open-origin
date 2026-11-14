@@ -74,6 +74,10 @@ const (
 	// content's, which is what keeps it apart from a degraded channel that is
 	// producing nothing: one has been taken off air and the other is on air with
 	// nothing arriving, and an operator does the opposite thing about each.
+	//
+	// It is also every channel's state before its first report: Health.Channel
+	// starts a channel here, so a channel that is running but that no stage has
+	// reported on yet reads STOPPED too.
 	ChannelStopped api.ChannelState = "STOPPED"
 )
 

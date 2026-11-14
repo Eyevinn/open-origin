@@ -40,7 +40,7 @@ import (
 // that restarts or wraps across the switch is forwarded whole.
 //
 // A switch-back is made on the returning leg's video random-access unit
-// (arbiter.returning, #825), so nothing the leg held on a video track goes on
+// (reassess's opener, #825), so nothing the leg held on a video track goes on
 // air before it. Its other tracks are not what the switch waits for, and their
 // held units after the trunk's last are forwarded as on a failover. Its repeats
 // are skipped as on a failover, the opening unit included when the trunk already

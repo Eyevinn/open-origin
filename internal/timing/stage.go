@@ -318,6 +318,14 @@ type StageOptions struct {
 	// path estimates one (the loader refuses such a channel by name).
 	InheritedTimeline bool
 
+	// NoTSFraming says none of the channel's inputs is an MPEG-2 TS framing
+	// (UDP, RTP, SRT), so no timestamp reaching the stage is 33 bits and the
+	// stage unwraps none (DS2, #1954). CMAF-Ingest's and hls-pull's 64-bit
+	// tfdt counts at 90 kHz too, and an unwrap there can only stall the stage
+	// behind a restarted tfdt epoch. Zero is the timescale's domain alone, which
+	// is every stage built without a channel's inputs to ask.
+	NoTSFraming bool
+
 	// Tracks is the declared track set.
 	Tracks map[api.TrackID]Track
 
@@ -1630,10 +1638,12 @@ func (s *stage) sourceStep(unit api.MediaUnit) (int64, bool) {
 //
 // Both leave the stage unwrapped, on GridUnit.Unit, and not only as this stage's
 // own arithmetic: the packager maps every unit through the anchor again from its
-// own PTS and DTS. Only the 90 kHz clock wraps at 2^33, and an inherited
-// timeline's tfdt is 64 bits, so neither another timescale nor that is touched.
+// own PTS and DTS. Only a TS framing's 90 kHz clock wraps at 2^33, and a tfdt is
+// 64 bits, so another timescale, an inherited timeline and a channel with no TS
+// input (NoTSFraming) are not touched. The counter moves one wrap per unit, so a
+// tfdt that jumped many wraps would hold every unit until it caught up.
 func (s *stage) unwrap(unit api.MediaUnit) api.MediaUnit {
-	if s.options.SourceTimescale != MPEG2TSTimescale || s.options.InheritedTimeline {
+	if s.options.SourceTimescale != MPEG2TSTimescale || s.options.InheritedTimeline || s.options.NoTSFraming {
 		return unit
 	}
 	wraps := s.wraps[unit.TrackID]

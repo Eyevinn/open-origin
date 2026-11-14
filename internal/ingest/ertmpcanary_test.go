@@ -126,6 +126,8 @@ func TestNoERTMPRefusalWritesAStringItDoesNotDeclare(t *testing.T) {
 		act func(t *testing.T, rig *ertmpRig)
 		// want is the line the door writes after it has counted the refusal.
 		want string
+		// draining is a node that has begun to drain.
+		draining bool
 	}{
 		{name: "a wrong stream key", reason: RefusedStreamKey, want: "stream key matches no input",
 			commands: func(addr string) ertmpCommands {
@@ -173,6 +175,11 @@ func TestNoERTMPRefusalWritesAStringItDoesNotDeclare(t *testing.T) {
 				drainERTMP(t, open, 5)
 				connect(rig.listener.Addr().String(), ingestCanary, "publish", key).send(t, rig.listener.Addr())
 			}},
+		{name: "a publish while the node drains", reason: RefusedDraining, draining: true,
+			want: "refused a publish because the node is draining",
+			commands: func(addr string) ertmpCommands {
+				return connect(addr, ingestCanary, "publish", ingestCanary)
+			}},
 		{name: "over the connection bound", reason: RefusedConnections, want: "refused a connection",
 			limits: Limits{Connections: 1},
 			act: func(t *testing.T, rig *ertmpRig) {
@@ -200,7 +207,7 @@ func TestNoERTMPRefusalWritesAStringItDoesNotDeclare(t *testing.T) {
 			rig := newERTMPRigWith(t, ertmpRigOptions{
 				app: "live", key: key, republish: "refuse", capture: lines, idleTimeout: ertmpIdleBound,
 				tracks: []demux.TrackBinding{{ID: videoTrack, Kind: demux.KindVideo}},
-				limits: row.limits,
+				limits: row.limits, draining: func() bool { return row.draining },
 			})
 			if row.act != nil {
 				row.act(t, rig)

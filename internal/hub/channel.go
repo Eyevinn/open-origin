@@ -474,9 +474,14 @@ func (c *Channel) observe(event api.SourceEvent) {
 // restart storm could overwrite "failed" with "stopping" and lose the reason an
 // operator is about to go looking for. A channel comes back from a terminal
 // lifecycle only through reconcile, which builds a new one.
+//
+// A stop that has been asked holds the channel the same way short of a terminal
+// lifecycle: a graceful stop leaves the context live, so the supervisor can
+// still be wiring a chain or entering a backoff, and its "running" or
+// "restarting" would overwrite "stopping" for the length of the drain (#1721).
 func (c *Channel) enter(lifecycle Lifecycle, reason string) {
 	c.mu.Lock()
-	if c.terminal {
+	if c.terminal || (c.stopping && !isTerminal(lifecycle) && lifecycle != lifecycleStopping) {
 		c.mu.Unlock()
 		return
 	}

@@ -777,34 +777,12 @@ func TestARestartedCMAFBranchTakesItsRouteFromAPredecessorThatHasNotDetached(t *
 	}
 }
 
-// A moof with no traf, read after the drain began, is answered like any other
-// drained item and counts nothing (#1147): without the nil check the count
-// would panic on it, and the drained answer would become a contained panic.
-func TestAtTheDrainAMoofWithoutATrafIsAnsweredAndCountsNothing(t *testing.T) {
-	door, _, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
-	b, _ := testBranch(t, door, clock, "/live/ch1", "v1080")
-	counting := &countingReport{}
-	b.report = report{to: counting}
-	door.Drain()
-
-	body := []byte("\x00\x00\x00\x18moof\x00\x00\x00\x10mfhd\x00\x00\x00\x00\x00\x00\x00\x02" +
-		"\x00\x00\x00\x0cmdat\x01\x02\x03\x04")
-	response := post(t, door, "/live/ch1/v1080", body, nil)
-	if response.StatusCode != 200 {
-		t.Errorf("status = %d, want 200", response.StatusCode)
-	}
-	if got := counting.dropped[CMAFIngestEdge]; got != 0 {
-		t.Errorf("a moof with no traf counted %d on %q, want 0", got, CMAFIngestEdge)
-	}
-}
-
-// At the drain the POST in flight is ended after the fragment in progress, with
-// Connection: close, and never inside a box.
-func TestAtTheDrainAPostIsEndedAtAFragmentBoundary(t *testing.T) {
-	door, _, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
-	b, session := testBranch(t, door, clock, "/live/ch1", "v1080")
-	counting := &countingReport{}
-	b.report = report{to: counting}
+// At the drain a publisher's next POST is not a new source (#1724): a
+// per-fragment encoder opens one per fragment, and its fragments are delivered
+// until the channel stops, never cut at an item boundary.
+func TestAtTheDrainAPublishersNextPostIsDelivered(t *testing.T) {
+	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
 
 	body := encodeInit(t, testAVCInit(t, 90000))
 	body = append(body, testFragment(t, 1, 0, testVideoSamples(1, 3600), 64)...)
@@ -813,47 +791,24 @@ func TestAtTheDrainAPostIsEndedAtAFragmentBoundary(t *testing.T) {
 
 	door.Drain()
 
-	// A second POST arrives after the drain began: it is answered at once, at
-	// an item boundary, with the connection closed, and nothing of it reaches
-	// the session.
 	response := post(t, door, "/live/ch1/v1080",
-		testFragment(t, 2, 7200, testVideoSamples(3, 3600), 64), nil)
+		testFragment(t, 2, 3600, testVideoSamples(3, 3600), 64), nil)
 	if response.StatusCode != 200 {
 		t.Errorf("status = %d, want 200", response.StatusCode)
 	}
-	if got := response.Header.Get("Connection"); got != "close" {
-		t.Errorf("Connection = %q, want close", got)
+	if got := response.Header.Get("Connection"); got == "close" {
+		t.Error("the publisher's POST was answered Connection: close at the drain")
 	}
-	// The fragment was read and discarded, so it is counted on its track (#658, #1147).
-	if got := counting.tracks["v1080"]; got != 3 || counting.dropped[CMAFIngestEdge] != 3 {
-		t.Errorf("the drained fragment counted %d on v1080 and %d on %q, want 3",
-			got, counting.dropped[CMAFIngestEdge], CMAFIngestEdge)
+	if got := refusals.count(TransportCMAFIngest, RefusedDraining); got != 0 {
+		t.Errorf("the publisher's next POST was refused %d times as %s", got, RefusedDraining)
 	}
-	select {
-	case unit := <-session.units:
-		t.Errorf("a unit with DTS %d reached the session after the drain began", unit.DTS)
-	default:
-	}
-}
-
-// A drained fragment declaring more samples than the door accepts counts
-// nothing (#1148): one crafted fragment moves the counter by at most one
-// accepted fragment's worth.
-func TestAtTheDrainAFragmentOverTheSampleBoundCountsNothing(t *testing.T) {
-	door, _, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
-	b, _ := testBranch(t, door, clock, "/live/ch1", "v1080")
-	counting := &countingReport{}
-	b.report = report{to: counting}
-	door.Drain()
-
-	response := post(t, door, "/live/ch1/v1080",
-		testFragment(t, 1, 0, testVideoSamples(maxSamplesPerFragment+1, 3600), 1), nil)
-	if response.StatusCode != 200 {
-		t.Errorf("status = %d, want 200", response.StatusCode)
-	}
-	if got := counting.dropped[CMAFIngestEdge]; got != 0 {
-		t.Errorf("a drained fragment of %d samples counted %d on %q, want 0",
-			maxSamplesPerFragment+1, got, CMAFIngestEdge)
+	deadline := time.After(testsupport.WaitCap(t))
+	for got := 0; got < 3; got++ {
+		select {
+		case <-session.units:
+		case <-deadline:
+			t.Fatalf("the session received %d of the fragment's 3 units after the drain began", got)
+		}
 	}
 }
 
@@ -1048,6 +1003,89 @@ type tickingReader struct {
 func (r *tickingReader) Read(p []byte) (int, error) {
 	r.clock.Advance(r.step)
 	return r.from.Read(p)
+}
+
+// The CMAF-Ingest door's ArrivalTS rule (DS1, #1711): a fragment's units carry
+// the instant the fragment was complete, its mdat read, and not the instant its
+// moof arrived. On the arrival-time anchor this is the fragment of latency the
+// IDR at a fragment's start carries.
+func TestAFragmentIsStampedWhenItsMdatHasArrivedNotItsMoof(t *testing.T) {
+	door, _, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
+
+	chunks := [][]byte{encodeInit(t, testAVCInit(t, 90000))}
+	chunks = append(chunks, topLevelBoxes(t, testFragment(t, 1, 0, testVideoSamples(2, 3600), 64))...)
+	last := chunks[len(chunks)-1]
+	chunks = append(chunks[:len(chunks)-1], last[:16], last[16:])
+	body := &boxPacedReader{chunks: chunks, clock: clock, step: time.Second}
+	request := httptest.NewRequest(http.MethodPost, "/live/ch1/v1080", body)
+	request.RemoteAddr = "10.1.2.3:44444"
+	request.ContentLength = -1
+	recorder := httptest.NewRecorder()
+	door.ServeHTTP(recorder, request)
+	if recorder.Code != 200 {
+		t.Fatalf("status = %d, want 200", recorder.Code)
+	}
+
+	// The mdat is the fragment's last box, read in two parts: its second part
+	// completes the fragment, and the moof came before its first.
+	mdat, moof := body.began[len(chunks)-1], body.began[len(chunks)-3]
+	deadline := time.After(testsupport.WaitCap(t))
+	for i := range 2 {
+		select {
+		case unit := <-session.units:
+			if !unit.ArrivalTS.Equal(mdat) {
+				t.Errorf("unit %d is stamped %s; the moof arrived at %s and the mdat completed at %s, "+
+					"and a fragment is stamped when it is complete", i, unit.ArrivalTS, moof, mdat)
+			}
+		case <-deadline:
+			t.Fatalf("got %d units, want 2", i)
+		}
+	}
+}
+
+// boxPacedReader hands a body over one chunk at a time, never a read across two,
+// and advances a scripted clock as each chunk begins, recording the instant.
+type boxPacedReader struct {
+	chunks [][]byte
+	clock  *timing.ScriptedClock
+	step   time.Duration
+	next   int
+	sent   int
+	began  []time.Time
+}
+
+func (r *boxPacedReader) Read(p []byte) (int, error) {
+	if r.next == len(r.chunks) {
+		return 0, io.EOF
+	}
+	if r.sent == 0 {
+		r.clock.Advance(r.step)
+		r.began = append(r.began, r.clock.Now())
+	}
+	n := copy(p, r.chunks[r.next][r.sent:])
+	if r.sent += n; r.sent == len(r.chunks[r.next]) {
+		r.next, r.sent = r.next+1, 0
+	}
+	return n, nil
+}
+
+// topLevelBoxes splits an encoded stream into its top-level boxes.
+func topLevelBoxes(t *testing.T, stream []byte) [][]byte {
+	t.Helper()
+	var boxes [][]byte
+	for len(stream) >= 8 {
+		size := int(stream[0])<<24 | int(stream[1])<<16 | int(stream[2])<<8 | int(stream[3])
+		if size < 8 || size > len(stream) {
+			t.Fatalf("a box declares %d bytes with %d left", size, len(stream))
+		}
+		boxes = append(boxes, stream[:size])
+		stream = stream[size:]
+	}
+	if n := len(boxes); n < 2 || string(boxes[n-1][4:8]) != "mdat" || string(boxes[n-2][4:8]) != "moof" {
+		t.Fatalf("the fragment does not end in a moof and its mdat: %d boxes", n)
+	}
+	return boxes
 }
 
 // The DASH manifest of §6.2 item 2 is accepted, read and dropped.
@@ -2546,7 +2584,7 @@ var (
 	cutByDrop  = func(_ *httptest.Server, _ context.CancelFunc, conn net.Conn, _ *io.PipeWriter) { _ = conn.Close() }
 	// END_STREAM, or HTTP/1's end of body, short of the declared Content-Length.
 	cutShort = func(_ *httptest.Server, _ context.CancelFunc, _ net.Conn, body *io.PipeWriter) { _ = body.Close() }
-	// The node closing every connection under the door, as closeIngest does.
+	// The node closing every connection under the door, as CloseIngest does.
 	cutByTheNode = func(server *httptest.Server, _ context.CancelFunc, _ net.Conn, _ *io.PipeWriter) {
 		_ = server.Config.Close()
 	}
@@ -2700,7 +2738,7 @@ func TestOverHTTP2ABodyLongerThanItsContentLengthIsRefused(t *testing.T) {
 }
 
 // At node shutdown the node closes the door's connections under any POST still
-// being read (Drain, then output.Listeners.closeIngest). That POST is refused
+// being read (Drain, then output.Listeners.CloseIngest). That POST is refused
 // fragment-malformed and is not a loss, over HTTP/1, where the read sees
 // net.ErrClosed, and over HTTP/2 (row 3, user, 2026-11-12, #1960: "Refuse,
 // declare WARN"). The drain and restart live lanes declare the WARN.
@@ -2736,7 +2774,7 @@ func TestOverHTTP1APostTheNodeClosesOutsideADrainIsRefused(t *testing.T) {
 	refusedAndNotLost(t, refusals, session, err)
 }
 
-// A peer's cut inside a fragment in the window between Drain and closeIngest is
+// A peer's cut inside a fragment in the window between Drain and CloseIngest is
 // refused fragment-malformed and is not a loss, over HTTP/1 and HTTP/2 alike
 // (row 5, user, 2026-11-12, #1960: "Refuse both, declare WARN"). Over HTTP/1 the
 // same cut outside a drain is a loss (#1491).

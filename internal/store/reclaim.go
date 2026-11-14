@@ -39,11 +39,12 @@ import (
 // bytes=8326677 channels_kept_for_resume=0`. Spill.Get holds no cross-run index:
 // it computes packPath, opens the file, and parses the footer and index off the
 // volume on demand, so a committed pack written by a previous process is fully
-// readable by this one. And because internal/timeline's log is in-process,
-// every channel starts again at ConfigID 1 and segment numbers are derived from
-// wall clock, so the previous run's packs sit at *the exact paths this run
-// addresses*, holding positions just below the new run's live edge — inside the
-// time-shift window a client is being told it can seek into.
+// readable by this one. And because a restart whose stream is unchanged resumes
+// the Configuration the volume's resumption record names (resumption.go; any
+// other restart mints above every ConfigID the volume holds) and segment numbers
+// are derived from wall clock, the previous run's packs sit at *the exact paths
+// a resumed run addresses*, holding positions just below the new run's live
+// edge — inside the time-shift window a client is being told it can seek into.
 //
 // So the rule is narrower than "delete what the log cannot vouch for", and it
 // is three rules rather than one:

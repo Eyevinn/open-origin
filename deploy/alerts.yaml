@@ -356,8 +356,9 @@ groups:
         annotations:
           summary: "{{ $labels.channel }} has stopped retrying and is off air"
           description: >-
-            Terminal. The channel exceeded its restart-storm limit and will not
-            come back on its own; recovery is a SIGHUP reapply.
+            Terminal. The channel exceeded its restart-storm limit, or failed at
+            once on a defect no restart fixes, and will not come back on its own;
+            recovery is a SIGHUP reapply.
           runbook_url: "docs/runbook.md#a14-channel-given-up"
 
       - alert: FluxpackrReadinessFlapping

@@ -120,6 +120,14 @@ type trackSpec struct {
 	// field the operator mistyped.
 	input   string
 	address string
+
+	// pair is whether the channel declares a standby, which makes every input
+	// it declares one leg of a redundant pair: internal/ingest's arbiter
+	// answers for them as one, and a SourceLost it says names a declared
+	// active (lostTracks, #1723). active is, on a pair, the active input that
+	// declares this track, and empty for a track no active declares.
+	pair   bool
+	active string
 }
 
 // SinkOptions are the write chain's dependencies and the channel's declaration.
@@ -193,6 +201,11 @@ type SinkOptions struct {
 	// will feed the stage, and the loader is what makes a channel's inputs
 	// agree about it (the stage holds one value for the whole channel).
 	SourceTimescale int64
+
+	// NoTSFraming says no input of the channel is a TS framing, so the stage
+	// unwraps no 33-bit timestamp (timing.StageOptions.NoTSFraming, DS2).
+	// internal/channel/stages.go reads it off the inputs, as SourceTimescale.
+	NoTSFraming bool
 
 	// Window is the live window the stage was built with, and the one it falls
 	// back to where LiveWindow resolves none.
@@ -541,6 +554,7 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit, events <-chan
 		SegmentDuration: s.gridDuration(),
 		Timescale:       timing.VideoTimescale,
 		SourceTimescale: s.options.SourceTimescale,
+		NoTSFraming:     s.options.NoTSFraming,
 		// TIME-3's "operator config overrides" reaches the stage that locks the
 		// rate, not only the cold-start synthesis that reads it today
 		// (generation.go). The stage takes the declaration and warns once if
@@ -857,9 +871,14 @@ func (s *Sink) sourceSaid(event api.SourceEvent) error {
 // "video present with audio gone fills audio only, and the channel reports
 // DEGRADED rather than FILLER".
 //
+// On a redundant pair it is the tracks the named active declares, whichever
+// input owns them, and every track no active declares: a track is owned by the
+// sorted-first input that declares it, not by role, and the arbiter says a loss
+// for each active whose tracks no leg carries (#1723). On a split ladder that is
+// one active's tracks while a sibling still carries its own (#1992).
+//
 // Nil, which is every track, for any other event, and for an input that
-// declared none of them — a standby, whose tracks are its active's and whose
-// loss the arbiter answers (ING-13).
+// declared none of them.
 func (s *Sink) lostTracks(event api.SourceEvent) []api.TrackID {
 	input, named := ingest.LostInput(event)
 	if !named {
@@ -867,7 +886,7 @@ func (s *Sink) lostTracks(event api.SourceEvent) []api.TrackID {
 	}
 	var tracks []api.TrackID
 	for _, track := range s.options.Tracks {
-		if track.input == input {
+		if track.pair && (track.active == "" || track.active == input) || !track.pair && track.input == input {
 			tracks = append(tracks, track.id)
 		}
 	}
@@ -1865,11 +1884,11 @@ func (s *Sink) commitReconfigure(ctx context.Context, placed timing.GridUnit) er
 	}
 
 	if err := s.closeForReconfigure(); err != nil {
-		return err
+		return errors.Join(err, s.stoppedBetweenConfigurations(ctx))
 	}
 	generation, err := s.open(ctx, next)
 	if err != nil {
-		return err
+		return errors.Join(err, s.stoppedBetweenConfigurations(ctx))
 	}
 	s.current, s.configID, s.observed = generation, generation.configID, next
 	s.adoptFills()
@@ -2024,7 +2043,8 @@ func (s *Sink) closeGeneration() error {
 // reconfiguration does: the presence tracker goes with it, exactly as
 // closeGeneration's does, but nothing reports the channel stopped — it is
 // not, and the caller opens the next generation immediately after this
-// returns.
+// returns. If this close or that open fails, stoppedBetweenConfigurations says
+// so instead.
 //
 // The boundary-aware stop (stop.go) deliberately does not apply here, and that is
 // the same question with a different answer. A channel being stopped has nothing
@@ -2045,6 +2065,38 @@ func (s *Sink) closeForReconfigure() error {
 	}
 	err := errors.Join(s.closeFillerSpan(), s.current.closeForReconfigure())
 	s.current, s.presence, s.published = nil, nil, ""
+	return err
+}
+
+// stoppedBetweenConfigurations reports the channel stopped when a
+// reconfiguration failed to close the old Configuration (#1978) or to open the
+// next one (#1720). No Configuration is open, which is what STOPPED means, and
+// closeGeneration, which says so on every other way out, finds nothing to close.
+//
+// The old writer has already closed its Interval with reason reconfigured and
+// released its session, so the StateChange goes through a session of its own,
+// under the old Configuration's scope, after that row rather than over it. A
+// demoted writer's refusal is not reported, as Writer.Close does not report it.
+func (s *Sink) stoppedBetweenConfigurations(ctx context.Context) error {
+	if s.options.Report != nil {
+		s.options.Report.State(monitor.ChannelStopped)
+	}
+	// The scope's Term is 0 because no writer is given one: Sink.open leaves
+	// output.WriterOptions.Term unset. Once a term is passed there it must be
+	// passed here too, or this append is refused as stale below the fence and
+	// the refusal, swallowed below, loses the STOPPED row silently.
+	events, err := s.options.Timeline.OpenAppend(context.WithoutCancel(ctx),
+		api.WriteScope{Channel: s.options.Channel, ConfigID: s.configID})
+	if err == nil {
+		err = errors.Join(events.Append(api.StateChange{
+			ChannelID: s.options.Channel,
+			State:     monitor.ChannelStopped,
+			Changed:   s.options.Clock.Now(),
+		}), events.Close())
+	}
+	if errors.Is(err, api.ErrStaleTerm) {
+		return nil
+	}
 	return err
 }
 

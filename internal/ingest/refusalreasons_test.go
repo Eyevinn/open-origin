@@ -36,7 +36,7 @@ import (
 // (cmafingest.go). Raise it in the same commit as the reason that moves it,
 // which is the point — the number is a scrape's worth of new series, and MON-12
 // is the requirement that says somebody decides to spend them.
-const refusalReasonCeiling = 50
+const refusalReasonCeiling = 51
 
 // TestTheRefusalReasonsAreBoundedByTheCodeAndNotByTheWire is MON-12 over this
 // label: a finite set, each value a literal in this package's own source, so

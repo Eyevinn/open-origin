@@ -82,6 +82,19 @@ func TestAnEnhancedRTMPInputCountsInMillisecondsAndLocks25fpsExactly(t *testing.
 
 // The spec carries the timescale so that the one construction site fills it and
 // every reader downstream takes it off the input rather than deriving it again.
+// The three TS framings are the 33-bit ones and nothing else is, whatever
+// timescale it reports: CMAF-Ingest and hls-pull share their 90 kHz.
+func TestOnlyATransportStreamFramingCarriesThirtyThreeBitTimestamps(t *testing.T) {
+	for transport, want := range map[string]bool{
+		TransportUDP: true, TransportRTP: true, TransportSRT: true,
+		TransportCMAFIngest: false, TransportHLSPull: false, TransportERTMP: false, "carrier-pigeon": false,
+	} {
+		if got := TSFramed(transport); got != want {
+			t.Errorf("TSFramed(%q) = %t, want %t", transport, got, want)
+		}
+	}
+}
+
 func TestAnInputSpecCarriesTheTimescaleItsTransportCountsIn(t *testing.T) {
 	spec := InputSpec{Name: "hi", Address: Address{Transport: TransportUDP}}
 	spec.Timescale = SourceTimescale(spec.Address.Transport)

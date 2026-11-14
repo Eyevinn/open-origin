@@ -101,7 +101,11 @@ func (c *Channel) supervise(ctx context.Context, up chan struct{}) {
 			c.enter(LifecycleFailed, c.restarts.stormReason(err))
 			return
 		}
-		if !c.backoff(ctx, delay, c.restarts.attempt(), err) {
+		// Asked again after the wait, and before the restart is counted: the
+		// wake and a stop can be ready together, and a stop that lands as the
+		// backoff ends would otherwise build a chain into the drain and count a
+		// restart that never happened (#1721).
+		if !c.backoff(ctx, delay, c.restarts.attempt(), err) || c.stopRequested() {
 			c.enter(LifecycleStopped, "")
 			return
 		}

@@ -132,7 +132,9 @@ import (
 //	                       answered with a Retry-After. §5.3 item 5a's 404 is
 //	                       the answer for a path that names nothing, and telling
 //	                       a recovering encoder that would be telling it the
-//	                       wrong thing about itself (#232).
+//	                       wrong thing about itself (#232). Also a new source
+//	                       while the node drains (RefusedDraining), with no
+//	                       Retry-After: this node will not be ready again.
 //	412 Precondition Fail  a fragment before the track's CMAF header
 //	                       (§5.3 item 5c, "missing or incorrect initialization
 //	                       fragment").
@@ -727,7 +729,7 @@ func ingestRefusalStatus(reason string) int {
 		return 405
 	case RefusedIdle, RefusedRequestDeadline:
 		return http.StatusRequestTimeout
-	case RefusedRebinding:
+	case RefusedRebinding, RefusedDraining:
 		return http.StatusServiceUnavailable
 	case RefusedNoInit:
 		return 412
@@ -2211,10 +2213,13 @@ func (t *cmafTrack) rescale(value int64) (int64, bool) {
 //     and a video track whose IDRs all read as non-sync is a channel that can
 //     never start a segment (PKG-6's checkSegmentStart).
 //
-// ArrivalTS is the instant the POST carrying this fragment arrived, taken off
-// CompositeOptions.Clock by the caller: a receiver that knows when the bytes
-// showed up has a better instant than the one the parse happens to reach, which
-// is the case unitSession.produce's doc comment describes (seam.go).
+// ArrivalTS is arrival for every sample of this fragment, taken off
+// CompositeOptions.Clock by the caller once the fragment is complete: on the
+// CMAF-Ingest door when the read loop has its mdat, not when the POST carrying it
+// began; on hls-pull once per fetched object, after the fetch (DS1). A receiver
+// that knows when the bytes showed up has a better instant than the one the parse
+// happens to reach, which is the case unitSession.produce's doc comment describes
+// (seam.go).
 //
 // The parameter sets ride on the first unit of the first fragment after a
 // header opened an epoch, and on no other unit (api.MediaUnit's rule).
@@ -2500,8 +2505,7 @@ type CMAFIngestDoor struct {
 	said *refusalLog
 	idle time.Duration
 
-	// draining stops accepting new work at the next item boundary. See
-	// CMAFIngestDoor.Drain.
+	// draining refuses every new source. See CMAFIngestDoor.Drain.
 	draining atomic.Bool
 
 	// mu guards routes, which the branches write on every bind and redial and
@@ -2635,20 +2639,18 @@ func NewCMAFIngestDoor(o CMAFIngestOptions) (*CMAFIngestDoor, error) {
 	return door, nil
 }
 
-// Drain stops the door taking new work.
+// Drain refuses every new source from now on, as RefusedDraining, and keeps the
+// ones already publishing (NFR-13, SM3).
 //
-// Doors are closed and not drained at the start of DrainDelivery (#155's rule:
-// an encoder pushing into a draining node is work no viewer will see, and a
-// door that waited for its sessions would spend the node's single deadline —
-// a CMAF-Ingest POST has no end of its own). What this adds is the one courtesy
-// that costs nothing: a POST in flight when the drain begins is answered at the
-// *next fragment boundary*, with Connection: close, rather than being cut
-// wherever the socket happened to be. The encoder's retry of §6.2 item 5 then
-// resumes at a fragment rather than inside a box.
+// A source is new unless its peer is already a publishing point's publisher
+// and presents no wrong credential: the test the limiter's exemption makes
+// (#249). So a per-fragment encoder's next POST, and a two-track encoder's
+// second track, are kept, and a POST in flight goes on delivering. The
+// channel's own stop ends those (errIngestSessionClosed), and the node closes
+// the door after the channel phase, which is what lets each channel finish the
+// position it was writing on its own input.
 //
-// It is idempotent and it never blocks. Whether a socket close beats it is the
-// node's business and not this door's: what this guarantees either way is that
-// no partial fragment reaches a track.
+// It is idempotent and it never blocks.
 func (d *CMAFIngestDoor) Drain() { d.draining.Store(true) }
 
 // Close uninstalls the door, so the process has none.
@@ -3421,11 +3423,16 @@ var errIngestSessionClosed = errors.New("ingest: the cmaf-ingest session is clos
 //     chose would let one attacker be a thousand sources. Whether this request
 //     is *charged* an attempt depends on the credential and the publishing
 //     point (#249, #250), so both are read here; neither is answered here.
+//     Last in this gate, while the node drains, a new source (one not already
+//     publishing that point with a good credential) is refused `draining`
+//     (#1724, SM3).
 //  3. **Authentication**, answered before a single body byte is read, with a
 //     constant-time comparison whose result gate 2 has already taken. It is
 //     answered before the routing table so that an unauthenticated peer learns
 //     nothing about which publishing points exist — from a status, and since
-//     #250 from the attempt bound either.
+//     #250 from the attempt bound either. The drain refusal in gate 2 is the
+//     one exception, and it tells only node state: every unauthenticated peer
+//     is a new source, so it learns that the node drains and nothing of a path.
 //  4. **The path.** Refused before the body is read, by name, with its own
 //     status.
 //  5. **The body, through the bounded reader**, which is what actually holds.
@@ -3463,8 +3470,9 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// nothing about which publishing points are live, which is the same thing
 	// gate 3's ordering buys for the status codes.
 	peer, credential := peerOf(r), d.authorize(r)
+	established := credential == "" && d.publishing(peer, r.URL.Path)
 	admit := d.limiter.Admit
-	if credential == "" && d.publishing(peer, r.URL.Path) {
+	if established {
 		admit = d.limiter.AdmitEstablished
 	}
 	admitted, err := admit(peer)
@@ -3477,6 +3485,14 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer admitted.Close()
+
+	if !established && d.draining.Load() {
+		// A new source while the node drains (Drain). The established one is
+		// the same test as the limiter's exemption, so a per-fragment
+		// encoder's next POST is not a new connect.
+		d.deny(w, r, refuse(RefusedDraining, "the node is draining"))
+		return
+	}
 
 	if reason := credential; reason != "" {
 		// A challenge, so a basic-auth encoder learns which scheme to present.
@@ -3608,25 +3624,6 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// a dashboard cannot see.
 	err = guard("a cmaf-ingest fragment on "+route.Input, func() error {
 		return readFramedIngestBoxes(body, d.budget, admitted.Deliver, func(item ingestItem) error {
-			if d.draining.Load() {
-				// The drain's courtesy: this item is the last one, and the
-				// connection is closed after it rather than inside the next box.
-				// The fragment is read and discarded, so it is counted (#658, #1147).
-				// Before deliver, so a moof with no traf is not counted (units
-				// refuses it), and a count beyond what the door accepts is not
-				// either, so one crafted fragment cannot move the counter by more
-				// than one accepted fragment's worth.
-				if f := item.Fragment; f != nil && f.Moof != nil && f.Moof.Traf != nil {
-					n := 0
-					for _, trun := range f.Moof.Traf.Truns {
-						n += int(trun.SampleCount())
-					}
-					if n <= maxSamplesPerFragment {
-						route.session.branch.report.DroppedOn(CMAFIngestEdge, track, n)
-					}
-				}
-				return errIngestDrained
-			}
 			// **The instant is taken per item and not per request.** A
 			// long-running chunked POST is one request for the life of the
 			// channel, so a stamp taken where this function begins would put
@@ -3649,11 +3646,6 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 		w.WriteHeader(http.StatusOK)
-	case errors.Is(err, errIngestDrained):
-		w.Header().Set("Connection", "close")
-		w.WriteHeader(http.StatusOK)
-		d.log.Info("a cmaf-ingest POST was ended at a fragment boundary because the node is draining",
-			"channel", string(route.Channel), "input", route.Input, "track", string(track))
 	case errors.Is(err, errIngestSessionClosed):
 		// The channel stopped under this POST. The units it cost are counted
 		// (deliver, Close), and the encoder's retry will find the door or not.
@@ -3664,8 +3656,8 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// almost certainly is, counted under that reason so a dashboard sees
 		// it, and logged with the stack the guard captured — and the door goes
 		// on accepting.
-		d.log.Error("a cmaf-ingest fragment panicked under guard (box decoding, delivery or the drain "+
-			"count); the connection is closed and the door goes on accepting", "error", err,
+		d.log.Error("a cmaf-ingest fragment panicked under guard (box decoding or "+
+			"delivery); the connection is closed and the door goes on accepting", "error", err,
 			"channel", string(route.Channel), "input", route.Input, "track", string(track))
 		d.deny(w, r, refuse(RefusedFragmentMalformed, "the decoder panicked on this fragment"))
 	case errors.Is(err, errIngestIdle) && idle != nil && idle.armed:
@@ -3696,9 +3688,9 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"door's own clock is sourceIdleTimeout", track))
 	case errors.Is(err, errIngestTruncated) && d.draining.Load():
 		// A peer's cut inside a fragment while the node is draining, in the
-		// window between Drain and output.Listeners.closeIngest: refused
+		// window between Drain and output.Listeners.CloseIngest: refused
 		// fragment-malformed over HTTP/1 and HTTP/2 alike, not a loss (user,
-		// 2026-11-12, #1960). The node closing the POST itself at closeIngest
+		// 2026-11-12, #1960). The node closing the POST itself at CloseIngest
 		// is refused by readBoxes already. The drain and restart live lanes
 		// declare the WARN this logs (#1958, #1790).
 		d.deny(w, r, refuse(RefusedFragmentMalformed,
@@ -3715,10 +3707,6 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		d.deny(w, r, err)
 	}
 }
-
-// errIngestDrained stops the read loop at an item boundary because the node is
-// draining. See CMAFIngestDoor.Drain.
-var errIngestDrained = errors.New("ingest: the node is draining")
 
 // deny answers one refusal: the status its reason earns, the counter, a log
 // line under refusalLog's rule, and Connection: close.

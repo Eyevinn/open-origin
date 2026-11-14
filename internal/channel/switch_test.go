@@ -63,15 +63,15 @@ import (
 // differs and one is about a clock that does not.
 
 // switchEventsAt is what a failover produces on the composite's event channel:
-// the active leg's socket closing, then the arbiter's own switch naming both
-// inputs (internal/ingest's redundancy.go). SourceReconnected is *not* in the
-// sequence and its absence is the difference from a republish — the standby was
-// already connected, which is the whole point of hot/standby.
+// the arbiter's own switch naming both inputs (internal/ingest's redundancy.go),
+// and nothing else. The legs' Connected and the active's Lost stop at the
+// arbiter, which speaks for the pair (#1723), and no pair-level Lost follows
+// because the standby carries. SourceReconnected is *not* in the sequence and
+// its absence is the difference from a republish — the standby was already
+// connected, which is the whole point of hot/standby.
 func switchEventsAt(base time.Time, switchAt int) []api.SourceEvent {
 	at := base.Add(time.Duration(int64(switchAt)*reconfVideoStep) * time.Second / 90000)
 	return []api.SourceEvent{
-		{Kind: api.SourceConnected, At: base, Detail: "udp://127.0.0.1:5000 input main"},
-		{Kind: api.SourceLost, At: at, Detail: "udp://127.0.0.1:5000 input main"},
 		// Detail is the arbiter's, carried through unread — which is the point.
 		{Kind: api.SourceSwitched, At: at, Detail: "from=main to=backup"},
 	}
@@ -111,9 +111,6 @@ func runSwitch(t *testing.T, deliver bool) (trunkRun, *countingReanchors) {
 		defer close(in)
 		defer close(said)
 
-		if deliver {
-			said <- sourceEvents[0]
-		}
 		handed := false
 		for _, unit := range units {
 			// The switch is announced when the standby's first unit is about to
@@ -122,7 +119,7 @@ func runSwitch(t *testing.T, deliver bool) (trunkRun, *countingReanchors) {
 			if !handed && unit.TrackID == "v720" && unit.PTS == 0 &&
 				unit.ArrivalTS.After(sinkEpoch.Add(time.Duration(handoverPTS)*time.Second/90000-time.Millisecond)) {
 				if deliver {
-					for _, event := range sourceEvents[1:] {
+					for _, event := range sourceEvents {
 						said <- event
 					}
 				}

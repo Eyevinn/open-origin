@@ -1303,7 +1303,7 @@ func TestANodeRestartRepublishesTheSameGridOnEveryTransport(t *testing.T) {
 				// same WARN would match first: the sweep takes the first match.
 				r.expectsWarning("reason=fragment-malformed",
 					"the node's graceful stop closes the encoder's in-flight POST inside a fragment, "+
-						"or the encoder cuts it between Drain and closeIngest, and the door refuses "+
+						"or the encoder cuts it between Drain and CloseIngest, and the door refuses "+
 						"that fragment-malformed (#1958, #1790; user, 2026-11-12, #1960)")
 			}
 			r.declareOutageNoise()

@@ -752,6 +752,55 @@ func TestASegmentCompletedAfterItsDeadlineIsCountedOnTheEdgeAndNeverOffered(t *t
 	}
 }
 
+// The hls-pull door's ArrivalTS rule (DS1, #1711): one instant per fetched
+// object, taken once the fetch is complete, shared by every fragment in it. The
+// clock moves on every read, so a stamp taken per fragment would differ.
+func TestEveryUnitOfOneFetchedObjectCarriesOneArrivalInstant(t *testing.T) {
+	clock := readAdvancingClock{timing.NewScriptedClock(time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC))}
+	var logged bytes.Buffer
+	s := &hlsSession{
+		branch: &branch{
+			options: CompositeOptions{Clock: clock},
+			input:   InputSpec{Name: "origin"},
+			log:     slog.New(slog.NewTextHandler(&logged, nil)),
+			report:  report{to: &recordingReporter{}},
+			said:    map[string]bool{},
+		},
+		tracks: map[api.TrackID]*cmafTrack{"v": {id: "v"}},
+		units:  make(chan api.MediaUnit, ingestUnitBuffer),
+		closed: make(chan struct{}),
+		said:   newRefusalLog(timing.SystemClock{}),
+	}
+	f := &follower{s: s, track: "v"}
+	origin := newPullOrigin(t)
+	far := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+	if !f.deliver(origin.init, pulled{}, far) {
+		t.Fatal("the header was refused")
+	}
+	object := append(append([]byte{}, origin.segment(3)...), origin.segment(4)...)
+	if !f.deliver(object, pulled{extinf: 2 * time.Second, digits: 3}, far) {
+		t.Fatalf("an object of two fragments was refused:\n%s", logged.String())
+	}
+	if got := len(s.units); got != 50 {
+		t.Fatalf("an object of two 25-sample fragments offered %d units, want 50:\n%s", got, logged.String())
+	}
+	first := <-s.units
+	for range 49 {
+		if unit := <-s.units; !unit.ArrivalTS.Equal(first.ArrivalTS) {
+			t.Fatalf("the unit at DTS %d is stamped %s and the object's first unit %s: "+
+				"one fetched object is one arrival", unit.DTS, unit.ArrivalTS, first.ArrivalTS)
+		}
+	}
+}
+
+// readAdvancingClock moves a second on every read, so no two reads agree.
+type readAdvancingClock struct{ *timing.ScriptedClock }
+
+func (c readAdvancingClock) Now() time.Time {
+	c.Advance(time.Second)
+	return c.ScriptedClock.Now()
+}
+
 // TestAPulledInputDeliversItsSegmentsAndAMissingOneCostsOnlyItself is the
 // session end to end, on both anchors that admit hls-pull: joined at the
 // newest listed segment, every later segment delivered, a segment the origin

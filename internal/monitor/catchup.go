@@ -45,7 +45,7 @@ type catchUpProgramme struct {
 //     draws it (a row naming tracks leaves the span open);
 //   - segments_missing: the positions of missing spans that fall inside the
 //     programme on their Configuration's grid, summed over tracks (decision,
-//     lead, 2026-11-03, #1596 review). A span's extent is missingExtents'; the
+//     lead, 2026-11-03, #1596 review). A span's extent is missingReader's; the
 //     programme holds the positions [SegmentAt(from), SegmentAt(min(to, now))),
 //     so a span straddling two programmes is split between them by position
 //     and the airing programme's count grows with an outage still open;
@@ -90,7 +90,7 @@ func (h *controlHandler) catchUpRoute(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	fillers := fillerSpans(events, now)
-	grids, missing := missingExtents(events, now)
+	missing := newMissingReader(events, now)
 	body := catchUpResponse{Channel: string(channel), At: now.Format(time.RFC3339Nano), Programmes: []catchUpProgramme{}}
 	for i, event := range events {
 		entry, ok := event.(api.ProgrammeEntry)
@@ -108,11 +108,7 @@ func (h *controlHandler) catchUpRoute(w http.ResponseWriter, r *http.Request) {
 				view.FillerSeconds += end.Sub(start).Seconds()
 			}
 		}
-		for span, end := range missing {
-			grid := grids[span.config]
-			first, last := timing.SegmentAt(grid, from), timing.SegmentAt(grid, to)
-			view.SegmentsMissing += int(max(0, min(end, last)-max(span.from, first)))
-		}
+		view.SegmentsMissing = missing.within(from, to)
 		for _, row := range events {
 			if row.At().Before(from) || !row.At().Before(to) {
 				continue
@@ -132,58 +128,83 @@ func (h *controlHandler) catchUpRoute(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusOK, body)
 }
 
-// missingExtents is each Configuration's grid and each missing span's end, the
-// span named by its rows' shared (Configuration, track, From), over the rows
-// written by now. As timing.missingSpans reads them: the largest To of a
-// span's rows, and a span of one row, which the packager has not yet closed
-// with its final extent, extended to the backstop's frontier on its grid,
-// DeadlineGraceSegments behind now. A channel whose packager publishes its own
-// ruling (hls-program-date-time) is extended on that estimate too: the ruling
-// is in the origin's ManifestInput, not on the timeline. A span whose
-// Configuration opened no row here has no grid and is left out.
-func missingExtents(events []api.TimelineEvent, now time.Time) (map[api.ConfigID]api.GridConfig, map[missingSpan]int64) {
-	grids := map[api.ConfigID]api.GridConfig{}
-	type extent struct {
-		to   int64
-		rows int
-	}
-	spans := map[missingSpan]*extent{}
-	for _, event := range events {
-		switch e := event.(type) {
-		case api.ConfigurationOpened:
-			grids[e.ConfigID] = e.Grid
-		case api.SegmentsMissing:
-			if e.Detected.After(now) {
-				continue
-			}
-			key := missingSpan{e.ConfigID, e.Track, e.From}
-			if spans[key] == nil {
-				spans[key] = &extent{}
-			}
-			spans[key].rows++
-			spans[key].to = max(spans[key].to, e.To)
-		}
-	}
-	ends := map[missingSpan]int64{}
-	for key, s := range spans {
-		grid, known := grids[key.config]
-		if !known {
-			continue
-		}
-		end := s.to
-		if s.rows == 1 {
-			end = max(end, timing.SegmentAt(grid, now)-timing.DeadlineGraceSegments)
-		}
-		ends[key] = end
-	}
-	return grids, ends
+// missingReader is the missing spans the rows written by now name, read as the
+// documents read them: through timing.MissingSegments, which bounds a span
+// still open at the end of its Configuration's own run. A Configuration that a
+// later one took over from ends at its handover (timing.FillHandovers), so a
+// span still at one row when its Configuration ended (closeMissingSpan leaves
+// one when nothing was open but positions were unreached, an encoder restarted
+// at another size, #1725) counts to the handover and not on through positions
+// the successor produced. A Configuration whose positions the
+// successor took over wholly owns none and counts none, as a document lists
+// none of it. Only rows written by now are read, so a successor opened after
+// now bounds nothing yet.
+//
+// A channel whose packager publishes its own ruling (hls-program-date-time) is
+// extended on the estimate: the ruling is in the origin's ManifestInput, not on
+// the timeline.
+type missingReader struct {
+	in    api.ManifestInput
+	pairs []missingPair
 }
 
-// missingSpan names one missing span across its rows.
-type missingSpan struct {
-	config api.ConfigID
-	track  api.TrackID
-	from   int64
+// missingPair is a Configuration, with its grid and handover bound, and a
+// track a missing row names under it.
+type missingPair struct {
+	span  timing.ConfigSpan
+	track api.TrackID
+}
+
+func newMissingReader(events []api.TimelineEvent, now time.Time) missingReader {
+	in := api.ManifestInput{NowMS: now.UnixMilli()}
+	tracks := map[api.ConfigID]map[api.TrackID]bool{}
+	var current api.ConfigurationOpened
+	for _, event := range events {
+		if event.At().After(now) {
+			continue
+		}
+		// Only the rows timing's readers read: every call of MissingSegments
+		// scans them all, once per pair per programme.
+		switch e := event.(type) {
+		case api.IntervalOpened:
+			in.Events = append(in.Events, event)
+		case api.ConfigurationOpened:
+			in.Events = append(in.Events, event)
+			current = e
+		case api.SegmentsMissing:
+			in.Events = append(in.Events, event)
+			if tracks[e.ConfigID] == nil {
+				tracks[e.ConfigID] = map[api.TrackID]bool{}
+			}
+			tracks[e.ConfigID][e.Track] = true
+		}
+	}
+	in.Grid = current.Grid
+	reader := missingReader{in: in}
+	chain := timing.ConfigChain(in, api.TimingLock{ConfigID: current.ConfigID}, now)
+	for _, span := range timing.FillHandovers(chain) {
+		for track := range tracks[span.ConfigID] {
+			reader.pairs = append(reader.pairs, missingPair{span, track})
+		}
+	}
+	return reader
+}
+
+// within is the missing positions inside [from, to), each on its Configuration's
+// grid, summed over tracks.
+func (r missingReader) within(from, to time.Time) int {
+	count := 0
+	for _, p := range r.pairs {
+		run := timing.SegmentRun{
+			First: timing.SegmentAt(p.span.Grid, from),
+			Last:  min(timing.SegmentAt(p.span.Grid, to), p.span.Bound) - 1,
+		}
+		if run.Last < run.First {
+			continue
+		}
+		count += len(timing.MissingSegments(r.in, p.span.ConfigID, p.span.Grid, p.track, run))
+	}
+	return count
 }
 
 // fillerSpans is the instants some filler span was open, merged across

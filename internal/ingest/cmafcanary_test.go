@@ -228,6 +228,12 @@ func TestNoCMAFIngestRefusalWritesAPathItDoesNotDeclare(t *testing.T) {
 				_ = r.bind(t, "/live/ch1", TransportCMAFIngest, false).Close()
 				r.post(t, object, header(t))
 			}},
+		{name: "a new source while the node drains", reason: RefusedDraining,
+			act: func(t *testing.T, r *cmafCanaryRig) {
+				r.bind(t, "/live/ch1", TransportCMAFIngest, false)
+				r.door.Drain()
+				r.post(t, object, header(t))
+			}},
 
 		{name: "the whole-request deadline", reason: RefusedRequestDeadline, act: wedged},
 		{name: "the door's idle bound", reason: RefusedIdle,

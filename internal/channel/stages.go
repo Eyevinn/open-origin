@@ -416,6 +416,7 @@ func Stages(o Options) hub.Stages {
 			SegmentGranular:   segmentGranular(specs),
 			SourceSegment:     stage.Config.SourceSegmentDuration.Duration(),
 			SourceTimescale:   sourceTimescale(specs),
+			NoTSFraming:       noTSFraming(specs),
 			Window:            stage.Config.Window.Duration(),
 			PeriodPolicy:      o.PeriodPolicy,
 			LiveWindow:        o.LiveWindow,
@@ -796,6 +797,24 @@ func segmentGranular(specs []ingest.InputSpec) bool {
 	return false
 }
 
+// noTSFraming is whether none of the inputs that will feed the stage is an
+// MPEG-2 TS framing (ingest.TSFramed), so the stage unwraps no 33-bit timestamp
+// (timing.StageOptions.NoTSFraming, DS2).
+//
+// Any TS input makes the stage unwrap, by segmentGranular's any-input rule and
+// for DEMUX-4's sake: the TS leg of a pair whose other leg is CMAF-Ingest must
+// still cross 2^33, and a unit carries no framing to decide by, so the 64-bit
+// leg of such a channel keeps the timescale's domain (user, 2026-11-13). A
+// channel with no inputs keeps it too, as sourceTimescale's fallback does.
+func noTSFraming(specs []ingest.InputSpec) bool {
+	for _, spec := range specs {
+		if ingest.TSFramed(spec.Address.Transport) {
+			return false
+		}
+	}
+	return len(specs) > 0
+}
+
 // bindings is one input's declared tracks as the demux matches them: by kind, with
 // a PID selector where the operator gave one.
 func bindings(input config.Input) []demux.TrackBinding {
@@ -830,6 +849,17 @@ func bindings(input config.Input) []demux.TrackBinding {
 func declaredTracks(cfg config.ChannelConfig) []trackSpec {
 	seen := map[api.TrackID]bool{}
 	tracks := make([]trackSpec, 0, len(cfg.Inputs))
+	pair := false
+	active := map[string]string{}
+	for name, input := range cfg.Inputs {
+		if input.Standby() {
+			pair = true
+			continue
+		}
+		for _, declared := range input.Tracks {
+			active[declared.Name] = name
+		}
+	}
 
 	for _, name := range cfg.InputNames() {
 		input := cfg.Inputs[name]
@@ -862,6 +892,8 @@ func declaredTracks(cfg config.ChannelConfig) []trackSpec {
 				// sends an operator looking through the config for it.
 				input:   name,
 				address: address(input.Address),
+				pair:    pair,
+				active:  active[declared.Name],
 			})
 		}
 	}

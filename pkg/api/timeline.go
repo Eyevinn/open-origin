@@ -59,8 +59,8 @@ type ProgrammeID string
 // It is a string because it is a wire value read by dashboards and by a view
 // service that never linked against internal/hub.
 //
-// The supervision lifecycle in internal/hub is the authority on what values
-// occur; this type is where they cross the process boundary.
+// The values are internal/monitor's Channel* constants and internal/channel
+// writes them; this type is where they cross the process boundary.
 //
 // Stability: frozen
 //

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -19,11 +21,13 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/fluxpackr/internal/ingest"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
+	srt "github.com/datarhei/gosrt"
 )
 
 // The drain's phases are three things that have to happen, not three things to
@@ -162,8 +166,8 @@ func drainOnly(t *testing.T, deadline time.Duration) *config.Config {
 // counted rather than merely found, because "logs once" is the claim.
 //
 // The drain is the other half and is why this test lives in this file. A
-// contribution door stops accepting in the delivery phase
-// (output.Listeners.DrainDelivery), so the supervised drain the composition root
+// contribution door closes after the channel phase
+// (output.Listeners.CloseIngest), so the supervised drain the composition root
 // runs is what gives an operator their port back — and a door still held by a
 // node that has finished draining is a port the node started in its place
 // cannot have.
@@ -667,5 +671,233 @@ func TestAReconcileNeverRunsPastTheShutdownDeadline(t *testing.T) {
 	// is a lower bound, which load can only make later.
 	if early := time.Until(at); early > 0 {
 		t.Errorf("the reconcile in flight was cut %s before the shutdown deadline", early)
+	}
+}
+
+// doorDrain is a drain over the three contribution doors, a channel, and a
+// delivery listener the test can hold open: the pieces whose order
+// supervision.drain is the only thing that fixes (NFR-13, SM3, #1724). The
+// order is what is asserted below and not the calls, so a drain that makes every
+// call in the wrong order fails them.
+type doorDrain struct {
+	drain     supervision
+	cmaf      *ingest.CMAFIngestDoor
+	srt       *ingest.SRTDoor
+	keys      *ertmpKeyring
+	refused   *refusalCounts
+	listeners *output.Listeners
+
+	// running is closed when channel b's sink has begun, so a drain that follows
+	// has a stage to end. atChannelStop runs when that sink has ended, which is
+	// inside the hub's stop; set before the drain starts.
+	running       chan struct{}
+	atChannelStop func()
+}
+
+// refusalCounts is the DoorReporter the cmaf and srt doors count their
+// refusals into.
+type refusalCounts struct {
+	mu sync.Mutex
+	by map[string]int
+}
+
+func (r *refusalCounts) DoorRefused(door, reason string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.by[door+"/"+reason]++
+}
+
+func (r *refusalCounts) count(door, reason string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.by[door+"/"+reason]
+}
+
+func newDoorDrain(t *testing.T, public http.Handler) *doorDrain {
+	t.Helper()
+	rig := &doorDrain{keys: &ertmpKeyring{}, refused: &refusalCounts{by: map[string]int{}},
+		running: make(chan struct{})}
+	begun := sync.OnceFunc(func() { close(rig.running) })
+	logger := slog.New(slog.DiscardHandler)
+
+	cfg := drainOnly(t, 5*time.Second)
+	cfg.Listeners.CMAFIngest = &config.CMAFIngestListenerConfig{
+		IngestDoorConfig: config.IngestDoorConfig{ListenerConfig: cfg.Listeners.Public},
+	}
+	cfg.Node = config.NodeConfig{Role: "all-in-one", MaxChannels: 1, MaxUnits: 1000}
+	cfg.Channels = map[api.ChannelID]config.ChannelConfig{"b": {}}
+
+	clock := timing.SystemClock{}
+	var err error
+	rig.cmaf, err = ingest.NewCMAFIngestDoor(ingest.CMAFIngestOptions{
+		Auth: ingest.CMAFIngestAuth{Mode: ingest.CMAFIngestAuthNone}, Clock: clock, Report: rig.refused,
+	})
+	if err != nil {
+		t.Fatalf("NewCMAFIngestDoor: %v", err)
+	}
+	t.Cleanup(func() { _ = rig.cmaf.Close() })
+	rig.srt, err = ingest.NewSRTDoor(ingest.SRTDoorOptions{Host: "127.0.0.1", Clock: clock, Report: rig.refused})
+	if err != nil {
+		t.Fatalf("NewSRTDoor: %v", err)
+	}
+	srtServed := make(chan error, 1)
+	go func() { srtServed <- rig.srt.Serve() }()
+	t.Cleanup(func() {
+		_ = rig.srt.Close()
+		<-srtServed
+	})
+
+	rig.listeners, err = output.Bind(output.BindOptions{
+		Listeners: cfg.Listeners, Control: http.NewServeMux(), Public: public,
+		Ingest: ingestDoors(cfg.Listeners, nil, rig.cmaf, logger), Logger: logger,
+	})
+	if err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- rig.listeners.Serve() }()
+
+	channels := hub.New(hub.Options{Config: cfg, Clock: clock, Logger: logger,
+		Stages: func(o hub.StageOptions) (hub.Source, hub.Sink) {
+			source, sink := idleStages(o)
+			return source, func(ctx context.Context, media <-chan api.MediaUnit, events <-chan api.SourceEvent) error {
+				begun()
+				err := sink(ctx, media, events)
+				if rig.atChannelStop != nil {
+					rig.atChannelStop()
+				}
+				return err
+			}
+		}})
+	channels.Start(t.Context())
+
+	rig.drain = supervision{
+		logger: logger, clock: clock, configs: config.NewStore(cfg), readiness: &monitor.Readiness{},
+		channels: channels, listeners: rig.listeners, served: served,
+		cmafIngest: rig.cmaf, srt: rig.srt, rtmpKeys: rig.keys,
+	}
+	return rig
+}
+
+// TestTheDrainClosesTheDoorsOnlyAfterTheChannelsHaveStopped is S1 of #1997. A
+// contribution door that is closed before the channel phase drops the
+// sessions whose channels were finishing the position they were writing, which
+// is what telling the doors first and closing them last is for (NFR-13, #1724).
+//
+// The observable is whether the door still accepts a connection at the moment a
+// channel's stage has ended, which is inside the hub's stop.
+func TestTheDrainClosesTheDoorsOnlyAfterTheChannelsHaveStopped(t *testing.T) {
+	rig := newDoorDrain(t, http.NewServeMux())
+	select {
+	case <-rig.running:
+	case <-time.After(testsupport.WaitCap(t)):
+		t.Fatal("channel b never started")
+	}
+	addr := rig.listeners.IngestAddrs()[0].Addr
+
+	var stopped, held atomic.Bool
+	rig.atChannelStop = func() {
+		stopped.Store(true)
+		if conn, err := net.DialTimeout("tcp", addr, testsupport.WaitCap(t)); err == nil {
+			_ = conn.Close()
+			held.Store(true)
+		}
+	}
+	if err := rig.drain.drain(nil); err != nil {
+		t.Fatalf("drain: %v", err)
+	}
+
+	if !stopped.Load() {
+		t.Fatal("channel b never stopped, so this run proved nothing about the doors")
+	}
+	if !held.Load() {
+		t.Errorf("the contribution door at %s was already closed when channel b stopped: the drain closed "+
+			"the doors before the channel phase, so every session's channel lost the position it was "+
+			"writing (NFR-13, SM3, #1724)", addr)
+	}
+}
+
+// TestTheDrainTellsEveryDoorBeforeItDrainsDelivery is S2 of #1997. The doors
+// refuse a new session from the start of the drain, not from the end of its
+// first phase: the delivery phase waits for requests in flight, and a door told
+// only after that admits a new session for as long as one slow viewer holds it.
+//
+// The drain is held inside DrainDelivery by a request in flight, and the test
+// reads the doors there. That the phase has begun is told by the delivery
+// listener closing a keep-alive connection it holds idle, which is the first
+// thing its shutdown does.
+func TestTheDrainTellsEveryDoorBeforeItDrainsDelivery(t *testing.T) {
+	held, release := make(chan struct{}), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(finish)
+	var once sync.Once
+	public := http.NewServeMux()
+	public.HandleFunc("/segment", func(http.ResponseWriter, *http.Request) {
+		once.Do(func() { close(held) })
+		<-release
+	})
+	rig := newDoorDrain(t, public)
+
+	go func() {
+		if response, err := http.Get("http://" + rig.listeners.PublicAddr() + "/segment"); err == nil {
+			_ = response.Body.Close()
+		}
+	}()
+	<-held
+	idle, err := net.Dial("tcp", rig.listeners.PublicAddr())
+	if err != nil {
+		t.Fatalf("dialling the delivery listener: %v", err)
+	}
+	defer func() { _ = idle.Close() }()
+	if _, err := fmt.Fprint(idle, "GET /idle HTTP/1.1\r\nHost: x\r\n\r\n"); err != nil {
+		t.Fatalf("writing to the delivery listener: %v", err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(idle), nil)
+	if err != nil {
+		t.Fatalf("reading the delivery listener's answer: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, response.Body)
+	_ = response.Body.Close()
+
+	drained := make(chan error, 1)
+	go func() { drained <- rig.drain.drain(nil) }()
+
+	_ = idle.SetReadDeadline(time.Now().Add(testsupport.WaitCap(t)))
+	if _, err := idle.Read(make([]byte, 1)); err == nil || os.IsTimeout(err) {
+		finish()
+		t.Fatalf("the delivery listener never closed its idle connection (%v): the drain did not reach "+
+			"the delivery phase", err)
+	}
+
+	// The drain is inside DrainDelivery, waiting on /segment.
+	post := httptest.NewRecorder()
+	rig.cmaf.ServeHTTP(post, httptest.NewRequest(http.MethodPost, "/live/b/v1", strings.NewReader("")))
+	if post.Code != http.StatusServiceUnavailable || rig.refused.count(ingest.TransportCMAFIngest, ingest.RefusedDraining) != 1 {
+		t.Errorf("a POST to the cmaf-ingest door while delivery drains got %d, and %d draining refusals were "+
+			"counted: the door was told after the delivery phase, not before it (NFR-13, SM3)",
+			post.Code, rig.refused.count(ingest.TransportCMAFIngest, ingest.RefusedDraining))
+	}
+	dial := srt.DefaultConfig()
+	dial.StreamId = "#!::r=b/in"
+	if conn, err := srt.Dial("srt", rig.srt.Addr(), dial); err == nil {
+		_ = conn.Close()
+	}
+	if got := rig.refused.count(ingest.TransportSRT, ingest.RefusedDraining); got != 1 {
+		t.Errorf("a caller dialling the srt door while delivery drains was refused as draining %d times, "+
+			"want 1: the door was told after the delivery phase, not before it (NFR-13, SM3)", got)
+	}
+	if !rig.keys.draining.Load() {
+		t.Error("the eRTMP keyring was not draining while delivery drained: the door was told after the " +
+			"delivery phase, not before it (NFR-13, SM3)")
+	}
+
+	finish()
+	select {
+	case err := <-drained:
+		if err != nil {
+			t.Errorf("drain: %v", err)
+		}
+	case <-time.After(testsupport.WaitCap(t)):
+		t.Fatal("the drain never finished once the request in flight did")
 	}
 }

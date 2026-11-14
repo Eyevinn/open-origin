@@ -318,7 +318,9 @@ func PullBackTo(anchor api.TimingAnchor, grid api.GridConfig, position int64) ap
 // timestamps the two anchors were rescaled from (sourceTicks), modulo 2^33. A
 // source on another clock is read the same way. Its map can be judged the same
 // only if it moved by a whole non-zero multiple of 2^33 90 kHz ticks (26.5 h),
-// exact to the nanosecond.
+// exact to the nanosecond. A 64-bit door's tfdt at 90 kHz is read the same way,
+// though it never wraps; why the clause stays keyed on the timescale: DS2
+// (docs/contracts/assumptions.md).
 //
 // It reads the two rows alone, so two nodes replaying one log agree (HA-4).
 func SameMap(a, b api.TimingAnchor, timescale int64) bool {

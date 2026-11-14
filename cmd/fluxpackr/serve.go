@@ -345,7 +345,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		// answer internal/output gives its own doors for the same reason: a
 		// contribution session has no end of its own, so a door that waited for
 		// one would spend the node's single drain deadline and leave delivery
-		// none of it (NFR-13).
+		// none of it (NFR-13). The drain stops it admitting (SRTDoor.Drain).
 		defer func() { _ = srt.Close() }()
 		go func() {
 			if err := srt.Serve(); err != nil {
@@ -506,6 +506,8 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		node:       cfg.Node,
 		served:     served,
 		cmafIngest: cmafIngest,
+		srt:        srt,
+		rtmpKeys:   rtmpKeys,
 		resolve:    resolve,
 		shutdown:   shutdown,
 		firstReads: reads,
@@ -698,12 +700,14 @@ type supervision struct {
 	node   config.NodeConfig
 	served <-chan error
 
-	// cmafIngest is the CMAF-Ingest door, or nil on a node that declares none.
-	// The drain has one thing to ask of it — stop taking new work at the next
-	// fragment boundary — and the shutdown fixtures in drain_test.go leave it
-	// out for the reason they leave control out: a nil door is a node without
-	// one, which is every node this repository had before this epic.
+	// cmafIngest, srt and rtmpKeys are the three contribution doors' handles, or
+	// nil on a node that declares none. The drain has one thing to ask of
+	// each, refuse new sessions (NFR-13, SM3), and the shutdown fixtures in
+	// drain_test.go leave them out for the reason they leave control out: a nil
+	// door is a node without one.
 	cmafIngest *ingest.CMAFIngestDoor
+	srt        *ingest.SRTDoor
+	rtmpKeys   *ertmpKeyring
 
 	// resolve is resolveGeneration's: what a reload resolves before it swaps,
 	// with the two installs that bracket its reconcile (#450, #456). The
@@ -1115,14 +1119,19 @@ func (s supervision) drain(signals <-chan os.Signal) error {
 	// killed or crashed (sealOpenPacks, reclaimSegDir), which is not what a slow
 	// delivery drain is. A listener left accepting connections after a drain is
 	// worse than a slow exit, for the neighbouring reason.
-	// The CMAF-Ingest door is told first, so a POST in flight is ended after
-	// the fragment in progress rather than wherever the socket happened to be
-	// (§6.2 item 5's retry then resumes at a fragment). It is a courtesy and
-	// not a wait: DrainDelivery closes the door's socket immediately after, so
-	// whether the boundary arrives first is this node's timing. What holds
-	// either way is that no partial fragment ever reached a track.
+	//
+	// The contribution doors are told first: each refuses a new session as
+	// `draining` and keeps the live ones, so every channel finishes the
+	// position it was writing on its own feed (NFR-13, SM3, #1724). They are
+	// closed after the channel phase, by CloseIngest.
 	if s.cmafIngest != nil {
 		s.cmafIngest.Drain()
+	}
+	if s.srt != nil {
+		s.srt.Drain()
+	}
+	if s.rtmpKeys != nil {
+		s.rtmpKeys.draining.Store(true)
 	}
 	delivery := s.listeners.DrainDelivery(ctx)
 	// Under the transaction lock (#573). A control transaction or a reload in
@@ -1143,6 +1152,9 @@ func (s supervision) drain(signals <-chan os.Signal) error {
 	if stopped == nil {
 		s.sealOpenPacks(ctx)
 	}
+	// Carried as delivery's, which is where it was before the doors outlived
+	// the channel phase: it spends none of the deadline either way.
+	delivery = errors.Join(delivery, s.listeners.CloseIngest())
 	control := s.listeners.DrainControl(ctx)
 	served := <-s.served
 
@@ -2750,8 +2762,9 @@ func ertmpDoorOptions(
 		// *monitor.Health satisfies ingest.DoorReporter directly, which is the
 		// same satisfaction srtDoor takes and is asserted the same way at the
 		// foot of this file.
-		Report: health,
-		Logger: logger,
+		Report:   health,
+		Logger:   logger,
+		Draining: keyring.draining.Load,
 	}
 }
 
@@ -2773,6 +2786,10 @@ func ertmpDoorOptions(
 // reconcile takes.
 type ertmpKeyring struct {
 	keys atomic.Pointer[[]ingest.ERTMPKey]
+
+	// draining is the door's Draining, set by the drain: the keyring is the
+	// composition root's one handle on a door internal/output serves.
+	draining atomic.Bool
 }
 
 // current is the door's Keys: the last table installed, with no reference read.

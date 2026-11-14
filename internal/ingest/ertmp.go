@@ -790,6 +790,12 @@ type ERTMPDoorOptions struct {
 	// node's, which is what the composition root wants; a test supplies its
 	// own.
 	Routes *ertmpRouter
+
+	// Draining reports whether the node is draining, which refuses every new
+	// publish as RefusedDraining and keeps the ones already handed over
+	// (NFR-13, SM3). A func and not a method, because the door is a bare
+	// accept loop the composition root never holds. Nil never drains.
+	Draining func() bool
 }
 
 // NewERTMPDoor builds the accept loop that serves the node's RTMP door.
@@ -819,27 +825,33 @@ func NewERTMPDoor(o ERTMPDoorOptions) (func(net.Listener) error, error) {
 	if keys == nil {
 		keys = func() []ERTMPKey { return nil }
 	}
+	draining := o.Draining
+	if draining == nil {
+		draining = func() bool { return false }
+	}
 	door := &ertmpDoor{
-		keys:    keys,
-		limiter: limiter,
-		report:  o.Report,
-		log:     logger.With("door", "rtmp", "transport", TransportERTMP),
-		routes:  routes,
-		idle:    o.IdleTimeout,
-		header:  o.ReadHeaderTimeout,
-		write:   o.WriteTimeout,
-		said:    newRefusalLog(o.Clock),
+		keys:     keys,
+		draining: draining,
+		limiter:  limiter,
+		report:   o.Report,
+		log:      logger.With("door", "rtmp", "transport", TransportERTMP),
+		routes:   routes,
+		idle:     o.IdleTimeout,
+		header:   o.ReadHeaderTimeout,
+		write:    o.WriteTimeout,
+		said:     newRefusalLog(o.Clock),
 	}
 	door.handle = door.serve
 	return door.accept, nil
 }
 
 type ertmpDoor struct {
-	keys    func() []ERTMPKey
-	limiter *Limiter
-	report  DoorReporter
-	log     *slog.Logger
-	routes  *ertmpRouter
+	keys     func() []ERTMPKey
+	draining func() bool
+	limiter  *Limiter
+	report   DoorReporter
+	log      *slog.Logger
+	routes   *ertmpRouter
 
 	// idle is this door's patience with a publisher that has stopped sending,
 	// armed on every connection at the handover. Zero is no bound.
@@ -952,6 +964,15 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 		d.said.warn(d.log, RefusedPlay, d.declaredApp(app),
 			"the rtmp door refused a play; this is a contribution door and it serves nothing",
 			"peer", peer, "app", d.declaredApp(app))
+		_ = server.RejectAction()
+		return
+	}
+	if d.draining() {
+		// A new publish while the node drains. One already handed over is the
+		// branch's and is not read here, so it is kept until its channel stops.
+		d.refuse(RefusedDraining)
+		d.said.warn(d.log, RefusedDraining, undeclaredRoute,
+			"the rtmp door refused a publish because the node is draining", "peer", peer)
 		_ = server.RejectAction()
 		return
 	}
@@ -1178,9 +1199,11 @@ func awaitERTMPPublisher(ctx context.Context, b *branch, route *ertmpRoute) (ses
 		}
 		if publisher.republished {
 			// A re-anchor and not a reconfiguration (TIME-8): the new
-			// publisher's clock is a different one, so internal/channel opens
-			// a new Interval on the same configID. The detail names the app
-			// and the input and never the key (OPS-5).
+			// publisher's clock is a different one. The event only reports it;
+			// nothing in internal/channel consumes it, and the new Interval on
+			// the same configID comes from the media, when the anchoring stage
+			// sees the new clock's timestamps (internal/channel/republish_test.go).
+			// The detail names the app and the input and never the key (OPS-5).
 			b.emit(api.SourceEvent{
 				Kind:   api.SourceRepublished,
 				At:     b.options.Clock.Now(),

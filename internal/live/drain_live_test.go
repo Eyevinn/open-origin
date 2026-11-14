@@ -1260,3 +1260,173 @@ func lastLogInstant(t *testing.T, log, marker string) time.Time {
 	start := strings.LastIndex(log[:index], "\n") + 1
 	return logInstant(t, log[start:], marker)
 }
+
+// TestEveryDoorKeepsItsSessionAndRefusesANewOneThroughTheDrain is SM3 on every
+// contribution door (NFR-13, #1724): a drain refuses a new session as
+// `draining`, keeps the live one, and closes the door only after the channel
+// phase, so each channel finishes the position it was writing on its own feed.
+//
+// Before #1724 only CMAF-Ingest was told about the drain, and every door was
+// closed at the start of DrainDelivery: the encoder's session ended while the
+// channels still had a position to finish, and they finished it on filler or
+// concealed it. So the lane reads, per door, the three things that bug moved:
+// a connect during the drain is refused under `draining` on the door's own
+// refusal counter, and between the signal and the drained line the channel
+// neither lost its input, nor opened a filler span, nor concealed a position.
+//
+// The drain is held open by a delivery response, as in
+// TestASIGTERMDrainFailsReadinessBeforeItFinishesAnInFlightSegment, so the
+// lane's connect lands inside it rather than racing an exit: the doors are
+// told before DrainDelivery closes the public listener, so a public listener
+// that has stopped accepting is a node whose doors are draining.
+//
+// The new connect is the door's own client. On SRT it is a dial with the
+// lane's key and route, and on eRTMP a second publish of the same key. On
+// CMAF-Ingest a POST from the encoder's own peer to its own publishing point is
+// the established publisher by design (a per-fragment encoder's next POST is
+// not a new connect), so the new source is a POST to a path no source
+// publishes; the door refuses `draining` before it routes, so the path names
+// nothing else.
+func TestEveryDoorKeepsItsSessionAndRefusesANewOneThroughTheDrain(t *testing.T) {
+	t.Parallel()
+	for _, arm := range matrixOutageArms() {
+		if arm.transport == "udp" {
+			continue // No door: a UDP input has no session to keep or refuse.
+		}
+		runCell(t, arm.name, arm.cell(), arm.feed.chunked, 1, func(t *testing.T, sender string) {
+			r := startMatrix(t, scenarioSpec{Transport: arm.transport, Framing: arm.framing, LossTimeout: "10s",
+				Passphrase: arm.transport == "srt", SourceIdleTimeout: arm.idle}, sender)
+			r.expectsWarning(drainRefusalLine[arm.transport],
+				"the lane's own new connect during the drain, which the door refuses draining (#1724)")
+			if arm.transport == "cmaf-ingest" {
+				r.expectsWarning("reason=fragment-malformed",
+					"CloseIngest closes the encoder's POST wherever it is once the channel phase is over, "+
+						"or the encoder cuts it inside a fragment while the door drains (#1958, #1960)")
+			}
+			r.startFeed(arm.feed)
+			waitForLive(t, r.Harness, r.tracks()...)
+
+			segment := settledSegment(t, r.Harness, r.video)
+			reference := referenceBytes(t, r.Harness, segment)
+			baseline, _, err := mediaRequestsServed(r.Harness)
+			if err != nil {
+				t.Fatalf("reading the delivery counter: %v", err)
+			}
+			held := holdSegmentFetch(t, r.Harness, segment, reference)
+			defer held.Close()
+			opening := held.readSome(t, 1)
+			requireTheOriginIsBlocked(t, r.Harness, baseline)
+
+			r.stopWatchingChannelStarts()
+			signalled := time.Now()
+			if err := r.node.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+				t.Fatalf("signalling the node: %v", err)
+			}
+			requireThePublicListenerStoppedAccepting(t, r.Harness, signalled)
+
+			connect := r.connectDuringTheDrain(t, arm.feed)
+			refusals := r.drainRefusals(arm.transport)
+			if refusals == 0 {
+				t.Errorf("%s: a new connect during the drain (%s) moved no %s refusal under reason=\"draining\"; "+
+					"a draining door refuses a new session on its own refusal path (SM3, #1724)",
+					arm.name, connect, arm.transport)
+			}
+
+			whole := held.finish(t, opening, reference)
+			elapsed := requireExit(t, r.Harness, signalled, drainDeadlineDefault+10*time.Second)
+			if err := r.node.exitStatus(); err != nil {
+				t.Errorf("a completed drain exited %v; a clean shutdown is not a failed run", err)
+			}
+			log := processText(r.node)
+			shutdown := strings.Index(log, `msg="shutting down"`)
+			drained := strings.Index(log, "msg=drained")
+			if shutdown < 0 || drained < shutdown {
+				t.Fatalf("the node did not log a signal followed by a finished drain\n%s", log)
+			}
+			window := log[shutdown:drained]
+			lost := strings.Contains(window, "the input went away")
+			filled := strings.Contains(window, "type=filler.opened")
+			concealed := strings.Contains(window, "type=segment.concealed")
+			if lost || filled || concealed {
+				t.Errorf("%s: during the drain the channel lost its input: %t, opened a filler span: %t, "+
+					"concealed a position: %t. A door keeps its live session until the channel phase is "+
+					"over, so the channel finishes the position it was writing on its own feed "+
+					"(NFR-13, SM3, #1724)\n%s", arm.name, lost, filled, concealed, window)
+			}
+
+			dir := r.persistReport("drain-every-door-"+arm.name, map[string]any{
+				"transport": arm.transport, "arm": arm.name, "connect": connect,
+				"drainingRefusals": refusals, "inputLost": lost, "filled": filled, "concealed": concealed,
+				"responsesServedWhole": whole, "exitedAfter": elapsed.String(),
+			})
+			t.Logf("%s: a connect during the drain was %s (draining refusals %.0f); lost %t, filled %t, "+
+				"concealed %t; exited %s after SIGTERM; evidence in %s",
+				arm.name, connect, refusals, lost, filled, concealed, elapsed, dir)
+		})
+	}
+}
+
+// drainDeadlineDefault is the matrix's drainTimeout: scenarioDocument sets
+// none, so it is the schema's.
+const drainDeadlineDefault = schemaDrainDefault
+
+// drainRefusalLine is the WARN each door logs for a connect it refuses
+// draining: the reason field on the two that carry one, the message on eRTMP.
+var drainRefusalLine = map[string]string{
+	"srt":         "reason=draining",
+	"ertmp":       "the rtmp door refused a publish because the node is draining",
+	"cmaf-ingest": "reason=draining",
+}
+
+// connectDuringTheDrain makes one new connect to r's door and says what came
+// of it, for the report: the counter is the verdict.
+func (r *matrixRun) connectDuringTheDrain(t *testing.T, feed matrixFeed) string {
+	t.Helper()
+	switch r.transport {
+	case "srt":
+		switch dialStreamID(t, r.Harness, matrixStreamID) {
+		case hostileRefusedByTheDoor:
+			return "refused by the door"
+		case hostileAdmitted:
+			return "admitted"
+		default:
+			return "never reached the door"
+		}
+	case "ertmp":
+		probe := startProcess(t, "ffmpeg drain probe", "ffmpeg", r.feedArgs(feed)...)
+		select {
+		case <-probe.done:
+			return "a publish that ended: " + lastLine(processText(probe))
+		case <-time.After(5 * time.Second):
+			return "a publish still running after 5s"
+		}
+	default:
+		client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+		target := fmt.Sprintf("http://127.0.0.1:%d/live/drain-probe/video/init.cmf", r.ports.CMAFIngest)
+		response, err := client.Post(target, "application/octet-stream", bytes.NewReader([]byte("probe")))
+		if err != nil {
+			return "a POST that failed: " + err.Error()
+		}
+		_ = response.Body.Close()
+		return "a POST answered " + response.Status
+	}
+}
+
+// drainRefusals waits up to a few seconds for the door's draining refusal
+// counter to move, and returns its value. Zero is the finding; it is not
+// fatal, so a node that fails it still drains and says what its channel did.
+func (r *matrixRun) drainRefusals(transport string) float64 {
+	key := fmt.Sprintf(`fluxpackr_ingest_refusals_total{reason="draining",transport=%q}`, transport)
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(waitForPoll) {
+		if value, ok, _, err := r.metric(key); err == nil && ok && value > 0 {
+			return value
+		}
+	}
+	return 0
+}
+
+// lastLine is text's last non-empty line.
+func lastLine(text string) string {
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	return lines[len(lines)-1]
+}

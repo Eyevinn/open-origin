@@ -871,11 +871,21 @@ func (g *group) offer(name string, track api.TrackID, randomAccess bool) bool {
 	return claimed
 }
 
-// returning reads the pending switch-back under the arbiter's lock.
+// returning reads, under the arbiter's lock, whether a switch-back is decided
+// and waits for an active's opening unit: a healthy standby carries under the
+// preferred policy, every active is believed back, an active has video to open
+// on, and the run each was believed on is unbroken (reassess).
 func (g *group) returning() bool {
-	g.arbiter.mu.Lock()
-	defer g.arbiter.mu.Unlock()
-	return g.arbiter.returning
+	a := g.arbiter
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.onStandby != "" && !a.down(a.onStandby) && a.switchBack == SwitchBackPreferred &&
+		a.firstDown(a.actives) == "" &&
+		slices.ContainsFunc(a.actives, func(name string) bool { return len(a.video[name]) > 0 }) &&
+		!slices.ContainsFunc(a.actives, func(name string) bool {
+			d := a.legs[name]
+			return !d.Sustained(name, d.Edge())
+		})
 }
 
 // believedBack fails the active over and lets it deliver, with no unit that
@@ -2054,5 +2064,69 @@ func TestCancelledTrunkCountsEachLegsHeldUnitOnItsDoor(t *testing.T) {
 	}
 	if got := rep.dropped("ingest-demux"); got != 0 {
 		t.Errorf("ingest-demux counted %d, want 0", got)
+	}
+}
+
+// relay hands one leg's transport events to relayEvents, as that leg's relay
+// goroutine does, and returns every event that reached the composite's channel
+// as "kind input detail".
+func (g *group) relay(name string, events ...api.SourceEvent) []string {
+	from := make(chan api.SourceEvent, len(events))
+	for _, event := range events {
+		from <- event
+	}
+	close(from)
+	relayEvents(leg{name: name, events: from, log: slog.New(slog.DiscardHandler)}, g.events, g.arbiter)
+	var out []string
+	for {
+		select {
+		case event := <-g.events:
+			out = append(out, string(event.Kind)+" "+event.Input+" "+event.Detail)
+		default:
+			return out
+		}
+	}
+}
+
+// TestAPairSpeaksToTheChannelWithOneVoice is #1723 at the relay. A leg's Lost,
+// Connected and Reconnected used to reach the channel, which latched every
+// track on a standby's flap and filled them while the active still carried. The
+// channel now hears the pair: the switch, a Lost when no leg carries, and a
+// Reconnected when one does again, each naming the declared active whichever
+// leg it was (the channel maps it to the pair's tracks).
+func TestAPairSpeaksToTheChannelWithOneVoice(t *testing.T) {
+	inputs := pair("v1")
+	inputs[0].Address = Address{Transport: TransportUDP, Host: "127.0.0.1", Port: 5000}
+	inputs[1].Address = Address{Transport: TransportUDP, Host: "127.0.0.1", Port: 5001}
+	g := newGroup(t, SwitchBackManual, inputs...)
+	said := func(leg string, kind api.SourceEventKind) api.SourceEvent {
+		return api.SourceEvent{Kind: kind, At: g.clock.Now(), Input: leg, Detail: "udp://" + leg}
+	}
+	const voice = "udp://127.0.0.1:5000 input main"
+
+	for _, step := range []struct {
+		name string
+		// healthy runs both legs for a window first, so each is believed up.
+		healthy bool
+		leg     string
+		kind    api.SourceEventKind
+		want    []string
+	}{
+		{"the standby is lost while the active carries", false, "backup", api.SourceLost, nil},
+		{"the standby reconnects", false, "backup", api.SourceReconnected, nil},
+		{"the active is lost and the standby takes over", true, "main", api.SourceLost,
+			[]string{"switched backup from=main to=backup"}},
+		{"the standby is lost too, so no leg carries", false, "backup", api.SourceLost,
+			[]string{"lost main " + voice}},
+		{"the standby reconnects, so a leg carries again", false, "backup", api.SourceReconnected,
+			[]string{"reconnected main " + voice}},
+	} {
+		if step.healthy {
+			g.run(switchWindow+switchInterval, "main", "backup")
+		}
+		g.switches()
+		if got := g.relay(step.leg, said(step.leg, step.kind)); !slices.Equal(got, step.want) {
+			t.Fatalf("%s: the channel heard %q, want %q", step.name, got, step.want)
+		}
 	}
 }

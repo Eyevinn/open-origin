@@ -40,6 +40,13 @@ Placing a **new** paragraph is the same map read backwards, and § 3 is that rul
 | [`architecture.md`](architecture.md) | What does the code actually do today, in 4+1 views, at a commit it names? |
 | [`landscape.md`](landscape.md) | Why build this rather than wrap Shaka, GPAC, ffmpeg or GStreamer, and which external library does what? |
 
+### Contracts
+
+| File | The question it answers |
+|---|---|
+| [`contracts/assumptions.md`](contracts/assumptions.md) | What does one component assume of another, of a door, or of a channel before its first read, and what holds it? It refuses the timing stage's own contract (the timing documents of PR #1673, not yet on `main`), thresholds (the runbook), measurements (the records) and rationale (the ADRs). |
+| [`contracts/state-machines.md`](contracts/state-machines.md) | What states can this be in, and what moves it? It answers for four machines no type states: a channel's lifecycle against its content word, a door's loss latch, the node drain, and a missing span, each with the code that moves it and the test that holds it. It refuses thresholds (the runbook), measurements (the records), rationale (the ADRs), and the states of any machine it does not list. |
+
 ### ADRs — 15 files
 
 Each answers "what was decided, between which alternatives, and what does it commit us to".

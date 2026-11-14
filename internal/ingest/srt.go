@@ -143,6 +143,14 @@ const (
 	// because a stolen streamid must not be able to take a live channel off
 	// air.
 	RefusedRepublish = "republish"
+
+	// RefusedDraining is a new session (an SRT connection, an eRTMP publish, a
+	// CMAF-Ingest source not already publishing) that arrived while the node
+	// drains (NFR-13, SM3). The sessions already live are kept until the
+	// channels finish; a new one is work no viewer will see, so its encoder is
+	// told to go elsewhere. Declared here and answered by every door, as
+	// RefusedRepublish is: the vocabulary is the package's.
+	RefusedDraining = "draining"
 )
 
 // maxStreamID is the longest streamid this door will look at, in bytes.
@@ -1053,6 +1061,9 @@ type SRTDoor struct {
 
 	// said is the door's refusal lines under refusalLog's rule (#1153).
 	said *refusalLog
+
+	// draining refuses every new connection. See SRTDoor.Drain.
+	draining atomic.Bool
 }
 
 // srtRegistration is one listener-mode input's claim on a route: who holds it,
@@ -1173,6 +1184,12 @@ func (d *SRTDoor) Addr() string { return d.listener.Addr().String() }
 // test could see.
 func (d *SRTDoor) Latency() time.Duration { return d.options.Latency }
 
+// Drain refuses every connection from now on, as RefusedDraining, and keeps
+// the ones already handed to a route (NFR-13, SM3): those end when their
+// channels stop, and the listener at Close, after the channel phase. It is
+// idempotent and never blocks.
+func (d *SRTDoor) Drain() { d.draining.Store(true) }
+
 // Close stops the door. It is what ends Serve.
 func (d *SRTDoor) Close() error {
 	d.listener.Close()
@@ -1262,6 +1279,13 @@ func (d *SRTDoor) admit(request srt.ConnRequest, answered *bool) {
 			held.Close()
 		}
 	}()
+
+	if d.draining.Load() {
+		held.Close()
+		d.refuseCounted(request, answered, rejectionFor(RefusedDraining), peer, "", RefusedDraining,
+			errors.New("the node is draining"))
+		return
+	}
 
 	route, err := d.parse(request.StreamId())
 	if err != nil {
@@ -1680,6 +1704,8 @@ func rejectionFor(reason string) srt.RejectionReason {
 		return srt.REJ_UNSECURE
 	case RefusedPeer:
 		return srt.REJ_PEER
+	case RefusedDraining:
+		return srt.REJ_CLOSE
 	default:
 		return srt.REJ_ROGUE
 	}

@@ -397,9 +397,9 @@ flowchart LR
 | Configuration plane | schema, precedence chain, validation, effective rendering, secret-reference resolution, the one writable document, the declared-versus-evaluated read of a member (`internal/config/expressions.go`) | document, generation, ChannelConfig, secret reference | none (`internal/config/doc.go`, `internal/config/secret.go`) |
 | Node self-report | health, readiness, metrics, preview picture, read and mutating control surface, the operator console (plain ES modules embedded in the binary, a client of the control routes), the events, schedule, catch-up and trend routes, and the delivery origin mounted on the control listener for the console's player (MON-3, MON-16) | readiness policy, SLI | Supervision, Configuration plane, Schedule; outward, only the Prometheus server `prometheus.url` names (`internal/monitor/doc.go`) |
 
-Two axes are kept apart by name: a channel's **lifecycle** (running, restarting, stopped, failed)
-belongs to Supervision, its **health** (LIVE, DEGRADED, FILLER) belongs to Generation
-(`internal/hub/doc.go`).
+Two axes are kept apart by name: a channel's **lifecycle** (admitted, rejected, running, restarting,
+stopping, stopped, failed) belongs to Supervision, its **health** (LIVE, DEGRADED, FILLER) belongs
+to Generation (`internal/hub/doc.go`).
 
 A third distinction is newer and easy to miss. A **door** is where a connection arrives and is a
 node-level socket; an **input** is what a channel declares, and a connection is routed to one by a

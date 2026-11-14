@@ -106,6 +106,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The operator page is a client console: `GET /` serves it and the form routes
   `POST /config/channels/{id}` and `POST /config/templates/{id}` are gone, as is `/ui.css`; it edits
   through the `/api` routes
+- During a drain every contribution door refuses a new session as `draining` (503 on CMAF-Ingest)
+  and keeps its live ones, CMAF POSTs in flight included, until their channel stops
 
 ### Fixed
 

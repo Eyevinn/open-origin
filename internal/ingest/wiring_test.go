@@ -87,7 +87,10 @@ var deliberatelyZero = map[string]string{
 	"branch.starting": "a sync.Once's zero value is an Once that has not run. Start is idempotent " +
 		"because of it, and a branch handed a used Once would be a branch that never starts.",
 	"branch.stopping": "a sync.Once's zero value, on starting's footing: Close has to be idempotent " +
-		"because merge's panic path drains a branch that is still sending.",
+		"because more than one teardown reaches it.",
+	"branch.ending": "a sync.Mutex's zero value is an unlocked mutex.",
+	"branch.endCurrent": "nil is \"no session yet\", and endSession ends nothing then. run assigns " +
+		"each session's cancel before the session starts; there is no session to end until it does.",
 	"branch.stop": "not zero for long, and not zero by the time anything reads it: Start assigns it " +
 		"the cancel of the context it derives. It is out of the literal because there is no context " +
 		"to cancel until Start is called, and it is listed here because the walk sees composite " +
@@ -107,8 +110,8 @@ var deliberatelyZero = map[string]string{
 	"arbiter.onStandby": "the empty string is \"the actives are carrying the channel\", which the " +
 		"field's own doc calls the whole of the arbiter's state. An arbiter constructed onto a " +
 		"standby would report a switch that never happened on fluxpackr_input_active.",
-	"arbiter.returning": "false is \"no switch-back is pending\", which is all a new arbiter can say: " +
-		"it starts on the actives, and only reassess, on the standby, sets it (#825).",
+	"arbiter.silent": "empty is \"the pair has told the channel no active is lost\", which is true of a " +
+		"new arbiter: it has said nothing, and only voice sets it (#1723, #1992).",
 	"arbiter.back": "false is \"the last switch was not a switch-back made on an opening unit\", " +
 		"which is true of a new arbiter: it has made no switch, and only reassess sets it (#763).",
 
@@ -133,6 +136,8 @@ var deliberatelyZero = map[string]string{
 		"literal does build.",
 	"SRTDoor.handover": "a test hook, nil in every built door: admit runs it only when a test has set " +
 		"it, to install a rotated key between Accept and the locked handover (#1149).",
+	"SRTDoor.draining": "an atomic.Bool's zero value is false, which is a door that is not " +
+		"draining. Drain is what sets it, and a door built draining would refuse its first connection.",
 
 	// --- ertmpDoor (ertmp.go) ------------------------------------------------
 
@@ -173,8 +178,7 @@ var deliberatelyZero = map[string]string{
 	// --- CMAFIngestDoor (cmafingest.go) --------------------------------------
 
 	"CMAFIngestDoor.draining": "an atomic.Bool's zero value is false, which is a door that is not " +
-		"draining. Drain is what sets it, and a door built draining would answer the first POST " +
-		"with Connection: close.",
+		"draining. Drain is what sets it, and a door built draining would refuse its first source.",
 	"CMAFIngestDoor.mu": "a sync.Mutex's zero value is an unlocked mutex.",
 	"CMAFIngestDoor.routes": "a nil slice is \"no input has bound to this door\", which is true of " +
 		"a door the branches have not reached yet. attach appends under mu, and it is attach that " +

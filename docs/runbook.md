@@ -848,6 +848,9 @@ the timeout). Two more clocks end a connection uncounted, visible only on `the i
 rebinding`: SRT's `readTimeout` (30 s with no payload; the encoder's source) and eRTMP's
 `writeTimeout` (a publisher that stopped reading; off by default).
 
+**`draining`** on any door is a new session that arrived while the node drains (503 on CMAF-Ingest);
+the live ones are kept until their channel stops. Nothing to do: point the encoder at another node.
+
 **Codec and format refusals** are a conversation with whoever runs the encoder:
 
 | reason | what arrived | what to change |

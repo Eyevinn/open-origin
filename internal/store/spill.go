@@ -1236,8 +1236,10 @@ func packFileName(entry os.DirEntry) (partition int64, numbered, ok bool) {
 // pathComponent reduces one id to a single safe path element. Anything that is
 // not an unreserved URL character becomes an underscore, which can collide —
 // two channels named "a/b" and "a_b" would share a directory — so the id keeps
-// its own characters wherever they are already safe, and the collision is
-// bounded by config validation refusing ids that are not.
+// its own characters wherever they are already safe. Nothing refuses the ones
+// that are not: the schema keys channels by any string
+// (internal/config/schema/config.cue), so the collision is unbounded and is the
+// operator's to avoid.
 func pathComponent(id string) string {
 	if id == "" {
 		return "_"
