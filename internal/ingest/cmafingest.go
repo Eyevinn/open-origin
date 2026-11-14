@@ -1401,6 +1401,10 @@ type ingestItem struct {
 	// Bytes is what this item cost off the wire, for the log and for the byte
 	// accounting a queue-depth reading would want.
 	Bytes int64
+
+	// Prft is the last prft box read since the item before, on a fragment: the
+	// sender's wall clock the door reports a one-way latency from (MON-17).
+	Prft *mp4.PrftBox
 }
 
 // readIngestBoxes is one POST's read loop: top-level boxes off the body, under
@@ -1448,6 +1452,7 @@ func readBoxes(
 
 	var (
 		moof *mp4.MoofBox
+		prft *mp4.PrftBox
 		at   uint64 // the next box's position in item-local coordinates
 		// begun is a styp having opened a fragment that only prft and emsg
 		// boxes have followed since: they reset at and leave it begun (#1951).
@@ -1555,13 +1560,22 @@ func readBoxes(
 			fragment.AddChild(typed)
 			cost := int64(at)
 			moof, at = nil, 0
-			if err := onItem(ingestItem{Fragment: fragment, Bytes: cost}); err != nil {
+			item := ingestItem{Fragment: fragment, Bytes: cost, Prft: prft}
+			prft = nil
+			if err := onItem(item); err != nil {
 				return err
 			}
 		default:
 			// styp, prft, emsg, sidx, free, skip, mfra, anything unknown. Read
 			// under the same bounds and dropped: an item's meaning comes from
-			// its moov or its moof/mdat pair.
+			// its moov or its moof/mdat pair. A prft is kept for the fragment
+			// it stamps, which is the next one (ISO/IEC 14496-12 §8.16.5),
+			// and only with flags 24, its time taken as the box was written:
+			// any other flags time the encoder or another clock, not the
+			// send, and a latency from them would be wrong, not absent (#1663).
+			if p, ok := box.(*mp4.PrftBox); ok && p.Flags == 24 {
+				prft = p
+			}
 			if moof == nil && header.Name != "styp" {
 				// Not part of a fragment and not the brand box that opens one,
 				// so it is an item of its own that is now complete. Resetting
@@ -3639,7 +3653,19 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Per item is also the honest reading of "when did this arrive": the
 			// item is complete at this call, and the clock is
 			// CompositeOptions.Clock and nothing else (NFR-5).
-			return route.session.deliver(track, item, d.clock.Now())
+			arrival := d.clock.Now()
+			if err := route.session.deliver(track, item, arrival); err != nil {
+				return err
+			}
+			// A prft's NTP time is the sender's wall clock, so arrival less it
+			// is the fragment's one-way latency under TIME-10's NTP-synced
+			// hosts (MON-17). Reported once the door accepted the fragment.
+			if item.Prft != nil {
+				if latency, ok := oneWayLatency(arrival, uint64(item.Prft.NTPTimestamp)); ok {
+					route.session.branch.report.OneWayLatency(route.Input, OneWayPRFT, latency)
+				}
+			}
+			return nil
 		})
 	})
 

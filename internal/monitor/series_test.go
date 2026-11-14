@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,7 +33,7 @@ import (
 // everySeries names every series the route answers, in the order of #1550's
 // visual spec §8.
 const everySeries = "name=freshness&name=produced&name=missed&name=filled&name=refused&name=missing" +
-	"&name=bitrate&name=datagrams&name=jitter&name=reordered&name=srtlatency&name=pullfailures&name=pullhedges&name=active" +
+	"&name=bitrate&name=datagrams&name=jitter&name=muxdelayp95&name=reordered&name=srtlatency&name=srtrtt&name=oneway&name=pullfailures&name=pullhedges&name=active" +
 	"&name=reanchors&name=avdrift&name=unanchorable&name=implausible&name=clockskew" +
 	"&name=dropped&name=queue" +
 	"&name=resident&name=evictions&name=spillpacks&name=spillrefused&name=spillreadfailures&name=spillbytes&name=timeshift"
@@ -230,8 +231,11 @@ func TestTheSeriesRouteSendsEachNameItsTemplate(t *testing.T) {
 		`max by (input) (fluxpackr_ingest_bitrate_bps{channel="ch-a"})`,
 		`max by (input) (fluxpackr_ingest_datagrams_per_second{channel="ch-a"})`,
 		`max by (input) (fluxpackr_ingest_jitter_seconds{channel="ch-a"})`,
+		`max by (input) (histogram_quantile(0.95, sum by (instance, input, le) (rate(fluxpackr_ingest_mux_delay_seconds_bucket{channel="ch-a"}[60s]))))`,
 		`max by (input) (rate(fluxpackr_ingest_reordered_packets_total{channel="ch-a"}[60s]))`,
 		`max by (input) (fluxpackr_ingest_srt_latency_seconds{channel="ch-a"})`,
+		`max by (input) (fluxpackr_ingest_srt_rtt_seconds{channel="ch-a"})`,
+		`max by (input) (fluxpackr_ingest_oneway_latency_seconds{channel="ch-a"})`,
 		`max by (reason) (sum without (input, object) (rate(fluxpackr_pull_fetch_failures_total{channel="ch-a"}[60s])))`,
 		`max by (outcome) (sum without (input, object) (rate(fluxpackr_pull_hedges_total{channel="ch-a"}[60s])))`,
 		`max by (input) (fluxpackr_input_active{channel="ch-a"})`,
@@ -324,6 +328,24 @@ func TestEverySeriesTemplateNamesAMetricTheRegistryExports(t *testing.T) {
 				if !exported[resolveFamily(metric, exported)] {
 					t.Errorf("the %s route's %q names %s, which no collector exports", route, name, metric)
 				}
+			}
+		}
+	}
+}
+
+// TestEveryChannelSeriesIsTheHighestNodes is MON-16's "each line is the highest
+// node's, never a sum across nodes": the node cannot tell which scrape target
+// is itself (#1510), so every channel template's outermost aggregation is a max
+// that drops the instance, and whatever it sums inside keeps it. A pooled
+// quantile, a sum by labels without the instance, draws a line no node saw.
+func TestEveryChannelSeriesIsTheHighestNodes(t *testing.T) {
+	for name, template := range seriesTemplates {
+		if !strings.HasPrefix(strings.TrimPrefix(template.shape, "60 * "), "max") {
+			t.Errorf("the series route's %q is %s: its outermost aggregation is not the highest node's", name, template.shape)
+		}
+		for _, by := range regexp.MustCompile(`sum by \(([^)]*)\)`).FindAllStringSubmatch(template.shape, -1) {
+			if !slices.Contains(strings.Split(by[1], ", "), "instance") {
+				t.Errorf("the series route's %q sums by (%s), which adds nodes together", name, by[1])
 			}
 		}
 	}

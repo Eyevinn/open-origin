@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -175,7 +176,8 @@ type rtpReader struct {
 // returning an error, because on a multicast group a stray datagram from
 // something else entirely is an ordinary event and not a reason to rebind the
 // input. RTCP is the exception: it is the sender's own, so it is dropped before
-// the meter and without a count or a name (isRTCP).
+// the meter and without a count or a name (isRTCP), once a sender report in it
+// has given its one-way latency (senderReport).
 func (r *rtpReader) ReadDatagram(ctx context.Context) ([]byte, time.Time, error) {
 	for {
 		if len(r.released) > 0 {
@@ -191,6 +193,7 @@ func (r *rtpReader) ReadDatagram(ctx context.Context) ([]byte, time.Time, error)
 			return nil, time.Time{}, err
 		}
 		if isRTCP(datagram) {
+			r.senderReport(datagram, arrival)
 			continue
 		}
 		r.meter(len(datagram), arrival)
@@ -247,6 +250,29 @@ func (r *rtpReader) depacketize(datagram []byte, arrival time.Time) [][]byte {
 // would keep the arrival-age gauge young after the encoder stopped.
 func isRTCP(datagram []byte) bool {
 	return len(datagram) >= 8 && datagram[0]>>6 == RTPVersion && datagram[1] >= 192 && datagram[1] <= 223
+}
+
+// senderReport reports arrival less the sender's NTP time when an RTCP packet
+// opens with a sender report (RFC 3550 §6.4.1: a compound packet's first is an
+// SR or an RR). The SR's NTP timestamp is the sender's wall clock at the instant
+// it sent the report, so the difference is the report's own transit under
+// TIME-10's NTP-synced hosts. Anything else, a receiver report, a header whose
+// length does not hold the sender info, a zero or a future NTP time, reports
+// nothing and counts nothing (#1663's decision).
+//
+// Only an SR on the media port is seen: a sender that keeps RFC 3550's default
+// sends its RTCP to the port above, which no input binds (rtcpport_test.go), so
+// the user guide asks for RTCP multiplexed onto the media port (RFC 5761).
+func (r *rtpReader) senderReport(datagram []byte, arrival time.Time) {
+	const senderInfoEnd = 28 // header 4, SSRC 4, NTP 8, RTP time 4, counts 8
+	length := (int(binary.BigEndian.Uint16(datagram[2:4])) + 1) * 4
+	if datagram[1] != 200 || length < senderInfoEnd || length > len(datagram) {
+		return
+	}
+	ntp := binary.BigEndian.Uint64(datagram[8:16])
+	if latency, ok := oneWayLatency(arrival, ntp); ok {
+		r.report.OneWayLatency(r.input, OneWayRTCPSR, latency)
+	}
 }
 
 // observeJitter is RFC 3550's smoothed interarrival-jitter estimator. Transit is

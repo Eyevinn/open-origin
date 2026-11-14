@@ -89,6 +89,11 @@
       "lines": []
     },
     {
+      "name": "muxdelayp95",
+      "query": "max by (input) (histogram_quantile(0.95, sum by (instance, input, le) (rate(fluxpackr_ingest_mux_delay_seconds_bucket{channel=\"ch-a\"}[60s]))))",
+      "lines": []
+    },
+    {
       "name": "reordered",
       "query": "max by (input) (rate(fluxpackr_ingest_reordered_packets_total{channel=\"ch-a\"}[60s]))",
       "lines": []
@@ -96,6 +101,16 @@
     {
       "name": "srtlatency",
       "query": "max by (input) (fluxpackr_ingest_srt_latency_seconds{channel=\"ch-a\"})",
+      "lines": []
+    },
+    {
+      "name": "srtrtt",
+      "query": "max by (input) (fluxpackr_ingest_srt_rtt_seconds{channel=\"ch-a\"})",
+      "lines": []
+    },
+    {
+      "name": "oneway",
+      "query": "max by (input) (fluxpackr_ingest_oneway_latency_seconds{channel=\"ch-a\"})",
       "lines": []
     },
     {

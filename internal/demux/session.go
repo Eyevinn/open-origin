@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	gots "github.com/Comcast/gots/v3"
 	"github.com/Comcast/gots/v3/packet"
 	"github.com/Comcast/gots/v3/packet/adaptationfield"
 
@@ -198,6 +199,14 @@ type Session struct {
 	signalled map[int]bool
 
 	formatSeen map[api.TrackID]int
+
+	// pcr is the program clock reference last read off pcrPID, on the 27 MHz
+	// clock, and havePCR whether one has been read since the time base last
+	// broke. muxDelays is PTS − pcr at each video PES start since the caller
+	// last drained them (MuxDelays, MON-17).
+	pcr       uint64
+	havePCR   bool
+	muxDelays []time.Duration
 }
 
 // stream is one elementary PID: what it is, and the parsing state it needs if it
@@ -467,6 +476,7 @@ func (s *Session) tear() {
 	s.sdt.Reset()
 	s.eit.Reset()
 	clear(s.lastPayload)
+	s.havePCR = false
 	for pid := range s.streams {
 		s.resetStream(pid)
 	}
@@ -510,12 +520,24 @@ func (s *Session) latch() {
 }
 
 // observePCR watches the program clock reference PID for the one bit that says
-// the clock jumped, which is what DEMUX-10 detects. The value itself is not
-// kept: the grid is anchored on arrival time, not on the PCR.
+// the clock jumped, which is what DEMUX-10 detects, and keeps the value for the
+// mux delay alone (sampleMuxDelay). The grid is anchored on arrival time, not on
+// the PCR, so nothing placed or judged reads it.
+//
+// A break on the PCR PID, signalled or detected, drops the reference before
+// this packet's PCR, if it carries one, becomes the new one (MON-17): a PES
+// start between the break and the next PCR has no clock on its own side of the
+// break, and is not measured across it.
 func (s *Session) observePCR(pid int, pkt *packet.Packet, discontinuity bool) {
+	if pid != s.pcrPID {
+		return
+	}
+	if discontinuity {
+		s.havePCR = false
+	}
 	// Seven bytes hold the flags byte and the PCR; a shorter field's byte 5 is
 	// not a PCR flag (#1431, as at Feed's flagged).
-	if pid != s.pcrPID || !packet.ContainsAdaptationField(pkt) || adaptationfield.Length(pkt) < 7 ||
+	if !packet.ContainsAdaptationField(pkt) || adaptationfield.Length(pkt) < 7 ||
 		!adaptationfield.HasPCR(pkt) {
 		return
 	}
@@ -523,6 +545,51 @@ func (s *Session) observePCR(pid int, pkt *packet.Packet, discontinuity bool) {
 		s.announceOnce("pcr-discontinuity",
 			"the program clock reference signalled a discontinuity", "pid", pid)
 	}
+	if field, err := adaptationfield.PCR(pkt); err == nil {
+		s.pcr, s.havePCR = gots.ExtractPCR(field), true
+	}
+}
+
+// pcrWrap is the PCR's modulus on the 27 MHz clock: a 33-bit base of 90 kHz
+// ticks, 300 of the clock's to each.
+const pcrWrap = int64(1) << 33 * 300
+
+// sampleMuxDelay measures how far ahead of the program clock the video frame
+// opening on this packet is presented: its PTS against the PCR last read
+// (MON-17). At the PES start and not at the frame's completion, because a large
+// IDR spans many packets and the PCR read at its last one is a later clock than
+// the one it was sent against.
+//
+// The difference is taken modulo the 33-bit wrap and read as the nearer of its
+// two signs, so a PTS past the wrap and a PCR not yet past it measure the
+// frame's true distance and never 26.5 hours: a wrap is not a break of the time
+// base. A late frame, presented before the clock reaches it, is a negative
+// delay and is kept.
+func (s *Session) sampleMuxDelay(payload []byte) {
+	// The PES header's fixed part and a PTS fill fourteen bytes, and the
+	// PTS_DTS_flags' high bit says the PTS is there (ISO/IEC 13818-1 §2.4.3.6).
+	if !s.havePCR || len(payload) < 14 || payload[0] != 0 || payload[1] != 0 || payload[2] != 1 ||
+		payload[7]&0x80 == 0 {
+		return
+	}
+	ticks := (int64(gots.ExtractTime(payload[9:14]))*300 - int64(s.pcr)) % pcrWrap
+	if ticks < 0 {
+		ticks += pcrWrap
+	}
+	if ticks >= pcrWrap/2 {
+		ticks -= pcrWrap
+	}
+	s.muxDelays = append(s.muxDelays, time.Duration(ticks)*time.Microsecond/27)
+}
+
+// MuxDelays appends to out the mux delays sampled since the last call and
+// forgets them: the pull internal/ingest makes after each datagram, beside its
+// FormatChanges pull. Nothing else bounds what is held, so a caller that never
+// drains holds one duration per video frame it fed.
+func (s *Session) MuxDelays(out []time.Duration) []time.Duration {
+	out = append(out, s.muxDelays...)
+	s.muxDelays = s.muxDelays[:0]
+	return out
 }
 
 func (s *Session) feedPAT(payload []byte, start bool, arrival time.Time) error {
@@ -682,6 +749,9 @@ func (s *Session) withdrawsASendingTrack(pmt psi.PMT, arrival time.Time) (int, b
 // PES assembler each time would cut every access unit that happened to straddle
 // one.
 func (s *Session) adopt(pmt psi.PMT) {
+	if pmt.PCRPID != s.pcrPID {
+		s.havePCR = false
+	}
 	s.pmtVersion, s.havePMT, s.pcrPID = int(pmt.Version), true, pmt.PCRPID
 
 	next := make(map[int]*stream, len(pmt.Streams))
@@ -858,6 +928,9 @@ func (s *Session) feedElementary(
 	if start {
 		st.previous, st.started = st.started, arrival
 		delete(s.signalled, pid)
+		if st.what.Kind == KindVideo {
+			s.sampleMuxDelay(payload)
+		}
 	}
 
 	// The adaptation field's random_access_indicator is deliberately not read:

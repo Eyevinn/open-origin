@@ -85,6 +85,10 @@ type WriterOptions struct {
 	// read at the cadence it was served at live (#499).
 	ChunkDuration time.Duration
 
+	// ReferenceVideo is the channel's declared reference video, stated on the
+	// ConfigurationOpened row, or empty for a channel that declared none (#1664).
+	ReferenceVideo api.TrackID
+
 	// Tracks and Inits describe the track set. Inits carry the bytes as well as
 	// the reference, because the writer stores them before it announces them: a
 	// ConfigurationOpened naming an init a client cannot fetch would be a manifest
@@ -423,6 +427,7 @@ func (w *Writer) open(o WriterOptions) error {
 		Classification: o.Classification,
 		Opened:         at,
 		ChunkDuration:  o.ChunkDuration,
+		ReferenceVideo: o.ReferenceVideo,
 	}
 
 	opening := []api.TimelineEvent{

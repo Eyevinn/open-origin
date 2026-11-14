@@ -12,6 +12,7 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/iframe"
+	"github.com/Eyevinn/fluxpackr/internal/ingest"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/store"
@@ -900,15 +901,20 @@ func (r *recordingStates) JumpWithinNoise(api.TrackID)                    {}
 func (r *recordingStates) DTSRepeated(api.TrackID)                        {}
 func (r *recordingStates) TimingInvariantViolated(string, int)            {}
 func (r *recordingStates) IngestJitter(string, time.Duration)             {}
+func (r *recordingStates) MuxDelay(string, time.Duration)                 {}
 func (r *recordingStates) InputActive(string, bool)                       {}
 func (r *recordingStates) IngestRate(string, float64, float64, time.Time) {}
 func (r *recordingStates) DialRejected(string, string)                    {}
 func (r *recordingStates) FetchFailed(string, string, string)             {}
 func (r *recordingStates) Hedged(string, string, string)                  {}
 func (r *recordingStates) SRTLatency(string, time.Duration)               {}
+func (r *recordingStates) OneWayLatency(string, string, time.Duration)    {}
 func (r *recordingStates) DTSRecurred(string, api.TrackID)                {}
 func (r *recordingStates) Reordered(string, int)                          {}
 func (r *recordingStates) FormatChanged(api.TrackID, int)                 {}
+func (r *recordingStates) SRTConnection(string, func() ingest.SRTStats) func() {
+	return func() {}
+}
 
 // filled counts the segments the generator produced, per track — GEN-4's
 // per-track fill counter as a test sees it.

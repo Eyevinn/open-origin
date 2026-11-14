@@ -521,6 +521,14 @@ type ConfigurationOpened struct {
 	// packaged, and a filler position regenerated on read is cut the same way
 	// (ARC-3). Zero is a row that did not record one.
 	ChunkDuration time.Duration `json:"chunkDuration,omitempty"`
+
+	// ReferenceVideo is the video track the channel declared `reference: true`,
+	// the one whose IDR alone opens an Interval (TIME-8, decision 31). It is part
+	// of the Configuration's identity: a resumption under a different reference
+	// is a new Configuration. Empty is a row whose channel declared none, an old
+	// row included, and means today's rule: the first video track the channel
+	// declares, its inputs in name order (CONTEXT.md, "Reference video").
+	ReferenceVideo TrackID `json:"referenceVideo,omitempty"`
 }
 
 // Type implements TimelineEvent.

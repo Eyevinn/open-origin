@@ -353,3 +353,28 @@ func sortedSampleNames() []string {
 	sort.Strings(names)
 	return names
 }
+
+// TestAConfigurationsReferenceVideoIsOnTheWireOnlyWhenDeclared is #1664's
+// criterion 3 for the codec: a row stating a reference carries it and decodes
+// with it, and a row that states none writes the bytes it wrote before the field
+// existed, so every row on disk and every golden stay as they were.
+func TestAConfigurationsReferenceVideoIsOnTheWireOnlyWhenDeclared(t *testing.T) {
+	for _, reference := range []TrackID{"v540", ""} {
+		row := ConfigurationOpened{ConfigID: 2, Tracks: []TrackID{"v1080", "v540"}, Opened: codecEpoch,
+			ReferenceVideo: reference}
+		eventType, payload, err := MarshalEvent(row)
+		if err != nil {
+			t.Fatalf("MarshalEvent: %v", err)
+		}
+		if got, want := bytes.Contains(payload, []byte(`"referenceVideo"`)), reference != ""; got != want {
+			t.Errorf("reference %q: the payload names referenceVideo %t, want %t: %s", reference, got, want, payload)
+		}
+		decoded, err := UnmarshalEvent(eventType, payload)
+		if err != nil {
+			t.Fatalf("UnmarshalEvent: %v", err)
+		}
+		if got := decoded.(ConfigurationOpened).ReferenceVideo; got != reference {
+			t.Errorf("the row decoded reference %q, want %q", got, reference)
+		}
+	}
+}

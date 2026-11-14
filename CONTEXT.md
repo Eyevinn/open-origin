@@ -137,9 +137,11 @@ _Avoid_: "late return" for a within-session stall; "restart" (an encoder restart
 late return the same clock arriving late)
 
 **Reference video**:
-The first video track a channel declares, its inputs taken in name order. On `arrival-time` it alone
+The video track a channel marks `reference: true`, and with none marked the first video track it
+declares, its inputs taken in name order. On `arrival-time` it alone
 moves the channel's timing anchor, on every node and across restarts, and every other video rendition
-is judged against the **band** it sets; it is read from the declaration, never from arrival (TIME-8).
+is judged against the **band** it sets; it is read from the declaration, never from arrival, and its
+Configuration's row states a marked one (TIME-8, #1664).
 _Avoid_: "the anchoring leg" (after a fallback start another leg anchors, with no authority),
 "master", "primary"
 

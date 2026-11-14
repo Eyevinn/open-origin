@@ -303,6 +303,7 @@ func (r *countingReport) DroppedOn(edge string, track api.TrackID, n int) {
 func (r *countingReport) QueueDepth(string, int)                            {}
 func (r *countingReport) Reordered(string, int)                             {}
 func (r *countingReport) IngestJitter(string, time.Duration)                {}
+func (r *countingReport) MuxDelay(string, time.Duration)                    {}
 func (r *countingReport) InputActive(string, bool)                          {}
 func (r *countingReport) IngestRate(string, float64, float64, time.Time)    { r.rates++ }
 func (r *countingReport) FormatChanged(api.TrackID, int)                    {}
@@ -310,6 +311,8 @@ func (r *countingReport) DialRejected(string, string)                       {}
 func (r *countingReport) FetchFailed(string, string, string)                {}
 func (r *countingReport) Hedged(string, string, string)                     {}
 func (r *countingReport) SRTLatency(string, time.Duration)                  {}
+func (r *countingReport) SRTConnection(string, func() SRTStats) func()      { return func() {} }
+func (r *countingReport) OneWayLatency(string, string, time.Duration)       {}
 func (r *countingReport) DTSRecurred(string, api.TrackID)                   {}
 func (r *countingReport) ServiceObserved(uint16, string, string, time.Time) {}
 
@@ -1576,5 +1579,65 @@ func TestAGosrtPeerWithNoMediaOutlivesThePeerIdleTimeout(t *testing.T) {
 		case <-timeout:
 			t.Fatalf("no SourceLost within %s of a %s readHeaderTimeout", header+3*time.Second, header)
 		}
+	}
+}
+
+// statsConn is a connection whose statistics are the test's: what the reader
+// makes of them is the whole of what MON-17 exports for SRT.
+type statsConn struct {
+	droppingConn
+	stats srt.Statistics
+}
+
+func (c *statsConn) Stats(s *srt.Statistics) { *s = c.stats }
+
+// TestTheSRTStatisticsReadIsTheConnectionsRTTDropsAndLosses is MON-17 on SRT
+// (#1663): the smoothed RTT, the receiver's drops, and its losses as libsrt
+// counts them (PktRecvLoss, recovered or not) and not gosrt's PktRecvLost.
+func TestTheSRTStatisticsReadIsTheConnectionsRTTDropsAndLosses(t *testing.T) {
+	t.Parallel()
+
+	conn := &statsConn{}
+	conn.stats.Instantaneous.MsRTT = 12.5
+	conn.stats.Accumulated.PktRecvDrop = 3
+	conn.stats.Accumulated.PktRecvLoss = 7
+	conn.stats.Accumulated.PktRecvLost = 1
+	reader := &srtReader{conn: conn}
+
+	want := SRTStats{RTT: 12500 * time.Microsecond, Dropped: 3, Lost: 7}
+	if got := reader.stats(); got != want {
+		t.Errorf("stats() = %+v, want %+v", got, want)
+	}
+}
+
+// TestAnSRTInputHandsOverItsConnectionsStatisticsUntilItCloses is the scrape
+// read's wiring (#1663's decision: read at each scrape): a dial hands the
+// reporter the live connection's read, the read answers from the connection,
+// and the session's close takes it back.
+func TestAnSRTInputHandsOverItsConnectionsStatisticsUntilItCloses(t *testing.T) {
+	t.Parallel()
+
+	recorder := &recordingReporter{}
+	open, err := dialSRT(context.Background(), callerBranch(acceptingPeer(t, 0), 0, recorder))
+	if err != nil {
+		t.Fatalf("dialling an accepting peer: %v", err)
+	}
+
+	recorder.mu.Lock()
+	read, handovers := recorder.srt["hi"], recorder.srtHandovers["hi"]
+	recorder.mu.Unlock()
+	if read == nil || handovers != 1 {
+		_ = open.close()
+		t.Fatalf("an open connection handed over %d reads (current nil: %t), want one", handovers, read == nil)
+	}
+	if got := read(); got.RTT <= 0 {
+		t.Errorf("the live connection's read gave an RTT of %s, want the library's estimate", got.RTT)
+	}
+
+	_ = open.close()
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	if recorder.srt["hi"] != nil {
+		t.Error("the closed connection's read was not taken back")
 	}
 }

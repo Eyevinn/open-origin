@@ -273,3 +273,35 @@ func TestAConfigurationLoggedWithoutJudgeFramesIsAdoptedJudgingOne(t *testing.T)
 		t.Errorf("the lock adopted JudgeFrames %d, want 1", got)
 	}
 }
+
+// TestTheLockAdoptsTheDeclaredReferenceVideoFromTheRow is #1664's criterion 3: a
+// follower replaying the log takes the reference the row states rather than
+// recomputing it, and a row logged before the field existed decodes with none,
+// which is today's rule, the first video track the channel declares.
+func TestTheLockAdoptsTheDeclaredReferenceVideoFromTheRow(t *testing.T) {
+	stated := ConfigurationOpened{ConfigID: 1, Tracks: []TrackID{"v1080", "v540"},
+		ReferenceVideo: "v540", Opened: lockEpoch}
+	lock, err := TimingLockAt([]TimelineEvent{stated}, lockEpoch.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lock.ReferenceVideo != "v540" {
+		t.Errorf("the lock adopted reference %q, want the row's v540", lock.ReferenceVideo)
+	}
+
+	logged := []byte(`{"configID":1,"grid":{"segmentDuration":480000,"timescale":240000,` +
+		`"frameRate":{"num":25,"den":1},"availabilityStart":"1970-01-01T00:00:00Z"},"tracks":["v0"],` +
+		`"inits":null,"classification":{"judgeFrames":1,"driftTolerance":200000000,"debounce":2},` +
+		`"opened":"2026-08-14T12:00:00Z"}`)
+	var old ConfigurationOpened
+	if err := json.Unmarshal(logged, &old); err != nil {
+		t.Fatal(err)
+	}
+	lock, err = TimingLockAt([]TimelineEvent{old}, lockEpoch.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lock.ReferenceVideo != "" {
+		t.Errorf("a row logged before the field existed adopted reference %q, want none", lock.ReferenceVideo)
+	}
+}

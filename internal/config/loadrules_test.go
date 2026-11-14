@@ -763,3 +763,51 @@ func TestAUDPInputOnTheSRTDoorsPortIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// A channel marks at most one video track `reference: true` (#1664, TIME-8's
+// note): an audio track cannot be it, since only a video IDR opens an Interval,
+// and a second track name cannot, since a channel has one timing map. A standby
+// input redeclaring the reference marks the same track, which loads. An unknown
+// name has no row: the flag sits on the track it names.
+func TestADeclaredReferenceVideoIsOneVideoTrack(t *testing.T) {
+	doc := func(active, standby string) string {
+		return fmt.Sprintf(`channels: c: {segmentDuration: "2s", window: "30s"
+inputs: {
+	main: {address: {transport: "udp", host: "127.0.0.1", port: 5000}, tracks: [%s]}
+	spare: {role: "standby", address: {transport: "udp", host: "127.0.0.1", port: 5002}, tracks: [%s]}
+}}`, active, standby)
+	}
+	const (
+		hi      = `{name: "hi", kind: "video", bandwidth: 5_000_000, pid: 256}`
+		lo      = `{name: "lo", kind: "video", bandwidth: 1_000_000, pid: 257}`
+		loRef   = `{name: "lo", kind: "video", bandwidth: 1_000_000, pid: 257, reference: true}`
+		hiRef   = `{name: "hi", kind: "video", bandwidth: 5_000_000, pid: 256, reference: true}`
+		aud     = `{name: "aud", kind: "audio", bandwidth: 128_000}`
+		audRef  = `{name: "aud", kind: "audio", bandwidth: 128_000, reference: true}`
+		refPath = "channels.c.inputs.main.tracks[%d].reference"
+	)
+	for _, each := range []struct {
+		name, document, path, refusal string // path and refusal are "" when the document loads
+	}{
+		{"none", doc(hi+", "+lo+", "+aud, hi+", "+lo+", "+aud), "", ""},
+		{"the second video", doc(hi+", "+loRef+", "+aud, hi+", "+lo+", "+aud), "", ""},
+		{"the second video, redeclared by the standby", doc(hi+", "+loRef+", "+aud, hi+", "+loRef+", "+aud), "", ""},
+		{"two videos", doc(hiRef+", "+loRef+", "+aud, hi+", "+lo+", "+aud), fmt.Sprintf(refPath, 1),
+			"marks track lo, but track hi is already the reference: a channel has one timing map, so mark one video track"},
+		{"the audio", doc(hi+", "+lo+", "+audRef, hi+", "+lo+", "+aud), fmt.Sprintf(refPath, 2),
+			"marks track aud, which is audio: only a video track's IDR opens an Interval, so the reference is a video track"},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			errs := fieldErrors(t, each.document)
+			if each.refusal == "" {
+				if errs != nil {
+					t.Fatalf("errors = %v, want the document accepted", errs)
+				}
+				return
+			}
+			if got := errs[each.path]; got != each.refusal || len(errs) != 1 {
+				t.Fatalf("errors = %v, want exactly %s: %s", errs, each.path, each.refusal)
+			}
+		})
+	}
+}

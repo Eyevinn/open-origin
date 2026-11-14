@@ -43,6 +43,10 @@ type Reporter interface {
 	// IngestJitter reports an RTP input's RFC 3550 interarrival estimate.
 	IngestJitter(input string, jitter time.Duration)
 
+	// MuxDelay reports one mux delay a transport-stream input's demux measured:
+	// a video frame's PTS less the PCR last read before its PES start (MON-17).
+	MuxDelay(input string, delay time.Duration)
+
 	// InputActive reports which leg of a redundant group is carrying the
 	// channel: true for the input being forwarded, false for a standby whose
 	// units the arbiter is discarding (ING-13). It is called once per declared
@@ -101,6 +105,18 @@ type Reporter interface {
 	// SRTLatency reports the TSBPD delay an SRT connection negotiated, once
 	// per connection and in either mode (#272).
 	SRTLatency(input string, latency time.Duration)
+
+	// SRTConnection hands over how to read one SRT input's live connection's
+	// own statistics (MON-17), once when the connection opens, and returns
+	// what the connection's close calls to take back that read and no other.
+	// The consumer calls read when it is asked, at scrape time, and a read
+	// handed over is safe to call after the connection closed.
+	SRTConnection(input string, read func() SRTStats) (closed func())
+
+	// OneWayLatency reports one arrival less the sender's wall clock the
+	// packet carried (MON-17): source is OneWayRTCPSR or OneWayPRFT. Only a
+	// reading a sender can give is reported; see oneWayLatency.
+	OneWayLatency(input, source string, latency time.Duration)
 
 	// FormatChanged reports parameter-set changes after a track's opening epoch.
 	FormatChanged(track api.TrackID, n int)
@@ -166,6 +182,12 @@ func (r report) IngestJitter(input string, jitter time.Duration) {
 	}
 }
 
+func (r report) MuxDelay(input string, delay time.Duration) {
+	if r.to != nil {
+		r.to.MuxDelay(input, delay)
+	}
+}
+
 func (r report) InputActive(input string, active bool) {
 	if r.to != nil {
 		r.to.InputActive(input, active)
@@ -205,6 +227,19 @@ func (r report) Hedged(input, object, outcome string) {
 func (r report) SRTLatency(input string, latency time.Duration) {
 	if r.to != nil {
 		r.to.SRTLatency(input, latency)
+	}
+}
+
+func (r report) SRTConnection(input string, read func() SRTStats) (closed func()) {
+	if r.to == nil {
+		return func() {}
+	}
+	return r.to.SRTConnection(input, read)
+}
+
+func (r report) OneWayLatency(input, source string, latency time.Duration) {
+	if r.to != nil {
+		r.to.OneWayLatency(input, source, latency)
 	}
 }
 

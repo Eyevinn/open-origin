@@ -1011,6 +1011,23 @@ func (b *branch) demuxDatagram(
 	b.reportFormatChanges(session)
 	b.reportServiceInformation(session)
 	b.reportUnsupportedCodecs(session)
+	b.reportMuxDelays(session)
+}
+
+// reportMuxDelays forwards each mux delay the session sampled at a video PES
+// start (MON-17). It is the same pull as reportFormatChanges, for the same
+// reason: the demux takes no reporter, and what it measured reaches monitoring
+// once per datagram.
+//
+// Seven, because a sender's datagram is seven 188-byte TS packets (1316 bytes)
+// and each packet opens at most one PES, so such a datagram samples at most
+// seven and the array keeps the drain off the heap. A larger datagram is still
+// drained whole: past seven the append moves to the heap.
+func (b *branch) reportMuxDelays(session *demux.Session) {
+	var drained [7]time.Duration
+	for _, delay := range session.MuxDelays(drained[:0]) {
+		b.report.MuxDelay(b.input.Name, delay)
+	}
 }
 
 type unsupportedCodecCounter interface {

@@ -348,6 +348,26 @@ type Track struct {
 	// Rendition binds a track of an hls-pull input to the rendition whose URI
 	// contains it (ADR-0015). It is required there and refused anywhere else.
 	Rendition string `json:"rendition,omitempty"`
+
+	// Reference marks the video track whose IDR alone opens an Interval (TIME-8,
+	// #1664). Unset on every track, the reference is the first video track the
+	// channel declares, its inputs in name order. The loader refuses it on more
+	// than one track name and on an audio track.
+	Reference bool `json:"reference,omitempty"`
+}
+
+// ReferenceVideo is the name of the track this channel declared `reference:
+// true`, or empty when it declared none. A standby input redeclares the actives'
+// tracks, so a name marked on any input's declaration of it is the reference.
+func (c ChannelConfig) ReferenceVideo() string {
+	for _, name := range c.InputNames() {
+		for _, track := range c.Inputs[name].Tracks {
+			if track.Reference {
+				return track.Name
+			}
+		}
+	}
+	return ""
 }
 
 // Codecs lists the codecs a track may declare an expectation of, in schema order,
@@ -824,6 +844,11 @@ func (c ChannelConfig) hash(includeLive bool) string {
 				track.Resolution, track.Channels)
 			if track.Rendition != "" {
 				_, _ = fmt.Fprintf(digest, "    rendition=%q\n", track.Rendition)
+			}
+			// Folded only when set, so a channel that declares no reference
+			// keeps the hash it had before the field existed (#1664).
+			if track.Reference {
+				_, _ = fmt.Fprintf(digest, "    reference\n")
 			}
 		}
 	}

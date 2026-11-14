@@ -166,6 +166,13 @@ type SinkOptions struct {
 	// Tracks is the declared track set.
 	Tracks []trackSpec
 
+	// ReferenceVideo is the video track the channel declared `reference: true`,
+	// or empty for a channel that declared none, whose reference is then the
+	// first video track in Tracks (referenceTracks). It is stated on the
+	// ConfigurationOpened row only when set, so a channel that does not declare
+	// one writes the row it wrote before the field existed (#1664).
+	ReferenceVideo api.TrackID
+
 	// SegmentDuration and ChunkDuration are the grid's d and the CMAF chunk
 	// target.
 	SegmentDuration time.Duration
@@ -2131,10 +2138,12 @@ func (s *Sink) stageTracks() map[api.TrackID]timing.Track {
 	return tracks
 }
 
-// referenceTracks chooses the first declared video and audio. s.options.Tracks
-// preserves declaredTracks' deterministic input-name/track-list order, so the
-// channel-scoped gauge has one stable meaning across runs and nodes.
+// referenceTracks chooses the declared reference video, or the first declared
+// video when the channel declared none, and the first declared audio.
+// s.options.Tracks preserves declaredTracks' deterministic input-name/track-list
+// order, so the channel-scoped gauge has one stable meaning across runs and nodes.
 func (s *Sink) referenceTracks() (video, audio api.TrackID) {
+	video = s.options.ReferenceVideo
 	for _, track := range s.options.Tracks {
 		if video == "" && track.kind == paramsets.KindVideo {
 			video = track.id

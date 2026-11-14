@@ -62,6 +62,11 @@ type TimingLock struct {
 	// nodes classify a discontinuity identically.
 	Classification ClassificationPolicy
 
+	// ReferenceVideo is the Configuration's declared reference video, adopted
+	// from its row, and empty for one that declared none: the first video track
+	// the channel declares (ConfigurationOpened.ReferenceVideo).
+	ReferenceVideo TrackID
+
 	// IntervalID is the Interval open at the projected instant, and 0 when none
 	// is — during a filler span, where output is a deterministic function of the
 	// Configuration alone and needs no anchor.
@@ -102,6 +107,7 @@ func TimingLockAt(events []TimelineEvent, at time.Time) (TimingLock, error) {
 				Tracks:         typed.Tracks,
 				Inits:          typed.Inits,
 				Classification: typed.Classification,
+				ReferenceVideo: typed.ReferenceVideo,
 			}
 			// A Configuration logged before JudgeFrames existed carries 0, which
 			// the stage refuses. Such a node judged no frame at all (there was no

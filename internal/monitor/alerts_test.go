@@ -440,6 +440,18 @@ func probeArgument(t *testing.T, method string, typ reflect.Type, flag bool) ref
 		// Health.Open's track and input sets: one probe each, so the channel
 		// it opens keeps the probe track and input the other methods record.
 		value = reflect.Append(reflect.MakeSlice(typ, 0, 1), probeArgument(t, method, typ.Elem(), flag))
+	case reflect.Func:
+		// SRTConnection's read, which the collector calls at the scrape: it
+		// answers the probe values, made here so a scrape goroutine never
+		// reaches t.
+		if typ.NumIn() == 0 {
+			results := make([]reflect.Value, typ.NumOut())
+			for j := range results {
+				results[j] = probeArgument(t, method, typ.Out(j), flag)
+			}
+			return reflect.MakeFunc(typ, func([]reflect.Value) []reflect.Value { return results })
+		}
+		fallthrough
 	default:
 		t.Fatalf("%s takes a %s and this helper does not know what to pass for one. Teach it rather "+
 			"than leaving the method undriven: an undriven method is a family both directions of "+

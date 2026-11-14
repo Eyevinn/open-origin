@@ -361,6 +361,10 @@ type Reporter interface {
 	// IngestJitter reports an RTP input's RFC 3550 interarrival estimate.
 	IngestJitter(input string, jitter time.Duration)
 
+	// MuxDelay reports one mux delay a transport-stream input's demux measured:
+	// a video frame's PTS less the PCR last read before its PES start (MON-17).
+	MuxDelay(input string, delay time.Duration)
+
 	// InputActive reports which leg of a redundant group is carrying the
 	// channel (ING-13, m3-contribution AD-5). It is called once per input when
 	// the arbiter is built and twice per switch, so the series is bounded by
@@ -407,6 +411,16 @@ type Reporter interface {
 	// once per connection (#272). It is the larger of the two ends' values, so
 	// it can differ from what this node configured.
 	SRTLatency(input string, latency time.Duration)
+
+	// SRTConnection hands over how to read one SRT input's live connection's
+	// own statistics when the connection opens (MON-17), and returns what its
+	// close calls to take that read back. The read is called at scrape time,
+	// under the lock this call takes.
+	SRTConnection(input string, read func() ingest.SRTStats) (closed func())
+
+	// OneWayLatency reports one arrival less the sender's wall clock the
+	// packet carried, from an RTCP sender report or a prft box (MON-17).
+	OneWayLatency(input, source string, latency time.Duration)
 
 	// Reordered reports RTP packets recovered by the bounded reorder window.
 	Reordered(input string, n int)
@@ -625,6 +639,10 @@ type channelHealth struct {
 	inputActive  map[string]bool
 	reordered    map[string]int64
 
+	// muxDelays is per input, absent until the input's first measured frame
+	// (MuxDelay).
+	muxDelays map[string]*muxDelayHistogram
+
 	// dtsRecurrences is per input and per track, absent until the first
 	// reading (DTSRecurred).
 	dtsRecurrences map[string]map[api.TrackID]int64
@@ -641,6 +659,12 @@ type channelHealth struct {
 	// (#272).
 	dialRejections map[string]map[string]int64
 	srtLatency     map[string]time.Duration
+
+	// srt is each SRT input's connection statistics (SRTConnection), absent
+	// until its first connection; oneWay is the last one-way latency per input
+	// and source (OneWayLatency), absent until the first reading.
+	srt    map[string]*srtReading
+	oneWay map[string]map[string]time.Duration
 
 	// fetchFailures is per input, then per object and reason, absent until the
 	// input's first failed request (FetchFailed, #1248).
@@ -768,11 +792,14 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 
 			ingestJitter:   map[string]time.Duration{},
 			inputActive:    map[string]bool{},
+			muxDelays:      map[string]*muxDelayHistogram{},
 			ingestRate:     map[string]InputRate{},
 			dialRejections: map[string]map[string]int64{},
 			fetchFailures:  map[string]map[fetchFailure]int64{},
 			hedges:         map[string]map[hedgeOutcome]int64{},
 			srtLatency:     map[string]time.Duration{},
+			srt:            map[string]*srtReading{},
+			oneWay:         map[string]map[string]time.Duration{},
 			reordered:      map[string]int64{},
 			dtsRecurrences: map[string]map[api.TrackID]int64{},
 			formatChanges:  map[api.TrackID]int64{},
@@ -858,12 +885,15 @@ func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string, t
 
 		retain(c.reordered, inputs)
 		retain(c.ingestJitter, inputs)
+		retain(c.muxDelays, inputs)
 		retain(c.inputActive, inputs)
 		retain(c.ingestRate, inputs)
 		retain(c.dialRejections, inputs)
 		retain(c.fetchFailures, inputs)
 		retain(c.hedges, inputs)
 		retain(c.srtLatency, inputs)
+		retain(c.srt, inputs)
+		retain(c.oneWay, inputs)
 		retain(c.dtsRecurrences, inputs)
 		for _, byTrack := range c.dtsRecurrences {
 			retain(byTrack, tracks)
@@ -1136,6 +1166,58 @@ func (r channelReporter) IngestJitter(input string, jitter time.Duration) {
 	r.edit(func(c *channelHealth) { c.ingestJitter[input] = jitter })
 }
 
+// muxDelayBuckets are fluxpackr_ingest_mux_delay_seconds's upper bounds, in
+// seconds: 0.05 s steps from 0.1 to 2 s, the user's decision on #1662
+// (2026-11-12). Each is a count of twentieths divided once, so 0.15 is the
+// float 0.15 and not 3 × 0.05.
+var muxDelayBuckets = func() []float64 {
+	bounds := make([]float64, 0, 39)
+	for twentieths := 2; twentieths <= 40; twentieths++ {
+		bounds = append(bounds, float64(twentieths)/20)
+	}
+	return bounds
+}()
+
+// muxDelayHistogram is one input's mux delay distribution, held as
+// cumulative-ready bucket counts over muxDelayBuckets.
+type muxDelayHistogram struct {
+	buckets []uint64
+	count   uint64
+	sum     float64
+}
+
+func (h *muxDelayHistogram) observe(delay time.Duration) {
+	seconds := delay.Seconds()
+	for i, bound := range muxDelayBuckets {
+		if seconds <= bound {
+			h.buckets[i]++
+		}
+	}
+	h.count++
+	h.sum += seconds
+}
+
+// cumulative is the counts as the Prometheus client takes them, in a map of its
+// own: the client reads it after the collector has let go of the lock.
+func (h *muxDelayHistogram) cumulative() (count uint64, sum float64, buckets map[float64]uint64) {
+	buckets = make(map[float64]uint64, len(muxDelayBuckets))
+	for i, bound := range muxDelayBuckets {
+		buckets[bound] = h.buckets[i]
+	}
+	return h.count, h.sum, buckets
+}
+
+func (r channelReporter) MuxDelay(input string, delay time.Duration) {
+	r.edit(func(c *channelHealth) {
+		h := c.muxDelays[input]
+		if h == nil {
+			h = &muxDelayHistogram{buckets: make([]uint64, len(muxDelayBuckets))}
+			c.muxDelays[input] = h
+		}
+		h.observe(delay)
+	})
+}
+
 func (r channelReporter) InputActive(input string, active bool) {
 	r.edit(func(c *channelHealth) { c.inputActive[input] = active })
 }
@@ -1192,6 +1274,74 @@ func (r channelReporter) Hedged(input, object, outcome string) {
 
 func (r channelReporter) SRTLatency(input string, latency time.Duration) {
 	r.edit(func(c *channelHealth) { c.srtLatency[input] = latency })
+}
+
+// srtReading is one SRT input's statistics across its connections: the live
+// connection, nil between connections, and the counts every closed connection
+// ended on, so the exported counters only ever rise (MON-17).
+type srtReading struct {
+	live          *srtConnection
+	dropped, lost uint64
+}
+
+// srtConnection is one connection's read. Its address is the connection's
+// identity: a close takes back its own read and never a newer connection's.
+type srtConnection struct{ read func() ingest.SRTStats }
+
+// replace makes conn the live connection, nil for none, keeping the counts the
+// one it replaces ended on.
+func (s *srtReading) replace(conn *srtConnection) {
+	if s.live != nil {
+		last := s.live.read()
+		s.dropped += last.Dropped
+		s.lost += last.Lost
+	}
+	s.live = conn
+}
+
+// now is the statistics a scrape exports: the closed connections' counts plus
+// the live one's, and whether a connection is live to give an RTT.
+func (s *srtReading) now() (stats ingest.SRTStats, live bool) {
+	if s.live != nil {
+		stats, live = s.live.read(), true
+	}
+	stats.Dropped += s.dropped
+	stats.Lost += s.lost
+	return stats, live
+}
+
+// SRTConnection makes read the input's live connection. A connection's read is
+// still safe after it closed, so the one replaced is read a last time and its
+// counts kept: by the closing connection's own call, or by a new connection's
+// if that came first. A close that comes after a newer connection registered,
+// a reapply's leftover pipeline's (#771), finds its read already replaced and
+// leaves the newer one alone.
+func (r channelReporter) SRTConnection(input string, read func() ingest.SRTStats) (closed func()) {
+	conn := &srtConnection{read: read}
+	r.edit(func(c *channelHealth) {
+		s := c.srt[input]
+		if s == nil {
+			s = &srtReading{}
+			c.srt[input] = s
+		}
+		s.replace(conn)
+	})
+	return func() {
+		r.edit(func(c *channelHealth) {
+			if s := c.srt[input]; s != nil && s.live == conn {
+				s.replace(nil)
+			}
+		})
+	}
+}
+
+func (r channelReporter) OneWayLatency(input, source string, latency time.Duration) {
+	r.edit(func(c *channelHealth) {
+		if c.oneWay[input] == nil {
+			c.oneWay[input] = map[string]time.Duration{}
+		}
+		c.oneWay[input][source] = latency
+	})
 }
 
 func (r channelReporter) Reordered(input string, n int) {

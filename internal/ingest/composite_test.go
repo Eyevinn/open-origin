@@ -515,6 +515,16 @@ type recordingReporter struct {
 	// The service-information reports, counted rather than accumulated: what
 	// serviceinfo_test.go asks is how often a repeating table is forwarded, and
 	// the last one forwarded is what says with what.
+	// muxDelays is every MuxDelay reported, per input, in order (MON-17).
+	muxDelays map[string][]time.Duration
+
+	// srt is each SRT input's current statistics read, nil once handed back,
+	// and srtHandovers the reads handed over (MON-17); oneWay is every
+	// OneWayLatency, per input and source, in order.
+	srt          map[string]func() SRTStats
+	srtHandovers map[string]int
+	oneWay       map[string]map[string][]time.Duration
+
 	services int
 	service  struct {
 		ID             uint16
@@ -593,6 +603,15 @@ func (r *recordingReporter) IngestJitter(input string, jitter time.Duration) {
 	r.jitter[input] = jitter
 }
 
+func (r *recordingReporter) MuxDelay(input string, delay time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.muxDelays == nil {
+		r.muxDelays = map[string][]time.Duration{}
+	}
+	r.muxDelays[input] = append(r.muxDelays[input], delay)
+}
+
 func (r *recordingReporter) IngestRate(input string, bits, packets float64, at time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -638,6 +657,33 @@ func (r *recordingReporter) DialRejected(input, reason string) {
 		r.rejections[input] = map[string]int{}
 	}
 	r.rejections[input][reason]++
+}
+
+func (r *recordingReporter) SRTConnection(input string, read func() SRTStats) (closed func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.srt == nil {
+		r.srt, r.srtHandovers = map[string]func() SRTStats{}, map[string]int{}
+	}
+	r.srt[input] = read
+	r.srtHandovers[input]++
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.srt[input] = nil
+	}
+}
+
+func (r *recordingReporter) OneWayLatency(input, source string, latency time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.oneWay == nil {
+		r.oneWay = map[string]map[string][]time.Duration{}
+	}
+	if r.oneWay[input] == nil {
+		r.oneWay[input] = map[string][]time.Duration{}
+	}
+	r.oneWay[input][source] = append(r.oneWay[input][source], latency)
 }
 
 func (r *recordingReporter) SRTLatency(input string, latency time.Duration) {

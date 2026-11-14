@@ -1788,6 +1788,7 @@ func checkChannels(cfg *Config, skipped skips) error {
 		out.Fields = append(out.Fields, checkFiller(channel.Filler, prefix)...)
 		out.Fields = append(out.Fields, checkColdStart(channel, prefix)...)
 		out.Fields = append(out.Fields, checkTracks(channel, prefix)...)
+		out.Fields = append(out.Fields, checkReference(channel, prefix)...)
 		out.Fields = append(out.Fields, checkTrackNames(channel, prefix)...)
 		out.Fields = append(out.Fields, checkAddresses(channel, prefix)...)
 		out.Fields = append(out.Fields, checkPull(channel, prefix)...)
@@ -2094,6 +2095,41 @@ func checkColdStart(channel ChannelConfig, prefix string) []FieldError {
 				if err := hevcCodedSize(track.Resolution); err != "" {
 					out = append(out, FieldError{Path: path + ".resolution", Msg: err})
 				}
+			}
+		}
+	}
+	return out
+}
+
+// checkReference refuses a `reference: true` the stage could not honour (#1664):
+// one on an audio track, since only a video IDR opens an Interval (TIME-8), and
+// one on a second track name, since a channel has one timing map. A standby
+// input redeclares the actives' tracks, so the same name marked twice is one
+// reference. An unknown name cannot arise: the flag sits on the track it names.
+func checkReference(channel ChannelConfig, prefix string) []FieldError {
+	var out []FieldError
+	first := ""
+	for _, name := range channel.InputNames() {
+		for i, track := range channel.Inputs[name].Tracks {
+			if !track.Reference {
+				continue
+			}
+			path := fmt.Sprintf("%sinputs.%s.tracks[%d].reference", prefix, name, i)
+			switch {
+			case track.Kind != "video":
+				out = append(out, FieldError{
+					Path: path,
+					Msg: fmt.Sprintf("marks track %s, which is %s: only a video track's IDR opens an "+
+						"Interval, so the reference is a video track", track.Name, track.Kind),
+				})
+			case first == "":
+				first = track.Name
+			case track.Name != first:
+				out = append(out, FieldError{
+					Path: path,
+					Msg: fmt.Sprintf("marks track %s, but track %s is already the reference: a channel "+
+						"has one timing map, so mark one video track", track.Name, first),
+				})
 			}
 		}
 	}

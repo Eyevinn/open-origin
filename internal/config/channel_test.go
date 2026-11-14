@@ -384,6 +384,10 @@ func TestTheConfigHashCoversEveryInputLeaf(t *testing.T) {
 		"address.allowHosts":   func(i *Input) { i.Address.AllowHosts = []string{"cdn.example"} },
 		"tracks[0].rendition":  func(i *Input) { i.Tracks[0].Rendition = "1080" },
 
+		// The declared reference video (#1664): setting it is a new
+		// Configuration, so reconcile has to see it.
+		"tracks[0].reference": func(i *Input) { i.Tracks[0].Reference = true },
+
 		// The input's own leaf beside its address and tracks (#617): an active
 		// turned standby is a different channel.
 		"role": func(i *Input) { i.Role = InputActive },

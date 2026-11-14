@@ -113,6 +113,11 @@ func (p *panickingReporter) QueueDepth(edge string, depth int) {
 	}
 }
 
+// MuxDelay is called on the branch for every video frame the feed opens, before
+// any unit reaches the edge this reporter watches, so the embedded nil Reporter
+// would panic there first.
+func (p *panickingReporter) MuxDelay(string, time.Duration) {}
+
 // safeBuffer is a log sink several goroutines write to at once.
 type safeBuffer struct {
 	mu  sync.Mutex

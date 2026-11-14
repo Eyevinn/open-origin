@@ -356,6 +356,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		Clock:          s.options.Clock,
 		Grid:           observed.grid.Config(),
 		ChunkDuration:  observed.grid.ChunkDuration(),
+		ReferenceVideo: s.options.ReferenceVideo,
 		Tracks:         declaredNames(specs),
 		Inits:          inits,
 		Classification: s.options.Classification,
@@ -1555,6 +1556,14 @@ func gridDuration(grid api.GridConfig) time.Duration {
 // carriages rather than left to follow.
 func (s *Sink) matches(prior api.TimingLock, observed observation) bool {
 	if prior.Grid != observed.grid.Config() {
+		return false
+	}
+
+	// The declared reference is part of the identity (#1664): it decides which
+	// track's IDR opens an Interval, so a run under another one would place the
+	// same media differently in the namespace it resumes. An old row and a
+	// channel that declares none both carry empty, and still match.
+	if prior.ReferenceVideo != s.options.ReferenceVideo {
 		return false
 	}
 

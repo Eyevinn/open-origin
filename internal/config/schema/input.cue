@@ -347,4 +347,11 @@ package schema
 	// substring that matches no rendition, or two, is refused at the first
 	// playlist read.
 	rendition?: string & !=""
+
+	// reference marks the video track whose IDR alone opens an Interval and moves
+	// the channel's timing anchor (TIME-8). Unset on every track, the reference is
+	// the first video track the channel declares, its inputs in name order, which
+	// a rename can move. The loader refuses it on more than one track and on an
+	// audio track. Setting or moving it is a new Configuration.
+	reference?: bool
 }

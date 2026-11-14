@@ -1,10 +1,16 @@
 package ingest
 
 import (
+	"bytes"
+	"fmt"
+	"net/http"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/mp4ff/mp4"
 )
 
 // The routing table every path test routes against: two channels whose
@@ -258,6 +264,81 @@ func TestATrackNameWithADotIsLookedUpWholeBeforeAnExtensionIsStripped(t *testing
 			_, track, _, reason := routeIngestPath(each.path, each.routes)
 			if track != each.track || reason != each.reason {
 				t.Fatalf("%s routed to (%q, %q), want (%q, %q)", each.path, track, reason, each.track, each.reason)
+			}
+		})
+	}
+}
+
+// TestAPrftBoxGivesTheCMAFIngestInputsOneWayLatency is MON-17 on CMAF ingest
+// (#1663): a fragment the door accepts after a prft reports its arrival less
+// the prft's NTP time, under source prft, and a fragment with no prft before
+// it reports nothing.
+func TestAPrftBoxGivesTheCMAFIngestInputsOneWayLatency(t *testing.T) {
+	door, _, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+	b, _ := testBranch(t, door, clock, "/live/ch1", "v1080")
+	recorder := &recordingReporter{}
+	b.report = report{to: recorder}
+
+	// A quarter of a second before the clock: the fraction is 0.75 of the
+	// second before.
+	sent := uint64(clock.Now().Unix()-1+ntpEpochOffset)<<32 | 3<<30
+	var prft bytes.Buffer
+	box := &mp4.PrftBox{Version: 1, Flags: 24, ReferenceTrackID: 1, NTPTimestamp: mp4.NTP64(sent)}
+	if err := box.Encode(&prft); err != nil {
+		t.Fatalf("encoding the prft: %v", err)
+	}
+	body := encodeInit(t, testAVCInit(t, 90000))
+	body = append(body, prft.Bytes()...)
+	body = append(body, testFragment(t, 1, 0, testVideoSamples(2, 3600), 64)...)
+	body = append(body, testFragment(t, 2, 7200, testVideoSamples(2, 3600), 64)...)
+
+	if got := post(t, door, "/live/ch1/v1080", body, nil); got.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", got.StatusCode, got.Body)
+	}
+
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	want := map[string]map[string][]time.Duration{"encoder-a": {OneWayPRFT: {250 * time.Millisecond}}}
+	if !reflect.DeepEqual(recorder.oneWay, want) {
+		t.Errorf("one-way latencies reported = %v, want only the stamped fragment's %v", recorder.oneWay, want)
+	}
+}
+
+// TestAPrftWhoseFlagsAreNot24ExportsNothing is the other half of #1663's
+// decision on prft flags: only flags 24 time the box as it was written, so a
+// prft with any other flags reports nothing. Flags 0 is the prft fluxpackr's
+// own packager writes (fragment.go), whose time is the grid position, so a
+// node fed by another node's CMAF output would read its segment duration as
+// a latency. Each of the two bits 24 is made of (8 and 16) is tried alone,
+// so a filter loosened to a bit test goes red, and 25 (24 with a low bit
+// set) is tried so a filter that accepts a value above 24 (>= 24, or
+// &24 == 24) does too.
+func TestAPrftWhoseFlagsAreNot24ExportsNothing(t *testing.T) {
+	for _, flags := range []uint32{0, 1, 2, 4, 8, 16, 25} {
+		t.Run(fmt.Sprintf("flags_%d", flags), func(t *testing.T) {
+			door, _, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+			b, _ := testBranch(t, door, clock, "/live/ch1", "v1080")
+			recorder := &recordingReporter{}
+			b.report = report{to: recorder}
+
+			sent := uint64(clock.Now().Unix()-1+ntpEpochOffset) << 32
+			var prft bytes.Buffer
+			box := &mp4.PrftBox{Version: 1, Flags: flags, ReferenceTrackID: 1, NTPTimestamp: mp4.NTP64(sent)}
+			if err := box.Encode(&prft); err != nil {
+				t.Fatalf("encoding the prft: %v", err)
+			}
+			body := encodeInit(t, testAVCInit(t, 90000))
+			body = append(body, prft.Bytes()...)
+			body = append(body, testFragment(t, 1, 0, testVideoSamples(2, 3600), 64)...)
+
+			if got := post(t, door, "/live/ch1/v1080", body, nil); got.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200: %s", got.StatusCode, got.Body)
+			}
+
+			recorder.mu.Lock()
+			defer recorder.mu.Unlock()
+			if len(recorder.oneWay) != 0 {
+				t.Errorf("one-way latencies reported = %v, want none for a flags-%d prft", recorder.oneWay, flags)
 			}
 		})
 	}

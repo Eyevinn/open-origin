@@ -372,6 +372,10 @@ type srtReader struct {
 	// for datagramSocket's reason.
 	release func() bool
 
+	// statsClosed takes back the statistics read dialSRT handed the reporter
+	// (MON-17), this connection's own and no newer one's. Nil once called.
+	statsClosed func()
+
 	// rate is this input's arrival meter (MON-3), accumulated on the read
 	// loop's own goroutine and published once a window.
 	rate rateMeter
@@ -534,6 +538,10 @@ func (r *srtReader) Depth() int { return 0 }
 // teardown that forgot it would leak the door's own capacity one dead encoder at
 // a time.
 func (r *srtReader) Close() error {
+	if r.statsClosed != nil {
+		r.statsClosed()
+		r.statsClosed = nil
+	}
 	if r.release != nil {
 		r.release()
 		r.release = nil
@@ -543,6 +551,29 @@ func (r *srtReader) Close() error {
 		r.admitted.Close()
 	}
 	return err
+}
+
+// SRTStats is what one SRT connection's own statistics say about its link
+// (MON-17): the smoothed round-trip time, and the receiver's packets dropped
+// (too late for its latency window) and lost (found missing, whether or not a
+// retransmission recovered them), each since the connection opened. Lost is
+// gosrt's PktRecvLoss, libsrt's pktRcvLossTotal, not PktRecvLost.
+type SRTStats struct {
+	RTT           time.Duration
+	Dropped, Lost uint64
+}
+
+// stats reads the connection's statistics. gosrt's Stats takes the
+// connection's own locks and reads nothing Close frees, so a read that races
+// the connection's close returns its last counts rather than failing.
+func (r *srtReader) stats() SRTStats {
+	var s srt.Statistics
+	r.conn.Stats(&s)
+	return SRTStats{
+		RTT:     time.Duration(s.Instantaneous.MsRTT * float64(time.Millisecond)),
+		Dropped: s.Accumulated.PktRecvDrop,
+		Lost:    s.Accumulated.PktRecvLoss,
+	}
 }
 
 // dialSRT opens one SRT session in whichever direction the input declared.
@@ -596,7 +627,7 @@ func dialSRT(ctx context.Context, b *branch) (session, error) {
 		"mode", b.input.Address.Mode, "latency", negotiated, "configured", configuredSRTLatency(b))
 
 	stop = context.AfterFunc(ctx, func() { _ = taken.conn.Close() })
-	sess, err := b.tsSession(&srtReader{
+	reader := &srtReader{
 		conn:     taken.conn,
 		peer:     taken.peer,
 		buffer:   make([]byte, srt.MAX_PAYLOAD_SIZE),
@@ -608,7 +639,12 @@ func dialSRT(ctx context.Context, b *branch) (session, error) {
 		release:  stop,
 		header:   taken.header,
 		read:     taken.read,
-	})
+	}
+	// The connection's own statistics are read when they are asked for, at
+	// scrape time (MON-17): handed over here and taken back in Close, which
+	// tsSession's failure also runs.
+	reader.statsClosed = b.report.SRTConnection(b.input.Name, reader.stats)
+	sess, err := b.tsSession(reader)
 	started = err == nil
 	return sess, err
 }

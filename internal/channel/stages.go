@@ -411,6 +411,7 @@ func Stages(o Options) hub.Stages {
 			Clock:             stage.Clock,
 			Graceful:          stage.Graceful,
 			Tracks:            declaredTracks(stage.Config),
+			ReferenceVideo:    api.TrackID(stage.Config.ReferenceVideo()),
 			SegmentDuration:   stage.Config.SegmentDuration.Duration(),
 			ChunkDuration:     stage.Config.ChunkDuration.Duration(),
 			SegmentGranular:   segmentGranular(specs),

@@ -3,9 +3,11 @@ package ingest
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"log/slog"
 	"net"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -279,5 +281,109 @@ func TestTheRTPDoorIgnoresItsSendersRTCP(t *testing.T) {
 				t.Errorf("the input did not warn naming %s:\n%s", tc.warning, logged.String())
 			}
 		})
+	}
+}
+
+// senderReportAt is rtcpSenderReport stamped with the given NTP time.
+func senderReportAt(ntp uint64) []byte {
+	report := slices.Clone(rtcpSenderReport)
+	binary.BigEndian.PutUint64(report[8:16], ntp)
+	return report
+}
+
+// TestAnRTCPSenderReportGivesTheRTPInputsOneWayLatency is MON-17 on RTP
+// (#1663): a sender report on the media port reports its arrival less the NTP
+// time it carries, under source rtcp-sr. Nothing else does (#1663's decision:
+// no sender report or no NTP sync, nothing): a zero stamp, a stamp ahead of the
+// arrival, a receiver report as long as a sender report, and a sender report
+// whose length does not hold the sender info.
+func TestAnRTCPSenderReportGivesTheRTPInputsOneWayLatency(t *testing.T) {
+	clock := timing.NewScriptedClock(time.Date(2026, 10, 9, 0, 0, 0, 0, time.UTC))
+	second := uint64(clock.Now().Unix()+ntpEpochOffset) << 32
+	const half = 1 << 31 // half a second in the fraction's units
+
+	truncated := senderReportAt(second - half)
+	truncated[3] = 0x05 // six words long: no room for the counts
+	truncated = truncated[:24]
+	// A receiver report with one report block (RFC 3550 §6.4.2) is 32 bytes,
+	// long enough to pass for a sender report. Its bytes 8 to 16, the block's
+	// SSRC and loss counts, are written here as a past NTP time, so only the
+	// payload type refuses it.
+	receiverReport := make([]byte, 32)
+	copy(receiverReport, []byte{0x81, 201, 0x00, 0x07, 0xDE, 0xAD, 0xBE, 0xEF})
+	binary.BigEndian.PutUint64(receiverReport[8:16], second-2*half)
+
+	recorder := &recordingReporter{}
+	b := &branch{
+		input: InputSpec{
+			Name:    "main",
+			Address: Address{Transport: TransportRTP, Host: "127.0.0.1", Port: freePort(t)},
+			Tracks:  []demux.TrackBinding{{ID: videoTrack, Kind: demux.KindVideo}},
+		},
+		options:               CompositeOptions{Clock: clock, Edge: "ingest-demux"},
+		report:                report{to: recorder},
+		log:                   slog.New(slog.DiscardHandler),
+		said:                  map[string]bool{},
+		reportedFormatChanges: map[api.TrackID]int{},
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, err := dialRTP(ctx, b)
+	if err != nil {
+		t.Fatalf("dialing: %v", err)
+	}
+	reader := s.(*tsSession).reader
+	defer func() { _ = reader.Close() }()
+
+	sender, err := net.Dial("udp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(b.input.Address.Port)))
+	if err != nil {
+		t.Fatalf("dialing the input: %v", err)
+	}
+	defer func() { _ = sender.Close() }()
+	for _, datagram := range [][]byte{
+		senderReportAt(0),
+		senderReportAt(second + half),
+		receiverReport,
+		truncated,
+		senderReportAt(second - half),
+		rtpDatagram(1, nullPacket()),
+	} {
+		if _, err := sender.Write(datagram); err != nil {
+			t.Fatalf("sending: %v", err)
+		}
+	}
+	// The RTP packet sent last reaching the demuxer says every report before
+	// it has been read.
+	if _, _, err := reader.ReadDatagram(ctx); err != nil {
+		t.Fatalf("reading: %v", err)
+	}
+
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	want := map[string]map[string][]time.Duration{"main": {OneWayRTCPSR: {500 * time.Millisecond}}}
+	if !reflect.DeepEqual(recorder.oneWay, want) {
+		t.Errorf("one-way latencies reported = %v, want only the stamped report's %v", recorder.oneWay, want)
+	}
+}
+
+// TestAnNTPTimestampIsReadInItsEra is RFC 4330 §3's rollover: a seconds field
+// with its top bit clear is after 2036-02-07, and a zero is no stamp at all.
+func TestAnNTPTimestampIsReadInItsEra(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		ntp  uint64
+		want time.Time
+		ok   bool
+	}{
+		{0, time.Time{}, false},
+		{uint64(0xE6000000) << 32, time.Unix(0xE6000000-ntpEpochOffset, 0), true},
+		{1 << 32, time.Unix(1<<32+1-ntpEpochOffset, 0), true},
+		{uint64(0xE6000000)<<32 | 1<<30, time.Unix(0xE6000000-ntpEpochOffset, int64(time.Second/4)), true},
+	} {
+		got, ok := ntpTime(tc.ntp)
+		if ok != tc.ok || !got.Equal(tc.want) {
+			t.Errorf("ntpTime(%#x) = %v, %t; want %v, %t", tc.ntp, got, ok, tc.want, tc.ok)
+		}
 	}
 }

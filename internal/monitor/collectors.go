@@ -224,6 +224,7 @@ type healthCollector struct {
 	clockSkew     *prometheus.Desc
 	avDrift       *prometheus.Desc
 	ingestJitter  *prometheus.Desc
+	muxDelay      *prometheus.Desc
 	inputActive   *prometheus.Desc
 	ingestBitrate *prometheus.Desc
 	ingestPackets *prometheus.Desc
@@ -234,6 +235,10 @@ type healthCollector struct {
 	fetchFailed   *prometheus.Desc
 	hedged        *prometheus.Desc
 	srtLatency    *prometheus.Desc
+	srtRTT        *prometheus.Desc
+	srtDropped    *prometheus.Desc
+	srtLost       *prometheus.Desc
+	oneWay        *prometheus.Desc
 	formatChanges *prometheus.Desc
 	adoptions     *prometheus.Desc
 
@@ -396,6 +401,11 @@ func newHealthCollector(health *Health) *healthCollector {
 			"RFC 3550 interarrival jitter estimate for an RTP input. Absent for plain UDP and before a second RTP packet.",
 			[]string{"channel", "input"}, nil,
 		),
+		muxDelay: prometheus.NewDesc(
+			"fluxpackr_ingest_mux_delay_seconds",
+			"How far ahead of the program clock a transport-stream input (UDP, RTP, SRT) sends its video: each frame's PTS less the PCR last read before its PES start, measured at the demux (MON-17). ffmpeg sends an IDR at its -muxdelay, 0.7 s by default, and the frames right behind a large IDR lower. Buckets are 0.05 s from 0.1 to 2 s. A break of the program clock (a signalled discontinuity or a lost packet on the PCR PID, a silence, a new PCR PID) drops the reference, and a frame is never measured across it; a 33-bit wrap is not a break. A frame presented before its PCR is a negative sample. No alert reads it. Absent until the input's first measured frame, and for an input that carries no transport stream.",
+			[]string{"channel", "input"}, nil,
+		),
 		ingestBitrate: prometheus.NewDesc(
 			"fluxpackr_ingest_bitrate_bps",
 			"What one input was delivering when its meter's window last closed, in bits per second, an RTP input's RTCP excluded. It is a reading and not a live rate: an input that goes silent publishes no further reading, so the series holds its last value and fluxpackr_ingest_rate_age_seconds beside it says how long ago that was. Absent until the input has delivered a full window.",
@@ -440,6 +450,26 @@ func newHealthCollector(health *Health) *healthCollector {
 			"fluxpackr_ingest_srt_latency_seconds",
 			"The TSBPD delay an SRT input's most recent connection negotiated, caller or listener (#272). SRT settles on the larger of the two ends' values, so this is what the input is actually running at and can differ from the latency this node configured. It holds its value across a disconnect and is replaced at the next connection. Absent until the input's first connection.",
 			[]string{"channel", "input"}, nil,
+		),
+		srtRTT: prometheus.NewDesc(
+			"fluxpackr_ingest_srt_rtt_seconds",
+			"The smoothed round-trip time an SRT input's live connection measures, read from the connection at each scrape (MON-17). No alert reads it. Absent while the input has no connection.",
+			[]string{"channel", "input"}, nil,
+		),
+		srtDropped: prometheus.NewDesc(
+			"fluxpackr_ingest_srt_recv_dropped_total",
+			"Packets an SRT input's receiver dropped because they arrived, or were recovered, too late for its latency window: the library's own count, summed over the input's connections and read at each scrape (MON-17). fluxpackr_dropped_units_total on ingest-demux counts the same gaps as the sequence numbers the reader never saw. Absent until the input's first connection.",
+			[]string{"channel", "input"}, nil,
+		),
+		srtLost: prometheus.NewDesc(
+			"fluxpackr_ingest_srt_recv_lost_total",
+			"Packets an SRT input's receiver found missing, whether or not a retransmission then recovered them (libsrt's pktRcvLossTotal), summed over the input's connections and read at each scrape (MON-17). A loss that was recovered in time costs nothing downstream; one that was not is also in fluxpackr_ingest_srt_recv_dropped_total. Absent until the input's first connection.",
+			[]string{"channel", "input"}, nil,
+		),
+		oneWay: prometheus.NewDesc(
+			"fluxpackr_ingest_oneway_latency_seconds",
+			"An input's last arrival less the sender's wall clock the packet carried (MON-17): source rtcp-sr is an RTP input's RTCP sender report, which must arrive on the media port; source prft is a CMAF-ingest fragment's prft box, read only when its flags are 24 (a prft with other flags is not read). Only as true as the two hosts' clocks: both ends must be NTP-synced (TIME-10), and a stamp ahead of the arrival is not reported. It holds its last value. No alert reads it. Absent for SRT, UDP and hls-pull, and until the sender's first stamp.",
+			[]string{"channel", "input", "source"}, nil,
 		),
 		formatChanges: prometheus.NewDesc(
 			"fluxpackr_format_changes_total",
@@ -672,6 +702,10 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 		for input, jitter := range channel.ingestJitter {
 			out <- prometheus.MustNewConstMetric(c.ingestJitter, prometheus.GaugeValue, jitter.Seconds(), name, input)
 		}
+		for input, histogram := range channel.muxDelays {
+			count, sum, buckets := histogram.cumulative()
+			out <- prometheus.MustNewConstHistogram(c.muxDelay, count, sum, buckets, name, input)
+		}
 		for input, count := range channel.reordered {
 			out <- prometheus.MustNewConstMetric(c.reordered, prometheus.CounterValue, float64(count), name, input)
 		}
@@ -701,6 +735,22 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 		}
 		for input, latency := range channel.srtLatency {
 			out <- prometheus.MustNewConstMetric(c.srtLatency, prometheus.GaugeValue, latency.Seconds(), name, input)
+		}
+		// Read here, at the scrape (#1663's decision). SRTConnection swaps a
+		// read under the write lock this read lock excludes, and a read that
+		// outlives its connection's close still answers.
+		for input, reading := range channel.srt {
+			stats, live := reading.now()
+			if live {
+				out <- prometheus.MustNewConstMetric(c.srtRTT, prometheus.GaugeValue, stats.RTT.Seconds(), name, input)
+			}
+			out <- prometheus.MustNewConstMetric(c.srtDropped, prometheus.CounterValue, float64(stats.Dropped), name, input)
+			out <- prometheus.MustNewConstMetric(c.srtLost, prometheus.CounterValue, float64(stats.Lost), name, input)
+		}
+		for input, sources := range channel.oneWay {
+			for source, latency := range sources {
+				out <- prometheus.MustNewConstMetric(c.oneWay, prometheus.GaugeValue, latency.Seconds(), name, input, source)
+			}
 		}
 		for track, count := range channel.formatChanges {
 			out <- prometheus.MustNewConstMetric(

@@ -180,6 +180,7 @@ type ConfigurationOpened struct
 	Classification ClassificationPolicy `json:"classification"`
 	Opened time.Time `json:"opened"`
 	ChunkDuration time.Duration `json:"chunkDuration,omitempty"`
+	ReferenceVideo TrackID `json:"referenceVideo,omitempty"`
 	func (ConfigurationOpened) At() time.Time
 	func (ConfigurationOpened) Type() EventType
 	func (ConfigurationOpened) isTimelineEvent()
@@ -292,6 +293,7 @@ type TimingLock struct
 	Tracks []TrackID
 	Inits []InitRef
 	Classification ClassificationPolicy
+	ReferenceVideo TrackID
 	IntervalID IntervalID
 	Anchor TimingAnchor
 	At time.Time
