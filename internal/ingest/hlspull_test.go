@@ -5,12 +5,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -222,9 +227,19 @@ func TestAnOversizedOrMalformedPlaylistIsRefusedAndGrowsNoMemory(t *testing.T) {
 		t.Errorf("ten segments against a bound of ten: %v", err)
 	}
 
+	// hls-m3u8 v0.6.5 sets a key on the last segment for a URI with no
+	// EXTINF, and with no segment yet that one is nil: the parser panics.
+	const panics = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-KEY:METHOD=NONE\n0.m4s\n"
+	if err := guard("a probe", func() error {
+		_, _, err := m3u8.DecodeFrom(strings.NewReader(panics), false)
+		return err
+	}); !errors.Is(err, ErrSourcePanic) {
+		t.Fatalf("hls-m3u8 no longer panics on %q (%v): the guard below needs another input", panics, err)
+	}
 	for what, body := range map[string]string{
 		"not a playlist":              "<html>not found</html>",
 		"a master where media is due": newPullOrigin(t).master(),
+		"one the parser panics on":    panics,
 	} {
 		if _, _, err := parseMedia([]byte(body), 10); !hasReason(err, RefusedPlaylistMalformed) {
 			t.Errorf("%s: got %v, want %s", what, err, RefusedPlaylistMalformed)
@@ -233,22 +248,30 @@ func TestAnOversizedOrMalformedPlaylistIsRefusedAndGrowsNoMemory(t *testing.T) {
 }
 
 // TestAFetchedSegmentOverTheDoorsBudgetIsRefusedWithTheDoorsReason is
-// criterion 5.
+// criterion 5, through the follower's own segment request, so the reason is
+// the one that request names (#1336's probe C4), counted once and not retried.
 func TestAFetchedSegmentOverTheDoorsBudgetIsRefusedWithTheDoorsReason(t *testing.T) {
+	var requests atomic.Int32
 	big := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
 		_, _ = w.Write(make([]byte, defaultFragmentBudget+1))
 	}))
 	defer big.Close()
-	p, err := newPuller(Address{Transport: TransportHLSPull, URL: big.URL + "/master.m3u8"}, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer p.close()
+	s := testPullSession(t, big.URL, &bytes.Buffer{}, &recordingReporter{})
+	refusals := &recordingRefusals{}
+	s.branch.options.Refusals = refusals
+	f := &follower{s: s, track: "v", target: time.Second}
 	at, _ := url.Parse(big.URL + "/v/0.m4s")
 	wait := testsupport.WaitCap(t) // the product's refusal ends this, not a budget (#1433)
-	_, err = p.get(t.Context(), at, FetchedSegment, wait, time.Now().Add(wait), RefusedFragmentTooLarge)
-	if !hasReason(err, RefusedFragmentTooLarge) {
-		t.Errorf("a segment of the budget plus one byte: got %v, want %s", err, RefusedFragmentTooLarge)
+	if _, ok := f.fetch(t.Context(), at, time.Now().Add(wait), false); ok {
+		t.Fatal("a segment of the budget plus one byte was fetched")
+	}
+	if got := refusals.count(TransportHLSPull, RefusedFragmentTooLarge); got != 1 || len(refusals.byWho) != 1 {
+		t.Errorf("a segment of the budget plus one byte was refused %v, want %s once", refusals.byWho,
+			RefusedFragmentTooLarge)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Errorf("the refused segment was requested %d times, want once: a refusal is not retried", got)
 	}
 }
 
@@ -634,6 +657,38 @@ func TestTheCapSelectsTracksAndEveryDeclaredTrackBindsToOneRendition(t *testing.
 		_, err := bind(&url.URL{Scheme: "http", Host: "origin"}, ladder, tracks[:1], map[api.TrackID]string{"v4000": match})
 		if !hasReason(err, want) {
 			t.Errorf("rendition %q: got %v, want %s", match, err, want)
+		}
+	}
+}
+
+// TestAudioFromAGroupOnlyAnOverCapRenditionNamesIsNotPulled is ADR-0015's "What
+// it pulls" for audio (#1336, the coverage audit's gap 7): an audio track is
+// selected only when a video rendition at or under the cap names its AUDIO
+// group, so the high group's audio goes with the rendition the cap excludes.
+func TestAudioFromAGroupOnlyAnOverCapRenditionNamesIsNotPulled(t *testing.T) {
+	const master = "#EXTM3U\n#EXT-X-INDEPENDENT-SEGMENTS\n" +
+		"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"lo\",NAME=\"lo\",URI=\"alo/media.m3u8\"\n" +
+		"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"hi\",NAME=\"hi\",URI=\"ahi/media.m3u8\"\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"lo\"\nv1000/media.m3u8\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=4000000,AUDIO=\"hi\"\nv4000/media.m3u8\n"
+	decoded, err := decodePlaylist([]byte(master), m3u8.MASTER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ladder := ladderOf(decoded.(*m3u8.MasterPlaylist))
+	tracks := []demux.TrackBinding{
+		{ID: "v4000", Kind: demux.KindVideo}, {ID: "v1000", Kind: demux.KindVideo},
+		{ID: "ahi", Kind: demux.KindAudio}, {ID: "alo", Kind: demux.KindAudio},
+	}
+	bound, err := bind(&url.URL{Scheme: "http", Host: "origin"}, ladder, tracks,
+		map[api.TrackID]string{"v4000": "v4000", "v1000": "v1000", "ahi": "ahi", "alo": "alo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for limit, want := range map[int]string{0: "[v4000 v1000 ahi alo]", 2_000_000: "[v1000 alo]"} {
+		selected, err := selectUnderCap(ladder, tracks, bound, limit)
+		if got := fmt.Sprint(selected); err != nil || got != want {
+			t.Errorf("maxBandwidth %d selected %s (%v), want %s", limit, got, err, want)
 		}
 	}
 }
@@ -2004,4 +2059,56 @@ func backwardStepRepeat(t *testing.T, step time.Duration, target int,
 		through: edge.Unix() * deliveredTimescale}
 	f.step(t.Context())
 	return s, reporter, logged.String()
+}
+
+// TestTheRunbookTellsEveryReasonAnHLSPullInputIsRefusedFor is #1336's gap 13
+// for the runbook, as the lead's decision on its criterion 7 scopes it: every
+// Refused* reason hlspull.go names, the ten it declares and the door's it
+// passes, has a row in the runbook's hls-pull reason table.
+func TestTheRunbookTellsEveryReasonAnHLSPullInputIsRefusedFor(t *testing.T) {
+	declared, _ := refusalReasonsDeclaredHere(t)
+	file, err := parser.ParseFile(token.NewFileSet(), "hlspull.go", nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := map[string]bool{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if ident, ok := n.(*ast.Ident); ok && declared[ident.Name] != "" {
+			named[declared[ident.Name]] = true
+		}
+		return true
+	})
+	if !named[RefusedFragmentTooLarge] || !named[RefusedFragmentMalformed] || len(named) < 12 {
+		t.Fatalf("hlspull.go names %d reasons, %v: fewer than the ten it declares and the door's two it passes",
+			len(named), named)
+	}
+
+	runbook, err := os.ReadFile("../../docs/runbook.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const heading = "### Reading an hls-pull input's refusals and failed requests\n"
+	_, section, found := strings.Cut(string(runbook), heading)
+	if !found {
+		t.Fatalf("the runbook has no %q", strings.TrimSpace(heading))
+	}
+	section, _, _ = strings.Cut(section, "\n#")
+	rows := map[string]bool{}
+	for line := range strings.Lines(section) {
+		if first, _, ok := strings.Cut(strings.TrimPrefix(line, "|"), "|"); ok && strings.HasPrefix(line, "| `") {
+			for _, reason := range strings.Split(first, ",") {
+				rows[strings.Trim(strings.TrimSpace(reason), "`")] = true
+			}
+		}
+	}
+	var missing []string
+	for reason := range named {
+		if !rows[reason] {
+			missing = append(missing, reason)
+		}
+	}
+	slices.Sort(missing)
+	if len(missing) > 0 {
+		t.Errorf("the runbook's hls-pull reason table has no row for %v", missing)
+	}
 }

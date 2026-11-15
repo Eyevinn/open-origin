@@ -139,6 +139,21 @@ func TestTheFieldTrialDocumentsLoadWithTheRigsXMLTV(t *testing.T) {
 	}
 }
 
+// The field trial's other two documents load too, with their channel counts:
+// a schema change that rejects one is found here rather than on the trial box
+// at start (#1619).
+func TestTheOtherFieldTrialDocumentsLoad(t *testing.T) {
+	for name, channels := range map[string]int{"svt1-trial.cue": 2, "svt1-bridge.cue": 1} {
+		cfg, err := config.Load(config.FromFile(filepath.Join("..", "..", "hack", "fieldtrial", name)))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(cfg.Channels) != channels {
+			t.Errorf("%s: %d channels, want %d", name, len(cfg.Channels), channels)
+		}
+	}
+}
+
 func sameEntry(a, b api.ProgrammeEntry) bool {
 	return a.ProgrammeID == b.ProgrammeID && a.From.Equal(b.From) && a.To.Equal(b.To) && a.Title == b.Title
 }

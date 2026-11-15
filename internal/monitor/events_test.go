@@ -69,9 +69,10 @@ func windowSchedule(t *testing.T, now time.Time) string {
 // windowEvents is two minutes of one channel. A filler span opens before a
 // 60 s window and the channel goes DEGRADED; inside the window a second track
 // joins the span, the state goes FILLER, the channel re-anchors, one track
-// leaves the span and joins it again, the span closes, and a closed missing
-// span is written as its two identical rows. The state change at the window's
-// end instant is left out by [from, to).
+// leaves the span and joins it again, a format change opens configuration 2
+// (#1643), the span closes, and a closed missing span is written as its two
+// identical rows. The state change at the window's end instant is left out by
+// [from, to).
 func windowEvents(now time.Time) []api.TimelineEvent {
 	missing := api.SegmentsMissing{ConfigID: 1, Track: "a-en", From: 100, To: 106, Detected: at(now, -8)}
 	programme := func(title string, from, to int) api.ProgrammeEntry {
@@ -89,6 +90,8 @@ func windowEvents(now time.Time) []api.TimelineEvent {
 		api.IntervalOpened{ConfigID: 1, IntervalID: 2, Opened: at(now, -29)},
 		api.FillerClosed{ConfigID: 1, Tracks: []api.TrackID{"v720"}, To: at(now, -20)},
 		api.FillerOpened{ConfigID: 1, Tracks: []api.TrackID{"v720"}, From: at(now, -15)},
+		api.ConfigurationOpened{ConfigID: 2, Grid: api.GridConfig{SegmentDuration: 2000, Timescale: 1000, AvailabilityStart: at(now, -10)},
+			Tracks: []api.TrackID{"v720", "a-en"}, Opened: at(now, -10)},
 		api.FillerClosed{ConfigID: 1, To: at(now, -8)},
 		api.StateChange{ChannelID: "ch-a", State: ChannelLive, Changed: at(now, -8)},
 		missing,
@@ -191,15 +194,15 @@ func TestTheEventsRouteAnswersTheWindowByDefault(t *testing.T) {
 	}
 	want := []api.EventType{
 		api.EventFillerOpened, api.EventStateChange, api.EventProgrammeEntry, api.EventIntervalClosed,
-		api.EventIntervalOpened, api.EventFillerClosed, api.EventFillerOpened, api.EventFillerClosed,
-		api.EventStateChange, api.EventSegmentsMissing,
+		api.EventIntervalOpened, api.EventFillerClosed, api.EventFillerOpened, api.EventConfigurationOpened,
+		api.EventFillerClosed, api.EventStateChange, api.EventSegmentsMissing,
 	}
 	if got := typesOf(body.Events); !slices.Equal(got, want) {
 		t.Fatalf("events = %v,\nwant %v", got, want)
 	}
 
 	// The window's rows less the missing span's second copy and the row at now.
-	written := windowEvents(now)[3:13]
+	written := windowEvents(now)[3:14]
 	joins := fillerJoins(written)
 	for i, record := range body.Events {
 		event := decoded(t, &record)
@@ -246,6 +249,7 @@ func TestTheEventsRouteAnswersTheSpanItIsAskedFor(t *testing.T) {
 	body := getEvents(t, handler, "?"+span.Encode())
 	want := []api.EventType{
 		api.EventIntervalClosed, api.EventIntervalOpened, api.EventFillerClosed, api.EventFillerOpened,
+		api.EventConfigurationOpened,
 	}
 	if got := typesOf(body.Events); !slices.Equal(got, want) {
 		t.Errorf("events in [now-30s, now-8s) = %v,\nwant %v", got, want)
@@ -292,8 +296,8 @@ func TestTheEventsRouteBoundsAConcealingChannelsAnswer(t *testing.T) {
 	}
 	appendEvents(t, events, "ch-a", concealed...)
 	appendEvents(t, events, "ch-a", windowEvents(now)...)
-	// The window's 15 rows less the row at now and the missing span's copy.
-	const window = 13
+	// The window's 16 rows less the row at now and the missing span's copy.
+	const window = 14
 	span := "?from=" + url.QueryEscape(now.Add(-historyWindow).Format(time.RFC3339))
 
 	for _, ask := range []struct {

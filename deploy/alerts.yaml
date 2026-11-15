@@ -238,10 +238,10 @@ groups:
 
       - alert: FluxpackrUnanchorableMedia
         expr: >-
-          increase(fluxpackr_units_unanchorable_total[5m]) > 0
+          increase(fluxpackr_units_unanchorable_total{reason!="gop-off-grid"}[5m]) > 0
           or
-          fluxpackr_units_unanchorable_total > 0
-          and count_over_time(fluxpackr_units_unanchorable_total[5m])
+          fluxpackr_units_unanchorable_total{reason!="gop-off-grid"} > 0
+          and count_over_time(fluxpackr_units_unanchorable_total{reason!="gop-off-grid"}[5m])
             < on (instance, job) group_left sum_over_time(up[5m])
         labels:
           severity: ticket
@@ -259,7 +259,8 @@ groups:
             an INFO line says when it returns. On an audio track it is a defect here. The smallest
             reading is a whole evidence buffer or a segment of the leg's frames.
             The counter is absent until its first increment, and the rule
-            reads that first one too (#391).
+            reads that first one too (#391). reason="gop-off-grid" is not
+            read here: that refusal fails the channel and pages as A14 (#1640).
           runbook_url: "docs/runbook.md#a26-media-this-node-could-not-anchor"
 
   # ------------------------------------------------------------------- edges

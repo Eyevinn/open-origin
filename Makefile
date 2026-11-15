@@ -570,10 +570,13 @@ fieldtrial-check:
 
 ## viewer-check: hack/viewer's proxy (#1504), stdlib only, and its page logic,
 ## viewer.test.mjs, under Node with no npm (#1813); player-driver-check runs it too.
+## No lane plays the viewer page in a browser: viewer.test.mjs, against stubs, is
+## its logic's only coverage (#1630). hack/player's two Node tests, the verdicts
+## drive.mjs judges a player by, need no npm either and run here too (#1630).
 viewer-check:
 	@command -v node >/dev/null || { echo "make viewer-check needs Node 18 or later (node --test)"; exit 1; }
 	@test -n "$(VIEWER_TESTS)" || { echo "make viewer-check found no hack/viewer/*.test.mjs; a bare node --test would test the whole tree"; exit 1; }
-	node --test $(VIEWER_TESTS)
+	node --test $(VIEWER_TESTS) hack/player/assertions.test.mjs hack/player/index.test.mjs
 	python3 -m unittest discover -s hack/viewer -p 'test_*.py'
 
 VIEWER_TESTS = $(wildcard hack/viewer/*.test.mjs)

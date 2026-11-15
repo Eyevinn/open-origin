@@ -328,15 +328,48 @@ func TestUnanchorableMediaIsCountedApartFromImplausibleTimestamps(t *testing.T) 
 	reporter.PTSImplausible("v720", 893627961)
 
 	exported := scrape(t, health)
-	if !strings.Contains(exported, `fluxpackr_units_unanchorable_total{channel="ch-a",track="a-main"} 2`) {
+	if !strings.Contains(exported, `fluxpackr_units_unanchorable_total{channel="ch-a",reason="off-map",track="a-main"} 2`) {
 		t.Errorf("the unanchorable counter did not move for a-main:\n%s", exported)
+	}
+	if strings.Contains(exported, `fluxpackr_units_unanchorable_total{channel="ch-a",reason="gop-off-grid"`) {
+		t.Errorf("a unit dropped off the map was also counted as a GOP refusal:\n%s", exported)
 	}
 	if strings.Contains(exported, `fluxpackr_pts_implausible_total{channel="ch-a",track="a-main"}`) {
 		t.Errorf("media this node could not anchor was also counted as an implausible "+
 			"timestamp, which sends an operator to look at a working encoder:\n%s", exported)
 	}
-	if strings.Contains(exported, `fluxpackr_units_unanchorable_total{channel="ch-a",track="v720"}`) {
+	if strings.Contains(exported, `fluxpackr_units_unanchorable_total{channel="ch-a",reason="off-map",track="v720"}`) {
 		t.Errorf("an implausible timestamp was also counted as unanchorable media:\n%s", exported)
+	}
+}
+
+// TestAGOPRefusalIsCountedUnderItsOwnReason is #1640's registry row: the GOP
+// refusal (TIME-9) counts on the unanchorable series under reason="gop-off-grid",
+// one per refusal, beside and apart from the off-map drops A26 reads, with the
+// label set and help text an operator queries by.
+func TestAGOPRefusalIsCountedUnderItsOwnReason(t *testing.T) {
+	health := NewHealth(timing.NewScriptedClock(healthEpoch))
+	reporter := health.Channel("ch-a")
+	reporter.GOPOffGrid("v720")
+	reporter.UnitsUnanchorable("a-main", 893627961)
+
+	exported := scrape(t, health)
+	for _, want := range []string{
+		`fluxpackr_units_unanchorable_total{channel="ch-a",reason="gop-off-grid",track="v720"} 1`,
+		`fluxpackr_units_unanchorable_total{channel="ch-a",reason="off-map",track="a-main"} 1`,
+		`reason="gop-off-grid" is another refusal`,
+	} {
+		if !strings.Contains(exported, want) {
+			t.Errorf("the scrape does not carry %s:\n%s", want, exported)
+		}
+	}
+	for _, unwanted := range []string{
+		`fluxpackr_units_unanchorable_total{channel="ch-a",reason="off-map",track="v720"}`,
+		`fluxpackr_units_unanchorable_total{channel="ch-a",reason="gop-off-grid",track="a-main"}`,
+	} {
+		if strings.Contains(exported, unwanted) {
+			t.Errorf("one reason was counted as the other: %s is in the scrape:\n%s", unwanted, exported)
+		}
 	}
 }
 

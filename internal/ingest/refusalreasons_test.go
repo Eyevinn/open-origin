@@ -30,10 +30,10 @@ import (
 
 // refusalReasonCeiling is how many Refused* constants this package declares.
 //
-// Forty at this tip: the shared door limiter's three (limits.go), eight for
-// SRT's stream-ID handshake (srt.go), five for eRTMP (ertmp.go) and
-// twenty-four for CMAF-Ingest's path, authorisation and fragment checks
-// (cmafingest.go). Raise it in the same commit as the reason that moves it,
+// Fifty-one at this tip: the shared door limiter's three (limits.go), nine for
+// SRT's stream-ID handshake (srt.go), five for eRTMP (ertmp.go), twenty-four
+// for CMAF-Ingest's path, authorisation and fragment checks (cmafingest.go)
+// and ten for hls-pull (hlspull.go). Raise it in the same commit as the reason that moves it,
 // which is the point — the number is a scrape's worth of new series, and MON-12
 // is the requirement that says somebody decides to spend them.
 const refusalReasonCeiling = 51
@@ -130,4 +130,44 @@ func refusalReasonsDeclaredHere(t *testing.T) (map[string]string, []string) {
 	}
 	slices.Sort(computed)
 	return reasons, computed
+}
+
+// TestTheRunbookNamesEveryRefusalReason is #2011: #1336's gap 13 for the
+// runbook, over the whole vocabulary rather than hls-pull's slice of it. Every
+// Refused* value this package declares is named in backticks in "Reading a
+// door's refusal reasons" or in the hls-pull section, so an operator who
+// reads a value off fluxpackr_ingest_refusals_total's reason label finds it
+// there. Only those two sections count: the SRT dial-rejection table is a
+// different metric, and a reason must not pass on its account.
+func TestTheRunbookNamesEveryRefusalReason(t *testing.T) {
+	t.Parallel()
+
+	declared, _ := refusalReasonsDeclaredHere(t)
+	runbook, err := os.ReadFile("../../docs/runbook.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read strings.Builder
+	for _, heading := range []string{
+		"### Reading a door's refusal reasons\n",
+		"### Reading an hls-pull input's refusals and failed requests\n",
+	} {
+		_, section, found := strings.Cut(string(runbook), heading)
+		if !found {
+			t.Fatalf("the runbook has no %q", strings.TrimSpace(heading))
+		}
+		section, _, _ = strings.Cut(section, "\n#")
+		read.WriteString(section)
+	}
+
+	var missing []string
+	for _, reason := range declared {
+		if !strings.Contains(read.String(), "`"+reason+"`") {
+			missing = append(missing, reason)
+		}
+	}
+	slices.Sort(missing)
+	if len(missing) > 0 {
+		t.Errorf("the runbook's refusal-reason sections never name %v in backticks", missing)
+	}
 }

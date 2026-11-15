@@ -83,6 +83,12 @@ func (c *channelCollector) Collect(out chan<- prometheus.Metric) {
 	}
 }
 
+// The reason values fluxpackr_units_unanchorable_total is emitted under (#1640).
+const (
+	unanchorableOffMap     = "off-map"
+	unanchorableGOPOffGrid = "gop-off-grid"
+)
+
 // nodeCollector turns the node's own capacity arithmetic into series (OPS-1).
 // It is a third collector rather than fields on the per-channel one because what
 // it reports is not per-channel: how full this node is, is one fact about the
@@ -328,8 +334,8 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		unanchorable: prometheus.NewDesc(
 			"fluxpackr_units_unanchorable_total",
-			"Units the anchoring stage dropped although their timestamps agree with each other, because the track they arrived on may not move the channel's map and could not be given a map of its own either: a corroborated timeline shift, or a video leg whose keyframes left the band. It is not fluxpackr_pts_implausible_total and the two must not be read as one series: that counter says a track's timestamps disagree with when they arrived, which is a fact about the feed, while this one says they agree with each other — ADR-0008 corroborated them over the channel's debounce — and this node dropped the media anyway, which is a fact about the node. Two shapes reach it. A video leg other than the channel's reference video whose timeline left the reference's map is refused by design, because only the reference moves the map (ADR-0012): an encoder restarted alone, or keyframes that, having opened the positions the map gives them, have not for a segment, more than half a frame early or a frame of the leg's own or more late; one WARN names the leg and it recovers, with one INFO, when its keyframes open their positions again. A track with no random-access point of its own — audio, always — is given a per-track anchor instead (#233) and reaches this only when that anchor cannot be built: a unit with no arrival stamp or a channel on an inherited timeline, a track with no settled offset of its own or from any video track, a zero shift, or a rescale residue past the A/V skew bound. That is a defect on this node, not an encoder to fix. The units are dropped, the channel keeps running, and the affected track's span is covered by the filler. Absent until the track's first refusal.",
-			[]string{"channel", "track"}, nil,
+			"Units the anchoring stage dropped although their timestamps agree with each other, because the track they arrived on may not move the channel's map and could not be given a map of its own either: a corroborated timeline shift, or a video leg whose keyframes left the band. It is not fluxpackr_pts_implausible_total and the two must not be read as one series: that counter says a track's timestamps disagree with when they arrived, which is a fact about the feed, while this one says they agree with each other — ADR-0008 corroborated them over the channel's debounce — and this node dropped the media anyway, which is a fact about the node. Two shapes reach it. A video leg other than the channel's reference video whose timeline left the reference's map is refused by design, because only the reference moves the map (ADR-0012): an encoder restarted alone, or keyframes that, having opened the positions the map gives them, have not for a segment, more than half a frame early or a frame of the leg's own or more late; one WARN names the leg and it recovers, with one INFO, when its keyframes open their positions again. A track with no random-access point of its own — audio, always — is given a per-track anchor instead (#233) and reaches this only when that anchor cannot be built: a unit with no arrival stamp or a channel on an inherited timeline, a track with no settled offset of its own or from any video track, a zero shift, or a rescale residue past the A/V skew bound. That is a defect on this node, not an encoder to fix. The units are dropped, the channel keeps running, and the affected track's span is covered by the filler. Both shapes count under reason=\"off-map\". reason=\"gop-off-grid\" is another refusal, one per track whose measured keyframe cadence does not divide segmentDuration (TIME-9, #1640): it fails the channel at once (runbook A14) rather than dropping units, so it counts the refusal and not the media, and A26 does not read it. Absent until the track's first refusal of each reason.",
+			[]string{"channel", "track", "reason"}, nil,
 		),
 		missed: prometheus.NewDesc(
 			"fluxpackr_segments_missed_deadline_total",
@@ -637,7 +643,11 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 		}
 		for track, count := range channel.unanchorable {
 			out <- prometheus.MustNewConstMetric(
-				c.unanchorable, prometheus.CounterValue, float64(count), name, string(track))
+				c.unanchorable, prometheus.CounterValue, float64(count), name, string(track), unanchorableOffMap)
+		}
+		for track, count := range channel.gopOffGrid {
+			out <- prometheus.MustNewConstMetric(
+				c.unanchorable, prometheus.CounterValue, float64(count), name, string(track), unanchorableGOPOffGrid)
 		}
 		for track, count := range channel.missed {
 			out <- prometheus.MustNewConstMetric(

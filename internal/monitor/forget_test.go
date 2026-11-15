@@ -34,6 +34,7 @@ func TestARemovedRenditionDoesNotHoldReadinessDown(t *testing.T) {
 	first.SegmentProduced("v720", 1, clock.Now())
 	first.SegmentProduced("v1080", 1, clock.Now())
 	first.DTSRecurred("mid", "v1080")
+	first.GOPOffGrid("v1080") // the refusal that failed it, until the Configuration drops v1080 (#1640)
 	// The restart's closeGeneration, then the Configuration without v1080.
 	first.State(ChannelStopped)
 	second := health.Open("ch-a", []api.TrackID{"v720"}, []string{"mid"}, false)

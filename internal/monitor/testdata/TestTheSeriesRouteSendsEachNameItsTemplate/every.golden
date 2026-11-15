@@ -140,7 +140,7 @@
     },
     {
       "name": "unanchorable",
-      "query": "max by (track) (rate(fluxpackr_units_unanchorable_total{channel=\"ch-a\"}[60s]))",
+      "query": "max by (track) (sum without (reason) (rate(fluxpackr_units_unanchorable_total{channel=\"ch-a\"}[60s])))",
       "lines": []
     },
     {

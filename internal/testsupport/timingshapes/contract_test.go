@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestTheClauseIndexIsGathered holds Clauses and SpecReds (#1679): every
@@ -129,6 +130,36 @@ func TestOutsideCitesTheUserGuidesClauses(t *testing.T) {
 	for _, clause := range guideClauses {
 		if !strings.Contains(section, "\n| "+clause+" |") && !strings.Contains(section, "**"+clause+"**") {
 			t.Errorf("Outside cites the user guide's %q clause, which its Input requirements section does not name", clause)
+		}
+	}
+}
+
+// TestOutsideReadsAudioLag is #1770: the #1109 reason reads audio against its
+// video as the feed sends it, AudioLead and each track's Lag at media 0, so
+// #1102's second arm (video 1.1 s late, audio on time: audio 1.1 s ahead at
+// DriftTolerance 1 s) is outside, and its first arm (both 1.2 s late) inside,
+// as TIME-4 and C6 rely on. The second arm with its audio sent 1.1 s earlier
+// than the video's lag is inside: Lag counts against AudioLead, not with it.
+func TestOutsideReadsAudioLag(t *testing.T) {
+	named := Named()
+	for _, c := range []struct {
+		prefix    string
+		audioLead time.Duration
+		outside   bool
+	}{
+		{"#1102 torn return, phase 700ms", 0, false},
+		{"#1102 torn return, phase 500ms", 0, true},
+		{"#1102 torn return, phase 500ms", -1100 * time.Millisecond, false},
+	} {
+		i := slices.IndexFunc(named, func(f Feed) bool { return strings.HasPrefix(f.Name, c.prefix) })
+		if i < 0 {
+			t.Fatalf("no named shape starts %q", c.prefix)
+		}
+		f := named[i]
+		f.AudioLead = c.audioLead
+		got := f.Outside()
+		if c.outside && !strings.Contains(got, "#1109") || !c.outside && got != "" {
+			t.Errorf("%s, AudioLead %v: Outside() = %q, want the #1109 reason: %v", f.Name, c.audioLead, got, c.outside)
 		}
 	}
 }

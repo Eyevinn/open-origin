@@ -150,4 +150,6 @@ and `/api/streams`. Every other path is 404 and reaches no listener.
   guide is due again (a list behind its schedule included), the dash.js settings per mode, what
   the bar under the player says, and the tile a scrub shows, read from `internal/hls`'s image
   playlist goldens.
-- Playing each kind in a real player is the live-player lane's (#1505) and a human sitting's.
+- No lane plays this page in a browser: `viewer.test.mjs` calls stubs of hls.js, dash.js and the
+  video element, so it is the page logic's only coverage (#1630). The live-player lane (#1505)
+  plays `hack/player`'s page, not this one; playing each kind here is a human sitting's.

@@ -575,6 +575,7 @@ func (s *stage) breakAnchor(
 			"the channel re-anchors on its IDR and an Interval opens there",
 			"track", track, "late", late.String(), "tolerance", s.options.driftTolerance().String())
 	}
+	carried := s.stillCarried()
 	replaced := s.anchor
 	s.grid, s.tracks, s.anchor = grid, tracks, anchor
 	s.breaks++
@@ -618,10 +619,11 @@ func (s *stage) breakAnchor(
 	// every jump 200 to 700 ms of it on the live jitter lane. A jump within half
 	// a frame moves the lattice by at most that; a late step past it moves it by
 	// more, which is why the carry stops at the new boundary (decision 33).
+	// A track still in flight stays on the anchor carrying it (#2048).
 	judged := s.suspect[track].judged
-	s.inFlight = nil
+	s.inFlight, s.carriedOn = nil, nil
 	if judged {
-		s.inFlight = map[api.TrackID]bool{}
+		s.inFlight, s.carriedOn = map[api.TrackID]bool{}, carried
 		for id := range tracks {
 			s.inFlight[id] = id != track
 		}

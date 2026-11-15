@@ -1,6 +1,7 @@
 package timingshapes
 
 import (
+	"fmt"
 	"math/rand"
 	"time"
 
@@ -27,6 +28,11 @@ const AnchorJitter = "anchor"
 // FollowerJitter is frame 1, or frames 1 and 2, jittered after an anchoring
 // IDR on its slot, every other frame on the lattice (#1793, review-1819-r1 B1).
 const FollowerJitter = "follower"
+
+// SameMapLag is a return late by more than the tolerance onto the map in
+// force: the invariant runner alone draws it, after the oracle's draw, so that
+// no drawn shape's seed moves (#1767).
+const SameMapLag = "same-map lag"
 
 // Fuzz draws one shape of the family from r, the rate declared (user,
 // 2026-10-28 on #1256): an undeclared rate is #1467's shape, reached on
@@ -62,6 +68,24 @@ const FollowerJitter = "follower"
 //   - lead: video and audio, the audio arriving up to three seconds ahead of or
 //     behind its video (AudioLead); past half a segment either way is #1109's
 //     accepted limit, outside the contract (Outside).
+//   - same-map lag (SameMapLag): every track missing from GOP 4 or later to
+//     GOP 6, the decode step across the hole longer than DriftTolerance, and
+//     returning on its timeline lag later than it left, frame 0 arriving
+//     residue past its boundary. The stage holds a return as late once its
+//     decode step and its lateness both pass DriftTolerance (anomalous), and
+//     the snap of its IDR, on a boundary at GOP 6 under the map frame 0 set,
+//     lands it there again while residue + lag < d: breakAnchor's same-map
+//     branch, which A2 judges, unless a judged break moved the map first (a
+//     truncated 90 kHz clock's lattice slip can). So residue is drawn in
+//     [0, d - DriftTolerance) and lag in (DriftTolerance, d - residue), each
+//     bound kept two milliseconds clear, twice a 1 kHz clock's tick, so that
+//     no stamp's rounding crosses one.
+//   - reorder: half of every family's shapes but a step's sent in decode
+//     order with two B-frames (Reorder, #1625), the ladder's double-rate leg
+//     and the inherited vector's stalls with them. Not a step's: a forward
+//     step mid-GOP sends a reordered GOP's B-frames back a position (#2019),
+//     and FuzzInherited draws it on its own steps, which open a segment.
+//     Restart is Named's alone, and no named restart is reordered.
 func Fuzz(r *rand.Rand, family string) Feed {
 	rate := Rates[r.Intn(len(Rates))]
 	nominal := int((rate.Num + rate.Den/2) / rate.Den)
@@ -198,6 +222,26 @@ func Fuzz(r *rand.Rand, family string) Feed {
 	case "lead":
 		f.Audio = true
 		f.AudioLead = time.Duration(r.Int63n(int64(6*time.Second/time.Millisecond)))*time.Millisecond - 3*time.Second
+	case SameMapLag:
+		f.Audio = r.Intn(2) == 0
+		tol, margin := f.Policy().DriftTolerance, 2*time.Millisecond
+		missing := perD*gop/2 + r.Intn(2*gop-perD*gop/2+1)
+		f.Hole = [2]int{6*gop - missing, missing}
+		residue := time.Duration(r.Int63n(int64((f.Segment-tol-2*margin)/time.Millisecond))) * time.Millisecond
+		at := Epoch.Add(50*time.Millisecond).Sub(time.Unix(0, 0)) % f.Segment
+		f.Phase = 50*time.Millisecond + (residue-at+f.Segment)%f.Segment
+		lag := tol + margin + time.Duration(r.Int63n(int64((f.Segment-tol-residue-2*margin)/time.Millisecond)+1))*time.Millisecond
+		gone := time.Duration(int64(f.Hole[0]) * int64(time.Second) * rate.Den / rate.Num)
+		f.Name = fmt.Sprintf("every track returning %v late", lag)
+		f.Lag = func(_ api.TrackID, media time.Duration) time.Duration {
+			if media >= gone {
+				return lag
+			}
+			return 0
+		}
+	}
+	if r.Intn(2) == 0 && f.StepAt < 0 {
+		f.Reorder = 2
 	}
 	return f
 }

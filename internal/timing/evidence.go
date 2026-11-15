@@ -210,6 +210,15 @@ func (s *stage) duplicates(track api.TrackID, unit api.MediaUnit, last int64) bo
 // repeat let it (#1786).
 func (s *stage) flvDoor() bool { return s.options.SourceTimescale == FLVTimescale }
 
+// flvRepeat is the one definition of the repeat flvDoor lets through: unit on
+// last, its track's last decode time, opening no parameter-set epoch. A unit
+// that opens one starts a new Configuration, placed whatever its DTS on every
+// door, so it is no repeat. Placement, the B1 repeat clause and judge ask it,
+// each beside flvDoor (#1817). It is true on every door; callers add the door.
+func (s *stage) flvRepeat(unit api.MediaUnit, last int64) bool {
+	return unit.DTS == last && unit.ParamSets == nil
+}
+
 // implausible counts a unit whose own timestamps this stage refuses on
 // fluxpackr_pts_implausible_total and drops it (refusePaced), at the segment
 // its PTS names.

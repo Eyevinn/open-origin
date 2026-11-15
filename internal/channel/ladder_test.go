@@ -891,6 +891,7 @@ func (r *recordingStates) QueueDepth(monitor.Edge, int)                   {}
 func (r *recordingStates) Anchored(string, bool)                          {}
 func (r *recordingStates) PTSImplausible(api.TrackID, int64)              {}
 func (r *recordingStates) UnitsUnanchorable(api.TrackID, int64)           {}
+func (r *recordingStates) GOPOffGrid(api.TrackID)                         {}
 func (r *recordingStates) Reanchored(uint64, timing.ReanchorCause)        {}
 func (r *recordingStates) IngestClockSkew(api.TrackID, time.Duration)     {}
 func (r *recordingStates) FormatAdopted(api.TrackID, monitor.Adoption)    {}

@@ -580,7 +580,7 @@ tests:
     input_series:
       - series: 'up{instance="n1",job="fluxpackr"}'
         values: '1x200'
-      - series: 'fluxpackr_units_unanchorable_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'fluxpackr_units_unanchorable_total{instance="n1",job="fluxpackr",channel="ch",reason="off-map",track="v"}'
         values: '_x80 256x120'
     alert_rule_test:
       - {eval_time: 25m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
@@ -588,7 +588,7 @@ tests:
       - eval_time: 20m
         expr: &a26q 'ALERTS{alertname="FluxpackrUnanchorableMedia",alertstate="firing"}'
         exp_samples:
-          - labels: &a26n1 'ALERTS{alertname="FluxpackrUnanchorableMedia",alertstate="firing",instance="n1",job="fluxpackr",channel="ch",track="v",severity="ticket"}'
+          - labels: &a26n1 'ALERTS{alertname="FluxpackrUnanchorableMedia",alertstate="firing",instance="n1",job="fluxpackr",channel="ch",reason="off-map",track="v",severity="ticket"}'
             value: 1
       - {eval_time: 24m, expr: *a26q, exp_samples: [{labels: *a26n1, value: 1}]}
 
@@ -599,7 +599,7 @@ tests:
     input_series:
       - series: 'up{instance="n1",job="fluxpackr"}'
         values: '1x200'
-      - series: 'fluxpackr_units_unanchorable_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'fluxpackr_units_unanchorable_total{instance="n1",job="fluxpackr",channel="ch",reason="off-map",track="v"}'
         values: '256x80 512x120'
     alert_rule_test:
       - {eval_time: 20m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
@@ -615,7 +615,7 @@ tests:
     input_series:
       - series: 'up{instance="n1",job="fluxpackr"}'
         values: '1x80 0 1x119'
-      - series: 'fluxpackr_units_unanchorable_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'fluxpackr_units_unanchorable_total{instance="n1",job="fluxpackr",channel="ch",reason="off-map",track="v"}'
         values: '256x80 stale _x11 256x108'
     alert_rule_test:
       - {eval_time: 29m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
@@ -631,13 +631,26 @@ tests:
     input_series:
       - series: 'up{instance="n1",job="fluxpackr"}'
         values: '1x80 0x7 1x112'
-      - series: 'fluxpackr_units_unanchorable_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'fluxpackr_units_unanchorable_total{instance="n1",job="fluxpackr",channel="ch",reason="off-map",track="v"}'
         values: '256x80 stale _x7 256x112'
     alert_rule_test:
       - {eval_time: 21m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
       - {eval_time: 23m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
       - {eval_time: 26m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
       - {eval_time: 27m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
+
+  # 5. A GOP refusal (#1640): the channel fails and pages as A14, and its count
+  #    on the same series, 1 at 20m, is not A26's to read.
+  - name: "A26 5 a GOP refusal does not fire"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_units_unanchorable_total{instance="n1",job="fluxpackr",channel="ch",reason="gop-off-grid",track="v"}'
+        values: '_x80 1x120'
+    promql_expr_test:
+      - {eval_time: 20m, expr: *a26q, exp_samples: []}
+      - {eval_time: 24m, expr: *a26q, exp_samples: []}
 
   # ----------------------------------------------------------------------- A18
   # FluxpackrReanchorChurn, over fluxpackr_reanchors_total{channel, cause}

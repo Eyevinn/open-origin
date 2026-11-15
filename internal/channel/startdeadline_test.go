@@ -16,13 +16,13 @@ import (
 // The start grace has two clocks, and this is the one the arrival stamps cannot
 // provide.
 //
-// startPolicy's verdict is measured between arrival stamps, which is right while
-// media is arriving: it makes "a declared track never described itself" a fact
-// about the stream rather than about how this process happened to be scheduled.
-// But it is unreachable in the case that matters most. A channel where *no* input
-// arrives produces nothing to measure, so no unit ever gets as far as being asked
-// whether the grace expired, and before this the channel waited forever on a
-// mistyped address behind a bound counted in units that were never coming.
+// startPolicy's verdict has two readings (see startGraceSegments). One is the span
+// between arrival stamps, which is unreachable in the case that matters most: a
+// channel where *no* input arrives produces nothing to measure, so no unit ever
+// gets as far as being asked whether the grace expired, and before this the
+// channel waited forever on a mistyped address behind a bound counted in units
+// that were never coming. The other is the deadline this file tests, which runs on
+// the clock from the sink's start whether or not media is arriving.
 
 // silentSink is a Sink over the two-track fixture whose input is a channel nobody
 // ever writes to, driven by a clock the test moves by hand.

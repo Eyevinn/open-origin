@@ -303,6 +303,40 @@ func TestAHeldProgrammeDocumentKeepsItsWindow(t *testing.T) {
 	}
 }
 
+// TestAHeldProgrammeDocumentAnswers404AtItsBound is OUT-12 on the programme
+// route: a programme document that never gets anything to list — a retention
+// floor past the live edge — is held for holdBound, 3.5 s on this 2 s grid, and
+// then answered the nothing-listed 404, with the hold counted as expired.
+func TestAHeldProgrammeDocumentAnswers404AtItsBound(t *testing.T) {
+	_, written := fixture(t)
+	appender, err := written.events.OpenAppend(t.Context(), api.WriteScope{Channel: "ch-a", ConfigID: 1})
+	if err != nil {
+		t.Fatalf("OpenAppend: %v", err)
+	}
+	starting := programmeAt(2*time.Second, time.Hour, "Starting")
+	if err := appender.Append(starting); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+
+	for _, document := range []string{"hls/v720.m3u8", "hls/index.m3u8", "dash/timeline.mpd"} {
+		origin, clock, metrics := heldOrigin(t, written, floorPastTheEdge{written.segments}, originEpoch.Add(10*time.Second))
+		path := programmePath(starting, document)
+		done := serveInBackground(t.Context(), origin, path)
+		awaitHold(t, clock, path)
+
+		response, held := stepUntilAnswered(t, clock, path, done)
+		if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "nothing is complete yet") {
+			t.Errorf("GET %s at its bound = %d, want the nothing-listed 404:\n%s", path, response.Code, response.Body)
+		}
+		if want := 3*time.Second + holdMargin; held != want {
+			t.Errorf("GET %s was held %s, want its bound, %s", path, held, want)
+		}
+		if got := holds(t, metrics, "expired"); got != 1 {
+			t.Errorf("GET %s counted %v expired holds, want 1", path, got)
+		}
+	}
+}
+
 // TestAProgrammesLadderIsWhatEveryOverlappingConfigurationCarries is the
 // user's 2026-11-02 decision on #1503: cfg-2 adds v1080 at +6s, so a programme
 // across the change names a-main and v720 only, and its v1080 playlist is a

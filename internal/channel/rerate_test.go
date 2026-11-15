@@ -1,8 +1,11 @@
 package channel
 
 import (
+	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -35,6 +38,82 @@ import (
 // fluxpackr_reanchors_total flat.
 func TestASettledFrameRateMintsAConfigurationAndNoInterval(t *testing.T) {
 	t.Parallel()
+	assertRerated(t, rerateUnits(sinkEpoch), 3)
+}
+
+// TestAFrameRateChangeThatRestatesItsParameterSetsStillMintsAConfiguration is
+// #1864: a real encoder's frame-rate change rewrites its SPS's VUI timing, so
+// the resumed IDR restates its parameter sets. Under out-of-band carriage that
+// epoch is classified Reconfigured before the rate is read, and the sink
+// absorbs it, since nothing init-defining moved: the timing stage has to carry
+// the rate fit across it, or the channel re-anchors on the old grid. The sets
+// here are the same bytes. The next test restates sets whose bytes moved.
+func TestAFrameRateChangeThatRestatesItsParameterSetsStillMintsAConfiguration(t *testing.T) {
+	t.Parallel()
+	units := rerateUnits(sinkEpoch)
+	for i, unit := range units {
+		// The resumed run's IDR: the first video unit past the settled run's
+		// 150 frames, which the jump puts further on.
+		if unit.TrackID == "v720" && unit.PTS >= 150*reconfVideoStep {
+			units[i].ParamSets = &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{reconf720SPS, reconfPPS}}
+			break
+		}
+	}
+	assertRerated(t, units, 3)
+}
+
+// TestAFrameRateChangeWhoseSetsMovedIsAbsorbedOnceIntoTheNewConfiguration is
+// the same change when the restated SPS differs in bytes but not in any field
+// that defines the init, as a real encoder's VUI timing does. The pair here
+// moves the HRD bitrate instead, another VUI-only change.
+//
+// The resumed IDR's epoch is absorbed when it arrives, which counts it once. The
+// sink then opens the new Configuration for the rate and replays that IDR into
+// it. If the new Configuration had kept the settled run's sets, the replay would
+// meet the resumed sets a second time and count the same absorption again. That
+// was the frame-rate lane's absorbed=2 on #2020. The new init has to hold the
+// encoder's current sets.
+func TestAFrameRateChangeWhoseSetsMovedIsAbsorbedOnceIntoTheNewConfiguration(t *testing.T) {
+	t.Parallel()
+	for _, debounce := range []int{8, 3} {
+		t.Run(fmt.Sprintf("debounce %d", debounce), func(t *testing.T) {
+			t.Parallel()
+			settled, resumed := avcSets(fieldsCBR2MSPS), avcSets(fieldsCBR4MSPS)
+			if !describesTheSameInit(settled, resumed) || sameParamSets(settled, resumed) {
+				t.Fatal("the pair no longer moves bytes alone, so nothing below is the absorbed case")
+			}
+			units := rerateUnits(sinkEpoch)
+			for i, unit := range units {
+				if unit.TrackID == "v720" && unit.PTS == 0 {
+					units[i].ParamSets = &settled
+				}
+				if unit.TrackID == "v720" && unit.PTS >= 150*reconfVideoStep {
+					units[i].ParamSets = &resumed
+					break
+				}
+			}
+
+			segments, opened, exported := assertRerated(t, units, debounce)
+			if want := `fluxpackr_format_adoptions_total{channel="ch-a",outcome="absorbed",track="v720"} 1`; !strings.Contains(exported, want) {
+				t.Errorf("one restated epoch was not counted as one absorption:\nwant %s\ngot:\n%s", want, exported)
+			}
+			init, err := segments.ReadInit(api.TrackRef{Channel: "ch-a", ConfigID: opened[1].ConfigID, Track: "v720"}, firstInitVersion)
+			if err != nil {
+				t.Fatalf("reading the new Configuration's init: %v", err)
+			}
+			if got := initAVCSets(t, init); !slices.EqualFunc(got, resumed.Records, bytes.Equal) {
+				t.Errorf("the new Configuration's init holds the settled run's sets, want the resumed run's:\ngot  %x\nwant %x",
+					got, resumed.Records)
+			}
+		})
+	}
+}
+
+// assertRerated drains units under the given debounce, asserts the criterion
+// above, and returns what was stored, the ConfigurationOpened rows and the
+// exported metrics.
+func assertRerated(t *testing.T, units []api.MediaUnit, debounce int) (*store.Memory, []api.ConfigurationOpened, string) {
+	t.Helper()
 	segments := store.NewMemory(store.Options{})
 	events := timeline.New()
 	t.Cleanup(func() { _ = events.Close() })
@@ -44,16 +123,17 @@ func TestASettledFrameRateMintsAConfigurationAndNoInterval(t *testing.T) {
 
 	options := sinkOptions(segments, events, sinkEpoch)
 	options.Report = report
-	// Three, so the resumed run is judged inside one GOP rather than after
-	// eight frames of the new rate — the shape ADR-0008's debounce has on a
-	// change the encoder made deliberately.
-	options.Classification = api.ClassificationPolicy{JudgeFrames: 1, DriftTolerance: time.Second, Debounce: 3}
+	// The callers that pass three have the resumed run judged inside one GOP
+	// rather than after eight frames of the new rate, the shape ADR-0008's
+	// debounce has on a change the encoder made deliberately. Eight is the
+	// shipped policy.
+	options.Classification = api.ClassificationPolicy{JudgeFrames: 1, DriftTolerance: time.Second, Debounce: debounce}
 	sink := NewSink(options)
 
 	in := make(chan api.MediaUnit)
 	go func() {
 		defer close(in)
-		for _, unit := range rerateUnits(sinkEpoch) {
+		for _, unit := range units {
 			in <- unit
 		}
 	}()
@@ -102,6 +182,7 @@ func TestASettledFrameRateMintsAConfigurationAndNoInterval(t *testing.T) {
 			t.Errorf("fluxpackr_reanchors_total moved for a rate change (want %s):\n%s", series, exported)
 		}
 	}
+	return segments, opened, exported
 }
 
 // rerateUnits is an encoder that ran at 25 fps, stopped, was reconfigured to

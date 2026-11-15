@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -195,40 +196,28 @@ func TestTheIngestDoorRoutesOnlyBeneathADeclaredPublishingPoint(t *testing.T) {
 // TestTheDoorsRefusalVocabularyIsAClosedSetOfThisPackagesOwnConstants is MON-12
 // over the whole vocabulary rather than over the limiter's three.
 //
-// Thirty-eight Refused* constants are declared across limits.go, srt.go,
-// ertmp.go and cmafingest.go and all of them report through one series. The
-// closed-ness that matters is that no reason is ever built from something the
-// peer sent: a reason interpolated from a rejected streamid, path or stream key
-// would be one series per hostile string.
+// Every Refused* constant across the package's non-test files reports through
+// one series. The closed-ness that matters is that no reason is ever built from
+// something the peer sent: a reason interpolated from a rejected streamid, path
+// or stream key would be one series per hostile string.
 //
-// The list said "every constant" and was four short until #180 —
-// init-unpackageable, off-grid, tfdt-not-wallclock and not-sync-start were all
-// declared, all counted and none of them here, so the checks below ran over
-// thirty-four of the thirty-eight reasons a door could emit. The count is
-// asserted so that the next omission is a red gate rather than a quiet one.
+// The list used to be written out here and said "every constant" while it fell
+// behind, four short until #180 and eleven short by #2036 (the ten hls-pull
+// reasons and `draining`), so the checks below ran over fewer reasons than a
+// door could emit. It is now read from the source by the helper
+// refusalreasons_test.go already uses for the count, so a new reason is
+// checked here without anyone remembering to list it.
 func TestTheDoorsRefusalVocabularyIsAClosedSetOfThisPackagesOwnConstants(t *testing.T) {
 	t.Parallel()
 
-	// Every constant, as the package declares them. The list is the assertion:
-	// a new reason belongs here and in the runbook or in an alert rule, which
-	// is what TestEveryExportedFamilyIsNamedByARuleOrByTheRunbook holds the
-	// series itself to.
-	vocabulary := []string{
-		RefusedAttempts, RefusedBoxNotAllowed, RefusedBoxTooLarge, RefusedBytes,
-		RefusedChannel, RefusedConnections, RefusedEncryption,
-		RefusedFragmentMalformed, RefusedFragmentTooLarge, RefusedInput, RefusedMethod,
-		RefusedNoInit, RefusedNotBound, RefusedPathEmpty, RefusedPathTooLong,
-		RefusedPathTransport, RefusedPathTraversal, RefusedPathUnknownChannel,
-		RefusedPathUnknownTrack, RefusedPeer, RefusedPlay, RefusedRepublish, RefusedRoute,
-		RefusedStopped, RefusedStreamID, RefusedStreamKey, RefusedTimescaleChanged,
-		RefusedTimescaleUnusable, RefusedTooManySamples, RefusedTracks, RefusedTransport,
-		RefusedUnauthorized, RefusedUnsupportedCodec, RefusedInitUnpackageable,
-		RefusedOffGrid, RefusedTfdtNotWallclock, RefusedNotSyncStart,
-		RefusedIdle, RefusedRebinding, RefusedRequestDeadline,
+	declared, _ := refusalReasonsDeclaredHere(t)
+	vocabulary := make([]string, 0, len(declared))
+	for _, reason := range declared {
+		vocabulary = append(vocabulary, reason)
 	}
-	if len(vocabulary) != 40 {
-		t.Fatalf("this list holds %d reasons and the package declares 40; a reason added here "+
-			"needs a rule or a runbook entry in the same commit", len(vocabulary))
+	slices.Sort(vocabulary)
+	if len(vocabulary) == 0 {
+		t.Fatal("no Refused* constant was found, so the helper read nothing")
 	}
 
 	seen := map[string]bool{}

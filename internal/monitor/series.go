@@ -71,7 +71,7 @@ var seriesTemplates = map[string]seriesTemplate{
 
 	"reanchors":    {"fluxpackr_reanchors_total", false, `60 * max by (cause) (%s)`},
 	"avdrift":      {"fluxpackr_av_drift_seconds", true, `max(%s)`},
-	"unanchorable": {"fluxpackr_units_unanchorable_total", false, `max by (track) (%s)`},
+	"unanchorable": {"fluxpackr_units_unanchorable_total", false, `max by (track) (sum without (reason) (%s))`},
 	"implausible":  {"fluxpackr_pts_implausible_total", false, `max by (track) (%s)`},
 	"clockskew":    {"fluxpackr_ingest_clock_skew_seconds", true, `max by (track) (%s)`},
 

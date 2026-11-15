@@ -106,6 +106,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The operator page is a client console: `GET /` serves it and the form routes
   `POST /config/channels/{id}` and `POST /config/templates/{id}` are gone, as is `/ui.css`; it edits
   through the `/api` routes
+- `fluxpackr_units_unanchorable_total` carries a `reason` label: `off-map` for the media it counted
+  before, and `gop-off-grid`, once per track, for a channel failed on a keyframe interval that does
+  not divide `segmentDuration`; `FluxpackrUnanchorableMedia` reads every reason but `gop-off-grid`.
+  From the upgrade on, a query that does not sum over `reason` sees a new series, and a track still
+  dropping media then fires the alert again under `reason="off-map"`, beside the old alert until
+  that one resolves within five minutes
 - During a drain every contribution door refuses a new session as `draining` (503 on CMAF-Ingest)
   and keeps its live ones, CMAF POSTs in flight included, until their channel stops
 
@@ -125,6 +131,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/preview.jpg` refuses an HEVC stream whose coding tree block is outside 16 to 64 instead of
   hanging the decoder
 - An audio frame that repeats its predecessor's decode time is dropped
+- On the eRTMP door a keyframe that opens new parameter sets on a held IDR's decode time opens the
+  new Interval itself, as on every other door, instead of the IDR opening it under the old sets
 
 ### Security
 

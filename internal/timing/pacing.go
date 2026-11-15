@@ -141,6 +141,10 @@ func (s *stage) releaseLost(ctx context.Context, now time.Time, out chan<- GridU
 	if s.arrived.IsZero() || now.Sub(s.arrived) < s.lostAfter() {
 		return true
 	}
+	// A lost session's epoch has no next unit coming to end its wait (#1864).
+	if s.epochWaits && !s.endEpochWait(ctx, out) {
+		return false
+	}
 	return s.drainTo(ctx, now, out)
 }
 

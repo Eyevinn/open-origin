@@ -556,7 +556,8 @@ page's layout, its folded sections and their summaries, and an open section kept
 sparklines and all trends drawn from Prometheus; the player over HLS and then DASH, each playing,
 each bar spanning its own window to within one segment (the HLS window after watching longer than it, the
 `timeShiftBufferDepth` read off the channel's `timeline.mpd` before and after the bar, which grows on a channel younger than its window), the `live` caption at the bar's end, a
-seek back, the LIVE button back to the edge, and the mute state kept across the switch; unmute; the
+seek back, the LIVE button back to the edge, the HLS bar's hover tile (a tile past its sheet's first, hovered at its middle and
+held to the sheet URL and offset the image playlist under `/origin/` gives, #1860), and the mute state kept across the switch; unmute; the
 timeline's filler span; and the edit drawer opened by `#/edit/{id}` with the player playing on under
 it unremounted, the evaluated value of the cut channel's `window` (an expression of a hidden
 `_windowSeconds`), an edit applied and one refused with its field errors. It is a file of its own and not a `drive.mjs`
@@ -580,6 +581,8 @@ python3 -m unittest discover -s hack/player -p 'test_*.py'
 `assertions.test.mjs` proves the state machine with `node --test` and no browser launched at all.
 `index.test.mjs` takes the slate signature's declarations out of the committed `index.html` and
 checks them against the calibration measured in #331.
+`make viewer-check`, in `make check`, runs these two Node files, which need no npm;
+`make player-driver-check` runs them and the Python tests below.
 The Node glob stays quoted so `node` expands it: `node --test <dir>`
 treats its argument as a module to run, not a directory to search.
 `test_drive_safari.py` proves `drive-safari.py`'s snapshot verdict logic,

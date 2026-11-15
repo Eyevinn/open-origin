@@ -122,7 +122,9 @@ func newPendingReconfigure(placed timing.GridUnit, expectedVideo []api.TrackID) 
 // always held.
 // Any other track the old Configuration carries belongs to it below the
 // boundary — below the trigger's next position while no random-access point
-// has been seen, which is where PKG-6 puts the latest one can come.
+// has been seen, which is where PKG-6 puts the latest one can come. A point
+// placed before the trigger is not ahead of it, so when the audio trails the
+// video the boundary is the next one, a position later (ADR-0008, #2044).
 func (p *pendingReconfigure) keepsOld(placed timing.GridUnit) bool {
 	if !p.adds {
 		return false
@@ -184,7 +186,10 @@ func (p *pendingReconfigure) hold(placed timing.GridUnit) {
 // wait's, one position later while no such point has been seen: PKG-6 makes
 // every video track's GOP divide d, so a producing video track has one where
 // the trigger's next position opens, and a unit placed past that position is
-// evidence none is coming. The add then commits where the trigger put it. Only
+// evidence none is coming. The add then commits where the trigger put it. When
+// the video's point for that position was placed before the trigger, the next
+// is a position later and sets atRAP in keepsOld before this bound can judge
+// the wait expired (#2044). Only
 // a held unit is that evidence, so an added track that falls silent on a video
 // track that never carries a random-access point waits until either speaks;
 // such a video already breaks PKG-6.

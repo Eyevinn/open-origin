@@ -47,13 +47,18 @@ func (r Record) String() string { return fmt.Sprintf("{%d, %d, %#x}", r.Red, r.V
 var ExpectedRed = []RedClass{
 	{
 		// An accepted limit (user, 2026-11-11 on #1451, reversing 2026-11-10):
-		// the class stays so the oracle holds its loss at this size.
+		// the class stays so the oracle holds its loss at this size. Law 4's
+		// record grew with #2027's fix, its loss the same: the Intervals a cut
+		// clock opened at every IDR had been allowing it. It shrank when law 4
+		// took decision 18's misread allowance (user, 2026-11-15 on #2029), and
+		// grew back by the 31 shapes whose allowance forgave a loss no misread
+		// caused when it took only a misread IDR's own position (#2049).
 		Issue: "#1451", Shape: "a rendition's keyframe stamped earlier than the reference's of the same instant",
 		Member: Feed.EarlySibling,
 		Red: map[string]map[int]Record{
-			"1a": {NamedDraw: {1, 1, 0xdedb7a56fb395148}, 1000: {36, 38, 0x73a6d9755a850c03}, 100000: {3520, 3941, 0x637c4bab98728412}},
-			"4":  {NamedDraw: {}, 1000: {61, 79, 0x917ac310997c0089}, 100000: {5976, 7619, 0x85956118a2fec2ca}},
-			"8":  {1000: {}, 100000: {60, 63, 0x1e7769eb5299ccd}},
+			"1a": {NamedDraw: {1, 1, 0xdedb7a56fb395148}, 1000: {40, 45, 0x4f4a419b5fdd9ee}, 100000: {3589, 3983, 0x9d7678ddc30f24d3}},
+			"4":  {NamedDraw: {}, 1000: {52, 58, 0x78d92d654349ebee}, 100000: {5654, 6721, 0xc804985e3f9a22}},
+			"8":  {1000: {}, 100000: {60, 60, 0x92c50740b056d07c}},
 		},
 	},
 	{
@@ -72,11 +77,13 @@ var ExpectedRed = []RedClass{
 		// oracle holds its loss at this size. The band's hold judging its last
 		// instant on the reference's new map (#1700) moved three more shapes
 		// into it, each a sibling's first unit on a new anchor with no
-		// Boundary (user, 2026-11-09 on #1482).
+		// Boundary (user, 2026-11-09 on #1482). #2027's fix turned the six
+		// green: all six on a cut clock, each anchor a sibling met unmarked one
+		// that clock's cut opened at an IDR after the step.
 		Issue: "#1482", Shape: "the reference and the audio step together and leave a sibling outside the band",
 		Member: Feed.SiblingsLeftOutOfBand,
 		Red: map[string]map[int]Record{
-			"2": {1000: {}, 100000: {5, 5, 0xb9b37c1906ae0d15}},
+			"2": {1000: {}, 100000: {}},
 		},
 	},
 }

@@ -78,7 +78,8 @@ make check        # the one command CI runs
 make build        # produces ./fluxpackr
 ```
 
-**Start the feed first.** A channel has a 10-second start deadline, and missing it is permanent:
+**Start the feed first.** A channel has a start deadline of five segments (10 seconds at the
+default 2-second segment), and missing it is permanent:
 the channel does not restart and will not recover when the feed shows up. Only the log and
 `/api/streams` say so (`"lifecycle": "failed"`, `no input at udp://…`); restart the node once the
 feed runs. A channel that declares its whole format (section 6.5, `examples/cold-start.cue`) goes on
@@ -292,6 +293,7 @@ timeline. Its one credential is door-wide, so the door is single-tenant: run a n
 | keyframe interval, `arrival-time`, any door | — | a cadence that does not divide `segmentDuration` fails the channel on the third keyframe ("GOP 3s does not divide segmentDuration 2s"; runbook A14). Fix `-g` or `segmentDuration` |
 | delivery lateness on `cmaf-ingest-tfdt` | 2·`d` after the position | later loses every audio position (runbook A7); fix the encoder's clock or latency |
 | B-frames on `cmaf-ingest-tfdt` | — | a positive IDR composition offset without an `elst` shifts video earlier; turn on the encoder's edit list |
+| the input's edit list (`elst`) | — | read, never written to the output init: each video segment's first picture is presented at its grid start, and an audio track's `media_time` moves its times earlier at the door, on either anchor |
 | ffmpeg's dash muxer | — | writes `tfdt` from 0, refused `tfdt-not-wallclock` on `cmaf-ingest-tfdt`; pass its timescale as `-format_options video_track_timescale=N`; send chunks with `-streaming 1` |
 | 44.1 kHz AAC | — | gets no slate (it is 48 kHz); send 48 kHz |
 | `labl` | — | logged, never applied |
@@ -968,7 +970,8 @@ The metrics to alert on, in order:
 - `fluxpackr_segments_missed_deadline_total`: not an outage signal (runbook [A6](runbook.md#a6-unfillable-deadline-misses)).
 - `fluxpackr_track_missing` (A2).
 - `fluxpackr_reanchors_total`, `fluxpackr_pts_implausible_total` (A18, A8).
-- `fluxpackr_units_unanchorable_total` (A26).
+- `fluxpackr_units_unanchorable_total` (A26 for `reason="off-map"`; `reason="gop-off-grid"` counts a
+  channel failed on its keyframe interval, A14).
 - `fluxpackr_spill_resident_bytes`, `fluxpackr_time_shift_depth_seconds` (A11, A12).
 
 ## 8. Restarting a node: what survives, what does not

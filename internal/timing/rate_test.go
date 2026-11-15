@@ -3,6 +3,7 @@ package timing
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -198,6 +199,501 @@ func TestARunThatSettledAtANewRateOpensAConfiguration(t *testing.T) {
 		if !strings.Contains(logged.String(), rendered) {
 			t.Errorf("the rate-change log line does not name %s:\n%s", rendered, logged.String())
 		}
+	}
+}
+
+// TestAReferenceSilentAfterItsEpochDoesNotHoldTheOtherTracks bounds the wait an
+// out-of-band epoch on the reference leg takes for its next unit (#1864): the
+// other tracks are parked through it, and a reference that stops right after
+// its restart IDR must not park them until the input ends (review r1 of PR
+// #2020, finding 1). Past one segment of their arrivals the epoch is judged as
+// classify judged it before #1864, and they go on air.
+func TestAReferenceSilentAfterItsEpochDoesNotHoldTheOtherTracks(t *testing.T) {
+	t.Parallel()
+	const (
+		settled = 100
+		jump    = 10 * int64(MPEG2TSTimescale)
+		after   = 16 * time.Second
+	)
+	units := skewedVideoUnits(settled, 0)
+	epoch := time.Duration(settled) * videoStep * time.Second / time.Duration(MPEG2TSTimescale)
+	units = append(units, api.MediaUnit{TrackID: "v720", PTS: int64(settled)*videoStep + jump,
+		DTS: int64(settled)*videoStep + jump, ArrivalTS: stageEpoch.Add(epoch), RandomAccess: true,
+		ParamSets: &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}}}})
+	for frame := 0; ; frame++ {
+		unit := audioUnit(frame)
+		if unit.ArrivalTS.After(stageEpoch.Add(epoch + after)) {
+			break
+		}
+		units = append(units, unit)
+	}
+	slices.SortStableFunc(units, func(a, b api.MediaUnit) int { return a.ArrivalTS.Compare(b.ArrivalTS) })
+
+	options := twoTracks()
+	options.Classification = timingshapes.Feed{Segment: 2 * time.Second}.Policy()
+	s, err := newStage(options)
+	if err != nil {
+		t.Fatalf("newStage: %v", err)
+	}
+	// No audio unit waits past the bound: one segment from the epoch, and the
+	// audio frame that showed it lapsed.
+	gap := s.maxArrivalGap()
+	bound := gap + time.Duration(audioStep)*time.Second/time.Duration(MPEG2TSTimescale)
+	out := make(chan GridUnit, 4*len(units))
+	w := newWatch()
+	audio := 0
+	for i, unit := range units {
+		w.in++
+		if !s.forward(t.Context(), unit, out) {
+			t.Fatal("the stage stopped")
+		}
+		for len(out) > 0 {
+			gu := <-out
+			w.emitted = append(w.emitted, gu)
+			if gu.Unit.TrackID == "a-main" && gu.Unit.ArrivalTS.After(stageEpoch.Add(epoch)) {
+				audio++
+				if waited := unit.ArrivalTS.Sub(gu.Unit.ArrivalTS); waited > bound {
+					t.Fatalf("an audio unit left the stage %v after it arrived, past the epoch's bound %v", waited, bound)
+				}
+			}
+		}
+		for _, v := range s.violated(w) {
+			if strings.HasPrefix(v, "B5") || strings.HasPrefix(v, "D1") {
+				t.Fatalf("unit %d: %s", i, v)
+			}
+		}
+		w = s.watched(w)
+	}
+
+	// Every audio unit past the epoch that arrived a segment or more before the
+	// input's last is out before the flush.
+	last := units[len(units)-1].ArrivalTS
+	owed := 0
+	for _, unit := range units {
+		if unit.TrackID == "a-main" && unit.ArrivalTS.After(stageEpoch.Add(epoch)) && last.Sub(unit.ArrivalTS) >= gap {
+			owed++
+		}
+	}
+	if audio < owed {
+		t.Errorf("%d audio units past the epoch left the stage before the input ended, want at least %d:"+
+			" the silent reference's epoch held them", audio, owed)
+	}
+}
+
+// TestABurstBehindAnEpochIsParkedNoFurtherThanItsBound is the wait's memory
+// backstop (#1864; review r2 of PR #2020, nit 1). A burst delivered inside one
+// segment of arrival, as a replay stamped at bind is, never lapses the wait by
+// arrival, so the parked count is what ends it: at the reference's suspectBound,
+// the B5 bound on everything the stage holds behind one run.
+func TestABurstBehindAnEpochIsParkedNoFurtherThanItsBound(t *testing.T) {
+	t.Parallel()
+	const (
+		settled = 100
+		jump    = 10 * int64(MPEG2TSTimescale)
+	)
+	units := skewedVideoUnits(settled, 0)
+	epoch := stageEpoch.Add(time.Duration(settled) * videoStep * time.Second / time.Duration(MPEG2TSTimescale))
+	units = append(units, api.MediaUnit{TrackID: "v720", PTS: int64(settled)*videoStep + jump,
+		DTS: int64(settled)*videoStep + jump, ArrivalTS: epoch, RandomAccess: true,
+		ParamSets: &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}}}})
+	options := twoTracks()
+	options.Classification = timingshapes.Feed{Segment: 2 * time.Second}.Policy()
+	s, err := newStage(options)
+	if err != nil {
+		t.Fatalf("newStage: %v", err)
+	}
+	burst := 2 * s.suspectBound("v720")
+	for frame := 0; ; frame++ {
+		unit := audioUnit(frame)
+		if unit.ArrivalTS.After(epoch) {
+			if burst == 0 {
+				break
+			}
+			unit.ArrivalTS = epoch.Add(time.Millisecond)
+			burst--
+		}
+		units = append(units, unit)
+	}
+	slices.SortStableFunc(units, func(a, b api.MediaUnit) int { return a.ArrivalTS.Compare(b.ArrivalTS) })
+
+	out := make(chan GridUnit, 4*len(units))
+	w := newWatch()
+	for i, unit := range units {
+		w.in++
+		if !s.forward(t.Context(), unit, out) {
+			t.Fatal("the stage stopped")
+		}
+		for len(out) > 0 {
+			w.emitted = append(w.emitted, <-out)
+		}
+		for _, v := range s.violated(w) {
+			if strings.HasPrefix(v, "B5") || strings.HasPrefix(v, "D1") {
+				t.Fatalf("unit %d: %s", i, v)
+			}
+		}
+		w = s.watched(w)
+	}
+	if s.epochWaits {
+		t.Errorf("%d units are parked behind the epoch after a burst of twice its bound", len(s.parked))
+	}
+}
+
+// TestALiveSessionLostAfterItsEpochHoldsNothingWithTheInputOpen is the paced
+// half of the bounded wait (#1864; review r2 of PR #2020, finding 1; #2025). A
+// live stage reads its session as lost after lostAfter with no arrival, and its
+// tick releases what it holds by the wall clock (#889). An encoder that
+// restarts, sends its IDR with new sets and then drops leaves the other tracks
+// parked behind that epoch, with nothing left to arrive. The tick that reads
+// the session as lost ends the wait, with the input still open, so within one
+// segment of the wall clock nothing is held: every unit is out or counted, as
+// it was before the wait.
+func TestALiveSessionLostAfterItsEpochHoldsNothingWithTheInputOpen(t *testing.T) {
+	t.Parallel()
+	const (
+		settled = 100
+		jump    = 10 * int64(MPEG2TSTimescale)
+	)
+	for _, lost := range []time.Duration{100 * time.Millisecond, time.Second, 1900 * time.Millisecond} {
+		t.Run(fmt.Sprintf("lost %v after the IDR", lost), func(t *testing.T) {
+			t.Parallel()
+			units := skewedVideoUnits(settled, 0)
+			epoch := stageEpoch.Add(time.Duration(settled) * videoStep * time.Second / time.Duration(MPEG2TSTimescale))
+			units = append(units, api.MediaUnit{TrackID: "v720", PTS: int64(settled)*videoStep + jump,
+				DTS: int64(settled)*videoStep + jump, ArrivalTS: epoch, RandomAccess: true,
+				ParamSets: &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}}}})
+			for frame := 0; ; frame++ {
+				unit := audioUnit(frame)
+				if unit.ArrivalTS.After(epoch.Add(lost)) {
+					break
+				}
+				units = append(units, unit)
+			}
+			slices.SortStableFunc(units, func(a, b api.MediaUnit) int { return a.ArrivalTS.Compare(b.ArrivalTS) })
+			last := units[len(units)-1].ArrivalTS
+
+			options := twoTracks()
+			// Debounce 3, not the shipped 8: at 8 the 100 ms row holds five
+			// audio units in a suspect run before #1864 too, with nothing parked.
+			options.Classification = api.ClassificationPolicy{JudgeFrames: 1, DriftTolerance: time.Second, Debounce: 3}
+			options.PaceToArrival = true
+			options.Clock = NewScriptedClock(last)
+			s, err := newStage(options)
+			if err != nil {
+				t.Fatalf("newStage: %v", err)
+			}
+			out := make(chan GridUnit, 4*len(units))
+			w := newWatch()
+			for _, unit := range units {
+				w.in++
+				if !s.forward(t.Context(), unit, out) {
+					t.Fatal("the stage stopped")
+				}
+			}
+			// Nothing arrives from here on, and the input stays open: only the
+			// wall clock moves, one tick a step, for one segment.
+			for now := last; !now.After(last.Add(s.maxArrivalGap())); now = now.Add(s.lostAfter()) {
+				if !s.releaseLost(t.Context(), now, out) {
+					t.Fatal("the stage stopped")
+				}
+			}
+			for len(out) > 0 {
+				w.emitted = append(w.emitted, <-out)
+			}
+			if held, holding := s.holding(); held > 0 {
+				t.Errorf("a segment after the session was lost, with the input open, the stage holds %d units (%s):"+
+					" the lost session's epoch held them", held, holding)
+			}
+			for _, v := range s.violated(w) {
+				if strings.HasPrefix(v, "D1") {
+					t.Error(v)
+				}
+			}
+		})
+	}
+}
+
+// TestTheOtherTracksMeetAnEpochsBreakWhereTheyMetItBeforeTheWait is why the
+// other tracks are parked while the reference's out-of-band epoch waits for
+// its verdict (#1864; review r1 of PR #2020, findings 2 and 3). Before the wait, the
+// break was made on the epoch's IDR, and the audio past it went out on the new
+// anchor. Sent during the wait instead, the audio that arrives before the next
+// reference frame goes out on the old anchor, mid-run, on every encoder
+// restart. A reference unit whose PTS and DTS disagree by a segment is dropped
+// unjudged (offsetImplausible), so it is not that frame and must not end the
+// wait either, even when its DTS is a frame of another broadcast rate.
+func TestTheOtherTracksMeetAnEpochsBreakWhereTheyMetItBeforeTheWait(t *testing.T) {
+	t.Parallel()
+	const (
+		settled = 100
+		jump    = 10 * int64(MPEG2TSTimescale)
+		late    = 400 * time.Millisecond
+	)
+	for _, tc := range []struct {
+		name        string
+		implausible bool
+	}{
+		{name: "an encoder restart"},
+		{name: "an implausible unit after the IDR", implausible: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			units := skewedVideoUnits(settled, 0)
+			epoch := time.Duration(settled) * videoStep * time.Second / time.Duration(MPEG2TSTimescale)
+			idr := int64(settled)*videoStep + jump
+			units = append(units, api.MediaUnit{TrackID: "v720", PTS: idr, DTS: idr, ArrivalTS: stageEpoch.Add(epoch),
+				RandomAccess: true, ParamSets: &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}}}})
+			if tc.implausible {
+				// Its DTS is one 50 fps frame on: a step the rate fit could take.
+				units = append(units, api.MediaUnit{TrackID: "v720", PTS: idr + videoStep/2 + 3*int64(MPEG2TSTimescale),
+					DTS: idr + videoStep/2, ArrivalTS: stageEpoch.Add(epoch + late/2)})
+			}
+			// The resumed run's next frame comes late enough that audio arrives
+			// before it, and at the rate the epoch interrupted.
+			for k := int64(1); k < 100; k++ {
+				units = append(units, api.MediaUnit{TrackID: "v720", PTS: idr + k*videoStep, DTS: idr + k*videoStep,
+					ArrivalTS: stageEpoch.Add(epoch + late + time.Duration(k-1)*40*time.Millisecond), RandomAccess: k%50 == 0})
+			}
+			for frame := 0; ; frame++ {
+				unit := audioUnit(frame)
+				if unit.ArrivalTS.After(stageEpoch.Add(epoch + 4*time.Second)) {
+					break
+				}
+				units = append(units, unit)
+			}
+			slices.SortStableFunc(units, func(a, b api.MediaUnit) int { return a.ArrivalTS.Compare(b.ArrivalTS) })
+
+			options := twoTracks()
+			options.Classification = timingshapes.Feed{Segment: 2 * time.Second}.Policy()
+			var before Anchor
+			early := 0
+			for _, gu := range runStage(t, units, options) {
+				if gu.Unit.TrackID != "a-main" {
+					continue
+				}
+				if gu.Unit.ArrivalTS.Before(stageEpoch.Add(epoch)) {
+					before = gu.Anchor
+				} else if gu.Anchor == before {
+					early++
+				}
+			}
+			if early > 0 {
+				t.Errorf("%d audio units past the epoch went out on the anchor before it, ahead of its break", early)
+			}
+		})
+	}
+}
+
+// TestAnEpochFollowedByAStallIsStillBrokenOnItsIDR is the other half of the
+// first step's reading (#1864; review r2 of PR #2020, finding 2). An encoder
+// that restarts and then stalls sends its next frame several frames late, and
+// that step is no broadcast rate's frame: no rate change starts there. The
+// epoch is Reconfigured on its IDR, as before the wait, so no reference frame
+// is lost to an inband-style judgement and no audio past the epoch goes out on
+// the anchor before it.
+func TestAnEpochFollowedByAStallIsStillBrokenOnItsIDR(t *testing.T) {
+	t.Parallel()
+	const (
+		settled = 100
+		resumed = 150
+		jump    = 10 * int64(MPEG2TSTimescale)
+	)
+	for _, stall := range []int64{5, 25, 50, 75} {
+		t.Run(fmt.Sprintf("%d frames", stall), func(t *testing.T) {
+			t.Parallel()
+			frame := time.Duration(videoStep) * time.Second / time.Duration(MPEG2TSTimescale)
+			units := skewedVideoUnits(settled, 0)
+			epoch := stageEpoch.Add(settled * frame)
+			idr := int64(settled)*videoStep + jump
+			units = append(units, api.MediaUnit{TrackID: "v720", PTS: idr, DTS: idr, ArrivalTS: epoch,
+				RandomAccess: true, ParamSets: &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}}}})
+			for k := stall + 1; k <= resumed; k++ {
+				units = append(units, api.MediaUnit{TrackID: "v720", PTS: idr + k*videoStep, DTS: idr + k*videoStep,
+					ArrivalTS: epoch.Add(time.Duration(k) * frame), RandomAccess: k%50 == 0})
+			}
+			video := len(units)
+			for i := 0; ; i++ {
+				unit := audioUnit(i)
+				if unit.ArrivalTS.After(epoch.Add(resumed * frame)) {
+					break
+				}
+				if !unit.ArrivalTS.After(epoch) || unit.ArrivalTS.After(epoch.Add(time.Duration(stall)*frame)) {
+					units = append(units, unit)
+				}
+			}
+			slices.SortStableFunc(units, func(a, b api.MediaUnit) int { return a.ArrivalTS.Compare(b.ArrivalTS) })
+
+			options := twoTracks()
+			options.Classification = timingshapes.Feed{Segment: 2 * time.Second}.Policy()
+			var before Anchor
+			placed, early := 0, 0
+			for _, gu := range runStage(t, units, options) {
+				switch {
+				case gu.Unit.TrackID == "v720":
+					placed++
+				case gu.Unit.ArrivalTS.Before(epoch):
+					before = gu.Anchor
+				case gu.Anchor == before:
+					early++
+				}
+			}
+			if placed != video {
+				t.Errorf("%d of %d reference frames were placed: the stall after the epoch was judged as a run", placed, video)
+			}
+			if early > 0 {
+				t.Errorf("%d audio units past the epoch went out on the anchor before it, ahead of its break", early)
+			}
+		})
+	}
+}
+
+// TestAFrameLostAfterAHighRateEpochIsNoRateChange tells a 50 or 60 fps
+// reference that loses frames after its out-of-band epoch IDR from one that
+// halved its rate there (#1864; reviews r3 and r4 of PR #2020), at the shipped
+// policy. The first step is two frames at the locked rate either way, a frame
+// of 25 or 30 fps. For a loss the run is no rate change: the epoch breaks on
+// its IDR as before #1864. For the halving the run is Rerated at the new rate
+// with no re-anchor. Either way the audio parked behind the epoch waits for
+// the run's verdict, and none of it goes out on the anchor before the epoch.
+func TestAFrameLostAfterAHighRateEpochIsNoRateChange(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		step    int64   // the locked frame
+		first   []int64 // the first post-epoch offsets, in locked frames
+		stride  int64   // the cadence after them, in locked frames
+		want    api.Rational
+		rerated bool
+	}{
+		{"50 fps losing a frame", 1800, []int64{2}, 1, api.Rational{Num: 50, Den: 1}, false},
+		{"60 fps losing a frame", 1500, []int64{2}, 1, api.Rational{Num: 60, Den: 1}, false},
+		{"50 fps losing frames 1 and 3", 1800, []int64{2, 4}, 1, api.Rational{Num: 50, Den: 1}, false},
+		{"60 fps losing frames 1 and 3", 1500, []int64{2, 4}, 1, api.Rational{Num: 60, Den: 1}, false},
+		{"50 fps losing a frame, then a 1 s stall", 1800, []int64{2, 52}, 1, api.Rational{Num: 50, Den: 1}, false},
+		{"50 to 25 fps", 1800, []int64{2}, 2, api.Rational{Num: 25, Den: 1}, true},
+		{"60 to 30 fps", 1500, []int64{2}, 2, api.Rational{Num: 30, Den: 1}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const settled, after = 250, 300
+			frame := time.Duration(row.step) * time.Second / time.Duration(MPEG2TSTimescale)
+			sets := func(sps byte) *api.ParamSets {
+				return &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, sps}, {0x68, 1}}}
+			}
+			var units []api.MediaUnit
+			for f := range int64(settled) {
+				units = append(units, api.MediaUnit{TrackID: "v720", PTS: f * row.step, DTS: f * row.step,
+					ArrivalTS: stageEpoch.Add(time.Duration(f) * frame), RandomAccess: f%50 == 0})
+			}
+			units[0].ParamSets = sets(1)
+			epoch := stageEpoch.Add(settled * frame)
+			idr := settled*row.step + 10*int64(MPEG2TSTimescale)
+			units = append(units, api.MediaUnit{TrackID: "v720", PTS: idr, DTS: idr, ArrivalTS: epoch,
+				RandomAccess: true, ParamSets: sets(2)})
+			offsets := slices.Clone(row.first)
+			for k := offsets[len(offsets)-1] + row.stride; k <= after; k += row.stride {
+				offsets = append(offsets, k)
+			}
+			for _, k := range offsets {
+				units = append(units, api.MediaUnit{TrackID: "v720", PTS: idr + k*row.step, DTS: idr + k*row.step,
+					ArrivalTS: epoch.Add(time.Duration(k) * frame)})
+			}
+			video := len(units)
+			for i := 0; ; i++ {
+				unit := audioUnit(i)
+				if unit.ArrivalTS.After(epoch.Add(after * frame)) {
+					break
+				}
+				units = append(units, unit)
+			}
+			slices.SortStableFunc(units, func(a, b api.MediaUnit) int { return a.ArrivalTS.Compare(b.ArrivalTS) })
+
+			options := twoTracks()
+			options.Classification = timingshapes.Feed{Segment: 2 * time.Second}.Policy()
+			var before Anchor
+			var rate api.Rational
+			placed, early, reconfigures, reanchors := 0, 0, 0, 0
+			for _, gu := range runStage(t, units, options) {
+				switch {
+				case gu.Unit.TrackID == "v720":
+					placed++
+					rate = gu.Grid.Config().FrameRate
+					if gu.Reconfigures {
+						reconfigures++
+					} else if gu.Boundary {
+						reanchors++
+					}
+				case gu.Unit.ArrivalTS.Before(epoch):
+					before = gu.Anchor
+				case gu.Anchor == before:
+					early++
+				}
+			}
+			if placed != video {
+				t.Errorf("%d of %d reference frames were placed", placed, video)
+			}
+			if rate != row.want {
+				t.Errorf("the run ended at %d/%d fps, want %d/%d", rate.Num, rate.Den, row.want.Num, row.want.Den)
+			}
+			if early > 0 {
+				t.Errorf("%d audio units past the epoch went out on the anchor before it, ahead of the run's verdict", early)
+			}
+			if !row.rerated && (reanchors != 1 || reconfigures != 0) {
+				t.Errorf("lost frames: %d re-anchors and %d reconfigures, want 1 and 0, the IDR's break as before #1864",
+					reanchors, reconfigures)
+			}
+			if row.rerated && (reconfigures != 1 || reanchors != 0) {
+				t.Errorf("a halved rate: %d reconfigures and %d re-anchors, want 1 and 0", reconfigures, reanchors)
+			}
+		})
+	}
+}
+
+// TestAnInputThatClosesDuringAnEpochsWaitBreaksOnItsIDR is the drain's half of
+// the bounded wait (#1864; review r2 of PR #2020). An input that closes while
+// the reference's epoch waits has no next unit coming. The epoch is
+// Reconfigured on its IDR, as before the wait, so the IDR is placed and the
+// audio parked behind it goes out past its break.
+func TestAnInputThatClosesDuringAnEpochsWaitBreaksOnItsIDR(t *testing.T) {
+	t.Parallel()
+	const (
+		settled = 100
+		jump    = 10 * int64(MPEG2TSTimescale)
+	)
+	frame := time.Duration(videoStep) * time.Second / time.Duration(MPEG2TSTimescale)
+	units := skewedVideoUnits(settled, 0)
+	epoch := stageEpoch.Add(settled * frame)
+	idr := int64(settled)*videoStep + jump
+	units = append(units, api.MediaUnit{TrackID: "v720", PTS: idr, DTS: idr, ArrivalTS: epoch,
+		RandomAccess: true, ParamSets: &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}}}})
+	video := len(units)
+	for i := 0; ; i++ {
+		unit := audioUnit(i)
+		if unit.ArrivalTS.After(epoch.Add(time.Second)) {
+			break
+		}
+		units = append(units, unit)
+	}
+	slices.SortStableFunc(units, func(a, b api.MediaUnit) int { return a.ArrivalTS.Compare(b.ArrivalTS) })
+
+	options := twoTracks()
+	options.Classification = timingshapes.Feed{Segment: 2 * time.Second}.Policy()
+	var before Anchor
+	placed, early := 0, 0
+	for _, gu := range runStage(t, units, options) {
+		switch {
+		case gu.Unit.TrackID == "v720":
+			placed++
+		case gu.Unit.ArrivalTS.Before(epoch):
+			before = gu.Anchor
+		case gu.Anchor == before:
+			early++
+		}
+	}
+	if placed != video {
+		t.Errorf("%d of %d reference frames were placed: the epoch's IDR was not broken on", placed, video)
+	}
+	if early > 0 {
+		t.Errorf("%d audio units past the epoch went out on the anchor before it, ahead of its break", early)
 	}
 }
 
@@ -413,6 +909,54 @@ func TestShortCutsOnAlternateIDRsDoNotRelockTheCadence(t *testing.T) {
 	}
 	if len(placed) == 0 || placed[len(placed)-1].GOP != twoSeconds {
 		t.Fatalf("the stage did not hold the encoder's 2 s cadence through the cuts (%d units placed)", len(placed))
+	}
+}
+
+// TestAFlaggedBreakWithNoGapRestartsTheCadence is TIME-9's flag arm
+// (cadence.go, unit.Discontinuity; #1479 gap 16), the one break the other two
+// arms cannot see: arrivals keep their 40 ms pace, so no arrival gap, and the
+// PTS steps back, so the step spans fewer frames than arrived and none is
+// lost. An encoder on -g 50 locks a 2 s cadence; then twice, 40 frames after
+// an IDR, the stream breaks, flagged, and resumes on an IDR stamped 1.2 s
+// after the last one. Measured across the breaks the two steps agree, and a
+// 1.2 s cadence d does not divide fails the channel for good on PKG-6 (#1258).
+func TestAFlaggedBreakWithNoGapRestartsTheCadence(t *testing.T) {
+	t.Parallel()
+	logged := &strings.Builder{}
+	options := videoOnly()
+	options.Logger = slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	var units []api.MediaUnit
+	emit := func(frame int, idr, flagged bool) {
+		unit := videoUnit(frame, idr)
+		unit.Discontinuity = flagged
+		unit.ArrivalTS = stageEpoch.Add(time.Duration(len(units)*videoStep) * time.Second / time.Duration(MPEG2TSTimescale))
+		units = append(units, unit)
+	}
+	for frame := range 240 { // IDRs at 0, 50, ..., 200: 2 s locked, then 40 frames
+		emit(frame, frame%50 == 0, false)
+	}
+	for frame := 230; frame < 270; frame++ { // back 10 frames: an IDR 1.2 s after 200's
+		emit(frame, frame == 230, frame == 230)
+	}
+	for frame := 260; frame < 500; frame++ { // back 10 again, then -g 50 from 260
+		emit(frame, (frame-260)%50 == 0, frame == 260)
+	}
+
+	placed := runStage(t, units, options)
+
+	twoSeconds := Rescale(50*videoStep, MPEG2TSTimescale, VideoTimescale)
+	for _, unit := range placed {
+		if unit.GOP != 0 && unit.GOP != twoSeconds {
+			t.Fatalf("a unit carries %s as the encoder's cadence; the steps across the flagged breaks were "+
+				"locked:\n%s", renderTicks(unit.GOP, VideoTimescale), logged.String())
+		}
+	}
+	if len(placed) == 0 || placed[len(placed)-1].GOP != twoSeconds {
+		t.Fatalf("the stage did not hold the encoder's 2 s cadence through the breaks (%d units placed)", len(placed))
+	}
+	if strings.Contains(logged.String(), "IDR cadence changed") {
+		t.Errorf("the stage warned of a cadence change across a transport break:\n%s", logged.String())
 	}
 }
 

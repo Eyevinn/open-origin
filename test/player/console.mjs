@@ -15,7 +15,8 @@
 //     --live-channel ladder --cut-channel cut --hls-window 30 --segment 2 [--out DIR]
 //
 // --live-channel is a channel that stays LIVE: its page is checked, its player
-// played over HLS and then DASH, and its trends read. Its schedule must be
+// played over HLS and then DASH, its HLS bar's hover tile drawn from its
+// thumbnails (it must publish them), and its trends read. Its schedule must be
 // short programmes back to back: its programme table must list a recorded
 // one, which is played from its start over each protocol (#1551). --cut-channel is one the
 // caller has already cut to filler: its card must stand apart, its timeline
@@ -154,6 +155,118 @@ async function seekChecks(page, protocol, window, what, latest = async () => win
   });
 }
 
+// attributes is a playlist tag's attribute list, its quoted values unquoted.
+function attributes(line) {
+  return Object.fromEntries([...line.matchAll(/([A-Z0-9-]+)=("[^"]*"|[^,]*)/g)].map(([, k, v]) => [k, v.replace(/^"|"$/g, "")]));
+}
+
+// imageSheets is an image playlist's sheets: each one's first instant (Unix
+// seconds, its EXT-X-PROGRAM-DATE-TIME and the EXTINFs before it), its URL and
+// its EXT-X-TILES grid. It is the driver's own reading, not player.js's.
+function imageSheets(text, base) {
+  const out = [];
+  let at = null;
+  let grid = null;
+  let span = null;
+  for (const line of text.split("\n").map((l) => l.trim())) {
+    if (line.startsWith("#EXT-X-PROGRAM-DATE-TIME:")) at = Date.parse(line.slice(25)) / 1000;
+    else if (line.startsWith("#EXT-X-TILES:")) {
+      const a = attributes(line);
+      const [width, height] = a.RESOLUTION.split("x").map(Number);
+      const [cols, rows] = a.LAYOUT.split("x").map(Number);
+      grid = { width, height, cols, rows, duration: Number(a.DURATION) };
+    } else if (line.startsWith("#EXTINF:")) span = parseFloat(line.slice(8));
+    else if (line && !line.startsWith("#") && at !== null && grid && span !== null) {
+      out.push({ start: at, url: new URL(line, base).href, ...grid });
+      at += span;
+      span = null;
+    }
+  }
+  return out;
+}
+
+// listed is a media playlist's first instant and the seconds its segments
+// span: hls.js's bar is its fragments, and the instant under its pointer the
+// first one's EXT-X-PROGRAM-DATE-TIME moved by the pointer's share of them.
+function listed(text) {
+  const pdt = text.match(/^#EXT-X-PROGRAM-DATE-TIME:(.+)$/m);
+  const span = [...text.matchAll(/^#EXTINF:([\d.]+)/gm)].reduce((sum, [, s]) => sum + Number(s), 0);
+  return { start: pdt ? Date.parse(pdt[1]) / 1000 : NaN, span };
+}
+
+// hoverTile is the HLS bar's hover over a thumbnail (MON-3, #1860). It reads
+// the channel's image playlist and the media playlist the bar spans from the
+// origin, picks a listed tile that is not its sheet's first (so its offset is
+// not 0 0) and whose middle is inside the bar by a segment, hovers the bar at
+// that middle, and holds the tip to that tile: its sheet's URL, under
+// /origin/, and the tile's offset drawn as a negative background-position in a
+// sheet whose decoded size is the playlist's grid. A tile spans k segments and
+// the bar the driver reads is at most a segment off hls.js's, so the middle
+// stays inside the tile. With no such tile yet it tries again a segment later,
+// for a sheet's span.
+async function hoverTile(page, live) {
+  const root = new URL(`/origin/channels/${encodeURIComponent(live)}/hls/index.m3u8`, args.baseUrl).href;
+  const text = (url) => page.evaluate(async (u) => {
+    const r = await fetch(u, { cache: "no-store" });
+    if (!r.ok) throw new Error(`${u} answered ${r.status}`);
+    return r.text();
+  }, url);
+  const bar = await page.$('[data-slot="player"] .seek');
+  const multivariant = await text(root);
+  const image = attributes(multivariant.split("\n").find((l) => l.startsWith("#EXT-X-IMAGE-STREAM-INF:")) ?? "").URI;
+  assert(image, `the multivariant playlist names no image playlist:\n${multivariant}`);
+  const lines = multivariant.split("\n");
+  const media = lines[lines.findIndex((l) => l.startsWith("#EXT-X-STREAM-INF:")) + 1]?.trim();
+  const imageUrl = new URL(image, root).href;
+  const mediaUrl = new URL(media, root).href;
+  let tried = 0;
+  for (const deadline = Date.now() + 40000; ; tried++) {
+    const sheets = imageSheets(await text(imageUrl), imageUrl);
+    const box = await bar.boundingBox();
+    await page.mouse.move(box.x - 10, box.y - 40);
+    // Entering the bar reads the image playlist afresh (player.js's enter).
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.waitForTimeout(1500);
+    const shown = listed(await text(mediaUrl));
+    const inside = (t) => t >= shown.start + args.segment && t <= shown.start + shown.span - args.segment;
+    const tiles = sheets.flatMap((s) => Array.from({ length: s.cols * s.rows - 1 }, (_, i) => i + 1)
+      .map((index) => ({ sheet: s, index, mid: s.start + (index + 0.5) * s.duration })));
+    const middle = shown.start + shown.span / 2;
+    const pick = tiles.filter((t) => inside(t.mid)).sort((a, b) => Math.abs(a.mid - middle) - Math.abs(b.mid - middle))[0];
+    if (!pick) {
+      assert(Date.now() < deadline, `after ${tried + 1} reads no listed tile past its sheet's first is inside the bar ` +
+        `${JSON.stringify(shown)}: ${JSON.stringify(sheets.map((s) => [s.start, s.url]))}`);
+      await page.waitForTimeout(args.segment * 1000);
+      continue;
+    }
+    const { sheet, index, mid } = pick;
+    const x = (index % sheet.cols) * sheet.width;
+    const y = Math.floor(index / sheet.cols) * sheet.height;
+    await page.mouse.move(box.x + ((mid - shown.start) / shown.span) * box.width, box.y + box.height / 2);
+    await waitFor(page, () => document.querySelector('[data-slot="player"] .tip .tile div, [data-slot="player"] .tip .none'), null, 5000);
+    const drawn = await page.evaluate(() => {
+      const tile = document.querySelector('[data-slot="player"] .tip .tile div');
+      return tile
+        ? { image: tile.style.backgroundImage, position: tile.style.backgroundPosition, width: tile.style.width, height: tile.style.height }
+        : { none: document.querySelector('[data-slot="player"] .tip .none')?.textContent };
+    });
+    await page.mouse.move(box.x - 10, box.y - 40);
+    const decoded = await page.evaluate(async (u) => {
+      const img = new Image();
+      img.src = u;
+      await img.decode();
+      return [img.naturalWidth, img.naturalHeight];
+    }, sheet.url);
+    const want = { image: `url(${JSON.stringify(sheet.url)})`, position: `${-x}px ${-y}px`, width: `${sheet.width}px`, height: `${sheet.height}px` };
+    const observed = { instant: new Date(mid * 1000).toISOString(), index, bar: shown, drawn, want, decoded, tried };
+    assert(new URL(sheet.url).pathname.startsWith(`/origin/channels/${encodeURIComponent(live)}/`), `the sheet ${sheet.url} is not under the channel's /origin/`);
+    assert(decoded[0] === sheet.cols * sheet.width && decoded[1] === sheet.rows * sheet.height,
+      `the sheet decodes to ${decoded.join("x")}, want its ${sheet.cols}x${sheet.rows} grid of ${sheet.width}x${sheet.height} tiles`);
+    assert(JSON.stringify(drawn) === JSON.stringify(want), `the hover drew ${JSON.stringify(drawn)}, want tile ${index} of its sheet, ${JSON.stringify(want)}`);
+    return observed;
+  }
+}
+
 async function main() {
   if (args.out) mkdirSync(args.out, { recursive: true });
   const browser = await chromium.launch({
@@ -255,6 +368,7 @@ async function main() {
     const watch = (args.hlsWindow + 2 * args.segment) * 1000 - (Date.now() - mounted);
     if (watch > 0) await page.waitForTimeout(watch);
     await seekChecks(page, "HLS", args.hlsWindow, "the HLS window");
+    await check("HLS hover draws the tile at the instant under it", page, () => hoverTile(page, live));
 
     const mpdDepth = async () => {
       const mpd = await page.evaluate(async (url) => (await fetch(url)).text(), `/origin/channels/${encodeURIComponent(live)}/dash/timeline.mpd`);

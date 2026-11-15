@@ -191,30 +191,54 @@ func (r oracleRun) referenceIDRs() []timingshapes.Unit {
 	return out
 }
 
-// misreadAllowance is decision 18's qualifier on law 1a: a later IDR more than
+// misreadsLost is decision 18's qualifier on law 1a: a later IDR more than
 // half a frame early against the jitter the last jump was anchored on may lose
-// its position. The jump's anchoring IDR is the reference IDR whose own unit,
-// or the frame after it, carries an Interval's Boundary.
-func (r oracleRun) misreadAllowance() int {
-	opened := map[int]bool{}
+// its own position, nothing else. The jump's anchoring IDR is the reference IDR
+// whose own unit, or the frame after it, carries an Interval's Boundary. An
+// IDR's own position is the one its frame is the first slot of, counted in
+// d's frames from that anchoring IDR, one past where the misread placed it; an
+// IDR inside a position has none (#2049). It is, per track, how many of the
+// positions positionsLost counts are a misread IDR's own: a count of every
+// misread instead forgave, on #1451's ladders, a loss no misread caused (a
+// step's second position, #2041, or #1451's own).
+func (r oracleRun) misreadsLost() map[api.TrackID]int {
+	ref := r.feed.Reference()
+	opened, placedIn := map[int]bool{}, map[int]int64{}
+	channelFirst := int64(math.MaxInt64)
 	for _, gu := range r.placed {
-		if gu.Boundary && gu.Unit.TrackID == r.feed.Reference() {
-			opened[r.of[keyOf(gu.Unit)].Frame] = true
-		}
-	}
-	frame := r.feed.FrameTicks()
-	idrs := r.referenceIDRs()
-	allowance, anchorOff := 0, 0.0
-	for i, idr := range idrs {
-		if i == 0 || opened[idr.Frame] || opened[idr.Frame+1] {
-			anchorOff = idr.Offset
+		channelFirst = min(channelFirst, gu.Segment)
+		if gu.Unit.TrackID != ref {
 			continue
 		}
-		if 2*(idr.Offset-anchorOff) < -frame {
-			allowance++
+		frame := r.of[keyOf(gu.Unit)].Frame
+		opened[frame] = opened[frame] || gu.Boundary
+		if _, seen := placedIn[frame]; !seen && gu.Unit.RandomAccess {
+			placedIn[frame] = gu.Segment
 		}
 	}
-	return allowance
+	perD := int(int64(r.feed.Segment) * r.feed.Rate.Num / (int64(time.Second) * r.feed.Rate.Den))
+	frame := r.feed.FrameTicks()
+	own := map[int64]bool{}
+	anchorOff, anchorFrame := 0.0, 0
+	for i, idr := range r.referenceIDRs() {
+		if i == 0 || opened[idr.Frame] || opened[idr.Frame+1] {
+			anchorOff, anchorFrame = idr.Offset, idr.Frame
+			continue
+		}
+		at, placed := placedIn[idr.Frame]
+		if placed && 2*(idr.Offset-anchorOff) < -frame && (idr.Frame-anchorFrame)%perD == 0 {
+			own[at+1-channelFirst] = true
+		}
+	}
+	out := map[api.TrackID]int{}
+	for track, lost := range r.positionsLost() {
+		for _, p := range lost {
+			if own[p] {
+				out[track]++
+			}
+		}
+	}
+	return out
 }
 
 // tracks is every declared track the feed sent.
@@ -316,15 +340,49 @@ func skippedAhead(f timingshapes.Feed, track api.TrackID) int {
 	return int(f.Step / d)
 }
 
-// alignedOnReference is whether law 4 judges track: on an inherited timeline,
-// not a track that stepped apart from the reference rendition. That ladder is
-// from several encoders, which TIME-8 aligns on the reference rendition only
-// (the user's decision of 2026-10-28 on #1260; #1452), so a track its input
-// left ahead of or behind the reference has no position the stage owes it at
-// the reference's end. Laws 2, 6, monotonic and C4 keep it: their domain is
-// every input.
-func alignedOnReference(f timingshapes.Feed, track api.TrackID) bool {
-	return f.Inherited == "" || steps(f, track) == steps(f, f.Reference())
+// behindReference is whether law 4 leaves track out: on an inherited
+// timeline, a track its input left behind the reference rendition, which
+// stepped back when the reference did not, or did not step when the reference
+// stepped forward. That ladder is from several encoders, which TIME-8 aligns
+// on the reference rendition only (the user's decision of 2026-10-28 on
+// #1260; #1452), so a track behind it has no position the stage owes it at the
+// reference's end. A track ahead of it is judged (#1771): one the reference
+// stepped back from is allowed nothing of its own, a cost that stays
+// unmeasured. On a forward step, a track that stepped alone or stayed put is
+// outside the band by a whole d, so law 4 never judges either: no in-contract
+// shape in 300000 FuzzInherited draws was one (#2003).
+// Laws 2, 6, monotonic and C4 keep every track: their domain is every input.
+func behindReference(f timingshapes.Feed, track api.TrackID) bool {
+	stepped := steps(f, track)
+	return f.Inherited != "" && stepped != steps(f, f.Reference()) && stepped == (f.Step < 0)
+}
+
+// TestLawFourLeavesOutOnlyATrackBehindTheReference holds behindReference's
+// four cases of a sibling stepping apart from the reference on an inherited
+// timeline, and the arrival vector's none: at the oracle's CI size law 4
+// inherited judges no track behind (#2003), so no drawn shape would.
+func TestLawFourLeavesOutOnlyATrackBehindTheReference(t *testing.T) {
+	for _, c := range []struct {
+		inherited    string
+		step         int64
+		siblingSteps bool
+		behind       bool
+		why          string
+	}{
+		{timingshapes.TFDT, -1, true, true, "the sibling stepped back alone"},
+		{timingshapes.TFDT, -1, false, false, "the reference stepped back from the sibling"},
+		{timingshapes.TFDT, +1, true, false, "the sibling stepped forward alone"},
+		{timingshapes.TFDT, +1, false, true, "the reference stepped forward from the sibling"},
+		{"", -1, true, false, "an arrival anchor aligns every track"},
+	} {
+		f := timingshapes.Feed{
+			Inherited: c.inherited, StepAt: 30, Step: c.step * 180000,
+			Legs: []timingshapes.Leg{{ID: timingshapes.V1080, Stepped: !c.siblingSteps}, {ID: timingshapes.V720, Stepped: c.siblingSteps}},
+		}
+		if got := behindReference(f, timingshapes.V720); got != c.behind {
+			t.Errorf("%s: behindReference is %v, want %v", c.why, got, c.behind)
+		}
+	}
 }
 
 // idrAlone is law 1b's domain: jitter within half a frame on cadence IDRs
@@ -398,7 +456,9 @@ func (r oracleRun) positionsLost() map[api.TrackID][]int64 {
 }
 
 // sentEnd is the position the reference's last sent frame maps to, as the
-// stage maps a unit (cellOf's floor), through the anchor of the channel's last
+// stage maps a unit (cellOf's floor, by the time placedBy reads: its decode
+// time on an inherited timeline, which a reordered feed's last frame presents
+// past, #1625), through the anchor of the channel's last
 // Interval, or the one the reference was first placed on where none opened;
 // false when no reference unit was placed. Not the anchor on the reference's
 // last placed unit: a reference that stops before a re-anchor reaches it left
@@ -429,7 +489,11 @@ func (r oracleRun) sentEnd() (int64, bool) {
 	if err != nil {
 		panic(err) // the stage placed the reference on this grid
 	}
-	return track.Segment(at.Anchor.GridTime(at.Grid, last.PTS, track.Timescale)), true
+	placedBy := last.PTS
+	if r.options.InheritedTimeline {
+		placedBy = last.DTS
+	}
+	return track.Segment(at.Anchor.GridTime(at.Grid, placedBy, track.Timescale)), true
 }
 
 // lostBeyond is each lost position of every track that lost more than bound
@@ -524,15 +588,15 @@ var oracleLaws = []oracleLaw{
 		families: []string{"jitter", "hole", "ladder", "lead"},
 		applies:  withinHalfFrame,
 		holds: func(_ *testing.T, r oracleRun) []string {
-			allowance := r.misreadAllowance()
-			return lostBeyond(r, func(api.TrackID) int { return allowance }, "decision 18")
+			forgiven := r.misreadsLost()
+			return lostBeyond(r, func(track api.TrackID) int { return forgiven[track] }, "decision 18")
 		},
 	},
 	{
 		name: "4",
 		claim: "per track and per Interval, a re-anchor costs at most one position for a step under a frame, " +
 			"and for a step of a frame or more at most two of video and one of audio",
-		source:   "ADR-0008's #1156 correction and its 2026-10-28 addendum; #1384; #1408's row",
+		source:   "ADR-0008's #1156 correction and its 2026-10-28 addendum; #1384; #1408's row; decision 18 (#2029)",
 		families: timingshapes.Families,
 		applies:  func(f timingshapes.Feed) bool { return inContract(f) && f.DividesD() && !holeHasIDR(f) },
 		holds: func(_ *testing.T, r oracleRun) []string {
@@ -541,11 +605,17 @@ var oracleLaws = []oracleLaw{
 			if skippedAhead(r.feed, r.feed.Reference()) > 0 {
 				why += " and the positions the inherited timeline skipped"
 			}
+			// Decision 18's misreads, as law 1a allows them (user, 2026-11-15 on
+			// #2029): a misread opens no Interval, so no re-anchor is exempted (#2049).
+			forgiven := r.misreadsLost()
+			if len(forgiven) > 0 {
+				why += " and decision 18"
+			}
 			return lostBeyond(r, func(track api.TrackID) int {
-				if !alignedOnReference(r.feed, track) {
+				if behindReference(r.feed, track) {
 					return math.MaxInt // outside law 4's domain
 				}
-				return intervals*perInterval(r.feed, track) + skippedAhead(r.feed, track)
+				return intervals*perInterval(r.feed, track) + skippedAhead(r.feed, track) + forgiven[track]
 			}, why)
 		},
 	},
@@ -733,6 +803,8 @@ func TestEveryLawHoldsOverItsOwnShapeFamilies(t *testing.T) {
 			t.Run("law "+name, func(t *testing.T) {
 				t.Parallel()
 				var tally, steady timingshapes.Tally
+				var tracks, behind int
+				counted := law.name == "4" && vector.suffix != "" // behindReference is an inherited timeline's alone (#2003)
 				for draws := 0; tally.Checked() < shapes; draws++ {
 					if draws > 20*shapes {
 						t.Fatalf("law %s: %d draws reached its domain %d times", name, draws, tally.Checked())
@@ -746,6 +818,17 @@ func TestEveryLawHoldsOverItsOwnShapeFamilies(t *testing.T) {
 					if monotonicApplies(f) {
 						steady.Judge(f, nil, monotonic(run))
 					}
+					if counted {
+						for _, track := range run.tracks() {
+							tracks++
+							if behindReference(f, track) {
+								behind++
+							}
+						}
+					}
+				}
+				if counted {
+					t.Logf("law %s left out %d of its shapes' %d tracks, those behind the reference (#1771)", name, behind, tracks)
 				}
 				tally.Report(t, name, law.claim, timingshapes.Draw(shapes, seed))
 				steady.Report(t, "monotonic under "+name, "positions never go backward and the stage never stops", -1)
@@ -812,7 +895,7 @@ var boundClaims = []boundClaim{
 		func(b boundRun) bool { return b.lost == 0 }},
 	{"law-1a", "decisions 17 and 18", true,
 		func(f timingshapes.Feed) bool { return f.Family == "jitter" },
-		func(b boundRun) bool { return b.lost <= b.misreadAllowance() }},
+		func(b boundRun) bool { return b.lost <= b.misreadsLost()[b.feed.Reference()] }},
 	{"idr-alone", "#1257 criterion 4; decision 11; law 1b", true, idrAlone,
 		func(b boundRun) bool { return len(b.boundaries) == 0 }},
 	{"jump-on-own-idr", "#1257 criterion 4; decisions 11 and 13", false,

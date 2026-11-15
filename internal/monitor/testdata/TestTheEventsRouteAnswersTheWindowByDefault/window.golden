@@ -135,6 +135,35 @@
       "text": "v720 joined the filler span on configuration 1: the generator took them over too"
     },
     {
+      "at": "2026-08-14T10:59:50Z",
+      "kind": "configuration",
+      "type": "configuration.opened",
+      "event": {
+        "configID": 2,
+        "grid": {
+          "segmentDuration": 2000,
+          "timescale": 1000,
+          "frameRate": {
+            "num": 0,
+            "den": 0
+          },
+          "availabilityStart": "2026-08-14T10:59:50Z"
+        },
+        "tracks": [
+          "v720",
+          "a-en"
+        ],
+        "inits": null,
+        "classification": {
+          "driftTolerance": 0,
+          "debounce": 0,
+          "judgeFrames": 0
+        },
+        "opened": "2026-08-14T10:59:50Z"
+      },
+      "text": "configuration 2 opened on 2 track(s) (v720, a-en): a new grid and a new storage namespace"
+    },
+    {
       "at": "2026-08-14T10:59:52Z",
       "kind": "filler",
       "type": "filler.closed",

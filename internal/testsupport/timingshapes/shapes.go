@@ -115,6 +115,17 @@ type Feed struct {
 	// Stall is the segments [Stall[0], Stall[0]+Stall[1]) an inherited
 	// feed's origin delivers together.
 	Stall [2]int
+
+	// Reorder is the B-frames between each pair of a closed GOP's anchor
+	// frames (#1625): every video leg is sent in decode order, I P B B P B B
+	// at two, a GOP's tail shorter than a group in presentation order. Each
+	// decode slot carries the DTS, the arrival and the jitter, step, hole and
+	// restart its frame carried unreordered, and presents its frame n Reorder
+	// reference frames later than n's slot, on every leg alike so that the
+	// ladder stays aligned. The audio is not reordered, so its PTS sits Reorder
+	// frames behind the video's of the same instant, where a real muxer delays
+	// both.
+	Reorder int
 }
 
 // The doors whose timeline a Feed can carry (Feed.Inherited): CMAF-Ingest
@@ -136,10 +147,14 @@ const (
 //   - a hole is whole segments from a segment's first frame: a door delivers
 //     a segment or nothing.
 //   - a step is the timeline's, a whole d from -2 to +3, from a segment's
-//     first frame, on the legs Fuzz stepped, the audio with the reference: a
+//     first frame, on the legs Fuzz stepped, the audio and the reorder (which
+//     Fuzz draws on no step, #2019) each on a draw of its own: a
 //     video segment a part of d off is refused. A leg stepping apart from the
 //     reference is a ladder from several encoders, which neither door
-//     refuses and TIME-8 aligns on the reference rendition only.
+//     refuses and TIME-8 aligns on the reference rendition only. Audio
+//     stepping apart from the video is outside the contract (Outside) of
+//     laws 1a, 1b, 4, 5 and 8, and in the domain of laws 2, 6, monotonic and
+//     C4, which is every input (#1771).
 //   - delivery: each segment at most 2·d after its end, the grace of
 //     hls-pull's deadline d·(N+1) + 2·d past which nothing is offered, the
 //     video's and the audio's delays drawn apart; a third of shapes with two
@@ -168,7 +183,10 @@ func FuzzInherited(r *rand.Rand, family string) Feed {
 		f.Hole = [2]int{onSegment(f.Hole[0]), max(perD, (f.Hole[1]+perD/2)/perD*perD)}
 	}
 	if f.StepAt >= 0 {
-		f.StepAt, f.Step, f.StepAudio = onSegment(f.StepAt), []int64{-2, -1, 1, 2, 3}[r.Intn(5)]*d, f.Legs[0].Stepped
+		f.StepAt, f.Step, f.StepAudio = onSegment(f.StepAt), []int64{-2, -1, 1, 2, 3}[r.Intn(5)]*d, r.Intn(2) == 0
+		if r.Intn(2) == 0 {
+			f.Reorder = 2
+		}
 	}
 	budget := 2 * f.Segment
 	if r.Intn(3) == 0 {
@@ -195,7 +213,13 @@ type Unit struct {
 	Offset float64
 	// Jitter is the part of Offset that does not last: the frame's own
 	// jitter and the clock cut, without the skew, the step or the drift.
+	// Under Reorder both are its decode slot's, from its slot moved by Reorder,
+	// and the clock cuts its PTS and its DTS apart: Jitter is the larger of
+	// the two stamps' (a DTS the stage reads as a step at half a frame).
 	Jitter float64
+	// decode is the unit's index on its track in decode order: Frame, but
+	// under Reorder.
+	decode int
 }
 
 // Reference is the leg the channel declares ReferenceVideo.
@@ -301,16 +325,19 @@ func (f Feed) Units() []Unit {
 
 	var units []Unit
 	offered := map[api.TrackID]int64{}
-	add := func(track api.TrackID, n int, slot, raw, jitter float64, randomAccess bool, arrival time.Time) {
-		pts := cut(raw)
-		if last, seen := offered[track]; f.Inherited == PDT && seen && pts <= last {
+	// add sends the unit decoded d-th, stamped raw, presenting frame n by
+	// presented ticks past it.
+	add := func(track api.TrackID, n, d int, slot, raw, presented, jitter float64, randomAccess bool, arrival time.Time) {
+		pts, dts := cut(raw+presented), cut(raw)
+		if last, seen := offered[track]; f.Inherited == PDT && seen && dts <= last {
 			return
 		}
-		offered[track] = pts
+		offered[track] = dts
+		jitter = larger(float64(pts)-(raw+presented-jitter), float64(dts)-(raw-jitter))
 		units = append(units, Unit{
-			MediaUnit: api.MediaUnit{TrackID: track, PTS: base + pts, DTS: base + pts, RandomAccess: randomAccess,
+			MediaUnit: api.MediaUnit{TrackID: track, PTS: base + pts, DTS: base + dts, RandomAccess: randomAccess,
 				ArrivalTS: arrival},
-			Frame: n, Offset: float64(pts) - slot, Jitter: float64(pts) - (raw - jitter),
+			Frame: n, Offset: float64(pts) - (slot + presented), Jitter: jitter, decode: d,
 		})
 	}
 	for _, leg := range f.Legs {
@@ -318,19 +345,26 @@ func (f Feed) Units() []Unit {
 		if leg.Double {
 			gop *= 2
 		}
+		var idrs []bool
 		for n := 0; float64(n)*step < float64(f.Frames)*frame; n++ {
-			t := float64(n) * step
+			if t := float64(n) * step; t >= restartAt {
+				idrs = append(idrs, int(math.Round((t-restartAt)/step))%gop == 0)
+			} else {
+				idrs = append(idrs, n%gop == 0)
+			}
+		}
+		for d, n := range Presentation(idrs, f.Reorder) {
+			t := float64(d) * step
 			if inHole(t) {
 				continue
 			}
-			slot, idr := t*drift, n%gop == 0
+			slot := t * drift
 			if t >= restartAt {
-				since := t - restartAt
-				slot = float64(f.Restart.Offset) + since*drift
-				idr = int(math.Round(since/step))%gop == 0
+				slot = float64(f.Restart.Offset) + (t-restartAt)*drift
 			}
-			raw := slot + float64(leg.Skew) + float64(leg.Jitter[n]) + stepped(t, leg.Stepped && t < restartAt)
-			add(leg.ID, n, slot, raw, float64(leg.Jitter[n]), idr, arrive(leg.ID, t))
+			raw := slot + float64(leg.Skew) + float64(leg.Jitter[d]) + stepped(t, leg.Stepped && t < restartAt)
+			presented := (float64(n-d)*step + float64(f.Reorder)*frame) * drift
+			add(leg.ID, n, d, slot, raw, presented, float64(leg.Jitter[d]), idrs[d], arrive(leg.ID, t))
 		}
 	}
 	if f.Audio {
@@ -344,19 +378,19 @@ func (f Feed) Units() []Unit {
 				break
 			}
 			slot := t * drift
-			add(Audio, m, slot, slot+stepped(t, f.StepAudio), 0, true, arrive(Audio, t))
+			add(Audio, m, m, slot, slot+stepped(t, f.StepAudio), 0, 0, true, arrive(Audio, t))
 		}
 		if r := f.Restart; r != nil {
 			back := restartAt + float64(r.Delay)*frame
 			for i := range r.Tail {
 				t := restartAt + float64(i)*a
-				add(Audio, -1-i, t*drift, t*drift, 0, true, arrive(Audio, back))
+				add(Audio, -1-i, -1-i, t*drift, t*drift, 0, 0, true, arrive(Audio, back))
 			}
 			first := int(math.Ceil(float64(r.Delay) * frame / a))
 			for m := first; restartAt+float64(m)*a < float64(f.Frames)*frame; m++ {
 				since := float64(m) * a
 				slot := float64(r.Offset) + since*drift
-				add(Audio, m, slot, slot, 0, true, arrive(Audio, restartAt+since))
+				add(Audio, m, m, slot, slot, 0, 0, true, arrive(Audio, restartAt+since))
 			}
 		}
 	}
@@ -379,13 +413,39 @@ func (f Feed) Units() []Unit {
 		flagged := map[api.TrackID]bool{}
 		for i := range units {
 			u := &units[i]
-			t := float64(u.Frame) * f.LegFrameTicks(u.TrackID)
+			t := float64(u.decode) * f.LegFrameTicks(u.TrackID)
 			if !flagged[u.TrackID] && t >= after {
 				u.Discontinuity, flagged[u.TrackID] = true, true
 			}
 		}
 	}
 	return units
+}
+
+// Presentation is, for each frame of a leg in decode order, the frame it
+// presents, given which frames are IDRs: within each closed GOP an anchor
+// frame, then the reorder B-frames before it, I P B B P B B at two, and a tail
+// shorter than a group in presentation order.
+func Presentation(idrs []bool, reorder int) []int {
+	out := make([]int, len(idrs))
+	for d := range out {
+		out[d] = d
+	}
+	group := reorder + 1
+	for start := 0; reorder > 0 && start < len(idrs); {
+		end := start + 1
+		for end < len(idrs) && !idrs[end] {
+			end++
+		}
+		for g := start + 1; g+group <= end; g += group {
+			out[g] = g + reorder
+			for j := 1; j <= reorder; j++ {
+				out[g+j] = g + j - 1
+			}
+		}
+		start = end
+	}
+	return out
 }
 
 // String names the shape and every value a reader needs to rebuild it.
@@ -453,6 +513,9 @@ func (f Feed) String() string {
 	}
 	if f.Stall[1] > 0 {
 		parts = append(parts, fmt.Sprintf("segments %d..%d stalled", f.Stall[0], f.Stall[0]+f.Stall[1]-1))
+	}
+	if f.Reorder > 0 {
+		parts = append(parts, fmt.Sprintf("sent in decode order, %d B-frames", f.Reorder))
 	}
 	return strings.Join(parts, "; ")
 }

@@ -84,11 +84,11 @@ func TestIssue233APlainEncoderRestartIsAbsorbedAtEveryOutageLength(t *testing.T)
 				for _, name := range []string{
 					"fluxpackr_pts_implausible_total", "fluxpackr_units_unanchorable_total",
 				} {
-					key := fmt.Sprintf("%s{channel=\"ladder\",track=%q}", name, track)
-					if after[key] != before[key] {
+					was, now := trackSeries(before, name, "ladder", track), trackSeries(after, name, "ladder", track)
+					if now != was {
 						t.Errorf("a %s outage cost %s %.0f units on %s (was %.0f); an encoder "+
 							"restart both tracks make together is a re-anchor and costs none",
-							gap, track, after[key], name, before[key])
+							gap, track, now, name, was)
 					}
 				}
 			}
@@ -392,12 +392,12 @@ func producedKey(track string) string {
 	return fmt.Sprintf(`fluxpackr_segments_produced_total{channel="ladder",track=%q}`, track)
 }
 
-// seamLoss is how far one counter family moved on each track across the seam.
+// seamLoss is how far one counter family moved on each track across the seam,
+// summed over any label besides channel and track (trackSeries).
 func seamLoss(after, before map[string]float64, name string, tracks []string) map[string]float64 {
 	loss := map[string]float64{}
 	for _, track := range tracks {
-		key := fmt.Sprintf("%s{channel=\"ladder\",track=%q}", name, track)
-		loss[track] = after[key] - before[key]
+		loss[track] = trackSeries(after, name, "ladder", track) - trackSeries(before, name, "ladder", track)
 	}
 	return loss
 }

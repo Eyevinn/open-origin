@@ -3,9 +3,12 @@
 // Prometheus the trends ask.
 //
 // ladder is filler.cue.tmpl's shape on the hi and mid legs, and stays LIVE: the
-// console's player plays it. cut is the lo leg alone, which the lane cuts, so
-// the whole channel goes to filler and the timeline bar draws the span. The
-// harness feeds each leg video and audio; each channel declares what it reads.
+// console's player plays it. It publishes thumbnails, so the player's seek-bar
+// hover has a tile to draw (#1860); the loader refuses a thumbnails window under
+// 94 s at d = 2 s, so its window is 120 s, as thumbnails.cue.tmpl's. cut is the
+// lo leg alone, which the lane cuts, so the whole channel goes to filler and the
+// timeline bar draws the span. The harness feeds each leg video and audio; each
+// channel declares what it reads.
 //
 // Prometheus runs in Docker on @PROMETHEUS_PORT@ and scrapes this node's control
 // port through Docker Desktop's host.docker.internal, which reaches the Mac's
@@ -29,8 +32,9 @@ channels: {
 		}
 		segmentDuration: "2s"
 		chunkDuration:   "500ms"
-		window:          "60s"
+		window:          "120s"
 		startPolicy:     "strict"
+		thumbnails:      true
 	}
 	// cut's window is an expression, so the editor's drawer has a value to show
 	// it evaluates to (#1547), and the lane edits the hidden field it reads.

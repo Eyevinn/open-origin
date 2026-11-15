@@ -195,7 +195,7 @@ func TestPlayersDriveTheOperatorConsole(t *testing.T) {
 // protocol, which began at most two lengths and the table's 5 s refresh
 // before it is clicked, 37 s; it plays for under 15 s (a startup and
 // hack/player/console.mjs's plays), so 8·d leaves the pick inside the
-// ladder's 60 s window, where its documents are served, while they are read,
+// ladder's 120 s window, where its documents are served, while they are read,
 // and long enough to play on for those seconds from its start.
 const consoleProgrammeLength = 8 * matrixSegment
 
@@ -208,7 +208,7 @@ func newConsoleHarness(t *testing.T) *Harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	window := []byte(`window:          "60s"`)
+	window := []byte(`window:          "120s"`)
 	if n := bytes.Count(body, window); n != 1 {
 		t.Fatalf("the console template declares %s %d times, want once, the ladder's", window, n)
 	}

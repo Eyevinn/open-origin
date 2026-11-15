@@ -78,6 +78,10 @@ type cadence struct {
 
 	// gop is the locked cadence in the grid's timescale, or 0.
 	gop int64
+
+	// exact is set once one of this track's stamps is no multiple of the
+	// timestamp quantum: its clock is not cut to it (misplaced, #2028).
+	exact bool
 }
 
 // observeGOP measures one track's IDR cadence, once.
@@ -114,6 +118,9 @@ func (s *stage) observeGOP(unit api.MediaUnit) {
 	}
 	if unit.Discontinuity {
 		c.torn = true
+	}
+	if quantum := TicksIn(timestampQuantisation, s.options.SourceTimescale); quantum > 1 && unit.PTS%quantum != 0 {
+		c.exact = true
 	}
 	// A gap in this track's own arrivals is media that never came, whatever the
 	// transport said about it — see cadence.lastArrival.
@@ -349,11 +356,38 @@ func (s *stage) misplaced(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	// stamped step read one 1,890 ticks off as on it at 23.976 on a rounded
 	// millisecond clock (3,780 / 2), so every later position was lost (#1700).
 	// A lost head IDR's gap keeps the median step it was measured with.
-	onLattice := func(pts, gop int64) bool {
+	//
+	// On a clock cut to the quantum an IDR up to a quantum past half a frame
+	// may have been within it before the cut, and its decode step from the
+	// frame before says whose offset it is. Within half a frame of one frame,
+	// re-anchored on it the run's later IDRs sit within half a frame of it,
+	// as #1700's did; past it, the offset is the IDR's own jitter, which the
+	// uncut stamp read as on the lattice, and re-anchored on it every later IDR
+	// sat past half a frame off the new anchor, and one more position was lost
+	// (#2028).
+	//
+	// Only where half a frame is no whole number of quanta can the cut carry
+	// an offset across it (at 25 or 50 fps on 90 kHz it cannot, and an exact
+	// clock there reads as cut), and only where the run sat off the lattice
+	// before the IDR's own step, so a step that starts at the IDR is judged as
+	// before (review of #2041).
+	quantum := TicksIn(timestampQuantisation, s.options.SourceTimescale)
+	within := func(off int64) bool {
+		return s.grid.WithinHalfFrame(Rescale(off, s.options.SourceTimescale, s.options.Timescale), s.options.Timescale)
+	}
+	offset := func(pts, gop int64) int64 {
 		r := pts % gop
-		off := min(magnitude(r), gop-magnitude(r))
+		return min(magnitude(r), gop-magnitude(r))
+	}
+	ticks := Rescale(fd, s.options.Timescale, s.options.SourceTimescale)
+	prior, placed := s.lastPlaced[unit.TrackID]
+	own := unit.DTS - prior - ticks
+	alone := placed && quantum > 1 && err == nil && ticks%(2*quantum) != 0 && !cadence.exact &&
+		!within(magnitude(own)) && !within(offset(unit.PTS-anchor.PTS-own, gop))
+	onLattice := func(pts, gop int64) bool {
+		off := offset(pts, gop)
 		if gap == 0 {
-			return s.grid.WithinHalfFrame(Rescale(off, s.options.SourceTimescale, s.options.Timescale), s.options.Timescale)
+			return within(off) || alone && within(off-quantum)
 		}
 		return 2*off <= frame
 	}

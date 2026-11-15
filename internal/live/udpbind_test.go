@@ -8,7 +8,9 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -34,10 +36,20 @@ const udpPortLetGoWithin = 5 * time.Second
 // bindUDPPort binds 127.0.0.1:port, retrying every 5 ms while the error is
 // address-in-use, until udpPortLetGoWithin. It returns the socket, or the error
 // with lsof's holders when the port never came free.
-func bindUDPPort(port int) (*net.UDPConn, error) {
+func bindUDPPort(port int) (*net.UDPConn, error) { return bindUDPPortWithin(port, udpPortLetGoWithin) }
+
+// bindUDPPortWithin is bindUDPPort over a window of the caller's choosing. A lost
+// bind's error counts its attempts and names the longest gap between two, which
+// tell a machine stall (few attempts, one gap of seconds) from a long linger
+// (about window/5ms attempts, gaps near 5 ms), #1877.
+func bindUDPPortWithin(port int, window time.Duration) (*net.UDPConn, error) {
 	address := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: port}
-	deadline := time.Now().Add(udpPortLetGoWithin)
+	deadline := time.Now().Add(window)
+	attempts, longest, last := 0, time.Duration(0), time.Now()
 	for {
+		now := time.Now()
+		longest, last = max(longest, now.Sub(last)), now
+		attempts++
 		socket, err := net.ListenUDP("udp4", address)
 		if err == nil {
 			return socket, nil
@@ -46,22 +58,46 @@ func bindUDPPort(port int) (*net.UDPConn, error) {
 			return nil, fmt.Errorf("the bind failed other than on address-in-use, so it was not retried: %w", err)
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("%w, still after %s; held by:\n%s", err, udpPortLetGoWithin, udpPortHolders(port))
+			return nil, fmt.Errorf("%w, still after %s over %d attempts, the longest gap between two %s; held by:\n%s",
+				err, window, attempts, longest.Round(time.Millisecond), udpPortHolders(port, 2*time.Second))
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
 }
 
-// udpPortHolders is lsof's list of the processes holding a UDP port, bounded so
-// that a hung lsof cannot hold up teardown.
-func udpPortHolders(port int) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+// udpPortHolders is lsof's list of the processes holding a UDP port, bounded by
+// within so that a hung lsof cannot hold up teardown.
+func udpPortHolders(port int, within time.Duration) string {
+	ctx, cancel := context.WithTimeout(context.Background(), within)
 	defer cancel()
 	holders, err := exec.CommandContext(ctx, "lsof", "-nP", fmt.Sprintf("-iUDP:%d", port)).Output()
 	if len(holders) == 0 {
-		return fmt.Sprintf("lsof listed no holder (lsof: %v)", err)
+		return fmt.Sprintf("lsof listed no holder within %s (lsof: %v)", within, err)
 	}
 	return string(holders)
+}
+
+// afterTheDeadline is what a lost bind says about its port over one more window:
+// how long until a bind of it won, or that none did, and whom lsof lists holding
+// it meanwhile. #1795's lost binds came with lsof killed at 2s each time, so
+// whether the kernel's linger outlived udpPortLetGoWithin or another socket had
+// taken the number was never told. A linger ends in a win with nobody listed;
+// another socket is listed and no bind wins (this test's own are listed under
+// its pid, or as its senders). lsof runs beside the binds with the same window,
+// so it adds nothing to what the red costs.
+func afterTheDeadline(port int, window time.Duration) string {
+	holders := make(chan string, 1)
+	go func() { holders <- udpPortHolders(port, window) }()
+	address := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: port}
+	won := fmt.Sprintf("no bind won within a further %s", window)
+	for start := time.Now(); time.Since(start) < window; time.Sleep(5 * time.Millisecond) {
+		if socket, err := net.ListenUDP("udp4", address); err == nil {
+			won = fmt.Sprintf("a bind won %s later", time.Since(start).Round(time.Millisecond))
+			_ = socket.Close()
+			break
+		}
+	}
+	return fmt.Sprintf("%s; this test is pid %d; meanwhile held by:\n%s", won, os.Getpid(), <-holders)
 }
 
 // udpSenderEnv makes the test binary a sender: it sends a datagram every 200 µs
@@ -146,12 +182,35 @@ func closeUnderAFeedAndBindAgain() error {
 	<-read
 	again, err := bindUDPPort(port)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w\n%s", err, afterTheDeadline(port, udpPortLetGoWithin))
 	}
 	return again.Close()
 }
 
-// sendUntilStdinEnds is the sender's side of the test above.
+// TestALostBindSaysWhetherItsPortCameFree is the red the test above gives when
+// a bind loses: it tells a port that came free after the bound (a bind wins
+// later) from one somebody kept (none does), #1795.
+func TestALostBindSaysWhetherItsPortCameFree(t *testing.T) {
+	holder, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Close() }()
+	port := holder.LocalAddr().(*net.UDPAddr).Port
+	if got := afterTheDeadline(port, 200*time.Millisecond); !strings.HasPrefix(got, "no bind won") {
+		t.Errorf("a port held throughout was reported as %q", got)
+	}
+	_, err = bindUDPPortWithin(port, 100*time.Millisecond)
+	if err == nil || !regexp.MustCompile(`still after 100ms over \d+ attempts, the longest gap between two [0-9.]+m?s; held by`).MatchString(err.Error()) {
+		t.Errorf("a lost bind's error does not count its attempts and name its longest gap: %v", err)
+	}
+	time.AfterFunc(50*time.Millisecond, func() { _ = holder.Close() })
+	if got := afterTheDeadline(port, udpPortLetGoWithin); !strings.HasPrefix(got, "a bind won") {
+		t.Errorf("a port let go of 50ms in was reported as %q", got)
+	}
+}
+
+// sendUntilStdinEnds is the sender's side of TestAPortClosedUnderAFeedBindsAgain.
 func sendUntilStdinEnds(port string) {
 	go func() {
 		_, _ = io.Copy(io.Discard, os.Stdin)

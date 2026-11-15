@@ -55,10 +55,23 @@ func (f Feed) Outside() string {
 			}
 		}
 	}
-	if f.Audio && max(f.AudioLead, -f.AudioLead) > f.Policy().DriftTolerance {
+	if lead := f.audioLead(); f.Audio && max(lead, -lead) > f.Policy().DriftTolerance {
 		return "audio arriving more than half a segment ahead of or behind its video (#1109, accepted on #1263; user 2026-10-28, #1465)"
 	}
 	return ""
+}
+
+// audioLead is audio's lead on its video at media 0 as the feed sends it:
+// AudioLead and each track's Lag, read as the sibling predicate reads them
+// (#1770, user 2026-11-11), less its snap: the snap is common to both tracks,
+// so it cancels in audio against its video. Under Reorder the video presents
+// its Reorder frames past its arrival, so the audio leads by that much less.
+func (f Feed) audioLead() time.Duration {
+	lead := f.AudioLead - time.Duration(int64(f.Reorder)*int64(time.Second)*f.Rate.Den/f.Rate.Num)
+	if f.Lag != nil {
+		lead += f.Lag(f.Reference(), 0) - f.Lag(Audio, 0)
+	}
+	return lead
 }
 
 // OutOfBand is whether a rendition's keyframe leaves the band, as the user
@@ -131,8 +144,8 @@ var Clauses = []Clause{
 	{ID: "TIME-4", Laws: []string{"5", "C2"}, Shapes: []string{"#1102", "#1470", "#1898"}},
 	{ID: "TIME-5", Laws: []string{"1a", "1b"}, Shapes: []string{"camera", "#1106"}},
 	{ID: "TIME-6", None: "a new Configuration is the channel's, not the stage's; no shape announces one"},
-	{ID: "TIME-8", Laws: []string{"1a", "1b", "2", "4", "6", "A2", "A5", "B3", "E2"},
-		Shapes: []string{"#1103", "#1121", "#1384", "sub-half-frame step", "IDR 200 alone", "#1472", "#1700", "#1793"}},
+	{ID: "TIME-8", Laws: []string{"1a", "1b", "2", "4", "6", "A2", "A5", "B3", "D1", "E2"},
+		Shapes: []string{"#1103", "#1121", "#1384", "sub-half-frame step", "IDR 200 alone", "#1472", "#1700", "#1793", "a feed joining mid-GOP"}},
 	{ID: "TIME-9", Laws: []string{"A1"}, Shapes: []string{"#1258"}},
 	{ID: "TIME-10", None: "the host's clock is every shape's Epoch; no shape varies it"},
 	{ID: "C1", Laws: []string{"1a", "1b"}, Shapes: []string{"#1103", "IDR 200 alone", "keyframes 2000 ticks late", "#1793"}},
@@ -148,7 +161,7 @@ var Clauses = []Clause{
 	{ID: "C10", Laws: []string{"A1"}, Shapes: []string{"#1258"}},
 	{ID: "C11", Laws: []string{"5", "C2"}, Shapes: []string{"#1470", "#1898", "#1121"}},
 	{ID: "C12", Laws: []string{"2", "7"}},
-	{ID: "C13", None: "no shape reorders video (#1625)"},
+	{ID: "C13", Laws: []string{"1a", "2", "4", "5", "6", "monotonic"}}, // Fuzz's reorder (#1625), on no arrival step (#2019)
 	{ID: "C14", None: "no shape sends a unit 60 s off its arrival"},
 	{ID: "C15", Laws: []string{"1a"}},
 	{ID: "C16", Laws: []string{"A3", "A4"}, Shapes: []string{"#1100", "#1106"}},
@@ -169,4 +182,12 @@ func abs(v float64) float64 {
 		return -v
 	}
 	return v
+}
+
+// larger is whichever of a and b is the further from zero.
+func larger(a, b float64) float64 {
+	if abs(b) > abs(a) {
+		return b
+	}
+	return a
 }

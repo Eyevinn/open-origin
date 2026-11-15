@@ -787,13 +787,21 @@ func TestAJoinThatBringsNoAudioIsFilledFromItsHandover(t *testing.T) {
 // arriving on — a cold start's own — has the position the clock is in filled on
 // the first pass after it opens, as every pass does (fill.go).
 //
-// The process starts a second and a half into a position, which is what leaves
-// the cold start's Configuration opening with a tick still to come inside its
-// handover position; from a boundary, that tick falls past it.
+// The Configuration opens on the first poll a loss timeout (two positions) after
+// the sink reads its start, so it opens as far into its handover position as the
+// start was into its own. Half a second in leaves the next poll, a pollStep
+// later, still inside it; a second and a half in puts it past.
+//
+// The sink reads that start off the clock when its loop first asks for a
+// ticker, so the clock waits for that before it moves (#1775): a step taken
+// first is a start one pollStep later than the one this test names.
 func TestAHandoverNothingIsArrivingOnIsFilledOnTheFirstTick(t *testing.T) {
 	t.Parallel()
-	run := startDeclaredAtOn(t, sinkEpoch.Add(1500*time.Millisecond), store.NewMemory(store.Options{}),
+	run := startDeclaredAtOn(t, sinkEpoch.Add(500*time.Millisecond), store.NewMemory(store.Options{}),
 		newEvents(t), func(*SinkOptions) {})
+	if !awaitPoll(t, run.clock, run.drained) {
+		t.Fatal("the sink asked for no ticker before the test's deadline")
+	}
 	for range 20 {
 		if len(configurations(t, run)) > 0 {
 			break

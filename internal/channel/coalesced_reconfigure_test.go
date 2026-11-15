@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -47,6 +48,12 @@ func legIndex(track api.TrackID) int64 {
 	return 0
 }
 
+// ladderOption varies ladderReconfigureUnits for one call.
+type ladderOption int
+
+// restartEveryLeg: see ladderReconfigureUnits.
+const restartEveryLeg ladderOption = iota + 1
+
 // ladderReconfigureUnits builds a stream on ladderTracks' four declared tracks —
 // three video legs and one audio track — running video frames per leg
 // (reconfGOP-aligned) and a matching span of audio frames.
@@ -60,17 +67,20 @@ func legIndex(track api.TrackID) int64 {
 // interruption-wrapped" — because that is what let the live channel's evidence
 // buffer (internal/timing's per-track suspicion) treat it as the discontinuity
 // it is, corroborate it, and re-anchor, exactly as a real ffmpeg restart does.
-// A leg not named for a given frame keeps counting from wherever its own last
-// restart left it, which is what lets the "one leg changes alone" fixture and
-// the "two legs restart together, a third never does" fixture share this one
-// builder.
+// Without restartEveryLeg, a leg not named for a given frame keeps counting
+// from wherever its own last restart left it: independent legs, one of which
+// restarts alone.
 //
 // Each named leg's restart arrives on its own unit, staggered by one source
 // tick per leg (legIndex), so that legs named together for the same frame are
 // still never seen by the sink in the same call — the one thing a
 // synchronized ffmpeg -map fan-out and a live restart both do to three
 // independent legs.
-func ladderReconfigureUnits(video int, changeAt map[int][]api.TrackID) []fixtureUnit {
+//
+// restartEveryLeg makes every video leg restart its PTS at each changeAt frame,
+// as one mux does, while only the legs named for the frame restate their
+// parameter sets.
+func ladderReconfigureUnits(video int, changeAt map[int][]api.TrackID, opts ...ladderOption) []fixtureUnit {
 	var units []fixtureUnit
 
 	// changeFrames is changeAt's keys, sorted, so successive changes alternate
@@ -92,7 +102,7 @@ func ladderReconfigureUnits(video int, changeAt map[int][]api.TrackID) []fixture
 	}
 
 	for _, leg := range coalesceVideoLegs {
-		restarts := restartFramesFor(leg, changeAt)
+		restarts := restartFramesFor(leg, changeAt, slices.Contains(opts, restartEveryLeg))
 		for frame := 0; frame < video; frame++ {
 			since := lastRestartAtOrBefore(frame, restarts)
 			pts := int64(frame-since) * reconfVideoStep
@@ -148,14 +158,14 @@ func ladderReconfigureUnits(video int, changeAt map[int][]api.TrackID) []fixture
 	return units
 }
 
-// restartFramesFor is the sorted subset of changeAt's keys that name leg,
-// which is when that leg's own PTS returns to zero. A leg absent from every
-// entry never restarts and counts continuously for the whole fixture — the
-// shape a leg that "genuinely changes alone" needs its siblings to have.
-func restartFramesFor(leg api.TrackID, changeAt map[int][]api.TrackID) []int {
+// restartFramesFor is the sorted subset of changeAt's keys that name leg (every
+// key that names any leg, when every), which is when that leg's own PTS returns
+// to zero. Otherwise a leg absent from every entry never restarts and counts
+// continuously for the whole fixture, as an independent leg does.
+func restartFramesFor(leg api.TrackID, changeAt map[int][]api.TrackID, every bool) []int {
 	var restarts []int
 	for frame, legs := range changeAt {
-		if contains(legs, leg) {
+		if contains(legs, leg) || (every && len(legs) > 0) {
 			restarts = append(restarts, frame)
 		}
 	}
@@ -279,10 +289,11 @@ func TestALadderWideResolutionChangeMintsExactlyOneConfiguration(t *testing.T) {
 // pendingReconfigure.opened), so the reconfiguration still lands — merging
 // v1080's new epoch with v720 and v540's carried-forward, unchanged ones —
 // rather than wedging the channel behind two legs that were never going to
-// speak.
+// speak. As in the all-leg case every leg's PTS restarts, as one mux restarts
+// them; the only difference is that just v1080 restates its parameter sets.
 func TestASingleLadderLegChangingAloneStillReconfigures(t *testing.T) {
 	t.Parallel()
-	units := ladderReconfigureUnits(200, map[int][]api.TrackID{2 * reconfGOP: {"v1080"}})
+	units := ladderReconfigureUnits(200, map[int][]api.TrackID{2 * reconfGOP: {"v1080"}}, restartEveryLeg)
 	run := runLadder(t, units, ladderTracks())
 
 	if got := run.ConfigID(); got != 2 {
@@ -306,9 +317,18 @@ func TestASingleLadderLegChangingAloneStillReconfigures(t *testing.T) {
 		}
 	}
 
-	for _, leg := range coalesceVideoLegs {
-		if len(storedSegmentsUnderConfig(t, run.segments, 2, leg)) == 0 {
-			t.Errorf("Configuration 2 completed no %s segments after the reconfiguration", leg)
+	// v1080 ends where the input ends, so its Configuration-2 segments are the
+	// input's own span. Every leg restarted, so v720 and v540 must hold exactly
+	// those positions: no segment past the span, as when their units were released
+	// only at end-of-input flush onto the reference's new map. This checks where
+	// the segments sit, not when they were produced.
+	want := storedSegmentsUnderConfig(t, run.segments, 2, "v1080")
+	if len(want) == 0 {
+		t.Fatal("Configuration 2 completed no v1080 segments after the reconfiguration")
+	}
+	for _, leg := range []api.TrackID{"v720", "v540"} {
+		if got := storedSegmentsUnderConfig(t, run.segments, 2, leg); !slices.Equal(got, want) {
+			t.Errorf("Configuration 2's %s segments are %v, want v1080's %v (the input's span)", leg, got, want)
 		}
 	}
 }

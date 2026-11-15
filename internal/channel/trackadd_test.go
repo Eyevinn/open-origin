@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"cmp"
 	"slices"
 	"testing"
 	"time"
@@ -23,14 +24,22 @@ import (
 // Configuration to go to, so it is dropped and counted on the sink edge.
 //
 // The capture's GOP is d, so the next random-access point opens the next
-// position. The audio arrives 1.75 s into its position, which is where the live
-// lane's unit sat (#1878's 1.76 s). A GOP of half a position, which PKG-6
+// position. The audio arrives 1.75 s into its position, as the live lane's unit
+// did (#1878's 1.76 s), but with the video still in the audio's own position,
+// which the live lane's was not (the last row). A GOP of half a position, which PKG-6
 // allows, puts a random-access point in the middle of each position; the audio
 // arriving 0.29 s into its position, before that point, must still wait for the
 // one that opens the next position, or the boundary cuts the position in half.
 // Arriving just before that point, so that it is the video's first unit after
 // the audio, it must still be known to sit inside the position the video was
 // already in.
+//
+// The last row is the live lane's shape (#2044; its 105 dropped a-main units are
+// 2.24 s): the audio trails the video, so by the time the audio unit that
+// triggers the add arrives, the video's random-access point for the audio's next
+// position is already placed. That point is not ahead of the trigger, so the
+// boundary cannot take it: the add waits for the one after, two positions past
+// the audio's own, and the audio of the position between is dropped as well.
 func TestATrackAddedByAnAudioUnitOpensAtTheVideosNextRandomAccessPoint(t *testing.T) {
 	t.Parallel()
 	same := func(u []fixtureUnit) []fixtureUnit { return u }
@@ -40,15 +49,23 @@ func TestATrackAddedByAnAudioUnitOpensAtTheVideosNextRandomAccessPoint(t *testin
 		units  func([]fixtureUnit) []fixtureUnit
 		gop    func([]fixtureUnit) []fixtureUnit
 		at     time.Duration
+		// opens is how many positions after the audio unit's own the adopting
+		// Configuration opens in, and trail how far the audio is delivered behind
+		// the video it was captured with; at is when the audio unit arrives, so
+		// it is captured at at-trail.
+		opens int64
+		trail time.Duration
 	}{
-		{"one video track", declaredFixtureTracks(), same, same, 7760 * time.Millisecond},
-		{"a ladder", ladderTracks(), ladderFixture, same, 7760 * time.Millisecond},
-		{"a GOP of half a position", declaredFixtureTracks(), same, halfGOP, 6300 * time.Millisecond},
+		{"one video track", declaredFixtureTracks(), same, same, 7760 * time.Millisecond, 1, 0},
+		{"a ladder", ladderTracks(), ladderFixture, same, 7760 * time.Millisecond, 1, 0},
+		{"a GOP of half a position", declaredFixtureTracks(), same, halfGOP, 6300 * time.Millisecond, 1, 0},
 		{"a GOP of half a position, the audio just before its mid-position random-access point",
-			declaredFixtureTracks(), same, halfGOP, 6990 * time.Millisecond},
+			declaredFixtureTracks(), same, halfGOP, 6990 * time.Millisecond, 1, 0},
+		{"the audio trailing the video past its next random-access point",
+			declaredFixtureTracks(), same, same, 8080 * time.Millisecond, 2, 320 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fed := tc.units(repeated(readFixture(t), 3))
+			fed := audioTrailing(tc.units(repeated(readFixture(t), 3)), tc.trail)
 			// Counted on the capture, whose every random-access point opens a position.
 			_, beforeRAP := audioArrivesAt(t, fed, tc.at)
 			units, _ := audioArrivesAt(t, tc.gop(fed), tc.at)
@@ -59,6 +76,7 @@ func TestATrackAddedByAnAudioUnitOpensAtTheVideosNextRandomAccessPoint(t *testin
 				t.Fatalf("the log opened Configurations carrying %v, want two, the second carrying a-main", trackSets(opened))
 			}
 			before, after := opened[0].ConfigID, opened[1].ConfigID
+			triggerPosition := segmentAt(t, mustGrid(t), sinkEpoch) + int64((tc.at-tc.trail)/sinkSegment)
 
 			audio := storedSegmentsUnderConfig(t, run.segments, after, "a-main")
 			if len(audio) == 0 {
@@ -77,6 +95,10 @@ func TestATrackAddedByAnAudioUnitOpensAtTheVideosNextRandomAccessPoint(t *testin
 					t.Errorf("%s opens the adopting Configuration at position %d and a-main at %d: the "+
 						"boundary is at the audio unit, not at the video's random-access point",
 						track.id, adopted[0], audio[0])
+				}
+				if want := triggerPosition + tc.opens; adopted[0] != want {
+					t.Errorf("%s opens the adopting Configuration at position %d, want %d: %d after the "+
+						"audio unit's own, %d", track.id, adopted[0], want, tc.opens, triggerPosition)
 				}
 				last := old[len(old)-1]
 				if last != adopted[0]-1 {
@@ -158,7 +180,8 @@ func runTrackAdd(t *testing.T, tracks []trackSpec, units []fixtureUnit) *starved
 // audioArrivesAt drops a-main until at and makes its first unit from there
 // restate the capture's ASC, which is how an audio input that comes up late is
 // first described. It also returns how many a-main units are fed from that one
-// up to the first video random-access point after it.
+// up to the first video random-access point after it, and the units of audio that
+// trail that point and still precede it in presentation time.
 func audioArrivesAt(t *testing.T, units []fixtureUnit, at time.Duration) ([]fixtureUnit, int) {
 	t.Helper()
 
@@ -175,6 +198,7 @@ func audioArrivesAt(t *testing.T, units []fixtureUnit, at time.Duration) ([]fixt
 
 	out := make([]fixtureUnit, 0, len(units))
 	triggered, reachedRAP, beforeRAP := false, false, 0
+	var rapPTS int64
 	for _, unit := range units {
 		if unit.track == "a-main" {
 			if unit.arrivalOffset < at {
@@ -188,8 +212,11 @@ func audioArrivesAt(t *testing.T, units []fixtureUnit, at time.Duration) ([]fixt
 			if unit.track == "a-main" {
 				beforeRAP++
 			} else if unit.randomAccess {
-				reachedRAP = true
+				reachedRAP, rapPTS = true, unit.pts
 			}
+		} else if reachedRAP && unit.track == "a-main" && unit.pts < rapPTS {
+			// Audio that trails the video is delivered after the point it precedes.
+			beforeRAP++
 		}
 		out = append(out, unit)
 	}
@@ -197,6 +224,20 @@ func audioArrivesAt(t *testing.T, units []fixtureUnit, at time.Duration) ([]fixt
 		t.Fatalf("no video random-access point after %v", at)
 	}
 	return out, beforeRAP
+}
+
+// audioTrailing delivers every a-main unit lag after the arrival it was captured
+// at, so the audio trails the video it was captured with, as ffmpeg's TS
+// interleave delivers it (by about 0.32 s on the live lane).
+func audioTrailing(units []fixtureUnit, lag time.Duration) []fixtureUnit {
+	out := slices.Clone(units)
+	for i := range out {
+		if out[i].track == "a-main" {
+			out[i].arrivalOffset += lag
+		}
+	}
+	slices.SortStableFunc(out, func(a, b fixtureUnit) int { return cmp.Compare(a.arrivalOffset, b.arrivalOffset) })
+	return out
 }
 
 // halfGOP marks a random-access point halfway between each two of every video

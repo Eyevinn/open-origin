@@ -301,6 +301,12 @@ func Named() []Feed {
 		StepAt: 42, Step: -4504, StepAudio: true, Phase: 741 * time.Millisecond, Clock: 90, Round: true,
 	})
 	feeds = append(feeds, specReds()...)
+
+	// #1766: the feed joining mid-GOP, half a GOP before its first IDR, so
+	// the stage discards the leading non-IDR video on StageEdge (D1).
+	join := base("a feed joining mid-GOP, half a GOP before its first IDR", 500, 50)
+	join.Hole = [2]int{0, join.GOP / 2}
+	feeds = append(feeds, join)
 	return feeds
 }
 

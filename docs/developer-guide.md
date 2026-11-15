@@ -123,13 +123,17 @@ is hermetic but for one target and one first run: build, `go test ./...`, `go ve
 `golangci-lint`, the two `pkg/api` gates, `internal/slate`'s silence-frame check (`silence-check`),
 the convention greps (`conventions`, which include a row in `docs/architecture.md`'s build-unit
 table for every package under `internal/`), the Python PR-body, verdict-parser, tsfeed and
-field-trial rig tests, the operator console's JS tests under Node 18 or later (`console-check`), the viewer's proxy, rig and page tests (`viewer-check`), and the alert-rule evaluation (`alerts-test`: promtool, built once per user
-from the Prometheus module the Makefile pins, which that first build downloads). The exception is
-`doc-refs`, which fetches both remotes' refs to prove that every commit, branch and tag a Markdown
-file cites is still served by one; from a `git archive` copy and under GitHub Actions it says it
-skipped. Its targets are independent, so `make -j8 check` runs them side by side: on a Mac it
-took 90 s where one after another took 175-204 s, with the same verdicts; under `-j` the output of
-the targets interleaves. Everything else is an explicit lane. The decision table:
+field-trial rig tests, the operator console's JS tests under Node 18 or later (`console-check`),
+the viewer's proxy, rig and page tests and the player driver's verdict tests (`viewer-check`; no
+lane plays the viewer page in a browser, so its stubbed page tests are that logic's only coverage),
+and the alert-rule evaluation (`alerts-test`: promtool, built once per user from the Prometheus
+module the Makefile pins, which that first build downloads). The exception is `doc-refs`, which
+fetches both remotes' refs to prove that every commit, branch and tag a Markdown file cites is still
+served by one; from a `git archive` copy and under GitHub Actions it says it skipped. Its unittests
+run first and everywhere, among them the table that holds the TIME-4 and TIME-10 prose
+(`hack/docrefs/test_prose.py`). The `check` targets are independent, so `make -j8 check` runs them
+side by side: on a Mac it took 90 s where one after another took 175-204 s, with the same verdicts;
+under `-j` the output of the targets interleaves. Everything else is an explicit lane. The decision table:
 
 | You touched… | Run before pushing | What catches you if you don't |
 |---|---|---|
@@ -292,7 +296,8 @@ Each rule says whether a machine or a reviewer enforces it.
 - **Is the channel alive?** `/api/streams`, then `fluxpackr_segment_freshness_seconds` and
   `fluxpackr_channel_state`.
 - **Encoder side:** `fluxpackr_reanchors_total`, `fluxpackr_pts_implausible_total`,
-  `fluxpackr_track_missing`. **Node side:** `fluxpackr_units_unanchorable_total`.
+  `fluxpackr_track_missing`. **Node side:** `fluxpackr_units_unanchorable_total{reason="off-map"}`
+  (`reason="gop-off-grid"` is the encoder's keyframe interval).
 - **A live test failed:** its evidence is under `/tmp/fluxpackr-live/<TestName>-<timestamp>/`, written
   before cleanup.
 - **Reproducing a known finding:** the `*-diagnose` targets succeed on the expected verdict.

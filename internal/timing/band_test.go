@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport/timingshapes"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -53,15 +54,23 @@ func linesNaming(logged, msg string, track api.TrackID) []string {
 // rendition would be off the ladder for the rest of the run.
 //
 // The reference (v1080) and v540 lose nothing, and the channel does not
-// re-anchor: v720 is not the reference.
+// re-anchor: v720 is not the reference. The ladder sent in decode order with
+// two B-frames has the same verdict (#1625).
 func TestALegThatLeavesTheBandIsRefusedUntilItsKeyframesOpenTheirPositions(t *testing.T) {
 	t.Parallel()
 	const (
 		out, back = 2 * ladderGOP, 6 * ladderGOP // v720's frames stamped late
 		returned  = back + ladderGOP             // its first keyframe that opens its position again
 	)
-	for _, off := range []int64{60 * MPEG2TSTimescale / 1000, 100 * MPEG2TSTimescale / 1000} {
-		t.Run(fmt.Sprintf("%d ms late", off*1000/MPEG2TSTimescale), func(t *testing.T) {
+	for _, c := range []struct {
+		off     int64
+		reorder int
+	}{{60 * MPEG2TSTimescale / 1000, 0}, {100 * MPEG2TSTimescale / 1000, 0}, {60 * MPEG2TSTimescale / 1000, 2}} {
+		off, name := c.off, fmt.Sprintf("%d ms late", c.off*1000/MPEG2TSTimescale)
+		if c.reorder > 0 {
+			name += fmt.Sprintf(", %d B-frames", c.reorder)
+		}
+		t.Run(name, func(t *testing.T) {
 			var logged bytes.Buffer
 			report := &recordingReporter{}
 			options := ladderTracks()
@@ -74,7 +83,7 @@ func TestALegThatLeavesTheBandIsRefusedUntilItsKeyframesOpenTheirPositions(t *te
 				return 0
 			}
 			legs := []authorityLeg{{id: legLo}, {id: legMid, jitter: late}, {id: legHi}}
-			placed := runStage(t, authorityLadder(legs, 0, false, []api.TrackID{legHi, legMid, legLo}), options)
+			placed := runStage(t, decodeOrder(authorityLadder(legs, 0, false, []api.TrackID{legHi, legMid, legLo}), c.reorder), options)
 
 			warned, informed := linesNaming(logged.String(), leftBand, legMid), linesNaming(logged.String(), backInBand, legMid)
 			if len(warned) != 1 || len(informed) != 1 {
@@ -98,7 +107,7 @@ func TestALegThatLeavesTheBandIsRefusedUntilItsKeyframesOpenTheirPositions(t *te
 			}
 			again := 0
 			for _, gu := range placed {
-				if gu.Unit.TrackID == legMid && gu.Unit.PTS >= returned*videoStep {
+				if gu.Unit.TrackID == legMid && gu.Unit.DTS >= returned*videoStep {
 					again++
 				}
 			}
@@ -121,6 +130,30 @@ func TestALegThatLeavesTheBandIsRefusedUntilItsKeyframesOpenTheirPositions(t *te
 			}
 		})
 	}
+}
+
+// decodeOrder is units with each video track sent in decode order with reorder
+// B-frames, as timingshapes.Feed.Reorder sends a ladder (#1625): each unit
+// keeps its DTS and arrival, and presents the frame timingshapes.Presentation
+// gives its slot, reorder 25 fps frames later on every leg alike.
+func decodeOrder(units []api.MediaUnit, reorder int) []api.MediaUnit {
+	out, sent := slices.Clone(units), map[api.TrackID][]int{}
+	for i, u := range out {
+		if u.TrackID != legAud {
+			sent[u.TrackID] = append(sent[u.TrackID], i)
+		}
+	}
+	for _, slots := range sent {
+		idrs := make([]bool, len(slots))
+		for d, i := range slots {
+			idrs[d] = out[i].RandomAccess
+		}
+		frame := out[slots[1]].DTS - out[slots[0]].DTS
+		for d, n := range timingshapes.Presentation(idrs, reorder) {
+			out[slots[d]].PTS = out[slots[d]].DTS + int64(n-d)*frame + int64(reorder)*videoStep
+		}
+	}
+	return out
 }
 
 // placedOffSync counts the units of track placed in positions whose first
@@ -299,10 +332,13 @@ func TestASiblingTheReferenceLeavesAFrameEarlyIsRefusedInEveryOrder(t *testing.T
 // refused on A26 through place. Its next keyframe that opens its position,
 // 0 ms off, comes back through place too, and only there can v540 come back:
 // one INFO, and its media placed again from that keyframe. Refused there, v540
-// stayed refused to the input's end. The feed is the W probe's row (PR #1105)
-// at seed 29, which before #1467's fix reached this undeclared: the last
-// step's rate locked was 500/11. Undeclared now, or declared 30000/1001, it
-// locks 30000/1001 and v540 never leaves the band.
+// stayed refused to the input's end. That keyframe is the first v540 unit to
+// carry the cadence locked, 2.003 s, which GOPDividesSegment refuses: the sink
+// stops the channel there on PKG-6, so the row ends at the return and asserts
+// the refusal the keyframe carries (#1462 N1). The feed is the W probe's row
+// (PR #1105) at seed 29, which before #1467's fix reached this undeclared: the
+// last step's rate locked was 500/11. Undeclared now, or declared 30000/1001,
+// it locks 30000/1001 and v540 never leaves the band.
 func TestALegBandDoesNotJudgeComesBackOnAKeyframeThatOpensItsPosition(t *testing.T) {
 	t.Parallel()
 	const (
@@ -368,15 +404,17 @@ func TestALegBandDoesNotJudgeComesBackOnAKeyframeThatOpensItsPosition(t *testing
 		}
 		last = max(last, refused.seg)
 	}
-	again := 0
-	for _, gu := range placed {
-		if gu.Unit.TrackID == legLo && gu.Segment > last {
-			again++
-		}
+	if len(report.unanchorable) == 0 {
+		t.Fatalf("v540 had no unit refused, want its media refused on A26 before it came back")
 	}
-	if len(report.unanchorable) == 0 || again < frames/2 {
-		t.Errorf("v540 had %d units refused and placed %d of its %d after the last of them, want it refused and "+
-			"then placed for most of the input", len(report.unanchorable), again, frames)
+	back := slices.IndexFunc(placed, func(gu GridUnit) bool { return gu.Unit.TrackID == legLo && gu.Segment > last })
+	if back < 0 {
+		t.Fatalf("v540 placed nothing after its last refused position %d, want it back on a keyframe", last)
+	}
+	// The channel stops here: past this unit there is no run to assert.
+	if gu := placed[back]; !gu.Unit.RandomAccess || gu.GOP == 0 || GOPDividesSegment(gu.Grid, gu.GOP) == nil {
+		t.Errorf("v540 came back on a unit with sync %v and GOP %d ticks, want a keyframe carrying a cadence "+
+			"GOPDividesSegment refuses, which the sink's checkGOP stops the channel on", gu.Unit.RandomAccess, gu.GOP)
 	}
 }
 

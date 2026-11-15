@@ -317,6 +317,13 @@ type Reporter interface {
 	// two are apart (#233).
 	UnitsUnanchorable(track api.TrackID, seg int64)
 
+	// GOPOffGrid reports that the channel refused a track because its measured
+	// keyframe cadence does not divide segmentDuration (TIME-9), once per
+	// refusal, which fails the channel (#1640). It counts on the unanchorable
+	// series under reason="gop-off-grid", apart from UnitsUnanchorable's
+	// reason="off-map", because it counts a refusal and not units dropped.
+	GOPOffGrid(track api.TrackID)
+
 	// SegmentMissed reports that a track's deadline backstop fired: the segment
 	// was completed short, with whatever samples had arrived by then, because
 	// nothing closed it in the ordinary way (PKG-5).
@@ -603,8 +610,11 @@ type channelHealth struct {
 	// unanchorable is refuse's own series, apart from implausible for the
 	// reason the two counters are apart (#233): one says the feed's timestamps
 	// disagree with when they arrived, the other says they agree with each
-	// other and this node dropped the media anyway.
+	// other and this node dropped the media anyway. It is exported under
+	// reason="off-map", and gopOffGrid, GOPOffGrid's, under
+	// reason="gop-off-grid" on the same series (#1640).
 	unanchorable map[api.TrackID]int64
+	gopOffGrid   map[api.TrackID]int64
 	missed       map[api.TrackID]int64
 
 	// reanchors is channel-scoped rather than per-track: a re-anchor is the
@@ -777,6 +787,7 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 			implausible:  map[api.TrackID]int64{},
 			dtsRepeats:   map[api.TrackID]int64{},
 			unanchorable: map[api.TrackID]int64{},
+			gopOffGrid:   map[api.TrackID]int64{},
 			missed:       map[api.TrackID]int64{},
 			clockSkew:    map[api.TrackID]time.Duration{},
 			reanchors:    zeroCauses(),
@@ -849,7 +860,7 @@ func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string, t
 	h.edit(id, func(c *channelHealth) {
 		c.declared = slices.Clone(tracks)
 		for _, series := range []map[api.TrackID]int64{
-			c.segments, c.refused, c.filled, c.implausible, c.dtsRepeats, c.unanchorable, c.missed,
+			c.segments, c.refused, c.filled, c.implausible, c.dtsRepeats, c.unanchorable, c.gopOffGrid, c.missed,
 			c.formatChanges, c.evictions,
 			c.packs, c.packsRefused, c.spillReadFailures,
 		} {
@@ -1027,6 +1038,10 @@ func (r channelReporter) DTSRepeated(track api.TrackID) {
 
 func (r channelReporter) UnitsUnanchorable(track api.TrackID, _ int64) {
 	r.edit(func(c *channelHealth) { c.unanchorable[track]++ })
+}
+
+func (r channelReporter) GOPOffGrid(track api.TrackID) {
+	r.edit(func(c *channelHealth) { c.gopOffGrid[track]++ })
 }
 
 func (r channelReporter) SegmentMissed(track api.TrackID, _ int64) {

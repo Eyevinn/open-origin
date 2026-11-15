@@ -141,15 +141,22 @@ func TestEveryInvariantHoldsAfterEveryUnitOfEachNamedShape(t *testing.T) {
 
 // TestEveryInvariantHoldsAfterEveryUnitOfTheOraclesDraw is criterion 1 over
 // the oracle's draw: its budget of shapes from every family, from the logged
-// seed.
+// seed, then a draw of the same size of the same-map lag family, the one that
+// reaches breakAnchor's same-map branch (#1767), drawn after so that every
+// shape before it keeps its seed. It reports under Draw(shapes, seed) while it
+// judges twice shapes, so a class recorded for this runner at that draw covers
+// the drawn shapes and the same-map lag draw after them.
 func TestEveryInvariantHoldsAfterEveryUnitOfTheOraclesDraw(t *testing.T) {
 	t.Parallel()
 	shapes, seed := oracleBudget(t)
 	t.Logf("ORACLE_SEED=%d ORACLE_SHAPES=%d", seed, shapes)
 	r := rand.New(rand.NewSource(seed))
-	feeds := make([]timingshapes.Feed, shapes)
+	feeds := make([]timingshapes.Feed, shapes, 2*shapes)
 	for i := range feeds {
 		feeds[i] = timingshapes.Fuzz(r, timingshapes.Families[r.Intn(len(timingshapes.Families))])
+	}
+	for range shapes {
+		feeds = append(feeds, timingshapes.Fuzz(r, timingshapes.SameMapLag))
 	}
 	tallies := newTallies()
 	eachShape(feeds, func(f timingshapes.Feed) {

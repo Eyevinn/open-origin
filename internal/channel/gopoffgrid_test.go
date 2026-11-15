@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/store"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -125,6 +127,43 @@ func TestAThreeSecondGOPIntoATwoSecondGridIsRefusedOnItsThirdKeyframe(t *testing
 	if !slices.Equal(publishedWhole, publishedCut) {
 		t.Errorf("the 18 s feed published v720 positions %v, the feed cut at the refusal published %v: "+
 			"positions were published after the refusal", publishedWhole, publishedCut)
+	}
+}
+
+// TestAGOPRefusalIsCountedOnceOnItsTrack is #1640's criterion 1: the refusal is
+// counted on fluxpackr_units_unanchorable_total{reason="gop-off-grid"}, once, on
+// the channel and track it names, and a cadence that divides d counts nothing.
+func TestAGOPRefusalIsCountedOnceOnItsTrack(t *testing.T) {
+	t.Parallel()
+	for _, arm := range []struct {
+		name string
+		gop  int
+		want []string
+	}{
+		{"3s refused", 75, []string{`fluxpackr_units_unanchorable_total{channel="ch-a",reason="gop-off-grid",track="v720"} 1`}},
+		{"2s accepted", 50, nil},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			health := monitor.NewHealth(timing.NewScriptedClock(sinkEpoch))
+			options := sinkOptions(store.NewMemory(store.Options{}), newTimeline(t), sinkEpoch)
+			options.Report = health.Channel("ch-a")
+			err := drainInto(t, NewSink(options), gopFeed(t, every(arm.gop)))
+			if arm.want != nil {
+				assertGOPRefused(t, err, "3s")
+			} else if err != nil {
+				t.Fatalf("a 2s cadence divides d = 2s; Drain: %v", err)
+			}
+
+			var counted []string
+			for line := range strings.Lines(scrapeHealth(t, health)) {
+				if strings.HasPrefix(line, "fluxpackr_units_unanchorable_total{") && strings.Contains(line, `reason="gop-off-grid"`) {
+					counted = append(counted, strings.TrimSpace(line))
+				}
+			}
+			if !slices.Equal(counted, arm.want) {
+				t.Errorf("the GOP refusals counted are %q, want %q", counted, arm.want)
+			}
+		})
 	}
 }
 

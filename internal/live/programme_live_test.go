@@ -7,9 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/schedule"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -252,4 +254,227 @@ func everyTrackCompletesAPosition(t *testing.T, h *Harness, tracks []string) {
 		}
 		return true, "", nil
 	})
+}
+
+// --- the XMLTV file on a running node (#1649; DEMUX-12, MON-5) ---------------
+//
+// Three lanes, one clause each, on the ladder scenario: three paced UDP legs
+// from one ffmpeg process (the harness's default feed), since the schedule is
+// the channel's and no input's (#1294) and any sender carries it alike. Each
+// lane writes its file before the node starts, as writeProgrammeFixture does,
+// and names its schedule in its own document: the ladder template with a
+// `schedule` appended.
+
+// xmltvLane starts the ladder scenario reading xmltv from a file it writes
+// first, declaring refresh, and returns the harness and the file's path.
+func xmltvLane(t *testing.T, xmltv, refresh string) (*Harness, string) {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "programmes.xml")
+	if err := os.WriteFile(file, []byte(xmltv), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(filepath.Join("..", "..", "hack", "live", "ladder.cue.tmpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = fmt.Appendf(body, "\nchannels: ladder: schedule: xmltv: {file: %q, channel: %q, refresh: %q}\n",
+		file, matrixXMLTVChannel, refresh)
+	return newHarnessFromBody(t, "ladder", body, feedChoice{}), file
+}
+
+// xmltvDocument is one programme on xmltvChannel, on air for the whole run:
+// from an hour before the call to two hours after it.
+func xmltvDocument(xmltvChannel, title string) string {
+	const layout = "20060102150405 -0700"
+	from := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	return fmt.Sprintf("<tv>\n  <programme channel=%q start=%q stop=%q><title>%s</title></programme>\n</tv>\n",
+		xmltvChannel, from.Format(layout), from.Add(3*time.Hour).Format(layout), title)
+}
+
+// programmeBlock reads the ladder channel's programme block, failing the lane
+// on a response that has none: every lane here has a file read good.
+func programmeBlock(t *testing.T, h *Harness) (now string, observed time.Time, stale bool, body string) {
+	t.Helper()
+	readout, body, err := streamsChannel(h, "ladder")
+	if err != nil {
+		t.Fatalf("/api/streams: %v\n%s", err, body)
+	}
+	block := readout.Programme
+	if block == nil {
+		t.Fatalf("/api/streams has no programme block for a channel whose file was written before the node "+
+			"started:\n%s", body)
+	}
+	if observed, err = time.Parse(time.RFC3339, block.ObservedAt); err != nil {
+		t.Fatalf("programme.observed_at %q: %v", block.ObservedAt, err)
+	}
+	if block.Now != nil {
+		now = block.Now.Title
+	}
+	return now, observed, block.Stale, body
+}
+
+// TestAnXMLTVFileRewrittenInPlaceIsReadAtTheNextPoll is DEMUX-12's re-read on
+// a node (#1649 criterion 1): the file the channel names is rewritten with a
+// new modification time and the same size, and within one poll of the rewrite
+// /api/streams says the new title is on and observed_at has moved to the read.
+// The size is kept so that the modification time is the one thing that says
+// the file changed (internal/schedule's stamp is both).
+func TestAnXMLTVFileRewrittenInPlaceIsReadAtTheNextPoll(t *testing.T) {
+	t.Parallel()
+	const before, after = "Programme A", "Programme B"
+	h, file := xmltvLane(t, xmltvDocument(matrixXMLTVChannel, before), matrixScheduleRefresh)
+	tracks := []string{"v1080", "v720", "v540", "a-main"}
+	waitForLive(t, h, tracks...)
+	// The file is read when the channel's poll loop starts, which is before
+	// LIVE; a segment covers the request.
+	h.WaitFor(matrixSegment, "programme.now to say the file's first title", func() (bool, string, error) {
+		now, _, _, body := programmeBlock(t, h)
+		return now == before, body, nil
+	})
+	_, firstRead, _, _ := programmeBlock(t, h)
+
+	was, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewritten := time.Now()
+	if err := os.WriteFile(file, []byte(xmltvDocument(matrixXMLTVChannel, after)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	is, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if is.Size() != was.Size() || is.ModTime().Equal(was.ModTime()) {
+		t.Fatalf("the rewrite went from %d bytes at %s to %d at %s; the lane needs the same size and a new "+
+			"modification time", was.Size(), was.ModTime(), is.Size(), is.ModTime())
+	}
+
+	// One poll: the loop stats the file once per PollInterval, and a segment on
+	// top is the request's margin, as TestAScheduleEditAppliesWithoutARestart's.
+	held := 0
+	h.WaitFor(schedule.PollInterval+matrixSegment, "programme.now to follow the rewrite", func() (bool, string, error) {
+		now, observed, _, body := programmeBlock(t, h)
+		switch now {
+		case before:
+			held++
+			return false, body, nil
+		case after:
+			// observed_at is in whole seconds, so the read is at or after the
+			// rewrite's second.
+			if observed.Before(rewritten.Truncate(time.Second)) || !observed.After(firstRead) {
+				t.Fatalf("programme.now follows the rewrite but observed_at is %s, first read %s, rewrite %s",
+					observed, firstRead, rewritten.Format(time.RFC3339Nano))
+			}
+			return true, body, nil
+		}
+		t.Fatalf("programme.now is %q, which neither version of the file holds", now)
+		return false, body, nil
+	})
+	t.Logf("programme.now said %q in %d responses after the rewrite and followed it %s after it",
+		before, held, time.Since(rewritten).Round(time.Millisecond))
+	waitForLive(t, h, tracks...)
+}
+
+// TestAnXMLTVFileHoldingOnlyAnotherChannelGivesNoScheduleAndOneWarning is
+// DEMUX-12's filter to the channel's own XMLTV id on a node (#1649 criterion
+// 2): a file whose only programme is another XMLTV channel's is read good and
+// gives the channel neither now nor next and no Programme row, and the node
+// says so in one WARN line, which a later poll of the unchanged file does not
+// repeat (#1422).
+func TestAnXMLTVFileHoldingOnlyAnotherChannelGivesNoScheduleAndOneWarning(t *testing.T) {
+	t.Parallel()
+	const foreign = "other.fluxpackr.test"
+	const warning = "the channel's schedule file holds no programme for its XMLTV channel"
+	h, _ := xmltvLane(t, xmltvDocument(foreign, "Another Channel's Programme"), matrixScheduleRefresh)
+	h.expectsWarning(warning, "the lane's file holds only another XMLTV channel's programmes, which the node "+
+		"says once per file (#1422); the lane counts the line")
+	tracks := []string{"v1080", "v720", "v540", "a-main"}
+	waitForLive(t, h, tracks...)
+
+	// Past the first read by one poll and a segment, so the poll loop has
+	// stat'ed the unchanged file at least once more and a repeated WARN would
+	// be in the log; observed_at is the read's second, so a second more. Every
+	// response on the way says no programme.
+	_, firstRead, _, _ := programmeBlock(t, h)
+	past := firstRead.Add(time.Second + schedule.PollInterval + matrixSegment)
+	responses := 0
+	h.WaitFor(time.Until(past)+matrixSegment, "a poll of the unchanged file after the first read",
+		func() (bool, string, error) {
+			readout, body, err := streamsChannel(h, "ladder")
+			if err != nil {
+				return false, body, err
+			}
+			if block := readout.Programme; block == nil || block.Now != nil || block.Next != nil {
+				t.Fatalf("the channel has a schedule from a file holding only %s's programmes:\n%s", foreign, body)
+			}
+			responses++
+			return time.Now().After(past), body, nil
+		})
+	if rows := recordsOfType(timelineRecords(t, h), "programme.entry"); len(rows) != 0 {
+		t.Errorf("the timeline holds %d programme.entry rows from a foreign channel's file: %+v", len(rows), rows)
+	}
+	if count := strings.Count(processText(h.node), warning); count != 1 {
+		t.Errorf("the node logged %q %d times across two polls of one file, want once", warning, count)
+	}
+	t.Logf("no programme in %d responses across a poll past the first read, and one WARN line", responses)
+}
+
+// TestTheProgrammeBlockGoesStaleAfterTwiceItsRefreshAndNotBefore is MON-5 on
+// a node (#1649 criterion 3): a file nobody rewrites is fresh on /api/streams
+// until twice its declared refresh past its read, and stale after it.
+//
+// The refresh is the lane's own (decision, user, 2026-11-11, #1648 (c)): the
+// smallest one with twice the refresh longer than one poll, so a converter
+// rewriting on time is never judged stale between two polls. In whole
+// seconds, the resolution observed_at is reported in: PollInterval/2 plus one.
+func TestTheProgrammeBlockGoesStaleAfterTwiceItsRefreshAndNotBefore(t *testing.T) {
+	t.Parallel()
+	refresh := schedule.PollInterval/2 + time.Second
+	h, _ := xmltvLane(t, xmltvDocument(matrixXMLTVChannel, "Never Rewritten"), refresh.String())
+
+	// observed_at is the read's second, so the read is in [observed,
+	// observed+1s): a response answered before observed+2·refresh is fresh by
+	// the rule, and one asked after observed+1s+2·refresh is stale by it.
+	var observed time.Time
+	h.WaitFor(waitForLiveBound, "the programme block", func() (bool, string, error) {
+		readout, body, err := streamsChannel(h, "ladder")
+		if err != nil || readout.Programme == nil {
+			return false, body, err
+		}
+		_, observed, _, _ = programmeBlock(t, h)
+		return true, body, nil
+	})
+	staleFrom, freshUntil := observed.Add(2*refresh), observed.Add(time.Second+2*refresh)
+	fresh := 0
+	var flipped time.Time
+	h.WaitFor(time.Until(freshUntil)+matrixSegment, "programme.stale past twice the refresh",
+		func() (bool, string, error) {
+			asked := time.Now()
+			_, at, stale, body := programmeBlock(t, h)
+			answered := time.Now()
+			if !at.Equal(observed) {
+				t.Fatalf("observed_at moved from %s to %s on a file nobody rewrote", observed, at)
+			}
+			if !stale {
+				if asked.After(freshUntil) {
+					t.Fatalf("programme.stale is false in a request sent %s after observed_at+1s+2×%s",
+						asked.Sub(freshUntil), refresh)
+				}
+				fresh++
+				return false, body, nil
+			}
+			if answered.Before(staleFrom) {
+				t.Fatalf("programme.stale is true in a response received %s before observed_at+2×%s",
+					staleFrom.Sub(answered), refresh)
+			}
+			flipped = answered
+			return true, body, nil
+		})
+	if fresh == 0 {
+		t.Errorf("no response before twice the refresh said fresh")
+	}
+	t.Logf("refresh %s: fresh in %d responses, stale %s after observed_at %s", refresh, fresh,
+		flipped.Sub(observed).Round(time.Millisecond), observed.Format(time.RFC3339))
+	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 }

@@ -77,6 +77,7 @@ func emittedLabelValues() map[string]map[string][]string {
 		"fluxpackr_dropped_units_total":             {"edge": edges},
 		"fluxpackr_channel_anchor_nondeterministic": {"source": config.SupportedAnchorSources},
 		"fluxpackr_reanchors_total":                 {"cause": causes},
+		"fluxpackr_units_unanchorable_total":        {"reason": {unanchorableOffMap, unanchorableGOPOffGrid}},
 		"fluxpackr_preview_failures_total":          {"reason": reasons},
 		"fluxpackr_thumbnail_failures_total":        {"reason": reasons},
 		"fluxpackr_ingest_pts_residual_seconds":     {"side": residualSides[:], "le": les},

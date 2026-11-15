@@ -262,6 +262,10 @@ func (s *stage) violated(w watch) []string {
 	for _, t := range slices.Sorted(maps.Keys(s.options.Tracks)) {
 		s.trackViolations(w, t, broke)
 	}
+	// B5 on the units parked behind the reference's epoch (epochLapsed, #1864).
+	if bound := s.suspectBound(s.reference); len(s.parked) > bound {
+		broke("B5", "%d units are parked behind %s's epoch, past its bound %d", len(s.parked), s.reference, bound)
+	}
 
 	// C4: an inherited timeline sets none of the cut rule's or the band's
 	// state (timing/predicates.md §2). Not noise: the residual estimator is
@@ -293,8 +297,9 @@ func (s *stage) violated(w watch) []string {
 	// E2: every unit emitted carries an anchor that was in force for its track
 	// since the last check: the one then, the one now, the one the last break
 	// replaced (the channel's, or the track's own if that break fell since the
-	// last check), the channel's first, or one a unit emitted since opened
-	// with a Boundary, in the order they went out (law 2).
+	// last check), the one still carrying the track in flight (carriedOn,
+	// #2048), the channel's first, or one a unit emitted since opened with a
+	// Boundary, in the order they went out (law 2).
 	opened := map[Anchor]bool{w.anchor: true, s.anchor: true, s.abandonedAnchor: true}
 	for i, gu := range w.emitted {
 		t := gu.Unit.TrackID
@@ -303,8 +308,9 @@ func (s *stage) violated(w watch) []string {
 		}
 		before, overridden := w.trackAnchors[t]
 		replaced, abandoned := s.abandonedOverrides[t]
+		kept, carried := s.carriedOn[t]
 		if !opened[gu.Anchor] && gu.Anchor != s.anchorFor(t) && (!overridden || gu.Anchor != before) &&
-			(!abandoned || w.breaks == s.breaks || gu.Anchor != replaced) {
+			(!abandoned || w.breaks == s.breaks || gu.Anchor != replaced) && (!carried || gu.Anchor != kept.anchor) {
 			broke("E2", "%s pts %d emitted on %v, no anchor in force", t, gu.Unit.PTS, gu.Anchor)
 		}
 	}
@@ -356,7 +362,7 @@ func (s *stage) trackViolations(w watch, t api.TrackID, broke func(id, format st
 	}
 	previous, seen := w.last[t]
 	for _, gu := range emitted {
-		if seen && gu.Anchor == previous.Anchor && gu.Unit.DTS == previous.Unit.DTS && gu.Unit.ParamSets == nil && !s.flvDoor() {
+		if seen && gu.Anchor == previous.Anchor && s.flvRepeat(gu.Unit, previous.Unit.DTS) && !s.flvDoor() {
 			broke("B1 repeat", "%s placed decode time %d twice in a row on one anchor", t, gu.Unit.DTS)
 			break
 		}
@@ -411,10 +417,11 @@ func (s *stage) trackViolations(w watch, t api.TrackID, broke func(id, format st
 	_, judged := s.inFlight[t]
 	if trackGrid, known := s.tracks[t]; known && judged && s.abandonedAnchor != (Anchor{}) {
 		boundary := s.grid.TicksSince(s.anchor.At, trackGrid.Timescale)
+		replaced := s.carrierOf(t).anchor
 		for _, gu := range w.emitted[carried:] {
-			if gu.Unit.TrackID == t && gu.Anchor == s.abandonedAnchor && gu.Anchor != s.anchorFor(t) &&
+			if gu.Unit.TrackID == t && gu.Anchor == replaced && gu.Anchor != s.anchorFor(t) &&
 				(s.anchor.GridTime(s.grid, gu.Unit.PTS, trackGrid.Timescale) >= boundary ||
-					s.abandonedAnchor.GridTime(s.grid, gu.Unit.PTS, trackGrid.Timescale) >= boundary) {
+					replaced.GridTime(s.grid, gu.Unit.PTS, trackGrid.Timescale) >= boundary) {
 				broke("B4", "%s pts %d carried by the replaced anchor at or past the new boundary", t, gu.Unit.PTS)
 			}
 		}
@@ -508,7 +515,7 @@ func (s *stage) holding() (int, string) {
 	fields := []struct {
 		name string
 		n    int
-	}{{"held", len(s.held)}, {"suspect", 0}, {"bands", 0}, {"judging", 0}, {"paced", 0}, {"unsent", len(s.unsent)}}
+	}{{"held", len(s.held)}, {"suspect", 0}, {"bands", 0}, {"judging", 0}, {"paced", 0}, {"unsent", len(s.unsent)}, {"parked", len(s.parked)}}
 	for _, run := range s.suspect {
 		fields[1].n += len(run.held)
 	}

@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { PROTOCOLS, behind, below, depth, dock, dvrOf, gone, head, imageStream, live, offset, programmeRange, catchUp, rendition, sheets, tileAt, windowOf } from './player.js';
+import { PROTOCOLS, behind, below, depth, dock, dvrOf, gone, head, imageStream, live, mount, offset, programmeRange, catchUp, rendition, sheets, tileAt, windowOf } from './player.js';
 
 const golden = (name) =>
   readFileSync(new URL(`../../../hls/testdata/TestTheImagePlaylistsAreAGolden/${name}`, import.meta.url), 'utf8');
@@ -149,4 +149,74 @@ test('the time into a programme reads as minutes and seconds, and hours past an 
   assert.equal(offset(0), '0:00');
   assert.equal(offset(-500), '0:00');
   assert.equal(offset(3729_900), '1:02:09');
+});
+
+// fake is a node of the page mount draws into: what it is styled, written and
+// listened on with, and the children it is asked for, made on first ask.
+function fake(children = {}) {
+  const listeners = {};
+  return {
+    style: {}, hidden: false, textContent: '', innerHTML: '', classList: { toggle() {}, remove() {} },
+    setAttribute() {}, addEventListener(type, f) { listeners[type] = f; }, removeEventListener() {}, replaceWith() {},
+    querySelector: (sel) => (children[sel] ??= fake()), querySelectorAll: () => [],
+    getBoundingClientRect: () => ({ left: 0, width: 100 }), clientWidth: 100, listeners,
+  };
+}
+
+// The scrub's hover over hls.js (#1643): mount reads the multivariant playlist
+// and the image playlist it names from the origin, and the pointer over the
+// bar draws the tile of the sheet covering the instant under it. hls.js is a
+// stub handing over a 60 s window whose currentTime 30 plays 11:01:30.
+test('the hover draws the right tile of the right sheet, read from the origin', async () => {
+  const root = 'http://node:8080/origin/channels/ch/hls/';
+  const answers = { [`${root}index.m3u8`]: golden('index.m3u8.golden'), [`${root}v1080-thumbs.m3u8`]: golden('v1080-thumbs.m3u8.golden') };
+  const fetched = [];
+  let hls = null;
+  class Hls {
+    static Events = { LEVEL_LOADED: 'loaded', LEVEL_UPDATED: 'updated', ERROR: 'error' };
+    static ErrorTypes = {};
+    static isSupported() { return true; }
+    constructor() { hls = this; this.handlers = {}; this.targetLatency = 0; }
+    on(event, f) { this.handlers[event] = f; }
+    loadSource(url) { this.source = url; }
+    attachMedia() {}
+    destroy() {}
+  }
+  class Observer { observe() {} disconnect() {} }
+  const video = fake();
+  const element = fake({ '.msg': { innerHTML: '', querySelector: () => null } });
+  const saved = Object.fromEntries(['window', 'document', 'location', 'fetch', 'ResizeObserver', 'IntersectionObserver'].map((n) => [n, globalThis[n]]));
+  Object.assign(globalThis, {
+    window: { Hls }, location: { href: 'http://node:8080/' }, ResizeObserver: Observer, IntersectionObserver: Observer,
+    document: { createElement: () => video, getElementById: () => fake() },
+    fetch: async (url) => (fetched.push(url), answers[url] === undefined ? new Response('', { status: 404 }) : new Response(answers[url])),
+  });
+  const stop = mount(element, 'ch');
+  try {
+    for (let i = 0; i < 50 && !hls?.handlers.updated; i++) await new Promise((resolve) => setImmediate(resolve));
+    for (let i = 0; i < 50 && fetched.length < 2; i++) await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(hls.source, `${root}index.m3u8`);
+    assert.deepEqual(fetched, [`${root}index.m3u8`, `${root}v1080-thumbs.m3u8`]);
+    hls.handlers.updated(null, { details: { fragments: Array.from({ length: 30 }, (_, i) => ({ start: 2 * i, duration: 2 })) } });
+    hls.playingDate = new Date('2026-08-14T11:01:30Z');
+    video.currentTime = 30;
+    const tip = element.querySelector('.tip');
+    const tile = tip.querySelector('.tile div');
+    const sheet = (n) => `url("http://node:8080/origin/channels/ch/7/v1080-thumbs/${n}.jpg")`;
+    for (const [x, image, position] of [
+      [25, sheet(59556842), '-320px 0px'], // 11:01:15, the second tile of the first sheet
+      [50, sheet(59556843), '0px 0px'], // 11:01:30, the first tile of the second
+      [99, sheet(59556843), '-640px 0px'], // 11:01:59.4, its third
+    ]) {
+      element.querySelector('.seek').listeners.mousemove({ clientX: x });
+      assert.equal(tip.style.display, 'block');
+      assert.match(tip.innerHTML, /^<div class="tile" style="height:90px">/, `at ${x}`);
+      assert.deepEqual([tile.style.backgroundImage, tile.style.backgroundPosition, tile.style.width, tile.style.height, tile.style.transform],
+        [image, position, '320px', '180px', 'scale(0.5)'], `at ${x}`);
+    }
+  } finally {
+    stop();
+    for (const [name, value] of Object.entries(saved)) value === undefined ? delete globalThis[name] : (globalThis[name] = value);
+  }
 });

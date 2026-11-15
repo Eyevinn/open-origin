@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/prometheus/promql/parser"
+
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
@@ -242,7 +244,7 @@ func TestTheSeriesRouteSendsEachNameItsTemplate(t *testing.T) {
 
 		`60 * max by (cause) (rate(fluxpackr_reanchors_total{channel="ch-a"}[60s]))`,
 		`max(fluxpackr_av_drift_seconds{channel="ch-a"})`,
-		`max by (track) (rate(fluxpackr_units_unanchorable_total{channel="ch-a"}[60s]))`,
+		`max by (track) (sum without (reason) (rate(fluxpackr_units_unanchorable_total{channel="ch-a"}[60s])))`,
 		`max by (track) (rate(fluxpackr_pts_implausible_total{channel="ch-a"}[60s]))`,
 		`max by (track) (fluxpackr_ingest_clock_skew_seconds{channel="ch-a"})`,
 
@@ -328,6 +330,70 @@ func TestEverySeriesTemplateNamesAMetricTheRegistryExports(t *testing.T) {
 				if !exported[resolveFamily(metric, exported)] {
 					t.Errorf("the %s route's %q names %s, which no collector exports", route, name, metric)
 				}
+			}
+		}
+	}
+}
+
+// TestEverySeriesTemplateParsesAndGroupsByLabelsItsMetricCarries: Prometheus
+// refuses a template it cannot parse and the series answers only its error, and
+// a by or without label its metric does not carry folds every line into one or
+// drops nothing, with nothing red either way (#1645). Every channel and node
+// template, as a counter's rate and as a gauge both plain and at a step past
+// the scrape, parses with Prometheus's own parser, and every label it groups
+// by, drops or matches on is one the registry exports on that metric, or the
+// target labels a scrape adds, or a histogram bucket's le.
+func TestEverySeriesTemplateParsesAndGroupsByLabelsItsMetricCarries(t *testing.T) {
+	families := exportedFamilies(t)
+	exported, carried := map[string]bool{}, map[string]map[string]bool{}
+	for _, family := range families {
+		exported[family.GetName()] = true
+		carried[family.GetName()] = map[string]bool{"instance": true, "job": true}
+		for _, metric := range family.GetMetric() {
+			for _, pair := range metric.GetLabel() {
+				carried[family.GetName()][pair.GetName()] = true
+			}
+		}
+	}
+	carries := func(metric, label string) bool {
+		return carried[resolveFamily(metric, exported)][label] || label == "le" && strings.HasSuffix(metric, "_bucket")
+	}
+	for route, ask := range map[string]struct {
+		templates map[string]seriesTemplate
+		selector  string
+	}{"series": {seriesTemplates, `{channel="ch-a"}`}, "node series": {nodeSeriesTemplates, ""}} {
+		for name, template := range ask.templates {
+			for _, step := range []time.Duration{15 * time.Second, time.Minute} {
+				query := template.query(ask.selector, step, 15*time.Second)
+				expr, err := parser.NewParser(parser.Options{}).ParseExpr(query)
+				if err != nil {
+					t.Errorf("the %s route's %q does not parse: %v\n%s", route, name, err, query)
+					continue
+				}
+				parser.Inspect(expr, func(node parser.Node, _ []parser.Node) error {
+					aggregate, grouping := node.(*parser.AggregateExpr)
+					selector, matching := node.(*parser.VectorSelector)
+					switch {
+					case grouping:
+						parser.Inspect(aggregate.Expr, func(inner parser.Node, _ []parser.Node) error {
+							if selector, ok := inner.(*parser.VectorSelector); ok {
+								for _, label := range aggregate.Grouping {
+									if !carries(selector.Name, label) {
+										t.Errorf("the %s route's %q groups %s by %s, which it does not carry\n%s", route, name, selector.Name, label, query)
+									}
+								}
+							}
+							return nil
+						})
+					case matching:
+						for _, matcher := range selector.LabelMatchers {
+							if matcher.Name != "__name__" && !carries(selector.Name, matcher.Name) {
+								t.Errorf("the %s route's %q matches %s on %s, which it does not carry\n%s", route, name, selector.Name, matcher.Name, query)
+							}
+						}
+					}
+					return nil
+				})
 			}
 		}
 	}
@@ -584,6 +650,23 @@ func TestTheSeriesRouteAnswersWhyThereIsNoTrend(t *testing.T) {
 				`before 2026-08-14T11:00:00Z: as Prometheus sees channel "ch-a", no node running it is scraped, so there is nothing to chart`)
 		if calls := fake.sent(); len(calls) != 1 {
 			t.Errorf("with no scrape interval the route sent %d calls, want the one that found none", len(calls))
+		}
+	})
+	// A series of one sample has no spacing, so it says nothing of the scrape
+	// (#1644): the interval is the other series' 15 s, not the sentinel no
+	// spacing is, which would overflow the step.
+	t.Run("a series of one sample is no spacing", func(t *testing.T) {
+		fake := newFakePrometheus(t)
+		fake.scrape = matrix(stateSamples("LIVE", nodeNow, 15*time.Second),
+			fmt.Sprintf(`{"metric":{"__name__":"fluxpackr_channel_state","state":"FILLER"},"values":[[%d,"1"]]}`, nodeNow.Unix()))
+		body := decodeSeries(t, get(t, serving(t, fake.server.URL+"/prom", fake.client()), context.Background()))
+		if body.Error != "" || body.Step != 15 {
+			t.Errorf("the answer's step is %v (error %q), want the 15 s scrape interval", body.Step, body.Error)
+		}
+		for query, params := range ranged(fake.sent()) {
+			if got := params.Get("step"); got != "15" {
+				t.Errorf("%s was sent at step %s, want 15", query, got)
+			}
 		}
 	})
 	t.Run("every call is bounded", func(t *testing.T) {

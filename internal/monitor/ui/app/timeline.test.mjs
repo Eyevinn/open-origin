@@ -11,8 +11,8 @@ import { GLYPHS, HISTORY_LIMIT, HISTORY_MS, ZOOMS, bar, list, mount, zoomed } fr
 const read = (path) => JSON.parse(readFileSync(new URL(`../../testdata/${path}`, import.meta.url), 'utf8'));
 
 // The events of [10:59:00Z, 11:00:00Z): DEGRADED and Rapport in force, filler
-// open; FILLER at :05, Sportnytt at :20, a re-anchor at :30/:31, LIVE and a
-// missing span at :52.
+// open; FILLER at :05, Sportnytt at :20, a re-anchor at :30/:31, configuration
+// 2 at :50, LIVE and a missing span at :52.
 const past = read('TestTheEventsRouteAnswersTheWindowByDefault/window.golden');
 const future = {
   from: '2026-08-14T11:00:00Z', to: '2026-08-14T12:00:00Z',
@@ -104,12 +104,16 @@ test('every event but programme entries is a glyph of its type; near ones merge 
     ['iopen', pct('2026-08-14T10:59:31Z'), ''],
     ['fclose', pct('2026-08-14T10:59:40Z'), ''],
     ['fopen', pct('2026-08-14T10:59:45Z'), ''],
+    ['config', pct('2026-08-14T10:59:50Z'), ''],
     ['cluster', pct('2026-08-14T10:59:52Z'), '3'],
   ]);
   assert.equal(glyphs[1].tip, escaped(`10:59:30Z  interval.closed\n${text('interval.closed')}`));
+  // A format change is a configuration.opened (events.go's describe): its own
+  // glyph, carrying the Go route's sentence (#1643).
+  assert.equal(glyphs[5].tip, escaped(`10:59:50Z  configuration.opened\n${text('configuration.opened')}`));
   assert.equal(glyphs[0].tip, escaped(`10:59:05Z  filler.opened\n${text('filler.opened')}\n\n10:59:05Z  state.change\n${text('state.change')}`));
-  // At the bar's own width the whole minute is within 8 px: one count of nine.
-  assert.match(row(bar({ at, zoom: 1, past, future }), 'events'), /^<span class="g cluster" [^>]*>9<\/span>$/);
+  // At the bar's own width the whole minute is within 8 px: one count of ten.
+  assert.match(row(bar({ at, zoom: 1, past, future }), 'events'), /^<span class="g cluster" [^>]*>10<\/span>$/);
   // Each of the nine types the bar is handed has its glyph: programme entries
   // are drawn as programmes, and the read leaves concealed out (LANE_EXCLUDES).
   assert.equal(Object.keys(GLYPHS).length, 9);

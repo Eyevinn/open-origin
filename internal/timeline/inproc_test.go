@@ -302,9 +302,14 @@ func TestAWatcherThatRecoversFromItsCountMissesNoRecordAndSeesNoneTwice(t *testi
 
 	read := make(chan []Record, 1)
 	rewatched := 0
+	// The appenders start only once the first watch is registered: a reader
+	// that registered after the last append would take every record as missed
+	// and never be disconnected (#1774).
+	registered := make(chan struct{})
 	go func() {
 		var got []Record
 		missed, stream, err := log.WatchRecordsFrom(t.Context(), 0)
+		close(registered)
 		for err == nil && len(got) < appenders*rows {
 			got = append(got, missed...)
 			for len(got) < appenders*rows {
@@ -323,6 +328,7 @@ func TestAWatcherThatRecoversFromItsCountMissesNoRecordAndSeesNoneTwice(t *testi
 		read <- got
 	}()
 
+	<-registered
 	var wg sync.WaitGroup
 	for a := range appenders {
 		appender, err := log.OpenAppend(t.Context(),

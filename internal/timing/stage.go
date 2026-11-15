@@ -790,9 +790,10 @@ type stage struct {
 
 	// abandoned is lastPlaced as it stood when the most recent break replaced the
 	// anchor: per track, the last source timestamp the *closed* Interval placed.
-	// abandonedAnchor is the anchor that placed it. Together they are what tells
-	// media of that Interval, still arriving, apart from the resuming feed's own
-	// — see stranded.
+	// abandonedAnchor is the anchor that placed it, unless the track was carried
+	// across that break, when carrierOf names the anchor that placed it (#2048).
+	// Together they are what tells media of that Interval, still arriving, apart
+	// from the resuming feed's own — see stranded.
 	abandoned       map[api.TrackID]int64
 	abandonedAnchor Anchor
 
@@ -814,10 +815,17 @@ type stage struct {
 	abandonedSkew map[api.TrackID]time.Duration
 
 	// inFlight names the tracks a judged jump left with the closed Interval's
-	// units still arriving: each is placed by abandonedAnchor while the anchor in
-	// force maps it below its own boundary, until the track's first unit it does
-	// not (epic #1254 decision 26). See carriedBy.
+	// units still arriving: each is placed by its carrier, carrierOf's anchor
+	// (abandonedAnchor, or the earlier one still carrying it, #2048), while the
+	// anchor in force maps it below its own boundary, until the track's first
+	// unit it does not (epic #1254 decision 26). See carriedBy.
 	inFlight map[api.TrackID]bool
+
+	// carriedOn is, per track still in flight when a later judged jump came,
+	// the anchor that went on carrying it: the one an earlier jump replaced,
+	// which placed the track's last unit, not the one this jump replaced,
+	// which never placed it (#2048). See carriedBy.
+	carriedOn map[api.TrackID]carrier
 
 	// boundaryOwed is, per track, the Boundary the anchor in force still owes
 	// it: breakAnchor owes one to every track as it moves the anchor, and the
@@ -897,6 +905,17 @@ type stage struct {
 	// hand on, and the rest of the run or replay it was part of. abandon
 	// counts them with what the stage still holds (#658).
 	unsent []api.MediaUnit
+
+	// parked are the other tracks' units that arrived while the reference's
+	// out-of-band epoch waited for its run to be judged (epochWaits,
+	// rateAcrossEpoch, #1864). They are sent once its verdict is acted on, as
+	// they were sent after the break that verdict used to make at once, so
+	// their output is what it was before the wait. The wait is bounded
+	// (epochLapsed); past it, epochGivenUp has the epoch judged with classify's
+	// own verdict.
+	parked       []api.MediaUnit
+	epochWaits   bool
+	epochGivenUp bool
 
 	grid  Grid
 	built bool
@@ -1298,7 +1317,21 @@ func (s *stage) forward(ctx context.Context, unit api.MediaUnit, out chan<- Grid
 		if track.Video && s.estimating() {
 			s.observeGOP(unit)
 		}
-		return s.send(ctx, unit, out)
+		if s.epochWaits && unit.TrackID != s.reference {
+			s.parked = append(s.parked, unit)
+			return !s.epochLapsed(unit) || s.endEpochWait(ctx, out)
+		}
+		if unit.TrackID == s.reference && !s.offsetImplausible(unit) {
+			// send drops an implausible unit unjudged, and the epoch waits on.
+			if run, holding := s.suspect[s.reference]; s.epochWaits && holding && len(run.held) > run.from &&
+				s.rateAcrossEpoch(append(slices.Clip(run.held[run.from:]), unit)) == VerdictReconfigured {
+				// No rate to fit across this step: the IDR breaks alone, as
+				// before the wait, and the unit follows it (review r2 of #2020).
+				return s.endEpochWait(ctx, out) && s.send(ctx, unit, out) && s.unpark(ctx, out)
+			}
+			s.epochWaits = false
+		}
+		return s.send(ctx, unit, out) && s.unpark(ctx, out)
 	}
 
 	if len(s.held) >= s.options.MaxHeld {
@@ -1854,6 +1887,13 @@ func (s *stage) judgeHeld(ctx context.Context, track api.TrackID, out chan<- Gri
 	run := s.suspect[track]
 	evidence := run.held[min(run.from, len(run.held)):]
 	verdict := classify(evidence, s.options.Classification, s.lockedRate())
+	if verdict == VerdictReconfigured && s.canBreakAnchor(track) && !s.epochGivenUp {
+		verdict = s.rateAcrossEpoch(evidence)
+		// The wait lasts while the run is unjudged: parked units sent before its
+		// verdict land on the anchor the verdict may replace (review r4 of PR
+		// #2020). epochLapsed, releaseLost and flush bound it.
+		s.epochWaits = verdict == VerdictUndecided
+	}
 	if n := len(evidence); (verdict == VerdictConcealed || verdict == VerdictAbsorbed) &&
 		n > 2 && n <= s.options.Classification.Debounce && corroborated(evidence[:n-1], s.lockedRate().tolerance()) {
 		// The newest unit made the run long enough to judge and is all that
@@ -1939,6 +1979,126 @@ func (s *stage) judgeHeld(ctx context.Context, track api.TrackID, out chan<- Gri
 		return true
 	}
 	return s.releaseConcealed(ctx, track, nil, out)
+}
+
+// epochLapsed says the reference's next unit is too late to wait for, now that
+// unit is parked. A reference on air sends it one frame after the epoch's IDR.
+// Past maxArrivalGap by arrival, a segment, the reference is not delivering.
+// The reference's suspectBound on what is parked is a memory bound, not a time
+// bound: it holds a burst delivered inside one segment of arrival, a replay
+// stamped at bind, to what one held run may take (ING-12; review r1 of PR #2020).
+func (s *stage) epochLapsed(unit api.MediaUnit) bool {
+	run, holding := s.suspect[s.reference]
+	if !holding || len(run.held) == 0 || len(s.parked) >= s.suspectBound(s.reference) {
+		return true
+	}
+	epoch := run.held[min(run.from, len(run.held)-1)]
+	return !unit.ArrivalTS.IsZero() && !epoch.ArrivalTS.IsZero() &&
+		unit.ArrivalTS.Sub(epoch.ArrivalTS) > s.maxArrivalGap()
+}
+
+// endEpochWait gives up waiting for the reference's next unit: its run is
+// judged with classify's verdict, Reconfigured, as it was before #1864, and the
+// parked units follow the break that verdict makes.
+func (s *stage) endEpochWait(ctx context.Context, out chan<- GridUnit) bool {
+	s.epochWaits = false
+	if _, holding := s.suspect[s.reference]; holding {
+		s.epochGivenUp = true
+		alive := s.judgeHeld(ctx, s.reference, out)
+		s.epochGivenUp = false
+		if !alive {
+			return false
+		}
+	}
+	return s.unpark(ctx, out)
+}
+
+// unpark sends the units parked behind the reference's epoch, once it no
+// longer waits, leaving those after a failed send in unsent for abandon.
+func (s *stage) unpark(ctx context.Context, out chan<- GridUnit) bool {
+	if s.epochWaits {
+		return true
+	}
+	parked := s.parked
+	s.parked = nil
+	for i, unit := range parked {
+		if !s.send(ctx, unit, out) {
+			s.unsent = append(s.unsent, parked[i+1:]...)
+			return false
+		}
+	}
+	return true
+}
+
+// rateAcrossEpoch carries the rate fit across an out-of-band parameter-set
+// epoch on the reference leg (#1864; user, 2026-11-13). classify decides such
+// an epoch Reconfigured the moment it is seen, before the run's steps are read,
+// and the sink absorbs it when nothing init-defining moved. A real encoder's
+// frame-rate change is that epoch: its SPS restates the VUI timing, which no
+// init field carries. Acted on at once, the run re-anchored on the grid in
+// force and the new rate was never read.
+//
+// So the run's first step decides whether there is a rate to fit. One frame at
+// the locked rate, to within a timestamp quantum (lockedRate.tolerance, as
+// settledRate reads a run), is no rate change, and the epoch is Reconfigured
+// one unit later than classify said, on the same IDR. Nor is a step that is no
+// broadcast rate's frame (fitBroadcastRate, the fit settledRate names a new
+// rate with): that is a stall or a jump, not a cadence, and a rate change can
+// settle only on a rate the fit can name. Any other step has the
+// run judged on its timing, as classify judges an inband epoch: a run that
+// settled at a new rate is Rerated, and the Configuration that opens carries
+// the epoch's sets; any other verdict is the epoch's Reconfigured.
+//
+// While the epoch waits for its verdict, the other tracks' units are parked
+// (epochWaits), so they meet the break where they met it before the wait:
+// placed on the old anchor first, a ladder leg that did not restart placed
+// one more position under the old Configuration than it did before.
+func (s *stage) rateAcrossEpoch(evidence []api.MediaUnit) Verdict {
+	locked := s.lockedRate()
+	if locked.sourceTimescale <= 0 || locked.rate.Num <= 0 || locked.rate.Den <= 0 {
+		return VerdictReconfigured
+	}
+	if len(evidence) < 2 {
+		return VerdictUndecided
+	}
+	step := evidence[1].DTS - evidence[0].DTS
+	frames := locked.frames(step)
+	if _, frame := fitBroadcastRate(locked.sourceTimescale, step, 1, step, step); !frame || frames == 1 {
+		return VerdictReconfigured
+	}
+	if frames > 1 {
+		// Whole frames at the locked rate: frames lost after the IDR, or a rate
+		// the locked one is a multiple of, 50 to 25. The next step tells them
+		// apart: one frame at the locked rate is the old cadence resuming
+		// (review r3 of PR #2020).
+		if len(evidence) < 3 {
+			return VerdictUndecided
+		}
+		if locked.frames(evidence[2].DTS-evidence[1].DTS) == 1 {
+			return VerdictReconfigured
+		}
+	}
+	timed := s.options.Classification
+	timed.InbandParamSets = true
+	if verdict := classify(evidence, timed, locked); verdict == VerdictUndecided || verdict == VerdictRerated {
+		return verdict
+	}
+	return VerdictReconfigured
+}
+
+// frames is how many frames at the locked rate step spans, to within a
+// timestamp quantum (tolerance), and zero when it spans no whole number.
+func (l lockedRate) frames(step int64) int64 {
+	frame := l.sourceTimescale * l.rate.Den
+	n := (step*l.rate.Num + frame/2) / frame
+	off := step*l.rate.Num - n*frame
+	if off < 0 {
+		off = -off
+	}
+	if n < 1 || off > l.tolerance()*l.rate.Num {
+		return 0
+	}
+	return n
 }
 
 // lockedRate is the Configuration's timing as classify reads it, and the zero
@@ -2039,7 +2199,7 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 	// Refused here, a lawful sender moved A8's counter and a P-frame's GOP
 	// decoded from a missing reference (user, 2026-11-10 on #1786: "Place on
 	// FLV door").
-	if last, placed := s.lastPlaced[unit.TrackID]; placed && unit.DTS == last && unit.ParamSets == nil {
+	if last, placed := s.lastPlaced[unit.TrackID]; placed && s.flvRepeat(unit, last) {
 		if !s.flvDoor() {
 			if !s.inFlight[unit.TrackID] {
 				s.noteOpening(unit, s.cellOf(unit, trackGrid, s.anchorFor(unit.TrackID)))
@@ -2125,7 +2285,7 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 		Unit:         s.carry(unit),
 		Grid:         s.grid,
 		Anchor:       anchor,
-		OnInterval:   anchor == s.anchor && s.breaks > 0 || inFlight && s.breaks > 1,
+		OnInterval:   anchor == s.anchor && s.breaks > 0 || inFlight && s.carrierOf(unit.TrackID).onInterval,
 		Segment:      segment,
 		GOP:          s.gopOf(unit.TrackID),
 		Boundary:     opens.interval,
@@ -2225,18 +2385,54 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 // track's first unit the new anchor places. The anchor is the channel's
 // replaced one, not a track's own override (trackAnchors, which breakAnchor
 // clears with every other offset measured against that anchor).
+//
+// A track still in flight when a second judged jump comes stays on the anchor
+// that carried it (carriedOn, #2048): the one the second jump replaced never
+// placed it, so carried there its first unit moved onto a map with no Boundary
+// (law 2), and a Boundary paid there re-opens the older map behind the newer
+// (the sink opens an Interval for a Boundary on any other anchor).
 func (s *stage) carriedBy(unit api.MediaUnit, trackGrid TrackGrid) (Anchor, bool) {
 	anchor := s.anchorFor(unit.TrackID)
 	if !s.inFlight[unit.TrackID] {
 		return anchor, false
 	}
+	replaced := s.carrierOf(unit.TrackID).anchor
 	boundary := s.grid.TicksSince(anchor.At, trackGrid.Timescale)
 	if anchor.GridTime(s.grid, unit.PTS, trackGrid.Timescale) >= boundary ||
-		s.abandonedAnchor.GridTime(s.grid, unit.PTS, trackGrid.Timescale) >= boundary {
+		replaced.GridTime(s.grid, unit.PTS, trackGrid.Timescale) >= boundary {
 		s.inFlight[unit.TrackID] = false
 		return anchor, false
 	}
-	return s.abandonedAnchor, true
+	return replaced, true
+}
+
+// carrier is the anchor that carries a track in flight, and whether a break
+// set it (GridUnit.OnInterval).
+type carrier struct {
+	anchor     Anchor
+	onInterval bool
+}
+
+// carrierOf is the anchor that carries track while it is in flight: the one
+// the last judged jump replaced, unless the track was still in flight on an
+// earlier one (carriedOn).
+func (s *stage) carrierOf(track api.TrackID) carrier {
+	if kept, carried := s.carriedOn[track]; carried {
+		return kept
+	}
+	return carrier{anchor: s.abandonedAnchor, onInterval: s.breaks > 1}
+}
+
+// stillCarried is, for a judged jump about to replace the anchor, each track
+// still in flight and the anchor carrying it.
+func (s *stage) stillCarried() map[api.TrackID]carrier {
+	kept := map[api.TrackID]carrier{}
+	for track, flying := range s.inFlight {
+		if flying {
+			kept[track] = s.carrierOf(track)
+		}
+	}
+	return kept
 }
 
 // replaceCarried is carriedBy's rule for what a judged jump finds in the pacer
@@ -2437,7 +2633,9 @@ func (s *stage) deliver(ctx context.Context, placed GridUnit, out chan<- GridUni
 // What the stage held before it could anchor at all goes too, and both are
 // counted on StageEdge (#658): it is media, and it never reaches a viewer.
 func (s *stage) flush(ctx context.Context, out chan<- GridUnit) {
-	if !s.releaseJudged(ctx, out) || !s.releaseBands(ctx, out) {
+	// A closed input's epoch has no next unit coming to end its wait (#1864).
+	if (s.epochWaits && !s.endEpochWait(ctx, out)) || !s.unpark(ctx, out) ||
+		!s.releaseJudged(ctx, out) || !s.releaseBands(ctx, out) {
 		s.abandon()
 		return
 	}
@@ -2463,8 +2661,8 @@ func (s *stage) flush(ctx context.Context, out chan<- GridUnit) {
 // so the production check judges the stage here, once (#1763): D2 is judged
 // on every stop path, the context's and releaseLost's included.
 func (s *stage) abandon() {
-	left := append(s.unsent, s.held...)
-	s.unsent, s.held, s.waiting = nil, nil, false
+	left := append(append(s.unsent, s.held...), s.parked...)
+	s.unsent, s.held, s.parked, s.waiting = nil, nil, nil, false
 	for _, track := range slices.Sorted(maps.Keys(s.judging)) {
 		left = append(left, s.judging[track].idr)
 		left = append(left, s.judging[track].after...)

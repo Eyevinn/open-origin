@@ -74,6 +74,8 @@ func TestANonDividingGOPIsRefused(t *testing.T) {
 	h := newHarnessFromBody(t, "gop", []byte(gopDocument), feedChoice{coldStart: true})
 	h.expectsLifecycleFailure("gop", "a 3 s GOP does not divide its 2 s grid, which is this lane's refusal")
 	h.expectsPipelineEndDiscards("the gop channel's pipeline ends when it fails on its cadence")
+	h.expectsCounterToMove("fluxpackr_units_unanchorable_total", "the gop channel's refusal counts once on v1080 "+
+		"under reason=\"gop-off-grid\", read below beside A14's series (#1640)")
 	// The same pipeline end cancels the stage, which counts what it still holds
 	// on its own edge: 3 v1080 units in one run in seventeen (#1443). The
 	// declaration is per edge, so steady's timing edge is no longer held at zero
@@ -152,6 +154,32 @@ func TestANonDividingGOPIsRefused(t *testing.T) {
 		}
 		if value != wantFailed {
 			t.Errorf("%s = %v, want %v", series, value, wantFailed)
+		}
+	}
+
+	// The refusal's own count, beside A14's series (#1640): once on the refused
+	// track, and on no other track or channel. Absent and 0 read the same here,
+	// since each series is exported from a track's first count of its reason.
+	// The declaration above is by family, so the sweep no longer holds off-map at
+	// zero on this lane: it is held here, on both channels, instead.
+	scraped, err := h.metrics()
+	if err != nil {
+		t.Fatalf("scraping /metrics: %v", err)
+	}
+	values := ParseMetrics(scraped)
+	for _, channel := range []string{"gop", "steady"} {
+		for _, track := range []string{"v1080", "a-main"} {
+			for _, reason := range []string{"gop-off-grid", "off-map"} {
+				series := fmt.Sprintf(`fluxpackr_units_unanchorable_total{channel=%q,reason=%q,track=%q}`,
+					channel, reason, track)
+				want := 0.0
+				if channel == "gop" && track == "v1080" && reason == "gop-off-grid" {
+					want = 1
+				}
+				if got := values[series]; got != want {
+					t.Errorf("%s = %v, want %v:\n%s", series, got, want, scraped)
+				}
+			}
 		}
 	}
 

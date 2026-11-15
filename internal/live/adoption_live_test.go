@@ -184,6 +184,80 @@ func TestAnInitDefiningChangeOpensExactlyOneBoundaryAndRetiresOneWindowLater(t *
 	})
 }
 
+// The three init-defining changes DEMUX-10 names beside the frame size, each on
+// the init-defining lane's recipe with one thing moved (#1648, criterion 1).
+// Sender: ffmpeg encodes spliced by hack/tsfeed over UDP, as on the lanes above;
+// a mid-stream change cannot come out of one ffmpeg process.
+
+// TestACodecChangeOnARunningChannelOpensANewConfiguration splices libx264 to
+// libx265 at the same size, rate and bitrate. The PMT keeps its version and
+// changes the video's stream type, which the demuxer follows with one WARN.
+func TestACodecChangeOnARunningChannelOpensANewConfiguration(t *testing.T) {
+	adoptionLane(t, "adoption", adoptionExpectation{
+		newConfigurations: 1,
+		newDiscontinuity:  true,
+		newPeriod:         true,
+		shortenedCadence:  true,
+		retirement:        true,
+		adoptedAdoptions:  1,
+		sampleEntry:       "hvc1",
+		unchangedTracks:   []string{"a-main"},
+		splice:            spliceCodec,
+	})
+}
+
+// TestAFrameRateChangeOnARunningChannelOpensANewConfiguration splices 25 to
+// 50 fps. No parameter set carries a rate, so the node reads it off the step,
+// and only once the track's timeline broke: the second encode's video stamps
+// are moved by standbyClockOffset and its audio and PCR are not, the shape of
+// internal/channel's rerate fixture (an encoder that stopped, reconfigured and
+// came back). The SPS's VUI timing moves with the rate and is not
+// init-defining, so it is absorbed; the rate is what opens the Configuration,
+// with no re-anchor.
+func TestAFrameRateChangeOnARunningChannelOpensANewConfiguration(t *testing.T) {
+	adoptionLane(t, "adoption", adoptionExpectation{
+		newConfigurations: 1,
+		newDiscontinuity:  true,
+		newPeriod:         true,
+		shortenedCadence:  true,
+		retirement:        true,
+		absorbedAdoptions: 1,
+		rateAdoptions:     1,
+		sampleEntry:       "avc1",
+		unchangedTracks:   []string{"a-main"},
+		splice:            spliceRate,
+	})
+}
+
+// TestATrackSetChangeOnARunningChannelOpensANewConfiguration starts the
+// channel degraded on video alone and splices in an encode that also carries
+// the declared audio: the one track-set change a running channel can see,
+// since a track lost while running continues degraded on the rest (ADR-0012).
+// The video's parameter sets are the same bytes on both sides, so nothing is
+// adopted or absorbed on it.
+func TestATrackSetChangeOnARunningChannelOpensANewConfiguration(t *testing.T) {
+	adoptionLane(t, "adoption", adoptionExpectation{
+		newConfigurations: 1,
+		newDiscontinuity:  true,
+		newPeriod:         true,
+		shortenedCadence:  true,
+		retirement:        true,
+		sampleEntry:       "avc1",
+		splice:            spliceTracks,
+	})
+}
+
+// adoptionSplice is what the second encode changes beyond the bitrate or the
+// frame size.
+type adoptionSplice int
+
+const (
+	spliceNone   adoptionSplice = iota
+	spliceCodec                 // libx264 to libx265
+	spliceRate                  // 25 to 50 fps, its video stamps stepped
+	spliceTracks                // video alone to video and audio
+)
+
 // adoptionExpectation is what a carriage is expected to charge. It is a struct
 // rather than two functions because the two lanes differ in their *numbers* and
 // in nothing else: the feed, the splice, the sampling and the readings are one
@@ -232,6 +306,14 @@ type adoptionExpectation struct {
 	// it evidence rather than a tally of access units.
 	absorbedAdoptions, adoptedAdoptions int
 
+	// rateAdoptions is the same counter's "rate" outcome on the video track: a
+	// settled frame-rate change, which no parameter set states.
+	rateAdoptions int
+
+	// splice is the init-defining change the second encode carries when it is
+	// not the frame size.
+	splice adoptionSplice
+
 	// unchangedTracks are the tracks whose parameter sets never change over the
 	// run and which must therefore be counted for nothing — "a-main" on the
 	// spliced lanes, whose audio re-sends one unchanged AudioSpecificConfig
@@ -260,12 +342,27 @@ type adoptionExpectation struct {
 func adoptionLane(t *testing.T, template string, want adoptionExpectation) {
 	first, second := adoptionEncodes(t, want)
 
-	h := newHarnessWith(t, template, feedChoice{
+	choice := feedChoice{
 		spliceFrom:  first,
 		spliceTo:    second,
 		spliceAfter: adoptionSpliceAfter,
 		spliceFor:   adoptionFor(),
-	})
+	}
+	body, err := os.ReadFile(filepath.Join("..", "..", "hack", "live", template+".cue.tmpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The track-set lane's first encode carries no audio, and a strict start
+	// would refuse the channel for it; degraded is the policy that lets a
+	// channel run on the tracks it has, which is the state the splice changes.
+	if want.splice == spliceTracks {
+		body = bytes.Replace(body, []byte(`startPolicy:     "strict"`), []byte(`startPolicy:     "degraded"`), 1)
+	}
+	h := newHarnessFromBody(t, template, body, choice)
+	if want.splice == spliceCodec || want.splice == spliceTracks {
+		h.expectsWarning("the PMT's streams changed at the same version", "ffmpeg numbers each encode's "+
+			"PMT version 0, so the splice changes the program's streams without a new version")
+	}
 	// The lane ends by letting the feeder's plan elapse, which is the ordinary
 	// way down every other paced lane takes.
 	h.expectsWarning("input lost", "the lane ends by letting the feeder's plan elapse")
@@ -279,13 +376,32 @@ func adoptionLane(t *testing.T, template string, want adoptionExpectation) {
 	}
 	h.expectsTruncationDiscards(splice, "the encoder restarts at the splice, and its new run's IDR can land inside the position the "+
 		"old run left open: 48 units in the run that first counted it")
-	if want.newConfigurations > 0 {
+	if want.splice == spliceTracks {
+		h.expectsDiscards("sink", "the added audio track's units from before the first video random-access "+
+			"point that opens a position are dropped below the handover and counted (#1878): the boundary "+
+			"waits for that point, so the audio from the trigger up to it is the cost, "+
+			"measured from the position the video is in, not the trigger's: up to one position plus how far the "+
+			"audio's stamps trail the video's at the splice. This lane's byte splice puts the trigger 1.76 s into "+
+			"the position before the video's, so 2.24 s, 105 units at 1024 samples and 48 kHz, in every run")
+	} else if want.newConfigurations > 0 {
 		h.expectsDiscards("sink", "the init-defining change opens a Configuration whose handover can be "+
 			"pushed past its predecessor's, and the media below it is dropped: 21 units in the run that "+
 			"first counted it")
 	}
+	if want.splice == spliceRate {
+		h.expectsWarning("timing: the source settled at a new frame rate; a Configuration opens",
+			"the splice changes the source's frame rate, which is what this lane drives")
+		h.expectsReanchorDiscards(boundedByEvents, "the new rate's run is released from its first IDR, so the "+
+			"video the splice joins ahead of it (a partial GOP) is dropped, and so is the audio that still maps "+
+			"below the new Configuration's boundary: 97 video and 17 to 22 audio units in the runs that first "+
+			"counted it, the same units a re-anchor at the splice drops")
+	}
 
-	waitForAdoptionLive(t, h)
+	if want.splice == spliceTracks {
+		waitForAdoptionStateOn(t, h, "DEGRADED", "v1080")
+	} else {
+		waitForAdoptionLive(t, h)
+	}
 
 	monitor := startAdoptionMonitor(t, h)
 
@@ -330,12 +446,14 @@ func adoptionLane(t *testing.T, template string, want adoptionExpectation) {
 	// excludes the opening declaration (demux Session.FormatChanges), so the
 	// splice is the only change it can count. Its one call site is
 	// composite.go's reportFormatChanges; without it this reads 0.
-	body, err := h.metrics()
+	// The track-set lane's video is the same bytes on both sides, so its
+	// counter has nothing to count.
+	metrics, err := h.metrics()
 	if err != nil {
 		t.Fatalf("scraping /metrics: %v", err)
 	}
 	series := `fluxpackr_format_changes_total{channel="adoption",track="v1080"}`
-	if changes := ParseMetrics(body)[series]; changes < 1 {
+	if changes := ParseMetrics(metrics)[series]; changes < 1 && want.splice != spliceTracks {
 		t.Errorf("%s: %s = %v after the splice, want at least 1: the second encode's parameter sets"+
 			" never reached the ingest edge's counter", template, series, changes)
 	}
@@ -609,7 +727,7 @@ func assertAdoptionReading(
 	}{
 		{"absorbed", want.absorbedAdoptions},
 		{"adopted", want.adoptedAdoptions},
-		{"rate", 0},
+		{"rate", want.rateAdoptions},
 	} {
 		series := fmt.Sprintf(
 			`fluxpackr_format_adoptions_total{channel="adoption",outcome=%q,track="v1080"}`, outcome.name)
@@ -806,15 +924,22 @@ func waitForAdoptionLive(t *testing.T, h *Harness) {
 // comment above records.
 func waitForAdoptionLiveOn(t *testing.T, h *Harness, tracks ...string) {
 	t.Helper()
+	waitForAdoptionStateOn(t, h, "LIVE", tracks...)
+}
 
-	h.WaitFor(45*time.Second, "the adoption channel LIVE with every declared track producing",
+// waitForAdoptionStateOn is waitForAdoptionLiveOn in a state named: DEGRADED for
+// the track-set lane, which starts on its video alone.
+func waitForAdoptionStateOn(t *testing.T, h *Harness, state string, tracks ...string) {
+	t.Helper()
+
+	h.WaitFor(45*time.Second, "the adoption channel "+state+" with the named tracks producing",
 		func() (bool, string, error) {
 			body, err := h.metrics()
 			text := string(body)
 			if err != nil {
 				return false, text, err
 			}
-			if !strings.Contains(text, `fluxpackr_channel_state{channel="adoption",state="LIVE"} 1`) {
+			if !strings.Contains(text, `fluxpackr_channel_state{channel="adoption",state="`+state+`"} 1`) {
 				return false, text, nil
 			}
 			for _, track := range tracks {
@@ -1139,11 +1264,13 @@ func parseXSDuration(value string) (time.Duration, bool) {
 //
 // The init-defining lane moves the other variable and holds the bitrate: the
 // same source at 480×270 at the same rate, so its SPS differs in the frame size
-// and in nothing else the comparison reads. One pair, one field each.
+// and in nothing else the comparison reads. One pair, one field each. The
+// codec, rate and track-set lanes (#1648) hold both and move one thing more:
+// libx265 for libx264, 50 fps for 25, or a first encode with no audio.
 func adoptionEncodes(t *testing.T, want adoptionExpectation) (first, second string) {
 	t.Helper()
 
-	if pair := os.Getenv("LIVE_ADOPTION_FEEDS"); pair != "" {
+	if pair := os.Getenv("LIVE_ADOPTION_FEEDS"); pair != "" && want.splice == spliceNone {
 		paths := strings.Split(pair, ":")
 		if len(paths) != 2 {
 			t.Fatalf("LIVE_ADOPTION_FEEDS=%q, want two paths separated by a colon", pair)
@@ -1162,55 +1289,273 @@ func adoptionEncodes(t *testing.T, want adoptionExpectation) (first, second stri
 	// stopped rather than a lane that finished.
 	seconds := int(adoptionFor().Seconds()) + 60
 	dir := t.TempDir()
-	encodes := []struct {
-		size    string
-		bitrate int
-	}{
-		{adoptionFirstSize, adoptionFirstBitrate},
-		{adoptionFirstSize, adoptionSecondBitrate},
+	encodes := []adoptionEncode{
+		{size: adoptionFirstSize, bitrate: adoptionFirstBitrate, rate: 25, codec: "libx264", audio: true},
+		{size: adoptionFirstSize, bitrate: adoptionSecondBitrate, rate: 25, codec: "libx264", audio: true},
 	}
-	if want.spliceToAnotherResolution {
-		encodes[1] = struct {
-			size    string
-			bitrate int
-		}{adoptionSecondSize, adoptionFirstBitrate}
+	switch {
+	case want.spliceToAnotherResolution:
+		encodes[1].size, encodes[1].bitrate = adoptionSecondSize, adoptionFirstBitrate
+	case want.splice == spliceCodec:
+		encodes[1].bitrate, encodes[1].codec = adoptionFirstBitrate, "libx265"
+	case want.splice == spliceRate:
+		encodes[1].bitrate, encodes[1].rate = adoptionFirstBitrate, 50
+	case want.splice == spliceTracks:
+		encodes[0].audio = false
+		encodes[1].bitrate = adoptionFirstBitrate
 	}
 	paths := make([]string, 2)
 	for i, encode := range encodes {
-		bitrate := encode.bitrate
-		paths[i] = filepath.Join(dir, fmt.Sprintf("adoption-%s-%d.ts", encode.size, bitrate))
-		rate := strconv.Itoa(bitrate) + "k"
-		args := []string{"-hide_banner", "-loglevel", "error",
-			"-f", "lavfi", "-i", "testsrc2=size=" + encode.size + ":rate=25",
-			"-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
-			"-t", strconv.Itoa(seconds), "-map", "0:v", "-map", "1:a",
-			// libx264 by name and not through videoEncoderArgs: the whole
-			// recipe is an x264 SPS whose VUI carries a bitrate, and a
-			// hardware encoder writes a different VUI or none.
-			// -pix_fmt is pinned because x264 will not hold a profile across a
-			// pixel format, and the two encodes differing in their chroma
-			// format would differ in a field the comparison reads
-			// (paramsets.Sampling) — an adopted change dressed as an absorbed
-			// one. -level is pinned for the same class of reason: x264 picks a
-			// level from the resolution *and* the bitrate, and the level is in
-			// the codec string. And nal-hrd=cbr writes nothing at all without
-			// -maxrate and -bufsize beside it, which is what actually puts the
-			// bitrate in the SPS VUI.
-			"-c:v", "libx264", "-pix_fmt", "yuv420p",
-			"-profile:v", "high", "-level", "3.1", "-preset", "veryfast",
-			"-g", "50", "-keyint_min", "50", "-sc_threshold", "0",
-			"-x264-params", "nal-hrd=cbr",
-			"-b:v", rate, "-minrate", rate, "-maxrate", rate,
-			"-bufsize", strconv.Itoa(bitrate*2) + "k",
-			"-c:a", "aac", "-b:a", "96k",
-			"-f", "mpegts", "-muxrate", "1500000", "-y", paths[i]}
-
-		t.Logf("generating a %ds adoption encode at %s %s", seconds, encode.size, rate)
+		paths[i] = filepath.Join(dir, fmt.Sprintf("adoption-%d-%s-%d-%d-%t.ts",
+			i, encode.size, encode.bitrate, encode.rate, encode.audio))
+		args := encode.args(seconds, paths[i])
+		t.Logf("generating a %ds adoption encode: %+v", seconds, encode)
 		if out, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
-			t.Fatalf("generating the %s %s adoption encode: %v\n%s", encode.size, rate, err, out)
+			t.Fatalf("generating the %+v adoption encode: %v\n%s", encode, err, out)
 		}
 	}
+	if want.splice == spliceRate {
+		stepVideoStamps(t, paths[1], standbyClockOffset)
+	}
 	return paths[0], paths[1]
+}
+
+// adoptionEncode is one of the pair: the source, the encoder and what the
+// lanes vary between the two.
+type adoptionEncode struct {
+	size    string
+	bitrate int
+	rate    int // frames per second, the GOP held at two seconds
+	codec   string
+	audio   bool
+}
+
+func (e adoptionEncode) args(seconds int, path string) []string {
+	bitrate := strconv.Itoa(e.bitrate) + "k"
+	gop := strconv.Itoa(2 * e.rate) // one GOP per adoptionSegment
+	args := []string{"-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc2=size=" + e.size + ":rate=" + strconv.Itoa(e.rate),
+		"-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
+		"-t", strconv.Itoa(seconds), "-map", "0:v"}
+	if e.audio {
+		args = append(args, "-map", "1:a")
+	}
+	// The codec by name and not through videoEncoderArgs: the whole recipe is
+	// a software SPS whose VUI carries a bitrate, and a hardware encoder
+	// writes a different VUI or none.
+	// -pix_fmt is pinned because x264 will not hold a profile across a pixel
+	// format, and the two encodes differing in their chroma format would differ
+	// in a field the comparison reads (paramsets.Sampling) — an adopted change
+	// dressed as an absorbed one. -level is pinned for the same class of
+	// reason: x264 picks a level from the resolution *and* the bitrate, and the
+	// level is in the codec string. And nal-hrd=cbr writes nothing at all
+	// without -maxrate and -bufsize beside it, which is what actually puts the
+	// bitrate in the SPS VUI.
+	args = append(args, "-c:v", e.codec, "-pix_fmt", "yuv420p")
+	if e.codec == "libx265" {
+		// repeat-headers=1 because the splice lands mid-file: the parameter
+		// sets have to be in band at whichever key frame follows it.
+		args = append(args, "-preset", "veryfast", "-x265-params",
+			"keyint="+gop+":min-keyint="+gop+":scenecut=0:open-gop=0:repeat-headers=1:"+
+				"vbv-maxrate="+strconv.Itoa(e.bitrate)+":vbv-bufsize="+strconv.Itoa(2*e.bitrate)+":log-level=error")
+	} else {
+		args = append(args, "-profile:v", "high", "-level", "3.1", "-preset", "veryfast",
+			"-g", gop, "-keyint_min", gop, "-sc_threshold", "0",
+			"-x264-params", "nal-hrd=cbr", "-minrate", bitrate, "-maxrate", bitrate,
+			"-bufsize", strconv.Itoa(e.bitrate*2)+"k")
+	}
+	args = append(args, "-b:v", bitrate)
+	if e.audio {
+		args = append(args, "-c:a", "aac", "-b:a", "96k")
+	}
+	return append(args, "-f", "mpegts", "-muxrate", "1500000", "-y", path)
+}
+
+// stepVideoStamps moves every video PES's PTS and DTS in a transport stream by
+// step and leaves the audio and the PCR where they were: an encoder that
+// stopped, was reconfigured and came back on a clock of its own, which is what
+// a track's timeline breaking looks like at the door. A frame-rate change is
+// read off the step only across such a break (classificationPolicy,
+// internal/channel/stages.go), so the rate lane's second encode needs one. The
+// step is standbyClockOffset for that constant's reasons: past one segment and
+// the drift tolerance, short of the lead and plausibility bounds.
+func stepVideoStamps(t *testing.T, path string, step time.Duration) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticks := uint64(step / (time.Second / 90000))
+	moved := 0
+	for packet := 0; packet+188 <= len(data); packet += 188 {
+		p := data[packet : packet+188]
+		if p[0] != 0x47 || p[1]&0x40 == 0 {
+			continue
+		}
+		at := 4
+		switch p[3] >> 4 & 3 {
+		case 0, 2:
+			continue
+		case 3:
+			at += 1 + int(p[4])
+		}
+		if at+19 > len(p) || p[at] != 0 || p[at+1] != 0 || p[at+2] != 1 || p[at+3] < 0xe0 || p[at+3] > 0xef {
+			continue
+		}
+		flags := p[at+7] >> 6
+		if flags&2 != 0 {
+			writeStamp(p[at+9:at+14], readStamp(p[at+9:at+14])+ticks)
+		}
+		if flags == 3 {
+			writeStamp(p[at+14:at+19], readStamp(p[at+14:at+19])+ticks)
+		}
+		moved++
+	}
+	if moved == 0 {
+		t.Fatalf("%s: no video PES header to step", path)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("stepped %d video PES headers in %s by %s", moved, path, step)
+}
+
+// readStamp is the 33-bit PTS/DTS field mediaPESPTS reads.
+func readStamp(p []byte) uint64 {
+	return uint64(p[0]&0x0e)<<29 | uint64(p[1])<<22 | uint64(p[2]&0xfe)<<14 | uint64(p[3])<<7 | uint64(p[4]>>1)
+}
+
+// writeStamp is readStamp's inverse, keeping the field's own prefix nibble.
+func writeStamp(p []byte, v uint64) {
+	v &= 1<<33 - 1
+	p[0] = p[0]&0xf0 | byte(v>>29)&0x0e | 1
+	p[1] = byte(v >> 22)
+	p[2] = byte(v>>14)&0xfe | 1
+	p[3] = byte(v >> 7)
+	p[4] = byte(v<<1) | 1
+}
+
+// TestACMAFIngestHeaderChangeOpensANewConfigurationWithNoFillerGap is #1648's
+// criterion 2, on the decision of 2026-11-11 (a). Sender: cmafposter
+// (synthetic), the committed fixture, whose video track posts a second CMAF
+// header mid-session: the same capture re-encoded at 640x360, built here, with
+// its decode times carried on from where the first had reached
+// (-switch-fixture). The door opens an epoch on parameter sets that differ, so
+// the claim is a newest Period at the new size under a new Configuration, the
+// first of its video positions directly after the old one's last, and no
+// segment filled on either track across the change.
+func TestACMAFIngestHeaderChangeOpensANewConfigurationWithNoFillerGap(t *testing.T) {
+	t.Parallel()
+	second := t.TempDir()
+	small := filepath.Join(second, "small.ts")
+	// ffmpeg runs in second, so the capture is named absolutely, and the dash
+	// muxer writes into stream0/ but does not create it.
+	capture, err := filepath.Abs(filepath.Join("..", "..", "internal", "channel", "testdata", "capture.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(second, "stream0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// One GOP per 2 s fragment at 25 fps, the committed fixture's shape, and
+	// the TS hop gives the 90 kHz timescale the door refuses to change.
+	for _, args := range [][]string{
+		{"-i", capture, "-t", "4", "-map", "0:v",
+			"-c:v", "libx264", "-preset", "veryfast", "-s", "640x360", "-r", "25", "-g", "50", "-keyint_min", "50",
+			"-sc_threshold", "0", "-bf", "0", "-f", "mpegts", small},
+		{"-i", small, "-c", "copy", "-tag:v", "avc1", "-f", "dash", "-seg_duration", "2", "-use_template", "1",
+			"-use_timeline", "0", "-init_seg_name", "stream$RepresentationID$/init.cmf",
+			"-media_seg_name", "stream$RepresentationID$/$Number%04d$.cmf", filepath.Join(second, "out.mpd")},
+	} {
+		command := exec.Command("ffmpeg", append([]string{"-hide_banner", "-loglevel", "error", "-y"}, args...)...)
+		command.Dir = second
+		if out, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("building the second fixture: %v: %s", err, out)
+		}
+	}
+
+	r := startMatrix(t, scenarioSpec{Transport: "cmaf-ingest", LossTimeout: "10s"}, "cmafposter")
+	// cmafidle's derivation: waitForLive's 30 s, then eight 2 s segments.
+	const switchAfter = 30*time.Second + 8*matrixSegment
+	r.waitForDoor()
+	r.feed = startProcess(t, "cmafposter", buildThePoster(r.Harness),
+		"-url", fmt.Sprintf("http://127.0.0.1:%d%s", r.ports.CMAFIngest, matrixIngestPath),
+		"-fixture", filepath.Join("..", "..", "hack", "cmafposter", "testdata"),
+		"-switch-fixture", second, "-switch-after", switchAfter.String())
+	waitForLive(t, r.Harness, r.tracks()...)
+
+	newest := func() (string, string, error) {
+		document, status, err := r.get(r.public, r.publicBase+"/channels/ladder/dash/manifest.mpd")
+		if err != nil || status != 200 {
+			return "", string(document), fmt.Errorf("manifest status %d: %v", status, err)
+		}
+		ids := periodIDPattern.FindAllSubmatch(document, -1)
+		if len(ids) == 0 {
+			return "", string(document), nil
+		}
+		return strings.TrimPrefix(string(ids[len(ids)-1][1]), "cfg-"), newestPeriod(document), nil
+	}
+	var old string
+	r.WaitFor(switchAfter, "real video segments and a Period before the switch", func() (bool, string, error) {
+		id, period, err := newest()
+		old = id
+		return err == nil && id != "" && realSegments(ParseMetrics(mustScrape(t, r.Harness)), r.video) > 0, period, err
+	})
+	before := ParseMetrics(mustScrape(t, r.Harness))
+	if strings.Contains(processText(r.feed), "second CMAF header") {
+		t.Fatalf("the poster switched before the channel was producing, so the readings straddle it; "+
+			"the start took longer than %s", switchAfter)
+	}
+
+	r.WaitFor(switchAfter+30*time.Second, "the poster to post the second header", func() (bool, string, error) {
+		log := processText(r.feed)
+		return strings.Contains(log, "second CMAF header"), log, nil
+	})
+	var latest string
+	r.WaitFor(reconfigureFirstSegmentBound, "a newest Period at 640x360", func() (bool, string, error) {
+		id, period, err := newest()
+		latest = id
+		return err == nil && strings.Contains(period, `width="640" height="360"`), period, err
+	})
+	if latest == old {
+		t.Fatalf("the 640x360 Period names Configuration %s, the one in force before the header changed", old)
+	}
+	var positions []Position
+	r.WaitFor(reconfigureFirstSegmentBound, "a video position under Configuration "+latest, func() (bool, string, error) {
+		var playlist string
+		var err error
+		positions, playlist, err = mediaPositions(r.Harness, r.video)
+		for _, position := range positions {
+			if strings.Contains(position.URI, "/"+latest+"/"+r.video+"/") {
+				return true, playlist, err
+			}
+		}
+		return false, playlist, err
+	})
+	for i, position := range positions {
+		if !strings.Contains(position.URI, "/"+latest+"/"+r.video+"/") {
+			continue
+		}
+		if i == 0 {
+			t.Fatalf("Configuration %s's first position %d heads the playlist, so the boundary is not in it",
+				latest, position.Number)
+		}
+		if previous := positions[i-1]; previous.Gap || previous.Number != position.Number-1 {
+			t.Errorf("Configuration %s opens at position %d after %d (gap %v): the header change left a hole",
+				latest, position.Number, previous.Number, previous.Gap)
+		}
+		break
+	}
+	after := ParseMetrics(mustScrape(t, r.Harness))
+	for _, track := range r.tracks() {
+		key := fmt.Sprintf(`fluxpackr_segments_filled_total{channel="ladder",track=%q}`, track)
+		if filled := after[key] - before[key]; filled != 0 {
+			t.Errorf("%s filled %.0f segments across the header change; a new Configuration on an "+
+				"unbroken timeline fills nothing", track, filled)
+		}
+	}
+	t.Logf("Configuration %s became %s on the second header, with no filled segment", old, latest)
+	r.Close()
 }
 
 // --- small helpers --------------------------------------------------------

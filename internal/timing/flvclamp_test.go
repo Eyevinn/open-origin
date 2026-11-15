@@ -144,6 +144,87 @@ func TestAnFLVClampedRepeatIsPlacedAndCountedApart(t *testing.T) {
 	}
 }
 
+// TestAParameterSetKeyframeOnAHeldIDRsStampIsNoFLVRepeat is the one FLV repeat
+// (#1817): a keyframe that carries parameter sets, clamped onto a held IDR's
+// stamp on the eRTMP door, is no repeat to judge, as it is none to placement
+// and B1, so the door judges it as the 90 kHz door does. Every video stamp from
+// IDR 300 moves by a persisting shift under half a frame, and frame 301 is
+// such a keyframe on IDR 300's stamp: it is no evidence of IDR 300's run, so
+// IDR 300 is placed on the anchor in force and the keyframe opens the Interval
+// with its parameter sets, no position lost and no repeat counted. Taken for
+// the run, it opened the Interval at IDR 300 instead, under the old sets.
+func TestAParameterSetKeyframeOnAHeldIDRsStampIsNoFLVRepeat(t *testing.T) {
+	t.Parallel()
+	sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}}}
+	publish := func(scale, shift int64) []api.MediaUnit {
+		var units []api.MediaUnit
+		for n := range 500 {
+			at := 20 + 40*int64(n)
+			stamp := at
+			if n >= 300 {
+				stamp += shift
+			}
+			unit := api.MediaUnit{TrackID: "v720", RandomAccess: n%50 == 0}
+			if n == 301 {
+				stamp = 20 + 40*300 + shift
+				unit.RandomAccess, unit.ParamSets = true, sets
+			}
+			unit.PTS, unit.DTS = stamp*scale, stamp*scale
+			unit.ArrivalTS = stageEpoch.Add(time.Duration(max(at, stamp)) * time.Millisecond)
+			units = append(units, unit)
+		}
+		for n := range 937 {
+			at := int64(n) * 64 / 3
+			units = append(units, api.MediaUnit{TrackID: "a-main", PTS: at * scale, DTS: at * scale,
+				RandomAccess: true, ArrivalTS: stageEpoch.Add(time.Duration(at) * time.Millisecond)})
+		}
+		slices.SortStableFunc(units, func(a, b api.MediaUnit) int { return a.ArrivalTS.Compare(b.ArrivalTS) })
+		return units
+	}
+	for _, door := range []struct {
+		name      string
+		timescale int64
+	}{
+		{"ertmp", FLVTimescale},
+		{"ts", MPEG2TSTimescale},
+	} {
+		for _, shift := range []int64{-10, 10} {
+			t.Run(fmt.Sprintf("%s/shift %+d ms", door.name, shift), func(t *testing.T) {
+				scale := door.timescale / FLVTimescale
+				idr300 := (20 + 40*300 + shift) * scale
+				report := &recordingReporter{}
+				options := twoTracks()
+				options.Classification = ladderPolicy()
+				options.SourceTimescale = door.timescale
+				options.Report = report
+				units := publish(scale, shift)
+
+				placed := runStage(t, units, options)
+
+				boundaries := boundaryUnits(placed)
+				if len(boundaries) != 1 || boundaries[0].Unit.DTS != idr300 || boundaries[0].Unit.ParamSets == nil {
+					t.Errorf("opened %v, want one Interval at dts %d, opened by the keyframe that carries parameter sets",
+						describe(boundaries), idr300)
+				}
+				for _, gu := range placed {
+					if gu.Unit.TrackID == "v720" && gu.Unit.DTS == idr300 && gu.Unit.ParamSets == nil && gu.OnInterval {
+						t.Errorf("IDR 300 placed on the new Interval's anchor, want on the anchor in force before it")
+					}
+				}
+				if lost := lostPositions(placed, "v720"); lost != 0 {
+					t.Errorf("%d positions lost, want 0", lost)
+				}
+				if got := report.repeated["v720"]; got != 0 {
+					t.Errorf("the keyframe counted %d times as a repeated decode time, want 0", got)
+				}
+				if broken := invariantsOf(options, units); len(broken) != 0 {
+					t.Errorf("invariants broken: %v", broken)
+				}
+			})
+		}
+	}
+}
+
 func (r *recordingReporter) DTSRepeated(track api.TrackID) {
 	if r.repeated == nil {
 		r.repeated = map[api.TrackID]int{}

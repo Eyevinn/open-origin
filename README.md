@@ -16,7 +16,8 @@ A clean clone needs the Go toolchain and nothing else — linters and the CUE bi
 dependencies in `go.mod`, and `make check` is the only build path (so a release build is reproducible
 locally by definition). For a live channel you also want `ffmpeg` for the test feed.
 
-**Start the feed first.** A channel has a 10-second start deadline, and a node started before media
+**Start the feed first.** A channel has a start deadline of five segments (10 seconds at the
+default 2-second segment), and a node started before media
 arrives fails the channel by name rather than going on air with a ladder nobody knows is thin. The
 exception is a channel that wrote its ladder down: declare `frameRate` plus every video track's
 `resolution` and every audio track's `channels`, and the channel opens a Configuration from that

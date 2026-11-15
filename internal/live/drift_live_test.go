@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -72,12 +73,16 @@ func TestAThirtyPpmFeedIsReportedNotCorrected(t *testing.T) {
 
 	var decided atomic.Int32
 	t.Run("arms", func(t *testing.T) {
+		// The arms run side by side in this test's own slot. An arm that
+		// called t.Parallel would give the slot back and queue for another
+		// behind every lane still waiting, past make live's timeout (#1777).
+		var arms sync.WaitGroup
+		alongside := func(name string, f func(*testing.T)) { arms.Go(func() { t.Run(name, f) }) }
 		for _, arm := range []struct {
 			channel string
 			ppm     float64
 		}{{"fast", 30}, {"slow", -30}} {
-			t.Run(arm.channel, func(t *testing.T) {
-				t.Parallel()
+			alongside(arm.channel, func(t *testing.T) {
 				h := newHarnessFromBody(t, "drift-"+arm.channel,
 					[]byte(fmt.Sprintf(residualDocument, arm.channel)), feedChoice{coldStart: true})
 				h.feed = startProcess(t, "tsfeed "+arm.channel, "python3", filepath.Join("..", "..", "hack", "tsfeed", "tsfeed.py"),
@@ -181,6 +186,7 @@ func TestAThirtyPpmFeedIsReportedNotCorrected(t *testing.T) {
 				}
 			})
 		}
+		arms.Wait()
 	})
 	if decided.Load() == 0 && !t.Failed() {
 		t.Skip("inconclusive-harness: neither arm decided the slope; each arm's log says why")

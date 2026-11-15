@@ -50,12 +50,23 @@ const maxObservationUnits = 4096
 // short enough that someone watching a channel start does not conclude the process
 // has hung.
 //
-// The span is measured on the arrival stamps the units carry and never on a clock
-// reading, which is what makes the verdict a fact about the stream. A dead input
-// produces nothing to measure, so what is measured is what the *healthy* tracks
-// covered: five segments of media arrived and one declared track still said nothing
-// about itself. That reading is identical on a scripted clock and on a live node,
-// and it cannot fire on a process that was merely descheduled.
+// Two readings enforce it, and whichever fires first decides (decideAbsent). One
+// is a wall-clock deadline: decideOnDeadline, polled on the sink's ticker, fires
+// once the grace has passed since the sink began draining (s.started). It is the
+// only one that can fire on a channel where nothing arrives. On a live node it
+// falls due first, because arrival stamps are wall readings taken after the sink
+// started, so the stamps cannot span the grace before the clock has run it.
+// The other is graceExpired, which measures the span between the arrival stamps of
+// the units themselves: what the *healthy* tracks covered, five segments of media
+// arriving while one declared track said nothing about itself. It fires first
+// where the stamps run ahead of the sink's clock: a backlog stamped over the grace
+// but delivered in a burst, a first unit stamped before the sink started, or a
+// scripted clock that is not ticking. It also fires first on a live node when the
+// deadline is polled late: the ticker is created before s.started is read and
+// ticks every d/2, so the deadline can fire a tick after it fell due, and a first
+// unit stamped within that tick of the sink's start reaches the grace first.
+// Neither reading is immune to a descheduled process: the deadline measures
+// elapsed time, descheduling included.
 //
 // Nothing is lost by waiting. The units are held and replayed, and their segment
 // numbers come from the grid rather than from when they were published.
@@ -402,12 +413,11 @@ type Sink struct {
 	absent map[api.TrackID]bool
 
 	// firstArrival is the arrival stamp of the first unit the sink saw, which is
-	// what the start grace is measured from while media is arriving.
+	// what graceExpired measures the start grace from.
 	firstArrival time.Time
 
-	// started is the clock reading the sink began draining at, which is what the
-	// start grace is measured from when nothing is arriving at all — see
-	// decideOnDeadline.
+	// started is the clock reading the sink began draining at, which is what
+	// decideOnDeadline measures the start grace from, whether or not media arrives.
 	started time.Time
 
 	// gopJudged is the IDR cadence each track was last judged against d at. Judged
@@ -1062,6 +1072,9 @@ func (s *Sink) checkGOP(placed timing.GridUnit) error {
 	s.gopJudged[track] = placed.GOP
 
 	if err := timing.GOPDividesSegment(placed.Grid, placed.GOP); err != nil {
+		if s.options.Report != nil {
+			s.options.Report.GOPOffGrid(track)
+		}
 		return misalignedGOP(track, err)
 	}
 	return nil
@@ -1204,10 +1217,10 @@ func (s *Sink) observe(ctx context.Context, placed timing.GridUnit) error {
 		if !s.graceExpired(placed) {
 			return nil
 		}
-		// Ten seconds of media has arrived and a declared track has still not
-		// described itself. Under strict that is a rejection naming the address
-		// that produced nothing; under degraded the Configuration opens without
-		// it and the channel says so.
+		// The arrival stamps span the grace (ten seconds at the default d) and a
+		// declared track has still not described itself. Under strict that is a
+		// rejection naming the address that produced nothing; under degraded the
+		// Configuration opens without it and the channel says so.
 		if err := s.decideAbsent(); err != nil {
 			return err
 		}
@@ -1236,21 +1249,25 @@ func (s *Sink) openWithHeld(ctx context.Context) error {
 	return nil
 }
 
-// decideOnDeadline applies the start policy on a wall-clock deadline, for the
-// channel that has not opened a Configuration yet.
+// decideOnDeadline applies the start policy on a wall-clock deadline measured from
+// s.started, for the channel that has not opened a Configuration yet.
 //
-// It is the other half of graceExpired, and it exists because that one measures
-// the span between *arrival stamps*. That is the right measurement when media is
-// arriving — it makes the verdict a fact about the stream rather than about how
-// this process was scheduled — but it is unreachable in the case it matters most:
-// a channel where **no** input arrives at all produces nothing to measure, so no
-// unit ever gets as far as being asked whether the grace expired. Before this,
-// such a channel fell through to maxObservationUnits, a bound on units that never
-// come, and waited forever on a mistyped address.
+// It is the other half of graceExpired, which measures the span between *arrival
+// stamps* and is unreachable in the case that matters most: a channel where **no**
+// input arrives at all produces nothing to measure, so no unit ever gets as far as
+// being asked whether the grace expired. Before this, such a channel fell through
+// to maxObservationUnits, a bound on units that never come, and waited forever on
+// a mistyped address.
 //
-// So the two live side by side rather than one replacing the other. Whichever
-// fires first reaches the same verdict through the same decideAbsent, and a
-// channel that is receiving media still reaches it on the stream's own timeline.
+// So the two live side by side rather than one replacing the other, and both reach
+// the same verdict through the same decideAbsent. This one is a reading of the
+// clock, so it does not wait for media: on a live node it falls due first, the
+// grace after the channel started, while media may still be arriving, because
+// arrival stamps are wall readings taken after s.started and cannot span the grace
+// sooner. It is polled every d/2 from a ticker created before s.started is read,
+// so it can fire a tick after it fell due, and graceExpired can win in that
+// window as well as where the stamps run ahead of the sink's clock, as
+// startGraceSegments lists.
 //
 // A channel where nothing arrived has no grid, so it cannot describe a
 // Configuration at all — decideAbsent answers that with the strict rejection
@@ -1353,9 +1370,11 @@ func (s *Sink) coldStart(ctx context.Context, now time.Time) error {
 
 // graceExpired reports whether the healthy tracks have covered the start grace.
 //
-// The span is between arrival stamps and never between clock readings, so the
-// verdict is a fact about the stream: a channel whose process was descheduled for
-// eleven seconds has not learned anything new about its inputs.
+// The span is between the arrival stamps of the first unit and this one, not
+// between clock readings. It is the reading that does not fire on a live node
+// before decideOnDeadline does (see there and at startGraceSegments): it matters
+// where the stamps outrun the sink's clock, a backlog delivered in a burst or a
+// scripted clock.
 func (s *Sink) graceExpired(placed timing.GridUnit) bool {
 	if s.firstArrival.IsZero() || placed.Unit.ArrivalTS.IsZero() {
 		return false
@@ -1755,6 +1774,15 @@ func (s *Sink) reconfigureForRate(placed timing.GridUnit) {
 	s.pending = newPendingReconfigure(placed, s.videoTrackNames(s.presentTracks()))
 	for track, sets := range s.observed.sets {
 		s.pending.record(track, sets)
+	}
+	// The unit that settled the rate can carry an epoch of its own: an encoder
+	// reconfigured for a new rate restates its SPS with new VUI timing, which
+	// reconfigureIfChanged has just absorbed and counted. Those sets are the
+	// encoder's current ones, so the new init holds them. Keeping the old ones
+	// would also count the absorption again when the commit replays this unit
+	// (#1864).
+	if incoming := placed.Unit.ParamSets; incoming != nil {
+		s.pending.record(placed.Unit.TrackID, *incoming)
 	}
 	if s.options.Report != nil {
 		s.options.Report.FormatAdopted(placed.Unit.TrackID, monitor.AdoptionRate)

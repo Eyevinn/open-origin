@@ -39,6 +39,11 @@ type feed struct {
 	// jitter, when not 0, seeds a draw of -1, 0 or +1 ms for every video
 	// timestamp, as a muxer stamping on a millisecond clock does.
 	jitter int64
+	// reorder sends the video in decode order with that many B-frames
+	// (timingshapes.Presentation, #1625): each unit sent keeps the decode
+	// time and arrival of the frame it replaces and presents its own frame
+	// reorder frames later.
+	reorder int
 }
 
 func (f feed) units() []api.MediaUnit {
@@ -53,13 +58,17 @@ func (f feed) units() []api.MediaUnit {
 		}
 		return pts
 	}
+	idrs := make([]bool, f.frames)
+	for frame := range idrs {
+		idrs[frame] = frame%f.gop == 0 || f.cut[frame]
+		if f.restart && frame >= f.lost[1] {
+			idrs[frame] = (frame-f.lost[1])%f.gop == 0
+		}
+	}
+	presents := timingshapes.Presentation(idrs, f.reorder)
 	for frame := range f.frames {
 		if frame >= f.lost[0] && frame < f.lost[1] || f.drop[frame] {
 			continue
-		}
-		idr := frame%f.gop == 0 || f.cut[frame]
-		if f.restart && frame >= f.lost[1] {
-			idr = (frame-f.lost[1])%f.gop == 0
 		}
 		src := int64(frame) * videoStep
 		ts := shift(frame, src)
@@ -69,9 +78,9 @@ func (f feed) units() []api.MediaUnit {
 		if jitter != nil {
 			ts += int64(jitter.Intn(3)-1) * MPEG2TSTimescale / 1000
 		}
-		units = append(units, api.MediaUnit{TrackID: "v720", PTS: ts, DTS: ts,
+		units = append(units, api.MediaUnit{TrackID: "v720", PTS: ts + int64(presents[frame]-frame+f.reorder)*videoStep, DTS: ts,
 			ArrivalTS:    stageEpoch.Add(time.Duration(src) * time.Second / time.Duration(MPEG2TSTimescale)),
-			RandomAccess: idr})
+			RandomAccess: idrs[frame]})
 		for _, pts := range audioBetween(frame) {
 			units = append(units, api.MediaUnit{TrackID: "a-main", PTS: shift(frame, pts), DTS: shift(frame, pts),
 				RandomAccess: true,
@@ -125,6 +134,9 @@ func openers(placed []GridUnit, track api.TrackID) map[int64]bool {
 // is held until the frame after it says which (JudgeFrames, one frame), so a
 // sync unit may come out up to a frame after it arrived; every other unit sent
 // is placed as it arrives, on the stage's clock (ADR-0008's 2026-10-16 note).
+//
+// A feed sent in decode order with B-frames has the same verdict: the rule
+// reads PTS for position and DTS for steps and openers (#1625).
 func TestARunWhoseIDRsMissTheirBoundariesReanchorsAtTheNextIDR(t *testing.T) {
 	t.Parallel()
 	const frames = 500
@@ -135,6 +147,7 @@ func TestARunWhoseIDRsMissTheirBoundariesReanchorsAtTheNextIDR(t *testing.T) {
 		idr  int // the frame the Interval opens on
 	}{
 		{"+1 frame", feed{gop: 50, at: 263, step: 3600}, 300},
+		{"+1 frame, two B-frames", feed{gop: 50, at: 263, step: 3600, reorder: 2}, 300},
 		{"+100 ms", feed{gop: 50, at: 263, step: 9000}, 300},
 		{"+500 ms", feed{gop: 50, at: 263, step: 45000}, 300},
 		{"+900 ms", feed{gop: 50, at: 263, step: 81000}, 300},
@@ -1111,9 +1124,9 @@ func TestJudgeFramesIsOneToTheFramesLeftInTheGOP(t *testing.T) {
 // IDR that arrived a millisecond before its boundary snapped to the one
 // before, so the new Interval numbered the jump's position as the last one
 // and every position after it a segment early; the store pushed it past and
-// the packager dropped what no longer fitted. A judged jump is a shift of up
-// to half a frame, not a new timeline: its IDR keeps the position the cut rule
-// placed it in, whichever side of the boundary it arrived.
+// the packager dropped what no longer fitted. A judged jump is a shift of the
+// lattice by its step, not a new timeline: its IDR keeps the position the cut
+// rule placed it in, whichever side of the boundary it arrived.
 func TestAJudgedJumpKeepsItsPositionWhateverItsArrival(t *testing.T) {
 	t.Parallel()
 	const frames = 500
@@ -1149,6 +1162,94 @@ func TestAJudgedJumpKeepsItsPositionWhateverItsArrival(t *testing.T) {
 			}
 			if got := lostPositions(placed, "v720"); got != 0 {
 				t.Errorf("%d positions lost, want 0", got)
+			}
+		})
+	}
+}
+
+// TestAJudgedJumpMovesTheAnchorInstantByItsStep is TIME-8's bound (#1642, user
+// 2026-11-13) at 30000/1001 fps, a 90 kHz clock and a GOP of d, with the audio
+// muxed 400 ms behind its video. A step from IDR 360 within the cut rule's half
+// a frame, early or late, is a judged jump whose map pins IDR 360 to its
+// boundary: the instant the new anchor gives it moved from the one the anchor it
+// replaced gave it by the step, at most half a frame. A late step past half a
+// frame and under a frame is judged too, and moves it by more (decision 33): the
+// replaced anchor carries the closed Interval's audio only below the new
+// boundary, none on that anchor past it, and the one AAC frame that straddles
+// the boundary on the new map is discarded on ReanchorEdge (c9bae7a8: the
+// closed position may be short by that one frame). Within half a frame every
+// audio unit is placed.
+func TestAJudgedJumpMovesTheAnchorInstantByItsStep(t *testing.T) {
+	t.Parallel()
+	const (
+		frame, gop, frames, idr = 3003, 60, 600, 360 // ticks, frames
+		lag                     = 12                 // frames the audio is muxed behind its video
+		aac                     = 1920               // 1024 samples at 48 kHz, on a 90 kHz clock
+	)
+	at := func(ticks int64) time.Time {
+		return stageEpoch.Add(time.Duration(ticks) * time.Second / time.Duration(MPEG2TSTimescale))
+	}
+	for _, step := range []int64{-1500, 1500, 2700} { // 16.7 ms early, late; 30 ms late
+		t.Run(fmt.Sprintf("%+d ticks from IDR %d", step, idr), func(t *testing.T) {
+			report := &recordingReporter{}
+			options := twoTracks()
+			options.SegmentDuration = Rescale(gop*frame, MPEG2TSTimescale, VideoTimescale)
+			options.Classification, options.Report, options.TimingInvariants = ladderPolicy(), report, true
+			var units []api.MediaUnit
+			audio, sentAudio := int64(0), 0
+			for n := range int64(frames) {
+				src, ts := n*frame, n*frame
+				if n >= idr {
+					ts += step
+				}
+				units = append(units, api.MediaUnit{TrackID: "v720", PTS: ts, DTS: ts, ArrivalTS: at(src), RandomAccess: n%gop == 0})
+				for ; n >= lag && audio < (n-lag+1)*frame; audio += aac {
+					sentAudio++
+					units = append(units, api.MediaUnit{TrackID: "a-main", PTS: audio, DTS: audio, RandomAccess: true, ArrivalTS: at(src)})
+				}
+			}
+
+			placed := runStage(t, units, options)
+
+			boundaries := boundaryUnits(placed)
+			if len(boundaries) != 1 || boundaries[0].Unit.DTS != idr*frame+step {
+				t.Fatalf("opened %v, want one boundary on IDR %d", describe(boundaries), idr)
+			}
+			jump := boundaries[0]
+			var replaced Anchor
+			for _, gu := range placed {
+				if gu.Unit.TrackID == "v720" && gu.Unit.DTS < jump.Unit.DTS {
+					replaced = gu.Anchor
+				}
+			}
+			moved := jump.Anchor.GridTime(jump.Grid, jump.Unit.PTS, VideoTimescale) - replaced.GridTime(jump.Grid, jump.Unit.PTS, VideoTimescale)
+			if want := Rescale(-step, MPEG2TSTimescale, VideoTimescale); moved != want {
+				t.Errorf("the jump moved IDR %d's instant by %d ticks, want %d: its step", idr, moved, want)
+			}
+			if within, inside := jump.Grid.WithinHalfFrame(moved, VideoTimescale), 2*step <= frame; within != inside {
+				t.Errorf("the jump moved IDR %d's instant by %d ticks: within half a frame %v, want %v", idr, moved, within, inside)
+			}
+
+			boundary := jump.Anchor.GridTime(jump.Grid, jump.Unit.PTS, AudioTimescale)
+			for _, gu := range placed {
+				if gu.Unit.TrackID == "a-main" && gu.Anchor == replaced && replaced.GridTime(gu.Grid, gu.Unit.PTS, AudioTimescale) >= boundary {
+					t.Errorf("a-main pts %d is carried by the replaced anchor past the new boundary", gu.Unit.PTS)
+				}
+			}
+			// The one unit a late step past half a frame may cost: the AAC frame
+			// the new anchor maps below its boundary and the replaced one past it.
+			straddlers := 0
+			if 2*step > frame {
+				straddlers = 1
+			}
+			dropped := report.droppedTracks[ReanchorEdge]["a-main"]
+			if got := placedOn(placed, "a-main"); got+dropped != sentAudio || dropped > straddlers {
+				t.Errorf("a-main placed %d and discarded %d of %d units sent, want at most %d discarded", got, dropped, sentAudio, straddlers)
+			}
+			for id, n := range report.invariants {
+				if n != 0 {
+					t.Errorf("invariant %s broken %d times, want none", id, n)
+				}
 			}
 		})
 	}

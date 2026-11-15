@@ -52,7 +52,12 @@ func getCatchUp(t *testing.T, handler http.Handler, target string) catchUpRespon
 func TestTheCatchUpRouteCountsEachProgrammesSpan(t *testing.T) {
 	handler, deps, events := eventsFixture(t, "")
 	now := deps.Clock.Now()
-	written := windowEvents(now)
+	// One Configuration: the window's format change (#1643) would end
+	// Configuration 1 at its handover and bound the stalls this test counts.
+	written := slices.DeleteFunc(windowEvents(now), func(e api.TimelineEvent) bool {
+		opened, ok := e.(api.ConfigurationOpened)
+		return ok && opened.ConfigID != 1
+	})
 	missing := func(track api.TrackID, from, to int64, seconds int) api.TimelineEvent {
 		return api.SegmentsMissing{ConfigID: 1, Track: track, From: from, To: to, Detected: at(now, seconds)}
 	}

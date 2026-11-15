@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"github.com/Eyevinn/dash-mpd/mpd"
+
+	"github.com/Eyevinn/fluxpackr/internal/config"
 )
 
 // This file is the live resolution-change boundary scenario, and it is the one
@@ -432,6 +435,118 @@ func TestAResolutionChangeKeepsBothProtocolsContinuous(t *testing.T) {
 		dir := h.persistReport("reconfiguration-hls-continuity-failure", hlsEvidence)
 		t.Fatalf("HLS continuity failed across the two reconfiguration boundaries: %v; evidence in %s", hlsEvidence.Errors, dir)
 	}
+	h.Close()
+}
+
+// TestAnInputLostThenResumedAtANewFormatSlatesTheOldConfigurationThenOpensANew
+// is the resolution lane's change with the input lost between its two feeds
+// (#1648, criterion 3; decision (b) on #1648, 2026-11-11): the loss, the slate
+// served under the Configuration in force when the input went, then on resume a
+// Configuration of the new format. The resolution lane restarts its encoder at
+// once and never reads a slate. Sender: one ffmpeg lavfi process, three legs
+// over UDP (startFeedWithSizes), stopped and started at other sizes.
+func TestAnInputLostThenResumedAtANewFormatSlatesTheOldConfigurationThenOpensANew(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, "reconfigure")
+	h.expectsDiscards("sink", "the resolution change opens a Configuration whose handover can be pushed "+
+		"past its predecessor's, and the media below it is dropped")
+	h.expectsReanchorDiscards(boundedByEvents, "the encoder that returns at the new format is re-anchored on")
+	h.expectsFillerReturnDiscards(anyAmount, "the input comes back into positions the fill wrote over its loss")
+	tracks := []string{"v1080", "v720", "v540", "a-main"}
+	waitForLive(t, h, tracks...)
+	old := configIDInForce(t, h, "v1080")
+	cfg, err := config.Load(config.FromFile(h.configPath))
+	if err != nil {
+		t.Fatalf("loading the scenario's own document %s: %v", h.configPath, err)
+	}
+	d := cfg.Channels["ladder"].SegmentDuration.Duration()
+
+	h.stopFeed()
+	waitForFilledSegments(t, h, tracks...)
+	// The slate is told from media by the node's own row (developer guide §6,
+	// "assert the kind"): the loss's filler.opened names the Configuration whose
+	// grid the fill continues, and v1080's slate is the whole positions from the
+	// From of the first row naming v1080. The span's opening row names only the
+	// tracks whose fill starts there; one whose ingest wrote that position is
+	// named by a later join, dated at its own first slate (internal/channel
+	// fill.go, #692). A position read off the playlist before the stop can still
+	// be followed by media under the old Configuration.
+	records := timelineRecords(t, h)
+	spans := recordsOfType(withoutFillerJoins(records), "filler.opened")
+	if len(spans) != 1 {
+		t.Fatalf("the loss opened %d filler spans, want 1:\n%s", len(spans), processText(h.node))
+	}
+	if filled := fmt.Sprint(spans[0].Payload["configID"]); filled != old {
+		t.Fatalf("the loss's filler span continues Configuration %s, not the one in force at the loss, %s", filled, old)
+	}
+	var named *timelineRecord
+	for _, row := range recordsOfType(records, "filler.opened") {
+		if tracks, _ := row.Payload["tracks"].([]any); slices.Contains(tracks, any("v1080")) {
+			named = &row
+			break
+		}
+	}
+	if named == nil {
+		t.Fatalf("no filler.opened row names v1080:\n%s", processText(h.node))
+	}
+	from := payloadInstant(t, *named, "from")
+	firstSlate := gridPositionAt(from.Add(d-1), d)
+	var slate []Position
+	h.WaitFor(reconfigureFirstSegmentBound, fmt.Sprintf("two v1080 positions from the fill's first, %d, served "+
+		"under Configuration %s", firstSlate, old), func() (bool, string, error) {
+		positions, playlist, err := mediaPositions(h, "v1080")
+		slate = slate[:0]
+		for _, position := range positions {
+			if position.Number >= firstSlate && !position.Gap {
+				slate = append(slate, position)
+			}
+		}
+		return err == nil && len(slate) >= 2, playlist, err
+	})
+	for _, position := range slate {
+		if !strings.Contains(position.URI, "/"+old+"/v1080/") {
+			t.Fatalf("slate position %d is served at %s, not under the Configuration in force at the loss, %s",
+				position.Number, position.URI, old)
+		}
+	}
+	report, err := ProbeAvailability(t.Context(), h.public, slate)
+	requireCompleteAvailability(t, "the old Configuration's slate", slate, report, err)
+	lastSlate := slate[len(slate)-1].Number
+
+	sizes := [3]string{"800x450", "640x360", "400x224"}
+	h.startFeedWithSizes(sizes[0], sizes[1], sizes[2])
+	waitForLive(t, h, tracks...)
+	var latest string
+	h.WaitFor(30*time.Second, "a newest Period carrying the resumed feed's frame size", func() (bool, string, error) {
+		document, status, err := h.get(h.public, h.publicBase+"/channels/ladder/dash/manifest.mpd")
+		ids := periodIDPattern.FindAllSubmatch(document, -1)
+		width, height, _ := strings.Cut(sizes[0], "x")
+		landed := status == 200 && len(ids) > 0 &&
+			strings.Contains(newestPeriod(document), `width="`+width+`" height="`+height+`"`)
+		if landed {
+			latest = strings.TrimPrefix(string(ids[len(ids)-1][1]), "cfg-")
+		}
+		return err == nil && landed, string(document), err
+	})
+	if latest == old {
+		t.Fatalf("the resumed feed's Period names Configuration %s, the one the slate was served under", old)
+	}
+	h.WaitFor(reconfigureFirstSegmentBound, fmt.Sprintf("a v1080 position under Configuration %s above the slate", latest),
+		func() (bool, string, error) {
+			positions, playlist, err := mediaPositions(h, "v1080")
+			for _, position := range positions {
+				if !position.Gap && strings.Contains(position.URI, "/"+latest+"/v1080/") {
+					if position.Number <= lastSlate {
+						return false, playlist, fmt.Errorf("position %d under %s is at or below the slate's last, %d",
+							position.Number, latest, lastSlate)
+					}
+					return true, playlist, err
+				}
+			}
+			return false, playlist, err
+		})
+	t.Logf("input lost at %s, slate under %s from %d to %d at least, resumed under %s",
+		from.Format(time.RFC3339Nano), old, firstSlate, lastSlate, latest)
 	h.Close()
 }
 

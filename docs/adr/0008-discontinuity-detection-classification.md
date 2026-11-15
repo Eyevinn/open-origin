@@ -1,6 +1,6 @@
 # Discontinuity detection & classification: conceal / re-anchor / reconfigure
 
-**Status:** accepted — feeds ADR-0004; refines DEMUX-10, TIME-3/5/8, GEN-8 — amended by #959 (2026-10-12): a source clock's drift is not corrected, and TIME-5's re-anchor clause is refused — corrected by #1031 (2026-10-14): a fast clock is re-anchored at the lead cap, not stopped — noted by #1065 (2026-10-16): the debounce and the skip at the lead cap are accepted departures, and the costs of the timing epic (#1060) — corrected by the #1060 coverage audit (2026-10-16): the two-boundary cost of a corrupted SPS, the PMT's part in classification, and followers' adoption of the policy — corrected by #1156 (2026-10-19): a hidden step can cost more than one segment — noted by #1260 (2026-10-28): the input contract's thresholds and their sources — corrected by #1486 (2026-10-29): the lip-sync row's source — corrected by #1416 (2026-11-11): the reference wait's count — amended by #1878 (2026-11-12): a track-set add opens at the video's next random-access point
+**Status:** accepted — feeds ADR-0004; refines DEMUX-10, TIME-3/5/8, GEN-8 — amended by #959 (2026-10-12): a source clock's drift is not corrected, and TIME-5's re-anchor clause is refused — corrected by #1031 (2026-10-14): a fast clock is re-anchored at the lead cap, not stopped — noted by #1065 (2026-10-16): the debounce and the skip at the lead cap are accepted departures, and the costs of the timing epic (#1060) — corrected by the #1060 coverage audit (2026-10-16): the two-boundary cost of a corrupted SPS, the PMT's part in classification, and followers' adoption of the policy — corrected by #1156 (2026-10-19): a hidden step can cost more than one segment — noted by #1260 (2026-10-28): the input contract's thresholds and their sources — corrected by #1486 (2026-10-29): the lip-sync row's source — corrected by #1416 (2026-11-11): the reference wait's count — amended by #1878 (2026-11-12): a track-set add opens at the video's next random-access point — corrected by #2044 (2026-11-15): the add waits a position longer when the audio trails the video
 
 > **Note, 2026-10-02.** This ADR is appended to, not rewritten. Its "drift is absorbed (drop/pad,
 > TIME-5)" under *Frame-rate specifics* names a mechanism the tree no longer has; the addendum at the
@@ -455,3 +455,28 @@ the unit sat into its position (1.75 s at unit level on the capture, 2.6–2.9 s
 Lines are at `2afa5094`: `pendingReconfigure.adds`, `keepsOld` and `ready`,
 `internal/channel/reconfigure.go:76-213`; the trigger, `internal/channel/sink.go:1767-1768`; the
 tests, `internal/channel/trackadd_test.go`.
+
+## Correction (2026-11-15, #2044): a track-set add waits a position longer when the audio trails the video
+
+Appended, nothing above is rewritten. The #1878 amendment says the added track's drop is "up to a
+position" of its media and puts the bound "where the trigger's next position opens". That holds
+while the video's random-access point for that position is still ahead of the trigger. When the
+audio trails the video, as ffmpeg's TS interleave delivers it (about 0.32 s on the live lane), the
+point can already be placed before the trigger arrives. Nothing placed after it in that position is
+a random-access point, so the boundary waits for the next one that opens a position: a position
+later, two past the trigger's own.
+
+- **What it costs.** (d - the trigger's offset into its position) + d of the added track's media,
+  dropped below the handover and counted on the sink edge as before: 104 units at unit level with
+  the trigger 1.76 s into a 2 s position, and 105 units, 2.24 s, on the live lane (#2043's sink
+  reason; the user's "About 2.2 s" on #1878).
+- **Its bound.** The bound stands as the amendment states it: a unit placed past the trigger's
+  next position with no random-access point seen ends the wait. In this case the video's point
+  that opens the position after that one is the first such unit; `keepsOld` sees it before
+  `ready()` does and seats the boundary, so the wait is never judged expired.
+- **Unchanged.** Nothing in the product moved. The boundary stays at the video's random-access
+  point; the unit test `internal/channel/trackadd_test.go` now holds a row of this shape, which
+  asserts the adopting Configuration opens two positions past the trigger's.
+
+Lines are at `b107da3d`: `pendingReconfigure.adds`, `keepsOld` and `ready`,
+`internal/channel/reconfigure.go:76-213`.

@@ -1,6 +1,10 @@
 package demux
 
 import (
+	"bytes"
+	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -354,7 +358,9 @@ func TestAnEncoderRestartedOntoOtherPIDsIsFollowedAtItsFirstPMT(t *testing.T) {
 // A PMT that changes the streams in force without withdrawing a sending one
 // (a stream added, that stream removed again, a codec changed on the PID a
 // track is bound to) is the sender's own reconfiguration and is adopted at
-// the PMT that announces it, with the capture's media still arriving.
+// the PMT that announces it, with the capture's media still arriving. The
+// first version change is said once, naming both versions: DEMUX-10's PMT
+// version change, detected (#1479 gap 21).
 func TestAPMTChangingTheStreamsInPlaceIsAdoptedAtOnce(t *testing.T) {
 	first := readCaptureAt(t, capturePath)
 	half := len(first) / 2 / packetsPerDatagram * packetsPerDatagram
@@ -368,6 +374,9 @@ func TestAPMTChangingTheStreamsInPlaceIsAdoptedAtOnce(t *testing.T) {
 	counter, _ := lastCounter(first[:half], 0x1000)
 	at := arrivalAt(half)
 	video, audio, added := captureVideoPID, captureVideoPID+1, captureVideoPID+2
+	var logged bytes.Buffer
+	session.log = slog.New(slog.NewTextHandler(&logged, nil))
+	from := session.pmtVersion
 
 	// The added stream is sending when it is removed, and no track claims it:
 	// only a stream a track is bound to holds a PMT back.
@@ -426,5 +435,10 @@ func TestAPMTChangingTheStreamsInPlaceIsAdoptedAtOnce(t *testing.T) {
 		if step.then != nil {
 			_ = session.Feed(step.then, at, &units)
 		}
+	}
+	const changed = "the PMT version changed"
+	if n, want := strings.Count(logged.String(), changed), fmt.Sprintf("from=%d to=1", from); n != 1 ||
+		!strings.Contains(logged.String(), want) {
+		t.Errorf("the session said %q %d times, want once, with %s:\n%s", changed, n, want, logged.String())
 	}
 }

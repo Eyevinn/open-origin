@@ -337,3 +337,26 @@ func TestOnlyTheChannelDeclaringThumbnailsDeclaresAnImageTrack(t *testing.T) {
 		})
 	}
 }
+
+// TestAnHLSPullPlaylistIsBoundToTheWindowOverDPlusThree is ING-15's playlist
+// bound (#1336, the coverage audit's gap 9): window/d plus the three of the
+// live-edge rule, on the loader's 1 s floor while d is unread, and none for an
+// input that pulls nothing.
+func TestAnHLSPullPlaylistIsBoundToTheWindowOverDPlusThree(t *testing.T) {
+	pull := config.Input{Address: config.Address{Transport: "hls-pull"}}
+	for _, each := range []struct {
+		input  config.Input
+		d      time.Duration
+		wanted int
+	}{
+		{pull, 2 * time.Second, 33},
+		{pull, 0, 63},
+		{config.Input{Address: config.Address{Transport: "srt"}}, 2 * time.Second, 0},
+	} {
+		cfg := config.ChannelConfig{Window: config.Duration(time.Minute), SegmentDuration: config.Duration(each.d)}
+		if got := playlistEntries(each.input, cfg); got != each.wanted {
+			t.Errorf("a %s input, a 60s window over d = %v: bound %d segments, want %d",
+				each.input.Address.Transport, each.d, got, each.wanted)
+		}
+	}
+}

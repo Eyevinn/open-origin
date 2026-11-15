@@ -419,6 +419,105 @@ func TestTwoNodesFedByATwoEncoderLadderInOpposingArrivalOrdersServeAnIdenticalRe
 	})
 }
 
+// TestTwoNodesWhoseArrivalsStraddleABoundaryAnchorExactlyOneSegmentApart is
+// ADR-0002's straddle (#1479 gap 19): two nodes anchoring on arrival time
+// agree unless their arrival of the same anchoring IDR falls either side of a
+// grid boundary, and then they differ by exactly one segment for the life of
+// the anchor, which fluxpackr_channel_anchor_nondeterministic = 1 says. The
+// copier holds every datagram of both legs to the right node by d, the
+// channel's segment duration, so its arrival of each IDR is the left's plus d
+// and floor((a+d)/d) is floor(a/d)+1 wherever a falls: the straddle is the
+// rig's, not chance's, for an exact hold. A hold under d straddles only when a
+// falls within it of the next boundary. The copier's wake-up and the loopback
+// add an error ε to the hold, and an anchor then lands at an offset of 0 or 2
+// instead of 1 with probability about |ε|/d (about 0.05 % at 1 ms, d = 2 s):
+// a hold of d is the best a rig can do without knowing a.
+//
+// Both nodes export the gauge at 1 under source="arrival-time", and open the
+// same Intervals on the same anchoring PTS, the right's pinned one segment
+// after the left's, once both are LIVE and again ten positions later, so the
+// offset persists rather than settles. The legs are the reference-identity
+// lane's: hi unjittered, so the reference does not re-anchor, and lo 30 ms late
+// jittering ±1 ms, started once both nodes place hi. Bytes are not compared:
+// tfdt is d·N (TIME-3), so the same media differs by d in tfdt on the two nodes.
+func TestTwoNodesWhoseArrivalsStraddleABoundaryAnchorExactlyOneSegmentApart(t *testing.T) {
+	t.Parallel()
+	const (
+		channel   = "twoencoders"
+		d         = 2 * time.Second // twoLegLadderDocument's segmentDuration
+		positions = 10              // positions the offset is held over: 20 s of media
+	)
+	tracks := []string{"v1080", "v540", "a-main"}
+	left := newHarnessFromBody(t, channel, []byte(twoLegLadderDocument), feedChoice{coldStart: true})
+	right := newHarnessFromBody(t, channel, []byte(twoLegLadderDocument), feedChoice{coldStart: true})
+	nodes := map[string]*Harness{"left": left, "right": right}
+	holds := map[string][]time.Duration{"hi": {0, d}, "lo": {0, d}}
+	left.startLadderLegsOnEach(holds, []ladderLeg{{input: "hi", size: "640x360", audio: true}}, right)
+	for name, h := range nodes {
+		h.WaitFor(15*time.Second+d, "the "+name+" node placing the hi leg's video, so it anchored on hi", func() (bool, string, error) {
+			body, err := h.metrics()
+			if err != nil {
+				return false, err.Error(), nil
+			}
+			_, placed := ParseMetrics(body)[`fluxpackr_ingest_clock_skew_seconds{channel="twoencoders",track="v1080"}`]
+			return placed, string(body), nil
+		})
+	}
+	left.startLadderLegsOnEach(holds, []ladderLeg{{input: "lo", size: "320x180", offset: 30 * time.Millisecond, jitter: 1, seed: 1106}}, right)
+
+	newest := func(h *Harness) (int64, string, error) {
+		listed, body, err := channelPositions(h, channel, "v1080")
+		number := int64(-1)
+		for _, position := range listed {
+			number = max(number, position.Number)
+		}
+		return number, body, err
+	}
+	gauge := fmt.Sprintf(`fluxpackr_channel_anchor_nondeterministic{channel=%q,source="arrival-time"}`, channel)
+	oneApart := func(when string) {
+		for name, h := range nodes {
+			if value, present, body, err := h.metric(gauge); err != nil || !present || value != 1 {
+				t.Errorf("%s, the %s node exports %s present=%t value=%v (err %v), want 1\n%s",
+					when, name, gauge, present, value, err, body)
+			}
+		}
+		l, r := openedIntervals(t, left, channel), openedIntervals(t, right, channel)
+		if len(l) == 0 || len(l) != len(r) {
+			t.Fatalf("%s, the left node opened %d Intervals and the right %d, want the same number, one at least", when, len(l), len(r))
+		}
+		for i := range l {
+			la, ra := l[i].Anchor, r[i].Anchor
+			if ra.PTS != la.PTS || gridPositionAt(ra.At, d)-gridPositionAt(la.At, d) != 1 {
+				t.Errorf("%s, Interval %d is anchored at PTS %d on position %d on the left and PTS %d on position %d "+
+					"on the right, want the same PTS one position later on the right", when, i,
+					la.PTS, gridPositionAt(la.At, d), ra.PTS, gridPositionAt(ra.At, d))
+			}
+		}
+	}
+
+	floors := map[string]int64{}
+	for name, h := range nodes {
+		waitForLiveChannel(t, h, channel, tracks...)
+		floor, _, err := newest(h)
+		if err != nil {
+			t.Fatalf("the %s node's v1080 playlist: %v", name, err)
+		}
+		floors[name] = floor
+	}
+	oneApart("once both are LIVE")
+	for name, h := range nodes {
+		want := floors[name] + positions
+		h.WaitFor(4*positions*d, fmt.Sprintf("the %s node listing v1080 position %d", name, want), func() (bool, string, error) {
+			number, body, err := newest(h)
+			if err != nil {
+				return false, err.Error(), nil
+			}
+			return number >= want, body, nil
+		})
+	}
+	oneApart(fmt.Sprintf("%d positions later", positions))
+}
+
 // settledRefusalWarning is the WARN line the packager writes once per position
 // when it refuses a unit for a position already settled (#869).
 const settledRefusalWarning = "packager: refusing a unit for a position already settled"

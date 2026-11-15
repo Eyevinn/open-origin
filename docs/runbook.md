@@ -458,9 +458,11 @@ No `for:`, **page**.
 
 `failed` is terminal and the restart counter has stopped, so only the gauge sees it. A channel also
 fails at once, with no restart, on an input it cannot package as configured, such as a keyframe
-interval that does not divide `segmentDuration` (TIME-9; `reason` names the track and both numbers).
-**What to do:** fix the cause, then `SIGHUP` to re-admit. A failed or stopped channel's store is
-released one window after it fails, so a later re-admit starts empty.
+interval that does not divide `segmentDuration` (TIME-9; `reason` names the track and both numbers),
+counted once per refused track on `fluxpackr_units_unanchorable_total{reason="gop-off-grid"}`, so a
+GOP refusal can be counted apart from a restart storm. **What to do:** fix the cause, then `SIGHUP`
+to re-admit. A failed or stopped channel's store is released one window after it fails, so a later
+re-admit starts empty.
 
 ### A15 readiness flapping
 
@@ -640,10 +642,10 @@ a channel runs on an assumption (section 7).
 ### A26 media this node could not anchor
 
 ```promql
-increase(fluxpackr_units_unanchorable_total[5m]) > 0
+increase(fluxpackr_units_unanchorable_total{reason!="gop-off-grid"}[5m]) > 0
 or
-fluxpackr_units_unanchorable_total > 0
-and count_over_time(fluxpackr_units_unanchorable_total[5m])
+fluxpackr_units_unanchorable_total{reason!="gop-off-grid"} > 0
+and count_over_time(fluxpackr_units_unanchorable_total{reason!="gop-off-grid"}[5m])
   < on (instance, job) group_left sum_over_time(up[5m])
 ```
 
@@ -653,7 +655,8 @@ Units whose timestamps agree with each other and still could not be used: a corr
 the evidence buffer's 256 units, a ladder leg's held run the reference's re-anchor leaves off the
 new map too, or a ladder leg outside the band for a whole segment. A8 says the
 timestamps are wrong; this says they are consistent and off the map. Nothing fires it singly, so any
-reading is the event.
+reading is the event. All of these count under `reason="off-map"`; the series' other reason,
+`gop-off-grid`, is a channel failed on its keyframe interval, which is A14's and not read here.
 
 **Usually a video leg other than the reference video** (the first declared video track, by input
 name), whose encoder restarted alone or whose keyframes sit more than half a frame early or a frame
@@ -875,6 +878,48 @@ arrive over eRTMP in this build.
 | `request-deadline` | `readTimeout` cut a request still arriving (408, nothing reported) | set `readTimeout: "0s"` on this door |
 | `rebinding` | a request outwaited a rebind (503 with `Retry-After`) | nothing unless frequent |
 
+**CMAF-Ingest's request reasons** are about the encoder's URL, credential or verb:
+
+| reason | what happened | what to do |
+|---|---|---|
+| `path-empty` | the path is empty or the bare root, so it names no publishing point (400) | the encoder's publishing URL |
+| `path-too-long` | a path over 1024 bytes, or with more segments after the input's prefix than the interface produces (400) | the publishing URL: a wrong or doubled one |
+| `path-traversal` | a path with a `.` or `..` segment (400); refused so that two implementations cannot match one path two ways | the publishing URL |
+| `path-unknown-channel` | no declared input's prefix matches the path (404) | the URL against the endpoints in the query under `route` below |
+| `path-unknown-track` | the prefix matched and the object names no track the input declares (403) | the track name in the URL, against the input's declared tracks |
+| `path-transport` | the prefix matched an input that is not `cmaf-ingest` (403); the composition root cannot produce it | nothing at the encoder: a defect to report |
+| `unauthorized` | a missing, malformed or wrong credential (401); neither the credential nor which half was wrong is logged | the encoder's credential for this input |
+| `method` | a request that is not a POST or a PUT (405) | the encoder's HTTP verb |
+| `not-bound` | the input is declared and its channel has not bound yet: a node still starting, or a channel that is stopped (404) | start the channel, or retry once the node is up |
+
+**CMAF-Ingest's segment reasons** (an `hls-pull` input counts them too). `fragment-too-large` and
+`fragment-malformed` are in the hls-pull table below and mean the same here. The first three rows
+are refused on a channel that declared the inherited anchor and so told the door what d is; the
+fragment is dropped whole and the channel keeps running:
+
+| reason | what happened | what to do |
+|---|---|---|
+| `off-grid` | a video fragment whose boundary is not a multiple of the segment duration (400); audio is not held to it | fragment on whole multiples of d at the encoder |
+| `tfdt-not-wallclock` | the first fragment of a session has a `tfdt` nowhere near this node's clock (400): an encoder counting from zero | a wall-clock-derived timeline ([A25](#a25-anchor-not-deterministic)) |
+| `not-sync-start` | a video fragment whose first sample is not a sync sample (400) | start every video fragment on an IDR |
+| `no-init` | a fragment for a track whose CMAF header has not arrived (412) | send the track's CMAF header before its fragments |
+| `timescale-unusable` | an init whose `mdhd` timescale is zero or negative (400) | the encoder's init |
+| `box-too-large` | a box that is not an `mdat` and is over 256 KiB (400): a `moof` or `moov` no encoder produces | a broken or hostile peer, not the fragment duration: find what is posting |
+| `box-not-allowed` | a box the door refuses to decode, at the top level or inside another, or boxes nested more than 8 deep (400); the WARN names the box, except for nesting, where it gives only the depth | the encoder's muxer |
+| `too-many-samples` | a fragment declaring more than 4096 samples (400), whatever its size in bytes | shorter fragments |
+
+**SRT and eRTMP door reasons**, beside `route`, `idle`, `draining`, `tracks`, `stopped`, `channel`,
+`input` and `transport`:
+
+| reason | what happened | what to do |
+|---|---|---|
+| `streamid` | SRT: a streamid that is no route: empty, too long, with a control character, or not shaped like one | the caller's streamid |
+| `encryption` | SRT: a connection to an input with a passphrase made without encryption, refused before any key comparison; also a passphrase that did not apply | the encoder's passphrase |
+| `peer` | SRT: a peer the input's source allowlist does not name | the allowlist, or the encoder's address |
+| `republish` | SRT and eRTMP: a second connection for a route that already has one; the incumbent keeps the input, so a stolen key cannot take a live channel off air | stop the second sender; a reconnecting encoder of your own waits for its old connection to go (on eRTMP, `idle` reaps a silent one), or on eRTMP set the input's `republish: "replace"`, under which the new connection takes over instead of being refused |
+| `stream-key` | eRTMP: a publish whose stream key matches no declared input on the app it named | the encoder's app and key |
+| `play` | eRTMP: a player on a contribution door; delivery is the output's | point the player at the output: a misconfigured client, not a viewer |
+
 **`route`** is a routing key no channel waits on. Read the keys the node actually waits on:
 
 ```sh
@@ -882,7 +927,8 @@ curl -s localhost:8080/api/streams |
   jq -r '.channels[] | .id as $c | .inputs[]? | "\($c)\t\(.name)\t\(.transport)\t\(.endpoint)"'
 ```
 
-The other cause is a `strict` channel that missed its 10 s start deadline: it withdraws its route,
+The other cause is a `strict` channel that missed its start deadline (five segments, 10 s at the default 2 s segment): it withdraws its
+route,
 and every later publish is refused `route` with no restart counted. Declare the channel's format
 (user guide 6.5) or restart it once the encoder is up. The SRT door splits this into `stopped`,
 `channel`, `input` and `transport`.
@@ -900,6 +946,8 @@ is fetched again before each next segment, and its track carries no media while 
 | `host-not-allowed` | an object on a host other than the master's and `allowHosts` | add the host |
 | `playlist-too-large` | over 16 MiB, or more segments than `window`/d plus three | a shorter origin window or a longer `window` |
 | `playlist-malformed` | unparsable, the wrong kind, or no `EXT-X-MAP` | the origin's packager |
+| `fragment-too-large` | a segment over the door's 16 MiB object budget | the origin's segmenter |
+| `fragment-malformed` | a segment that ends inside a box or does not decode; an object that panicked under guard is logged at ERROR instead | the origin's segmenter; a panic is a defect to report |
 | `no-rendition-under-cap` | no declared video at or under `maxBandwidth` | raise it, or declare a rendition under it |
 | `rendition-unknown`, `rendition-ambiguous` | a `rendition` substring matching none, or several | a longer substring |
 | `extinf-unequal` | selected renditions with more than one `EXTINF` | the origin's segmenter |

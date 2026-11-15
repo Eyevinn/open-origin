@@ -115,6 +115,10 @@ func main() {
 		"with -shape per-fragment, how many fragments one POST carries after the header")
 	padBytes := flag.Int("pad-bytes", 0,
 		"unreferenced bytes appended to every fragment's mdat, to make a fragment that large")
+	switchFixture := flag.String("switch-fixture", "",
+		"a second fixture: each track it also holds changes to its CMAF header and fragments once, "+
+			"mid-session, on the decode time the first had reached")
+	switchAfter := flag.Duration("switch-after", 0, "how long into the run -switch-fixture takes over")
 	flag.Parse()
 
 	if *serveMode != "" {
@@ -145,6 +149,16 @@ func main() {
 			}
 			log.Printf("cmafposter: track %s retimed from mdhd timescale %d to %d",
 				tracks[i].Name, from, tracks[i].Timescale)
+		}
+	}
+	switchTo := map[string]fixtureTrack{}
+	if *switchFixture != "" {
+		second, err := readFixture(*switchFixture)
+		if err != nil {
+			log.Fatalf("cmafposter: %v", err)
+		}
+		for _, track := range second {
+			switchTo[track.Name] = track
 		}
 	}
 	// One base instant for every track and every destination, so the tracks stay
@@ -188,6 +202,9 @@ func main() {
 				if (track.Name == *stallTrack || *stallTrack == "all") && *stallFor > 0 {
 					stallAt := time.Now().Add(*stallAfter)
 					feed.stallAt, feed.stallFor = &stallAt, *stallFor
+				}
+				if to, ok := switchTo[track.Name]; ok {
+					feed.swap = &trackSwitch{at: time.Now().Add(*switchAfter), to: to}
 				}
 				if first {
 					feed.oversizeAt = *oversize
@@ -598,6 +615,10 @@ type feeder struct {
 	oversizeAt    int
 	oversizeBytes int
 
+	// swap is -switch-fixture's change of header, shared by every session of
+	// the track so a reconnect after it posts the second header, not the first.
+	swap *trackSwitch
+
 	// perPost is how many fragments one per-fragment POST carries after the
 	// header, and padBytes how many unreferenced bytes each fragment's mdat is
 	// padded by. Together they are §6.2 item 3's POST of a whole segment sent
@@ -688,8 +709,12 @@ func (f feeder) endOf(index int) (time.Time, error) {
 // liveFrom is the fragment being captured at now: the first whose end has not
 // passed. The ones before it are the past of an encoder that was already
 // running, and posting them would put the timeline behind the grid by however
-// far into its eight-second bucket wallclockBase floored now.
+// far into its eight-second bucket wallclockBase floored now. After a
+// -switch-fixture has taken effect it counts on the switched track.
 func (f feeder) liveFrom(now time.Time) (int, error) {
+	if f.swap != nil && f.swap.done {
+		f.track, f.from = f.swap.to, f.swap.from
+	}
 	for index := 0; ; index++ {
 		end, err := f.endOf(index)
 		if err != nil {
@@ -699,6 +724,43 @@ func (f feeder) liveFrom(now time.Time) (int, error) {
 			return index, nil
 		}
 	}
+}
+
+// trackSwitch is one track's -switch-fixture: at its instant the track's CMAF
+// header and fragments become to's, carried on from the decode time the old
+// fragments had reached, which is an encoder changing its output mid-stream
+// without a break in its timeline (#1648). from is the offset to's decode times
+// take, once done.
+type trackSwitch struct {
+	at   time.Time
+	to   fixtureTrack
+	done bool
+	from uint64
+}
+
+// continuing is the offset that puts to's first fragment where the old track's
+// fragment index would have started. The timescales must agree: the door
+// refuses a second header that changes it (RefusedTimescaleChanged).
+func (s *trackSwitch) continuing(f feeder, index int) (uint64, error) {
+	if s.to.Timescale != f.track.Timescale {
+		return 0, fmt.Errorf("track %s counts in %d and its switch fixture in %d",
+			f.track.Name, f.track.Timescale, s.to.Timescale)
+	}
+	count := len(f.track.Fragments)
+	at, err := decodeTime(f.track.Fragments[index%count])
+	if err != nil {
+		return 0, err
+	}
+	first, err := decodeTime(s.to.Fragments[0])
+	if err != nil {
+		return 0, err
+	}
+	reached := f.from + uint64(index/count)*f.track.Duration + at
+	if reached < first {
+		return 0, fmt.Errorf("track %s reached %d and its switch fixture starts at %d",
+			f.track.Name, reached, first)
+	}
+	return reached - first, nil
 }
 
 // errRestartScripted ends a session because -restart-after said to.
@@ -886,6 +948,9 @@ func (f feeder) perFragment(from int) (int, error) {
 // restarting the timeline — which is the whole point of a reconnect on this
 // protocol.
 func (f feeder) each(from int, post func([]byte) error) (int, error) {
+	if f.swap != nil && f.swap.done {
+		f.track, f.from = f.swap.to, f.swap.from
+	}
 	if err := post(f.track.Init); err != nil {
 		return from, fmt.Errorf("posting the CMAF header: %w", err)
 	}
@@ -915,6 +980,21 @@ func (f feeder) each(from int, post func([]byte) error) (int, error) {
 			}
 			deadline = f.clock.Now()
 			index--
+			continue
+		}
+		if f.swap != nil && !f.swap.done && !time.Now().Before(f.swap.at) {
+			offset, err := f.swap.continuing(f, index)
+			if err != nil {
+				return index, err
+			}
+			log.Printf("cmafposter: track %s: switching to a second CMAF header at fragment %d, on purpose",
+				f.track.Name, index+1)
+			f.swap.done, f.swap.from = true, offset
+			f.track, f.from = f.swap.to, offset
+			if err := post(f.track.Init); err != nil {
+				return index, fmt.Errorf("posting the second CMAF header: %w", err)
+			}
+			count, index = len(f.track.Fragments), -1
 			continue
 		}
 		original := f.track.Fragments[index%count]
