@@ -107,7 +107,14 @@ func (s *stage) emit(
 //
 // Track by track in pacedOrder, so that what one scrape of the output looks like
 // does not depend on Go's map iteration. Within a track, oldest first.
+//
+// Not while a stepped IDR waits for the next position (steppedOffLattice,
+// #2149): a restart's break then discards what the queue held when the IDR
+// arrived, as it did without the wait, rather than what the wait left in it.
 func (s *stage) drainPaced(ctx context.Context, out chan<- GridUnit) bool {
+	if s.stepWaits {
+		return true
+	}
 	return s.drainTo(ctx, s.arrived, out)
 }
 
@@ -141,9 +148,20 @@ func (s *stage) releaseLost(ctx context.Context, now time.Time, out chan<- GridU
 	if s.arrived.IsZero() || now.Sub(s.arrived) < s.lostAfter() {
 		return true
 	}
+	// An undecided run waits for its track's next unit, which says whether the
+	// session skipped the gap or runs through it (hold, #2033, #2077).
+	for _, run := range s.suspect {
+		run.lost = len(run.held)
+	}
 	// A lost session's epoch has no next unit coming to end its wait (#1864).
 	if s.epochWaits && !s.endEpochWait(ctx, out) {
 		return false
+	}
+	// A stepped IDR's wait holds the queue here as in drainPaced: a pause in it
+	// releases nothing, and a stall's tail goes out once the next position's
+	// unit ends the wait (#2149, 2026-11-18).
+	if s.stepWaits {
+		return true
 	}
 	return s.drainTo(ctx, now, out)
 }

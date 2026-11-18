@@ -67,9 +67,13 @@ type Picture struct {
 // The four properties MON-4 names are each structural here, which is the whole
 // reason this type exists rather than a function in internal/monitor:
 //
-//   - One decode node-wide, held by a capacity-one channel. Not a mutex and a
-//     comment: a token that a goroutine takes and returns is a thing a reviewer
-//     can count, and decoder_test.go counts it at runtime through the work seam.
+//   - One decode per channel, held by that channel's capacity-one permit. Not a
+//     mutex and a comment: a token that a goroutine takes and returns is a thing
+//     a reviewer can count, and decoder_test.go counts it at runtime through the
+//     work seam. No permit is shared between channels, so one channel's slow
+//     decode never refuses another's (user decision on #1604); what bounds the
+//     node's decode work is the cadence and the deadline per channel, and
+//     admission's per-channel unit for a thumbnails channel (ADR-0010 O6).
 //   - A deadline and a pixel budget, the second of them applied to the
 //     sequence parameter set before any slice is decoded (budget.go).
 //   - A recover on the decoding goroutine's own boundary, so a panic inside
@@ -85,13 +89,6 @@ type Decoder struct {
 	// reload changes the document's preview block (#534). JPEG loads it once, so
 	// a decode finishes on the budget it started with and never on half of each.
 	limits atomic.Pointer[limits]
-
-	// token is the single decode permit for the whole node. It is taken by the
-	// caller and released by the decoding goroutine, never the other way round:
-	// a caller that has given up on a slow decode must not let a second one
-	// start beside it, and the goroutine is the only thing that knows the first
-	// has actually stopped.
-	token chan struct{}
 
 	decodes  prometheus.Counter
 	failures *prometheus.CounterVec
@@ -109,8 +106,8 @@ type Decoder struct {
 	// One field and not one per codec. Which decoder runs is a property of the
 	// access unit and is settled inside decodeByCodec; what this seam stands for
 	// is "the work", singular, because every property the machinery around it
-	// promises — one permit node-wide, one deadline, one recover, one decode per
-	// poison IDR — is a property of the node rather than of a codec, and a seam
+	// promises — one permit per channel, one deadline, one recover, one decode
+	// per poison IDR — is a property of the channel rather than of a codec, and a seam
 	// per codec would be four places for one of them to be forgotten.
 	work func(*IDR, Budget) ([]byte, error)
 
@@ -158,6 +155,15 @@ type attempt struct {
 
 	picture Picture
 	err     error
+
+	// permit is the channel's one decode permit, which its `/preview.jpg`
+	// decodes and its thumbnail tiles share (#1604). It is taken by the caller
+	// and released by the decoding goroutine, never the other way round: a
+	// caller that has given up on a slow decode must not let a second one start
+	// beside it, and the goroutine is the only thing that knows the first has
+	// actually stopped. A decode still running when Forget drops the attempt
+	// returns the permit it took.
+	permit chan struct{}
 }
 
 // errDecodeInFlight is what a second caller gets while the first one's decode of
@@ -190,8 +196,8 @@ var errDecodeInFlight = &Failure{
 // for anybody, so let the next tick try again — and it is the one thing here that
 // would be unsafe. The cadence window is what bounds this node's decode load, and
 // a cancellation refreshes neither the window nor the answer; a caller that
-// cancelled in a loop would then drive one decode per request over the node's
-// single permit, which is the abuse case MON-4's throttle exists to close. So the
+// cancelled in a loop would then drive one decode per request over the channel's
+// permit, which is the abuse case MON-4's throttle exists to close. So the
 // bytes stay marked, and until the cell moves this channel answers
 // errDecodeInFlight — true while the goroutine is still on them, and a 503 an
 // operator retries either way once it is not.
@@ -199,8 +205,8 @@ var errCancelled = errors.New("preview: the request was cancelled")
 
 func cancelled(where string) error { return fmt.Errorf("%w %s", errCancelled, where) }
 
-// New builds the node's decoder. There is one per process: the single decode
-// permit is node-wide, and two of these would be two permits.
+// New builds the node's decoder. There is one per process, holding one decode
+// permit per channel: two of these would be two permits for each channel.
 func New(o Options) *Decoder {
 	if o.Clock == nil {
 		o.Clock = timing.SystemClock{}
@@ -208,7 +214,6 @@ func New(o Options) *Decoder {
 	d := &Decoder{
 		cells:   o.Cells,
 		clock:   o.Clock,
-		token:   make(chan struct{}, 1),
 		state:   map[api.ChannelID]*attempt{},
 		work:    decodeByCodec,
 		picture: pictureByCodec,
@@ -222,11 +227,12 @@ func New(o Options) *Decoder {
 			Namespace: "fluxpackr",
 			Subsystem: "preview",
 			Name:      "failures_total",
-			Help:      "Preview decodes refused or failed, by cause.",
-			// One label with four possible values, and no channel id: the
-			// inputs are attacker-controlled bitstreams and channel ids are
-			// operator free text, so neither may reach a label (MON-12).
-		}, []string{"reason"}),
+			Help:      "Preview decodes refused or failed, by channel and cause.",
+			// reason has four possible values and nothing from the bitstream,
+			// which is attacker-controlled. channel is an id MON-12 bounds and
+			// validates, of a channel the node runs: monitor answers 404 for any
+			// other before asking, and Forget drops its series (#1604).
+		}, []string{"channel", "reason"}),
 		duration: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Namespace: "fluxpackr",
 			Subsystem: "preview",
@@ -257,11 +263,23 @@ func (d *Decoder) SetLimits(cadence time.Duration, budget Budget) {
 // Forget drops a channel's cached answer, beside Cells.Forget for the same
 // channel (hub.Options.Forget, #572), so the table of answers is the size of the
 // channels the node runs rather than of every id it was ever asked for (#579). A
-// decode still running for it writes into an attempt nothing reads.
+// decode still running for it writes into an attempt nothing reads, and its
+// failure is not counted (fail).
 func (d *Decoder) Forget(channel api.ChannelID) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delete(d.state, channel)
+	d.failures.DeletePartialMatch(prometheus.Labels{"channel": string(channel)})
+}
+
+// attemptOf is channel's attempt, made on first use. d.mu must be held.
+func (d *Decoder) attemptOf(channel api.ChannelID) *attempt {
+	state := d.state[channel]
+	if state == nil {
+		state = &attempt{permit: make(chan struct{}, 1)}
+		d.state[channel] = state
+	}
+	return state
 }
 
 // Collectors are the series this decoder exports, for the registry
@@ -286,11 +304,7 @@ func (d *Decoder) Collectors() []prometheus.Collector {
 func (d *Decoder) JPEG(ctx context.Context, channel api.ChannelID) (Picture, error) {
 	current := d.limits.Load()
 	d.mu.Lock()
-	state := d.state[channel]
-	if state == nil {
-		state = &attempt{}
-		d.state[channel] = state
-	}
+	state := d.attemptOf(channel)
 
 	if state.have && d.clock.Since(state.answered) < current.cadence {
 		picture, err := state.picture, state.err
@@ -323,7 +337,7 @@ func (d *Decoder) JPEG(ctx context.Context, channel api.ChannelID) (Picture, err
 	state.tried = latest.Seq
 	d.mu.Unlock()
 
-	image, err := d.decode(ctx, latest, current.budget)
+	image, err := hardened(ctx, d, channel, state, latest, current.budget, d.work, true)
 	if errors.Is(err, errCancelled) {
 		// Neither cached nor counted, and the cadence window is not refreshed
 		// either: see errCancelled. The next caller asks the same question of
@@ -363,7 +377,7 @@ func (d *Decoder) JPEG(ctx context.Context, channel api.ChannelID) (Picture, err
 // the decode will succeed. A decode that then fails leaves the <img> broken for
 // one refresh, and the page's next render reads the cached failure here and
 // explains it. The alternative — decoding from the page render — would put the
-// node's single decode permit on the page's critical path and answer the same
+// channel's decode permit on the page's critical path and answer the same
 // question a refresh later anyway.
 func (d *Decoder) Status(channel api.ChannelID) error {
 	d.mu.Lock()
@@ -381,11 +395,11 @@ func (d *Decoder) Status(channel api.ChannelID) error {
 	return supported(latest.Codec)
 }
 
-// Image decodes one access unit to a picture, for a thumbnail tile (PKG-12,
-// #479), under the whole of MON-4's boundary: the node's one decode permit, the
-// pixel budget read off the sequence parameter set before any slice, the
-// deadline, and the recover. It runs through hardened, the same code JPEG's
-// decode does, so a tile and a preview can never decode at once.
+// Image decodes one of channel's access units to a picture, for a thumbnail
+// tile (PKG-12, #479), under the whole of MON-4's boundary: the channel's decode
+// permit, the pixel budget read off the sequence parameter set before any slice,
+// the deadline, and the recover. It runs through hardened, the same code JPEG's
+// decode does, so a channel's tile and its preview can never decode at once.
 //
 // What it does not share with JPEG is everything about a channel, and each
 // difference is deliberate:
@@ -401,8 +415,12 @@ func (d *Decoder) Status(channel api.ChannelID) error {
 //     counted by the thumbnail stage under the same Reason values.
 //
 // The budget is the one SetLimits last stored, read once, as JPEG reads it.
-func (d *Decoder) Image(ctx context.Context, idr *IDR) (*image.NRGBA, error) {
-	return hardened(ctx, d, idr, d.limits.Load().budget, d.picture, false)
+func (d *Decoder) Image(ctx context.Context, channel api.ChannelID, idr *IDR) (*image.NRGBA, error) {
+	budget := d.limits.Load().budget
+	d.mu.Lock()
+	state := d.attemptOf(channel)
+	d.mu.Unlock()
+	return hardened(ctx, d, channel, state, idr, budget, d.picture, false)
 }
 
 // answer records a channel's cached answer. Picture and error are written
@@ -413,16 +431,10 @@ func (a *attempt) answer(at time.Time, picture Picture, err error) {
 	a.answered, a.picture, a.err, a.have = at, picture, err, true
 }
 
-// decode runs one `/preview.jpg` decode under the whole of MON-4's budget, and
-// counts it on the preview series.
-func (d *Decoder) decode(ctx context.Context, latest *IDR, budget Budget) ([]byte, error) {
-	return hardened(ctx, d, latest, budget, d.work, true)
-}
-
 // hardened runs one unit of work under the whole of MON-4's budget, for either
 // entry point: JPEG's work, which produces bytes, and Image's, which produces a
-// picture. counted says whether it moves the fluxpackr_preview_* series, which
-// only `/preview.jpg`'s decodes do (see Image).
+// picture, behind channel's permit. counted says whether it moves the
+// fluxpackr_preview_* series, which only `/preview.jpg`'s decodes do (see Image).
 //
 // The deadline is a one-shot ticker on the injected clock, as the cadence is
 // (user decision, 2026-11-09, #1433). On the node that clock is the real one, so
@@ -432,26 +444,28 @@ func (d *Decoder) decode(ctx context.Context, latest *IDR, budget Budget) ([]byt
 //
 // One deadline covers the whole attempt — the wait for the permit and the decode
 // behind it — so a request can never take longer than the budget however busy the
-// node is. When it expires the caller stops waiting and the goroutine keeps the
+// channel is. When it expires the caller stops waiting and the goroutine keeps the
 // permit until it actually returns. That is the deliberate trade: a decode that
-// overran cannot be joined by a second one, so the worst case is that this node's
-// previews stop until the first finishes, with the budget counter saying so, and
+// overran cannot be joined by a second one, so the worst case is that this
+// channel's previews and tiles stop until the first finishes, with the budget
+// counter saying so, and
 // never that a stuck decode is multiplied by every request behind it. Nothing in
 // the media path is touched either way.
-func hardened[T any](ctx context.Context, d *Decoder, latest *IDR, budget Budget,
-	work func(*IDR, Budget) (T, error), counted bool,
+func hardened[T any](ctx context.Context, d *Decoder, channel api.ChannelID, state *attempt,
+	latest *IDR, budget Budget, work func(*IDR, Budget) (T, error), counted bool,
 ) (T, error) {
 	var none T
+	permit := state.permit
 	fail := func(err error) error {
 		if !counted {
 			return err
 		}
-		return d.fail(err)
+		return d.fail(channel, state, err)
 	}
 
 	// Before the permit, not behind it. A codec with no in-process decoder is a
-	// standing answer, and standing answers must not queue behind the node's one
-	// decode slot on every cadence tick of every AV1 channel.
+	// standing answer, and standing answers must not queue behind the channel's
+	// decode slot on every cadence tick.
 	if err := supported(latest.Codec); err != nil {
 		return none, fail(err)
 	}
@@ -460,19 +474,19 @@ func hardened[T any](ctx context.Context, d *Decoder, latest *IDR, budget Budget
 	defer deadline.Stop()
 
 	select {
-	case d.token <- struct{}{}:
+	case permit <- struct{}{}:
 	case <-ctx.Done():
-		return none, cancelled("waiting for the node's decode permit")
+		return none, cancelled("waiting for the channel's decode permit")
 	case <-deadline.Ticks():
 		return none, fail(failed(ReasonBudget,
-			"another decode held the node's single decode permit for the whole %s budget", budget.Deadline))
+			"another decode held the channel's decode permit for the whole %s budget", budget.Deadline))
 	}
 
 	done := make(chan outcome[T], 1)
 	go func() {
 		// LIFO, so this runs last: the permit is returned only once the
 		// goroutine has genuinely stopped, panic included.
-		defer func() { <-d.token }()
+		defer func() { <-permit }()
 
 		// Counted where the work starts and not where the caller collects it: a
 		// decode that overran the deadline still ran, and a counter that only
@@ -523,17 +537,23 @@ type outcome[T any] struct {
 	err    error
 }
 
-// fail counts a `/preview.jpg` failure under its bounded reason and returns the
-// error unchanged. Anything that is not one of this package's Failures is
+// fail counts a `/preview.jpg` failure under its channel and bounded reason and
+// returns the error unchanged. Anything that is not one of this package's Failures is
 // counted as a decode error rather than given a label of its own, because the
-// label set is closed.
-func (d *Decoder) fail(err error) error {
+// label set is closed. A failure whose attempt Forget has dropped is not counted:
+// the decode outlived its channel, and counting it would export the removed
+// channel's series again for the life of the process.
+func (d *Decoder) fail(channel api.ChannelID, state *attempt, err error) error {
 	reason := ReasonDecode
 	var failure *Failure
 	if errors.As(err, &failure) {
 		reason = failure.Reason
 	}
-	d.failures.WithLabelValues(string(reason)).Inc()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.state[channel] == state {
+		d.failures.WithLabelValues(string(channel), string(reason)).Inc()
+	}
 	return err
 }
 

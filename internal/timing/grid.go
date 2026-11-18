@@ -564,16 +564,29 @@ func stepFits(sourceTimescale, step int64, rate api.Rational) bool {
 // is not will pass only if it is within a quantum — which is why the *nearest*
 // passing candidate is the answer and not the first.
 //
-// And every individual step must be within one source tick of one of the two
-// quantised values the candidate admits: its exact step rounded down and up to
-// the quantum, timestampQuantisation in source ticks. That is the floor and
-// ceiling of the step on a clock that counts in the quantum itself (1 tick at
-// 1 kHz), and on a finer clock that counts a whole number of ticks to the
-// quantum carrying such stamps (90 ticks at 90 kHz: 3003 admits 2970 and 3060,
-// a 1 kHz publish remuxed to TS, #1467). On one that does not (15360, 12800
-// Hz) a millisecond stamp is no multiple of the truncated quantum, the window
-// misses it, and the run fits nothing, as before #1467: a limit. This is the
-// condition that keeps genuine variable frame rate out: a feed whose steps
+// And every individual step must be within a slack of one of the two quantised
+// values the candidate admits: its exact step rounded down and up to the
+// quantum, timestampQuantisation in source ticks. That is the floor and ceiling
+// of the step on a clock that counts in the quantum itself (1 kHz), and on a
+// finer clock that counts a whole number of ticks to the quantum carrying such
+// stamps (90 ticks at 90 kHz: 3003 admits 2970 and 3060, a 1 kHz publish
+// remuxed to TS, #1467). The slack is one source tick plus a millisecond stamp
+// that crossed another clock on the way (#1934): written into a 15360 or
+// 12800 Hz mdhd and rescaled by the CMAF-Ingest door to 90 kHz, each stamp is
+// off its millisecond by under one tick of the mdhd and one of the door's
+// floor. One tick of an mdhd of about 10 kHz or finer is at most 9 ticks of
+// 90 kHz, so the slack is 9 plus the floor's 1, capped at half a quantum (the
+// furthest a step can be off and still round to the value it was stamped with),
+// which leaves it 1 at 1 kHz (user, 2026-11-16, on #1934). The slack is sized
+// for an mdhd of about 10 kHz or finer; an mdhd that counts whole ticks per
+// millisecond rescales exactly and needs none, and a coarser one that does not
+// (2400, 4800 or 7680 Hz) may still have some rates refused.
+//
+// This is the condition that keeps genuine variable frame rate out, and an
+// exact clock's own rate more than the slack off a broadcast step: 48 fps
+// (1875 ticks at 90 kHz, 75 from 50 fps's 1800) and 49 fps (36.7 off) are not
+// fitted to a broadcast rate, while an exact 90 kHz feed inside 49.73-50.27 fps, or the
+// like band around each broadcast rate, locks that rate. A feed whose steps
 // swing by ten milliseconds has a mean like everything else and is not a
 // constant frame rate at any tolerance.
 func fitBroadcastRate(sourceTimescale, span int64, steps int, minStep, maxStep int64) (api.Rational, bool) {
@@ -589,14 +602,14 @@ func fitBroadcastRate(sourceTimescale, span int64, steps int, minStep, maxStep i
 		// The candidate's exact step, as stepNum/stepDen ticks.
 		stepNum, stepDen := sourceTimescale*candidate.Den, candidate.Num
 
-		// Every step within one tick of the exact step rounded down or up to
+		// Every step within the slack of the exact step rounded down or up to
 		// the quantum.
 		floor := stepNum / (stepDen * quantum) * quantum
 		ceiling := floor
 		if stepNum%(stepDen*quantum) != 0 {
 			ceiling += quantum
 		}
-		if minStep < floor-1 || maxStep > ceiling+1 {
+		if slack := min(quantum/2, 9) + 1; minStep < floor-slack || maxStep > ceiling+slack {
 			continue
 		}
 

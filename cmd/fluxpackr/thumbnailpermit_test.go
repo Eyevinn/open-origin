@@ -11,15 +11,15 @@ import (
 )
 
 // The thumbnail stage's decode permit as serve wires it (#1005, MON-4): one
-// decoder, and so one permit, for /preview.jpg and every channel's tiles. It is
-// read off serve's source, as burst_test.go reads the burst.
+// decoder, and so one permit per channel, for a channel's /preview.jpg and its
+// tiles (#1604). It is read off serve's source, as burst_test.go reads the burst.
 
 // TestTheThumbnailStageDecodesWithTheNodesOnePreviewer is F7's node half (#1005):
 // the decoder serve hands the thumbnail stage is the one /preview.jpg answers
-// from, so a tile decode waits for a held /preview.jpg decode and the node has
-// one decode permit (MON-4). internal/preview's permit test proves the permit
-// is one per decoder; what makes it one per node is that serve builds one
-// decoder, and that is a value in source, read here as burst_test.go reads the
+// from, so a tile decode waits for its channel's held /preview.jpg decode and a
+// channel has one decode permit (MON-4). internal/preview's permit test proves
+// the permit is one per channel of a decoder; what makes it one per channel of
+// the node is that serve builds one decoder, and that is a value in source, read here as burst_test.go reads the
 // burst: a second newPreviewer for the stage still sets every field
 // wiring_test.go asks for, and still decodes every tile.
 func TestTheThumbnailStageDecodesWithTheNodesOnePreviewer(t *testing.T) {

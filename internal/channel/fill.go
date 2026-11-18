@@ -80,12 +80,17 @@ import (
 //
 // # And the slot the fill won stays won
 //
-// The other half, which the rig reaches on every recovery (#79). The fill writes the
+// The other half, which the rig reaches on most recoveries (#79). The fill writes the
 // position the clock is in, on the tick, and the returning feed's media for a
 // position arrives after the clock entered it — later by ADR-0002's snap residual
-// plus the pipeline, up to a whole d — so there is always a position the fill got
-// to first. That position is the fill's: push drops the media the feed brings back
-// for it (slateState.generated), and the live run begins at the first position the
+// plus the pipeline, up to a whole d — so there is usually a position the fill got
+// to first, but not always: a return that re-anchors on a boundary before the
+// fill's tick owns that position, and none of its video comes back into a
+// position the fill wrote (#913). Its media that presents ahead of the first
+// IDR, an audio frame (#933), can still land in the fill's last position. Where
+// the fill did get to a unit's position first, the position is the fill's:
+// push drops the media the feed brings back for it (slateState.generated) and
+// counts it on the sink edge, and the live run begins at the first position the
 // fill did not reach. internal/store's filler.go states the rule the archive is
 // built on: a position is never half filler. And from the feed's first returning
 // unit the tick stops running ahead of it — fillTracks does not fill a track whose
@@ -97,7 +102,8 @@ import (
 // The detector and the cursors below hang off the Sink and not off the
 // generation, because an outage is not a Configuration. An encoder that dies and
 // comes back in a new format interrupts a fill with a reconfiguration: the old
-// Configuration closes short at the boundary, the new one opens, and the same
+// Configuration closes at the boundary (its trailing position answered by
+// gopPolicy, ADR-0008's 2026-11-18 note), the new one opens, and the same
 // outage is still the reason the channel is on slate. A fill scoped to the
 // generation would end there and re-open one tick later, which is two timeline
 // spans, two state transitions and a visible re-init for a channel whose input

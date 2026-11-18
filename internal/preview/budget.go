@@ -73,7 +73,7 @@ func failed(reason Reason, format string, args ...any) *Failure {
 }
 
 // supported is the codec gate, checked twice on purpose. The decoder checks it
-// before it takes the node's single decode permit, so an AV1 channel scraped every
+// before it takes the channel's decode permit, so an AV1 channel scraped every
 // ten seconds costs nothing and blocks nobody; admit checks it again because admit
 // is the fuzz target's entry point and a hardening claim that depends on a caller
 // having checked first is not a hardening claim.

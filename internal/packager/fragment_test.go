@@ -518,7 +518,7 @@ func TestTheAudioTfdtIsTheFirstSamplesDecodeTime(t *testing.T) {
 	}
 }
 
-// TestASampleOutsideItsSegmentIsRefusedByName turns TIME-4 from a comment into a
+// TestASampleOutsideItsSegmentIsRefusedByName turns TIME-1 from a comment into a
 // checked invariant: a unit whose presentation time is not inside the segment it was
 // assigned to is an anchoring error, and a packager that shipped it would produce a
 // segment whose tfdt says it belongs somewhere else.
@@ -534,7 +534,7 @@ func TestASampleOutsideItsSegmentIsRefusedByName(t *testing.T) {
 	if err == nil {
 		t.Fatal("a unit was packaged into a segment its own timestamps are not in")
 	}
-	if !strings.Contains(err.Error(), "TIME-4") {
+	if !strings.Contains(err.Error(), "TIME-1") {
 		t.Errorf("the error does not name the rule it enforces: %v", err)
 	}
 }
@@ -2495,7 +2495,7 @@ func acceleratingUnits() []timing.GridUnit {
 //   - a non-sync sample latched the lower position as damaged through loseHead,
 //     which closed the in-flight position above it short and left nothing open.
 //
-// Neither is a second ruling anyone asked for, and TIME-4's guard cannot see
+// Neither is a second ruling anyone asked for, and TIME-1's guard cannot see
 // either: a unit whose own timestamps sit inside its own position is well-formed.
 // What is wrong with it is only visible against what this fragmenter has already
 // done, which is what push now checks.

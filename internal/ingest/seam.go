@@ -240,11 +240,11 @@ type unitSession struct {
 // produce appends the producer's units and guarantees the arrival stamp.
 //
 // A unit whose ArrivalTS the producer set keeps it — a CMAF-Ingest receiver
-// knows when the POST carrying a fragment arrived, and that is a better instant
-// than when the parse reached this unit. A unit the producer left unstamped is
-// stamped here, off the same injected clock, because api.MediaUnit.ArrivalTS is
-// what the timing stage snaps an anchor from (TIME-8) and a zero would place
-// the channel at the Unix epoch.
+// stamps the instant the fragment is complete, one for every sample in it, and
+// that is a better instant than when the parse reached this unit (DS1). A unit
+// the producer left unstamped is stamped here, off the same injected clock,
+// because api.MediaUnit.ArrivalTS is what the timing stage snaps an anchor from
+// (TIME-8) and a zero would place the channel at the Unix epoch.
 func (s *unitSession) produce(ctx context.Context, units *[]api.MediaUnit) error {
 	before := len(*units)
 	if err := s.producer.Produce(ctx, units); err != nil {

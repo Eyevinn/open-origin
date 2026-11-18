@@ -87,6 +87,32 @@ func (s *stage) releaseConcealed(
 	ctx context.Context, track api.TrackID, continuing *api.MediaUnit, out chan<- GridUnit,
 ) bool {
 	unbroken := s.suspect[track] != nil && s.suspect[track].unbroken
+	judge := true
+	if continuing != nil {
+		judge = continues(s.lastPlaced[track], continuing.DTS, s.stepTolerance())
+	}
+	// Its video placed there the run's step off, a track whose own timeline
+	// continued across it follows that step, as at a break (followFrom): left
+	// on the anchor in force, it sat the step off its video for as long as the
+	// channel ran, or until a break moved the map by the step, and then the
+	// step the other way (#2134, #2136). Not when the unit after the run
+	// returns to the timeline the run left, and is not one frame on from the
+	// run's last: the video has not stepped. One after a stretch the feed lost,
+	// whose arrival paused for the stretch within half the run's step, a return
+	// to the timeline the run left (pausedFor), continues the run (#2142, #2152).
+	// Nor when releaseScreened refuses the run's head as a lone outlier: nothing
+	// of the run is placed at the step, and a follow there moved the track's map
+	// by a step its video never took (#2142).
+	head, held := s.heldHead(track)
+	tail, _ := s.heldTail(track)
+	last, known := s.lastPlaced[track]
+	refused := held && judge && known && !s.options.InheritedTimeline &&
+		s.outlier(s.suspect[track].held, 0, last, s.stepTolerance())
+	if step := s.unitStep[track]; unbroken && held && !refused && (continuing == nil || !judge ||
+		oneStep(tail.DTS, continuing.DTS, step) ||
+		known && s.pausedFor(tail.DTS, tail.ArrivalTS, continuing.DTS, continuing.ArrivalTS, last+step-head.DTS)) {
+		s.followFrom(track, head, s.anchor)
+	}
 	run := s.take(track)
 	if len(run) == 0 {
 		return true
@@ -103,10 +129,6 @@ func (s *stage) releaseConcealed(
 	// at 2-4 s late, and audio put off its video at d = 1 s (#1429's sweep).
 	if unbroken {
 		s.trackAnchors = nil
-	}
-	judge := true
-	if continuing != nil {
-		judge = continues(s.lastPlaced[track], continuing.DTS, s.stepTolerance())
 	}
 	return s.releaseScreened(ctx, track, run, judge, out)
 }
@@ -370,7 +392,9 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	// landed 2.558 s ahead of its own arrival, inside a 3.000 s symmetric margin, so
 	// it was placed and opened a position the wall clock had not reached — and the
 	// new encode's own audio, for the position below it, was refused (#186). So
-	// ahead of its arrival a unit gets the tolerance and no segment with it. A
+	// ahead of its arrival a unit gets the tolerance and no segment with it,
+	// except audio with nothing placed before any track is re-anchored (#1465,
+	// below). A
 	// steady skew never reaches it: the step arm above returns first, its steps
 	// being exactly one frame duration.
 	drift, judgeable := s.drift(unit, trackGrid)
@@ -393,9 +417,17 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	// waiting in the pacer at the reference's re-anchor is re-placed on the new
 	// anchor (replaceCarried). Outside these the margin judges it as before,
 	// and the leg is refused on A26 with the WARN.
-	if !comparable && unit.TrackID != s.reference && s.options.Tracks[unit.TrackID].Video &&
-		magnitude(drift) < DeadlineGraceSegments*trackGrid.SegmentDuration {
-		return false
+	//
+	// Except a leg still on the timeline the reference left (offItsReference):
+	// a sibling the reference left behind (#1262, #2042), which the band cannot
+	// judge when the move is whole positions, back (#2113) or forward (#2124).
+	if !comparable && unit.TrackID != s.reference && s.options.Tracks[unit.TrackID].Video {
+		if s.offItsReference(unit, trackGrid) {
+			return true
+		}
+		if magnitude(drift) < DeadlineGraceSegments*trackGrid.SegmentDuration {
+			return false
+		}
 	}
 	if backward || replayed && s.holdingRestart(unit) || signalled {
 		return true
@@ -407,6 +439,16 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	}
 	margin := trackGrid.SegmentDuration + TicksIn(tolerance, trackGrid.Timescale)
 	if forward := drift - s.intervalDrift[unit.TrackID]; forward > 0 {
+		// Except for a track other than video with nothing placed on the
+		// channel's first map, before any track is re-anchored (#1109, #1465):
+		// the snap that leaves the reference up to a segment behind its arrival
+		// leaves audio arriving ahead of its video that far ahead of its own,
+		// which the forward half read as a step and gave the audio a map of its
+		// own, its lead off its picture for the whole run. After a break,
+		// aheadOfItsVideo judges it.
+		if _, placed := s.intervalDrift[unit.TrackID]; !placed && !s.reanchored && !s.options.Tracks[unit.TrackID].Video {
+			return forward > margin
+		}
 		return forward > TicksIn(tolerance, trackGrid.Timescale)
 	}
 	// The backward half is measured from the same offset once the track has
@@ -425,6 +467,73 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 		return true
 	}
 	return magnitude(drift) > margin
+}
+
+// offItsReference reports whether a ladder leg with nothing placed on the new
+// map is still on the timeline the reference left: the reference's timeline
+// began again behind the last unit it placed (#269's reading, holdingReplay's,
+// applied to the reference to judge its siblings: user decision on #2113), and
+// the abandoned anchor places the unit nearer the reference's last placed unit
+// than the anchor in force does. Its timeline did not follow the reference's,
+// so the map, which only the reference moves (#1262), left it.
+//
+// A reference that stepped forward is judged here only when it stepped ahead
+// of its own clock (aheadOfItsClock: user decision on #2124). Its timestamps
+// jumped while its siblings' did not, and a step of whole positions keeps their
+// keyframes aligned, so the band placed them one position or more behind it,
+// uncounted. An outage whose timestamps step with the clock and whose return is
+// late moves the map by the lateness too, but the siblings sharing that clock
+// arrive ahead of the new map, not behind it, and the comparison below would
+// refuse them (#2121 review): they stay placed.
+//
+// Read off the timestamps and the two maps, never the unit's arrival. The
+// #1459 exemption measures from arrival, where the snap's residue on the new
+// map is headroom (#233): a reference restarting alone four seconds into its
+// run put its siblings 3.4 s ahead of their arrival, inside the exemption's
+// 2·d, and the band, judging keyframes, saw them open the positions two
+// segments on and placed them there, uncounted (#2113). And a ladder that
+// restarts together, whose legs' arrivals then move apart, is the reference's
+// timeline on every leg whatever the arrival says (#2121 review). So the two
+// maps are the two hypotheses, and the unit is judged by which one puts it
+// with its reference. That reading is the order the units reached the stage
+// in, so it holds while the legs arrive less than half the map's move apart.
+//
+// The anchor's PTS against the reference's last DTS is exact for the direction:
+// a unit's PTS is never below its own DTS, so a timeline that continued puts
+// the anchored unit's PTS above the last DTS placed before it (under
+// InheritTimeline the anchor is a tfdt, a DTS).
+func (s *stage) offItsReference(unit api.MediaUnit, trackGrid TrackGrid) bool {
+	_, closed := s.abandoned[unit.TrackID]
+	left, known := s.abandoned[s.reference]
+	latest, placed := s.lastPlaced[s.reference]
+	if !closed || !known || !placed || s.anchor.PTS >= left && !s.aheadOfItsClock(unit, trackGrid) {
+		return false
+	}
+	referenceGrid := s.tracks[s.reference]
+	at := Rescale(s.anchorFor(s.reference).GridTime(s.grid, latest, referenceGrid.Timescale),
+		referenceGrid.Timescale, trackGrid.Timescale)
+	inForce := s.anchorFor(unit.TrackID).GridTime(s.grid, unit.DTS, trackGrid.Timescale) - at
+	abandoned := s.abandonedAnchor.GridTime(s.grid, unit.DTS, trackGrid.Timescale) - at
+	return magnitude(abandoned) < magnitude(inForce)
+}
+
+// aheadOfItsClock reports whether the reference's timeline stepped forward of
+// its own arrival at the break, judged from a sibling: how far behind its
+// arrival the new map puts the unit, against the reference's own offset on that
+// map, less the lead the closed Interval measured of the leg over the reference
+// (abandonedLead). The differences cancel both snaps' residues and the mux's
+// steady skew, leaving the move the reference made against its own clock: one
+// whose timestamps jumped ahead moves its siblings behind (#2124), one that came
+// back late after an outage moves them ahead (R9/R10, #2121 review).
+func (s *stage) aheadOfItsClock(unit api.MediaUnit, trackGrid TrackGrid) bool {
+	lead, measured := s.abandonedLead[unit.TrackID]
+	own, reading := s.intervalDrift[s.reference]
+	drift, judgeable := s.drift(unit, trackGrid)
+	if !measured || !reading || !judgeable {
+		return false
+	}
+	moved := ticksDuration(drift, trackGrid.Timescale) - ticksDuration(own, s.tracks[s.reference].Timescale) - lead
+	return moved < -s.options.driftTolerance()
 }
 
 // holdingReplay reports whether the run a track is holding began behind the

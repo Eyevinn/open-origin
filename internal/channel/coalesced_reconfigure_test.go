@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/output"
+	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -331,6 +334,96 @@ func TestASingleLadderLegChangingAloneStillReconfigures(t *testing.T) {
 			t.Errorf("Configuration 2's %s segments are %v, want v1080's %v (the input's span)", leg, got, want)
 		}
 	}
+}
+
+// TestALadderReferenceRestartingAloneLeavesItsSiblingsOffConfigurationTwo pins
+// the shape the test above no longer reaches (#2042): ReferenceVideo (v1080)
+// restarts its PTS and moves its SPS while v720 and v540 keep counting, which one
+// mux never does and separate encoders per leg can. Under ADR-0012's #1262 note
+// only the reference moves the channel's map, so the siblings now sit two
+// positions ahead of it and their corroborated run cannot move it: missing data,
+// not media placed under Configuration 2. The lead decided on 2026-11-15 (#2042,
+// shown to the user at close) that this is intended, so the test asserts the shape
+// and the operator's signal for it: A26's counter moves for each sibling and for
+// no other track, and the log names each once, with the reference.
+//
+// The refusal comes from the evidence buffer: the siblings' run is refused once
+// it has been held to its bound (defaultMaxSuspect, 256 units, about 10 s at 25
+// fps), and this run is 300 units past the restart. A feed that ends before that
+// is refused at end of input the same way, counted and named (#2090):
+// TestALadderReferenceRestartingAloneUnderTheBoundIsRefusedWhenTheInputEnds.
+func TestALadderReferenceRestartingAloneLeavesItsSiblingsOffConfigurationTwo(t *testing.T) {
+	t.Parallel()
+	run, report, logged := referenceRestartingAlone(t, 400)
+
+	if got := run.ConfigID(); got != 2 {
+		t.Fatalf("the sink ended writing under Configuration %d, want 2: the reference's own epoch opens it", got)
+	}
+	if got := storedSegmentsUnderConfig(t, run.segments, 2, "v1080"); len(got) == 0 {
+		t.Fatal("Configuration 2 completed no v1080 segments, so the reference did not move the map")
+	}
+
+	for _, leg := range []api.TrackID{"v720", "v540"} {
+		if got := storedSegmentsUnderConfig(t, run.segments, 2, leg); len(got) != 0 {
+			t.Errorf("Configuration 2 holds %s segments %v, want none: a sibling the reference's restart "+
+				"leaves off the map is missing data (ADR-0012, #1262)", leg, got)
+		}
+		if report.refused[leg] == 0 {
+			t.Errorf("A26 refused none of %s's units: the drop is not visible on fluxpackr_units_unanchorable_total", leg)
+		}
+		if got := strings.Count(logged, "track="+string(leg)+" reference=v1080"); got != 1 {
+			t.Errorf("the log names %s left out of the band %d times, want once:\n%s", leg, got, logged)
+		}
+	}
+	for _, leg := range []api.TrackID{"v1080", "a-main"} {
+		if report.refused[leg] != 0 {
+			t.Errorf("A26 refused %d of %s's units, want none: it restarted with the reference", report.refused[leg], leg)
+		}
+	}
+}
+
+// TestALadderReferenceRestartingAloneUnderTheBoundIsRefusedWhenTheInputEnds is
+// #2090 in the shape it was reported in: the test above with the input ending 75
+// units after the reference's restart, short of the evidence buffer's bound. The
+// siblings' run was judged refused, and the input's end refuses it as the bound
+// would have; before #2090 it was concealed onto Configuration 2, uncounted and
+// unnamed. Every check is an Errorf, so a regression shows all three.
+func TestALadderReferenceRestartingAloneUnderTheBoundIsRefusedWhenTheInputEnds(t *testing.T) {
+	t.Parallel()
+	const frames, restartAt = 175, 2 * reconfGOP
+	run, report, logged := referenceRestartingAlone(t, frames)
+
+	for _, leg := range []api.TrackID{"v720", "v540"} {
+		if got := storedSegmentsUnderConfig(t, run.segments, 2, leg); len(got) != 0 {
+			t.Errorf("Configuration 2 holds %s segments %v, want none: its refused run was concealed at the "+
+				"input's end", leg, got)
+		}
+		if got := report.refused[leg]; got != frames-restartAt {
+			t.Errorf("A26 refused %d of %s's units, want the %d after the reference's restart", got, leg, frames-restartAt)
+		}
+		if got := strings.Count(logged, "track="+string(leg)+" reference=v1080"); got != 1 {
+			t.Errorf("the log names %s left out of the band %d times, want once:\n%s", leg, got, logged)
+		}
+	}
+}
+
+// referenceRestartingAlone drains ladderReconfigureUnits(frames) with only
+// ReferenceVideo (v1080) restarting, at frame 2·reconfGOP, and returns the run,
+// its A26 counts per track and its WARN lines.
+func referenceRestartingAlone(t *testing.T, frames int) (trunkRun, *bandReport, string) {
+	t.Helper()
+	segments, events := store.NewMemory(store.Options{}), newTimeline(t)
+	options := sinkOptions(segments, events, sinkEpoch)
+	options.Tracks = ladderTracks()
+	var logged strings.Builder
+	options.Logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	report := &bandReport{Reporter: monitor.NewHealth(timing.NewScriptedClock(sinkEpoch)).Channel("ch-a")}
+	options.Report = report
+	sink := NewSink(options)
+	if err := drainInto(t, sink, ladderReconfigureUnits(frames, map[int][]api.TrackID{2 * reconfGOP: {"v1080"}})); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+	return trunkRun{sink: sink, segments: segments, events: events}, report, logged.String()
 }
 
 // TestAPriorLadderPeriodSurvivesASecondLadderWideReconfiguration is the

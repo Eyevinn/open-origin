@@ -582,8 +582,9 @@ groups:
             costs one preview and never the node. It is nonetheless the one
             preview failure reason that describes this build rather than the
             stream, and it is not self-clearing — the same defect is reachable
-            from the wire until someone fixes it. The panic child is absent
-            until the process's first panic, and the rule reads that first one
+            from the wire until someone fixes it. A channel's panic child is
+            absent until that channel's first panic, and again once the
+            channel is removed (#1604), and the rule reads that first one
             too (#397). A tile's decode panics on the same decoder, and the
             rule reads the thumbnail counter's panic child the same two ways
             (#996): that child starts at zero at the channel's first

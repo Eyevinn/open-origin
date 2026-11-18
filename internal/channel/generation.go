@@ -1728,8 +1728,10 @@ func (g *generation) close() (err error) {
 }
 
 // closeForReconfigure tears the generation down the way a Configuration
-// boundary does: the packager completes its trailing segments short exactly
-// as close does, but the writer records the ending as ADR-0004's
+// boundary does: the packager completes its trailing segments exactly as close
+// does, so the channel's gopPolicy answers each one's missing tail (concealed
+// to the grid boundary under pad and splice, short under short; ADR-0008's
+// 2026-11-18 note), but the writer records the ending as ADR-0004's
 // reconfiguration rather than as the channel stopping — see
 // output.Writer.CloseForReconfigure.
 func (g *generation) closeForReconfigure() (err error) {

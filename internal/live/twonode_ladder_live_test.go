@@ -42,8 +42,8 @@ import (
 // dependence (law 6), where the sibling is placed differently depending on how
 // its units fall among the reference's. That needs the map to move while lo's
 // keyframe of the same instant is within a frame of hi's IDR, and here neither
-// happens: hi is unjittered, so the reference never re-anchors, and lo starts
-// once both nodes place hi's video, 0.6 to 1.9 s behind it (#1448's rig). v540
+// happens: hi is unjittered, so the reference never re-anchors, and lo is held
+// back until both nodes place hi's video, 0.6 to 1.9 s behind it (#1448's rig). v540
 // is compared and each difference logged, not asserted, and its count is
 // expected to be 0. A sibling difference that refuses or drops a unit, as all
 // 165 of #1449 review r3's were, would fail the teardown sweep rather than be
@@ -51,25 +51,15 @@ import (
 // nodes is the next lane (#1454).
 //
 // The legs are TestALegOutsideTheBandIsAlarmedNotArbitrated's inside the band:
-// hi unjittered and carrying the audio, lo 30 ms late jittering ±1 ms, started
-// once the channel places hi's video. Positions are compared from the first one
+// hi unjittered and carrying the audio, lo 30 ms late jittering ±1 ms, held
+// back until the channel places hi's video. Positions are compared from the first one
 // after both nodes are LIVE on every track, so each node's start (slate, then
 // hi, then lo joining) is not in the claim.
 func TestTwoNodesFedByATwoEncoderLadderServeAnIdenticalReferenceRendition(t *testing.T) {
 	t.Parallel()
 	twoNodeLadder(t, func(left, right *Harness) {
-		left.startLadderLegsOnEach(nil, []ladderLeg{{input: "hi", size: "640x360", audio: true}}, right)
-		for name, h := range map[string]*Harness{"left": left, "right": right} {
-			h.WaitFor(15*time.Second, "the "+name+" node placing the hi leg's video, so it anchored on hi", func() (bool, string, error) {
-				body, err := h.metrics()
-				if err != nil {
-					return false, err.Error(), nil
-				}
-				_, placed := ParseMetrics(body)[`fluxpackr_ingest_clock_skew_seconds{channel="twoencoders",track="v1080"}`]
-				return placed, string(body), nil
-			})
-		}
-		left.startLadderLegsOnEach(nil, []ladderLeg{{input: "lo", size: "320x180", offset: 30 * time.Millisecond, jitter: 1, seed: 1106}}, right)
+		left.startLadderHiThenLoOnEach(nil, ladderLeg{input: "hi", size: "640x360", audio: true},
+			ladderLeg{input: "lo", size: "320x180", offset: 30 * time.Millisecond, jitter: 1, seed: 1106}, right)
 	}, nil)
 }
 
@@ -305,8 +295,10 @@ func twoNodeLadder(t *testing.T, start func(left, right *Harness), before func(n
 //     arrivals on both nodes.
 //
 // lo is a quarter frame late, inside the band (a frame late, half a frame
-// early) and clear of its edges and of ±1 ms on each leg: not on time, where a
-// first keyframe stamped early maps below the channel's first Interval (#1451).
+// early) and clear of its edges and of ±1 ms on each leg. #1451's early first
+// keyframe, which lost its GOP below the channel's first Interval, is placed at
+// the anchor since #1938; what stays of that class is a lone mid-stream early
+// step with no anchor.
 // The offset moves lo's PTS and not when ffmpeg writes it, so it is not in the
 // arrival order.
 //
@@ -438,7 +430,7 @@ func TestTwoNodesFedByATwoEncoderLadderInOpposingArrivalOrdersServeAnIdenticalRe
 // after the left's, once both are LIVE and again ten positions later, so the
 // offset persists rather than settles. The legs are the reference-identity
 // lane's: hi unjittered, so the reference does not re-anchor, and lo 30 ms late
-// jittering ±1 ms, started once both nodes place hi. Bytes are not compared:
+// jittering ±1 ms, held back until both nodes place hi. Bytes are not compared:
 // tfdt is d·N (TIME-3), so the same media differs by d in tfdt on the two nodes.
 func TestTwoNodesWhoseArrivalsStraddleABoundaryAnchorExactlyOneSegmentApart(t *testing.T) {
 	t.Parallel()
@@ -452,18 +444,8 @@ func TestTwoNodesWhoseArrivalsStraddleABoundaryAnchorExactlyOneSegmentApart(t *t
 	right := newHarnessFromBody(t, channel, []byte(twoLegLadderDocument), feedChoice{coldStart: true})
 	nodes := map[string]*Harness{"left": left, "right": right}
 	holds := map[string][]time.Duration{"hi": {0, d}, "lo": {0, d}}
-	left.startLadderLegsOnEach(holds, []ladderLeg{{input: "hi", size: "640x360", audio: true}}, right)
-	for name, h := range nodes {
-		h.WaitFor(15*time.Second+d, "the "+name+" node placing the hi leg's video, so it anchored on hi", func() (bool, string, error) {
-			body, err := h.metrics()
-			if err != nil {
-				return false, err.Error(), nil
-			}
-			_, placed := ParseMetrics(body)[`fluxpackr_ingest_clock_skew_seconds{channel="twoencoders",track="v1080"}`]
-			return placed, string(body), nil
-		})
-	}
-	left.startLadderLegsOnEach(holds, []ladderLeg{{input: "lo", size: "320x180", offset: 30 * time.Millisecond, jitter: 1, seed: 1106}}, right)
+	left.startLadderHiThenLoOnEach(holds, ladderLeg{input: "hi", size: "640x360", audio: true},
+		ladderLeg{input: "lo", size: "320x180", offset: 30 * time.Millisecond, jitter: 1, seed: 1106}, right)
 
 	newest := func(h *Harness) (int64, string, error) {
 		listed, body, err := channelPositions(h, channel, "v1080")
@@ -577,6 +559,54 @@ func (c *ladderCopier) at(record map[int64]time.Time) map[int64]time.Time {
 // to its own node's input.
 func (h *Harness) startLadderLegsOnEach(holds map[string][]time.Duration, legs []ladderLeg, others ...*Harness) map[string]*ladderCopier {
 	h.t.Helper()
+	return h.copyLadderLegsToEach(holds, legs, others, func() { h.startLadderEncoder(legs...) })
+}
+
+// startLadderHiThenLoOnEach is startLadderLegsOnEach for hi and lo from two
+// senders, started together, with nothing of lo passed to any node until every
+// node has placed hi's video, so each anchors on hi whichever sender encodes
+// first (#1390). Started one after the other, the start-ups added up on the
+// node's clock: hi's, each node's placement of hi, then lo's. A cold ffmpeg
+// takes 1 to 3.5 s on a loaded Mac, and the right node's holds add to the sum,
+// so it overran the node's start grace, which fails a strict channel's
+// declared input that has sent nothing (#2127, as #2126 found for
+// startLadderHiThenLo). Together, the grace holds the longer start-up and the
+// placements. lo's sender writes through startHeldLeg's relay into lo's
+// copier, which applies its holds to each datagram as the relay passes it on,
+// so lo is held once for every node alike and keeps the same hold between
+// them.
+//
+// The placement is waited for only as long as lo can still arrive from the
+// call: the start grace less lo's longest hold. The left node starts before
+// the right, by the right's start-up, so its grace is the binding one and a
+// release in that margin fails at the node and not here.
+func (h *Harness) startLadderHiThenLoOnEach(holds map[string][]time.Duration, hi, lo ladderLeg, others ...*Harness) map[string]*ladderCopier {
+	h.t.Helper()
+	began := time.Now()
+	copiers := h.copyLadderLegsToEach(holds, []ladderLeg{hi}, others, func() { h.startLadderProcess(hi) })
+	var sender *Process
+	var release func()
+	maps.Copy(copiers, h.copyLadderLegsToEach(holds, []ladderLeg{lo}, others, func() { sender, release = h.startHeldLeg(lo) }))
+	bound := ladderStartGrace - slices.Max(append([]time.Duration{0}, holds[lo.input]...))
+	for i, node := range append([]*Harness{h}, others...) {
+		node.WaitFor(bound-time.Since(began), fmt.Sprintf("node %d placing the hi leg's video inside the start grace, so it anchored on hi", i), func() (bool, string, error) {
+			body, err := node.metrics()
+			if err != nil {
+				return false, err.Error(), nil
+			}
+			_, placed := ParseMetrics(body)[`fluxpackr_ingest_clock_skew_seconds{channel="twoencoders",track="v1080"}`]
+			return placed, string(body), nil
+		})
+	}
+	release()
+	h.waitForLadderProcess(sender, lo.input)
+	return copiers
+}
+
+// copyLadderLegsToEach is startLadderLegsOnEach's copiers for legs, then start,
+// which starts the sender that writes to them.
+func (h *Harness) copyLadderLegsToEach(holds map[string][]time.Duration, legs []ladderLeg, others []*Harness, start func()) map[string]*ladderCopier {
+	h.t.Helper()
 	type datagram struct {
 		body []byte
 		read time.Time
@@ -647,7 +677,7 @@ func (h *Harness) startLadderLegsOnEach(holds map[string][]time.Duration, legs [
 		copiers[leg.input] = copier
 		h.t.Logf("ladder leg %s copied to %d node(s), held %v", leg.input, len(queues), holds[leg.input])
 	}
-	h.startLadderEncoder(legs...)
+	start()
 	return copiers
 }
 

@@ -83,8 +83,9 @@ type Reporter interface {
 	// IngestClockSkew reports signed PTS-derived grid time minus arrival time.
 	IngestClockSkew(track api.TrackID, skew time.Duration)
 
-	// AVDrift reports the absolute distance between the latest audio and video
-	// presentation instants placed by this stage.
+	// AVDrift reports the absolute distance between the latest reference audio
+	// and video units' clock skews, the video's read on its decode time, so a
+	// synced feed reads none whatever its picture reorder (#2116).
 	AVDrift(drift time.Duration)
 
 	// PTSResidual reports a placed video frame's distance from its slot on the
@@ -187,7 +188,10 @@ type GridUnit struct {
 	// OnInterval says Anchor is a map a break set (breakAnchor): the channel's in
 	// force after one, or the one a later jump replaced (carriedBy). The
 	// channel's first map is set by no break, and a track's own re-map
-	// (trackAnchors) opens no Interval, so neither is marked. It is on every
+	// (trackAnchors) opens no Interval, so neither is marked; nor, until the next
+	// break, is a track's return from its own re-map onto the map in force,
+	// which opens none either, unless it pays that break's owed Boundary
+	// (ownSince, #1963). It is on every
 	// unit, where Boundary is on a track's first only, so the packager tells a
 	// re-anchor's seam inside a position from a re-map without remembering
 	// anchors (#1632).
@@ -626,6 +630,12 @@ type stage struct {
 	latestReferenceAudioSkew time.Duration
 	haveReferenceAudio       bool
 
+	// latestReferenceVideoReorder is the latest reference video unit's PTS - DTS
+	// on the grid, which A/V drift takes off its skew (#2116). intervalReorder
+	// is not it: that is the first unit's under an anchor, and a B-pyramid's
+	// reorder changes from frame to frame.
+	latestReferenceVideoReorder time.Duration
+
 	// held are every unit seen before the grid could be built. They are replayed
 	// in arrival order the moment it can, so nothing the anchor covers is dropped —
 	// and a paramset epoch that rode on a unit the replay skips is carried onto the
@@ -697,12 +707,32 @@ type stage struct {
 	// many as its evidence buffer holds (suspectBound): what tells a unit
 	// re-delivered from behind from a corrupt one (duplicates).
 	placedDTS map[api.TrackID][]int64
+	// placedAt is placedDTS's arrivals, one per decode time: what tells a hole
+	// in a track's timeline its arrival paused for from a step (pausedFor).
+	placedAt map[api.TrackID][]time.Time
 
 	// lastPlaced is, per track, the source timestamp of the most recent unit this
 	// stage emitted. It is what a new unit's step is measured against, which is
 	// how a break in the source's timeline is told apart from a feed that is
 	// merely early or late — see anomalous.
 	lastPlaced map[api.TrackID]int64
+	// stepBase is, per track, the unit stepOn last measured or this stage last
+	// placed, whichever came later: what stepOn measures a step against, by
+	// decode time and by arrival (which tells a timestamp step from lost
+	// media). A unit held for a verdict is measured before lastPlaced records
+	// it, so lastPlaced would count it again as a step of a frame.
+	stepBase map[api.TrackID]api.MediaUnit
+
+	// emittedAt is, per track, the grid position of the most recent unit this
+	// stage emitted, the anchor that placed it and its decode time: what a
+	// reordered unit placed behind it is refused against (#2019, behindEmitted).
+	emittedAt map[api.TrackID]emittedPosition
+
+	// mappedBelow is, per track, the decode time of the last unit its own map
+	// (trackAnchors), or that map carried on the replaced anchor (#2106), put
+	// below the boundary, and the map: the step baseline sourceStep reads while
+	// the track has placed nothing (#2078).
+	mappedBelow map[api.TrackID]mappedTail
 
 	// openings is, per video track, the last two positions it placed units
 	// in and what opened each (misplaced, #1073, #1077). A re-anchor clears it.
@@ -745,6 +775,21 @@ type stage struct {
 	// re-map's reading keeps it: reanchorTrack puts the track back on that offset.
 	intervalDriftAt map[api.TrackID]time.Time
 
+	// intervalReorder is, per track, how far the unit its intervalDrift was read
+	// on presents after it decodes, on the track's grid: the reading is on its
+	// presentation time and its arrival is in decode order, so it carries this
+	// much on reordered video. Written with each reading, so it is the reading's
+	// own wherever intervalDrift has one, and read only there (reanchorTrack and
+	// invariant C2, #2095).
+	intervalReorder map[api.TrackID]int64
+
+	// carriedDrift is, per track, the intervalDrift the anchor a realign
+	// replaced gave it, moved onto the new map by as far as the realign moved
+	// it: the offset, on the new map, of the arrival phase a run held across
+	// the realign was read at (settledDrift, #2092). Cleared with
+	// intervalDrift at every other break.
+	carriedDrift map[api.TrackID]int64
+
 	// remeasure is the IDR a same-map release placed on the anchor in force
 	// (breakAnchor, #1421): while that anchor is in force, intervalDrift is
 	// recorded again only from units at or past its PTS, as a re-anchor's new
@@ -780,6 +825,13 @@ type stage struct {
 	// anchor means nothing. See breakAnchor.
 	trackAnchors map[api.TrackID]Anchor
 
+	// ownSince is, per track, breaks as it stood when place last put the track
+	// on its own map: equal to breaks, the track is back on the anchor in force
+	// after its own override, and its return opens no Interval there, unless
+	// the break's Boundary is still owed: the unit that pays it opens one and
+	// ends the return (OnInterval, #1963).
+	ownSince map[api.TrackID]int
+
 	// remapped is what the log was last told about each track's own map, so a
 	// timeline that keeps moving is not a line per re-map (noteRemap, #351).
 	remapped map[api.TrackID]*remapNote
@@ -796,11 +848,28 @@ type stage struct {
 	// from the resuming feed's own — see stranded.
 	abandoned       map[api.TrackID]int64
 	abandonedAnchor Anchor
+	// continuation is the anchor in force moved by a stepped IDR's step, which
+	// the most recent break carried that IDR's run on below its lattice IDR's
+	// boundary (steppedOffLattice, #2149); zero after any other break.
+	continuation Anchor
 
 	// abandonedOverrides is trackAnchors as the most recent break found it: a
 	// run re-mapped as that break began (remapAwaiting) was placed on one of
 	// these, in force for no check (invariant E2, #1926).
 	abandonedOverrides map[api.TrackID]Anchor
+
+	// follow is, per track the most recent break's video stepped away from, the
+	// map that track takes if its first unit after the break continues its own
+	// timeline (followItsVideo, #2103).
+	follow map[api.TrackID]following
+	// repeated is, per track, the decode time of the last unit place refused
+	// as a repeat of the one before: an audio track stepped back by one frame
+	// shows nothing else of its step, since its next unit continues the last
+	// placed (continuedSince, #2103).
+	repeated map[api.TrackID]int64
+	// stepped is, per reference video track, the timestamp step its timeline
+	// took on the map in force that no track has followed yet (stepOn, #2138).
+	stepped map[api.TrackID]owedStep
 
 	// abandonedLead is, per track, how far ahead of the anchoring track the
 	// closed Interval placed it against its arrival: its intervalDrift less the
@@ -816,7 +885,8 @@ type stage struct {
 
 	// inFlight names the tracks a judged jump left with the closed Interval's
 	// units still arriving: each is placed by its carrier, carrierOf's anchor
-	// (abandonedAnchor, or the earlier one still carrying it, #2048), while the
+	// (abandonedAnchor, the earlier one still carrying it, #2048, or the
+	// track's own map, #2125), while the
 	// anchor in force maps it below its own boundary, until the track's first
 	// unit it does not (epic #1254 decision 26). See carriedBy.
 	inFlight map[api.TrackID]bool
@@ -824,7 +894,8 @@ type stage struct {
 	// carriedOn is, per track still in flight when a later judged jump came,
 	// the anchor that went on carrying it: the one an earlier jump replaced,
 	// which placed the track's last unit, not the one this jump replaced,
-	// which never placed it (#2048). See carriedBy.
+	// which never placed it (#2048); and, per track on a map of its own at a
+	// judged jump, that map, for the same reason (#2125). See carriedBy.
 	carriedOn map[api.TrackID]carrier
 
 	// boundaryOwed is, per track, the Boundary the anchor in force still owes
@@ -916,6 +987,12 @@ type stage struct {
 	parked       []api.MediaUnit
 	epochWaits   bool
 	epochGivenUp bool
+
+	// stepWaits parks them too while the reference holds a stepped IDR whose
+	// map waits for the next position's first unit (steppedOffLattice, #2149),
+	// and stepGivenUp has the run break as it did before that wait.
+	stepWaits   bool
+	stepGivenUp bool
 
 	grid  Grid
 	built bool
@@ -1075,6 +1152,11 @@ type suspicion struct {
 	// by #253's backward half sat, and zero for a run no unit of which was:
 	// what breakAnchor says when such a run moves the map (#1432).
 	late time.Duration
+
+	// lost is how many units the run held when a tick last read the session as
+	// lost (releaseLost), and zero before one did: the place its track's next
+	// unit, the first the session sent back, takes in it (#2077).
+	lost int
 }
 
 // opening is one position a video track placed units in: which, whether its
@@ -1316,6 +1398,13 @@ func (s *stage) forward(ctx context.Context, unit api.MediaUnit, out chan<- Grid
 	if s.placing() {
 		if track.Video && s.estimating() {
 			s.observeGOP(unit)
+		}
+		if _, holding := s.suspect[s.reference]; s.stepWaits && !holding {
+			s.stepWaits = false
+		}
+		if s.stepWaits && unit.TrackID != s.reference {
+			s.parked = append(s.parked, unit)
+			return !s.epochLapsed(unit) || s.endStepWait(ctx, out)
 		}
 		if s.epochWaits && unit.TrackID != s.reference {
 			s.parked = append(s.parked, unit)
@@ -1569,6 +1658,7 @@ func (s *stage) send(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 	if !known {
 		return true
 	}
+	s.followItsVideo(unit)
 	if s.offsetImplausible(unit) {
 		s.implausible(unit, trackGrid)
 		return true
@@ -1584,7 +1674,7 @@ func (s *stage) send(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 			return alive
 		}
 	}
-	if s.anomalous(unit, trackGrid) {
+	if s.stepWaits && unit.TrackID == s.reference || s.anomalous(unit, trackGrid) {
 		return s.hold(ctx, unit, out)
 	}
 
@@ -1598,6 +1688,7 @@ func (s *stage) send(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 	if taken, alive := s.band(ctx, unit, trackGrid, out); taken || !alive {
 		return alive
 	}
+	s.stepOn(unit)
 	if s.misplaced(unit, trackGrid) || s.strays(unit, trackGrid) {
 		return s.realign(ctx, unit, false, out)
 	}
@@ -1611,6 +1702,7 @@ func (s *stage) send(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 		s.judging[unit.TrackID] = &judgement{idr: unit, anchor: s.anchorFor(unit.TrackID)}
 		return true
 	}
+	s.followStep(unit, trackGrid)
 	_, alive := s.place(ctx, unit, out)
 	return alive
 }
@@ -1625,13 +1717,30 @@ func (s *stage) send(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 // past the wrap, so a wrap measures as the one-frame step it is and continues
 // the Interval.
 //
-// The second result is false while a track has placed nothing.
+// The second result is false while a track has placed nothing, unless the map
+// of its own it is on put a unit below that map's boundary (mappedBelow). That
+// map was measured on a corroborated run, so its timeline is judged, not a
+// baseline nothing judged (#184): with reordered video an audio run held across
+// its video's step presents before the IDR and is all put there, and its next
+// unit, a stall late, was judged on the margin from zero and given a second map
+// off its late arrival, the stall off its video (#2078).
 func (s *stage) sourceStep(unit api.MediaUnit) (int64, bool) {
 	previous, placed := s.lastPlaced[unit.TrackID]
 	if !placed {
-		return 0, false
+		tail, below := s.mappedBelow[unit.TrackID]
+		if own, mapped := s.trackAnchors[unit.TrackID]; !below || !mapped || own != tail.on {
+			return 0, false
+		}
+		previous = tail.dts
 	}
 	return unit.DTS - previous, true
+}
+
+// mappedTail is a unit a track's own map put below its boundary: its decode
+// time, and the map (mappedBelow).
+type mappedTail struct {
+	dts int64
+	on  Anchor
 }
 
 // unwrap carries a unit across its track's 33-bit rollovers (DEMUX-4, TIME-8),
@@ -1770,15 +1879,19 @@ func (s *stage) placedOn(unit api.MediaUnit) {
 		}
 	}
 	s.lastPlaced[unit.TrackID] = unit.DTS
+	s.baseSteps(unit)
 	s.latestPlaced, s.placedAny = unit.DTS, true
 	if s.placedDTS == nil {
-		s.placedDTS = map[api.TrackID][]int64{}
+		s.placedDTS, s.placedAt = map[api.TrackID][]int64{}, map[api.TrackID][]time.Time{}
 	}
 	recent := append(s.placedDTS[unit.TrackID], unit.DTS)
-	if over := len(recent) - s.suspectBound(unit.TrackID); over > 0 {
-		recent = recent[over:]
-	}
 	s.placedDTS[unit.TrackID] = recent
+	s.placedAt[unit.TrackID] = append(s.placedAt[unit.TrackID], unit.ArrivalTS)
+	if over := len(recent) - s.suspectBound(unit.TrackID); over > 0 {
+		s.continuedAcross(unit.TrackID, recent[over])
+		s.placedDTS[unit.TrackID] = recent[over:]
+		s.placedAt[unit.TrackID] = s.placedAt[unit.TrackID][over:]
+	}
 }
 
 // drop records that a unit will not reach the output, handing its parameter
@@ -1863,6 +1976,37 @@ func (s *stage) hold(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 		s.suspect = map[api.TrackID]*suspicion{}
 	}
 	run, holding := s.suspect[unit.TrackID]
+	if holding && s.stepWaits && unit.TrackID == s.reference {
+		// The run's verdict is the break it waits to place: each unit only
+		// says whether the next position has begun (steppedOffLattice). A
+		// session that skipped the gap, a run at its bound, or a unit that
+		// steps again rather than continuing the run ends the wait.
+		if !s.skippedTheLoss(run, unit) && len(run.held) < s.suspectBound(unit.TrackID) &&
+			unit.DTS > run.held[len(run.held)-1].DTS {
+			run.held = append(run.held, unit)
+			return s.reanchor(ctx, unit.TrackID, s.runCause(unit.TrackID), out) || ctx.Err() == nil
+		}
+		if !s.endStepWait(ctx, out) {
+			s.unsent = append(s.unsent, unit)
+			return false
+		}
+		run, holding = s.suspect[unit.TrackID]
+	}
+	if holding && s.skippedTheLoss(run, unit) {
+		// The session was read lost with the run undecided, and its track's
+		// next unit skipped the gap rather than running through it: the run is
+		// the lost session's tail, released concealed, and the session that
+		// returned is judged on a run of its own (#2077). Judged as one run, the
+		// two stretches did not corroborate, and the concealed release placed
+		// the return on the anchor in force, the video's step off its arrival
+		// once the gap reached the step, where each unit after it continued it.
+		late := s.heldLate
+		if !s.releaseConcealed(ctx, unit.TrackID, nil, out) {
+			s.unsent = append(s.unsent, unit)
+			return false
+		}
+		s.heldLate, holding = late, false
+	}
 	if !holding {
 		run = &suspicion{}
 		s.suspect[unit.TrackID] = run
@@ -1878,6 +2022,21 @@ func (s *stage) hold(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 	s.heldLate = 0
 	s.screenHeld(run)
 	return s.judgeHeld(ctx, unit.TrackID, out)
+}
+
+// skippedTheLoss reports whether unit, its track's first since a tick read the
+// session as lost, steps forward from run's last unit by more than the drift
+// tolerance: media that skipped the gap, which a session returning in real time
+// sends, and not media that runs through it, which a stalled feed catching up
+// sends (TestAnUndecidedRunWaitsForItsTracksNextUnitAcrossAGap). A refused or
+// awaiting run keeps its own course. An unbroken run (a Reanchored verdict that
+// could not break, still held) does not: it is released concealed like an
+// undecided one, and the return is judged on a run of its own.
+func (s *stage) skippedTheLoss(run *suspicion, unit api.MediaUnit) bool {
+	if run.lost != len(run.held) || run.refused || run.awaits {
+		return false
+	}
+	return unit.DTS-run.held[len(run.held)-1].DTS > s.stepTolerance()
 }
 
 // judgeHeld acts on whatever verdict track's held run now supports: hold's
@@ -1921,7 +2080,7 @@ func (s *stage) judgeHeld(ctx context.Context, track api.TrackID, out chan<- Gri
 		return s.releaseConcealed(ctx, track, nil, out)
 	case VerdictReanchored, VerdictReconfigured:
 		if !s.canBreakAnchor(track) {
-			if s.spliceConcealed(track) {
+			if s.spliceConcealed(track) || s.onItsVideosMap(run.held[0]) {
 				return s.releaseConcealed(ctx, track, nil, out)
 			}
 			// The channel anchor is not this run's to move — but the track's
@@ -1973,12 +2132,19 @@ func (s *stage) judgeHeld(ctx context.Context, track api.TrackID, out chan<- Gri
 	// The run outgrew its bound (ING-12), and what that means depends on what it
 	// had decided by then.
 	if run.refused {
-		refused := s.take(track)
-		s.leaveBand(refused[0])
-		s.refuse(refused)
+		s.refuseHeld(track)
 		return true
 	}
 	return s.releaseConcealed(ctx, track, nil, out)
+}
+
+// refuseHeld drops track's held run, judged refused (hold), counting it on A26
+// and naming the leg once (leaveBand): at the evidence buffer's bound, or when
+// the input ends first (flush, #2090).
+func (s *stage) refuseHeld(track api.TrackID) {
+	refused := s.take(track)
+	s.leaveBand(refused[0])
+	s.refuse(refused)
 }
 
 // epochLapsed says the reference's next unit is too late to wait for, now that
@@ -2013,10 +2179,26 @@ func (s *stage) endEpochWait(ctx context.Context, out chan<- GridUnit) bool {
 	return s.unpark(ctx, out)
 }
 
+// endStepWait gives up waiting for the position after a stepped IDR's
+// (steppedOffLattice): its run breaks as it did before the wait, and the
+// parked units follow that break.
+func (s *stage) endStepWait(ctx context.Context, out chan<- GridUnit) bool {
+	s.stepWaits = false
+	if _, holding := s.suspect[s.reference]; holding {
+		s.stepGivenUp, s.epochGivenUp = true, true
+		alive := s.judgeHeld(ctx, s.reference, out)
+		s.stepGivenUp, s.epochGivenUp = false, false
+		if !alive {
+			return false
+		}
+	}
+	return s.unpark(ctx, out)
+}
+
 // unpark sends the units parked behind the reference's epoch, once it no
 // longer waits, leaving those after a failed send in unsent for abandon.
 func (s *stage) unpark(ctx context.Context, out chan<- GridUnit) bool {
-	if s.epochWaits {
+	if s.epochWaits || s.stepWaits {
 		return true
 	}
 	parked := s.parked
@@ -2201,6 +2383,10 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 	// FLV door").
 	if last, placed := s.lastPlaced[unit.TrackID]; placed && s.flvRepeat(unit, last) {
 		if !s.flvDoor() {
+			if s.repeated == nil {
+				s.repeated = map[api.TrackID]int64{}
+			}
+			s.repeated[unit.TrackID] = unit.DTS
 			if !s.inFlight[unit.TrackID] {
 				s.noteOpening(unit, s.cellOf(unit, trackGrid, s.anchorFor(unit.TrackID)))
 			}
@@ -2264,20 +2450,32 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 		return false, true
 	}
 
-	// Not a keyframe the cut rule puts in the first anchor's own position that
-	// its anchoring IDR's stamp did not put below it: the channel is mapped on
-	// that IDR's lattice slot (#1793), so the IDR, stamped up to half a frame
-	// early, opens the position, and so does a sibling's stamped no earlier.
-	if at := s.grid.TicksSince(anchor.At, trackGrid.Timescale); gridTime < at &&
-		(anchor != s.slotted || segment != trackGrid.Segment(at) ||
-			s.stamped.GridTime(s.grid, unit.PTS, trackGrid.Timescale) < at) {
+	// Not a keyframe the cut rule puts in its anchor's own position: an IDR up
+	// to half a frame below the boundary an anchor opens opens that position,
+	// at stream start and at a re-anchor as mid-anchor (user, 2026-11-12 on
+	// #1938): the anchoring IDR jittered early off its lattice slot (#1793), and
+	// a sibling leg's skewed early, which otherwise opened on its second frame
+	// and the packager dropped the position (loseHead). An anchor's At is a
+	// boundary, so nothing else below it shares that position.
+	if at := s.grid.TicksSince(anchor.At, trackGrid.Timescale); gridTime < at && segment != trackGrid.Segment(at) {
 		// A re-anchor's discard once an anchor has been replaced, and a channel
 		// starting before that: both counted, on their own edges (#645, #658).
 		edge := StageEdge
 		if s.reanchored {
 			edge = ReanchorEdge
 		}
+		if own, mapped := s.trackAnchors[unit.TrackID]; mapped && (anchor == own || inFlight) {
+			if s.mappedBelow == nil {
+				s.mappedBelow = map[api.TrackID]mappedTail{}
+			}
+			s.mappedBelow[unit.TrackID] = mappedTail{dts: unit.DTS, on: own}
+		}
 		s.discardOn(edge, unit)
+		return false, true
+	}
+
+	if s.behindEmitted(unit, anchor, segment) {
+		s.discardOn(StageEdge, unit)
 		return false, true
 	}
 
@@ -2285,7 +2483,7 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 		Unit:         s.carry(unit),
 		Grid:         s.grid,
 		Anchor:       anchor,
-		OnInterval:   anchor == s.anchor && s.breaks > 0 || inFlight && s.carrierOf(unit.TrackID).onInterval,
+		OnInterval:   anchor == s.anchor && s.breaks > 0 && (s.ownSince[unit.TrackID] != s.breaks || opens.interval) || inFlight && s.carrierOf(unit.TrackID).onInterval,
 		Segment:      segment,
 		GOP:          s.gopOf(unit.TrackID),
 		Boundary:     opens.interval,
@@ -2308,8 +2506,21 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 	if !carried {
 		return false, true
 	}
+	if s.emittedAt == nil {
+		s.emittedAt = map[api.TrackID]emittedPosition{}
+	}
+	// An in-flight unit emitted on the closed Interval's anchor between two on
+	// the anchor in force resets the mark: that fails open, to the packager.
+	s.emittedAt[unit.TrackID] = emittedPosition{anchor: anchor, segment: segment, dts: unit.DTS}
+	if _, own := s.trackAnchors[unit.TrackID]; own && !inFlight {
+		if s.ownSince == nil {
+			s.ownSince = map[api.TrackID]int{}
+		}
+		s.ownSince[unit.TrackID] = s.breaks
+	}
 	if opens.interval {
 		delete(s.boundaryOwed, unit.TrackID)
+		delete(s.ownSince, unit.TrackID)
 	}
 	// The reference skews are stage state and not only a reported gauge, which
 	// is why this sits outside the Report guard it used to be inside: a
@@ -2328,6 +2539,10 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 		if _, known := s.intervalDrift[unit.TrackID]; !known && !inFlight &&
 			(s.remeasure.anchor != s.anchor || anchor != s.anchor || unit.PTS >= s.remeasure.from) {
 			s.intervalDrift[unit.TrackID] = gridTime - arrivalTicks
+			if s.intervalReorder == nil {
+				s.intervalReorder = map[api.TrackID]int64{}
+			}
+			s.intervalReorder[unit.TrackID] = gridTime - anchor.GridTime(s.grid, unit.DTS, trackGrid.Timescale)
 			if s.intervalDriftAt == nil {
 				s.intervalDriftAt = map[api.TrackID]time.Time{}
 			}
@@ -2338,6 +2553,8 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 		switch unit.TrackID {
 		case s.options.ReferenceVideo:
 			s.latestReferenceVideoSkew, s.haveReferenceVideo = skew, true
+			s.latestReferenceVideoReorder = ticksDuration(
+				gridTime-anchor.GridTime(s.grid, unit.DTS, trackGrid.Timescale), trackGrid.Timescale)
 		case s.options.ReferenceAudio:
 			s.latestReferenceAudioSkew, s.haveReferenceAudio = skew, true
 		}
@@ -2351,11 +2568,11 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 	// any lip-sync. The skews above stay: they are state, not only the gauge.
 	if s.options.Report != nil && !s.options.InheritedTimeline &&
 		s.haveReferenceVideo && s.haveReferenceAudio {
-		drift := s.latestReferenceVideoSkew - s.latestReferenceAudioSkew
-		if drift < 0 {
-			drift = -drift
-		}
-		s.options.Report.AVDrift(drift)
+		// Video arrives in decode order, so its skew is read on a PTS that runs
+		// ahead of its arrival by the frame's reorder delay; audio's is not
+		// (#2116). The drift compares the two on their decode times.
+		drift := s.latestReferenceVideoSkew - s.latestReferenceVideoReorder - s.latestReferenceAudioSkew
+		s.options.Report.AVDrift(drift.Abs())
 	}
 	if !inFlight {
 		// The input's shape, reported and never acted on (residual.go). A unit
@@ -2382,15 +2599,26 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 // Interval, overlapping the units the new anchor places there, which the
 // packager then dropped. Such a unit is the new anchor's, and so is the rest of
 // the track's: its timeline runs on the new map from there, as it does from the
-// track's first unit the new anchor places. The anchor is the channel's
-// replaced one, not a track's own override (trackAnchors, which breakAnchor
-// clears with every other offset measured against that anchor).
+// track's first unit the new anchor places. A track on a map of its own
+// (trackAnchors) is carried on that map, not on the channel's replaced anchor:
+// that one never placed it, and carried there its unit moved back by the
+// override's offset onto a map with no Boundary (law 2, #2125). Below the new
+// boundary is read on the track's own map, where B4 reads it too: a track
+// whose timeline runs off the channel's (a ten-second step its video took
+// alone) is past that boundary on the channel's map while its own puts it
+// below, and the carry ended there dropped the run (#2106).
 //
 // A track still in flight when a second judged jump comes stays on the anchor
 // that carried it (carriedOn, #2048): the one the second jump replaced never
 // placed it, so carried there its first unit moved onto a map with no Boundary
 // (law 2), and a Boundary paid there re-opens the older map behind the newer
 // (the sink opens an Interval for a Boundary on any other anchor).
+//
+// Below a stepped IDR's lattice boundary (continuation, #2149) only the carrier
+// is read: the new anchor is the continuation's map, and a track that did not
+// step with the video sits that step off it there. On a backward step the
+// closed Interval's tail was past the boundary on it, ended the carry and was
+// placed the step ahead of its video, and the track's offset was read from it.
 func (s *stage) carriedBy(unit api.MediaUnit, trackGrid TrackGrid) (Anchor, bool) {
 	anchor := s.anchorFor(unit.TrackID)
 	if !s.inFlight[unit.TrackID] {
@@ -2398,7 +2626,7 @@ func (s *stage) carriedBy(unit api.MediaUnit, trackGrid TrackGrid) (Anchor, bool
 	}
 	replaced := s.carrierOf(unit.TrackID).anchor
 	boundary := s.grid.TicksSince(anchor.At, trackGrid.Timescale)
-	if anchor.GridTime(s.grid, unit.PTS, trackGrid.Timescale) >= boundary ||
+	if s.continuation == (Anchor{}) && anchor.GridTime(s.grid, unit.PTS, trackGrid.Timescale) >= boundary ||
 		replaced.GridTime(s.grid, unit.PTS, trackGrid.Timescale) >= boundary {
 		s.inFlight[unit.TrackID] = false
 		return anchor, false
@@ -2496,6 +2724,41 @@ func (s *stage) placedBy(unit api.MediaUnit) int64 {
 		return unit.DTS
 	}
 	return unit.PTS
+}
+
+// emittedPosition is where a track's most recent emitted unit went: its grid
+// position, on which anchor, and its decode time.
+type emittedPosition struct {
+	anchor  Anchor
+	segment int64
+	dts     int64
+}
+
+// behindEmitted reports whether a unit is a reordered non-sync unit that its
+// presentation time places below the position its track last emitted on the
+// same anchor (#2019; user, 2026-11-16, widening decision 16's refusal).
+//
+// A step on an arrival anchor can move a reordered GOP's tail across a
+// boundary no IDR opens. The mini-GOP's P frame presents past d·(N+1) and opens
+// N+1. The B-frames decoded after it present before that boundary, so TIME-1
+// places them in N (user, 2026-11-16 on #2038: presentation placement). They
+// reference that P, which N does not hold, and N has already been passed on.
+// The packager dropped them there before this refusal. It dropped them silently
+// as damaged, or as units for a position already settled. Refused here, they
+// are counted on StageEdge, and no track's positions go back (TIME-8).
+//
+// Decode time advancing is what tells reordering from a step back. On a track
+// that does not reorder, a unit decoding later also presents later, so it can
+// never land below the unit before it on one anchor. A step back moves decode
+// time back too. That case stays outside this refusal, where ADR-0008's #1156
+// correction leaves it to the packager. So does a B-frame whose step back
+// moved its decode time behind its own P's as well, which a double-rate leg
+// meets on a step back of more than its frame but within the reference's:
+// it goes back a position, which #2019's records hold. A sync unit is never
+// refused here: it opens its own position.
+func (s *stage) behindEmitted(unit api.MediaUnit, anchor Anchor, segment int64) bool {
+	was, emitted := s.emittedAt[unit.TrackID]
+	return emitted && !unit.RandomAccess && was.anchor == anchor && segment < was.segment && unit.DTS > was.dts
 }
 
 // stranded reports whether a unit is the tail of the Interval the last break
@@ -2620,7 +2883,9 @@ func (s *stage) deliver(ctx context.Context, placed GridUnit, out chan<- GridUni
 // corroborated, and the units in it are content the plausibility clamp can still
 // judge on its own. Dropping them instead would lose the tail of every channel
 // that stopped mid-anomaly, which is the one moment a reader most wants the
-// record to be complete.
+// record to be complete. A run already judged refused did corroborate, and is
+// refused as its bound would have refused it (refuseHeld, #2090): concealed, it
+// went onto positions the map gives a timeline it is not on, uncounted.
 // A unit the pacer is still holding is dropped rather than released, which is the
 // opposite reading of the same moment and deliberately so. The evidence buffer
 // holds *content whose position is already decided*; the pacer holds content
@@ -2634,12 +2899,16 @@ func (s *stage) deliver(ctx context.Context, placed GridUnit, out chan<- GridUni
 // counted on StageEdge (#658): it is media, and it never reaches a viewer.
 func (s *stage) flush(ctx context.Context, out chan<- GridUnit) {
 	// A closed input's epoch has no next unit coming to end its wait (#1864).
-	if (s.epochWaits && !s.endEpochWait(ctx, out)) || !s.unpark(ctx, out) ||
+	if (s.epochWaits && !s.endEpochWait(ctx, out)) || (s.stepWaits && !s.endStepWait(ctx, out)) || !s.unpark(ctx, out) ||
 		!s.releaseJudged(ctx, out) || !s.releaseBands(ctx, out) {
 		s.abandon()
 		return
 	}
 	for _, track := range s.heldTracks() {
+		if s.suspect[track].refused {
+			s.refuseHeld(track)
+			continue
+		}
 		if !s.releaseConcealed(ctx, track, nil, out) {
 			s.abandon()
 			return

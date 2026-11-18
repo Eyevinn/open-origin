@@ -72,7 +72,7 @@ var previewReloadArms = []previewReloadArm{
 			records, payload := previewTestIDR(t, 1920, 1088)
 			node.previews.For(channel).Put(api.CodecAVC, records, payload, node.previewClock.Now())
 			err := decodeOnTheClock(t, node.preview, node.previewClock, channel, time.Millisecond)
-			// A decode that overran 1ms keeps the node's permit until it returns,
+			// A decode that overran 1ms keeps the channel's permit until it returns,
 			// so the next probe under 1ms may be refused for the permit instead:
 			// either way the refusal names the 1ms budget.
 			if err != nil && !strings.Contains(err.Error(), "1ms budget") {

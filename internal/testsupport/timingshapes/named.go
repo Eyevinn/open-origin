@@ -204,6 +204,63 @@ func Named() []Feed {
 		}
 	}
 
+	// #2113 (#2115): the reference and the audio restarting alone onto 0 at
+	// frame 100, four seconds in, while v720 and v540 keep counting, at five
+	// arrival phases (the snap's residue 0, 0.2, 0.6, 1.0 and 1.6 s of d), the
+	// input ending short of the evidence buffer's bound and past it.
+	for _, frames := range []int{175, 400} {
+		for _, phase := range []time.Duration{0, 200 * time.Millisecond, 600 * time.Millisecond, time.Second, 1600 * time.Millisecond} {
+			f := base(fmt.Sprintf("#2113 the reference restarting alone, %d frames, phase %v", frames, phase), frames, 50)
+			f.Legs, f.Phase, f.Restart = three(), phase, &Restart{At: 100, Legs: []api.TrackID{V1080}}
+			feeds = append(feeds, f)
+		}
+	}
+	// #2124: the reference and the audio jumping forward alone at frame 100, on
+	// #2113's five phases, while v720 and v540 keep counting. At 2 s, one whole
+	// position, the band placed the siblings a position behind, uncounted.
+	for _, jump := range []time.Duration{1200 * time.Millisecond, 2 * time.Second, 2500 * time.Millisecond,
+		3500 * time.Millisecond, 4 * time.Second} {
+		for _, phase := range []time.Duration{0, 200 * time.Millisecond, 600 * time.Millisecond, time.Second, 1600 * time.Millisecond} {
+			f := base(fmt.Sprintf("#2124 the reference jumping forward alone %v, phase %v", jump, phase), 400, 50)
+			f.Legs, f.Phase = three(), phase
+			f.Restart = &Restart{At: 100, Offset: 100*frame25 + int64(jump/time.Millisecond)*90, Legs: []api.TrackID{V1080}}
+			feeds = append(feeds, f)
+		}
+	}
+	// #2113's converse (#2121's review): the whole ladder restarting together, and
+	// after the break the siblings' arrivals, or the reference's and the
+	// audio's, 1.2 or 1.6 s late, or the reference's and the audio's stalled
+	// that long and delivered together.
+	restartAt := 4 * time.Second
+	for _, late := range []time.Duration{1200 * time.Millisecond, 1600 * time.Millisecond} {
+		for _, c := range []struct {
+			who   string
+			late  []api.TrackID
+			stall bool
+		}{
+			{"the siblings", []api.TrackID{V720, V540}, false},
+			{"the reference and the audio", []api.TrackID{V1080, Audio}, false},
+			{"the reference and the audio stalled", []api.TrackID{V1080, Audio}, true},
+		} {
+			for _, phase := range []time.Duration{0, 600 * time.Millisecond} {
+				f := base(fmt.Sprintf("#2113 the ladder restarting together, %s %v late, phase %v", c.who, late, phase), 400, 50)
+				f.Legs, f.Phase, f.Restart = three(), phase, &Restart{At: 100}
+				f.Lag = func(track api.TrackID, media time.Duration) time.Duration {
+					switch {
+					case !slices.Contains(c.late, track) || media < restartAt:
+						return 0
+					case !c.stall:
+						return late
+					case media < restartAt+late:
+						return restartAt + late - media
+					}
+					return 0
+				}
+				feeds = append(feeds, f)
+			}
+		}
+	}
+
 	// The oracle's own. RTMP at 29.97 on a millisecond clock, GOP 50 and 90,
 	// at each d up to 6 s that is whole GOPs and whole nanoseconds (a grid
 	// refuses any other): a control, no boundary IDR sits a millisecond off.
@@ -264,6 +321,16 @@ func Named() []Feed {
 	ahead.Legs = []Leg{{ID: V720, Stepped: true}}
 	feeds = append(feeds, back, ahead)
 
+	// #1465 (#1109): audio arriving 1.5, 2 or 2.5 s ahead of its video from
+	// the start, its first unit 0.1, 0.9 or 1.9 s into its segment.
+	for _, lead := range []time.Duration{1500 * time.Millisecond, 2 * time.Second, 2500 * time.Millisecond} {
+		for _, phase := range []time.Duration{100 * time.Millisecond, 900 * time.Millisecond, 1900 * time.Millisecond} {
+			f := base(fmt.Sprintf("#1465 audio %v ahead from the start, first unit %v into its segment", lead, phase), 500, 50)
+			f.AudioLead, f.Phase = lead, phase
+			feeds = append(feeds, f)
+		}
+	}
+
 	// #1472: an early step past half a frame on a millisecond clock, the next
 	// IDR jittered back toward where it was (#1472's two shapes).
 	early1472 := Feed{
@@ -299,6 +366,73 @@ func Named() []Feed {
 		Source: MPEGTS, Rate: api.Rational{Num: 24000, Den: 1001}, Declared: true, GOP: 12, Segment: 1001 * time.Millisecond,
 		Frames: 120, Legs: []Leg{{ID: V720, Stepped: true, Jitter: map[int]int64{60: 1876}}}, Audio: true,
 		StepAt: 42, Step: -4504, StepAudio: true, Phase: 741 * time.Millisecond, Clock: 90, Round: true,
+	})
+	// #1937: a late step of 2,991 ticks from inside a GOP on a rounded
+	// millisecond clock lands the next IDR 2,970 ticks past d·N, past half a
+	// 3,003-tick frame and short of a whole one, and the stage re-anchors there.
+	feeds = append(feeds, Feed{
+		Name: "#1937 step +2991 from frame 90 at 29.97 on a rounded millisecond clock, IDR 120 -1486", Family: "named",
+		Source: MPEGTS, Rate: api.Rational{Num: 30000, Den: 1001}, Declared: true, GOP: 30, Segment: 1001 * time.Millisecond,
+		Frames: 300, Legs: []Leg{{ID: V720, Stepped: true, Jitter: map[int]int64{120: -1486}}}, Audio: true,
+		StepAt: 90, Step: 2991, Phase: 300 * time.Millisecond, Clock: 90, Round: true,
+	})
+	// #1936: a step of -23 ticks from inside a GOP is under half a frame and
+	// not re-anchored, so the IDR at frame 168, jittered early by exactly half
+	// a 3,750-tick frame on the stepped lattice, lands more than half a frame
+	// early on the map the stage keeps: the cut places it in position 6 and
+	// position 7 is lost. Law 4 holds it as decision 18's misread (user
+	// 2026-11-16 on #1936).
+	feeds = append(feeds, Feed{
+		Name: "#1936 step -23 from frame 122 at 24 on a rounded millisecond clock, IDR 168 -1875", Family: "named",
+		Source: MPEGTS, Rate: api.Rational{Num: 24, Den: 1}, Declared: true, GOP: 24, Segment: time.Second,
+		Frames: 240, Legs: []Leg{{ID: V720, Stepped: true, Jitter: map[int]int64{168: -1875}}}, Audio: true,
+		StepAt: 122, Step: -23, StepAudio: true, Phase: 600 * time.Millisecond, Clock: 90, Round: true,
+	})
+	// #2138 (review r1 on #2145): a step forward of two frames on an IDR on
+	// the lattice makes no break, and the audio, whose timeline continued,
+	// follows it at the next break: here the IDR at frame 240, jittered late by
+	// half a frame, which the stage re-anchors on. The jitter is that frame's
+	// own, and the audio that carried it to the break after (IDR 288) sat half a
+	// frame off its video (C2). Draw 63364 of the invariant runner's 100k at
+	// seed 1256.
+	feeds = append(feeds, Feed{
+		Name: "#2138 step +7500 from frame 192 at 24, IDR 240 +1875", Family: "named",
+		Source: MPEGTS, Rate: api.Rational{Num: 24, Den: 1}, Declared: true, GOP: 48, Segment: 2 * time.Second,
+		Frames: 480, Legs: []Leg{{ID: V720, Stepped: true, Jitter: map[int]int64{240: 1875}}}, Audio: true,
+		StepAt: 192, Step: 7500, Phase: 278 * time.Millisecond,
+	})
+	// The same at the break itself: the IDR at frame 100, jittered early by
+	// half a frame, is re-anchored on with its jitter, and the audio that
+	// followed the step without it sat half a frame off its video (C2). Draw
+	// 52343 of the invariant runner's 100k at seed 1256.
+	feeds = append(feeds, Feed{
+		Name: "#2138 step +39600 from frame 75 at 25, IDR 100 -1800", Family: "named",
+		Source: MPEGTS, Rate: api.Rational{Num: 25, Den: 1}, Declared: true, GOP: 25, Segment: time.Second,
+		Frames: 250, Legs: []Leg{{ID: V720, Stepped: true, Jitter: map[int]int64{100: -1800, 101: 1}}}, Audio: true,
+		StepAt: 75, Step: 39600, Phase: 1046 * time.Millisecond,
+	})
+	// #2168: a step back of more than a video frame and less than an audio
+	// one, audio stepping with it, at 50 and 59.94 fps. The audio's stepped
+	// pair, under a frame apart, is its shortest gap, and read as its step it
+	// made every whole frame after it a hole its arrival paused for: the audio
+	// read as continued and followed the step a second time, 21 ms off its
+	// video (law 5). Draws 60834, 45129 and 29843 of law 5's 100k at seed 1256.
+	feeds = append(feeds, Feed{
+		Name: "#2168 step -1879 from frame 400 at 50, IDR 501 +450", Family: "named",
+		Source: MPEGTS, Rate: api.Rational{Num: 50, Den: 1}, Declared: true, GOP: 100, Segment: 4 * time.Second,
+		Frames: 1000, Legs: []Leg{{ID: V720, Stepped: true, Jitter: map[int]int64{501: 450}}}, Audio: true,
+		StepAt: 400, Step: -1879, StepAudio: true, Phase: 2596 * time.Millisecond,
+	}, Feed{
+		Name: "#2168 ladder step -1869 from frame 120 at 59.94, 2 B-frames", Family: "named",
+		Source: MPEGTS, Rate: api.Rational{Num: 60000, Den: 1001}, Declared: true, GOP: 30, Segment: 1001 * time.Millisecond,
+		Frames: 300, Legs: []Leg{{ID: V1080, Stepped: true}, {ID: V720, Skew: 314, Stepped: true}, {ID: V540, Skew: 462, Stepped: true}},
+		Order: []api.TrackID{V1080, V540, V720}, Audio: true, StepAt: 120, Step: -1869, StepAudio: true,
+		Phase: 434 * time.Millisecond, Reorder: 2,
+	}, Feed{
+		Name: "#2168 step -1804 from frame 400 at 50 on a truncated millisecond clock, IDR 500 +900", Family: "named",
+		Source: MPEGTS, Rate: api.Rational{Num: 50, Den: 1}, Declared: true, GOP: 100, Segment: 4 * time.Second,
+		Frames: 1000, Legs: []Leg{{ID: V720, Stepped: true, Jitter: map[int]int64{500: 900}}}, Audio: true,
+		StepAt: 400, Step: -1804, StepAudio: true, Phase: 1825 * time.Millisecond, Clock: 90,
 	})
 	feeds = append(feeds, specReds()...)
 
@@ -345,6 +479,31 @@ func specReds() []Feed {
 		leg1459("#1459 a sibling arriving 4.1 s behind its map on a millisecond clock", 4100*time.Millisecond, 600*time.Millisecond),
 		leg1459("#1459 a sibling arriving 1.2 s ahead of its map on a millisecond clock", -1200*time.Millisecond, 300*time.Millisecond),
 		anchor1793(-900), anchor1793(900),
+	}
+}
+
+// ReturnAfterOwnOverride is #1963's feed, which no law runs over: v720 at 25
+// fps with an IDR every 50 frames, and audio. From frame 300 every timestamp
+// moves by 100 s, arriving on time, so the channel breaks onto a second map
+// there. Frames [503, 670) then never come, and what follows arrives 1.3 s
+// late, catching up linearly over three seconds (#1429's cut): the audio is
+// held as late and given a map of its own (#233), and the video's run, with no
+// IDR in it, is released onto the map in force, which ends that map, so the
+// audio returns onto the break's map.
+func ReturnAfterOwnOverride() Feed {
+	const end, catchUp, late = 670, 75, 1300 * time.Millisecond
+	frame := 40 * time.Millisecond
+	return Feed{
+		Name: "#1963 a return onto a break's map after the audio's own", Family: "named", Source: MPEGTS,
+		Rate: api.Rational{Num: 25, Den: 1}, Declared: true, GOP: 50, Segment: 2 * time.Second, Frames: 1500,
+		Legs: []Leg{{ID: V720, Stepped: true}}, Audio: true, StepAt: 300, Step: 100 * MPEGTS, StepAudio: true,
+		Phase: 600 * time.Millisecond, Hole: [2]int{503, end - 503},
+		Lag: func(_ api.TrackID, media time.Duration) time.Duration {
+			if n := int(media / frame); n >= end && n < end+catchUp {
+				return late * time.Duration(end+catchUp-n) / catchUp
+			}
+			return 0
+		},
 	}
 }
 

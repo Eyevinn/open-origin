@@ -339,8 +339,9 @@ type Reporter interface {
 	// IngestClockSkew reports signed PTS-derived grid time minus arrival time.
 	IngestClockSkew(track api.TrackID, skew time.Duration)
 
-	// AVDrift reports the absolute difference between reference audio and video
-	// PTS-grid-minus-arrival skew measured by the timing stage.
+	// AVDrift reports the absolute difference between the reference audio's and
+	// video's grid-minus-arrival skews measured by the timing stage, the audio's
+	// read on its PTS and the video's on its DTS.
 	AVDrift(drift time.Duration)
 
 	// PTSResidual, FrameNoise and JumpWithinNoise are the input's shape on a

@@ -47,12 +47,14 @@ func greyOf(p int64) uint8 { return uint8(60 + 9*p%180) }
 
 // greyDecoder is a TileDecoder whose picture of an IDR is a flat 640x360 grey
 // named by the payload's first byte, the position it was taken at. It records
-// what it was asked, fails the positions in fail, and when block is set waits
-// on it for every position from blockFrom on, with entered told on the first
-// such call, the way a decode holding the node's permit does.
+// what it was asked and under which channel, fails the positions in fail, and
+// when block is set waits on it for every position from blockFrom on, with
+// entered told on the first such call, the way a decode holding the channel's
+// permit does.
 type greyDecoder struct {
 	mu        sync.Mutex
 	asked     []int64
+	channels  []api.ChannelID
 	fail      map[int64]error
 	block     chan struct{}
 	blockFrom int64
@@ -60,10 +62,11 @@ type greyDecoder struct {
 	entered   chan struct{}
 }
 
-func (d *greyDecoder) Image(ctx context.Context, idr *preview.IDR) (*image.NRGBA, error) {
+func (d *greyDecoder) Image(ctx context.Context, channel api.ChannelID, idr *preview.IDR) (*image.NRGBA, error) {
 	position := int64(idr.Payload[0])
 	d.mu.Lock()
 	d.asked = append(d.asked, position)
+	d.channels = append(d.channels, channel)
 	blocks := d.block != nil && position >= d.blockFrom
 	first := blocks && !d.blocked
 	d.blocked = d.blocked || blocks
@@ -363,6 +366,35 @@ func TestAnAnamorphicTrackIsTiledAtItsDisplayAspect(t *testing.T) {
 	if got := tile.Bounds(); got.Dx() != stage.width || got.Dy() != stage.height {
 		t.Errorf("a decoded picture became a %dx%d tile, want the %dx%d slot", got.Dx(), got.Dy(),
 			stage.width, stage.height)
+	}
+}
+
+// TestATilesDecodeIsAskedUnderItsSinksChannel is #1604's stage half: the
+// decoder's permit is per channel, so a stage that asked under any id but its
+// sink's would share a permit with other channels' tiles and none with its own
+// channel's /preview.jpg.
+func TestATilesDecodeIsAskedUnderItsSinksChannel(t *testing.T) {
+	t.Parallel()
+	sets, err := slate.SynthesiseAVC(960, 540, api.Rational{Num: 25, Den: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoder := &greyDecoder{}
+	sink := NewSink(SinkOptions{
+		Channel:    "ch-a",
+		Tracks:     []trackSpec{{id: "v540", kind: kindOf("video")}},
+		Thumbnails: decoder,
+		Report:     &failureCounts{},
+	})
+	_, stage := sink.thumbnailInit(observation{sets: map[api.TrackID]api.ParamSets{"v540": sets}, grid: mustGrid(t)})
+	if stage == nil {
+		t.Fatal("the sink declared no thumbnail stage")
+	}
+	stage.decode(t.Context(), tileAt(stage, 0))
+	decoder.mu.Lock()
+	defer decoder.mu.Unlock()
+	if len(decoder.channels) != 1 || decoder.channels[0] != "ch-a" {
+		t.Errorf("the tile's decode was asked under %q, want the sink's channel ch-a", decoder.channels)
 	}
 }
 
@@ -1233,11 +1265,11 @@ type countingDecoder struct {
 	decoded map[string]int
 }
 
-func (c *countingDecoder) Image(ctx context.Context, idr *preview.IDR) (*image.NRGBA, error) {
+func (c *countingDecoder) Image(ctx context.Context, channel api.ChannelID, idr *preview.IDR) (*image.NRGBA, error) {
 	c.mu.Lock()
 	c.decoded[string(idr.Payload)]++
 	c.mu.Unlock()
-	return c.Decoder.Image(ctx, idr)
+	return c.Decoder.Image(ctx, channel, idr)
 }
 
 func (c *countingDecoder) times(payload []byte) int {
@@ -1330,7 +1362,7 @@ func TestAFilledSheetIsTheSlateItDeliveredAndIsArchived(t *testing.T) {
 		if n := decoder.times(payload); n != 1 {
 			t.Errorf("position %d's slate IDR was decoded %d times, want once, for its own tile", position, n)
 		}
-		picture, err := decoder.Decoder.Image(t.Context(), &preview.IDR{
+		picture, err := decoder.Decoder.Image(t.Context(), "slate", &preview.IDR{
 			Codec: thumbs.ParamSets.Codec, Records: thumbs.ParamSets.Records, Payload: payload,
 		})
 		if err != nil {

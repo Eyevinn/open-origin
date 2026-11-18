@@ -742,7 +742,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		// a non-sync unit, latches the lower position as damaged and closes the
 		// in-flight one short. Neither is a second ruling anyone asked for.
 		//
-		// TIME-4's guard does not catch this: a unit whose own timestamps sit
+		// TIME-1's guard does not catch this: a unit whose own timestamps sit
 		// inside its own position is well-formed, and what is wrong with it is
 		// only visible against what this fragmenter has already done.
 		//
@@ -1770,15 +1770,16 @@ func (f *fragmenter) chunkDuration() uint64 {
 //
 // The bound is checked on the presentation time and not on the decode time, because
 // presentation time is what assigned the unit to this segment in the first place
-// (ADR-0002) — and with reordering a sample's decode time legitimately differs from
-// its presentation time, which is what the composition offsets exist to express.
+// (TIME-1: segment N covers presentation time [d·N, d·(N+1))) — and with reordering
+// a sample's decode time legitimately differs from its presentation time, which is
+// what the composition offsets exist to express.
 //
 // The bound is one segment wide, not one sample duration. A first sample more than a
 // frame past the boundary means the segment is missing its opening frames, and what
 // to do about that is the missing-span decision rather than this function's to
 // pre-empt — but a sample that presents outside the segment it was assigned to is an
 // anchoring error, and failing by name beats shipping a segment whose tfdt says it
-// belongs somewhere else (TIME-4).
+// belongs somewhere else (TIME-1).
 //
 // That deferral had exactly one measured instance, and it turned out not to be this
 // function's to answer after all. At an encoder restart the first AAC frame of the
@@ -1813,7 +1814,7 @@ func (f *fragmenter) openSegment(gu timing.GridUnit, firstDTS int64) error {
 	start := trackGrid.PresentationStart(seg)
 	if pts := f.gridPresentationTime(gu) - f.normOf(gu); pts < start || pts >= start+trackGrid.SegmentDuration {
 		return fmt.Errorf(
-			"packager: track %s: segment %d's first sample presents at %d, outside [%d, %d) (TIME-4)",
+			"packager: track %s: segment %d's first sample presents at %d, outside [%d, %d) (TIME-1)",
 			f.spec.ID, seg, pts, start, start+trackGrid.SegmentDuration)
 	}
 

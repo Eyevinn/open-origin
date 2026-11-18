@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
 // This file is M2's live lane: the always-on channel's switchover, its
@@ -322,8 +324,14 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 		t.Run(arm.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, "filler")
-			h.expectsFillerReturnDiscards(requiredAtEvents, "the input comes back into positions the fill wrote over its loss: 144 to 181 units in the "+
-				"run that first counted it")
+			// Required once the span has closed, and only where the fill wrote a
+			// position the return owns (#913):
+			// an encoder whose return re-anchors on a boundary before the fill's
+			// next tick owns that position, the span closes at its anchor, and
+			// nothing is dropped (gate 7a5f771d, #2070).
+			returnsReason := "the input comes back into positions the fill wrote over its loss: 144 to 181 units in the " +
+				"run that first counted it"
+			h.expectsFillerReturnDiscards(boundedByEvents, returnsReason)
 			if arm.wantNewInterval {
 				h.expectsReanchors("ladder", 1, "encoder return", boundedByEvents, "the encoder that returned begins a "+
 					"timeline of its own: one re-anchor in the one archived run, the survey of #1674")
@@ -428,6 +436,12 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 			if closedTo.Before(openedFrom) {
 				t.Fatalf("filler.closed to = %s, before the span opened at %s", closedTo, openedFrom)
 			}
+			if returnLandedInFill(t, h, intervalsBefore) {
+				h.expectsFillerReturnDiscards(requiredAtEvents, returnsReason)
+			} else {
+				t.Logf("the return re-anchored on the boundary after the fill's last position, so the fill wrote " +
+					"no position it owns and sink is bounded but not required to move")
+			}
 			// The hysteresis is a floor under the recovery, and it is asserted
 			// against the decision instant rather than against `to`: `to` is a
 			// grid instant and may round down below the debounce it stands for,
@@ -501,6 +515,39 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 			h.Close()
 		})
 	}
+}
+
+// returnLandedInFill reports whether the feed that came back after channel
+// ladder's first filler span brought media for a position the fill had written,
+// which is the only media live-wins drops on sink (#913): where it reads true,
+// sink is required to move. Either of two shapes says so. The span closed past
+// the anchor of the Interval in force (fillWroteReturnPosition). Or the return
+// re-anchored: its span then closes at its anchor whether or not the fill wrote
+// a position it owns, and the Interval tells the two apart, since its anchor is
+// pushed past the positions the fill wrote while `opened` stays on the boundary
+// the anchor snapped to (Sink.reanchor). So one of the Intervals opened after
+// the first intervalsBefore begins before its anchor. A return that beat the
+// fill's tick opens on its anchor and drops nothing (#913).
+func returnLandedInFill(t *testing.T, h *Harness, intervalsBefore int) bool {
+	t.Helper()
+	wrote, err := fillWroteReturnPosition(processText(h.node), "ladder")
+	if err != nil {
+		t.Fatalf("reading whether the fill wrote a position the return owns: %v", err)
+	}
+	if wrote {
+		return true
+	}
+	for _, interval := range recordsOfType(timelineRecords(t, h), "interval.opened")[intervalsBefore:] {
+		anchor, _ := interval.Payload["anchor"].(map[string]any)
+		at, err := time.Parse(time.RFC3339, fmt.Sprint(anchor["at"]))
+		if err != nil {
+			t.Fatalf("interval.opened carries no anchor instant (%v): %v", err, interval.Payload)
+		}
+		if payloadInstant(t, interval, "opened").Before(at) {
+			return true
+		}
+	}
+	return false
 }
 
 // assertNoRepeatedPosition re-reads the playlist and requires that the numbers
@@ -916,6 +963,12 @@ func TestAFlappingInputDoesNotFlapTheChannel(t *testing.T) {
 				h.expectsReanchorDiscards(boundedByEvents, "a return the feed's catch-up moved off its anchor is "+
 					"re-anchored on, and its units ahead of the first IDR are discarded: 20 units of a-main and "+
 					"18 of v720 in gate e39291df (#1303, #1088)")
+				h.expectsReanchors("ladder", 1, "encoder return", boundedByEvents, "a feed that started behind the "+
+					"clock and closed its lag during the flap is re-anchored on once, by the timing stage's own judgment "+
+					"and not at the fill's close, and a feed that closed no lag is not: one in gate e39291df, at the end "+
+					"of the 30 s of toggling, and none in 13 other archived passes, 4 of them under the #1674 sweep "+
+					"(nights 2026-11-14 and 2026-11-16) and 9 read off the timeline's re-anchor count (nights "+
+					"2026-11-10), never two (#2061, #1088)")
 			}
 			waitForLive(t, h, "v720", "a-main")
 			waitForPublishedHLSPlaylists(t, h)
@@ -1284,6 +1337,18 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 		h := newHarness(t, "filler-deadline")
 		h.expectsFillerReturnDiscards(requiredAtEvents, "the whole channel returns from its outage into filled positions: 102 to 117 units in the "+
 			"run that first counted it")
+		// The encoder runs through the outage, so the return is a torn session on
+		// the anchor's timeline. A feed that started behind the clock and closed
+		// that lag over the 30 s comes back off its anchor and is re-anchored on
+		// (#1088), as on the gap lane (#2024); whether it does turns on load. The
+		// sink moved in every such run, so it stays required.
+		h.expectsReanchorDiscards(boundedByEvents, "a return the feed's closing lag moved off its anchor is "+
+			"re-anchored on, and its units ahead of the first IDR are discarded: a-main 18 and v720 27, 13 and "+
+			"35 in gate 7a5f771d's repeat 3, probe 8d578f12 and gate 4d3f0f8c (#2070, #1088)")
+		h.expectsReanchors("ladder", 1, "encoder return", boundedByEvents, "the return a closing lag moved off its "+
+			"anchor is re-anchored on, once, and a feed that closed no lag is not: one in each of the three runs "+
+			"above, each with the feed opening at 0.05x to 0.28x, none in the three re-runs of 4d3f0f8c, never "+
+			"two (#2070, #1674)")
 		// The alarm's own lines. This lane exists to make the channel exceed its
 		// maximum filler duration and come back, and readFillerAlarm parses both
 		// lines as the evidence it asserts on.
@@ -1655,21 +1720,7 @@ func TestAGapIsNeverTakenBackAtAnyLossTimeout(t *testing.T) {
 		t.Run(arm.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, arm.template)
-			h.expectsFillerReturnDiscards(anyAmount, "the cut leg returns into positions the fill wrote: 9 to 213 units in the run that first "+
-				"counted it")
-			// The encoder keeps running through the cut, so the return is a torn
-			// session on the timeline the anchor was taken on. A feed that
-			// started behind the clock and closed that lag during the cut comes
-			// back mapped more than the drift tolerance ahead of where its
-			// Interval placed it, and the return is re-anchored on (#471, #198):
-			// its units ahead of the first IDR, and what the pacer held for the
-			// old anchor, have no Interval. Whether it re-anchors turns on how
-			// late the feed started, which is load (#1088). The audio after the
-			// video's IDR is the same encoder's and is placed beside it, not read
-			// as the closed Interval's tail (#1102).
-			h.expectsReanchorDiscards(boundedByEvents, "a return the feed's closing lag moved off its anchor is "+
-				"re-anchored on, and its units ahead of the first IDR and those the pacer held for the old anchor "+
-				"are discarded: 7 units of a-main in the run that first counted it (#1088)")
+			h.expectsTheGapLanesDiscards()
 			waitForLive(t, h, "v720", "a-main")
 			waitForPublishedHLSPlaylists(t, h)
 			h.cutLeg("hi")
@@ -1698,5 +1749,69 @@ func TestAGapIsNeverTakenBackAtAnyLossTimeout(t *testing.T) {
 			waitForLive(t, h, "v720", "a-main")
 			h.Close()
 		})
+	}
+}
+
+// expectsTheGapLanesDiscards is TestAGapIsNeverTakenBackAtAnyLossTimeout's
+// declarations, one place for its arms and for the replay that holds them.
+func (h *Harness) expectsTheGapLanesDiscards() {
+	h.t.Helper()
+	h.expectsFillerReturnDiscards(anyAmount, "the cut leg returns into positions the fill wrote: 9 to 213 units in the run that first "+
+		"counted it")
+	// The encoder keeps running through the cut, so the return is a torn
+	// session on the timeline the anchor was taken on. A feed that
+	// started behind the clock and closed that lag during the cut comes
+	// back mapped more than the drift tolerance ahead of where its
+	// Interval placed it, and the return is re-anchored on (#471, #198):
+	// its units ahead of the first IDR, and what the pacer held for the
+	// old anchor, have no Interval. Whether it re-anchors turns on how
+	// late the feed started, which is load (#1088). The audio after the
+	// video's IDR is the same encoder's and is placed beside it, not read
+	// as the closed Interval's tail (#1102).
+	h.expectsReanchorDiscards(boundedByEvents, "a return the feed's closing lag moved off its anchor is "+
+		"re-anchored on, and its units ahead of the first IDR and those the pacer held for the old anchor "+
+		"are discarded: 7 units of a-main in the run that first counted it (#1088)")
+	// A late return held as a break whose IDR still lands in the position the
+	// anchor in force maps it to stays on that map and opens no Interval
+	// (#1421), so neither the timeline nor fluxpackr_reanchors_total counts
+	// it; its video ahead of that IDR is still discarded on timing-reanchor
+	// (breakAnchor's same-map branch into releaseFrom). The return is the one
+	// event on the timeline it comes with, sized at one position (#2057).
+	h.declareDiscards("timing-reanchor", eachPartialGOP, boundedByEvents, "a late return whose IDR stays on the "+
+		"anchor's map opens no Interval (#1421) and still discards the video ahead of the first IDR it delivers "+
+		"and no audio: under a GOP when that IDR is the return's first (v720 28, a-main 0, with no re-anchor, in "+
+		"night 2026-11-14 pair-0035-A's 5·d arm, #2057), so one position at -g 50 on the 2 s grid at 25 fps, and "+
+		"more when it was lost")
+	h.expectsReanchors("ladder", 1, "encoder return", boundedByEvents, "the return a closing lag moved off its "+
+		"anchor is re-anchored on, once, and a feed that closed no lag is not: one in night 2026-11-14 "+
+		"pair-0035-A and in repeat 2 of gate 759073de, and one or none in each of the 18 arm-runs of the "+
+		"2026-11-10 nights, never two (#2024, #1674)")
+}
+
+// TestTheGapLaneAdmitsAReturnThatStaysOnItsAnchorsMap replays, with no node,
+// the teardown sweep of night 2026-11-14 pair-0035-A's 5·d arm against the
+// lane's declarations: one fill and one return on a 2 s grid at 25 fps, no
+// re-anchor on the timeline or the counter, and 28 v720 units on
+// timing-reanchor, which a same-map return discards (#1421, #2057). One
+// position of v720 is 50 units, and a unit past it is refused.
+func TestTheGapLaneAdmitsAReturnThatStaysOnItsAnchorsMap(t *testing.T) {
+	t.Parallel()
+	h := &Harness{t: t}
+	h.expectsTheGapLanesDiscards()
+	timeline := readTimeline(t, timelineLog(t, "ladder", ladderOpened(480000, 240000, 25, 1, aac48k),
+		api.FillerOpened{ConfigID: 1, Tracks: []api.TrackID{"a-main", "v720"}}, api.FillerClosed{ConfigID: 1},
+		api.IntervalClosed{ConfigID: 1, IntervalID: 1, Reason: api.IntervalChannelStopped},
+		api.StateChange{ChannelID: "ladder", State: "STOPPED"}))
+	reanchor := func(track string) string {
+		return `fluxpackr_dropped_units_total{channel="ladder",edge="timing-reanchor",track="` + track + `"}`
+	}
+	values := map[string]float64{reanchor("v720"): 28, reanchor("a-main"): 0}
+	if findings, _ := discardBoundFindings(values, timeline, h.movingCounters); len(findings) != 0 {
+		t.Errorf("the gap lane refuses the discards of a return that stayed on its anchor's map: %v", findings)
+	}
+	values[reanchor("v720")] = 51
+	if findings, _ := discardBoundFindings(values, timeline, h.movingCounters); len(findings) != 1 ||
+		!strings.Contains(findings[0], "bound of 50") {
+		t.Errorf("51 v720 units past a return that stayed on its map: findings %v, want one naming its bound of 50", findings)
 	}
 }

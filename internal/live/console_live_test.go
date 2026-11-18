@@ -134,8 +134,8 @@ func prometheusSamples(h *Harness, query string) (int, string, error) {
 // programmes with their health, a recorded programme caught up on from its
 // start over HLS and over DASH with Back to live returning to the edge
 // (#1551), the timeline's filler span, and the edit drawer: the player playing
-// on under it, an expression's evaluated value, an edit applied and one
-// refused. Named TestPlayers* so `make live-player` runs it
+// on under it, an expression's evaluated value, an edit applied, one
+// refused as stale and one refused per field. Named TestPlayers* so `make live-player` runs it
 // (lead decision on #1513).
 //
 // The sender is the harness's own ffmpeg ladder over UDP, as every player
@@ -145,6 +145,8 @@ func TestPlayersDriveTheOperatorConsole(t *testing.T) {
 	requirePlayerDriver(t)
 	requireDocker(t)
 	h := newConsoleHarness(t)
+	h.expectsWarning("outcome=refused status=412",
+		"the drive saves the cut channel's declaration through the editor against a tag another save has moved, and the node logs the refused transaction")
 	h.expectsWarning("outcome=refused status=422",
 		"the drive's last step saves an invalid window through the editor, and the node logs the refused transaction")
 	container := startPrometheus(t, h)

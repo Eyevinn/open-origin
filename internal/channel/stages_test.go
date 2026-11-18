@@ -132,9 +132,8 @@ func TestAChannelsGeneratorIsSizedFromItsDeclaredTracks(t *testing.T) {
 // refuses to be built, and a sink whose policy is wrong publishes segments of the
 // wrong length, which is what fill_test.go reads out of the store. This step
 // fails silently — an unread field leaves fillerPolicy's zero value, which is
-// "short", which is also the schema's default, so a channel configured for
-// `splice` would go on air behaving correctly for a channel that asked for
-// nothing.
+// "short" while the schema's default is "pad", so a channel configured for
+// `splice`, or one that asked for nothing, would go on air with `short`.
 func TestTheFillerBlocksGOPPolicyIsCarriedIntoTheSink(t *testing.T) {
 	t.Parallel()
 	for _, policy := range []string{"short", "pad", "splice"} {

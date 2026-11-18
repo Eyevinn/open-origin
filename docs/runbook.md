@@ -272,8 +272,9 @@ regressed number, or different bytes for a completed position): corruption upstr
 drops the span and runs on (ING-12); this counter and a once-a-minute WARN with `sinceLast` and
 `total` are the only evidence. Wire damage is [A10](#a10-sustained-ingest-loss)'s
 (`edge="ingest-demux"`), a far-stepped timestamp is [A8](#a8-implausible-timestamps)'s, and a small
-step back is the packager's `refusing a unit for a position already settled` WARN. During an input
-fault read A10, then A8.
+step back is the packager's `refusing a unit for a position already settled` WARN. B-frames a step
+sent a position behind their own P frame are `edge="timing"`'s, with no log line (#2019). During an
+input fault read A10, then A8.
 
 **Lateness also reaches it.** A CMAF-Ingest encoder on `cmaf-ingest-tfdt` delivering more than 2·`d`
 after its `tfdt` has its late audio refused here for as long as it runs; the door logs `a cmaf-ingest
@@ -394,7 +395,8 @@ Known shapes:
   millisecond PDT. That one stays firing for as long as the channel runs.
 
 [A10](#a10-sustained-ingest-loss) and [A18](#a18-re-anchor-churn) move `packager` and
-`timing-reanchor` too: read them first.
+`timing-reanchor` too: read them first. An input whose late returns keep staying on the map in force
+(#1421) moves `timing-reanchor` with neither: the metrics table's row for it describes that return.
 
 **What to do.** `sum by (track) (rate(fluxpackr_dropped_units_total{channel="<channel>",edge="<edge>"}[5m]))`
 names the track. On any other edge, with no other rule firing, file the channel, edge, track and
@@ -566,6 +568,9 @@ fluxpackr_av_drift_seconds > 0.1
 
 The series is the difference between the reference audio's and video's anchoring skews, not a
 perceived lip-sync error, so 100 ms is set above EBU R37's 40/60 ms to stay clear of its own noise.
+The video's skew is read on its decode time, so B-frame reorder does not count. For the same reason
+the gauge cannot see a video-only composition offset: pictures whose PTS moves later while their
+DTS stays put read as reorder, not drift.
 It exists on `arrival-time` channels only. On an inherited timeline (`hls-program-date-time`,
 `cmaf-ingest-tfdt`) every unit of an object carries the instant the whole object came in, so the
 difference would be the phase between the audio and video objects plus how far apart the two
@@ -652,8 +657,9 @@ and count_over_time(fluxpackr_units_unanchorable_total{reason!="gop-off-grid"}[5
 No `for:`, **ticket**.
 
 Units whose timestamps agree with each other and still could not be used: a corroborated run held to
-the evidence buffer's 256 units, a ladder leg's held run the reference's re-anchor leaves off the
-new map too, or a ladder leg outside the band for a whole segment. A8 says the
+the evidence buffer's 256 units or still held when the input ends, a ladder leg's held run the
+reference's re-anchor leaves off the new map too, or a ladder leg outside the band for a whole
+segment. A8 says the
 timestamps are wrong; this says they are consistent and off the map. Nothing fires it singly, so any
 reading is the event. All of these count under `reason="off-map"`; the series' other reason,
 `gop-off-grid`, is a channel failed on its keyframe interval, which is A14's and not read here.
@@ -772,8 +778,8 @@ and count_over_time(fluxpackr_thumbnail_failures_total{reason="panic"}[1h])
 No `for:`, **ticket**.
 
 A decoder panic is contained (its own goroutine, a `recover`, a counted failure and a 503; AD-4,
-AD-5) and has no other symptom, which is why it needs a rule. The tile readings carry `channel`; the
-preview readings do not. The other `reason` values are standing properties of a channel, not faults:
+AD-5) and has no other symptom, which is why it needs a rule. The tile and preview readings both carry
+`channel` (#1604), so the alert names the channel. The other `reason` values are standing properties of a channel, not faults:
 `unsupported` (no decoder for the codec, depth or coding, ADR-0010/0014), `budget` (the deadline or a
 structural ceiling) and `decode` (a bitstream the decoder rejected, which rises with corruption;
 [A10](#a10-sustained-ingest-loss)).
@@ -811,11 +817,11 @@ Series for a dashboard, not a rule, and why.
 | `fluxpackr_input_active` | Which leg of a redundant group carries the channel (ING-13). Under `switchBack: "manual"` a channel stays on its standby until restarted. |
 | `fluxpackr_ingest_dts_recurrences_total{channel,input,track}` | A redundant pair's DTS-equality merge seeing a DTS twice in its window: an assumption under stress, expected to stay absent. If it moves, read the encoder's restarts around the switch and check the segments either side for a skipped instant. |
 | `fluxpackr_preview_decodes_total`, `fluxpackr_preview_decode_duration_milliseconds` | A cadence and a capacity graph; the condition is `reason="budget"`. |
-| `fluxpackr_thumbnail_failures_total{channel,reason}` | Blank tiles. `panic` raises A22. `unsupported` on every tile is a codec the decoder cannot read (`thumbnails: false` stops the cost); `budget` on many channels is more thumbnail channels than the one decode permit serves (section [9](#what-a-channel-weighs)); `queue` is a feed faster than real time; `no_idr` is the encoder's GOP. A blank tile changes nothing a viewer plays. |
+| `fluxpackr_thumbnail_failures_total{channel,reason}` | Blank tiles. `panic` raises A22. `unsupported` on every tile is a codec the decoder cannot read (`thumbnails: false` stops the cost); `budget` is the tile's own decode overrunning the deadline, or the channel's own decode permit held past it by its preview or another of its tiles (#1604); `queue` is a feed faster than real time; `no_idr` is the encoder's GOP. A blank tile changes nothing a viewer plays. |
 | `fluxpackr_tls_renewal_failures_total` | A24's diagnostic; certmagic retries. |
 | `fluxpackr_timing_invariant_violations_total{channel,invariant}` | Exported only by a node with `node.timingInvariants: true`, as every live lane and field trial runs; absent on a release node. Units after which, and channel stops at which (each judged once), the timing stage's state broke an invariant (`A1` to `E2`, each stated in `internal/timing/invariants.go`); the first while one anchor is in force logs `timing: the stage's state breaks a timing invariant`. Nothing is refused. Always 0; an increment is a timing-stage defect: file it with the WARN line. A rule waits for one on a release node (#1678). |
-| `fluxpackr_dropped_units_total{edge="timing-reanchor"}` | The cost of a re-anchor (up to about a GOP plus the mux's audio lead), or of an audio re-map. |
-| `fluxpackr_dropped_units_total{edge="timing"}` | What the stage held at a pipeline end, the partial GOP before the first anchor, and early audio below it. |
+| `fluxpackr_dropped_units_total{edge="timing-reanchor"}` | The cost of a re-anchor (up to about a GOP plus the mux's audio lead), of an audio re-map, or of a late return, after a cut, a stall or a fill, whose IDR stays on the map in force (#1421): that drops the video ahead of the first IDR the return delivers, under a GOP when that IDR is the return's first, more when it was lost, never audio, and moves no re-anchor counter, so frames here with `fluxpackr_reanchors_total` flat are that return, not a climb with no event. |
+| `fluxpackr_dropped_units_total{edge="timing"}` | What the stage held at a pipeline end, the partial GOP before the first anchor, early audio below it, and B-frames a step sent a position behind their own P frame (#2019). A step back stays `packager`'s. |
 | `fluxpackr_dropped_units_total{edge="sink"}` | Media for positions the fill wrote (at most two per return), media below a handover or past a stop, and a quarantined or not-yet-stated track's units. Each moves with its event; a climb with none is A28's. |
 | `fluxpackr_dropped_units_total{edge="packager"}` | The rest of a position cut at a hole or a re-anchored IDR (GEN-8), a lost head, units for a settled position, and audio duplicates at one tick. Read it beside A10 and A18. |
 | `fluxpackr_dropped_units_total{edge="cmaf-ingest"}`, `fluxpackr_dropped_units_total{edge="ertmp-ingest"}`, `fluxpackr_dropped_units_total{edge="ts-ingest"}` | What a door held when its session closed or its channel stopped, about one position at most; on a redundant input, also what a leg held at a cancel or switch. `ts-ingest`'s `track=""` series is datagrams `allowSources` refused. |
@@ -861,14 +867,17 @@ the live ones are kept until their channel stops. Nothing to do: point the encod
 
 | reason | what arrived | what to change |
 |---|---|---|
-| `unsupported-codec` | a codec this build does not package (AV1, VP9, Opus, FLAC, MP3, G.711, LPCM, MPEG-2 video, MPEG-1/2 audio, AC-4, or a CMAF sample entry other than `avc1`/`hvc1`/`mp4a`/`ac-3`/`ec-3`) | the codec |
-| `init-unpackageable` | a packaged codec whose header cannot become an init: no parameter set, a layout outside mono and stereo, HE-AAC, an unholdable rate or size, or 1- or 2-byte NAL lengths on CMAF-Ingest | the encoder's parameters |
+| `unsupported-codec` | a codec this build does not package (AV1, VP9, Opus, FLAC, MP3, G.711, LPCM, MPEG-2 video, MPEG-1/2 audio, AAC in LATM, AC-4, or a CMAF sample entry other than `avc1`/`hvc1`/`mp4a`/`ac-3`/`ec-3`) | the codec |
+| `init-unpackageable` | a packaged codec whose header cannot become an init: no parameter set, a layout outside mono and stereo, an AudioSpecificConfig naming HE-AAC (object type 5 or 29, on eRTMP's opening sequence header, CMAF-Ingest or HLS pull), an unholdable rate or size, or 1- or 2-byte NAL lengths on CMAF-Ingest | the encoder's parameters |
 | `tracks` (eRTMP) | a second video or audio stream in one publish | one of each per publish |
 
 They are 415 on CMAF-Ingest and drop the publish on eRTMP; the WARN carries the FourCC and the
 `gate`. On SRT, UDP and RTP `unsupported-codec` drops one elementary stream, not the input: the
 channel stays on air with that track missing ([A5](#a5-a-track-stopped-producing)). E-AC-3 cannot
-arrive over eRTMP in this build.
+arrive over eRTMP in this build. HE-AAC in ADTS over SRT, UDP and RTP is not refused: an ADTS header
+cannot name it, so it is packaged as AAC-LC at the core rate, half the output rate, and gets no
+slate (`slate: no filler for this track`, as 44.1 kHz does); a player whose decoder ignores SBR
+plays only that core. Set the encoder to LC.
 
 **CMAF-Ingest's own clocks:**
 
@@ -1128,7 +1137,8 @@ measure at the count you will run. The table is generated from `internal/hub/cos
 SRT costs about one and a half times UDP's CPU and no more memory, so an all-SRT node hits a CPU ceiling before
 `maxUnits` says so. `weightInputRTP` is unmeasured: the scale lanes feed UDP. Video is bucketed by
 declared bandwidth, not resolution, because `resolution` is usually empty. The preview decoder has
-one node-wide permit and no per-channel term. `thumbnails: true` costs one unit, which under-prices
+one permit per channel (#1604) and no per-channel term: its decode work grows with the channel count,
+bounded per channel by `preview.cadence` and `preview.deadline`. `thumbnails: true` costs one unit, which under-prices
 its memory about 6.5 times: a node of thumbnail channels is memory-bound before `maxUnits` says so.
 Earlier sittings are in `docs/internal/archive/m3-contribution-verification.md`.
 

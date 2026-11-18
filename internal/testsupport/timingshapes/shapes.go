@@ -45,10 +45,19 @@ type Leg struct {
 // Restart is the encoder starting again: from the reference frame At on every
 // track counts from Offset (an IDR at At), video alone for Delay frames, then
 // Tail AAC frames of the retired encode on its own timeline, then the new
-// encode's audio. Arrival carries on, as the wall clock does.
+// encode's audio. Arrival carries on, as the wall clock does. Legs names the
+// video legs that restart, nil for every leg; a leg not named keeps counting
+// (#2113's reference restarting alone). The audio always restarts.
 type Restart struct {
 	At, Delay, Tail int
 	Offset          int64
+	Legs            []api.TrackID
+}
+
+// Restarts is whether track restarts with the feed's Restart: the audio, and
+// each leg Legs names or every leg.
+func (f Feed) Restarts(track api.TrackID) bool {
+	return f.Restart != nil && (track == Audio || f.Restart.Legs == nil || slices.Contains(f.Restart.Legs, track))
 }
 
 // Feed is one shape: what a source sent and how it arrived.
@@ -147,9 +156,9 @@ const (
 //   - a hole is whole segments from a segment's first frame: a door delivers
 //     a segment or nothing.
 //   - a step is the timeline's, a whole d from -2 to +3, from a segment's
-//     first frame, on the legs Fuzz stepped, the audio and the reorder (which
-//     Fuzz draws on no step, #2019) each on a draw of its own: a
-//     video segment a part of d off is refused. A leg stepping apart from the
+//     first frame, on the legs Fuzz stepped, the audio and the reorder each
+//     on a draw of its own: a video segment a part of d off is refused. The
+//     reorder replaces Fuzz's, so no inherited shape moved with #2019's. A leg stepping apart from the
 //     reference is a ladder from several encoders, which neither door
 //     refuses and TIME-8 aligns on the reference rendition only. Audio
 //     stepping apart from the video is outside the contract (Outside) of
@@ -184,6 +193,7 @@ func FuzzInherited(r *rand.Rand, family string) Feed {
 	}
 	if f.StepAt >= 0 {
 		f.StepAt, f.Step, f.StepAudio = onSegment(f.StepAt), []int64{-2, -1, 1, 2, 3}[r.Intn(5)]*d, r.Intn(2) == 0
+		f.Reorder = 0
 		if r.Intn(2) == 0 {
 			f.Reorder = 2
 		}
@@ -345,10 +355,14 @@ func (f Feed) Units() []Unit {
 		if leg.Double {
 			gop *= 2
 		}
+		legRestart := restartAt
+		if !f.Restarts(leg.ID) {
+			legRestart = math.Inf(1)
+		}
 		var idrs []bool
 		for n := 0; float64(n)*step < float64(f.Frames)*frame; n++ {
-			if t := float64(n) * step; t >= restartAt {
-				idrs = append(idrs, int(math.Round((t-restartAt)/step))%gop == 0)
+			if t := float64(n) * step; t >= legRestart {
+				idrs = append(idrs, int(math.Round((t-legRestart)/step))%gop == 0)
 			} else {
 				idrs = append(idrs, n%gop == 0)
 			}
@@ -359,10 +373,10 @@ func (f Feed) Units() []Unit {
 				continue
 			}
 			slot := t * drift
-			if t >= restartAt {
-				slot = float64(f.Restart.Offset) + (t-restartAt)*drift
+			if t >= legRestart {
+				slot = float64(f.Restart.Offset) + (t-legRestart)*drift
 			}
-			raw := slot + float64(leg.Skew) + float64(leg.Jitter[d]) + stepped(t, leg.Stepped && t < restartAt)
+			raw := slot + float64(leg.Skew) + float64(leg.Jitter[d]) + stepped(t, leg.Stepped && t < legRestart)
 			presented := (float64(n-d)*step + float64(f.Reorder)*frame) * drift
 			add(leg.ID, n, d, slot, raw, presented, float64(leg.Jitter[d]), idrs[d], arrive(leg.ID, t))
 		}
@@ -504,6 +518,9 @@ func (f Feed) String() string {
 	}
 	if r := f.Restart; r != nil {
 		parts = append(parts, fmt.Sprintf("restart at %d to %d, audio %d frames later with a %d-frame tail", r.At, r.Offset, r.Delay, r.Tail))
+		if r.Legs != nil {
+			parts = append(parts, fmt.Sprintf("only %v and the audio restarting", r.Legs))
+		}
 	}
 	if f.Order != nil {
 		parts = append(parts, fmt.Sprintf("order %v", f.Order))

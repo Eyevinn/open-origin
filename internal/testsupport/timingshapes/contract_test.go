@@ -136,10 +136,12 @@ func TestOutsideCitesTheUserGuidesClauses(t *testing.T) {
 
 // TestOutsideReadsAudioLag is #1770: the #1109 reason reads audio against its
 // video as the feed sends it, AudioLead and each track's Lag at media 0, so
-// #1102's second arm (video 1.1 s late, audio on time: audio 1.1 s ahead at
-// DriftTolerance 1 s) is outside, and its first arm (both 1.2 s late) inside,
-// as TIME-4 and C6 rely on. The second arm with its audio sent 1.1 s earlier
-// than the video's lag is inside: Lag counts against AudioLead, not with it.
+// #1102's first arm (both 1.2 s late) is inside, as TIME-4 and C6 rely on, and
+// so is its second (video 1.1 s late, audio on time: audio 1.1 s ahead, inside
+// d + DriftTolerance at d = 2 s since #1465). The second arm with its audio sent
+// 2 s later than that is 3.1 s ahead, outside; sent 1.1 s earlier than the
+// video's lag it is level, inside; sent 2.2 s earlier it is 1.1 s behind,
+// outside: Lag counts against AudioLead, not with it.
 func TestOutsideReadsAudioLag(t *testing.T) {
 	named := Named()
 	for _, c := range []struct {
@@ -148,8 +150,10 @@ func TestOutsideReadsAudioLag(t *testing.T) {
 		outside   bool
 	}{
 		{"#1102 torn return, phase 700ms", 0, false},
-		{"#1102 torn return, phase 500ms", 0, true},
+		{"#1102 torn return, phase 500ms", 0, false},
+		{"#1102 torn return, phase 500ms", 2 * time.Second, true},
 		{"#1102 torn return, phase 500ms", -1100 * time.Millisecond, false},
+		{"#1102 torn return, phase 500ms", -2200 * time.Millisecond, true},
 	} {
 		i := slices.IndexFunc(named, func(f Feed) bool { return strings.HasPrefix(f.Name, c.prefix) })
 		if i < 0 {

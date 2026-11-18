@@ -105,7 +105,7 @@ func FuzzPreviewImage(f *testing.F) {
 		budget := Budget{Deadline: 5 * time.Second, MaxPixels: defaultMaxPixels}
 		decoder := New(Options{Cells: NewCells(), Budget: budget})
 
-		picture, err := decoder.Image(t.Context(), fuzzedIDR(useHEVC, first, second, third, payload))
+		picture, err := decoder.Image(t.Context(), "fuzz", fuzzedIDR(useHEVC, first, second, third, payload))
 		if err != nil {
 			requireBoundedReason(t, err)
 			if picture != nil {

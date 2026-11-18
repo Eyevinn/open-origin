@@ -3,11 +3,14 @@
 package live
 
 import (
+	"bytes"
 	"fmt"
 	"math"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -39,6 +42,16 @@ import (
 // [-J, +J] as tsfeed's --jitter is. round(random*2J-J) is not: at J=1 it draws 0
 // half the time. One draw serves PTS and DTS, which the harness's encoders keep
 // equal: neither puts B-frames in (videoEncoderArgs).
+//
+// A leg with bframes is libx264 with that many B-frames in a fixed mini-GOP
+// (b-adapt=0, no pyramid): in each GOP of 50, packet 0 is the IDR, packet
+// 1+3j is a P frame and the two after it its B-frames, and the GOP's last
+// packet a P of its own (measured on 2026-11-14 with ffprobe). Such a leg takes
+// no jitter, since a draw made apart for PTS and for DTS would not keep the
+// reorder, and its step is written on PTS and DTS apart: through ts=TS the
+// encode came out with its PTS rising in decode order, the reorder lost
+// (measured the same day). setts counts N in decode order, so a step at a
+// B-frame moves it onto its P frame's PTS: stepAt names a P frame's packet.
 
 // ladderLeg is one rendition of the two-encoder ladder.
 type ladderLeg struct {
@@ -61,6 +74,9 @@ type ladderLeg struct {
 	// stepAt'th video packet on: a timeline step mid-run; 0 is none.
 	step   time.Duration
 	stepAt int
+	// bframes is how many B-frames the leg's encode puts between its P
+	// frames; 0 is the harness's encoder, which puts in none.
+	bframes int
 }
 
 // ladderLegPort is the relay port each input's tap listens on, so a leg's
@@ -97,6 +113,97 @@ func (h *Harness) startLadderSenders(legs ...ladderLeg) {
 	}
 }
 
+// ladderStartGrace is the node's start grace on twoLegLadderDocument: five
+// segments (internal/channel's startGraceSegments) of its 2 s segmentDuration.
+// A strict channel fails a declared input that has sent nothing by then.
+const ladderStartGrace = 5 * 2 * time.Second
+
+// startLadderHiThenLo starts hi's sender and lo's together, and passes nothing
+// of lo on to its tap until the channel has placed hi's video, so the channel
+// anchors on hi whichever sender encodes first (#1390). Started one after the
+// other, the start-ups added up: hi's, hi's placement, then lo's, an ffmpeg
+// cold start of 1 to 3.5 s on a loaded Mac, overran the start grace and the
+// channel failed lo absent (#2126). Together, the grace holds the longer
+// start-up and hi's placement. The placement is waited for only that long,
+// from this call. The harness returns within a 50 ms poll of the node printing
+// "fluxpackr serving", which it prints just before it starts its channels, so
+// the call and the channel's start are milliseconds apart, either way round.
+// The node checks its deadline on a d/2 tick, so a lo released up to one tick
+// past the grace can still arrive: the bound fails a run up to that tick early.
+func (h *Harness) startLadderHiThenLo(hi, lo ladderLeg) {
+	h.t.Helper()
+	began := time.Now()
+	h.startLadderProcess(hi)
+	sender, release := h.startHeldLeg(lo)
+	h.WaitFor(ladderStartGrace-time.Since(began), "the channel placing the hi leg's video inside its start grace, so it anchored on hi", func() (bool, string, error) {
+		body, err := h.metrics()
+		if err != nil {
+			return false, err.Error(), nil
+		}
+		_, placed := ParseMetrics(body)[`fluxpackr_ingest_clock_skew_seconds{channel="twoencoders",track="v1080"}`]
+		return placed, string(body), nil
+	})
+	release()
+	h.waitForLadderProcess(sender, lo.input)
+}
+
+// startHeldLeg starts leg's sender through a relay that holds what the sender
+// writes until release, then passes each datagram on held the same time, so
+// the leg arrives whole and at its own pacing, as if it had started there.
+func (h *Harness) startHeldLeg(leg ladderLeg) (*Process, func()) {
+	h.t.Helper()
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var releasedAt time.Time
+	released := make(chan struct{})
+	release := sync.OnceFunc(func() { releasedAt = time.Now(); close(released) })
+	h.t.Cleanup(func() { _ = socket.Close(); release() })
+	relay := h.ladderLegRelay(leg.input)
+	tap := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: *relay}
+	type datagram struct {
+		body []byte
+		read time.Time
+	}
+	queue := make(chan datagram, 1<<12)
+	go func() {
+		defer close(queue)
+		buffer := make([]byte, 64<<10)
+		for {
+			n, err := socket.Read(buffer)
+			if err != nil {
+				return
+			}
+			queue <- datagram{body: bytes.Clone(buffer[:n]), read: time.Now()}
+		}
+	}()
+	go func() {
+		<-released
+		var hold time.Duration
+		for first := true; ; first = false {
+			d, ok := <-queue
+			if !ok {
+				return
+			}
+			if first {
+				hold = max(0, releasedAt.Sub(d.read))
+			}
+			time.Sleep(time.Until(d.read.Add(hold)))
+			if _, err := socket.WriteToUDP(d.body, tap); err != nil {
+				for range queue {
+				}
+				return
+			}
+		}
+	}()
+	// The sender writes to the relay's port for the one start, as
+	// startAimedLeg's does, restored so that Close's port check is the tap's.
+	defer func() { *relay = tap.Port }()
+	*relay = socket.LocalAddr().(*net.UDPAddr).Port
+	return h.startLadderProcess(leg), release
+}
+
 // startLadderEncoder starts the legs from one ffmpeg, one output each, then
 // waits for it to encode. Each output has its own encoder, size, offset and
 // jitter, as startLadderSenders' legs do, and the outputs are written frame by
@@ -127,8 +234,19 @@ func (h *Harness) startLadderProcess(legs ...ladderLeg) *Process {
 			args = append(args, "-map", "1:a")
 		}
 		args = append(args, "-s:v", leg.size)
-		args = append(args, h.videoEncoder()...)
-		if leg.jitter > 0 || leg.step != 0 {
+		if leg.bframes > 0 {
+			if leg.jitter > 0 {
+				h.t.Fatalf("ladder leg %s: a leg with B-frames takes no jitter", leg.input)
+			}
+			args = append(args, "-c:v", encoderX264, "-preset", "veryfast", "-bf", strconv.Itoa(leg.bframes),
+				"-x264-params", "b-adapt=0:b-pyramid=none", "-g", "50", "-keyint_min", "50", "-sc_threshold", "0")
+		} else {
+			args = append(args, h.videoEncoder()...)
+		}
+		if leg.bframes > 0 && leg.step != 0 {
+			step := fmt.Sprintf(`+if(gte(N\,%d)\,%d\,0)`, leg.stepAt, leg.step.Milliseconds())
+			args = append(args, "-enc_time_base:v", "1:1000", "-bsf:v", "setts=pts=PTS"+step+":dts=DTS"+step)
+		} else if leg.jitter > 0 || leg.step != 0 {
 			ts := "TS"
 			if leg.jitter > 0 {
 				ts = fmt.Sprintf(`0*if(eq(N\,0)\,st(0\,%d)\,0)+TS+floor(random(0)*(2*%d+1))-%d`, leg.seed, leg.jitter, leg.jitter)
@@ -146,8 +264,8 @@ func (h *Harness) startLadderProcess(legs ...ladderLeg) *Process {
 		}
 		args = append(args, "-avoid_negative_ts", "disabled", "-f", "mpegts", fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", h.ladderLegPort(leg.input)))
 		inputs = append(inputs, leg.input)
-		h.t.Logf("ladder leg %s: %s, offset %s, jitter ±%d ms, seed %d, step %s at video packet %d",
-			leg.input, leg.size, leg.offset, leg.jitter, leg.seed, leg.step, leg.stepAt)
+		h.t.Logf("ladder leg %s: %s, offset %s, jitter ±%d ms, seed %d, step %s at video packet %d, %d B-frames",
+			leg.input, leg.size, leg.offset, leg.jitter, leg.seed, leg.step, leg.stepAt, leg.bframes)
 	}
 	args = append(args, "-progress", "pipe:1", "-nostats")
 	process := startProcess(h.t, "ffmpeg ladder "+strings.Join(inputs, "+"), "ffmpeg", args...)
@@ -269,14 +387,15 @@ channels: twoencoders: {
 // it stamped. Late and not early, #1104's shape: an early leg's IDR lands in the
 // position before its boundary.
 //
-// The hi leg starts first, and lo only once the channel has placed hi's video.
-// Started together, the exec race let lo's IDR arrive first in four of six runs;
+// The legs' senders start together, and lo reaches the node only once the
+// channel has placed hi's video (startLadderHiThenLo). With nothing held, the
+// exec race let lo's IDR arrive first in four of six runs;
 // a channel anchored on the first IDR it saw then left hi 30 ms early on lo's
 // map, past half a frame, and lost every hi position (#1390). It now anchors on
 // ReferenceVideo's IDR, v1080's here, when that arrives within a segment of the
 // first (TestALadderAnchorsOnItsReferenceLegWhicheverArrivesFirst); the
-// staggered start is kept, so this lane's anchor does not rest on that rule.
-// Both legs stamp from their own start, so lo's later start moves its arrival
+// staggered arrival is kept, so this lane's anchor does not rest on that rule.
+// Both legs stamp from their own start, so lo's held arrival moves its arrival
 // and not its PTS against hi's: the map and the offset read back are as if
 // started together. So the teardown sweep holds the node to losing nothing on
 // either leg.
@@ -295,16 +414,8 @@ func TestTwoEncoderLadderLegsKeepTheirOwnOffset(t *testing.T) {
 		frames = 250
 	)
 	h := newHarnessFromBody(t, "twoencoders", []byte(twoLegLadderDocument), feedChoice{coldStart: true})
-	h.startLadderSenders(ladderLeg{input: "hi", size: "640x360", audio: true, jitter: jitter, seed: 1255})
-	h.WaitFor(15*time.Second, "the channel placing the hi leg's video, so it anchored on hi", func() (bool, string, error) {
-		body, err := h.metrics()
-		if err != nil {
-			return false, err.Error(), nil
-		}
-		_, placed := ParseMetrics(body)[`fluxpackr_ingest_clock_skew_seconds{channel="twoencoders",track="v1080"}`]
-		return placed, string(body), nil
-	})
-	h.startLadderSenders(ladderLeg{input: "lo", size: "320x180", offset: offset, jitter: jitter, seed: 1104})
+	h.startLadderHiThenLo(ladderLeg{input: "hi", size: "640x360", audio: true, jitter: jitter, seed: 1255},
+		ladderLeg{input: "lo", size: "320x180", offset: offset, jitter: jitter, seed: 1104})
 	waitForLiveChannel(t, h, "twoencoders", "v1080", "v540", "a-main")
 	h.WaitFor(frames*frame+10*time.Second, fmt.Sprintf("%d frames through both taps", frames), func() (bool, string, error) {
 		hi, lo := len(h.taps["hi"].videoPTS()), len(h.taps["lo"].videoPTS())
@@ -312,7 +423,7 @@ func TestTwoEncoderLadderLegsKeepTheirOwnOffset(t *testing.T) {
 	})
 	if hi, okHi := h.taps["hi"].returnedAt(); okHi {
 		if lo, okLo := h.taps["lo"].returnedAt(); okLo {
-			t.Logf("the legs' first datagrams arrived %s apart, the exec skew the offset is not read from", lo.Sub(hi))
+			t.Logf("the legs' first datagrams arrived %s apart, lo's hold, which the offset is not read from", lo.Sub(hi))
 		}
 	}
 

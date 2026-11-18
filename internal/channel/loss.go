@@ -163,7 +163,8 @@ type fillerPolicy struct {
 	// in this file reads it: corrupt-GOP handling is decided at segment
 	// completion and never consults the detector (AD-7), so the value travels
 	// through to internal/packager and fill.go's Conceal and is inert here. The
-	// empty string is "short", which is the schema's default.
+	// empty string is "short", the packager's zero PolicyShort; the schema's
+	// default is pad, and a declared channel states it.
 	GOPPolicy string
 
 	// Poll is how often the sink evaluates the detector, which is how far apart

@@ -25,8 +25,8 @@ import (
 // decoder. What is asserted here is what differs between the two codecs — the
 // budget read off a different sequence parameter set, the depth and the chroma
 // format hi265 will not reconstruct, the picture count hi265's entry point does
-// not bound — and not the machinery around the decode, which is one node-wide
-// mechanism and is asserted once, in decoder_test.go, through the work seam.
+// not bound — and not the machinery around the decode, which is the same for
+// both codecs and is asserted once, in decoder_test.go, through the work seam.
 
 // generatedHEVCIDR builds a synthetic HEVC access unit at the requested size, in
 // the shape the media path delivers one: the VPS/SPS/PPS epoch as bare records,
@@ -751,13 +751,14 @@ func TestAnHEVCCodingTreeBlockOutsideAnnexAIsRefusedBeforeHi265(t *testing.T) {
 // What is asserted is the whole boundary: the panic becomes a counted failure
 // under ReasonPanic, no picture comes back, nothing escapes to the caller, and
 // the decode permit is returned — a recover that dropped the permit would leave
-// /preview.jpg dead node-wide, which is the failure mode MON-4 names as the
+// the channel's /preview.jpg and tiles dead, which is the failure mode MON-4 names as the
 // worst of them because a hang looks exactly like a healthy quiet node.
 func TestACraftedParameterSetPanicsInsideHi265AndIsCountedNotEscaped(t *testing.T) {
 	records, payload := poisonedHEVCIDR(t, 64, 64)
 
 	cells := NewCells()
-	d := New(Options{Cells: cells, Clock: timing.NewScriptedClock(epoch)})
+	clock := timing.NewScriptedClock(epoch)
+	d := New(Options{Cells: cells, Clock: clock})
 	cells.For("ch-a").Put(api.CodecHEVC, records, payload, epoch)
 
 	picture, err := d.JPEG(t.Context(), "ch-a")
@@ -770,7 +771,7 @@ func TestACraftedParameterSetPanicsInsideHi265AndIsCountedNotEscaped(t *testing.
 	if picture.Bytes != nil {
 		t.Error("a panicking decode still produced an image")
 	}
-	if labels := gatheredReasons(t, d); len(labels) != 1 || labels[0] != string(ReasonPanic) {
+	if labels := gatheredReasons(t, d, "ch-a"); len(labels) != 1 || labels[0] != string(ReasonPanic) {
 		t.Errorf("the failure counter recorded %v, want one sample under %q", labels, ReasonPanic)
 	}
 
@@ -778,12 +779,14 @@ func TestACraftedParameterSetPanicsInsideHi265AndIsCountedNotEscaped(t *testing.
 		t.Errorf("the panic child reads %v, want 1: the contained panic was not counted", got)
 	}
 
-	// The permit came back. A second channel with ordinary bytes proves it,
-	// because a leaked permit is indistinguishable from a slow decode until
-	// something else asks for one.
+	// The permit came back. The same channel's next access unit with ordinary
+	// bytes, past the cadence window, proves it: the permit is the channel's
+	// (#1604), and a leaked permit is indistinguishable from a slow decode
+	// until something else asks for one.
 	avcRecords, avcPayload := generatedIDR(t, 64, 64)
-	cells.For("ch-b").Put(api.CodecAVC, avcRecords, avcPayload, epoch)
-	if _, err := d.JPEG(t.Context(), "ch-b"); err != nil {
+	clock.Advance(2 * defaultCadence)
+	cells.For("ch-a").Put(api.CodecAVC, avcRecords, avcPayload, clock.Now())
+	if _, err := d.JPEG(t.Context(), "ch-a"); err != nil {
 		t.Fatalf("the decode after a panic failed: %v — the panicking goroutine kept the decode permit", err)
 	}
 }
@@ -792,7 +795,7 @@ func TestACraftedParameterSetPanicsInsideHi265AndIsCountedNotEscaped(t *testing.
 func panicCount(t *testing.T, d *Decoder) float64 {
 	t.Helper()
 	var m dto.Metric
-	if err := d.failures.WithLabelValues(string(ReasonPanic)).Write(&m); err != nil {
+	if err := d.failures.WithLabelValues("ch-a", string(ReasonPanic)).Write(&m); err != nil {
 		t.Fatalf("reading the panic child: %v", err)
 	}
 	return m.GetCounter().GetValue()

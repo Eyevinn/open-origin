@@ -399,12 +399,16 @@ func (s *stage) misplaced(unit api.MediaUnit, trackGrid TrackGrid) bool {
 
 // realign re-anchors the channel on an IDR misplaced found, or one judge read as
 // a jump, which opens the new Interval. Its timeline continues, so nothing is
-// set aside as the closed Interval's tail. For misplaced's IDR its own position
-// is the cost: its first units reached the packager on the old anchor, off a
-// sync sample, so the packager has already given that position up, and the IDR
-// is dropped with it; a judged IDR was held before its position opened, so it
-// costs none. Every later position opens on its IDR again. When no anchor can
-// be snapped from it, it is placed as before.
+// set aside as the closed Interval's tail. For misplaced's IDR (or strays') its
+// own position is the cost: its first units reached the packager on the old
+// anchor, off a sync sample, so the packager has already given that position
+// up, and an IDR that lands in it is dropped with it; a judged IDR was held
+// before its position opened, so it costs none. One that arrived late by more
+// than the tolerance lands in none of it: it opens the position after the one
+// the anchor in force maps it to, as a return late by less than the tolerance
+// does, since snapped from its arrival the map took on its lateness
+// (breakAnchor, #2099). Every later position opens on its IDR again. When no
+// anchor can be snapped from it, it is placed as before.
 //
 // Only the reference leg's IDR moves the map (#1262, decision O1 of
 // 2026-10-28). Another leg's is placed on the anchor in force, judged first or

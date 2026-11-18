@@ -32,8 +32,10 @@ const refusedRestartLeg api.TrackID = "v540"
 // restarting alone at restartAt: its PTS returns to zero while its arrival
 // carries on, and its first IDR states a changed SPS out of band, on the unit
 // and in no sample. The siblings and the audio, one mux, keep counting until
-// siblingsGone and then end, which is what lets the restarted leg break the
-// anchor. The restarted leg runs on until frames.
+// siblingsGone; there the siblings' encoder restarts onto the leg's clock and
+// the audio ends, and the reference's re-anchor is what places the leg's new
+// timeline: only the reference moves the map (#1262). Every leg runs on until
+// frames.
 //
 // For one picture the restarted leg's unit arrives after its siblings' do, as
 // its own mux's would: an out-of-band epoch is Reconfigured on its first held
@@ -55,10 +57,8 @@ func refusedRestartUnits(restartAt, siblingsGone, frames int, restarted *api.Par
 		for frame := range frames {
 			elapsed := int64(frame) * reconfVideoStep
 			pts := elapsed
-			if leg == refusedRestartLeg && frame >= restartAt {
+			if (leg == refusedRestartLeg && frame >= restartAt) || frame >= siblingsGone {
 				pts = int64(frame-restartAt) * reconfVideoStep
-			} else if leg != refusedRestartLeg && frame >= siblingsGone {
-				break
 			}
 			idr := (pts/reconfVideoStep)%reconfGOP == 0
 			unit := api.MediaUnit{
@@ -113,26 +113,22 @@ func (c *countingRefusals) UnitsUnanchorable(track api.TrackID, seg int64) {
 // TestARefusedLegIsPackagedUnderItsRestartedEncodesInit is #585: a ladder leg
 // whose encoder restarted alone with a changed SPS, stated out of band, is
 // refused (ADR-0012) while its siblings agree with the anchor, and released when
-// their feed ends. The init its new timeline is packaged under is the restarted
-// SPS's, in the log and in the stored bytes, and the leg writes segments under
-// it.
+// the reference's encoder restarts onto its clock. The init its new timeline is
+// packaged under is the restarted SPS's, in the log and in the stored bytes, and
+// the leg writes segments under it.
 //
-// The release is the leg breaking the anchor, which it can do only on its own
-// IDR once no sibling has agreed with the anchor since its held run began. The
-// first refused run fills the evidence buffer (defaultMaxSuspect, 256 frames)
-// and is refused well after the siblings end, and the leg's next IDR after that
-// is frame 400. The feed runs on past it for long enough that the
-// reconfiguration the epoch opens leaves the position it opened in, which is
-// what commits it (pendingReconfigure.ready). A feed that ended at frame 400
-// had its last run flushed unbroken at the close and left the reconfiguration
-// uncommitted. The anchor break and the new epoch land on the same IDR, so they
-// are one boundary, the reconfiguration, and no re-anchor is counted for it
-// (TestARestartWithNewSettingsIsOneBoundaryAndNotTwo).
+// The first refused run fills the evidence buffer (defaultMaxSuspect, 256
+// frames), so the siblings restart after it, at frame 400, the leg's IDR. The
+// feed runs on past it for long enough that the reconfiguration the epoch opens
+// leaves the position it opened in, which is what commits it
+// (pendingReconfigure.ready). Before #2090 the fixture's siblings simply ended
+// at frame 160, and the leg's second refused run was concealed at the input's
+// close, which is what released it: nothing moves the map but the reference.
 func TestARefusedLegIsPackagedUnderItsRestartedEncodesInit(t *testing.T) {
 	t.Parallel()
 	const (
 		restartAt    = 100
-		siblingsGone = 160
+		siblingsGone = 400
 		frames       = 600
 	)
 	restarted := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{reconf1080SPS, reconfPPS}}

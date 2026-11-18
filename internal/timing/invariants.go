@@ -404,7 +404,9 @@ func (s *stage) trackViolations(w watch, t api.TrackID, broke func(id, format st
 	}
 
 	// B4: a track in flight is placed by the replaced anchor, below the new
-	// boundary (epic #1254 decisions 26 and 33).
+	// boundary (epic #1254 decisions 26 and 33), read on the track's own map:
+	// the channel's, or its map of its own (#2106); below a stepped IDR's
+	// lattice boundary, on its carrier alone (carriedBy, #2149).
 	if s.inFlight[t] && s.abandonedAnchor == (Anchor{}) {
 		broke("B4", "%s is in flight with no replaced anchor", t)
 	}
@@ -420,7 +422,7 @@ func (s *stage) trackViolations(w watch, t api.TrackID, broke func(id, format st
 		replaced := s.carrierOf(t).anchor
 		for _, gu := range w.emitted[carried:] {
 			if gu.Unit.TrackID == t && gu.Anchor == replaced && gu.Anchor != s.anchorFor(t) &&
-				(s.anchor.GridTime(s.grid, gu.Unit.PTS, trackGrid.Timescale) >= boundary ||
+				(s.continuation == (Anchor{}) && s.anchorFor(t).GridTime(s.grid, gu.Unit.PTS, trackGrid.Timescale) >= boundary ||
 					replaced.GridTime(s.grid, gu.Unit.PTS, trackGrid.Timescale) >= boundary) {
 				broke("B4", "%s pts %d carried by the replaced anchor at or past the new boundary", t, gu.Unit.PTS)
 			}
@@ -462,9 +464,16 @@ func (s *stage) trackViolations(w watch, t api.TrackID, broke func(id, format st
 		known := false
 		if _, known = w.intervalDrift[t]; !known {
 			// The reference's offset plus the mux's skew between the two, as
-			// reanchorTrack targets it (#1844).
+			// reanchorTrack targets it (#1844), or on its decode time where
+			// there is no skew (#2095). The reorder is the live reading's, paired
+			// with the snapshot's drift: the same where both units present as far
+			// after they decode.
 			before, known = w.intervalDrift[s.reference]
-			before += TicksIn(s.abandonedSkew[t], s.tracks[s.reference].Timescale)
+			skew, kept := s.abandonedSkew[t]
+			before += TicksIn(skew, s.tracks[s.reference].Timescale)
+			if !kept {
+				before -= s.intervalReorder[s.reference]
+			}
 			from = s.reference
 		}
 		now, measured := s.intervalDrift[t]

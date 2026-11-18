@@ -27,7 +27,10 @@ mid-run, and the channel stays failed until the encoder is fixed and the channel
   CMAF-Ingest and HLS pull, with hot/standby redundancy on any of them (section 6.9). Corrupt input
   degrades; it never crashes the process.
 - Chunked CMAF packaging of H.264 and HEVC video (B-frames included) and AAC-LC, AC-3 and E-AC-3
-  audio. HE-AAC is refused (`init-unpackageable`): set the encoder to LC.
+  audio. HE-AAC is not packaged as HE-AAC: set the encoder to LC. On eRTMP, CMAF-Ingest and HLS
+  pull a header naming it is refused (`init-unpackageable`). On SRT, UDP and RTP its ADTS header
+  says LC, so it is packaged as LC (`mp4a.40.2` at the core rate, half the output rate) and, like
+  44.1 kHz, gets no slate; a player whose decoder ignores SBR plays only that core.
 - DASH (`manifest.mpd`, `$Number$`; `timeline.mpd`, SegmentTimeline by `$Time$`) and HLS from the
   same bytes. On `hls-program-date-time`, `manifest.mpd` is the SegmentTimeline document. Every
   segment carries a grid-stamped `prft`, so two nodes write identical bytes.
@@ -237,7 +240,7 @@ argues each default.
 | `readiness.policy` | `"node"` | `/readyz`: some channel `LIVE` and fresh (`node`), every channel (`strict`), or every channel publishing, slate included (`freshness`) |
 | `readiness.freshnessBound` | `"10s"` | how stale a track may be and still count; longer than every `segmentDuration` |
 | `preview.cadence` | `"10s"` | at most one `/preview.jpg` decode per channel per period |
-| `preview.deadline` | `"2s"` | one preview or tile decode, permit wait included; overruns count as `budget` |
+| `preview.deadline` | `"2s"` | one preview or tile decode, permit wait included; overruns count as `budget`. It bounds the answer, not the decode: an overrun decode runs on and keeps its channel's permit until it returns, so that channel's previews and tiles wait behind it (MON-4's "hard" budget, as built) |
 | `preview.maxPixels` | `8912896` (4096×2176) | the largest picture a preview or tile decodes |
 | `prometheus.url` | none | the Prometheus server the operator console's trends query (MON-16): an absolute http or https URL with no credential, query or fragment in it; a path prefix is kept (`http://proxy/prometheus/`). Unset, the console says it draws no trends; reload |
 | `logging.handler` | `"text"` | `"json"` for a log shipper; restart |
@@ -295,7 +298,7 @@ timeline. Its one credential is door-wide, so the door is single-tenant: run a n
 | B-frames on `cmaf-ingest-tfdt` | — | a positive IDR composition offset without an `elst` shifts video earlier; turn on the encoder's edit list |
 | the input's edit list (`elst`) | — | read, never written to the output init: each video segment's first picture is presented at its grid start, and an audio track's `media_time` moves its times earlier at the door, on either anchor |
 | ffmpeg's dash muxer | — | writes `tfdt` from 0, refused `tfdt-not-wallclock` on `cmaf-ingest-tfdt`; pass its timescale as `-format_options video_track_timescale=N`; send chunks with `-streaming 1` |
-| 44.1 kHz AAC | — | gets no slate (it is 48 kHz); send 48 kHz |
+| 44.1 kHz AAC | — | packaged, not resampled: its times are counted in 48000 (`mdhd` and DASH `@timescale`), its sample rate stays 44100. It gets no slate (the AAC slate refuses a rate that is not its 48000 timescale), so on input loss the track is not filled; the node says so once per track when the channel opens or reconfigures: `slate: no filler for this track` (TIME-4's note). Send 48 kHz for filler |
 | `labl` | — | logged, never applied |
 | NAL unit lengths | 4 bytes | 1 or 2 is refused 415, `init-unpackageable` |
 | `listeners.cmafIngest.auth.mode` | `"none"` | `"bearer"` or `"basic"` against `credentialRef` (at least 10 bytes); `"none"` only on loopback |
@@ -390,8 +393,12 @@ stage are `docs/internal/timing-replay-2026-10-26.md`.
 - A jittered leg at another frame rate than the grid's can lock its GOP a millisecond off and stop
   the channel.
 - Audio re-mapped after an encoder restart can miss the lip-sync bound until the next re-anchor.
-- Audio more than half a segment ahead of or behind its video can get a map of its own and sit that
-  far off its picture until a re-anchor after the lead is gone (#1109; #1465 carries the next step).
+- Audio up to a segment and a half ahead of its video starts on the channel's map, on its picture
+  (#1465), and waits its lead out in the pacer: a re-anchor in that time loses up to its lead of it
+  (#2067).
+- Audio more than half a segment behind its video, more than a segment and a half ahead of it at
+  start, or more than half a segment ahead of it after a re-anchor, can get a map of its own and sit
+  that far off its picture until a re-anchor after the lead is gone (#1109).
 - Two nodes write identical bytes from one encoder, but from several only on the reference rendition.
 - A rendition arriving later than the gap between two reference re-anchors loses its units from
   before the first of them that arrive after the second, on
@@ -399,7 +406,9 @@ stage are `docs/internal/timing-replay-2026-10-26.md`.
   late leg (#1458). The threshold is that gap, as short as one GOP, not the drift tolerance the
   record names; so a lag the start band above admits (under two segments, #1459) can still lose
   units when the reference re-anchors twice within it.
-- A rendition stamped 1–2 ms earlier than the reference at start loses its first GOP (#1451).
+- A rendition that alone steps back mid-stream, from later than the reference to up to half a frame
+  earlier than it, with no re-anchor, can lose up to 256 of its own units after its step: 4.5–10 s,
+  about 5 positions at d = 2 s and 5–9 at d ≤ 1 s (#1451).
 - A sibling that the reference's step leaves outside the band, which is input outside the contract,
   returns on the new anchor without a Boundary (#1482).
 - At a second or later encoder break, re-mapped audio stays off its video by the mux's arrival skew
@@ -415,12 +424,57 @@ stage are `docs/internal/timing-replay-2026-10-26.md`.
   segment), sit the step apart: the audio takes a map of its own and the video stays on the old one
   until an IDR moves it. An IDR in the step's first frames is concealed with the step, so on
   #1470's example (292 ms from frame 147, 25 fps, GOP 50) the map moves at frame 200 (#1898).
+- A step at a keyframe off the GOP lattice whose new map would place it behind media already placed
+  is concealed on the map in force, and the map moves at the next keyframe on the lattice, by under
+  half a frame: no frame is lost (#2149). An encoder restart looks the same at that keyframe, so
+  until the next position's first unit arrives the stage holds the reference's video from the
+  keyframe, the other tracks' units it parks behind it, and every unit the pacer queues, on the
+  arrivals and on the wall clock alike, before it decides. A restart then places what it placed
+  without the wait, with its cost (#271), released later: up to one position on a steady replay or
+  a pause, 1.8 s rather than 280 ms on a restart 200 ms into a position; with a stall inside the
+  wait, at the stall's end, so a unit's release minus its arrival is the stall plus up to about one
+  position (1.79 s of video and 1.49 s of audio measured), where without the wait the same rows
+  released within 0.28 s and 0.15 s of arrival, with up to 115 more units past their deadline, on 2
+  to 5 of 64 to 70 measured rows at 3.5 s, 13 or 14 at 10 s and 13 of 64 at 30 s (accepted, #2149,
+  2026-11-17 and 2026-11-18). If the input is lost inside the wait, what arrived in it is held
+  until the next arrival or until the input closes: on the measured rows 8 or 23 units lost 300 or
+  900 ms into the wait, released the gap plus that much after arrival (up to 10.9 s), all of them
+  past their deadline at a 10 s gap, where without the wait they went out within 0.28 s (accepted,
+  #2149, 2026-11-18). On such a restart or step whose audio did not step with
+  its video, a lost stretch after it moves the audio the break leaves behind from
+  `fluxpackr_dropped_units_total{edge="timing-reanchor"}` to `edge="packager"` (4 or 5 units on the
+  measured rows), and the same audio is lost (accepted, #2149, 2026-11-17).
 - Audio that resumes behind its video across a reference re-anchor keeps the offset the encoder
   stamped, about 1.5 s in the measured rows, with or without audio history. The ahead direction is
   corrected (#1840, #1842); this one is not (#1841).
-- Video stepped without its audio, outside the contract above, is not repaired: the channel's map
-  follows the reference video alone (ADR-0012, #1262), so the audio can sit the step off its
-  picture (#1470).
+- Video stepped without its audio, outside the contract above, is repaired only in the shapes
+  measured for it, and only where the audio's own units continue across the step: a step off the
+  GOP lattice, then a stall (#2103); a step mid-GOP whose run a stall conceals; and a step back
+  within the drift tolerance with no gap (#2134, #2136). Audio lost for the same stretch as its
+  video, its arrival paused for that stretch within half the video's step, counts as continued
+  (#2142, #2152): arrival jitter and a PES of frames under one arrival stay within it. There the
+  audio follows the step after its debounce. On the last two, and on a step back across a lost
+  stretch (#2142), the audio the follow overlaps is dropped, about the step (up to twice it on a
+  half-second step at an IDR), and the next break keeps the follow, decided or still inside its
+  debounce (#2141, #2150). The packager drops that audio on
+  `fluxpackr_dropped_units_total{edge="packager"}`: on the GOP lattice 46, 42 or
+  23 audio units on a step of −1.0, −0.9 or −0.5 s. When the follow reaches back into a position
+  already settled, the packager also logs at most one `packager: refusing a unit for a position
+  already settled` WARN per audio track for the break (#2146); most follows drop silently, and the
+  video's own concealed run can log one too. A WARN of this kind is expected, not a fault. A step
+  forward within the drift tolerance with no gap is repaired at the video's next IDR: the audio sits
+  the step behind its video until then and follows it there, with no step back (#2138); one whose
+  stall ends after that IDR catches up at the video's break (#2142), and the stall's late audio is
+  dropped at the stage: up to 89 units on a 3 s stall at +0.5 s and 136 at +1.0 s, the cost of
+  #2138's follow at the break. Across a lost gap of 9.5 s the audio follows at the break and steps
+  back with the video at its next lattice IDR, where the packager drops 27 or 28 audio units as
+  overlap and no audio is lost net, the cost of #2141. A step forward past the tolerance with a
+  stall of 1–4 s also catches up at the video's break, the stall's late audio dropped at the stage:
+  33 to 95 units on the GOP lattice at +1.5 s (#2140, #2150). A step back with a long lost gap
+  (9.5 s in the measured rows) can also log one such WARN, from the realign break moving the audio
+  back into a settled position, and drops up to 93 audio units (#2146, #2150). Outside the shapes
+  above the channel's map follows the reference video alone (ADR-0012, #1262), so the audio can sit
+  the step off its picture (#1470).
 - A 90 kHz channel with no declared `frameRate` whose tracks hold 512 units (the held-unit bound)
   before the stage names the rate never starts, for example three renditions and three AAC tracks,
   or one rendition and four AAC tracks, at 23.976 fps. It covers every 90 kHz transport, CMAF-Ingest
@@ -435,14 +489,19 @@ stage are `docs/internal/timing-replay-2026-10-26.md`.
   name it). A burst that crosses the reference's re-anchor is refused from about 5 s when it starts at
   the feed's start, and the count depends on where the burst sits; one that ends before the reference's
   first keyframe refuses none, and neither does paced delivery. Figures and probe: `docs/internal/reanchor-burst-refusal-2026-11-12.md` (#1872; runbook A26).
-- A source on a 15360 or 12800 Hz clock whose stamps are whole milliseconds fits no frame rate, with no
-  `frameRate` declared, at 29.97, 30, 59.94 or 60 fps on either clock, or at 23.976 or 24 fps on 12800
-  Hz; 25 and 50 fps lock on both clocks, and so do 23.976 and 24 on 15360 Hz. The stage logs `the rate
-  is not adopted` a few times for rates near the feed's, builds no grid, and faults the channel once
-  it holds 512 units. Those clocks count no whole number of ticks to the millisecond, so the
-  nearest-rate fallback that the other clocks get does not run, and the `fit no broadcast frame rate`
-  line is not logged. Declare `frameRate`; the code fix is tracked in #1934. Probe:
-  `docs/internal/reanchor-burst-refusal-2026-11-12.md` (#1929).
+- With no `frameRate` declared, the node names a 90 kHz source's rate from steps within 10 ticks
+  (about 0.1 ms) of a broadcast rate's whole-millisecond steps. So a CMAF-Ingest or HLS-pull track
+  that carries whole-millisecond stamps in an `mdhd` of about 10 kHz or finer (15360 or 12800 Hz),
+  or in a 6400 or 9600 Hz `mdhd`, which the door rescales to 90 kHz, locks its own broadcast rate at
+  every one of the eight (#1934); the door still logs its `cmaf-timescale-residue` warning, once per
+  input, for the rescale. Through an `mdhd` that counts whole ticks per millisecond (1000, 2000 …
+  9000 Hz) such a track locks all eight as before. Through a coarser `mdhd` that does not (2400,
+  4800 or 7680 Hz), some rates are still refused: the 1001 rates, and 24, 30 and 60 fps unless the
+  stamps were rounded into a 4800 or 7680 Hz `mdhd`. An exact 90 kHz source inside a
+  narrow band beside a broadcast rate now locks that rate with no warning, where it was refused:
+  23.75–23.80 fps locks 23.976, 24.40–24.45 locks 24, 24.94–25.06 locks 25, 29.32–29.40 locks 29.97,
+  30.32–30.40 locks 30, 49.73–50.27 locks 50, 58.45–58.78 locks 59.94 and 62.55–62.93 locks 60.
+  Declare `frameRate` for such a source.
 - eRTMP takes a declared `codec` at its word and raises no `codec-mismatch` alarm. A track declared
   ac3 that carries AAC is counted low by the load-time bound above, loads, and can stop at 512 held
   units at start (#1887).
@@ -980,9 +1039,19 @@ The metrics to alert on, in order:
 `node.segdir` gave it somewhere to live.**
 
 - **Without `segdir`** the manifests restart at the live edge and refill over a window; old URLs 404.
-- **With `segdir` and an unchanged declaration** the channel resumes its namespace: the same URLs
-  serve the same bytes, and the downtime is a gap behind the live edge.
-- **An edited declaration** mints a new namespace that refills from the live edge.
+- **With `segdir` and the same stream back** the channel resumes its namespace: the same URLs serve
+  the same bytes, and the downtime is a gap behind the live edge. "The same stream" is what the node
+  compares against the last Configuration it recorded: the grid (segment duration, timescale,
+  **frame rate**, availability start), the declared reference video, the set of tracks, and each
+  track's init as its parameter sets describe it (codec, profile and level, resolution, sampling) and
+  how they code slices. The bytes are not compared, so an encoder back with only a new bitrate
+  resumes. Nothing else in the declaration is: a track's `bandwidth` or `language` or the `window`
+  can change across a restart without a mint.
+- **An edit to the segment duration, the reference video or the track set, or an encoder back at
+  another frame rate, resolution or codec, or coding its slices differently,** mints a new namespace
+  that refills from the live edge: the advertised window restarts there, and the DVR before the
+  restart is no longer listed. Its segments stay on the volume, for as long as the window keeps them,
+  and fetchable by direct URL (OUT-8).
 - **A client at the live edge** stalls through the restart if it retries (Safari does) or dies
   (hls.js and dash.js at defaults). A manifest requested before the new Configuration's first segment
   is held up to 1.5·`d` + 0.5 s, so a CDN needs a longer origin read timeout.

@@ -114,8 +114,8 @@ type Options struct {
 
 	// Thumbnails is the decoder a channel declaring thumbnails: true makes its
 	// tiles with: the composition root hands over the same preview.Decoder
-	// /preview.jpg is served by, since MON-4's permit is one per node. Nil
-	// opens no image track on any channel.
+	// /preview.jpg is served by, since MON-4's permit is one per channel and
+	// shared by its tiles and its preview. Nil opens no image track on any channel.
 	Thumbnails TileDecoder
 
 	// PeriodPolicy resolves a channel's periodPolicy from the live

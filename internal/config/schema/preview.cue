@@ -26,9 +26,9 @@ package schema
 
 	// deadline bounds one decode end to end — admit, reconstruct, encode — on
 	// the wall clock. A decode that overruns is abandoned by the request and
-	// counted against the budget reason; the decoding goroutine keeps the node's
-	// single decode permit until it genuinely stops, so an overrun costs this
-	// node's previews and never a second concurrent decode.
+	// counted against the budget reason; the decoding goroutine keeps the
+	// channel's decode permit until it genuinely stops, so an overrun costs this
+	// channel's previews and tiles and never a second concurrent decode.
 	//
 	// The default is stated as a multiple of a measured 1080p decode rather than
 	// picked: see internal/preview/budget.go, which carries the measurement and

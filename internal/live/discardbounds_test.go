@@ -140,6 +140,15 @@ const (
 	// re-anchor's cost at about a segment of media on timing-reanchor, and a
 	// position cut short is at most the one position the cut lands in.
 	eachReanchor discardEvent = "re-anchor"
+	// eachPartialGOP is a filler.closed row too, sized for a late return
+	// whose IDR stays on the map in force: it opens no Interval (#1421) and
+	// discards the video ahead of the first IDR the return delivers on
+	// timing-reanchor (#2057), and no audio. That is under a GOP when that
+	// IDR is the return's first, and more when it was lost, so the bound is a
+	// lane's own: one position for the gap lane, whose cut is a fill-length
+	// loss on the live feed's -g 50 on a 2 s grid at 25 fps. A bound is per
+	// edge, not per track, so audio is allowed the position too.
+	eachPartialGOP discardEvent = "return's partial GOP"
 	// eachPipelineEnd is a state.change to STOPPED, or an interval.closed
 	// for the channel stopping, with the node up: a channel restarted,
 	// rebuilt by a reload, or removed. What the trunk still
@@ -158,7 +167,7 @@ const (
 )
 
 // positionsPer is each event's size in positions of each track's media.
-var positionsPer = map[discardEvent]int64{eachReturn: 2, eachReanchor: 1, eachPipelineEnd: 1, eachSwitch: 1}
+var positionsPer = map[discardEvent]int64{eachReturn: 2, eachReanchor: 1, eachPartialGOP: 1, eachPipelineEnd: 1, eachSwitch: 1}
 
 // switchedLine is the arbiter's WARN line for one switch.
 var switchedLine = regexp.MustCompile(`msg="the channel switched input" channel=(\S+) from=`)
@@ -227,6 +236,7 @@ func readDiscardTimeline(log string) (discardTimeline, error) {
 			}
 		case "filler.closed":
 			count(eachReturn, channel)
+			count(eachPartialGOP, channel)
 		case "interval.closed":
 			var closed api.IntervalClosed
 			if err := json.Unmarshal([]byte(payload), &closed); err != nil {
@@ -451,7 +461,7 @@ func discardBoundFindings(values map[string]float64, timeline discardTimeline, d
 			}
 			var bound int64
 			var terms []string
-			for _, event := range []discardEvent{eachReturn, eachReanchor, eachPipelineEnd, eachSwitch} {
+			for _, event := range []discardEvent{eachReturn, eachReanchor, eachPartialGOP, eachPipelineEnd, eachSwitch} {
 				if events[event] == 0 {
 					continue
 				}

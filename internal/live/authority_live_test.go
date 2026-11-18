@@ -50,9 +50,10 @@ func outOfBandLine(track string) *regexp.Regexp {
 // open their positions and it is placed there (decision 1 of 2026-10-28 on
 // PR #1449: a rendition off the grid from its first segment is the sink's
 // PKG-6 stop, not this), and steps at its 150th frame, one of its keyframes.
-// Not on time to start with: lo shares hi's timestamp origin, and a first
-// keyframe stamped 1 ms early maps below the channel's first Interval and
-// takes its GOP with it (#1451). The band is a frame late and half a frame
+// Not on time to start with: lo shares hi's timestamp origin, so on time sits
+// on ±1 ms. #1451's early first keyframe, which lost its GOP below the
+// channel's first Interval, is placed at the anchor since #1938; what stays of
+// that class is a lone mid-stream early step with no anchor. The band is a frame late and half a frame
 // early (decisions 2 of 2026-10-28 on PR #1449 and its revision on #1262 the
 // same day: the packager moves a position's presentation by at most half a
 // frame, decision 28), so each arm sits clear of its edge and of ±1 ms:
@@ -91,7 +92,8 @@ func outOfBandLine(track string) *regexp.Regexp {
 // (criterion 4). The teardown sweep holds every arm to every other counter and
 // WARN line.
 //
-// The rig's start is #1448's: lo starts once the channel places hi's video.
+// The rig's start is #1448's: lo reaches the node once the channel places hi's
+// video, its sender started beside hi's and held till then (#2126).
 func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 	t.Parallel()
 	const (
@@ -158,16 +160,8 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 		h := newHarnessFromBody(t, "twoencoders", []byte(twoLegLadderDocument), feedChoice{coldStart: true})
 		h.expectsReanchors("twoencoders", 0, "judged jump on hi", anyAmount, jitterReanchors+": hi is sent with "+
 			"jitter 1, and the arms re-anchored 1 to 2 times in the survey of #1674, each held to hi's keyframes below")
-		h.startLadderSenders(ladderLeg{input: "hi", size: "640x360", audio: true, jitter: 1, seed: 1262})
-		h.WaitFor(15*time.Second, "the channel placing the hi leg's video, so it anchored on hi", func() (bool, string, error) {
-			body, err := h.metrics()
-			if err != nil {
-				return false, err.Error(), nil
-			}
-			_, placed := ParseMetrics(body)[`fluxpackr_ingest_clock_skew_seconds{channel="twoencoders",track="v1080"}`]
-			return placed, string(body), nil
-		})
-		h.startLadderSenders(ladderLeg{input: "lo", size: "320x180", offset: offset, jitter: 1, seed: 1106, step: step, stepAt: stepAt})
+		h.startLadderHiThenLo(ladderLeg{input: "hi", size: "640x360", audio: true, jitter: 1, seed: 1262},
+			ladderLeg{input: "lo", size: "320x180", offset: offset, jitter: 1, seed: 1106, step: step, stepAt: stepAt})
 		hi, _ := h.taps["hi"].returnedAt()
 		if lo, ok := h.taps["lo"].returnedAt(); ok {
 			t.Logf("lo's first datagram came %s after hi's", lo.Sub(hi))
@@ -328,11 +322,6 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 					"and is refused, across hi's re-anchors too (#1809, user 2026-11-10)")
 				h.expectsCounterToMove("fluxpackr_units_unanchorable_total",
 					"lo's media is refused on A26 ahead of its map past the packager's grace (#1809)")
-				h.expectsDiscards("sink", "a degraded start opens on its start grace, ten seconds, and hi's jump at its "+
-					"keyframe ten seconds in (seed 1262) can land before it: the Interval then opens on the jumped anchor "+
-					"and the hi units the sink held map below it and are dropped, 250 units of v1080 and 469 of a-main "+
-					"in the runs with libx264 senders that first counted it (#1949); a node defect, #1952, "+
-					"and this declaration goes when it is fixed")
 			}
 			// The channel's start, to within 50 ms: the harness returns once its
 			// 50 ms poll of the node's output sees "fluxpackr serving", so began
@@ -449,6 +438,25 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 				if got := metric(h, "fluxpackr_segments_filled_total", "v1080"); got != 0 {
 					t.Errorf("v1080 had %v positions filled, want none", got)
 				}
+				// Which side of the degraded open hi's first re-anchor fell, so a
+				// green run says whether it held the jump (#1952): a jump whose
+				// cell ended before the open was held and replayed, one anchored
+				// after the open came after it, one in the open's cell is either.
+				side := "none after Interval 1"
+				if intervals := openedIntervals(t, h, "twoencoders"); len(intervals) > 1 {
+					open, at := intervals[0].Logged, intervals[1].Anchor.At
+					switch {
+					case !at.Add(d).After(open):
+						side = "held before the open and replayed (#1952)"
+					case at.After(open):
+						side = "after the open"
+					default:
+						side = "in the open's own cell, either side of it"
+					}
+					side += fmt.Sprintf(": anchored at %s, the open logged at %s",
+						at.Format(time.RFC3339Nano), open.Format(time.RFC3339Nano))
+				}
+				t.Logf("hi's first re-anchor: %s", side)
 			} else {
 				if got := metric(h, "fluxpackr_units_unanchorable_total", "v540"); got != 0 {
 					t.Errorf("v540 had %v units refused, want none: a leg with nothing placed goes on the map in force", got)

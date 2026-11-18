@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport/timingshapes"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -1025,13 +1026,106 @@ func TestOnlyAMapABreakSetIsMarkedAsAnIntervals(t *testing.T) {
 	t.Logf("%d units on a map a break set marked, %d on a track's re-map after it not", onBreak, remapped)
 }
 
+// TestAReturnOntoABreaksMapAfterAnOwnOverrideIsNotMarked is #1963: the audio
+// rides the break's map A_1, leaves it for an own override, and returns onto
+// A_1. The return opens no Interval, as a return onto A_0 opens none, so its
+// units are unmarked until the next break; the audio's units on A_1 before the
+// override stay marked.
+func TestAReturnOntoABreaksMapAfterAnOwnOverrideIsNotMarked(t *testing.T) {
+	t.Parallel()
+	run := runOracle(t, timingshapes.ReturnAfterOwnOverride())
+	var broke Anchor
+	var before, own, back, wrong int
+	for _, p := range run.placed {
+		if p.Unit.TrackID != timingshapes.Audio {
+			continue
+		}
+		var want bool
+		switch {
+		case before == 0 && !p.Boundary:
+			continue
+		case before == 0 || own == 0 && p.Anchor == broke:
+			broke, want = p.Anchor, true
+			before++
+		case p.Anchor != broke:
+			own++
+		default:
+			back++
+		}
+		if p.OnInterval != want {
+			if wrong++; wrong <= 3 {
+				t.Errorf("a-main at PTS %d: OnInterval %v, want %v", p.Unit.PTS, p.OnInterval, want)
+			}
+		}
+	}
+	if before == 0 || own == 0 || back == 0 {
+		t.Fatalf("the audio placed %d units on the break's map, %d on its own override, %d back on the break's map; "+
+			"the test needs all three", before, own, back)
+	}
+	t.Logf("%d units on the break's map marked, %d on the override and %d back on the map not", before, own, back)
+}
+
+// TestABreaksBoundaryOwedPastAFollowIsMarked is #1963's other side (review
+// 2157 r1): the video steps 500 ms inside the drift tolerance with the audio
+// unstepped, so after the stall's break the audio's first units follow on its
+// own map and still owe the break's Boundary. The unit that pays it opens the
+// audio's Interval on the break's map, a real seam, so it is marked, and so is
+// every audio unit after it on that map.
+func TestABreaksBoundaryOwedPastAFollowIsMarked(t *testing.T) {
+	t.Parallel()
+	f := timingshapes.ReturnAfterOwnOverride()
+	f.Step, f.StepAudio = timingshapes.MPEGTS/2, false
+	run := runOracle(t, f)
+	// The break is read off the video, which only the channel's maps place.
+	var first, broke Anchor
+	var boundaries, after, followed, wrong int
+	for _, p := range run.placed {
+		switch {
+		case p.Unit.TrackID == timingshapes.V720 && first == (Anchor{}):
+			first = p.Anchor
+		case p.Unit.TrackID == timingshapes.V720 && broke == (Anchor{}) && p.Anchor != first:
+			broke = p.Anchor
+		}
+		if p.Unit.TrackID != timingshapes.Audio || broke == (Anchor{}) {
+			continue
+		}
+		switch {
+		case p.Anchor != broke && boundaries == 0:
+			followed++
+			continue
+		case p.Anchor != broke:
+			continue
+		case p.Boundary:
+			boundaries++
+		default:
+			after++
+		}
+		if !p.OnInterval {
+			if wrong++; wrong <= 3 {
+				t.Errorf("a-main at PTS %d (Boundary %v): OnInterval false, want true", p.Unit.PTS, p.Boundary)
+			}
+		}
+	}
+	if boundaries != 1 || followed == 0 || after == 0 {
+		t.Fatalf("after the break the audio placed %d units on its own map, %d Boundaries and %d units after it "+
+			"on the break's map; the test needs some, one and some", followed, boundaries, after)
+	}
+	if wrong > 3 {
+		t.Errorf("and %d more", wrong-3)
+	}
+	t.Logf("%d audio units followed on the audio's own map, then a Boundary and %d units on the break's map",
+		followed, after)
+}
+
 // markedByBreak fails t unless every unit in out carries OnInterval exactly
 // when its map is one a break set. Which map that is is read off the reference
 // leg, which only the channel's maps place: the first it rode is the channel's
 // first, set by no break, every later one a break's, and any other a track's
 // own re-map. It returns the first and the set a break set. Maps are told
 // apart by value, so it does not apply to a break onto a map equal in value to
-// the first (#1821), where it wants false on units the stage rightly marks.
+// the first (#1821), where it wants false on units the stage rightly marks, nor
+// to a track's return onto a break's map after its own override (#1963), where
+// it wants true on units the stage rightly leaves unmarked.
 func markedByBreak(t *testing.T, out []GridUnit, reference api.TrackID) (first Anchor, broken map[Anchor]bool) {
 	t.Helper()
 	broken = map[Anchor]bool{}

@@ -24,8 +24,9 @@ import (
 // anchored on one of lo's keyframes, none on hi's, which sit 10 ms off them:
 // only the reference opens an Interval (decision 31). Under today's rule, the
 // field ignored, v1080 is the reference: the anchor sits on hi's keyframes, and
-// lo, 10 ms early on that map, loses its first GOP below the first Interval
-// (#1451). No jitter and no step, so the teardown sweep holds the channel to no
+// lo, 10 ms early on that map, is placed at the anchor (#1451's early-sibling
+// case, fixed for the anchor by #1938), so the anchors' instants, not a lost
+// GOP, tell the two apart. No jitter and no step, so the teardown sweep holds the channel to no
 // re-anchor, nothing refused, filled or dropped on either leg.
 func TestADeclaredReferenceNotFirstAnchorsTheChannel(t *testing.T) {
 	t.Parallel()

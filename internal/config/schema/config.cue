@@ -26,9 +26,9 @@ import "time"
 	readiness: #Readiness
 
 	// preview is MON-4's decode budget for /preview.jpg. It is node-scoped
-	// because the thing it bounds is node-scoped: there is one decode permit for
-	// the whole process, and a per-channel budget would be N budgets over one
-	// resource.
+	// because it is one rule every channel's decodes keep: each channel has its
+	// own decode permit (#1604), and the node's one decoder applies the same
+	// cadence and deadline to all of them.
 	preview: #Preview
 
 	// prometheus is the server the operator console draws a channel's trends

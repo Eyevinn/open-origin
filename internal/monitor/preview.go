@@ -21,7 +21,7 @@ const previewChannelParameter = "channel"
 // previewJPEG is MON-4's `/preview.jpg`: the latest picture of one channel.
 //
 // It is a thin surface over internal/preview on purpose. Everything that makes
-// this endpoint safe to expose — the single decode permit, the deadline, the pixel
+// this endpoint safe to expose — the channel's one decode permit, the deadline, the pixel
 // budget, the panic boundary, the skip-on-error rule — is in that package and
 // applies to every caller of it, so nothing here can weaken any of it by being
 // written differently. What lives here is only the mapping from a refusal onto a

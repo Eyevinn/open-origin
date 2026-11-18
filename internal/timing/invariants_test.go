@@ -1,6 +1,7 @@
 package timing
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"maps"
@@ -611,50 +612,66 @@ func TestAReferenceIDRHeldWhereTheCountEndsCameAfterTheWait(t *testing.T) {
 
 // dump is every field reachable from v, pointers followed and maps in key
 // order, as text: what TestViolatedWritesNothingAndReadsOnlyTheStage compares.
+// Scalars are appended with strconv, not fmt.Sprint: under -race, dump was
+// 97% of that test's time and fmt.Sprint nine tenths of dump (#2170).
 func dump(v any) string {
-	var b strings.Builder
 	seen := map[uintptr]bool{}
-	var walk func(reflect.Value)
-	walk = func(v reflect.Value) {
+	var walk func([]byte, reflect.Value) []byte
+	walk = func(b []byte, v reflect.Value) []byte {
 		switch v.Kind() {
 		case reflect.Pointer:
 			if v.IsNil() || seen[v.Pointer()] {
-				b.WriteString("<p>")
-				return
+				return append(b, "<p>"...)
 			}
 			seen[v.Pointer()] = true
-			walk(v.Elem())
+			return walk(b, v.Elem())
 		case reflect.Interface:
 			if !v.IsNil() {
-				walk(v.Elem())
+				return walk(b, v.Elem())
 			}
 		case reflect.Struct:
 			for i := range v.NumField() {
-				b.WriteString(v.Type().Field(i).Name + ":")
-				walk(v.Field(i))
-				b.WriteString(",")
+				b = append(append(b, v.Type().Field(i).Name...), ':')
+				b = append(walk(b, v.Field(i)), ',')
 			}
 		case reflect.Slice, reflect.Array:
-			fmt.Fprintf(&b, "[%d|", v.Len())
+			b = append(strconv.AppendInt(append(b, '['), int64(v.Len()), 10), '|')
 			for i := range v.Len() {
-				walk(v.Index(i))
+				b = walk(b, v.Index(i))
 			}
-			b.WriteString("]")
+			return append(b, ']')
 		case reflect.Map:
-			keys := v.MapKeys()
-			slices.SortFunc(keys, func(a, c reflect.Value) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(c)) })
-			b.WriteString("{")
-			for _, k := range keys {
-				walk(k)
-				b.WriteString("=")
-				walk(v.MapIndex(k))
+			type entry struct {
+				text []byte
+				key  reflect.Value
 			}
-			b.WriteString("}")
+			keys := make([]entry, 0, v.Len())
+			for _, k := range v.MapKeys() {
+				keys = append(keys, entry{walk(nil, k), k})
+			}
+			// Values in key order, so a pointer two values share is followed
+			// at the same one each time.
+			slices.SortFunc(keys, func(a, c entry) int { return bytes.Compare(a.text, c.text) })
+			b = append(b, '{')
+			for _, k := range keys {
+				b = walk(append(append(b, k.text...), '='), v.MapIndex(k.key))
+			}
+			return append(b, '}')
+		case reflect.Bool:
+			return append(strconv.AppendBool(b, v.Bool()), ' ')
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			return append(strconv.AppendInt(b, v.Int(), 10), ' ')
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+			return append(strconv.AppendUint(b, v.Uint(), 10), ' ')
+		case reflect.Float32, reflect.Float64:
+			return append(strconv.AppendFloat(b, v.Float(), 'g', -1, 64), ' ')
+		case reflect.String:
+			return append(append(b, v.String()...), ' ')
 		case reflect.Func, reflect.Chan, reflect.UnsafePointer:
 		default:
-			b.WriteString(fmt.Sprint(v) + " ")
+			return append(b, fmt.Sprint(v)+" "...)
 		}
+		return b
 	}
-	walk(reflect.ValueOf(v))
-	return b.String()
+	return string(walk(nil, reflect.ValueOf(v)))
 }

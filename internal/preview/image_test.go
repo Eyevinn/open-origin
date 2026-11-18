@@ -13,6 +13,7 @@ import (
 	"github.com/Eyevinn/mp4ff/avc"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -35,10 +36,10 @@ func decodeHEVC(latest *IDR, budget Budget) ([]byte, error) {
 }
 
 // TestImageTakesTheSamePermitAsJPEG is criterion 1: a decode-to-image call holds
-// the node's one permit, so neither a `/preview.jpg` decode nor a second tile
-// decode starts beside it. Asserted by instrumentation, as
-// TestAtMostOneDecodeRunsNodeWide is: the JPEG work seam counts its calls, and a
-// call that ran would be a decode beside the held one.
+// its channel's permit, so neither that channel's `/preview.jpg` decode nor a
+// second tile decode starts beside it, while another channel's decodes run
+// (#1604). Asserted by instrumentation: the JPEG work seam counts its calls, and
+// a call that ran would be a decode beside the held one.
 func TestImageTakesTheSamePermitAsJPEG(t *testing.T) {
 	h := newHarness(t, func(*IDR, Budget) ([]byte, error) { return []byte("jpeg"), nil })
 
@@ -57,7 +58,7 @@ func TestImageTakesTheSamePermitAsJPEG(t *testing.T) {
 	h.SetLimits(0, Budget{Deadline: 30 * time.Second})
 	first := make(chan error, 1)
 	go func() {
-		_, err := h.Image(context.Background(), idr)
+		_, err := h.Image(context.Background(), "ch-a", idr)
 		first <- err
 	}()
 	<-entered
@@ -68,7 +69,7 @@ func TestImageTakesTheSamePermitAsJPEG(t *testing.T) {
 		_, err := h.JPEG(t.Context(), "ch-a")
 		return err
 	}); err == nil {
-		t.Fatal("a /preview.jpg decode succeeded while a tile decode held the node's permit")
+		t.Fatal("a /preview.jpg decode succeeded while a tile decode held its channel's permit")
 	} else if got := reasonOf(t, err); got != ReasonBudget {
 		t.Fatalf("a /preview.jpg decode behind a tile decode failed as %q, want %q", got, ReasonBudget)
 	}
@@ -77,20 +78,38 @@ func TestImageTakesTheSamePermitAsJPEG(t *testing.T) {
 	}
 
 	if err := h.overrun(t, 100*time.Millisecond, func() error {
-		_, err := h.Image(t.Context(), idr)
+		_, err := h.Image(t.Context(), "ch-a", idr)
 		return err
 	}); err == nil {
-		t.Fatal("a second tile decode succeeded while the first held the node's permit")
+		t.Fatal("a second tile decode succeeded while the first held its channel's permit")
 	} else if got := reasonOf(t, err); got != ReasonBudget {
 		t.Fatalf("a second tile decode failed as %q, want %q", got, ReasonBudget)
+	}
+
+	// Another channel shares nothing with ch-a: its preview decodes beside the
+	// held tile. Nothing steps the scripted clock here, so a decode queued behind
+	// ch-a's permit waits until the cap and names itself.
+	h.put("ch-b")
+	answered := make(chan error, 1)
+	go func() {
+		_, err := h.JPEG(t.Context(), "ch-b")
+		answered <- err
+	}()
+	select {
+	case err := <-answered:
+		if err != nil {
+			t.Fatalf("ch-b's /preview.jpg decode failed while ch-a's tile held ch-a's permit: %v", err)
+		}
+	case <-time.After(testsupport.WaitCap(t)):
+		t.Fatal("ch-b's /preview.jpg decode waited behind ch-a's tile")
 	}
 
 	close(release)
 	if err := <-first; err != nil {
 		t.Fatalf("the tile decode holding the permit failed: %v", err)
 	}
-	if peak := h.Peak(); peak != 1 {
-		t.Fatalf("%d decodes ran at once; MON-4 allows one node-wide", peak)
+	if peak := h.Peak(); peak != 2 {
+		t.Fatalf("%d decodes ran at once, want 2: ch-a's tile and ch-b's preview, one per channel", peak)
 	}
 }
 
@@ -108,7 +127,7 @@ func TestImageKeepsTheSPSPixelBudget(t *testing.T) {
 		{Codec: api.CodecAVC, Records: avcRecords, Payload: avcPayload},
 		{Codec: api.CodecHEVC, Records: hevcRecords, Payload: hevcPayload},
 	} {
-		picture, err := d.Image(t.Context(), idr)
+		picture, err := d.Image(t.Context(), "ch-a", idr)
 		if err == nil {
 			t.Fatalf("a 640x368 %s tile decoded under a %d-sample budget", idr.Codec, 64*64)
 		}
@@ -138,7 +157,7 @@ func TestImageMovesNoPreviewSeries(t *testing.T) {
 	}
 
 	for marker, want := range map[byte]Reason{0: "", 1: ReasonDecode, 2: ReasonPanic} {
-		_, err := h.Image(t.Context(), &IDR{Codec: api.CodecAVC, Payload: []byte{marker}})
+		_, err := h.Image(t.Context(), "ch-a", &IDR{Codec: api.CodecAVC, Payload: []byte{marker}})
 		switch {
 		case want == "" && err != nil:
 			t.Errorf("a tile decode failed: %v", err)
@@ -148,7 +167,7 @@ func TestImageMovesNoPreviewSeries(t *testing.T) {
 			t.Errorf("a tile decode failed as %q, want %q", reasonOf(t, err), want)
 		}
 	}
-	if _, err := h.Image(t.Context(), &IDR{Codec: api.CodecAV1, Payload: []byte{0}}); !UnsupportedCodec(err) {
+	if _, err := h.Image(t.Context(), "ch-a", &IDR{Codec: api.CodecAV1, Payload: []byte{0}}); !UnsupportedCodec(err) {
 		t.Errorf("an AV1 tile decode answered %v, want the unsupported-codec refusal", err)
 	}
 
@@ -200,7 +219,7 @@ func TestA1080pAVCAndA2160pHEVCIDRGiveA320x180Tile(t *testing.T) {
 	d := New(Options{Cells: NewCells(), Budget: Budget{Deadline: time.Minute}})
 
 	for _, idr := range []*IDR{cropped1080pIDR(t), hevc2160pIDR(t)} {
-		picture, err := d.Image(t.Context(), idr)
+		picture, err := d.Image(t.Context(), "ch-a", idr)
 		if err != nil {
 			t.Fatalf("decoding the %s access unit: %v", idr.Codec, err)
 		}
@@ -245,7 +264,7 @@ func TestASheetWithItsSecondTileFailedIsBlankThere(t *testing.T) {
 
 	var tiles [SheetTiles]*image.NRGBA
 	for i, idr := range []*IDR{good, &corrupt, good} {
-		picture, err := d.Image(t.Context(), idr)
+		picture, err := d.Image(t.Context(), "ch-a", idr)
 		if err != nil {
 			if i != 1 {
 				t.Fatalf("decoding tile %d: %v", i+1, err)

@@ -43,22 +43,74 @@ func (r Record) String() string { return fmt.Sprintf("{%d, %d, %#x}", r.Red, r.V
 // ExpectedRed is the list, for every law in every package that holds one.
 // Accepted limits are not on it: they are outside the loss and sync laws'
 // domains by decision (Outside; law 5's restarts, #1446). The exceptions are
-// #1451, #1482 and #1898, accepted limits that stay as classes (2026-11-11).
+// #1451, #1482 and #1898, accepted limits that stay as classes (2026-11-11;
+// #1451's narrowed 2026-11-16).
 var ExpectedRed = []RedClass{
 	{
-		// An accepted limit (user, 2026-11-11 on #1451, reversing 2026-11-10):
-		// the class stays so the oracle holds its loss at this size. Law 4's
-		// record grew with #2027's fix, its loss the same: the Intervals a cut
-		// clock opened at every IDR had been allowing it. It shrank when law 4
-		// took decision 18's misread allowance (user, 2026-11-15 on #2029), and
-		// grew back by the 31 shapes whose allowance forgave a loss no misread
-		// caused when it took only a misread IDR's own position (#2049).
+		// A step on an arrival anchor moves a reordered GOP's tail across a
+		// boundary no IDR opens: its P frame presents past the boundary and
+		// opens N+1, and the B-frames decoded after it present before the
+		// boundary (TIME-1, user 2026-11-16 on #2038). The stage refuses them on
+		// StageEdge rather than place them back in N (user, 2026-11-16 on
+		// #2019, widening decision 16's refusal), which emptied E1's record and
+		// the monotonic laws' at 1000. The stage refuses such a unit only while
+		// its decode time advances, which tells a reordered unit from a step
+		// back. Monotonic under 5 and 6 keep one shape each at 100,000: a ladder
+		// whose double-rate leg steps back by more than its own frame but within
+		// the reference's (−2050 ticks on a 1501.5-tick frame; −3295 on a
+		// 1876.875-tick one). The leg's B-frame then decodes behind its P as
+		// well as presenting across the boundary, so it goes back a position.
+		// Refusing every unit behind on a reordered track would hold them, but
+		// it also refuses a step back's P frames. Their loss can turn a later P
+		// into a decode-time repeat the stage refuses, so the packager never
+		// sees the unit GEN-8 cuts a damaged position at (#2019's comment of
+		// 2026-11-16, shape 8994).
+		// Law 8's red is the same event's other cost: the refused unit's own
+		// position lists its frames' EXTINF while its last sample runs on to a
+		// later decode time, across the P that opened N+1. The refusal moves
+		// the packager's drop to the stage and leaves that position as it was.
+		// #2019 stays open for all three. First in the list: no shape of it was
+		// drawn before Fuzz reordered a step, so it takes none from another
+		// class.
+		Issue: "#2019", Shape: "a reordered feed stepped on an arrival anchor",
+		Member: Feed.ReorderedAndStepped,
+		Red: map[string]map[int]Record{
+			"monotonic under 5": {1000: {}, 100000: {1, 1, 0x8b350d73e785086e}},
+			"monotonic under 6": {1000: {}, 100000: {1, 1, 0xeb085ae43be55e91}},
+			"8":                 {1000: {1, 1, 0x88c95d594f3f07fd}, 100000: {42, 52, 0x75dcbce79d4509a7}},
+		},
+	},
+	{
+		// An accepted limit (user, 2026-11-16, on #1938's PR #2069): a
+		// rendition that alone steps back mid-stream, from late on the
+		// reference to within half a frame early on it, with no re-anchor,
+		// loses one to three positions after its step and then places again.
+		// Law 4 held those seven shapes at 100,000 draws. The class
+		// this entry first accepted (user, 2026-11-11 on #1451, reversing
+		// 2026-11-10), an early sibling losing its first GOP below an anchor,
+		// is gone: the stage admits an early sibling IDR into
+		// the position an anchor opens, at stream start and at a re-anchor
+		// (user, 2026-11-12 on #1938), which emptied law 1a's record and law
+		// 4's at named and 1000 draws. Law 4's record had moved with #2027,
+		// decision 18's misread allowance (user, 2026-11-15 on #2029) and
+		// #2049 before that. Only the first step law 8's verdict prints moved
+		// with #1938. When Fuzz reordered a step (#2038), 11 of law 8's 20 red
+		// feeds drew B-frames and are judged under #2019, green there: law 8
+		// keeps 9 feeds, 27 shapes. Law 4 kept its 7 shapes and 12 violations,
+		// two of them reordered. #2112 (#2090) added four of the same
+		// mechanism, each reordered, whose sibling's run, refused on A26, was
+		// still held when the input ended: the flush concealed it onto the map
+		// and now refuses it, as its bound would have. Each loses from its step
+		// to the input's end, 2 to 5 positions (d of 0.5 to 2 s); drawn four
+		// times as long, each loses one evidence buffer of its own units and
+		// then places again: 23.976 fps 5 positions (264 units, 5.5 s), 25 fps
+		// 6 (300, 6 s), 30 fps 5 (300, 10 s at d 2 s), 59.94 fps 9 (270,
+		// 4.5 s); the 25 and 59.94 ones the same before #2112 (#2122).
 		Issue: "#1451", Shape: "a rendition's keyframe stamped earlier than the reference's of the same instant",
 		Member: Feed.EarlySibling,
 		Red: map[string]map[int]Record{
-			"1a": {NamedDraw: {1, 1, 0xdedb7a56fb395148}, 1000: {40, 45, 0x4f4a419b5fdd9ee}, 100000: {3589, 3983, 0x9d7678ddc30f24d3}},
-			"4":  {NamedDraw: {}, 1000: {52, 58, 0x78d92d654349ebee}, 100000: {5654, 6721, 0xc804985e3f9a22}},
-			"8":  {1000: {}, 100000: {60, 60, 0x92c50740b056d07c}},
+			"4": {NamedDraw: {}, 1000: {}, 100000: {11, 27, 0x22af1261ca445fae}},
+			"8": {1000: {}, 100000: {27, 27, 0x239bbc341d756143}},
 		},
 	},
 	{
@@ -86,6 +138,13 @@ var ExpectedRed = []RedClass{
 			"2": {1000: {}, 100000: {}},
 		},
 	},
+}
+
+// ReorderedAndStepped is #2019's shape: a feed sent in decode order with
+// B-frames, stepped, on an arrival anchor (an inherited timeline places by
+// decode time, #1625).
+func (f Feed) ReorderedAndStepped() bool {
+	return f.Reorder > 0 && f.StepAt >= 0 && f.Inherited == ""
 }
 
 // SiblingsLeftOutOfBand is #1482's shape: on a ladder with audio, the

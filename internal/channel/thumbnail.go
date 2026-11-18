@@ -24,8 +24,8 @@ import (
 // moves the image track's watermark (O7).
 //
 // The tile track is the one /preview.jpg is taken from (previewTrack, O8), and
-// the decode is the node's one preview.Decoder, so a tile and a preview take the
-// same permit (MON-4). Everything after the tap runs on the stage's own
+// the decode is the node's one preview.Decoder, so a channel's tile and its
+// preview take the same permit (MON-4). Everything after the tap runs on the stage's own
 // goroutine: deliver hands it one message per position of the tile track,
 // through a bounded queue it never waits on, so no media segment waits for a
 // thumbnail. A tile the queue had no room for, or whose decode failed, is blank
@@ -46,7 +46,7 @@ import (
 // It is an interface so that a test can hold the permit, as a decoder stuck on
 // a hostile IDR would.
 type TileDecoder interface {
-	Image(ctx context.Context, idr *preview.IDR) (*image.NRGBA, error)
+	Image(ctx context.Context, channel api.ChannelID, idr *preview.IDR) (*image.NRGBA, error)
 	Admits(width, height int) error
 }
 
@@ -124,6 +124,7 @@ func (s *Sink) thumbnailInit(observed observation) (output.Init, *thumbnails) {
 		s.options.Report, s.channelLog())
 	d := timing.SegmentDuration(t.grid)
 	built, live, channel := s.options.Window, s.options.LiveWindow, s.options.Channel
+	t.channel = channel
 	t.window = func() int64 {
 		window := built
 		if live != nil {
@@ -168,6 +169,8 @@ type thumbnails struct {
 	// live field the renderers read per request (#1142); nil declares none.
 	window func() int64
 
+	// channel is whose decode permit the tiles take (#1604).
+	channel api.ChannelID
 	decoder TileDecoder
 	writer  sheetWriter
 	report  monitor.Reporter
@@ -333,7 +336,7 @@ func (t *thumbnails) key(sheet int64) int64 {
 // A recovered panic is also logged, once: the stage asks once per position and
 // Image caches nothing (#1139). A stop is not a failure.
 func (t *thumbnails) decode(ctx context.Context, job tileJob) *image.NRGBA {
-	picture, err := t.decoder.Image(ctx, job.idr)
+	picture, err := t.decoder.Image(ctx, t.channel, job.idr)
 	if err == nil {
 		return preview.Tile(picture, t.width, t.height)
 	}

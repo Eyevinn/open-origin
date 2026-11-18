@@ -181,7 +181,7 @@ func TestAFilledAudioSegmentIsIndistinguishableFromALiveOne(t *testing.T) {
 //
 // That is not a cosmetic error. The sink fills one segment at a time, and a
 // segment before the span is one the live media may already have completed — the
-// packager would refuse the unit by name (TIME-4) if it were lucky and write 21
+// packager would refuse the unit by name (TIME-1) if it were lucky and write 21
 // ms of silence into a two-second position if it were not, which is the shape of
 // the defect that took a rendition out of hls.js permanently once already.
 //

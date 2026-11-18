@@ -235,9 +235,9 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 
 	// MON-4's preview: one table of IDR cells written by the channels and read by
 	// the control listener, and one decoder over it. Both are node-scoped and both
-	// are built here, because the decode permit the decoder holds is node-wide —
-	// two decoders would be two permits, which is the one thing MON-4 says there
-	// must not be.
+	// are built here, because the decoder holds each channel's one decode permit —
+	// two decoders would be two permits for a channel, which is the one thing
+	// MON-4 says there must not be.
 	previews := preview.NewCells()
 	previewer := newPreviewer(previews, clock, cfg.Preview)
 	metrics.RegisterPreview(previewer)
@@ -256,8 +256,8 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 			Frontiers: frontiers,
 			Schedules: schedules,
 			Preview:   previews,
-			// The same decoder, and so the same permit: a thumbnail tile and a
-			// /preview.jpg never decode at once (MON-4, #481).
+			// The same decoder, and so the same permit: a channel's thumbnail tile
+			// and its /preview.jpg never decode at once (MON-4, #481, #1604).
 			Thumbnails: previewer,
 			// A served node reads live sources: it binds the sockets an encoder
 			// is sending to, in real time, on the one SystemClock above. Nothing

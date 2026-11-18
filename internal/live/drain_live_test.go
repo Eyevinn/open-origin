@@ -61,26 +61,13 @@ const drainDeadline = 6 * time.Second
 // than left to a reader to remember.
 const schemaDrainDefault = 30 * time.Second
 
-// heldFetchVolume is how many bytes of delivery response the held connection
-// asks for and never reads. It is the whole trick: nothing here can make the
-// origin's handler slow, so instead it is given more to write than any socket
-// can hold, and the handler blocks mid-write. A connection whose handler is
-// still running is in http.Server's active set, which is what keeps
-// Listeners.Shutdown waiting on it.
-//
-// The obvious technique — one request over a socket opened with a tiny
-// SO_RCVBUF — was written first and does not survive contact with macOS, whose
-// TCP resets the receive buffer to its own auto-tuned size the moment the
-// socket connects (measured: a 2048-byte request came back as 326640, and a
-// 470 KiB segment went out in full without the client reading a byte). Volume
-// does not depend on a socket option being honoured, and 16 MiB is far past any
-// plausible pair of send and receive buffers.
-const heldFetchVolume = 16 << 20
-
-// heldFetchFloor is a sanity bar on the reference segment, not a requirement of
-// the technique: a "segment" of a few hundred bytes would mean this scenario is
-// measuring an error page rather than media, and would ask for tens of
-// thousands of requests to reach the volume above.
+// heldFetchFloor is a sanity bar on the reference segment: a "segment" of a few
+// hundred bytes would mean this scenario is measuring an error page rather than
+// media. It no longer guarantees the hold. holdFetch caps the pipeline at 43 to
+// 45 requests (originReadBuffer), so a segment at the floor asks for about
+// 2.9 MB, no more than the 2.8 MB Mac loopback buffers absorbed in
+// docs/internal/archive/m2-operability-verification.md. The smallest segment the
+// matrix serves today (cmafposter, about 275 KB) asks for some 12 MB, clear of it.
 const heldFetchFloor = 64 << 10
 
 // heldQuiet is how long the delivery counter must stand still before the origin
@@ -769,24 +756,8 @@ func referenceBytes(t *testing.T, h *Harness, segment string) []byte {
 	return body
 }
 
-// heldFetch is the delivery traffic this scenario controls the completion of.
-//
-// It is spoken by hand rather than through http.Client for two reasons a client
-// does not give up: pipelining several requests onto one connection without
-// waiting for the answers, and stopping reading a response mid-body without
-// cancelling the request. A cancelled request is not an in-flight one — it is a
-// client that went away, which is the case NFR-13 is not about.
-//
-// The requests are all for the same position, because what is being held open
-// is the *connection*, and one position that is already whole makes the "it
-// finished, byte for byte" assertion exact.
-type heldFetch struct {
-	conn     net.Conn
-	reader   *bufio.Reader
-	first    *http.Response
-	requests int
-}
-
+// holdSegmentFetch is holdFetch (heldfetch_test.go) over a new connection to
+// h's public listener.
 func holdSegmentFetch(t *testing.T, h *Harness, segment string, reference []byte) *heldFetch {
 	t.Helper()
 
@@ -795,101 +766,7 @@ func holdSegmentFetch(t *testing.T, h *Harness, segment string, reference []byte
 	if err != nil {
 		t.Fatalf("dialling the public listener: %v", err)
 	}
-
-	// No Connection header: HTTP/1.1 keeps the connection alive by default, and
-	// asking for a close would have the origin serve one request and stop
-	// reading the rest.
-	requests := heldFetchVolume/len(reference) + 1
-	var pipeline strings.Builder
-	for range requests {
-		fmt.Fprintf(&pipeline, "GET %s HTTP/1.1\r\nHost: %s\r\n\r\n", segment, addr)
-	}
-	if _, err := io.WriteString(conn, pipeline.String()); err != nil {
-		_ = conn.Close()
-		t.Fatalf("writing %d held requests: %v", requests, err)
-	}
-
-	// A small reader for the same reason nothing reads the bodies: every byte
-	// buffered here is a byte the origin managed to hand off.
-	reader := bufio.NewReaderSize(conn, 1024)
-	//nolint:bodyclose // heldFetch.Close closes it; holding a response open past
-	// the call that read its headers is the whole technique.
-	response, err := http.ReadResponse(reader, nil)
-	if err != nil {
-		_ = conn.Close()
-		t.Fatalf("reading the first held response's headers: %v", err)
-	}
-	if response.StatusCode != http.StatusOK {
-		_ = conn.Close()
-		t.Fatalf("GET %s over the held connection = %d, want 200", segment, response.StatusCode)
-	}
-	return &heldFetch{conn: conn, reader: reader, first: response, requests: requests}
-}
-
-// readSome takes the first n bytes of the first body, which is what makes the
-// exchange observably under way rather than merely dispatched: the origin has
-// read a request and started answering it.
-func (f *heldFetch) readSome(t *testing.T, n int) []byte {
-	t.Helper()
-	body := make([]byte, n)
-	if _, err := io.ReadFull(f.first.Body, body); err != nil {
-		t.Fatalf("reading the first %d bytes of the held response: %v", n, err)
-	}
-	return body
-}
-
-// finish reads every answer the origin still has for this connection and holds
-// each one to being whole.
-//
-// A draining http.Server finishes the response it is writing and then closes
-// the connection rather than picking up the next pipelined request, so the read
-// loop ending in an error is the expected shape and is not itself a failure.
-// What would be a failure is a *body* that ends early: that is the drain having
-// dropped a response it had already begun, which is the one thing NFR-13
-// promises it will not do.
-func (f *heldFetch) finish(t *testing.T, opening, reference []byte) int {
-	t.Helper()
-
-	rest, err := io.ReadAll(f.first.Body)
-	if err != nil {
-		t.Fatalf("the in-flight segment response did not finish: %v "+
-			"(NFR-13 completes responses that were already under way)", err)
-	}
-	served := make([]byte, 0, len(opening)+len(rest))
-	served = append(served, opening...)
-	served = append(served, rest...)
-	if !bytes.Equal(served, reference) {
-		t.Fatalf("the held response was truncated by the drain: %d bytes of %d (NFR-13)",
-			len(served), len(reference))
-	}
-
-	whole := 1
-	for whole < f.requests {
-		response, err := http.ReadResponse(f.reader, nil)
-		if err != nil {
-			// The draining server closed the connection rather than answering
-			// the requests it had not started. That is stopping new work, not
-			// dropping work in progress.
-			break
-		}
-		body, readErr := io.ReadAll(response.Body)
-		_ = response.Body.Close()
-		if readErr != nil {
-			t.Fatalf("response %d of %d ended mid-body (%v); the drain cut off a response it had begun (NFR-13)",
-				whole+1, f.requests, readErr)
-		}
-		if response.StatusCode != http.StatusOK || !bytes.Equal(body, reference) {
-			t.Fatalf("response %d of %d came back %d with %d bytes, want 200 with %d",
-				whole+1, f.requests, response.StatusCode, len(body), len(reference))
-		}
-		whole++
-	}
-	return whole
-}
-
-func (f *heldFetch) Close() {
-	_ = f.first.Body.Close()
-	_ = f.conn.Close()
+	return holdFetch(t, conn, addr, segment, reference)
 }
 
 // requireTheOriginIsBlocked waits until the origin has stopped finishing

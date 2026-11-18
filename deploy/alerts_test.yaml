@@ -818,8 +818,9 @@ tests:
 
   # ----------------------------------------------------------------------- A22
   # FluxpackrPreviewDecoderPanicked, over fluxpackr_preview_failures_total's
-  # panic child, with an hour's window (#397). The vector's only label is
-  # reason; the other reasons are here to show the rule reads panic alone.
+  # panic child, with an hour's window (#397). The vector is labelled by
+  # channel and reason (#1604); the other reasons are here to show the rule
+  # reads panic alone.
 
   # 1. The first panic after the node has been scraped without the child: it
   #    appears at 1 at 70m. A decode child appearing beside it is not a panic.
@@ -828,9 +829,9 @@ tests:
     input_series:
       - series: 'up{instance="n1",job="fluxpackr"}'
         values: '1x600'
-      - series: 'fluxpackr_preview_failures_total{instance="n1",job="fluxpackr",reason="panic"}'
+      - series: 'fluxpackr_preview_failures_total{channel="c1",instance="n1",job="fluxpackr",reason="panic"}'
         values: '_x280 1x320'
-      - series: 'fluxpackr_preview_failures_total{instance="n1",job="fluxpackr",reason="decode"}'
+      - series: 'fluxpackr_preview_failures_total{channel="c1",instance="n1",job="fluxpackr",reason="decode"}'
         values: '_x280 5x320'
     alert_rule_test:
       - {eval_time: 130m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
@@ -838,7 +839,7 @@ tests:
       - eval_time: 70m
         expr: &a22q 'ALERTS{alertname="FluxpackrPreviewDecoderPanicked",alertstate="firing"}'
         exp_samples:
-          - labels: &a22n1 'ALERTS{alertname="FluxpackrPreviewDecoderPanicked",alertstate="firing",instance="n1",job="fluxpackr",reason="panic",severity="ticket"}'
+          - labels: &a22n1 'ALERTS{alertname="FluxpackrPreviewDecoderPanicked",alertstate="firing",channel="c1",instance="n1",job="fluxpackr",reason="panic",severity="ticket"}'
             value: 1
       - {eval_time: 129m, expr: *a22q, exp_samples: [{labels: *a22n1, value: 1}]}
 
@@ -849,9 +850,9 @@ tests:
     input_series:
       - series: 'up{instance="n1",job="fluxpackr"}'
         values: '1x600'
-      - series: 'fluxpackr_preview_failures_total{instance="n1",job="fluxpackr",reason="panic"}'
+      - series: 'fluxpackr_preview_failures_total{channel="c1",instance="n1",job="fluxpackr",reason="panic"}'
         values: '1x280 2x320'
-      - series: 'fluxpackr_preview_failures_total{instance="n1",job="fluxpackr",reason="decode"}'
+      - series: 'fluxpackr_preview_failures_total{channel="c1",instance="n1",job="fluxpackr",reason="decode"}'
         values: '3x280 9x320'
     alert_rule_test:
       - {eval_time: 70m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
@@ -867,7 +868,7 @@ tests:
     input_series:
       - series: 'up{instance="n1",job="fluxpackr"}'
         values: '1x280 0 1x319'
-      - series: 'fluxpackr_preview_failures_total{instance="n1",job="fluxpackr",reason="panic"}'
+      - series: 'fluxpackr_preview_failures_total{channel="c1",instance="n1",job="fluxpackr",reason="panic"}'
         values: '1x280 stale _x11 1x308'
     alert_rule_test:
       - {eval_time: 134m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
@@ -883,7 +884,7 @@ tests:
     input_series:
       - series: 'up{instance="n1",job="fluxpackr"}'
         values: '1x280 0x7 1x312'
-      - series: 'fluxpackr_preview_failures_total{instance="n1",job="fluxpackr",reason="panic"}'
+      - series: 'fluxpackr_preview_failures_total{channel="c1",instance="n1",job="fluxpackr",reason="panic"}'
         values: '1x280 stale _x7 1x312'
     alert_rule_test:
       - {eval_time: 71m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}

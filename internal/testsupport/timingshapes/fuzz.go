@@ -66,8 +66,8 @@ const SameMapLag = "same-map lag"
 //     the audio stepping with the reference, and the legs' units of one
 //     instant in a random order.
 //   - lead: video and audio, the audio arriving up to three seconds ahead of or
-//     behind its video (AudioLead); past half a segment either way is #1109's
-//     accepted limit, outside the contract (Outside).
+//     behind its video (AudioLead); past a segment and a half ahead or half a
+//     segment behind is #1109's accepted limit, outside the contract (Outside).
 //   - same-map lag (SameMapLag): every track missing from GOP 4 or later to
 //     GOP 6, the decode step across the hole longer than DriftTolerance, and
 //     returning on its timeline lag later than it left, frame 0 arriving
@@ -80,12 +80,12 @@ const SameMapLag = "same-map lag"
 //     [0, d - DriftTolerance) and lag in (DriftTolerance, d - residue), each
 //     bound kept two milliseconds clear, twice a 1 kHz clock's tick, so that
 //     no stamp's rounding crosses one.
-//   - reorder: half of every family's shapes but a step's sent in decode
-//     order with two B-frames (Reorder, #1625), the ladder's double-rate leg
-//     and the inherited vector's stalls with them. Not a step's: a forward
-//     step mid-GOP sends a reordered GOP's B-frames back a position (#2019),
-//     and FuzzInherited draws it on its own steps, which open a segment.
-//     Restart is Named's alone, and no named restart is reordered.
+//   - reorder: half of every family's shapes sent in decode order with two
+//     B-frames (Reorder, #1625), the ladder's double-rate leg, the steps and
+//     the inherited vector's stalls with them. A step mid-GOP sends a
+//     reordered GOP's B-frames back a position, which the stage refuses, but
+//     for a double-rate leg's step back (#2019), and FuzzInherited draws
+//     the reorder again on its own steps, which open a segment. Restart is Named's alone, and no named restart is reordered.
 func Fuzz(r *rand.Rand, family string) Feed {
 	rate := Rates[r.Intn(len(Rates))]
 	nominal := int((rate.Num + rate.Den/2) / rate.Den)
@@ -240,7 +240,7 @@ func Fuzz(r *rand.Rand, family string) Feed {
 			return 0
 		}
 	}
-	if r.Intn(2) == 0 && f.StepAt < 0 {
+	if r.Intn(2) == 0 {
 		f.Reorder = 2
 	}
 	return f

@@ -46,11 +46,11 @@ LIVE_CORRUPTION_SECONDS ?= 52
 #
 # What makes that worth a knob rather than a shrug is *how* go test ends a run
 # at its deadline: it panics the test binary, and a panicked binary runs no
-# t.Cleanup — so every ffmpeg, tsfeed, legrelay and cmafposter the scenarios
-# started is orphaned onto the machine, and the next run's ports and encoder are
-# contended by the last run's feeders. The deadline is therefore not a
-# convenience; a `make live` that hits it loses the evidence *and* leaves the
-# machine dirty.
+# t.Cleanup. The harness sweeps every ffmpeg, tsfeed, legrelay and cmafposter
+# the scenarios started just before that panic (armSweeps in
+# internal/live/harness_live_test.go, #1940), but every lane still running is
+# lost. The deadline is therefore not a convenience; a `make live` that hits it
+# loses the evidence.
 #
 # Derived the way live-corruption-soak derives its own: one knob the recipe hands
 # `go test`, validated as a positive integer, plus a margin over what the suite
@@ -61,15 +61,15 @@ LIVE_CORRUPTION_SECONDS ?= 52
 # scenarios twice in one milestone, and the cost of a number that is too large
 # is nothing at all while the cost of one that is too small is the evidence.
 # Raise it rather than lowering LIVE_PARALLEL if a slow box overruns.
-# docs/developer-guide.md section 4 is the gate table and says what a run that
-# hits this deadline leaves behind.
+# docs/developer-guide.md section 4 is the gate table and says which end of a
+# run still leaves the machine dirty.
 LIVE_TIMEOUT_SECONDS ?= 2700
 # One calibration arm's deadline (make calibrate-weights): the settle cap
 # (scaleSettleCap, 720s) plus the cost window (scaleCostWindow, 120s) plus the
 # arm's own start-up bound (calibrationStartupWait, 180s), plus a margin for the
 # node's boot, twenty connections dialling in and the report. An arm that
-# settles early exits early; this is the cap, and a run that hits it orphans its
-# feeders for the reason LIVE_TIMEOUT_SECONDS gives above.
+# settles early exits early; this is the cap, and a run that hits it loses the
+# arm for the reason LIVE_TIMEOUT_SECONDS gives above.
 CALIBRATE_TIMEOUT_SECONDS ?= 1500
 # The dedicated malformed-stream soak scales the committed phase proportions to
 # this full window. Keep ordinary `make live` short; the soak target derives

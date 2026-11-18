@@ -342,11 +342,22 @@ func (f *fragmenter) conceal(next int64) error {
 	// step, not the frozen frameDuration: on a millisecond clock the first step
 	// is 21 ms of a 21.333 ms frame, and a 21 ms head is then lawful (#1737).
 	// The price is stated: a first frame truly lost at phase 0 or 1/64 stamps
-	// 21 ms too, and is not counted.
+	// 21 ms too, and is not counted. A video position opens on its IDR at d·N
+	// (TIME-3), so a video head counts once it is beyond half the mean step,
+	// but only where the previous position's media ends before it: a step
+	// that lands the IDR 2,970 ticks late on a 3,003-tick frame is a
+	// re-anchor's tfdt gap, and the row is what law 7 reads, while a late IDR
+	// the previous position's last frame runs up to loses nothing (user,
+	// 2026-11-12 and 2026-11-16 on #1937).
 	tail := max(end-f.segEnd, 0)
 	head := int64(0)
-	if f.segSamples > 0 && f.stepCount > 0 && (f.segStart-start)*f.stepCount >= f.stepSum {
-		head = f.segStart - start
+	opened := f.segStart - start
+	counted := opened*f.stepCount >= f.stepSum
+	if f.spec.Kind == paramsets.KindVideo && f.chainSeg == f.openSeg-1 && f.chainEnd < f.segTFDT {
+		counted = 2*opened*f.stepCount > f.stepSum
+	}
+	if f.segSamples > 0 && f.stepCount > 0 && counted {
+		head = opened
 	}
 	if head == 0 && tail == 0 {
 		return nil

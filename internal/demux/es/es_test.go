@@ -3,6 +3,7 @@ package es
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -773,5 +774,53 @@ func TestTheAVCHDRSEIBecomesRecordsAndStillTravelsInTheSample(t *testing.T) {
 	}
 	if !bytes.Equal(units[0].Payload, sample) {
 		t.Errorf("the access unit is\n %x\nwant the bitstream's own\n %x", units[0].Payload, sample)
+	}
+}
+
+// adtsFrameObjectType builds one ADTS frame declaring a given AAC object type.
+// ADTS carries it as a two-bit profile that is the object type minus one, so
+// the types it can state are 1 through 4. HE-AAC is object type 5, which this
+// header cannot spell: an ADTS HE-AAC stream signals SBR implicitly behind an
+// AAC-LC profile, and the framer sees an LC stream. The non-LC types an ADTS
+// header can reach are Main, SSR and LTP.
+func adtsFrameObjectType(payload []byte, objectType int) []byte {
+	frame := adtsFrame(payload)
+	frame[2] = frame[2]&^0xC0 | byte(objectType-1)<<6
+	return frame
+}
+
+// TestAnADTSObjectTypeThatIsNotAACLCIsRefusedByNameBeforeOpeningAnEpoch is
+// TIME-4's refusal at the demux, which no test asserted (#2175): disabling
+// validateADTSForM1's object-type guard failed nothing, because Parse still
+// refused the frame one step later, when mp4ff's AudioSpecificConfig encoder
+// declined the type as "audioObjectType N not supported". That is a refusal,
+// but not one an operator can act on: it never says AAC-LC. The assertion is
+// on the name, so it holds only while validateADTSForM1 speaks first.
+func TestAnADTSObjectTypeThatIsNotAACLCIsRefusedByNameBeforeOpeningAnEpoch(t *testing.T) {
+	for _, objectType := range []int{1, 3, 4} {
+		parser := NewADTS(1 << 20)
+		var units []api.MediaUnit
+		sets, err := parser.Parse(pes.Frame{
+			PTS: 900000, DTS: 900000, HasPTS: true,
+			Payload: adtsFrameObjectType(bytes.Repeat([]byte{0x11}, 20), objectType),
+		}, &units)
+		want := fmt.Sprintf("es: AAC object type %d is not AAC-LC", objectType)
+		if err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("an ADTS header declaring object type %d: err = %v, want one beginning %q", objectType, err, want)
+		}
+		if sets != nil || len(units) != 0 {
+			t.Errorf("object type %d opened epoch %v and emitted %d units", objectType, sets, len(units))
+		}
+	}
+
+	// AAC-LC is the one type admitted, so the refusal above is the guard and not
+	// a framer that refuses every profile.
+	parser := NewADTS(1 << 20)
+	var units []api.MediaUnit
+	if _, err := parser.Parse(pes.Frame{
+		PTS: 900000, DTS: 900000, HasPTS: true,
+		Payload: adtsFrameObjectType(bytes.Repeat([]byte{0x11}, 20), 2),
+	}, &units); err != nil || len(units) != 1 {
+		t.Errorf("an AAC-LC ADTS frame: err = %v, %d units", err, len(units))
 	}
 }

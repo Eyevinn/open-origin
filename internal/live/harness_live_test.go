@@ -866,7 +866,7 @@ func (h *Harness) waitForNodeStartup(timeout time.Duration) bool {
 // What this costs, and it is not nothing: a child in the test binary's own
 // process group is reached by a Ctrl-C at the terminal, because a terminal
 // signals the whole foreground group. A child in a group of its own is not.
-// interruptSweep below is what puts that back.
+// armSweeps below is what puts that back.
 func startProcess(t *testing.T, name, command string, args ...string) *Process {
 	t.Helper()
 	if command == "" {
@@ -879,80 +879,189 @@ func startProcess(t *testing.T, name, command string, args ...string) *Process {
 	if err := p.cmd.Start(); err != nil {
 		t.Fatalf("starting %s: %v", name, err)
 	}
-	trackProcess(p)
+	trackProcess(t, p)
 	go func() {
 		err := p.cmd.Wait()
 		p.mu.Lock()
 		p.exit = err
 		p.mu.Unlock()
+		// Untracked where it is reaped, not where it is stopped: a process that
+		// exits on its own frees its PID, and a sweep or the watchdog must
+		// never signal whatever group later takes that number (#2155).
+		startedProcesses.Lock()
+		if _, ok := startedProcesses.open[p]; ok {
+			delete(startedProcesses.open, p)
+			tellWatchdog('-', p)
+		}
+		startedProcesses.Unlock()
 		close(p.done)
 	}()
 	return p
 }
 
-// startedProcesses is every process this suite has started and not yet stopped,
-// and it exists for the one case a t.Cleanup cannot cover: the run ended by
-// hand.
+// startedProcesses is every process this suite has started and not yet reaped,
+// and it exists for the cases a t.Cleanup cannot cover: the run ended by hand,
+// by its deadline, or by its parent's death. Once swept, the run is over, and a
+// process started after that is stopped as it starts.
 var startedProcesses struct {
 	sync.Mutex
-	open map[*Process]struct{}
-	once sync.Once
+	open     map[*Process]struct{}
+	swept    bool
+	once     sync.Once
+	watchdog *os.File
 }
 
-func trackProcess(p *Process) {
+func trackProcess(t *testing.T, p *Process) {
 	startedProcesses.Lock()
 	defer startedProcesses.Unlock()
+	if startedProcesses.swept {
+		signalGroup(p, syscall.SIGKILL)
+		return
+	}
 	if startedProcesses.open == nil {
 		startedProcesses.open = map[*Process]struct{}{}
 	}
+	startedProcesses.once.Do(func() { armSweeps(t) })
 	startedProcesses.open[p] = struct{}{}
-	startedProcesses.once.Do(interruptSweep)
+	tellWatchdog('+', p)
 }
 
-// interruptSweep restores what Setpgid took away: an interrupted run leaves
-// nothing behind.
+// watchdogScript stops, once its stdin ends, every group it was told of and
+// not told was stopped. Its stdin is a pipe whose only write end this test
+// binary holds, so it ends however the binary does: a SIGKILL of it or of its
+// make's whole group, or a panic, none of which runs a line of the binary's
+// own code (#2155). Its grace is sweepGrace's two seconds. It ignores SIGPIPE
+// so a closed stderr cannot stop it before its kills.
+const watchdogScript = `trap '' PIPE
+groups=
+while read -r op pid; do
+	case $op in
+	+) groups="$groups $pid" ;;
+	-) kept=; for g in $groups; do [ "$g" = "$pid" ] || kept="$kept $g"; done; groups=$kept ;;
+	esac
+done
+alive=; n=0
+for g in $groups; do kill -s 0 -- "-$g" 2>/dev/null && { alive="$alive $g"; n=$((n + 1)); }; done
+[ "$n" -gt 0 ] || exit 0
+echo "live: test binary ended — stopping $n process group(s) this suite had started" >&2
+for g in $alive; do kill -s INT -- "-$g" 2>/dev/null; done
+sleep 2
+for g in $alive; do kill -s KILL -- "-$g" 2>/dev/null; done
+echo "live: test binary ended — stopped $n process group(s) this suite had started" >&2
+`
+
+// startWatchdog starts the one process that outlives this binary on purpose,
+// and only until it has stopped what the binary left. A group of its own keeps
+// a kill of the binary's group from reaching it. A failure to start it fails
+// the test but does not stop it, so the process is still tracked and the
+// sweeps below are still armed.
+func startWatchdog(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Errorf("watchdog pipe: %v", err)
+		return
+	}
+	defer r.Close()
+	cmd := exec.Command("sh", "-c", watchdogScript)
+	cmd.Stdin, cmd.Stderr = r, os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		_ = w.Close()
+		t.Errorf("starting the feeder watchdog: %v", err)
+		return
+	}
+	startedProcesses.watchdog = w
+	go func() { _ = cmd.Wait() }()
+}
+
+// tellWatchdog adds or removes a group; the caller holds startedProcesses.
+func tellWatchdog(op byte, p *Process) {
+	if startedProcesses.watchdog != nil {
+		_, _ = fmt.Fprintf(startedProcesses.watchdog, "%c %d\n", op, p.cmd.Process.Pid)
+	}
+}
+
+// sweepGrace is how long a sweep waits between its SIGINT and its SIGKILL.
+const sweepGrace = 2 * time.Second
+
+// armSweeps restores what Setpgid took away: a run that ends early leaves
+// nothing behind, however it ends (#1940).
 //
 // Before the groups above, a Ctrl-C reached every ffmpeg, tsfeed, legrelay and
 // poster the scenarios had started, because they shared the test binary's
 // process group and a terminal signals the group. They no longer do, so the
 // signal is caught here and passed on to each group this suite still owns,
-// before dying the way an unhandled one would have. It is the same sweep the
-// Makefile's LIVE_TIMEOUT_SECONDS comment asks for after a run that overran:
-// orphaned feeders are the next run's contended encoder.
-func interruptSweep() {
+// before dying the way an unhandled one would have.
+//
+// Three other ends run no t.Cleanup and are swept here too. go test's deadline
+// panics the binary, so the sweep runs ahead of it by its own grace and as much
+// again for the kills to land. A killed cmd/go reparents the binary and may
+// close its stdout: the parent is watched, and SIGPIPE is caught so that a write
+// to the closed stdout fails rather than killing the binary before the watch
+// sees the parent go (caught, not ignored, because an ignored signal stays
+// ignored in every child started after it). A killed make leaves cmd/go running
+// to one of the ends above. What no code in this binary can cover, a SIGKILL of
+// it or a panic, the watchdog started first covers from outside (#2155).
+func armSweeps(t *testing.T) {
+	startWatchdog(t)
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	go func() { exitSwept((<-signals).String()) }()
+	parent := os.Getppid()
 	go func() {
-		received := <-signals
-		startedProcesses.Lock()
-		open := make([]*Process, 0, len(startedProcesses.open))
-		for p := range startedProcesses.open {
-			open = append(open, p)
+		// A second is nothing beside what a feeder left running costs, and
+		// the poll is one system call.
+		for range time.Tick(time.Second) {
+			if os.Getppid() != parent {
+				exitSwept("parent exited")
+			}
 		}
-		startedProcesses.Unlock()
-		// The signal first and the kill after it, which is what the terminal
-		// used to do: a node reached by SIGINT drains and seals its packs, and
-		// an ffmpeg reached by it closes its output. The grace is short because
-		// the run is over either way, and nothing here waits on the answer —
-		// what this owes the next run is an empty machine.
-		for _, p := range open {
-			signalGroup(p, syscall.SIGINT)
-		}
-		time.Sleep(2 * time.Second)
-		for _, p := range open {
-			signalGroup(p, syscall.SIGKILL)
-		}
-		fmt.Fprintf(os.Stderr, "live: %s — stopped %d process group(s) this suite had started\n",
-			received, len(open))
-		os.Exit(1)
 	}()
+	if deadline, ok := t.Deadline(); ok {
+		time.AfterFunc(time.Until(deadline)-2*sweepGrace, func() { sweep("deadline") })
+	}
+}
+
+func exitSwept(reason string) {
+	sweep(reason)
+	os.Exit(1)
+}
+
+// sweep stops every group this suite still owns: the signal first and the kill
+// after it, which is what the terminal used to do. A node reached by SIGINT
+// drains and seals its packs, and an ffmpeg reached by it closes its output.
+// The grace is short because the run is over either way, and nothing here
+// waits on the answer — what this owes the next run is an empty machine, since
+// orphaned feeders are the next run's contended encoder. A line goes out before
+// the signal as well as after the kill, so a lane that fails on a feeder the
+// sweep stopped comes after its cause in the log.
+func sweep(reason string) {
+	startedProcesses.Lock()
+	startedProcesses.swept = true
+	open := make([]*Process, 0, len(startedProcesses.open))
+	for p := range startedProcesses.open {
+		open = append(open, p)
+	}
+	startedProcesses.Unlock()
+	fmt.Fprintf(os.Stderr, "live: %s — stopping %d process group(s) this suite had started\n", reason, len(open))
+	for _, p := range open {
+		signalGroup(p, syscall.SIGINT)
+	}
+	time.Sleep(sweepGrace)
+	for _, p := range open {
+		signalGroup(p, syscall.SIGKILL)
+	}
+	fmt.Fprintf(os.Stderr, "live: %s — stopped %d process group(s) this suite had started\n", reason, len(open))
 }
 
 // signalGroup sends one signal to a process's whole group, which is the process
 // and everything it started. A group with nothing left in it is not an error:
-// the leader may already have gone.
+// the leader may already have gone. Nothing is signalled once the leader has
+// been reaped, because its number is then free for the kernel to hand to
+// another process (AGENTS.md rule 6), and every caller gets that here.
 func signalGroup(p *Process, sig syscall.Signal) {
-	if p == nil || p.cmd == nil || p.cmd.Process == nil {
+	if p == nil || p.cmd == nil || p.cmd.Process == nil || p.hasExited() {
 		return
 	}
 	_ = syscall.Kill(-p.cmd.Process.Pid, sig)
@@ -1913,11 +2022,6 @@ func stopProcess(p *Process) {
 	if p == nil || p.cmd == nil || p.cmd.Process == nil {
 		return
 	}
-	defer func() {
-		startedProcesses.Lock()
-		delete(startedProcesses.open, p)
-		startedProcesses.Unlock()
-	}()
 	signalGroup(p, syscall.SIGINT)
 	select {
 	case <-p.done:

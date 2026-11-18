@@ -33,8 +33,8 @@ type Config struct {
 	Readiness ReadinessConfig `json:"readiness"`
 
 	// Preview is MON-4's decode budget for /preview.jpg. It is node-scoped
-	// because the resource it bounds is: one decode permit for the whole
-	// process.
+	// because the one decoder that holds every channel's decode permit is
+	// (#1604).
 	Preview PreviewConfig `json:"preview"`
 
 	// Prometheus is the server the operator console's trends query (MON-16),

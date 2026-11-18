@@ -2217,3 +2217,42 @@ func TestAudioEpochSteppedWithItsVideoIsNotRefused(t *testing.T) {
 		t.Errorf("%d audio units placed more than one position behind the video's newest", behind)
 	}
 }
+
+// TestATrackOnItsOwnMapIsCarriedOnItAcrossAJudgedJump is #2125's shape, the
+// 100,000-shape draw's law 2 red: a reordered 50 fps feed stepped +88200 ticks
+// at frame 306 with its audio not stepped, so the audio takes a map of its own
+// at the 8 s re-anchor, and a jump judged at 10 s replaces the channel anchor.
+// The audio's first unit after it maps below the new boundary on the override
+// it re-maps to, so the closed Interval carries it. Carried on the channel's
+// replaced anchor, a map the audio was never on, it landed about one step back
+// (9.007 s after 9.965 s) on an anchor a Boundary had opened, without one; on
+// its own replaced map it continues at 9.987 s.
+func TestATrackOnItsOwnMapIsCarriedOnItAcrossAJudgedJump(t *testing.T) {
+	f := timingshapes.Feed{Family: "step", Source: 90000, Rate: api.Rational{Num: 50, Den: 1},
+		Declared: true, GOP: 100, Segment: 2 * time.Second, Frames: 1000, Phase: 1998 * time.Millisecond,
+		Legs:  []timingshapes.Leg{{ID: "v720", Stepped: true, Jitter: map[int]int64{500: -450, 501: -870}}},
+		Audio: true, StepAt: 306, Step: 88200, Reorder: 2}
+	r := runOracle(t, f)
+	if len(r.placed) == 0 {
+		t.Fatalf("%s: nothing placed (fault %v)", f, r.fault)
+	}
+	last := map[api.TrackID]int64{}
+	for _, gu := range r.placed {
+		if gu.Unit.TrackID == r.feed.Reference() {
+			continue // the reference presents out of decode order
+		}
+		at := gu.Anchor.GridTime(gu.Grid, gu.Unit.PTS, f.Source)
+		if prev, seen := last[gu.Unit.TrackID]; seen && at <= prev {
+			t.Errorf("%s pts %d placed at grid tick %d on %v, at or before its last at %d",
+				gu.Unit.TrackID, gu.Unit.PTS, at, gu.Anchor, prev)
+		}
+		last[gu.Unit.TrackID] = at
+	}
+	for _, law := range oracleLaws {
+		if law.applies(f) {
+			if v := law.holds(t, r); len(v) > 0 {
+				t.Errorf("%s: law %s: %v", f, law.name, v)
+			}
+		}
+	}
+}

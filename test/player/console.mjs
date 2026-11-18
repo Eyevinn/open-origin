@@ -21,7 +21,7 @@
 // one, which is played from its start over each protocol (#1551). --cut-channel is one the
 // caller has already cut to filler: its card must stand apart, its timeline
 // must draw the filler span, and its declaration is edited last in the drawer,
-// once applied and once refused. Its window is written as an expression of a
+// once applied, once refused as stale (412) and once refused per field (422). Its window is written as an expression of a
 // hidden _windowSeconds, so the drawer shows what it evaluates to, and a window
 // edit is a live field, so the applied one restarts nothing. --hls-window and
 // --segment are the live channel's EffectiveHLSWindow and d, in seconds; the
@@ -75,11 +75,15 @@ async function go(page, hash) {
 
 const waitFor = (page, fn, arg, timeout) => page.waitForFunction(fn, arg, { timeout, polling: 250 });
 
-// seconds reads overview.js short()'s rendering back: "30.0s", "1m02s".
-function seconds(text) {
-  const m = text.match(/seeks back (?:(\d+)m)?([\d.]+)s/);
+// short reads overview.js short()'s rendering back, "30.0s" or "1m02s", as pattern finds it.
+function short(pattern, text) {
+  const m = text.match(pattern);
   return m ? Number(m[1] ?? 0) * 60 + Number(m[2]) : NaN;
 }
+// seconds reads the depth's "seeks back 30.0s"; captionSeconds a hover tile's
+// "−16.8s" or "−1m02s" as seconds behind live.
+const seconds = (text) => short(/seeks back (?:(\d+)m)?([\d.]+)s/, text);
+const captionSeconds = (text) => short(/^−(?:(\d+)m)?([\d.]+)s$/, text);
 
 // duration reads an xs:duration of hours, minutes and seconds.
 function duration(text) {
@@ -143,9 +147,22 @@ async function seekChecks(page, protocol, window, what, latest = async () => win
     const back = before - landed;
     assert(caption.startsWith("−"), `the caption a quarter along the bar is ${JSON.stringify(caption)}, want a time behind live`);
     assert(back >= span / 4 && back <= span + args.segment, `the seek moved back ${back}s, want between a quarter of and the whole ${span}s window`);
+    // The caption is the time behind live the tile promised; where playback
+    // landed is what the click delivered. They are two reads of one quantity
+    // and the bound is d, from the grid. What separates them: the player's
+    // drift from its target latency at the click; the edge's move between
+    // hover and click, which slides the window only at the HLS playlist's
+    // sawtooth top, by under d; the up to 1 s played before the `landed`
+    // read, which lowers back; and the caption's whole-second rounding above
+    // 60 s (DASH), under 1 s. Those leave about 1 s of the d to spare, so a
+    // stall before the seek longer than that reads red here and is not a
+    // caption defect (#1548).
+    const promised = captionSeconds(caption);
+    assert(Math.abs(back - promised) <= args.segment,
+      `the seek moved back ${back}s, the caption promised ${promised}s (${JSON.stringify(caption)}), want them within a ${args.segment}s segment`);
     assert(playing - landed >= 1, `playback did not go on from the seek: ${landed} → ${playing}`);
     assert(/^−\S+ · LIVE$/.test(live), `behind the edge the LIVE button reads ${JSON.stringify(live)}, want "−Ns · LIVE"`);
-    return { caption, before, landed, playing, live };
+    return { caption, promised, back, before, landed, playing, live };
   });
 
   await check(`${protocol} LIVE returns to the edge`, page, async () => {
@@ -552,6 +569,43 @@ async function main() {
         `the save answered "${saved}", want generation ${generation + 1}`);
       assert(/_windowSeconds:\s*90\b/.test(now), `the editor read back without the saved window:\n${now}`);
       return { saved, generation };
+    });
+
+    // Another save moves the node's tag behind the drawer's read, and then the
+    // drawer saves against the tag it read: the 412 an operator with two tabs
+    // open gets (#1548). The refusal shows what the node holds now and keeps
+    // what was typed; Discard hides it so the next step reads its own.
+    await check("edit refused as stale", page, async () => {
+      const text = await page.$eval(`${member} textarea`, (t) => t.value);
+      const behind = await page.evaluate(async (url) => {
+        const read = await fetch(url, { cache: "no-store" });
+        const body = (await read.text()).replace(/_windowSeconds:\s*90\b/, "_windowSeconds: 120");
+        const put = await fetch(url, { method: "PUT", headers: { "If-Match": read.headers.get("ETag") }, body });
+        return { status: put.status, answer: await put.text() };
+      }, `/api/config/channels/${encodeURIComponent(cut)}`);
+      assert(behind.status === 200, `the save behind the drawer answered ${behind.status}: ${behind.answer}`);
+      const typed = `${text}\n// typed against the tag read before another save\n`;
+      try {
+        await page.fill(`${member} textarea`, typed);
+        await page.click(`${member} button[data-action="save"]`);
+        await page.waitForSelector(`${member} .outcome .explain`, { timeout: 30000 });
+        const refused = await page.evaluate((m) => ({
+          head: document.querySelector(`${m} .outcome .explain b`).textContent,
+          saved: document.querySelectorAll(`${m} .outcome .saved`).length,
+          holds: document.querySelector(`${m} .outcome details[open] pre`)?.textContent,
+          kept: document.querySelector(`${m} textarea`).value,
+        }), member);
+        assert(refused.head === "Refused 412:", `the refusal reads "${refused.head}", want "Refused 412:"`);
+        assert(refused.saved === 0, "a save against a stale tag was reported as saved");
+        assert(/_windowSeconds:\s*120\b/.test(refused.holds ?? ""),
+          `"what this node holds now" does not show the window saved behind the drawer: ${JSON.stringify(refused.holds)}`);
+        assert(refused.kept === typed, "the refused text was not kept in the editor");
+        return { head: refused.head, holds: refused.holds };
+      } finally {
+        // Whatever failed above, hide this outcome: the next step waits for
+        // its own, and would otherwise read this one.
+        await page.click(`${member} button[data-action="discard"]`);
+      }
     });
 
     await check("edit refused per field", page, async () => {

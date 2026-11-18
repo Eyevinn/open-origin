@@ -106,6 +106,25 @@ func TestADiscardBoundIsTwoPositionsOfEachTrackPerReturn(t *testing.T) {
 	}
 }
 
+// A late return whose IDR stays on its map discards the video ahead of the
+// first IDR it delivers, under a GOP when that is the return's first, so its
+// event is one position a return, on the same filler.closed rows as the
+// return's two (#2057).
+func TestADiscardBoundIsOnePositionOfEachTrackPerReturnsPartialGOP(t *testing.T) {
+	log := timelineLog(t, "ladder", ladderOpened(480000, 240000, 25, 1, aac48k), api.FillerClosed{ConfigID: 1})
+	timeline := readTimeline(t, log)
+	declared := []quietDeclaration{{match: discards("sink"), reason: "a return's partial GOP", per: eachPartialGOP}}
+
+	if findings, _ := discardBoundFindings(map[string]float64{sinkSeries("v720"): 50, sinkSeries("a-main"): 95},
+		timeline, declared); len(findings) != 0 {
+		t.Fatalf("one return's partial GOP was refused: %v", findings)
+	}
+	findings, _ := discardBoundFindings(map[string]float64{sinkSeries("v720"): 51, sinkSeries("a-main"): 95}, timeline, declared)
+	if len(findings) != 1 || !strings.Contains(findings[0], "bound of 50") {
+		t.Fatalf("one unit of v720 past one position: findings %v, want one naming its bound of 50", findings)
+	}
+}
+
 // The size follows the grid rather than any one lane's: 4 s at 30000/1001
 // fps is 120 video units (119.88 rounded up), and at 44.1 kHz 172.27 AAC
 // frames, 173, and 174 with the frame that runs into the position. One

@@ -32,6 +32,37 @@ func TestEveryEdgeIsReadInTheRunbookAndInTheHelp(t *testing.T) {
 	}
 }
 
+// TestTheReanchorEdgeNamesTheLateReturn holds the help and the runbook's
+// timing-reanchor row to the third thing that moves the edge: a late return whose
+// IDR stays on the map in force (#1421) drops the video ahead of its first IDR
+// with no Interval and no re-anchor counter beside it (#2100), so a reader who
+// knows only the re-anchor and the audio re-map takes it for a climb with no
+// event. The stage reads no fill state there, so the text names the late return,
+// not a filler.
+func TestTheReanchorEdgeNamesTheLateReturn(t *testing.T) {
+	runbook, err := os.ReadFile(runbookPath)
+	if err != nil {
+		t.Fatalf("reading %s: %v", runbookPath, err)
+	}
+	var row string
+	for _, line := range strings.Split(string(runbook), "\n") {
+		if strings.HasPrefix(line, "| `fluxpackr_dropped_units_total{edge=\"timing-reanchor\"}`") {
+			row = line
+		}
+	}
+	if row == "" {
+		t.Fatalf("%s has no row for the timing-reanchor edge", runbookPath)
+	}
+	for name, text := range map[string]string{
+		"help":          newHealthCollector(NewHealth(nil)).dropped.String(),
+		"runbook's row": row,
+	} {
+		if !strings.Contains(text, "late return") || !strings.Contains(text, "#1421") {
+			t.Errorf("the %s never says a late return whose IDR stays on the map in force (#1421) moves timing-reanchor", name)
+		}
+	}
+}
+
 // TestAStageDropLandsOnItsTrack holds fluxpackr_dropped_units_total's label set
 // (#768). A stage edge's count is in units of one track — a 40 ms frame, a
 // 16.7 ms one, a 21.3 ms AAC frame — so it is only convertible to seconds per

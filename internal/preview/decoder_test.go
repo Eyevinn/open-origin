@@ -22,7 +22,7 @@ import (
 // MON-4 names four hardening properties, and this file is one assertion per
 // property plus the picture itself. Each of them is written against the mechanism
 // rather than against the symptom, because each of them is a mutation somebody
-// will one day make while cleaning something up: raise the token capacity to two,
+// will one day make while cleaning something up: raise a permit's capacity to two,
 // drop the deadline, move the pixel check after the decode, delete the recover,
 // let a poisoned frame be retried. Every test below fails for exactly one of those.
 
@@ -142,46 +142,53 @@ func reasonOf(t *testing.T, err error) Reason {
 	return failure.Reason
 }
 
-// --- Property 1: at most one decode node-wide -------------------------------
+// --- Property 1: at most one decode per channel -----------------------------
 
-// TestAtMostOneDecodeRunsNodeWide is the capacity-one token, asserted by
-// instrumentation and never by timing: peak is written at the instant a second
-// decode would have been running, so the test either observed one or it did not.
-//
-// The channels are deliberately different. A per-channel lock would pass a
-// single-channel version of this test and still let a node with fifty channels run
-// fifty decodes at once, which is the failure MON-4 is actually about.
-func TestAtMostOneDecodeRunsNodeWide(t *testing.T) {
-	h := newHarness(t, func(*IDR, Budget) ([]byte, error) {
-		// Long enough that overlapping callers would overlap, short enough that
-		// forty of them finish inside the test. Nothing is asserted about it.
-		time.Sleep(time.Millisecond)
+// TestOneChannelsDecodeNeverRefusesAnothers is #1604's decision: the permit is
+// per channel, so a decode that hangs on one channel's bytes leaves every other
+// channel's preview decoding inside its own deadline, where a node-wide permit
+// would refuse each of them as `budget` and count it against them. That a
+// channel's tile and preview still exclude each other is
+// TestImageTakesTheSamePermitAsJPEG; two `/preview.jpg` callers of one channel
+// are already one decode by the tried mark
+// (TestASecondCallerForOneChannelIsRefusedRatherThanHandedNothing).
+func TestOneChannelsDecodeNeverRefusesAnothers(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	entered := make(chan struct{}, 1)
+
+	h := newHarness(t, func(idr *IDR, _ Budget) ([]byte, error) {
+		if idr.Payload[0] == 0xff {
+			entered <- struct{}{}
+			<-release
+		}
 		return []byte("jpeg"), nil
 	})
 	h.SetLimits(0, Budget{Deadline: 30 * time.Second})
+	h.cells.For("stuck").Put(api.CodecAVC, [][]byte{{0x67}}, []byte{0xff}, epoch)
+	go func() { _, _ = h.JPEG(context.Background(), "stuck") }()
+	<-entered
 
-	const channels, callers = 8, 5
-	for c := range channels {
-		h.put(api.ChannelID(string(rune('a' + c))))
-	}
-
-	var wg sync.WaitGroup
-	for c := range channels {
-		for range callers {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				_, _ = h.JPEG(t.Context(), api.ChannelID(string(rune('a'+c))))
-			}()
+	// The deadline is on the scripted clock and nothing steps it, so a decode
+	// queued behind the hung one's permit waits until the cap and names itself.
+	for _, channel := range []api.ChannelID{"ch-a", "ch-b"} {
+		h.put(channel)
+		answered := make(chan error, 1)
+		go func() {
+			_, err := h.JPEG(t.Context(), channel)
+			answered <- err
+		}()
+		select {
+		case err := <-answered:
+			if err != nil {
+				t.Fatalf("%s's preview failed while another channel's decode hung: %v", channel, err)
+			}
+		case <-time.After(testsupport.WaitCap(t)):
+			t.Fatalf("%s's preview waited behind another channel's hung decode", channel)
 		}
 	}
-	wg.Wait()
-
-	if peak := h.Peak(); peak != 1 {
-		t.Fatalf("%d decodes ran at once across %d channels; MON-4 allows one node-wide", peak, channels)
-	}
-	if h.Peak() == 0 {
-		t.Fatal("no decode ever ran, so the concurrency counter proves nothing")
+	if peak := h.Peak(); peak != 2 {
+		t.Fatalf("%d decodes ran at once, want 2: the hung one and each other channel's beside it", peak)
 	}
 }
 
@@ -331,10 +338,11 @@ func TestAPanicInTheDecoderNeverLeavesItsGoroutine(t *testing.T) {
 		t.Fatalf("a panicking decode was reported as %q, want %q", got, ReasonPanic)
 	}
 
-	// The permit came back, so the node is not dead. A second channel, a second
-	// access unit, and the ordinary path works.
-	h.put("ch-b")
-	if _, err := h.JPEG(t.Context(), "ch-b"); err != nil {
+	// The permit came back, so the channel is not dead. A second access unit
+	// on the same channel, past the cadence window, and the ordinary path works.
+	h.put("ch-a")
+	h.clock.Advance(2 * defaultCadence)
+	if _, err := h.JPEG(t.Context(), "ch-a"); err != nil {
 		t.Fatalf("the decode after a panic failed: %v — the panicking goroutine kept the decode permit", err)
 	}
 }
@@ -436,7 +444,7 @@ func TestAChannelWithNoIDRHasNoPictureAndNoPlaceholder(t *testing.T) {
 //
 // AV1 is the standing answer this gate exists for: hiav1 is generator-only, so
 // the answer is the same on every cadence tick forever and must therefore cost
-// nothing — not a decode, and above all not the node's single permit.
+// nothing — not a decode, and above all not the channel's permit.
 func TestACodecWithNoInProcessDecoderIsNamedAndCostsNoPermit(t *testing.T) {
 	const codec = api.CodecAV1
 
@@ -454,7 +462,7 @@ func TestACodecWithNoInProcessDecoderIsNamedAndCostsNoPermit(t *testing.T) {
 		t.Errorf("%s's refusal does not name the codec: %v", codec, err)
 	}
 	if h.Peak() != 0 {
-		t.Errorf("%s took the node's decode permit; a standing answer must not queue behind one", codec)
+		t.Errorf("%s took the channel's decode permit; a standing answer must not queue behind one", codec)
 	}
 }
 
@@ -520,7 +528,7 @@ func TestEveryFailureCountsUnderABoundedReason(t *testing.T) {
 	h.clock.Advance(2 * defaultCadence)
 	_, _ = h.JPEG(t.Context(), "ch-a")
 
-	labels := gatheredReasons(t, h.Decoder)
+	labels := gatheredReasons(t, h.Decoder, "ch-a")
 	if len(labels) == 0 {
 		t.Fatal("four failures produced no counter samples")
 	}
@@ -534,8 +542,8 @@ func TestEveryFailureCountsUnderABoundedReason(t *testing.T) {
 
 // gatheredReasons reads the reason labels the failure counter actually emitted,
 // through a registry rather than through the struct, so what is asserted is what a
-// scrape would see.
-func gatheredReasons(t *testing.T, d *Decoder) []string {
+// scrape would see, and fails on a series carrying any channel but channel.
+func gatheredReasons(t *testing.T, d *Decoder, channel api.ChannelID) []string {
 	t.Helper()
 
 	registry := prometheus.NewRegistry()
@@ -552,11 +560,16 @@ func gatheredReasons(t *testing.T, d *Decoder) []string {
 		}
 		for _, metric := range family.GetMetric() {
 			for _, pair := range metric.GetLabel() {
-				if pair.GetName() != "reason" {
-					t.Errorf("the failure counter carries a %q label; MON-12 allows only \"reason\"", pair.GetName())
-					continue
+				switch pair.GetName() {
+				case "reason":
+					labels = append(labels, pair.GetValue())
+				case "channel":
+					if pair.GetValue() != string(channel) {
+						t.Errorf("a failure on %s was counted under channel %q", channel, pair.GetValue())
+					}
+				default:
+					t.Errorf("the failure counter carries a %q label; it has only channel and reason", pair.GetName())
 				}
-				labels = append(labels, pair.GetValue())
 			}
 		}
 	}
@@ -704,7 +717,7 @@ func TestACancelledRequestIsNotTheChannelsAnswer(t *testing.T) {
 	}
 
 	// Nothing was counted. The caller went away; the node's budget did not move.
-	if labels := gatheredReasons(t, h.Decoder); len(labels) != 0 {
+	if labels := gatheredReasons(t, h.Decoder, "ch-a"); len(labels) != 0 {
 		t.Errorf("a cancelled request wrote the failure counter under %v; the budget series is what "+
 			"MON-4 is alarmed on, and a closed tab must not move it", labels)
 	}
@@ -777,7 +790,16 @@ func TestAForgottenChannelLeavesNoAnswerBehind(t *testing.T) {
 			t.Fatalf("%s answered %v, want ErrNoIDR", channel, err)
 		}
 	}
+	h.cells.For("ch-a").Put(api.CodecAV1, nil, []byte{1}, epoch)
+	h.clock.Advance(2 * defaultCadence)
+	_, _ = h.JPEG(t.Context(), "ch-a")
+	if len(gatheredReasons(t, h.Decoder, "ch-a")) == 0 {
+		t.Fatal("ch-a's failure was not counted, so the check below proves nothing")
+	}
 	h.Forget("ch-a")
+	if left := gatheredReasons(t, h.Decoder, "ch-a"); len(left) != 0 {
+		t.Errorf("the forgotten channel's failure series are still exported: %v", left)
+	}
 
 	h.mu.Lock()
 	_, kept := h.state["ch-a"]
@@ -788,5 +810,36 @@ func TestAForgottenChannelLeavesNoAnswerBehind(t *testing.T) {
 	}
 	if !other {
 		t.Error("forgetting one channel dropped another's answer")
+	}
+}
+
+// TestADecodeThatFailsAfterItsChannelIsForgottenCountsNothing is the ordering
+// the test above cannot reach: a `/preview.jpg` decode is not part of the
+// channel's pipeline, so it can still be running when the hub forgets the
+// channel, and its failure must not export the removed channel's series again
+// for the life of the process.
+func TestADecodeThatFailsAfterItsChannelIsForgottenCountsNothing(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	h := newHarness(t, func(*IDR, Budget) ([]byte, error) {
+		close(entered)
+		<-release
+		return nil, errors.New("a malformed slice")
+	})
+	h.SetLimits(0, Budget{Deadline: 30 * time.Second})
+	h.put("gone")
+
+	answered := make(chan error, 1)
+	go func() {
+		_, err := h.JPEG(t.Context(), "gone")
+		answered <- err
+	}()
+	<-entered
+	h.Forget("gone")
+	close(release)
+	if err := <-answered; err == nil {
+		t.Fatal("the decode succeeded; it can no longer show where its failure is counted")
+	}
+	if left := gatheredReasons(t, h.Decoder, "gone"); len(left) != 0 {
+		t.Errorf("a decode that failed after its channel was forgotten exported the series again: %v", left)
 	}
 }

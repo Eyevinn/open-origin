@@ -133,7 +133,8 @@ served by one; from a `git archive` copy and under GitHub Actions it says it ski
 run first and everywhere, among them the table that holds the TIME-4 and TIME-10 prose
 (`hack/docrefs/test_prose.py`). The `check` targets are independent, so `make -j8 check` runs them
 side by side: on a Mac it took 90 s where one after another took 175-204 s, with the same verdicts;
-under `-j` the output of the targets interleaves. Everything else is an explicit lane. The decision table:
+under `-j` the output of the targets interleaves. Everything else is an explicit lane. How a claim is judged, what each gate cannot see, and
+how the timing picture is re-run: `verification.md`. The decision table:
 
 | You touched… | Run before pushing | What catches you if you don't |
 |---|---|---|
@@ -170,18 +171,27 @@ that spans tiers owes the highest.
 
 | Tier | Paths | Owes |
 |---|---|---|
-| 1 | the timing stage, the packager, `internal/testsupport/timingshapes` | a `Spec:` line naming an invariant or law; the timing oracle, `make test` and `make test ORACLE_SHAPES=100000` (§6); the invariant runner green with no invariant red outside the expected-red list (`go test ./internal/timing -run TestEveryInvariant`, inside both `make test` runs); three gated lane runs for a moved bound (AGENTS.md rule 9) |
+| 1 | the timing stage, the packager, `internal/testsupport/timingshapes` | a `Spec:` line naming an invariant or law; the timing oracle, `make test` and `make test ORACLE_SHAPES=10000` (§6; `100000` where §6 says); the invariant runner green with no invariant red outside the expected-red list (`go test ./internal/timing -run TestEveryInvariant`, inside both `make test` runs); three gated lane runs for a moved bound (AGENTS.md rule 9) |
 | 2 | the doors, the hub, `internal/output`, the monitor, config | a mutation proof seen red then green (AGENTS.md rule 12) and the lanes the decision table above names for the paths it touches |
 | 3 | docs, `hack/`, rigs | `make check` |
 
 Three traps. `make golden` **fails by design** — the run that rewrote expectations proves nothing;
 review the diff, then run `make test`. **Never run two live lanes in one worktree** — each lane's
-`build` prerequisite rebuilds `./fluxpackr` underneath the other's running node. And **a `make live`
-that hits its deadline leaves the machine dirty**: go test panics the test binary at a deadline,
-running no `t.Cleanup`, so every ffmpeg, tsfeed, legrelay and cmafposter the scenarios started is
-orphaned onto the machine. A run that ends in `panic: test timed out` needs the machine
-swept — `ps -Ao pid,comm` for `ffmpeg`, `fluxpackr`, `cmafposter`, `tsfeed` and the test binary —
-before it is run again, and the numbers from any lane that followed it are suspect.
+`build` prerequisite rebuilds `./fluxpackr` underneath the other's running node. And **a run cut
+short can leave the machine dirty**: the harness stops every process it started through
+`startProcess` (the feeders and nodes) when a run hits its deadline, takes SIGINT or SIGTERM, or
+loses its parent (`go test` or `make` killed), and says so on stderr (`live: <why> — stopping N
+process group(s)`, then `— stopped`; `armSweeps`, #1940). A binary that dies running none of its own
+code (a `kill -9` of it or of its whole process group, or a panic) is covered by a watchdog in a
+process group of its own, which stops what is left once the binary's pipe to it closes (`live: test
+binary ended — …`, #2155). A lane that fails after a first line failed because the sweep stopped its
+feeder. Outside both, stopped only by their lane's own cleanup that a run cut short never reaches:
+the player driver (`internal/live/player_live_test.go`), the console lane's docker container
+(`internal/live/console_live_test.go`) and the Chrome soak driver
+(`internal/live/macos_live_test.go`); a kill of the whole process tree takes the watchdog with it.
+After either, sweep the machine — `ps -Ao pid,ppid,comm` for `ffmpeg`, `fluxpackr`, `cmafposter`,
+`tsfeed` with PPID 1 (or your session's subreaper on Linux) — before the next run, and the numbers
+from any lane that followed it are suspect.
 
 **A capture through the stage.** `go run ./hack/timingreplay -vector <ts|ertmp|cmaf|cmaf-tfdt|hls-pdt|ladder>
 [-rate N/D] [-d D] FILE [FILE2]` replays a real encoder's stamps (an FLV, or a TS read by the TS
@@ -279,8 +289,13 @@ Each rule says whether a machine or a reviewer enforces it.
   publisher.
 - **A timing fix keeps its own row, and the oracle gathers it** (*machine*: `make test`). The oracle
   draws 1,000 shapes per law from a logged seed (`ORACLE_SEED` replays); run `make test
-  ORACLE_SHAPES=100000` before a timing behaviour change merges and put the counts in the PR. Add a
-  fix's shape to `timingshapes.Named` and `oracleNamedRows`. Known defects are
+  ORACLE_SHAPES=10000` (about 3 to 4 minutes) before a timing behaviour change merges and put the
+  counts in the PR. A PR that rewrites an entry in `timingshapes.ExpectedRed` runs `ORACLE_SHAPES=100000`
+  instead: those records are keyed by shape count (1,000 and 100,000), a 10k draw has none of its own and
+  checks only that no shape outside a class is red, and the bound is enumerated only from
+  `timingshapes.Exhaustive`. One `ORACLE_SHAPES=100000` run also goes on the final base of a wave that
+  merged a timing change, before the wave closes; a record that moved there is rewritten in a fix-forward
+  PR. Add a fix's shape to `timingshapes.Named` and `oracleNamedRows`. Known defects are
   `timingshapes.ExpectedRed`, held to exactly what they break, so a fix rewrites its entry in the same
   PR. Which law lives where is `internal/timing/oracle_test.go`'s header.
 - **Every timing clause has a law or a named shape, and every named shape cites a clause** (*machine*:
@@ -417,9 +432,9 @@ segment more per `d`. The hold is at most **1.5·`d` + 0.5 s**, past which, with
 1024 holds, it answers 404; a CDN's origin read timeout and a player's first-byte timeout must exceed
 it. `fluxpackr_delivery_manifest_holds_total{outcome}` counts holds.
 
-With `segdir` and an unchanged declaration the first `200` already lists the inherited window, the
+With `segdir` and the same stream back (the grid, reference video, track set and inits, as OUT-8 states) the first `200` already lists the inherited window, the
 restart's seconds as `EXT-X-GAP` (a `timeline.mpd` break; a 404 on `manifest.mpd`), and old URLs serve
-identical bytes. An edited declaration mints and refills from the live edge. Whether a player rides a
+identical bytes. A restart that differs in any of those mints and refills from the live edge. Whether a player rides a
 restart out is its own retry policy: Safari does; hls.js and dash.js at their defaults do not, and a
 client must treat a 404 or an empty live playlist on a channel it was playing as "not yet" (hls.js:
 `startLoad()`). A late return on the source's own timeline: §8.14.
@@ -470,7 +485,9 @@ reference video re-anchors, another video leg is refused until its keyframes rea
 re-mapped. Only this flag is judged to the end of its run; others would re-anchor a burst-delivered
 feed whose timeline never moved. One stamp per track is kept, so a double rebind can lose one. A
 late return within one session is not stamped and costs short positions until another re-anchor
-(runbook A7; ADR-0008's addendum of 2026-10-12).
+(runbook A7; ADR-0008's addendum of 2026-10-12). A run too short to judge waits for its track's next
+unit however long the input is quiet, a lost session included: only that unit tells a lost session
+from a gap that carries on (`TestAnUndecidedRunWaitsForItsTracksNextUnitAcrossAGap`, #2033).
 
 ### 8.15 An audio timeline that restarts alone: the re-map and its residue
 

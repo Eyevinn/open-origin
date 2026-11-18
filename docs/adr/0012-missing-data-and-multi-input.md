@@ -218,3 +218,91 @@ from a whole d than R, the PDT text's printed resolution plus one tick (`Refused
 `internal/ingest/hlspull.go:1551-1557`; #1249, #1314). Decision 4's alignment on these anchors, twice
 the NTP error between two encoders, is what those refusals leave: disagreement inside them is not
 measured, as the user guide's section 5 says. Lines are at `8e2059b0`.
+
+## Note (2026-11-16, #1465): audio leading its video at start is placed on the channel's map (Aa)
+
+Appended, nothing above is rewritten. Built: candidate Aa of the 2026-10-28 note. Until any track
+is re-anchored (the channel's map replaced, or any one track re-mapped), an audio track that has
+placed nothing on the channel's map is judged ahead of its arrival with a margin of d plus
+DriftTolerance, not DriftTolerance (`anomalous`). Audio up to 1.5·d ahead of its video at start is
+placed on the channel's map, on its picture, and waits its lead out in the pacer; none of it is lost
+at start. Audio more than 1.5·d ahead at start, more than d/2 ahead after a re-anchor, or more than
+d/2 behind its video (the mirror, unchanged) keeps a map of its own as the 2026-10-28 note says, and
+#1109 stays accepted for those. Decided by the user on #1465 (2026-11-12): take Aa.
+
+Measured on the stage, head against `24254f8b` (#1959's fix in), on the 2026-10-28 note's families
+at d = 1 s and 2 s. 0 worse on start, far, tail, r2, gap, p1099, split and wide, and on PR #1447's
+review families at d = 2 s; better on 1,420 and 800 of 6,480 start shapes (d = 2 s and
+1 s), with nothing lost at start up to a lead of 1.5·d. Worse on three:
+
+- A start lead then a restart (4,140 shapes): 693 worse at d = 2 s, 260 at d = 1 s. The audio
+  waiting its lead out in the pacer is discarded when the video's restart breaks the anchor without
+  a judged jump (`breakAnchor` discards the pacer, #645): up to its lead of audio, lost at the
+  break instead of at start. The break's carried skew (#1844) is read at the first break only, so a
+  second break discards again and gives the audio a map of its own, as at base. Over the 692 rows
+  where audio after the break fell at d = 2 s, 54,348 fewer units are placed after it and 32,822
+  fewer in all (d = 1 s: 260 rows, 1,392 and 464); A/V at the end moved on 453 rows (900 at
+  d = 1 s), all closer. The 693rd row (`restartM2s`, tail 6, lead 1,900 ms, phase 1,400 ms) loses
+  five units before the break, its A/V unchanged: 1,664 to 1,659 audio units placed, 942 after the
+  break and -1,900 ms at the end on both trees. On the row traced, base lost the lead at start and
+  none at the break, since its audio already had a map of its own. Carrying paced audio across a
+  break that was not judged is the break-carry question, open as #2067.
+- #1099's gap shape with A/V read (16,320): 1 worse at d = 2 s, 0 at d = 1 s: one more position
+  goes back at the gap's return, while 28 more audio units are placed and A/V at start is 0, from
+  1.7 s.
+- Three renditions restarting (r3, 46,080): 150 worse at d = 2 s and 720 at d = 1 s, judged on
+  units dropped summed per track. Audio arriving before the first video anchor, once held on a map
+  of its own, is now dropped at the stage's edge: one or two units on a row. In all, 101,464 and
+  701,068 more units are placed.
+
+The 2026-10-28 note's counts for Aa (60 and 100 of 4,140; 5 and 48 of 16,320) were measured at
+`16821cd5`, before #1844 and #1959.
+
+Merged with this cost by the user's decision on #1465 (2026-11-16, comment 6906771770); carrying
+paced audio across an unjudged break is fixed separately on #2067.
+
+## Note (2026-11-16, #2042): a reference restarting alone leaves its siblings off Configuration 2, as intended
+
+Appended, nothing above is rewritten; it restates the 2026-10-28 note (#1262) for one shape and
+changes no behaviour. Decided by the lead on #2042 (2026-11-15, accepted on the wave H triage
+recommendation; shown to the user at close).
+
+When ReferenceVideo restarts alone, its PTS returning to zero and its SPS moving while the other
+legs' PTS run on, only the reference moves the map and Configuration 2 opens on its epoch. A sibling
+that did not restart sits ahead of the new map by the time elapsed before the restart. Its
+corroborated run cannot move the map, so it is held; once the run has outgrown the evidence
+buffer's bound (256 units, `defaultMaxSuspect`, about 10 s at 25 fps) it is refused and the leg is
+missing data: its units are counted on `fluxpackr_units_unanchorable_total` (A26) and one WARN names
+it with the reference. It places nothing under Configuration 2 until its own keyframes open their
+positions again. A per-rendition map for such a leg
+(#1107's parked prototype) is not built: it would reverse #1262 for this shape and change the common
+path's output. One mux restarts every leg together, which is the shape
+`TestASingleLadderLegChangingAloneStillReconfigures` pins (#2021); this one needs a separate encoder
+per leg.
+
+`TestALadderReferenceRestartingAloneLeavesItsSiblingsOffConfigurationTwo` pins it on a 400-frame
+three-leg ladder: v720 and v540 hold no Configuration-2 segment, A26 counts their units and no
+other track's, and the log names each once. A feed that ends within 256 units of the restart ends
+before the refusal: `flush` conceals the siblings' held run onto Configuration 2, uncounted on A26
+and unnamed. That is not pinned here; it is #2090.
+
+## Correction (2026-11-16, #2038): the opener bound enforces TIME-1, not TIME-4
+
+Appended, nothing above is rewritten. The 2026-10-28 note says that a keyframe presenting before d·N
+makes the packager refuse the position "(TIME-4)". That refusal is the opener bound, and it enforces
+TIME-1 (segment N covers presentation time [d·N, d·(N+1))). TIME-4 is the audio/video alignment policy.
+
+## Correction (2026-11-18, #2090): a feed that ends under the bound refuses the held run, it does not conceal it
+
+Appended, nothing above is rewritten. The 2026-11-16 note (#2042) ends by saying that a feed ending
+within 256 units of a reference's lone restart has `flush` conceal the siblings' held run onto
+Configuration 2, uncounted on A26 and unnamed, and that this is #2090. #2112 closed #2090 and makes
+that sentence untrue: `flush` now calls `refuseHeld` for a run already judged refused, as the evidence
+buffer's bound would have. The run is dropped, its units are counted on
+`fluxpackr_units_unanchorable_total` (A26), and the one leaveBand WARN names the leg with the
+reference. Configuration 2 holds none of its segments, the same as when the feed runs past the bound.
+A run not judged refused when the input closes, one still being judged (which never corroborated)
+among them, is concealed as before.
+`TestALadderReferenceRestartingAloneUnderTheBoundIsRefusedWhenTheInputEnds` pins it on the same
+ladder with the input ending 75 units after the restart: v720 and v540 each refuse those 75 units,
+hold no Configuration-2 segment, and are named once. No behaviour changes with this note.

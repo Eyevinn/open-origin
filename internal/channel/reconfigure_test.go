@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/slate"
 	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/timeline"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
@@ -450,8 +451,9 @@ func TestTheOldConfigurationClosesAsAReconfigurationNotAStop(t *testing.T) {
 }
 
 // TestBothTracksCompleteAcrossTheReconfigurationBoundary: the trailing segment
-// of the old Configuration closes short and the new one opens cleanly — a
+// of the old Configuration closes and the new one opens cleanly — a
 // reconfiguration must not lose a track's production on either side of it.
+// What that trailing segment's shape is, is the next test's.
 func TestBothTracksCompleteAcrossTheReconfigurationBoundary(t *testing.T) {
 	t.Parallel()
 	run := runReconfigure(t)
@@ -464,6 +466,108 @@ func TestBothTracksCompleteAcrossTheReconfigurationBoundary(t *testing.T) {
 	}
 	if len(secondConfigSegments) == 0 {
 		t.Error("Configuration 2 completed no v720 segments after the reconfiguration")
+	}
+}
+
+// TestTheOldConfigurationsTrailingSegmentFollowsTheGOPPolicy is #2172: a
+// reconfiguration half a cell in leaves the old Configuration's trailing
+// position holding one second of media, and its close is the packager's
+// ordinary close, so GEN-8's policy answers the missing second. Under pad
+// (the schema's default) and splice the position is concealed to the grid
+// boundary; only short publishes it short. ADR-0008 once said this segment is
+// never run to the boundary with a concealed tail; its 2026-11-18 note records
+// that the tree does, and why.
+func TestTheOldConfigurationsTrailingSegmentFollowsTheGOPPolicy(t *testing.T) {
+	t.Parallel()
+	// Frame 75 is mid-GOP, one second into position 1 = [2 s, 4 s).
+	const changeAt = reconfGOP + reconfGOP/2
+	for _, tc := range []struct {
+		policy string
+		want   time.Duration
+	}{
+		{"short", sinkSegment / 2},
+		{"pad", sinkSegment},
+		{"splice", sinkSegment},
+	} {
+		t.Run(tc.policy, func(t *testing.T) {
+			t.Parallel()
+			segments := store.NewMemory(store.Options{})
+			events := timeline.New()
+			t.Cleanup(func() { _ = events.Close() })
+			options := sinkOptions(segments, events, sinkEpoch)
+			filled(&options)
+			options.Filler.GOPPolicy = tc.policy
+			sink := NewSink(options)
+
+			units := reconfigureUnitsChangingAt(sinkEpoch, changeAt)
+			decodableBefore(t, units, changeAt)
+			in := make(chan api.MediaUnit)
+			go func() {
+				defer close(in)
+				for _, unit := range units {
+					in <- unit
+				}
+			}()
+			if err := sink.Drain(t.Context(), in, nil); err != nil {
+				t.Fatalf("Drain: %v", err)
+			}
+			run := trunkRun{sink: sink, segments: segments, events: events}
+			if got := run.ConfigID(); got != 2 {
+				t.Fatalf("the sink ended writing under Configuration %d, want 2", got)
+			}
+
+			grid := run.grid(t)
+			cell := grid.Segment(grid.TicksSince(sinkEpoch.Add(time.Duration(changeAt)*time.Second/25),
+				grid.Config().Timescale))
+			stored := storedSegmentsUnderConfig(t, segments, 1, "v720")
+			if len(stored) == 0 || stored[len(stored)-1] != cell {
+				t.Fatalf("Configuration 1 holds v720 positions %v; the case is about a trailing one at %d", stored, cell)
+			}
+
+			ref := api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: "v720"}
+			var spans uint64
+			for _, sample := range segmentSamples(t, readSegmentRef(t, segments, ref, cell)) {
+				spans += uint64(sample.Dur)
+			}
+			if want := uint64(timing.TicksIn(tc.want, timing.VideoTimescale)); spans != want {
+				t.Errorf("under %s, Configuration 1's trailing v720 position %d spans %d ticks, want %d (%s)",
+					tc.policy, cell, spans, want, tc.want)
+			}
+		})
+	}
+}
+
+// decodableBefore puts real 720p AVC pictures, coded by the slate generator
+// against reconf720SPS, in place of the fixture's placeholder v720 payloads up
+// to the change. Pad continues the last picture's frame_num, so it reads that
+// picture's slice header; on a placeholder it declines and the position is
+// published short whatever the policy (Sink.padded).
+func decodableBefore(t *testing.T, units []api.MediaUnit, changeAt int) {
+	t.Helper()
+
+	coded, err := slate.New(slate.Options{}).Generate(api.SlateTarget{
+		Track:     "v720",
+		Timescale: timing.VideoTimescale,
+		Grid: api.GridConfig{
+			SegmentDuration: timing.TicksIn(sinkSegment, timing.VideoTimescale),
+			Timescale:       timing.VideoTimescale,
+			FrameRate:       api.Rational{Num: 25, Den: 1},
+		},
+		ParamSets: api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{reconf720SPS, reconfPPS}},
+	}, api.SlateSpan{Segments: int64((changeAt + reconfGOP - 1) / reconfGOP)})
+	if err != nil {
+		t.Fatalf("coding the 720p pictures: %v", err)
+	}
+	frame := 0
+	for i := range units {
+		if units[i].TrackID != "v720" || frame >= changeAt {
+			continue
+		}
+		if coded[frame].RandomAccess != units[i].RandomAccess {
+			t.Fatalf("slate frame %d is random access %v, the fixture's %v", frame, coded[frame].RandomAccess, units[i].RandomAccess)
+		}
+		units[i].Payload = coded[frame].Payload
+		frame++
 	}
 }
 

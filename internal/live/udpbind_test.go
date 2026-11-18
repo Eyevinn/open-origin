@@ -116,48 +116,96 @@ func TestAPortClosedUnderAFeedBindsAgain(t *testing.T) {
 		return
 	}
 	const workers, cycles = 4, 100
-	var lost, total atomic.Int64
-	var first atomic.Value
+	var tally bindTally
 	var wg sync.WaitGroup
 	for range workers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for range cycles {
-				total.Add(1)
-				if err := closeUnderAFeedAndBindAgain(); err != nil {
-					lost.Add(1)
-					first.CompareAndSwap(nil, err.Error()) // one type: the causes differ
-				}
+				tally.add(closeUnderAFeedAndBindAgain(fedWithin))
 			}
 		}()
 	}
 	wg.Wait()
-	if n := lost.Load(); n > 0 {
-		t.Errorf("%d of %d binds of a port closed under a feed lost, so a cut leg's relay port "+
-			"would sit in the kernel's pool for the rest of the cut; first: %v", n, total.Load(), first.Load())
+	for _, red := range tally.reds() {
+		t.Error(red)
 	}
-	t.Logf("%d binds, %d lost", total.Load(), lost.Load())
+	t.Logf("%d cycles, %d never fed, %d binds, %d lost", tally.cycles.Load(), tally.unfed.Load(),
+		tally.cycles.Load()-tally.unfed.Load(), tally.lost.Load())
+}
+
+// TestASenderThatNeverFedItsPortIsNoLostBind is the split #1795 made: a cycle
+// whose sender's datagrams did not arrive tried no bind, so it reds on its own
+// line and is not counted as a lost bind.
+func TestASenderThatNeverFedItsPortIsNoLostBind(t *testing.T) {
+	var tally bindTally
+	tally.add(closeUnderAFeedAndBindAgain(time.Millisecond)) // a re-executed sender cannot send 100 datagrams in 1 ms
+	if reds := tally.reds(); len(reds) != 1 || !strings.HasPrefix(reds[0], "1 of 1 cycles tried no bind") {
+		t.Errorf("a cycle whose sender never fed its port was reported as %q", reds)
+	}
+}
+
+// errNeverFed is a cycle that stopped before its bind: the sender's datagrams did
+// not arrive, so the port was never closed under a feed (#1795).
+var errNeverFed = errors.New("the sender's datagrams never arrived")
+
+// fedWithin is how long a cycle waits for its sender's first 100 datagrams.
+const fedWithin = 5 * time.Second
+
+// bindTally counts a run's cycles, the binds among them that lost, and apart
+// from both the cycles whose sender never fed the port, which tried no bind.
+type bindTally struct {
+	cycles, lost, unfed   atomic.Int64
+	firstLost, firstUnfed atomic.Value // one type each: the causes differ
+}
+
+func (b *bindTally) add(err error) {
+	b.cycles.Add(1)
+	switch {
+	case errors.Is(err, errNeverFed):
+		b.unfed.Add(1)
+		b.firstUnfed.CompareAndSwap(nil, err.Error())
+	case err != nil:
+		b.lost.Add(1)
+		b.firstLost.CompareAndSwap(nil, err.Error())
+	}
+}
+
+// reds is what a run fails on, one line for lost binds and one for cycles never fed.
+func (b *bindTally) reds() []string {
+	var reds []string
+	if n := b.lost.Load(); n > 0 {
+		reds = append(reds, fmt.Sprintf("%d of %d binds of a port closed under a feed lost, so a cut leg's relay port "+
+			"would sit in the kernel's pool for the rest of the cut; first: %v", n, b.cycles.Load()-b.unfed.Load(), b.firstLost.Load()))
+	}
+	if n := b.unfed.Load(); n > 0 {
+		reds = append(reds, fmt.Sprintf("%d of %d cycles tried no bind: their sender never fed the port, "+
+			"which is not a lost bind (#1795); first: %v", n, b.cycles.Load(), b.firstUnfed.Load()))
+	}
+	return reds
 }
 
 // closeUnderAFeedAndBindAgain is one cycle: bind a port, have a sender feed it,
-// close it while the sender still sends, and bind it again.
-func closeUnderAFeedAndBindAgain() error {
+// close it while the sender still sends, and bind it again. A sender whose first
+// 100 datagrams have not arrived within fed ends the cycle with errNeverFed.
+func closeUnderAFeedAndBindAgain(fed time.Duration) error {
 	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
 	if err != nil {
 		return err
 	}
 	port := socket.LocalAddr().(*net.UDPAddr).Port
-	fed, read := make(chan struct{}), make(chan struct{})
+	full, read := make(chan struct{}), make(chan struct{})
+	var arrived atomic.Int64
 	go func() {
 		defer close(read)
 		buf := make([]byte, 2048)
-		for n := 1; ; n++ {
+		for {
 			if _, _, err := socket.ReadFromUDP(buf); err != nil {
 				return
 			}
-			if n == 100 {
-				close(fed)
+			if arrived.Add(1) == 100 {
+				close(full)
 			}
 		}
 	}()
@@ -173,10 +221,10 @@ func closeUnderAFeedAndBindAgain() error {
 	}
 	defer func() { _ = stop.Close(); _ = sender.Wait() }()
 	select {
-	case <-fed:
-	case <-time.After(5 * time.Second):
+	case <-full:
+	case <-time.After(fed):
 		_ = socket.Close()
-		return fmt.Errorf("port %d: the sender's datagrams never arrived", port)
+		return fmt.Errorf("port %d: %w: %d of 100 within %s", port, errNeverFed, arrived.Load(), fed)
 	}
 	_ = socket.Close() // the sender is still sending
 	<-read

@@ -55,8 +55,10 @@ func (f Feed) Outside() string {
 			}
 		}
 	}
-	if lead := f.audioLead(); f.Audio && max(lead, -lead) > f.Policy().DriftTolerance {
-		return "audio arriving more than half a segment ahead of or behind its video (#1109, accepted on #1263; user 2026-10-28, #1465)"
+	// Audio ahead of its video is placed on the channel's first map up to one
+	// segment plus DriftTolerance, the anchor's margin (#1465, user 2026-11-12).
+	if lead := f.audioLead(); f.Audio && (lead > f.Segment+f.Policy().DriftTolerance || -lead > f.Policy().DriftTolerance) {
+		return "audio arriving more than a segment and a half ahead of its video, or more than half a segment behind it (#1109, accepted on #1263; user 2026-10-28, #1465)"
 	}
 	return ""
 }
@@ -130,7 +132,7 @@ func (f Feed) KeyframeOffsets(units []Unit) map[api.TrackID][]int64 {
 // a clause. TestTheClauseIndexIsGathered holds every row.
 type Clause struct {
 	ID     string
-	Laws   []string // laws "1a" … "8" and "monotonic", invariants "A1" … "E2"
+	Laws   []string // laws "1a" … "10" and "monotonic", invariants "A1" … "E2"
 	Shapes []string // named shapes, by the start of their Name
 	None   string
 }
@@ -141,7 +143,7 @@ var Clauses = []Clause{
 	{ID: "TIME-1", Laws: []string{"7", "8", "A1", "E1"}, Shapes: []string{"#1258"}},
 	{ID: "TIME-2", None: "the video timescale is the grid's constant; no shape varies it"},
 	{ID: "TIME-3", Laws: []string{"A1", "1a", "4"}, Shapes: []string{"#1467", "RTMP 29.97", "OBS 59.94"}},
-	{ID: "TIME-4", Laws: []string{"5", "C2"}, Shapes: []string{"#1102", "#1470", "#1898"}},
+	{ID: "TIME-4", Laws: []string{"5", "C2"}, Shapes: []string{"#1102", "#1470", "#1898", "#1465"}},
 	{ID: "TIME-5", Laws: []string{"1a", "1b"}, Shapes: []string{"camera", "#1106"}},
 	{ID: "TIME-6", None: "a new Configuration is the channel's, not the stage's; no shape announces one"},
 	{ID: "TIME-8", Laws: []string{"1a", "1b", "2", "4", "6", "A2", "A5", "B3", "D1", "E2"},
@@ -150,18 +152,18 @@ var Clauses = []Clause{
 	{ID: "TIME-10", None: "the host's clock is every shape's Epoch; no shape varies it"},
 	{ID: "C1", Laws: []string{"1a", "1b"}, Shapes: []string{"#1103", "IDR 200 alone", "keyframes 2000 ticks late", "#1793"}},
 	{ID: "C2", Laws: []string{"1a", "4"}, Shapes: []string{"RTMP 29.97", "OBS 59.94", "#1106"}},
-	{ID: "C3", Laws: []string{"2", "4"}, Shapes: []string{"#1384", "sub-half-frame step", "#1121", "#1472", "#1700"}},
+	{ID: "C3", Laws: []string{"2", "4"}, Shapes: []string{"#1384", "sub-half-frame step", "#1121", "#1472", "#1700", "#1937", "#1936"}},
 	{ID: "C4", Laws: []string{"1a", "4", "6", "C3"},
 		Shapes: []string{"#1100", "#1104", "#1086", "a leg constantly", "the reference alone", "one leg alone", "#1459"}},
-	{ID: "C5", Laws: []string{"2", "4", "C1", "C2"}, Shapes: []string{"#1137", "#186"}},
+	{ID: "C5", Laws: []string{"2", "4", "9", "10", "C1", "C2"}, Shapes: []string{"#1137", "#186", "#2113", "#2124"}},
 	{ID: "C6", Laws: []string{"2", "5"}, Shapes: []string{"#1102"}},
 	{ID: "C7", Laws: []string{"1a", "4"}, Shapes: []string{"hole on the lattice"}},
 	{ID: "C8", Laws: []string{"1a"}, Shapes: []string{"camera"}},
 	{ID: "C9", Laws: []string{"A1", "1a", "4"}, Shapes: []string{"#1467"}},
 	{ID: "C10", Laws: []string{"A1"}, Shapes: []string{"#1258"}},
-	{ID: "C11", Laws: []string{"5", "C2"}, Shapes: []string{"#1470", "#1898", "#1121"}},
+	{ID: "C11", Laws: []string{"5", "C2"}, Shapes: []string{"#1470", "#1898", "#1121", "#1465", "#2138", "#2168"}},
 	{ID: "C12", Laws: []string{"2", "7"}},
-	{ID: "C13", Laws: []string{"1a", "2", "4", "5", "6", "monotonic"}}, // Fuzz's reorder (#1625), on no arrival step (#2019)
+	{ID: "C13", Laws: []string{"1a", "2", "4", "5", "6", "monotonic"}}, // Fuzz's reorder (#1625); on an arrival step, the stage refuses B-frames behind their P, but for a double-rate leg's step back (#2019)
 	{ID: "C14", None: "no shape sends a unit 60 s off its arrival"},
 	{ID: "C15", Laws: []string{"1a"}},
 	{ID: "C16", Laws: []string{"A3", "A4"}, Shapes: []string{"#1100", "#1106"}},

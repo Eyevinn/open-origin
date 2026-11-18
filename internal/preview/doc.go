@@ -12,8 +12,8 @@
 // where attacker-controlled bytes drive compute on the operator's own box, in
 // the monitoring path, where a hang looks exactly like a healthy quiet node — so
 // MON-4's four properties are the deliverable and each of them is structural
-// here rather than advisory: a capacity-one token channel (not a mutex and a
-// comment) means at most one decode node-wide; a pixel budget read off the SPS
+// here rather than advisory: a capacity-one token channel per channel (not a
+// mutex and a comment) means at most one decode per channel; a pixel budget read off the SPS
 // *before* any slice is decoded means an oversized bitstream is refused rather
 // than half-reconstructed; a deadline and a `recover` sit on the
 // decoding goroutine's own boundary; and a failed decode marks *those bytes*

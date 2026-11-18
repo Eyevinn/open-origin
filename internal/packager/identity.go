@@ -94,7 +94,7 @@ func (f *fragmenter) checkCompleted() {
 		// closed run's in one position is laid as it decodes (#264 drops only
 		// what decodes before it), so the position holds more than its span. A
 		// track's own re-map writes no row and is held to the EXTINF like any
-		// position.
+		// position, and so is its return onto a break's map (#1963).
 		return
 	}
 	// The media the row accounts for, as a range: the EXTINF itself, but for a

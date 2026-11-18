@@ -474,10 +474,8 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 			}, sender)
 			r.declareOutageNoise()
 			// Bounded here, and required after the return where the fill wrote
-			// a position the return owns (#913), which is what kept SRT
-			// exempt before. The chunked poster stays exempt: one archived
-			// run of it closed its span past the re-anchor and sink stayed 0.
-			returnsRequired := arm.name != "cmaf-ingest-chunked" && strings.HasPrefix(sender, "ffmpeg")
+			// a position the return owns (#913), in every arm and for every
+			// sender (#2091).
 			returnsReason := "the encoder that went away comes back into positions the fill wrote over the outage: " +
 				"94 to 278 units in the run that first counted it"
 			r.expectsFillerReturnDiscards(boundedByEvents, returnsReason)
@@ -585,6 +583,7 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 			// position inside the outage: a threshold from before it is one
 			// the recovery does not have to cross.
 			producedBefore, _, _, _ := r.metric(producedKey)
+			intervalsBefore := len(recordsOfType(timelineRecords(t, r.Harness), "interval.opened"))
 			returned := r.startFeed(arm.feed)
 			r.WaitFor(40*time.Second, "the channel back on real media after the source returned",
 				func() (bool, string, error) {
@@ -612,20 +611,14 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 			// Live-wins drops only the return's media for a position the fill
 			// wrote. A return that re-anchors on a boundary before the fill's
 			// next tick owns the position after the fill's last and drops
-			// nothing (#913: one udp-rtp run of 36 archived, and 25 SRT runs
-			// of 72); every archived run of these arms that closed its span
-			// past the re-anchor moved sink, so there the move stays required.
-			if returnsRequired {
-				wrote, err := fillWroteReturnPosition(processText(r.node), "ladder")
-				if err != nil {
-					t.Fatalf("%s: reading whether the fill wrote a position the return owns: %v", arm.name, err)
-				}
-				if wrote {
-					r.expectsFillerReturnDiscards(requiredAtEvents, returnsReason)
-				} else {
-					t.Logf("%s: the return re-anchored where the fill's span closed, so the fill wrote no "+
-						"position it owns and sink is bounded but not required to move", arm.name)
-				}
+			// nothing (#913). Over 770 archived runs of these arms, sink moved
+			// in all 731 where returnLandedInFill reads true and in none of
+			// the 39 where it reads false (#2075).
+			if returnLandedInFill(t, r.Harness, intervalsBefore) {
+				r.expectsFillerReturnDiscards(requiredAtEvents, returnsReason)
+			} else {
+				t.Logf("%s: the return re-anchored on the boundary after the fill's last position, so the fill "+
+					"wrote no position it owns and sink is bounded but not required to move", arm.name)
 			}
 			positions, _, err := mediaPositions(r.Harness, r.video)
 			if err != nil {
@@ -997,9 +990,9 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 			r.declareOutageNoise()
 			returnsReason := "a restart the transport reports goes to filler, and the restarted encoder's media for " +
 				"the filled positions is dropped: 144 to 278 units in the run that first counted it"
-			// Required on eRTMP only where the fill wrote a position the return
-			// owns, read off the node's log after the return (below, #913).
-			returnsRequired := r.reported() && arm.transport == "ertmp" && strings.HasPrefix(sender, "ffmpeg")
+			// Required where the fill wrote a position the return owns, read off
+			// the node's log after the return (below, #913), in every reported
+			// arm and for every sender (#2091).
 			if r.reported() {
 				// On SRT and CMAF-Ingest the restart can land past the filled
 				// positions.
@@ -1048,6 +1041,7 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 			first := r.feed
 			r.stopFeed()
 			producedBefore, _, _, _ := r.metric(producedKey)
+			intervalsBefore := len(recordsOfType(timelineRecords(t, r.Harness), "interval.opened"))
 			feed := arm.feed
 			if arm.rtpRestart != nil {
 				feed.rtp = arm.rtpRestart
@@ -1081,17 +1075,29 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 			// the fill writes nothing the return then anchors in, and sink
 			// stays 0 (3 of 3 ffmpeg-bframes runs on #928). Live-wins drops
 			// only the return's media for a position the fill wrote, so the
-			// move is required exactly there, as in the go-away lane.
-			if returnsRequired {
-				wrote, err := fillWroteReturnPosition(processText(r.node), "ladder")
-				if err != nil {
-					t.Fatalf("%s: reading whether the fill wrote a position the return owns: %v", arm.name, err)
-				}
-				if wrote {
+			// move is required exactly there, as in the go-away lane. Over 160
+			// archived eRTMP runs, sink moved in all 135 where returnLandedInFill
+			// reads true; of the 25 where it reads false, 24 stayed at 0 and one
+			// moved a single audio unit that landed early (#2075). The eRTMP
+			// count is the original evidence: #2091's sweep of 481 archived
+			// restart runs found none of the SRT, chunked CMAF and non-ffmpeg
+			// runs where it reads true with sink at 0. A per-fragment CMAF-Ingest
+			// encoder closes no connection, so a restart this short does
+			// re-anchor before the door's idle bound fires, which is the
+			// schema's 8 s since this lane writes no SourceIdleTimeout: no
+			// fill, no return from it, and nothing for the predicate to read
+			// (4 of 4 runs of each ffmpeg sender, #2091).
+			noFill := arm.name == "cmaf-ingest-per-fragment" &&
+				len(recordsOfType(withoutFillerJoins(timelineRecords(t, r.Harness)), "filler.closed")) == 0
+			if noFill {
+				t.Logf("%s: the restart re-anchored before the door's idle bound, so the channel never filled and "+
+					"sink is bounded but not required to move", arm.name)
+			} else if r.reported() {
+				if returnLandedInFill(t, r.Harness, intervalsBefore) {
 					r.expectsFillerReturnDiscards(requiredAtEvents, returnsReason)
 				} else {
-					t.Logf("%s: the restart re-anchored where the fill's span closed, so the fill wrote no "+
-						"position it owns and sink is bounded but not required to move", arm.name)
+					t.Logf("%s: the restart re-anchored on the boundary after the fill's last position, so the fill "+
+						"wrote no position it owns and sink is bounded but not required to move", arm.name)
 				}
 			}
 			if r.framing == "rtp" {

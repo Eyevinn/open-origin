@@ -69,6 +69,7 @@ Other agents and sessions often share this clone and this machine. Most of these
 - Test conventions, fixture claims, "assert the kind, not the configuration": §6.
 - Which document takes a new paragraph: `docs/README.md` §3. A record under `docs/internal` is never
   edited: `docs/internal/README.md`, held by `make doc-refs`.
+- What a claim's judge and gate are, and what a green gate cannot see: `docs/verification.md`.
 - A PR body is checked before `gh pr create`: `python3 hack/prbody/prbody.py body.md`.
 - Every live scenario is swept at teardown for counters and WARN lines: `internal/live/quiet_live_test.go`.
 

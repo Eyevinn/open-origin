@@ -994,8 +994,8 @@ func (o *Origin) listedFor(
 // standalone node mints configIDs afresh on a restart, so the same URL can carry
 // different bytes after one (#114), and a client that had been promised it never
 // needs to refetch would keep the old init. #116 narrowed that without closing
-// it — with segdir and a readable resumption record an unchanged restart resumes
-// its namespace and so serves the same bytes, and an edited declaration mints
+// it — with segdir and a readable resumption record the same stream back resumes
+// its namespace and so serves the same bytes, and a changed grid, track set or init mints
 // above the floor and so lands on a new URL — but a node with no segdir is
 // ConfigID 1 again at every restart, and a record that is missing or corrupt
 // reads as absent and mints. The hazard outlives the fix wherever the record

@@ -327,8 +327,8 @@ func renderPeriods(
 // api.SegmentsMissing span (#119), so the handover clamp below follows it down
 // on its own and the depth is the window both documents actually list — the
 // timeline says "this much, and here are the positions that are not there",
-// which is the sentence a depth could not say. A restart that *mints* — an
-// edited declaration, or no record on the volume — inherits nothing, its
+// which is the sentence a depth could not say. A restart that *mints* —
+// changed grid, track set or init, or no resumable record on the volume — inherits nothing, its
 // handover is where this process began, and the clamp shortens the advertised
 // window on both protocols exactly as it did before. One rule, two outcomes,
 // and both read off the log this renderer already projects from.

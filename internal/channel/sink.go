@@ -390,8 +390,9 @@ type Sink struct {
 	// time.
 	pending *pendingReconfigure
 
-	// unpackageable is the tracks whose latest parameter-set epoch cannot be
-	// represented by the selected CMAF sample entry. Units on one stay
+	// unpackageable is the tracks whose latest parameter-set epoch (before the
+	// open, the epoch observe recorded) cannot be represented by the selected
+	// CMAF sample entry. Units on one stay
 	// quarantined until the stream states another, packageable epoch; otherwise a
 	// single hostile header could either restart the whole channel or be written
 	// under an init that does not describe it.
@@ -1195,10 +1196,25 @@ func (s *Sink) isVideo(track api.TrackID) bool {
 // observe records what a unit says about the Configuration and opens the
 // generation once every declared track has spoken.
 func (s *Sink) observe(ctx context.Context, placed timing.GridUnit) error {
-	s.observed.grid = placed.Grid
-	s.observed.anchor = placed.Anchor
-	if placed.Unit.ParamSets != nil {
-		s.observed.sets[placed.Unit.TrackID] = *placed.Unit.ParamSets
+	// The Configuration opens on the map the oldest held unit was placed on, so
+	// every held unit replays as if it arrived after the open: a jump judged
+	// while the sink waited opens Interval 2 through the re-anchor path rather
+	// than Interval 1, which left the media held before it below the handover,
+	// dropped (#1952). Each track keeps the first packageable parameter sets it
+	// stated for the same reason: a held restatement replays as a reconfiguration,
+	// not as the init of a Configuration opened on an older grid, and a held epoch
+	// no sample entry can carry replays into the quarantine, not into the open's
+	// failure (#2101). A track with no packageable epoch keeps its last one, which
+	// fails the open as it always did.
+	if len(s.held) == 0 {
+		s.observed.grid, s.observed.anchor = placed.Grid, placed.Anchor
+	}
+	if sets, track := placed.Unit.ParamSets, placed.Unit.TrackID; sets != nil {
+		if _, stated := s.observed.sets[track]; !stated || s.unpackageable[track] {
+			s.observed.sets[track] = *sets
+			_, _, err := s.describeTrack(track, *sets, s.observed.grid)
+			s.unpackageable[track] = err != nil
+		}
 	}
 
 	if s.firstArrival.IsZero() {
@@ -1528,14 +1544,20 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 		// of live-wins that fillOpen cannot decide: the fill writes the
 		// position the clock is in, on the tick, and the returning feed's
 		// media for that position arrives after it, later than the clock by
-		// ADR-0002's snap residual plus the pipeline. So on every recovery the
-		// fill has reached a position the feed then comes back into. Writing
-		// the media anyway was #79: refused by the archive where the fill had
-		// completed the position — a corruption ticket (runbook A7) per outage
-		// on a healthy input — and appended behind the slate where the fill
-		// still held it open, a hundred frames in a fifty-frame position that
-		// nothing counted. The live run begins at the first position the fill
-		// did not reach, which is at most two positions on, and fillTracks
+		// ADR-0002's snap residual plus the pipeline. So a recovery usually
+		// comes back into a position the fill has reached, but not always: a
+		// return that re-anchors on a boundary before the fill's tick owns the
+		// position, and none of its video is dropped here (#913). A unit that
+		// presents ahead of its first IDR, an audio frame (#933), can still
+		// map into the fill's last position and be dropped here: 1 to 52
+		// audio units in the runs archived on #2074 and #2075.
+		// Where the fill did write the unit's position, writing the media
+		// anyway was #79: refused by the archive where the fill had completed
+		// the position — a corruption ticket (runbook A7) per outage on a
+		// healthy input — and appended behind the slate where the fill still
+		// held it open, a hundred frames in a fifty-frame position that nothing
+		// counted. The live run begins at the first position the fill did not
+		// reach, which is at most two positions on, and fillTracks
 		// stops running ahead of a flowing feed so that it is only ever the
 		// boundary and not the whole hysteresis window.
 		//
@@ -1871,11 +1893,11 @@ func (s *Sink) holdPending(ctx context.Context, placed timing.GridUnit) error {
 }
 
 // commitReconfigure mints the Configuration the pending reconfiguration
-// describes: the old generation closes short at the boundary it holds
-// (ADR-0008), the new one opens over the observation pendingReconfigure.next
-// merged, and every unit held while the wait ran, including the one that
-// just completed it, is replayed into whichever generation is current once
-// that is done.
+// describes: the old generation closes at the boundary it holds, its
+// trailing position answered by gopPolicy (ADR-0008's 2026-11-18 note), the
+// new one opens over the observation pendingReconfigure.next merged, and
+// every unit held while the wait ran, including the one that just completed
+// it, is replayed into whichever generation is current once that is done.
 //
 // The replay goes through push and not the packager directly, which is what
 // lets it be the ordinary path rather than a second one: a held unit that

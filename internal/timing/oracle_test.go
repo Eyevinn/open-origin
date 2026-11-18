@@ -2,6 +2,7 @@ package timing
 
 import (
 	"fmt"
+	"log/slog"
 	"math"
 	"math/rand"
 	"os"
@@ -21,7 +22,9 @@ import (
 // shapes drawn from a logged seed, for every named shape, and, under the make
 // switch, for every shape of the cut rule's bound. Laws 3 and 7 are
 // internal/packager's identity_test.go, law 8 internal/hls's extinf_law_test.go.
-// Laws 1a and 4, which count lost positions, returned with #1480.
+// Laws 1a and 4, which count lost positions, returned with #1480. Laws 9 and
+// 10, a reference restarting alone and a ladder restarting together (#2113,
+// #2115), judge the named shapes alone (namedLaws): Fuzz draws no restart.
 //
 // `make test` draws 1,000 shapes per law (the decision of 2026-10-21);
 // `make test ORACLE_SHAPES=100000` draws 100,000 per law and also enumerates
@@ -138,6 +141,8 @@ type oracleRun struct {
 	placed  []GridUnit
 	report  *recordingReporter
 	fault   error
+	// logged is what the stage logged at WARN and above.
+	logged *strings.Builder
 	// started is the unit whose forward the first placed unit left on.
 	started timingshapes.Unit
 }
@@ -146,7 +151,8 @@ type oracleRun struct {
 func runOracle(t *testing.T, f timingshapes.Feed, adjust ...func(*StageOptions)) oracleRun {
 	t.Helper()
 	r := oracleRun{feed: f, options: oracleOptions(t, f), units: f.Units(), of: map[oracleKey]timingshapes.Unit{},
-		report: &recordingReporter{}}
+		report: &recordingReporter{}, logged: &strings.Builder{}}
+	r.options.Logger = slog.New(slog.NewTextHandler(r.logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	for _, u := range r.units {
 		r.of[keyOf(u.MediaUnit)] = u
 	}
@@ -769,6 +775,117 @@ var law1c = oracleLaw{
 	holds:    oracleLaws[0].holds,
 }
 
+// restartsBehind is whether f's encoder restarts behind where it left: from
+// frame At its timestamps begin again before the last frame's. The user's
+// option D on #2113 judges a reference's siblings by it.
+func restartsBehind(f timingshapes.Feed) bool {
+	return f.Restart != nil && float64(f.Restart.Offset) < float64(f.Restart.At-1)*f.FrameTicks()
+}
+
+// leavesItsSiblings is whether f's restart moves the reference's timeline off
+// its siblings': behind where it left (restartsBehind), or forward of where it
+// left by more than DriftTolerance, which the user's option A on #2124 reads as
+// the reference stepping ahead of its own clock. A forward step within
+// DriftTolerance leaves a sibling within the band.
+func leavesItsSiblings(f timingshapes.Feed) bool {
+	if f.Restart == nil || restartsBehind(f) {
+		return f.Restart != nil
+	}
+	ahead := float64(f.Restart.Offset) - float64(f.Restart.At)*f.FrameTicks()
+	return ahead > f.Policy().DriftTolerance.Seconds()*float64(f.Source)
+}
+
+// onNewMap is, per track, how many units the stage placed on a map a break set.
+func (r oracleRun) onNewMap() map[api.TrackID]int {
+	out := map[api.TrackID]int{}
+	for _, gu := range r.placed {
+		if gu.OnInterval {
+			out[gu.Unit.TrackID]++
+		}
+	}
+	return out
+}
+
+// refused is, per track, how many units A26 refused.
+func (r oracleRun) refused() map[api.TrackID]int {
+	out := map[api.TrackID]int{}
+	for _, u := range r.report.unanchorable {
+		out[u.track]++
+	}
+	return out
+}
+
+// law9 is #2113's (#2115) and #2124's: a ladder's reference restarting alone,
+// with its audio, behind where it left or ahead of it past DriftTolerance
+// (leavesItsSiblings), while a sibling keeps counting. Only the
+// reference moves the map (ADR-0012, #1262), so the sibling is missing data:
+// none of it is placed on the map the restart set, A26 refuses it, and one WARN
+// names it (#2042, #2090). What restarted is placed on that map, unrefused.
+// Restart is Named's alone (Fuzz draws none), so the law, like law 10, ranges
+// over the named shapes only (namedLaws), and no law's seed moves.
+var law9 = oracleLaw{
+	name:   "9",
+	claim:  "a sibling its reference's restart alone strands, behind or ahead, is refused on A26 with one WARN, never placed",
+	source: "the user's option D on #2113 and option A on #2124; ADR-0012; #1262; #2042",
+	applies: func(f timingshapes.Feed) bool {
+		return leavesItsSiblings(f) && f.Restarts(f.Reference()) &&
+			slices.ContainsFunc(f.Legs, func(leg timingshapes.Leg) bool { return !f.Restarts(leg.ID) })
+	},
+	holds: func(_ *testing.T, r oracleRun) []string {
+		placed, refused := r.onNewMap(), r.refused()
+		var out []string
+		for _, track := range r.tracks() {
+			if r.feed.Restarts(track) {
+				if placed[track] == 0 || refused[track] != 0 {
+					out = append(out, fmt.Sprintf("%s restarted with the reference: %d units on its map, %d refused on A26, "+
+						"want some and none", track, placed[track], refused[track]))
+				}
+				continue
+			}
+			named := strings.Count(r.logged.String(), "track="+string(track)+" reference="+string(r.feed.Reference()))
+			if placed[track] != 0 || refused[track] == 0 || named != 1 {
+				out = append(out, fmt.Sprintf("%s kept counting: %d units on the reference's new map, %d refused on A26, "+
+					"named in %d WARNs, want none, some and one", track, placed[track], refused[track], named))
+			}
+		}
+		return out
+	},
+}
+
+// law10 is law 9's converse (#2121 review, #2115): a ladder whose every leg
+// restarts on one instant, behind where it left, follows its reference onto
+// the map the restart set whatever its legs' arrivals do, so every track is
+// placed there, A26 refuses nothing and nothing is logged at WARN. Arrival is
+// not a timestamp.
+var law10 = oracleLaw{
+	name:   "10",
+	claim:  "a ladder restarting together is placed on its new map whatever its arrivals, with no A26 and no WARN",
+	source: "#2113's converse (#2121 review); ADR-0012",
+	applies: func(f timingshapes.Feed) bool {
+		return restartsBehind(f) && len(f.Legs) > 1 && f.Restart.Legs == nil
+	},
+	holds: func(_ *testing.T, r oracleRun) []string {
+		placed := r.onNewMap()
+		var out []string
+		for _, track := range r.tracks() {
+			if placed[track] == 0 {
+				out = append(out, fmt.Sprintf("%s restarted with the reference and placed nothing on its map", track))
+			}
+		}
+		for track, n := range r.refused() {
+			out = append(out, fmt.Sprintf("A26 refused %d of %s's units, want none", n, track))
+		}
+		if n := strings.Count(r.logged.String(), "level=WARN"); n != 0 {
+			out = append(out, fmt.Sprintf("%d lines logged at WARN, want none", n))
+		}
+		return out
+	},
+}
+
+// namedLaws are the laws judged over the named shapes alone: their domain is
+// one Fuzz never draws.
+var namedLaws = []oracleLaw{law9, law10}
+
 // oracleVectors are the option vectors every law is judged under, each on its
 // own draw of the same size (the lead's decision of 2026-11-09 on #1681): the
 // arrival-time stage, and the inherited timeline of CMAF-Ingest's tfdt and
@@ -816,7 +933,7 @@ func TestEveryLawHoldsOverItsOwnShapeFamilies(t *testing.T) {
 					run := runOracle(t, f)
 					tally.Judge(f, timingshapes.Expected(f, name), law.holds(t, run)...)
 					if monotonicApplies(f) {
-						steady.Judge(f, nil, monotonic(run))
+						steady.Judge(f, timingshapes.Expected(f, "monotonic under "+name), monotonic(run))
 					}
 					if counted {
 						for _, track := range run.tracks() {
@@ -831,7 +948,8 @@ func TestEveryLawHoldsOverItsOwnShapeFamilies(t *testing.T) {
 					t.Logf("law %s left out %d of its shapes' %d tracks, those behind the reference (#1771)", name, behind, tracks)
 				}
 				tally.Report(t, name, law.claim, timingshapes.Draw(shapes, seed))
-				steady.Report(t, "monotonic under "+name, "positions never go backward and the stage never stops", -1)
+				steady.Report(t, "monotonic under "+name, "positions never go backward and the stage never stops",
+					timingshapes.Draw(shapes, seed))
 			})
 		}
 	}
@@ -970,10 +1088,11 @@ func testOracleBound(t *testing.T) {
 // oracleNamedRows are the rows each fixing task proved itself with, gathered
 // by reference (decision 24): the row stays in its own file as that task's
 // proof, and its shape, ported into timingshapes.Named under the tag listed
-// here, runs through every law whose domain holds it. #1109 has none: #1263
-// changed no code and the user accepted it as a known limit in both
-// directions (2026-10-28, #1465), so the fuzzed "lead" family past half a
-// segment is outside the loss and sync laws' domains (timingshapes.Feed.Outside).
+// here, runs through every law whose domain holds it. #1109's row is #1465's,
+// audio ahead at start; the rest of #1109 stays a known limit in both
+// directions (user 2026-10-28, #1465), so the fuzzed "lead" family more than
+// d + DriftTolerance ahead or DriftTolerance behind is outside the loss and sync
+// laws' domains (timingshapes.Feed.Outside).
 var oracleNamedRows = []struct{ issue, test, file, shape string }{
 	{"#1102", "TestATornReturnsAudioResumesAtTheVideosPosition", "stranded_test.go", "#1102"},
 	{"#1121", "TestAReanchorsOwnIDRIsNotTheClosedIntervalsTail", "stranded_test.go", "#1121"},
@@ -995,6 +1114,13 @@ var oracleNamedRows = []struct{ issue, test, file, shape string }{
 	{"#1106", "TestLegsOnTheirOwnMillisecondClocksGetOneVerdictInEveryOrder", "reanchor_test.go", "#1106"},
 	{"#1700, a ladder step", "TestASiblingAtTheHoldsLastInstantLosesTheSamePositionsInEveryArrivalOrder", "millisecondstep_test.go", "#1700 ladder step"},
 	{"#1700, an early step", "TestAnAnchorOnAJitteredIDRLosesNoMoreOnALongerFeed", "millisecondstep_test.go", "#1700 step"},
+	{"#1465", "TestAudioLeadingItsVideoAtStartLosesNothingAndSitsOnIt", "startlead_test.go", "#1465"},
+	{"#2113", "TestAReferenceRestartingAloneLeavesItsSiblingsRefusedAtEveryArrivalPhase", "referencealone_test.go",
+		"#2113 the reference restarting alone"},
+	{"#2124", "TestAReferenceJumpingForwardAloneLeavesItsSiblingsRefused", "referencealone_test.go",
+		"#2124 the reference jumping forward alone"},
+	{"#2113, the converse", "TestALadderRestartingTogetherKeepsEverySiblingWhateverItsLegsArrivalsDo", "referencealone_test.go",
+		"#2113 the ladder restarting together"},
 }
 
 // TestOracleNamedRowsAreGathered is criterion 3's table check: every listed
@@ -1017,20 +1143,21 @@ func TestOracleNamedRowsAreGathered(t *testing.T) {
 	}
 }
 
-// TestEveryLawHoldsOverEachNamedShape runs every law whose domain holds the shape, and
-// monotonic, over every named shape. Each expected-red class but #1482 (which
-// has no named shapes) carries named shapes of its own issue, so its count is
-// held at every seed.
+// TestEveryLawHoldsOverEachNamedShape runs every law whose domain holds the
+// shape, namedLaws' too, and monotonic, over every named shape. Each expected-red class but #1482 and
+// #2019 (which have no named shapes) carries named shapes of its own issue,
+// so its count is held at every seed.
 func TestEveryLawHoldsOverEachNamedShape(t *testing.T) {
 	t.Parallel()
+	laws := append(slices.Clone(oracleLaws), namedLaws...)
 	tallies := map[string]*timingshapes.Tally{}
-	for _, law := range oracleLaws {
+	for _, law := range laws {
 		tallies[law.name] = &timingshapes.Tally{}
 	}
 	var steady timingshapes.Tally
 	for _, f := range timingshapes.Named() {
 		run := runOracle(t, f)
-		for _, law := range oracleLaws {
+		for _, law := range laws {
 			if law.applies(f) {
 				tallies[law.name].Judge(f, timingshapes.Expected(f, law.name), law.holds(t, run)...)
 			}
@@ -1039,7 +1166,7 @@ func TestEveryLawHoldsOverEachNamedShape(t *testing.T) {
 			steady.Judge(f, nil, monotonic(run))
 		}
 	}
-	for _, law := range oracleLaws {
+	for _, law := range laws {
 		tallies[law.name].Report(t, law.name, law.claim, timingshapes.NamedDraw)
 	}
 	steady.Report(t, "monotonic", "positions never go backward and the stage never stops", timingshapes.NamedDraw)

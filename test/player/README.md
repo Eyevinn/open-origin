@@ -556,11 +556,11 @@ page's layout, its folded sections and their summaries, and an open section kept
 sparklines and all trends drawn from Prometheus; the player over HLS and then DASH, each playing,
 each bar spanning its own window to within one segment (the HLS window after watching longer than it, the
 `timeShiftBufferDepth` read off the channel's `timeline.mpd` before and after the bar, which grows on a channel younger than its window), the `live` caption at the bar's end, a
-seek back, the LIVE button back to the edge, the HLS bar's hover tile (a tile past its sheet's first, hovered at its middle and
+seek back (landing within one segment of the time its caption promised), the LIVE button back to the edge, the HLS bar's hover tile (a tile past its sheet's first, hovered at its middle and
 held to the sheet URL and offset the image playlist under `/origin/` gives, #1860), and the mute state kept across the switch; unmute; the
 timeline's filler span; and the edit drawer opened by `#/edit/{id}` with the player playing on under
 it unremounted, the evaluated value of the cut channel's `window` (an expression of a hidden
-`_windowSeconds`), an edit applied and one refused with its field errors. It is a file of its own and not a `drive.mjs`
+`_windowSeconds`), an edit applied, one refused as stale (412, showing what the node holds now) and one refused with its field errors. It is a file of its own and not a `drive.mjs`
 scenario because the console has no `window.fluxpackrHarness`: only the Chrome launch is shared.
 
 The lane skips, with the command that fixes it, when Docker is missing, its daemon is down, or the

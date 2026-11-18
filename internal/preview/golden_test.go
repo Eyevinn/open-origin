@@ -75,7 +75,7 @@ func TestThePreviewAndASheetKeepTheirBytes(t *testing.T) {
 	d := New(Options{Cells: NewCells(), Budget: Budget{Deadline: time.Minute}})
 	var tiles [SheetTiles]*image.NRGBA
 	for i := range tiles {
-		picture, err := d.Image(t.Context(), idrs[i])
+		picture, err := d.Image(t.Context(), "golden", idrs[i])
 		if err != nil {
 			t.Fatalf("decoding IDR %d of %s: %v", i, avcCapturePath, err)
 		}

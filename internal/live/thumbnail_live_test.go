@@ -175,7 +175,7 @@ func (d *tileDecoder) position(ctx context.Context, position Position) (decodedT
 	if err != nil {
 		return decodedTile{}, fmt.Errorf("counting the samples of %s: %v", position.URI, err)
 	}
-	picture, decodeErr := d.decoder.Image(ctx, &preview.IDR{Codec: api.CodecAVC, Records: records, Payload: samples[0].Data})
+	picture, decodeErr := d.decoder.Image(ctx, "live", &preview.IDR{Codec: api.CodecAVC, Records: records, Payload: samples[0].Data})
 	result := decodedTile{err: decodeErr, samples: count}
 	if decodeErr == nil {
 		// The lane's feed is square-sampled, so the picture alone sizes its tile.

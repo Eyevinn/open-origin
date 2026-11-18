@@ -31,6 +31,16 @@ Placing a **new** paragraph is the same map read backwards, and § 3 is that rul
 | [`user-guide.md`](user-guide.md) | I am running this binary — what do I do, what will I see, and what will it cost me? |
 | [`developer-guide.md`](developer-guide.md) | I am changing this code — where does it live, what rule governs it, which gate proves it, and why is it built this way? |
 | [`runbook.md`](runbook.md) | Something fired at 3am — what is the threshold, why that number, and what do I do? |
+| [`verification.md`](verification.md) | How do we know a claim about the node is true — which judge, which gate, what each layer cannot see, and how is the picture re-run when the system grows? It refuses the gates' own recipes (developer guide § 4), the test conventions (§ 6), the contract's prose (user guide) and any number measured on a date (a record). |
+
+### The timing contract — `timing/`
+
+Living documents by ID, cited by issues, named shapes and the map records; each row states what the node does at HEAD and names the open issue that departs from it.
+
+| File | The question it answers |
+|---|---|
+| [`timing/predicates.md`](timing/predicates.md) | What may a stream do, and what does the node do inside and outside each clause of the timing contract (C1–C16)? It refuses the operator's prose (user guide), the thresholds' arguments (ADR-0008) and any measurement (the map records). |
+| [`timing/invariants.md`](timing/invariants.md) | What is true of the timing stage's state after every unit (A1–E2), and which decision or issue does each statement encode? It refuses the checker's mechanism (developer guide) and the oracle's laws (`timing/predicates.md` § 4). |
 
 ### Design authority
 
@@ -44,7 +54,7 @@ Placing a **new** paragraph is the same map read backwards, and § 3 is that rul
 
 | File | The question it answers |
 |---|---|
-| [`contracts/assumptions.md`](contracts/assumptions.md) | What does one component assume of another, of a door, or of a channel before its first read, and what holds it? It refuses the timing stage's own contract (the timing documents of PR #1673, not yet on `main`), thresholds (the runbook), measurements (the records) and rationale (the ADRs). |
+| [`contracts/assumptions.md`](contracts/assumptions.md) | What does one component assume of another, of a door, or of a channel before its first read, and what holds it? It refuses the timing stage's own contract (the timing documents, `timing/`), thresholds (the runbook), measurements (the records) and rationale (the ADRs). |
 | [`contracts/state-machines.md`](contracts/state-machines.md) | What states can this be in, and what moves it? It answers for four machines no type states: a channel's lifecycle against its content word, a door's loss latch, the node drain, and a missing span, each with the code that moves it and the test that holds it. It refuses thresholds (the runbook), measurements (the records), rationale (the ADRs), and the states of any machine it does not list. |
 
 ### ADRs — 15 files
@@ -103,7 +113,7 @@ entries and code it is drawn from.
 
 ## 2. The map
 
-### 2.1 The four corners
+### 2.1 The front door and the guides
 
 **[`README.md`](../README.md) — the front door.**
 
@@ -153,6 +163,16 @@ entries and code it is drawn from.
   a code change, and trimming § 7 can turn the gate red. The weight table between the
   `BEGIN GENERATED` / `END GENERATED` markers is written by `internal/hub/cost_test.go` — never
   hand-edited.
+
+**[`verification.md`](verification.md) — the verification guide.**
+
+- **Answers:** how do we know a claim about the node is true? Which judge (law, invariant, lane or
+  trial check) and which gate carry it, what each layer cannot see, what a green gate means, and how
+  the picture is re-run when the system grows.
+- **Refuses:** the gates' own recipes (developer guide § 4), the test conventions (§ 6), the
+  contract's prose (user guide), and any number measured on a date (a record).
+- **Audience:** a reviewer reading a PR body or an audit, and a lead re-running the picture; an
+  agent is sent here by `AGENTS.md`.
 
 ### 2.2 Design authority
 

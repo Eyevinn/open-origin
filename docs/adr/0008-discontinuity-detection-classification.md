@@ -1,6 +1,6 @@
 # Discontinuity detection & classification: conceal / re-anchor / reconfigure
 
-**Status:** accepted — feeds ADR-0004; refines DEMUX-10, TIME-3/5/8, GEN-8 — amended by #959 (2026-10-12): a source clock's drift is not corrected, and TIME-5's re-anchor clause is refused — corrected by #1031 (2026-10-14): a fast clock is re-anchored at the lead cap, not stopped — noted by #1065 (2026-10-16): the debounce and the skip at the lead cap are accepted departures, and the costs of the timing epic (#1060) — corrected by the #1060 coverage audit (2026-10-16): the two-boundary cost of a corrupted SPS, the PMT's part in classification, and followers' adoption of the policy — corrected by #1156 (2026-10-19): a hidden step can cost more than one segment — noted by #1260 (2026-10-28): the input contract's thresholds and their sources — corrected by #1486 (2026-10-29): the lip-sync row's source — corrected by #1416 (2026-11-11): the reference wait's count — amended by #1878 (2026-11-12): a track-set add opens at the video's next random-access point — corrected by #2044 (2026-11-15): the add waits a position longer when the audio trails the video
+**Status:** accepted — feeds ADR-0004; refines DEMUX-10, TIME-3/5/8, GEN-8 — amended by #959 (2026-10-12): a source clock's drift is not corrected, and TIME-5's re-anchor clause is refused — corrected by #1031 (2026-10-14): a fast clock is re-anchored at the lead cap, not stopped — noted by #1065 (2026-10-16): the debounce and the skip at the lead cap are accepted departures, and the costs of the timing epic (#1060) — corrected by the #1060 coverage audit (2026-10-16): the two-boundary cost of a corrupted SPS, the PMT's part in classification, and followers' adoption of the policy — corrected by #1156 (2026-10-19): a hidden step can cost more than one segment — noted by #1260 (2026-10-28): the input contract's thresholds and their sources — corrected by #1486 (2026-10-29): the lip-sync row's source — corrected by #1416 (2026-11-11): the reference wait's count — amended by #1878 (2026-11-12): a track-set add opens at the video's next random-access point — corrected by #2044 (2026-11-15): the add waits a position longer when the audio trails the video — noted by #2172 (2026-11-18): a reconfiguration's trailing segment takes the `gopPolicy` answer, and GEN-8's "corrupt" is structure and timeline
 
 > **Note, 2026-10-02.** This ADR is appended to, not rewritten. Its "drift is absorbed (drop/pad,
 > TIME-5)" under *Frame-rate specifics* names a mechanism the tree no longer has; the addendum at the
@@ -480,3 +480,40 @@ later, two past the trigger's own.
 
 Lines are at `b107da3d`: `pendingReconfigure.adds`, `keepsOld` and `ready`,
 `internal/channel/reconfigure.go:76-213`.
+
+## Note (2026-11-18, #2172): a reconfiguration's trailing segment takes the `gopPolicy` answer
+
+Appended, nothing above is rewritten. *Boundary placement* says the old Configuration's trailing
+segment is "emitted short or dropped entirely (per policy) — never run to the grid boundary with a
+concealed tail". The build does not do that, and the user decided on 2026-11-18 on #2172 to record
+the departure rather than change the output. The boundary still lands at the change; what departs is
+the shape of the position the old Configuration leaves behind.
+
+- **What the build does.** A reconfiguration closes the old Configuration's packager the way a stop
+  does, so its trailing position goes through GEN-8's decision point like any segment whose media
+  stopped short: under `pad`, the schema's default, and under `splice`, the tail is concealed to the
+  grid boundary; only `short` publishes it short. A position nothing was laid in is released
+  unpublished, which is the "dropped" above. No policy chooses between short and dropped.
+- **When it is short anyway.** A policy whose producer cannot cover the tail answers short, and the
+  row says short (#1412): pad when the last picture's slice header cannot be read, splice when the
+  track has no slate, and both when the channel has no concealer.
+- **Why it holds for HA.** The concealed tail is a function of the old Configuration and the last
+  picture only, never of the clock (`Sink.Conceal`), so two nodes that place the change at the same
+  unit conceal the same frames (HA-4); the determinism argument above still stands.
+- **What it costs.** A player shows the old Configuration's last picture held, or the slate, for the
+  rest of the position before the discontinuity: less than one segment. The new
+  Configuration's media is not delayed by it: the close concludes the position at once rather than
+  waiting for the boundary (`Sink.closeForReconfigure`).
+- **"Corrupt" in GEN-8.** "Never emit a corrupt segment" holds for structure and timeline: the fMP4
+  boxes and sample table, and the tfdt and sample durations on the grid. The coded bytes inside a
+  picture are not checked, so a damaged IDR's bytes pass through as received; MON-4 costs it one
+  thumbnail tile.
+
+Source: the epic #2056 close-out coverage record,
+`docs/internal/archive/audit/requirements-wave-h-closeout-2026-11-18.md` (gaps 1 and 7, A2's drift 1).
+Lines are at `e47f9810`: `Sink.closeForReconfigure`, `internal/channel/sink.go:2114`;
+`generation.closeForReconfigure`, `internal/channel/generation.go:1735`; `fragmenter.close`,
+`internal/packager/fragment.go:1041`; `fragmenter.conceal`, `internal/packager/gop.go:312`;
+`Sink.padded` and `Sink.spliced`, `internal/channel/fill.go:1208` and `:1174`. The test,
+`TestTheOldConfigurationsTrailingSegmentFollowsTheGOPPolicy` in `internal/channel/reconfigure_test.go`,
+asserts the trailing position's duration under each policy.
