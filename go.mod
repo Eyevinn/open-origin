@@ -20,12 +20,14 @@
 // crypto/tls, html/template — all fixed in go1.26.9: CI builds with GOTOOLCHAIN=local
 // at exactly this line, so the floor is what the scanner sees and what a release
 // built there carries. It moved to go1.26.10 on 2026-10-26 for the same reason:
-// GO-2026-6809 in crypto/x509, reached through the eRTMP door's TLS.
+// GO-2026-6809 in crypto/x509, reached through the eRTMP door's TLS. It moved to
+// go1.26.11 on 2026-11-19 for GO-2026-6859 in net/http, which govulncheck
+// reaches through the doors' and the control listener's request bodies.
 module github.com/Eyevinn/fluxpackr
 
 go 1.26.0
 
-toolchain go1.26.10
+toolchain go1.26.11
 
 tool (
 	cuelang.org/go/cmd/cue

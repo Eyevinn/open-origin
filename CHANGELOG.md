@@ -128,5 +128,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Built with the go1.26.10 toolchain, which fixes standard-library CVEs in `net/http`,
   `net/textproto`, `crypto/tls`, `crypto/x509` and `html/template`; `golang.org/x/net` is v0.61.0
+- Built with the go1.26.11 toolchain, which fixes GO-2026-6859 in `net/http`, a header race in an
+  HTTP/1 server whose request body is read through `MaxBytesReader`
 
 [Unreleased]: https://github.com/Eyevinn/fluxpackr/commits/main
