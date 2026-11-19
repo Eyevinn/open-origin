@@ -19,8 +19,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 )
 
 // sweepHelperPIDFile names the file a helper run writes its stand-in feeder's
@@ -159,43 +157,40 @@ func TestAProcessThatExitsOnItsOwnIsNoLongerTracked(t *testing.T) {
 }
 
 // A reaped leader's group can outlive it, and the group is all the number names
-// afterwards. The keeper below holds the leader's group open, and the bystander
-// joins it: the kernel does not hand the number out while the group exists, so
-// joining is the deterministic stand-in for a process that took it once the
-// group had emptied.
-func aReapedLeaderWithABystanderInItsGroup(t *testing.T) (*Process, *exec.Cmd, chan error) {
+// afterwards. The keeper joins the leader's group while the leader lives and
+// holds it open past the leader's reaping, and the bystander joins it after:
+// the kernel does not hand the number out while the group exists, so joining is
+// the deterministic stand-in for a process that took it once the group had
+// emptied. Both are this test's own children, reaped only by its cleanup, so a
+// signal from the cleanup cannot reach a process that reused either's PID
+// (AGENTS.md rule 6), whichever arm killed them.
+func aReapedLeaderWithABystanderInItsGroup(t *testing.T) (*Process, *exec.Cmd) {
 	t.Helper()
-	p := startProcess(t, "a leader that exits and leaves its group", "sh", "-c",
-		"sleep 60 </dev/null >/dev/null 2>&1 & echo $!")
+	p := startProcess(t, "a leader that is killed and leaves its group", "sleep", "60")
+	joinGroup(t, "keeper", p.cmd.Process.Pid)
+	// The leader ends only on this kill, so it is alive when the kill is sent.
+	if err := p.cmd.Process.Kill(); err != nil {
+		t.Fatalf("killing the leader %d: %v", p.cmd.Process.Pid, err)
+	}
 	<-p.done
-	keeper, err := strconv.Atoi(strings.TrimSpace(processText(p)))
-	if err != nil {
-		t.Fatalf("the leader did not print its keeper's PID: %q: %v", processText(p), err)
+	return p, joinGroup(t, "bystander", p.cmd.Process.Pid)
+}
+
+// joinGroup starts a sleep in group pgid that only the test's cleanup reaps.
+func joinGroup(t *testing.T, name string, pgid int) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command("sleep", "60")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: pgid}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting the %s in group %d: %v", name, pgid, err)
 	}
-	t.Cleanup(func() { _ = syscall.Kill(keeper, syscall.SIGKILL) })
-	bystander := exec.Command("sleep", "60")
-	bystander.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: p.cmd.Process.Pid}
-	if err := bystander.Start(); err != nil {
-		t.Fatalf("joining the reaped leader's group %d: %v", p.cmd.Process.Pid, err)
-	}
-	bystanderDone := make(chan error, 1)
-	go func() { bystanderDone <- bystander.Wait() }()
-	t.Cleanup(func() { _ = bystander.Process.Kill(); <-bystanderDone })
-	return p, bystander, bystanderDone
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	return cmd
 }
 
 func TestStopProcessSignalsNothingOnceTheProcessIsReaped(t *testing.T) {
 	t.Parallel()
-	p, _, bystanderDone := aReapedLeaderWithABystanderInItsGroup(t)
-
-	stopProcess(p)
-
-	select {
-	case err := <-bystanderDone:
-		bystanderDone <- err
-		t.Fatalf("stopProcess signalled group %d after its leader was reaped, and the bystander in it ended: %v", p.cmd.Process.Pid, err)
-	case <-time.After(500 * time.Millisecond):
-	}
+	requireNoGroupSignal(t, "stopProcess", syscall.SIGINT, stopProcess)
 }
 
 // The guard sits in signalGroup, so the callers that do not go through
@@ -204,32 +199,76 @@ func TestStopProcessSignalsNothingOnceTheProcessIsReaped(t *testing.T) {
 // process does not end.
 func TestNoGroupSignalIsSentOnceTheLeaderIsReaped(t *testing.T) {
 	t.Parallel()
-	for name, send := range map[string]func(*testing.T, *Process){
-		"pauseProcess":      func(t *testing.T, p *Process) { pauseProcess(t, p) },
-		"killFrozenProcess": killFrozenProcess,
-		"the sweep's kill":  func(_ *testing.T, p *Process) { signalGroup(p, syscall.SIGKILL) },
+	for name, sender := range map[string]struct {
+		sig  syscall.Signal
+		send func(*testing.T, *Process)
+	}{
+		"pauseProcess":      {syscall.SIGSTOP, func(t *testing.T, p *Process) { pauseProcess(t, p) }},
+		"killFrozenProcess": {syscall.SIGKILL, killFrozenProcess},
+		"the sweep's kill":  {syscall.SIGKILL, func(_ *testing.T, p *Process) { signalGroup(p, syscall.SIGKILL) }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			p, bystander, bystanderDone := aReapedLeaderWithABystanderInItsGroup(t)
-
-			send(t, p)
-
-			select {
-			case err := <-bystanderDone:
-				bystanderDone <- err
-				t.Fatalf("%s signalled group %d after its leader was reaped, and the bystander in it ended: %v", name, p.cmd.Process.Pid, err)
-			case <-time.After(500 * time.Millisecond):
-			}
-			state, err := exec.Command("ps", "-o", "state=", "-p", strconv.Itoa(bystander.Process.Pid)).Output()
-			if err != nil {
-				t.Fatalf("reading the bystander's state: %v", err)
-			}
-			if strings.HasPrefix(strings.TrimSpace(string(state)), "T") {
-				t.Fatalf("%s signalled group %d after its leader was reaped, and the bystander in it stopped", name, p.cmd.Process.Pid)
-			}
+			requireNoGroupSignal(t, name, sender.sig, func(p *Process) { sender.send(t, p) })
 		})
 	}
+}
+
+// absenceWindows is how many times the positive arm's latency the negative arm
+// waits: that latency is one sample of the observer's own (a ps and
+// waitUntil's poll), and a sender that did signal sent its signal before the
+// window opened.
+const absenceWindows = 10
+
+// requireNoGroupSignal holds both arms through one observer (developer guide
+// §6). The positive arm sends sig, the one the sender would, straight to a
+// reaped leader's group, past signalGroup's reap check, and times how long the
+// bystander in it takes to show it. The negative arm has the named sender
+// signal a second such group and finds nothing after absenceWindows of that
+// latency. The window is read off the positive arm, not off sweepGrace, which
+// is the sweep's wait between its SIGINT and its SIGKILL and bounds no signal's
+// delivery.
+func requireNoGroupSignal(t *testing.T, name string, sig syscall.Signal, send func(*Process)) {
+	t.Helper()
+	p, bystander := aReapedLeaderWithABystanderInItsGroup(t)
+	sent := time.Now()
+	if err := syscall.Kill(-p.cmd.Process.Pid, sig); err != nil {
+		t.Fatalf("sending %v to group %d: %v", sig, p.cmd.Process.Pid, err)
+	}
+	waitUntil(t, "the bystander to show its group's "+sig.String(), func() bool {
+		return bystanderSignalled(t, bystander) != ""
+	})
+	// A latency under one poll was seen at the first read, so it is known only
+	// to within that poll.
+	latency := time.Since(sent)
+	window := absenceWindows * max(latency, waitUntilPoll)
+	t.Logf("the positive arm's %v reached the bystander in %v; the negative arm waits %v", sig, latency, window)
+
+	p, bystander = aReapedLeaderWithABystanderInItsGroup(t)
+	send(p)
+	time.Sleep(window)
+	if seen := bystanderSignalled(t, bystander); seen != "" {
+		t.Fatalf("%s signalled group %d after its leader was reaped: the bystander in it %s within %v",
+			name, p.cmd.Process.Pid, seen, window)
+	}
+}
+
+// bystanderSignalled is what the bystander shows of a signal to its group:
+// "ended" once it is a zombie, "stopped" once it is stopped, and "" while it
+// runs. Either mark stays: nothing resumes it, and only the cleanup reaps it.
+func bystanderSignalled(t *testing.T, bystander *exec.Cmd) string {
+	t.Helper()
+	state, err := exec.Command("ps", "-o", "state=", "-p", strconv.Itoa(bystander.Process.Pid)).Output()
+	if err != nil {
+		t.Fatalf("reading the bystander's state: %v", err)
+	}
+	switch state := strings.TrimSpace(string(state)); {
+	case strings.HasPrefix(state, "Z"):
+		return "ended"
+	case strings.HasPrefix(state, "T"):
+		return "stopped"
+	}
+	return ""
 }
 
 func waitForFile(t *testing.T, path string) []int {
@@ -253,17 +292,6 @@ func waitForFile(t *testing.T, path string) []int {
 		return true
 	})
 	return pids
-}
-
-func waitUntil(t *testing.T, what string, done func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(testsupport.WaitCap(t))
-	for !done() {
-		if time.Now().After(deadline) {
-			t.Fatalf("gave up waiting for %s", what)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
 }
 
 // alive reports whether a process exists. A zombie counts until it is reaped.

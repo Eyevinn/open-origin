@@ -240,8 +240,9 @@ func TestASixteenSixteenPayloadReachesTheDemuxWithNoNewFramingRule(t *testing.T)
 
 // droppingConn is a connection that delivers payloads under the sequence
 // numbers the test scripts, and reports whatever PktRecvDrop count it scripts,
-// which is why the reader takes an interface: loopback cannot be made to drop
-// a packet as too late on demand. No sequences is one after another from 0.
+// which is why the reader takes an interface: on loopback only a relay that
+// withholds every copy of a packet makes TSBPD skip one (srtdrop_test.go). No
+// sequences is one after another from 0.
 type droppingConn struct {
 	payloads  [][]byte
 	sequences []uint32
@@ -1592,8 +1593,9 @@ type statsConn struct {
 func (c *statsConn) Stats(s *srt.Statistics) { *s = c.stats }
 
 // TestTheSRTStatisticsReadIsTheConnectionsRTTDropsAndLosses is MON-17 on SRT
-// (#1663): the smoothed RTT, the receiver's drops, and its losses as libsrt
-// counts them (PktRecvLoss, recovered or not) and not gosrt's PktRecvLost.
+// (#1663): the smoothed RTT, the receiver's drops as the holes TSBPD skipped
+// (PktRecvLost, #2239) and not the late and duplicate copies of PktRecvDrop,
+// and its losses as libsrt counts them (PktRecvLoss, recovered or not).
 func TestTheSRTStatisticsReadIsTheConnectionsRTTDropsAndLosses(t *testing.T) {
 	t.Parallel()
 
@@ -1604,7 +1606,7 @@ func TestTheSRTStatisticsReadIsTheConnectionsRTTDropsAndLosses(t *testing.T) {
 	conn.stats.Accumulated.PktRecvLost = 1
 	reader := &srtReader{conn: conn}
 
-	want := SRTStats{RTT: 12500 * time.Microsecond, Dropped: 3, Lost: 7}
+	want := SRTStats{RTT: 12500 * time.Microsecond, Dropped: 1, Lost: 7}
 	if got := reader.stats(); got != want {
 		t.Errorf("stats() = %+v, want %+v", got, want)
 	}

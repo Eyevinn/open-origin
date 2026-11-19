@@ -12,10 +12,16 @@ import (
 // tv is the part of an XMLTV document (xmltv.dtd) a schedule reads.
 type tv struct {
 	Programmes []struct {
-		Channel string   `xml:"channel,attr"`
-		Start   string   `xml:"start,attr"`
-		Stop    string   `xml:"stop,attr"`
-		Titles  []string `xml:"title"`
+		Channel    string   `xml:"channel,attr"`
+		Start      string   `xml:"start,attr"`
+		Stop       string   `xml:"stop,attr"`
+		Titles     []string `xml:"title"`
+		SubTitles  []string `xml:"sub-title"`
+		Descs      []string `xml:"desc"`
+		Categories []string `xml:"category"`
+		Icons      []struct {
+			Src string `xml:"src,attr"`
+		} `xml:"icon"`
 	} `xml:"programme"`
 }
 
@@ -34,7 +40,9 @@ var xmltvTimes = []string{"20060102150405 -0700", "20060102150405"}
 // programme with no stop ends where the next one starts, and the last one with
 // none is dropped, since its end is unknown; of two with the same start, the
 // first in the file is kept, since both would carry one ProgrammeID; and of
-// several titles (one per lang), the first is the Programme's.
+// several titles (one per lang), the first is the Programme's. Its sub-title,
+// desc, category and icon are taken by the same rule, the first of each
+// (2026-11-04).
 func parseXMLTV(data []byte, xmltvChannel string, channel api.ChannelID) ([]api.ProgrammeEntry, error) {
 	var doc tv
 	if err := xml.Unmarshal(data, &doc); err != nil {
@@ -58,9 +66,13 @@ func parseXMLTV(data []byte, xmltvChannel string, channel api.ChannelID) ([]api.
 				return nil, fmt.Errorf("schedule: XMLTV programme at %s stops at %s, not after it", p.Start, p.Stop)
 			}
 		}
-		entry := api.ProgrammeEntry{ProgrammeID: ProgrammeID(channel, from), From: from, To: to}
-		if len(p.Titles) > 0 {
-			entry.Title = p.Titles[0]
+		entry := api.ProgrammeEntry{
+			ProgrammeID: ProgrammeID(channel, from), From: from, To: to,
+			Title: first(p.Titles), SubTitle: first(p.SubTitles), Description: first(p.Descs),
+			Category: first(p.Categories),
+		}
+		if len(p.Icons) > 0 {
+			entry.Icon = p.Icons[0].Src
 		}
 		entries = append(entries, entry)
 	}
@@ -73,6 +85,14 @@ func parseXMLTV(data []byte, xmltvChannel string, channel api.ChannelID) ([]api.
 		}
 	}
 	return slices.DeleteFunc(entries, func(e api.ProgrammeEntry) bool { return e.To.IsZero() }), nil
+}
+
+// first is the first of an element's values, one per lang, or "" for none.
+func first(values []string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	return values[0]
 }
 
 // parseXMLTVTime reads one XMLTV time as a UTC instant.

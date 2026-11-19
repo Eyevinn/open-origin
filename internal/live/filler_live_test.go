@@ -16,8 +16,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
 // This file is M2's live lane: the always-on channel's switchover, its
@@ -1720,7 +1718,7 @@ func TestAGapIsNeverTakenBackAtAnyLossTimeout(t *testing.T) {
 		t.Run(arm.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, arm.template)
-			h.expectsTheGapLanesDiscards()
+			h.declarations().expectsTheGapLanesDiscards()
 			waitForLive(t, h, "v720", "a-main")
 			waitForPublishedHLSPlaylists(t, h)
 			h.cutLeg("hi")
@@ -1749,69 +1747,5 @@ func TestAGapIsNeverTakenBackAtAnyLossTimeout(t *testing.T) {
 			waitForLive(t, h, "v720", "a-main")
 			h.Close()
 		})
-	}
-}
-
-// expectsTheGapLanesDiscards is TestAGapIsNeverTakenBackAtAnyLossTimeout's
-// declarations, one place for its arms and for the replay that holds them.
-func (h *Harness) expectsTheGapLanesDiscards() {
-	h.t.Helper()
-	h.expectsFillerReturnDiscards(anyAmount, "the cut leg returns into positions the fill wrote: 9 to 213 units in the run that first "+
-		"counted it")
-	// The encoder keeps running through the cut, so the return is a torn
-	// session on the timeline the anchor was taken on. A feed that
-	// started behind the clock and closed that lag during the cut comes
-	// back mapped more than the drift tolerance ahead of where its
-	// Interval placed it, and the return is re-anchored on (#471, #198):
-	// its units ahead of the first IDR, and what the pacer held for the
-	// old anchor, have no Interval. Whether it re-anchors turns on how
-	// late the feed started, which is load (#1088). The audio after the
-	// video's IDR is the same encoder's and is placed beside it, not read
-	// as the closed Interval's tail (#1102).
-	h.expectsReanchorDiscards(boundedByEvents, "a return the feed's closing lag moved off its anchor is "+
-		"re-anchored on, and its units ahead of the first IDR and those the pacer held for the old anchor "+
-		"are discarded: 7 units of a-main in the run that first counted it (#1088)")
-	// A late return held as a break whose IDR still lands in the position the
-	// anchor in force maps it to stays on that map and opens no Interval
-	// (#1421), so neither the timeline nor fluxpackr_reanchors_total counts
-	// it; its video ahead of that IDR is still discarded on timing-reanchor
-	// (breakAnchor's same-map branch into releaseFrom). The return is the one
-	// event on the timeline it comes with, sized at one position (#2057).
-	h.declareDiscards("timing-reanchor", eachPartialGOP, boundedByEvents, "a late return whose IDR stays on the "+
-		"anchor's map opens no Interval (#1421) and still discards the video ahead of the first IDR it delivers "+
-		"and no audio: under a GOP when that IDR is the return's first (v720 28, a-main 0, with no re-anchor, in "+
-		"night 2026-11-14 pair-0035-A's 5·d arm, #2057), so one position at -g 50 on the 2 s grid at 25 fps, and "+
-		"more when it was lost")
-	h.expectsReanchors("ladder", 1, "encoder return", boundedByEvents, "the return a closing lag moved off its "+
-		"anchor is re-anchored on, once, and a feed that closed no lag is not: one in night 2026-11-14 "+
-		"pair-0035-A and in repeat 2 of gate 759073de, and one or none in each of the 18 arm-runs of the "+
-		"2026-11-10 nights, never two (#2024, #1674)")
-}
-
-// TestTheGapLaneAdmitsAReturnThatStaysOnItsAnchorsMap replays, with no node,
-// the teardown sweep of night 2026-11-14 pair-0035-A's 5·d arm against the
-// lane's declarations: one fill and one return on a 2 s grid at 25 fps, no
-// re-anchor on the timeline or the counter, and 28 v720 units on
-// timing-reanchor, which a same-map return discards (#1421, #2057). One
-// position of v720 is 50 units, and a unit past it is refused.
-func TestTheGapLaneAdmitsAReturnThatStaysOnItsAnchorsMap(t *testing.T) {
-	t.Parallel()
-	h := &Harness{t: t}
-	h.expectsTheGapLanesDiscards()
-	timeline := readTimeline(t, timelineLog(t, "ladder", ladderOpened(480000, 240000, 25, 1, aac48k),
-		api.FillerOpened{ConfigID: 1, Tracks: []api.TrackID{"a-main", "v720"}}, api.FillerClosed{ConfigID: 1},
-		api.IntervalClosed{ConfigID: 1, IntervalID: 1, Reason: api.IntervalChannelStopped},
-		api.StateChange{ChannelID: "ladder", State: "STOPPED"}))
-	reanchor := func(track string) string {
-		return `fluxpackr_dropped_units_total{channel="ladder",edge="timing-reanchor",track="` + track + `"}`
-	}
-	values := map[string]float64{reanchor("v720"): 28, reanchor("a-main"): 0}
-	if findings, _ := discardBoundFindings(values, timeline, h.movingCounters); len(findings) != 0 {
-		t.Errorf("the gap lane refuses the discards of a return that stayed on its anchor's map: %v", findings)
-	}
-	values[reanchor("v720")] = 51
-	if findings, _ := discardBoundFindings(values, timeline, h.movingCounters); len(findings) != 1 ||
-		!strings.Contains(findings[0], "bound of 50") {
-		t.Errorf("51 v720 units past a return that stayed on its map: findings %v, want one naming its bound of 50", findings)
 	}
 }

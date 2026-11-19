@@ -464,7 +464,7 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		srtDropped: prometheus.NewDesc(
 			"fluxpackr_ingest_srt_recv_dropped_total",
-			"Packets an SRT input's receiver dropped because they arrived, or were recovered, too late for its latency window: the library's own count, summed over the input's connections and read at each scrape (MON-17). fluxpackr_dropped_units_total on ingest-demux counts the same gaps as the sequence numbers the reader never saw. Absent until the input's first connection.",
+			"Packets an SRT input's receiver gave up on because neither they nor a retransmission arrived in time for its latency window, so TSBPD skipped them (TLPKTDROP): the library's own count, summed over the input's connections and read at each scrape (MON-17). A late or duplicate copy of a packet that did arrive is not counted. fluxpackr_dropped_units_total on ingest-demux counts the same gaps as the sequence numbers the reader never saw, except a hole ahead of a connection's first delivered packet, which only this family counts, and packets the library had delivered but dropped from its full read queue, which only ingest-demux counts. Absent until the input's first connection.",
 			[]string{"channel", "input"}, nil,
 		),
 		srtLost: prometheus.NewDesc(

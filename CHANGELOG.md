@@ -56,6 +56,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   documents over one programme, rebased to zero: an HLS EVENT playlist that closes with
   `EXT-X-ENDLIST` and a DASH MPD that turns static at the programme's end plus `2·d`; no media is
   served past its end, and an off-grid end is trimmed where it falls
+- A programme keeps its XMLTV `<sub-title>`, `<desc>`, `<category>` and `<icon>` on its timeline row,
+  and the programme list serves them as `subTitle`, `description`, `category` and `icon`
+- With `node.segdir`, recorded programmes survive a restart: each channel keeps them in
+  `segdir/{channel}/.programmes.jsonl` and lists the ones still in its window again
 - `presentationDelay` sets a channel's DASH `@suggestedPresentationDelay`, between `2·d` and
   `window` less one `segmentDuration`, and a reload applies it; unset, it is `2·d`, plus the
   playlists' target duration on an `hls-program-date-time` channel
@@ -64,6 +68,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tracks, programme timeline, recent events and trends, plays it through `/origin/*` (DASH or
   HLS), and edits a channel's or template's CUE through `GET /api/config/channels/{id}`,
   `GET /api/config/templates/{id}` and the `evaluated` read beside each
+- The console's **Restart** (`POST /api/node/restart`) drains the node as `SIGTERM` does and exits
+  with status 75, for its supervisor to start the binary on disk again
 - Console routes under `/api`: `/channels/{id}/events`, `/channels/{id}/schedule`,
   `/channels/{id}/catchup`, `/channels/{id}/series` and `/node/series` (trends, queried from
   `prometheus.url`)
@@ -71,7 +77,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   again on a new connection when the first has no response headers after half the target
   duration; a failed fetch's log line names its stage and its connection
 - `pkg/api`: the `PDTOffsetChanged` and `PDTMissing` events, `Classification.JudgeFrames`,
-  `ManifestInput.ResolvedThrough` and `PresentationDelay`, and `Timeline.PublishResolved`
+  `ManifestInput.ResolvedThrough` and `PresentationDelay`, `Timeline.PublishResolved`, and
+  `ConfigurationOpened.ReferenceVideo` and `TimingLock.ReferenceVideo`
+- `reference: true` on one video track marks the channel's reference video, whose IDR alone opens
+  an Interval; it is refused on more than one track and on audio, and setting or moving it is a
+  new Configuration
+- `node.timingInvariants: true` checks the timing stage's state after every unit and counts a
+  broken invariant on `fluxpackr_timing_invariant_violations_total{channel,invariant}`, with one
+  WARN; it is off by default and takes effect on restart
+- `FluxpackrIngestResidualPastTwoMilliseconds` raises a ticket when a track's frames sit more than
+  2 ms off their lattice slots for ten minutes
+- Per-input transport readings, charted by the operator console:
+  `fluxpackr_ingest_mux_delay_seconds` (a TS input's PTS less PCR),
+  `fluxpackr_ingest_srt_rtt_seconds`, `fluxpackr_ingest_srt_recv_lost_total`,
+  `fluxpackr_ingest_srt_recv_dropped_total` (the packets the receiver gave up on, the holes TSBPD
+  skipped, #2239), and
+  `fluxpackr_ingest_oneway_latency_seconds` from an RTCP sender report on RTP or a `prft` on
+  CMAF-Ingest
+- `fluxpackr_ingest_dts_repeats_total` counts the units an eRTMP input sends on its track's last
+  decode time; the stage passes them on, and the packager drops an audio repeat, counted on
+  `fluxpackr_dropped_units_total{edge="packager"}`, while a video repeat ends its position early
+- `POST /api/config/validate` warns, on a channel that leaves `segmentDuration` to its `hls-pull`
+  source, of the rules only the first playlist read checks; `/api/streams`' reason for a channel
+  held as `awaiting_first_read` carries the read's last failure
+- `/api/channels/{id}/events` takes `?exclude=<kind>,…` and `?limit=N` (the newest N), and answers
+  `"truncated": true` when it left older events out; an unknown kind is a 400 naming the kinds
 
 ### Changed
 
@@ -89,9 +119,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   schedule, not from the input's EIT
 - A keyframe up to half a frame off its segment boundary opens that segment instead of losing the
   position; source timestamps are not rewritten
-- Only the first declared video track moves the channel's timing map; a leg that leaves it mid-run
-  is refused, filled as missing, counted on `fluxpackr_units_unanchorable_total` and logged once,
-  and the channel goes DEGRADED
+- Only the first declared video track, unless another track is declared `reference: true`, moves
+  the channel's timing map; a leg that leaves it mid-run is refused, filled as missing, counted on
+  `fluxpackr_units_unanchorable_total` and logged once, and the channel goes DEGRADED
 - A CMAF-Ingest channel weighs 1 against the node's admission budget, not 2
 - On SRT, `fluxpackr_dropped_units_total{edge="ingest-demux"}` counts sequence gaps, not duplicates
 - An HEVC input whose SPS declares a coding tree block outside 16 to 64, or a picture size that is
@@ -114,6 +144,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that one resolves within five minutes
 - During a drain every contribution door refuses a new session as `draining` (503 on CMAF-Ingest)
   and keeps its live ones, CMAF POSTs in flight included, until their channel stops
+- `/preview.jpg` and thumbnail tiles decode under one permit per channel rather than one per node,
+  and `fluxpackr_preview_failures_total` carries a `channel` label
+- A declared `frameRate` below 20 fps, or one whose numbers overflow int64, is refused at load
+- The SRT door asks for a 12,288,000-byte UDP receive buffer before it binds, takes the largest the
+  OS grants, and logs both at INFO
+- A unit on the decode time its track placed last, unless it opens new parameter sets, is refused
+  and counted on `fluxpackr_pts_implausible_total` instead of reaching the packager as a sample of no
+  duration; on eRTMP it is passed on and counted on `fluxpackr_ingest_dts_repeats_total`
+- A channel on a millisecond clock with no declared `frameRate` is refused at load as
+  `rate-naming-past-held` when its tracks would hold more units than the stage's 512 while it names
+  the rate (three renditions and four AAC tracks at 29.97 fps), where it never started; declaring
+  the format names the rate at once, and a track declared `codec: "ac3"` counts at its 1536-sample
+  frame
+- `hls-pull`'s `allowHosts` compares host names without case and without one trailing dot, and an
+  input keeps as many idle connections per origin host as it has tracks
+- A segment whose decoder panics is counted `fragment-malformed` on `hls-pull` and logged at ERROR,
+  as on CMAF-Ingest, where it was a WARN counted nowhere
+- CMAF-Ingest counts as the input's loss only a chunked body cut inside a chunk and an HTTP/2 body
+  that ends short of its `Content-Length`; a body complete by its framing that ends inside a box,
+  after a `moof`, or after a `styp` with at most a `prft` or `emsg`, an HTTP/2 reset or dropped
+  connection inside a fragment, and a POST cut or closed by the node's own drain are refused
+  `fragment-malformed`
+- `fluxpackr_av_drift_seconds` is not reported on a channel anchored on `cmaf-ingest-tfdt` or
+  `hls-program-date-time`, where a unit's arrival is its whole object's and the reading was the
+  fetch phase, not lip-sync
+- On a programme path a request at or past the programme's end is held from that end and answered
+  404 at the end plus `2·d` and the MPD's `@minimumUpdatePeriod`, so a DASH client sees the
+  document turn static first; a delivery drain answers held requests at once
 
 ### Fixed
 
@@ -133,6 +191,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An audio frame that repeats its predecessor's decode time is dropped
 - On the eRTMP door a keyframe that opens new parameter sets on a held IDR's decode time opens the
   new Interval itself, as on every other door, instead of the IDR opening it under the old sets
+- `fluxpackr_av_drift_seconds` reads the video's skew on its decode time, so a synced feed with
+  B-frames no longer reads its reorder delay as drift and fires `FluxpackrAVDriftHigh`
+- Audio stays on its video, and ladder renditions on their reference, after a timestamp step, a
+  stall, a lost gap or a re-anchor, and at a start where the audio arrives ahead, where it could sit
+  from a fraction of a second to the whole step off until the next re-anchor (#1109, #1465, #1470,
+  #1794, #1809, #1840, #1843, #1844, #1845, #1898, #1926, #2077, #2078, #2092, #2095, #2099, #2103,
+  #2134, #2136, #2138, #2142, #2150, #2152)
+- A ladder leg or IDR stamped, stepped or jittered by a frame or less, a jittered anchoring IDR and
+  a reordered GOP's B-frames no longer cost the first GOP or a position; the start waits up to a
+  segment for the reference video's IDR; and a reference that restarts or steps forward alone no
+  longer leaves its siblings placed positions off it, uncounted: a leg ahead of its map waits for
+  it, and one left behind is refused and counted on A26 (#1416, #1451, #1459, #1472, #1700,
+  #1793, #1853, #1927, #1936, #1938, #2019, #2028, #2113, #2124)
+- Media held across a break or a degraded start is placed, not dropped: a whole GOP of video at a
+  stepped IDR's stall, about 3 s of audio after a realign, twice the step of audio following a
+  backward step, a leading audio run (199 units, uncounted), and what a degraded start held before
+  a jump; a format change held before the open no longer opens an empty first Configuration, and a
+  degraded start also opens when a later held epoch is packageable (#1952, #1959, #2101,
+  #2106, #2141, #2149)
+- Whole-millisecond feeds on 15,360 or 12,800 Hz clocks, and a millisecond clock with no declared
+  `frameRate`, lock the rate they carry instead of faulting the channel or locking a wrong one (40,
+  50 or 45.45 fps for a 30 fps feed) (#1467, #1934)
+- Media on a new anchor carries its Boundary, so the DASH Period or HLS discontinuity it opens is
+  no longer missed after a re-anchor on reordered video, two judged jumps within one audio lag, a
+  sibling left outside the band, or on a 1 kHz clock with B-frames, and a held keyframe no longer
+  opens a second Interval; an encoder's frame-rate change re-anchors on its new grid with its
+  current parameter sets, where an out-of-band parameter-set epoch kept the old grid (#1482, #1624,
+  #1864, #2027, #2048, #2125)
+- A CMAF-Ingest or `hls-pull` channel whose `tfdt` restarts at 0 is no longer unwrapped as a 33-bit
+  TS timestamp, which held placement or anchored the new Interval whole wraps off; a channel with a
+  UDP, RTP or SRT input still unwraps
+- A track added after a degraded start opens its Configuration at the video's next random-access
+  point that opens a position, instead of at the added track's first unit, which cut every video
+  track's position short there; the added track's units before it are dropped and counted on the
+  sink edge
+- Under splice a lost head's or a spliced tail's slate ends where the next media starts, where it
+  could overlap it by up to a frame on a ladder, a double-rate leg or a millisecond clock
+- On a millisecond clock a lawful AAC head is no longer recorded concealed every 64th position
+- Five or more Intervals opening inside one position no longer count a seam on
+  `fluxpackr_output_identity_violations_total`
+- An `hls-pull` channel that leaves `segmentDuration` to its source keeps its packs and resumption
+  record across a graceful restart, where the startup sweep deleted them and it came back with an
+  empty window
+- An idle `hls-pull` rejoin on a frozen playlist no longer fetches its newest segment again every
+  three target durations
+- A redundant pair's standby that flaps no longer fills the channel's tracks while the active
+  carries, and on a split ladder an active lost while a sibling carries has its tracks filled at
+  once
+- A contained panic at a trunk edge ends that input's session, which reports the source lost and
+  rebinds, instead of stopping a single-input channel with no reason given
+- A reconfiguration whose close of the old Configuration or open of the new one fails reports the
+  channel's content STOPPED to the state gauge, `/api/streams` and the log, instead of leaving LIVE
+- A stop asked as a restart's backoff ends no longer builds a new chain or counts a restart
+- The node log keeps logging timeline events after a resume writes more than 64 rows at once
+- A live edit of a channel's `schedule` keeps `/api/streams`' programme block, the schedule-age
+  series and the origin's next programme on the held schedule until the edited one is read, where
+  they went blank for up to 30 s
+- A programme path cuts its media at the programme's end once the programme's start or end has
+  left the window, instead of serving the last position whole
+- The catch-up route's `segments_missing` no longer grows with time for every programme after a
+  Configuration that ended with positions missing
 
 ### Security
 

@@ -1304,8 +1304,10 @@ const (
 //     arriving by a door that does not cross the demux.
 //
 //   - an object type of 5 (HE-AAC) passed as "mp4a.40.5". Packaging one as if
-//     it were AAC-LC produces an init a player trusts and a decoder rejects,
-//     which is the sentence validateADTSForM1 already says about it.
+//     it were AAC-LC produces an init a player trusts and a decoder rejects.
+//     An AudioSpecificConfig states 5 or 29 explicitly, so it is refused here;
+//     ADTS cannot state either, so HE-AAC over SRT, UDP or RTP reaches
+//     validateADTSForM1 as LC and is packaged as LC at its core rate.
 //
 //   - a sampling frequency stated through the escape index — samplingFrequency-
 //     Index 15 plus an explicit 24-bit value — reached 1 000 000 Hz, and

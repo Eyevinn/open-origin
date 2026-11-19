@@ -1117,8 +1117,8 @@ var oracleNamedRows = []struct{ issue, test, file, shape string }{
 	{"#1465", "TestAudioLeadingItsVideoAtStartLosesNothingAndSitsOnIt", "startlead_test.go", "#1465"},
 	{"#2113", "TestAReferenceRestartingAloneLeavesItsSiblingsRefusedAtEveryArrivalPhase", "referencealone_test.go",
 		"#2113 the reference restarting alone"},
-	{"#2124", "TestAReferenceJumpingForwardAloneLeavesItsSiblingsRefused", "referencealone_test.go",
-		"#2124 the reference jumping forward alone"},
+	{"#2124", "TestAReferenceSteppingForwardAloneLeavesItsSiblingsRefused", "referencealone_test.go",
+		"#2124 the reference stepping forward alone"},
 	{"#2113, the converse", "TestALadderRestartingTogetherKeepsEverySiblingWhateverItsLegsArrivalsDo", "referencealone_test.go",
 		"#2113 the ladder restarting together"},
 }

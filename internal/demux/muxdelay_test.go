@@ -83,7 +83,10 @@ func TestAWrapOfTheProgramClockLeavesTheMuxDelayAsItWas(t *testing.T) {
 // it opens has a PTS on the new base and only the old PCR to meet: it is not
 // measured. The next PCR is the new base's, and every frame after it is measured
 // against that one. The break is said with the discontinuity_indicator on that
-// packet, or detected from a lost packet before it on the PCR PID.
+// packet, or detected from a lost packet before it on the PCR PID, or from a
+// silence before it longer than maxArrivalSilence with every counter intact
+// (MON-17's arrival gap, session.go's tear): no packet is lost there and nothing
+// is signalled, so only the silence drops the old PCR.
 func TestABreakInTheProgramClockIsNotMeasuredAcross(t *testing.T) {
 	packets := readCaptureAt(t, capturePath)
 	want := samplesOf(t, packets)
@@ -118,15 +121,26 @@ func TestABreakInTheProgramClockIsNotMeasuredAcross(t *testing.T) {
 		return out
 	}
 
+	epoch := time.Unix(0, 0).UTC()
+	together := func(int) time.Time { return epoch }
+	silentBeforeAt := func(i int) time.Time {
+		if i < at {
+			return epoch
+		}
+		return epoch.Add(2 * maxArrivalSilence)
+	}
+
 	for _, tc := range []struct {
 		name    string
 		packets [][]byte
+		arrival func(i int) time.Time
 	}{
-		{"signalled", moved(true)},
-		{"a lost packet", slices.Delete(moved(false), lost, lost+1)},
+		{"signalled", moved(true), together},
+		{"a lost packet", slices.Delete(moved(false), lost, lost+1), together},
+		{"an arrival gap", moved(false), silentBeforeAt},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := samplesOf(t, tc.packets)
+			got := samplesArriving(t, tc.packets, tc.arrival)
 			lo, hi := slices.Min(want), slices.Max(want)
 			for i, delay := range got {
 				if delay < lo || delay > hi {
@@ -140,6 +154,82 @@ func TestABreakInTheProgramClockIsNotMeasuredAcross(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAPMTThatMovesThePCRPIDIsNotMeasuredAcross is MON-17's other reset: a PMT
+// naming a new PCR PID drops the PCR read on the old one (session.go's adopt).
+// From a PMT on, the capture moves to a new time base an hour on and its PMT
+// names movedPCRPID, which carries nothing until a later video PES start: from
+// there each of the video PID's PCRs, still sent and no longer the program's, is
+// repeated on movedPCRPID just ahead of it. The frames opened between the PMT
+// and that first PCR have only the old PID's clock, on the old base, to meet: not
+// one is measured, and every frame after it is measured as the unmoved capture's.
+func TestAPMTThatMovesThePCRPIDIsNotMeasuredAcross(t *testing.T) {
+	packets := readCaptureAt(t, capturePath)
+	want := samplesOf(t, packets)
+	if len(want) == 0 {
+		t.Fatal("the unmoved capture produced no mux-delay sample, so nothing here is tested")
+	}
+	const (
+		hour        = 3600 * 90000
+		pmtPID      = 0x1000
+		movedPCRPID = 0x102 // a PID the capture never sends on
+	)
+
+	pmtAt := 2000
+	for pid, _, _ := inspect(packets[pmtAt]); pid != pmtPID; pid, _, _ = inspect(packets[pmtAt]) {
+		pmtAt++
+	}
+	// resume is the first video PCR after a video PES start past the PMT, so
+	// at least one frame opens with no PCR on movedPCRPID yet.
+	opened, resume := 0, pmtAt+1
+	for ; opened == 0 || packetPID(packets[resume]) != captureVideoPID || !hasPCR(packets[resume]); resume++ {
+		if packetPID(packets[resume]) == captureVideoPID && packets[resume][1]&0x40 != 0 {
+			opened++
+		}
+	}
+	if packets[resume][1]&0x40 != 0 {
+		opened-- // the PES start at resume meets the PCR repeated ahead of it
+	}
+
+	moved := shiftTimeBase(packets, pmtAt, hour)
+	pmt := pmtSection(1, 1, movedPCRPID, []craftedStream{
+		{Type: 0x1B, PID: captureVideoPID},
+		{Type: 0x0F, PID: captureVideoPID + 1},
+	})
+	fed := slices.Clone(moved[:pmtAt])
+	for i := pmtAt; i < len(moved); i++ {
+		pid, _, counter := inspect(moved[i])
+		switch {
+		case pid == pmtPID:
+			fed = append(fed, psiPacket(pmtPID, counter, pmt))
+			continue
+		case i >= resume && pid == captureVideoPID && hasPCR(moved[i]):
+			fed = append(fed, pcrOnlyPacket(movedPCRPID, moved[i][6:12]))
+		}
+		fed = append(fed, moved[i])
+	}
+
+	before := len(samplesOf(t, packets[:pmtAt]))
+	wantMoved := slices.Concat(want[:before], want[before+opened:])
+	if got := samplesOf(t, fed); !slices.Equal(got, wantMoved) {
+		t.Fatalf("with the PCR PID moved at packet %d, the mux delays are not the unmoved capture's less the frames opened before the new PID's first PCR (%d): measured across the move\n got %v\nwant %v",
+			pmtAt, opened, got, wantMoved)
+	}
+}
+
+// pcrOnlyPacket is a packet on pid that carries the PCR field pcr and no
+// payload, so its continuity counter does not advance and stays 0.
+func pcrOnlyPacket(pid int, pcr []byte) []byte {
+	pkt := transportHeader(pid, 0, false)
+	pkt[3] = 0x20 // adaptation field only
+	pkt[4] = PacketSize - 5
+	pkt[5] = 0x10 // PCR_flag
+	copy(pkt[6:12], pcr)
+	for i := 12; i < PacketSize; i++ {
+		pkt[i] = 0xFF
+	}
+	return pkt
 }
 
 // muxDelayed is one video access unit and the mux delay sampled at the PES start
@@ -200,8 +290,17 @@ func muxDelaysOn(t *testing.T, packets [][]byte) []muxDelayed {
 	return paired
 }
 
-// samplesOf is every mux delay a session measures on packets, in order.
+// samplesOf is every mux delay a session measures on packets, in order, all
+// arriving at one instant.
 func samplesOf(t *testing.T, packets [][]byte) []time.Duration {
+	t.Helper()
+	arrival := time.Unix(0, 0).UTC()
+	return samplesArriving(t, packets, func(int) time.Time { return arrival })
+}
+
+// samplesArriving is every mux delay a session measures on packets, in order,
+// packet i arriving at arrival(i).
+func samplesArriving(t *testing.T, packets [][]byte, arrival func(i int) time.Time) []time.Duration {
 	t.Helper()
 	session, err := New(Options{
 		Input:  "capture",
@@ -210,12 +309,11 @@ func samplesOf(t *testing.T, packets [][]byte) []time.Duration {
 	if err != nil {
 		t.Fatalf("building the session: %v", err)
 	}
-	arrival := time.Unix(0, 0).UTC()
 	var units []api.MediaUnit
-	for _, pkt := range packets {
-		// A frame the move or the loss cut is the demux's to drop and count,
-		// and is not what these tests are about.
-		_ = session.Feed(pkt, arrival, &units)
+	for i, pkt := range packets {
+		// A frame the move, the loss or the silence cut is the demux's to drop
+		// and count, and is not what these tests are about.
+		_ = session.Feed(pkt, arrival(i), &units)
 	}
 	return session.MuxDelays(nil)
 }

@@ -441,6 +441,19 @@ export function mount(element, channel, onMode = () => {}) {
 // WATCHED are the video's events the controls are drawn again on.
 const WATCHED = ['timeupdate', 'play', 'pause'];
 
+// hlsConfig is hls.js's config: its defaults for live, and for a programme its
+// start and no live sync. hls.js 1.5.20 starts an open EVENT playlist's
+// alternate-audio rendition at its live-sync position whatever startPosition
+// says, so a catch-up of a long airing programme buffered video from 0 and
+// audio from the live edge and never played (svt1, 2026-11-04; hack/viewer's
+// hlsSettings is the same). A sync distance longer than any programme puts that
+// position at the playlist's start, and an unbounded latency keeps hls.js from
+// jumping to the edge.
+export function hlsConfig(start) {
+  if (start === undefined) return {};
+  return { startPosition: start, liveSyncDurationCount: 1e6, liveMaxLatencyDurationCount: Infinity };
+}
+
 // hlsEngine plays the multivariant playlist through hls.js, from start when it
 // is given (a programme's 0 is its first listed segment) and at the live edge
 // otherwise.
@@ -451,7 +464,7 @@ async function hlsEngine(video, origin, fail, start) {
     return null;
   }
   const root = origin('hls/index.m3u8');
-  const hls = new Hls(start === undefined ? {} : { startPosition: start });
+  const hls = new Hls(hlsConfig(start));
   let details = null;
   // The instant currentTime 0 stands for: the first listed segment's
   // EXT-X-PROGRAM-DATE-TIME less its start (hack/viewer's, #1579).

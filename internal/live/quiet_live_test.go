@@ -115,53 +115,18 @@ func silentInvariantChannels(values map[string]float64) []string {
 	return findings
 }
 
-// discardBound is how a discard declaration holds its edge's size.
-type discardBound int
-
-const (
-	// anyAmount permits the edge to move by any amount: the lane has a cause
-	// the timeline cannot count (a hole in the input, a corrupt parameter set,
-	// a handover pushed, several returns into one open span) or one measured
-	// past the event's size, and the declaration's reason names it.
-	anyAmount discardBound = iota
-	// boundedByEvents permits the edge to move by at most its event's size
-	// times the times the event is on the lane's timeline. It need not move:
-	// whether a re-anchor's or a return's media lands where it is discarded
-	// can depend on its phase against the grid.
-	boundedByEvents
-	// requiredAtEvents is boundedByEvents, and the edge must also have moved
-	// once its event is on the timeline: a lane whose event discards media
-	// every time it happens, measured so in every archived run of the lane. A
-	// run with the event nowhere on its timeline fails it (D9 on #955).
-	requiredAtEvents
-)
-
-// expectsDiscards declares that this scenario makes the event an edge's
-// discards are the cost of, and that it may discard media there, by any
-// amount.
-func (h *Harness) expectsDiscards(edge, reason string) {
-	h.t.Helper()
-	h.declareDiscards(edge, "", anyAmount, reason)
+// declarations is this scenario's declaration list as sweepDeclarations
+// (sweepdeclarations_test.go) builds it, so a replay with no node builds it
+// through the same calls (#2185). The four methods below forward to it.
+func (h *Harness) declarations() sweepDeclarations {
+	return sweepDeclarations{h.t, &h.movingCounters}
 }
 
 // declareDiscards is every discard declaration's one path: per is the event
 // whose size bounds the edge, unless bound is anyAmount.
 func (h *Harness) declareDiscards(edge string, per discardEvent, bound discardBound, reason string) {
 	h.t.Helper()
-	if !slices.Contains(discardEdges, edge) {
-		h.t.Fatalf("%s is not one of the discard edges %v", edge, discardEdges)
-	}
-	if reason == "" {
-		h.t.Fatalf("the expectation for %s carries no reason", discards(edge))
-	}
-	if bound != anyAmount && !boundable(edge) {
-		h.t.Fatalf("%s has no per-track series to bound or require, so it is declared with any amount", discards(edge))
-	}
-	declaration := quietDeclaration{match: discards(edge), reason: reason}
-	if bound != anyAmount {
-		declaration.per, declaration.required = per, bound == requiredAtEvents
-	}
-	h.movingCounters = append(h.movingCounters, declaration)
+	h.declarations().declareDiscards(edge, per, bound, reason)
 }
 
 // expectsReanchorDiscards declares that this scenario re-anchors and that the
@@ -169,7 +134,35 @@ func (h *Harness) declareDiscards(edge string, per discardEvent, bound discardBo
 // a re-anchor, unless bound is anyAmount.
 func (h *Harness) expectsReanchorDiscards(bound discardBound, reason string) {
 	h.t.Helper()
-	h.declareDiscards("timing-reanchor", eachReanchor, bound, reason)
+	h.declarations().expectsReanchorDiscards(bound, reason)
+}
+
+// expectsFillerReturnDiscards declares that this scenario's feed returns into
+// positions the fill already wrote, whose media for them is dropped on the sink
+// edge (live-wins, #79, #658): at most two positions of each track's media a
+// return, unless bound is anyAmount. reason says what returns.
+func (h *Harness) expectsFillerReturnDiscards(bound discardBound, reason string) {
+	h.t.Helper()
+	h.declarations().expectsFillerReturnDiscards(bound, reason)
+}
+
+// expectsReanchors declares that this scenario re-anchors channel at an event
+// it makes times (an encoder restart, a splice, a switch; #1674): bounded, at
+// most one re-anchor an event; required, exactly one; anyAmount, any number,
+// and the reason then says why the count is not the event's. An undeclared
+// channel is held at zero. Each bound is read off the lane's archived runs
+// (AGENTS.md rule 20), and the reason says which.
+func (h *Harness) expectsReanchors(channel string, times int, event string, bound discardBound, reason string) {
+	h.t.Helper()
+	h.declarations().expectsReanchors(channel, times, event, bound, reason)
+}
+
+// expectsDiscards declares that this scenario makes the event an edge's
+// discards are the cost of, and that it may discard media there, by any
+// amount.
+func (h *Harness) expectsDiscards(edge, reason string) {
+	h.t.Helper()
+	h.declareDiscards(edge, "", anyAmount, reason)
 }
 
 // expectsPipelineEndDiscards declares that this scenario ends a channel's
@@ -283,16 +276,6 @@ func (h *Harness) timingAtStart(series string) (float64, bool) {
 	return start[series], seen
 }
 
-// expectsFillerReturnDiscards declares that this scenario's feed returns into
-// positions the fill already wrote, whose media for them is dropped on the sink
-// edge (live-wins, #79, #658): at most two positions of each track's media a
-// return, unless bound is anyAmount. reason says what returns.
-func (h *Harness) expectsFillerReturnDiscards(bound discardBound, reason string) {
-	h.t.Helper()
-	h.declareDiscards("sink", eachReturn, bound, "the fill's positions are the fill's, so the returning feed's "+
-		"media for them is dropped (live-wins): "+reason)
-}
-
 // expectsTruncationDiscards declares that this scenario may cut a position short
 // and that the packager drops the rest of it (GEN-8, #271, #658). It may move
 // and need not: whether an event lands inside a position still open depends on
@@ -303,25 +286,6 @@ func (h *Harness) expectsTruncationDiscards(bound discardBound, reason string) {
 	h.t.Helper()
 	h.declareDiscards("packager", eachReanchor, bound, "a position cut short drops the rest of its media, and "+
 		"whether one is depends on where the cut lands against the grid: "+reason)
-}
-
-// expectsReanchors declares that this scenario re-anchors channel at an event
-// it makes times (an encoder restart, a splice, a switch; #1674): bounded, at
-// most one re-anchor an event; required, exactly one; anyAmount, any number,
-// and the reason then says why the count is not the event's. An undeclared
-// channel is held at zero. Each bound is read off the lane's archived runs
-// (AGENTS.md rule 20), and the reason says which.
-func (h *Harness) expectsReanchors(channel string, times int, event string, bound discardBound, reason string) {
-	h.t.Helper()
-	if event == "" || reason == "" {
-		h.t.Fatalf("the expectation for channel %s's re-anchors names no event or carries no reason", channel)
-	}
-	declaration := quietDeclaration{match: reanchorsFamily + ":" + channel, times: times, reason: event + ": " + reason}
-	if bound != anyAmount {
-		declaration.per, declaration.required = discardEvent(event), bound == requiredAtEvents
-		declaration.reason = fmt.Sprintf("%d %s(s): %s", times, event, reason)
-	}
-	h.movingCounters = append(h.movingCounters, declaration)
 }
 
 // expectsLifecycleFailure declares that this scenario fails channel on purpose

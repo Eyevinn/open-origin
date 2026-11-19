@@ -389,6 +389,43 @@ func TestAnInheritedTimelinePlacesEveryUnitAtItsOwnTimestampOverD(t *testing.T) 
 	}
 }
 
+// TestACleanInheritedFeedReportsAResidualOfZero is the user's decision on
+// #2242 (2026-11-19): fluxpackr_ingest_pts_residual_seconds stays on an inherited
+// timeline (hls-pull, cmaf-ingest-tfdt), where no cut rule reads it and it says
+// only how the encoder's own stamps sit on the declared rate's lattice. Unlike
+// A/V drift, which the stage leaves out there (#1672), it is reported for every
+// placed video frame, and a feed whose every frame is on its slot reads 0, with
+// a noise of 0, and nothing for an audio track.
+func TestACleanInheritedFeedReportsAResidualOfZero(t *testing.T) {
+	t.Parallel()
+	report := &recordingReporter{}
+	options := inheritedOptions()
+	options.Report = report
+	placed := runStage(t, inheritedFeed(3), options)
+
+	video := 0
+	for _, unit := range placed {
+		if unit.Unit.TrackID == "v720" {
+			video++
+		}
+	}
+	if video == 0 || len(report.residuals["v720"]) != video {
+		t.Fatalf("reported %d residuals for %d placed v720 frames on an inherited timeline, want one each",
+			len(report.residuals["v720"]), video)
+	}
+	for i, r := range report.residuals["v720"] {
+		if r != 0 {
+			t.Fatalf("residual %d is %v on a clean inherited feed, want 0", i, r)
+		}
+	}
+	if sigma, known := report.noise["v720"]; !known || sigma != 0 {
+		t.Errorf("the noise gauge reads %v (reported %v), want 0", sigma, known)
+	}
+	if _, audio := report.noise["a-main"]; audio || len(report.residuals["a-main"]) > 0 {
+		t.Error("an audio track was given a residual series; no source defines its lattice")
+	}
+}
+
 // TestAnInheritedTimelinePlacesAReorderedFragmentByItsDecodeTime is #317 at the
 // stage. An encoder whose IDR carries a positive composition offset decodes its
 // fragment over [d·N, d·(N+1)) and presents it two frames later, so the last

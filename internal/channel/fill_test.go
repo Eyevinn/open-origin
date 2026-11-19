@@ -2,15 +2,18 @@ package channel
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1512,6 +1515,154 @@ func TestAFillCrossesAConfigurationBoundary(t *testing.T) {
 	}
 }
 
+// TestA441kHzTrackIsNotFilledAndSaysSoWhenEachConfigurationOpens is TIME-4's
+// 44.1 kHz note on a running channel, with the real generator behind it: the
+// track is accepted, gets no slate, and on input loss is not filled; the node
+// says so once per track when a Configuration opens, not at the loss (#738
+// option (b′), recorded by decision 2026-11-18 in #2174).
+//
+// It is TestAFillCrossesAConfigurationBoundary's run with the audio at 44.1 kHz,
+// because that run opens two Configurations and has a loss under each, so the
+// WARN is counted at the three instants that separate the clauses: once the first
+// Configuration has opened and before anything is lost, after the loss, and after
+// the second Configuration has opened and lost too. The video leg is the run's
+// own control: it is filled across the same loss, so the loss was one the channel
+// filled where it could.
+func TestA441kHzTrackIsNotFilledAndSaysSoWhenEachConfigurationOpens(t *testing.T) {
+	t.Parallel()
+	warnings := &a441kNoFillerWarnings{}
+	run := startLadderWith(t, func(o *SinkOptions) {
+		filled(o)
+		o.Tracks = declaredFixtureTracks()
+		o.Slate = slate.New(slate.Options{Logger: slog.New(warnings)})
+	})
+
+	units := a441kReconfigureUnits(sinkEpoch)
+	run.feedUnits(units[:a441kReconfigureBoundary(units)])
+	if got := len(configurations(t, run)); got != 1 {
+		t.Fatalf("the first six seconds opened %d Configurations, want 1", got)
+	}
+	atOpen := warnings.count("a-main")
+	run.starve(fillTimeout + 3*sinkSegment)
+	throughLoss := warnings.count("a-main")
+
+	run.feedUnits(reconfigureResume(run.clock.Now()))
+	run.starve(fillHysteresis + 3*sinkSegment)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+	configs := configurations(t, run)
+	if len(configs) != 2 {
+		t.Fatalf("a resolution change during an outage minted %d Configurations, want 2", len(configs))
+	}
+
+	if filled := run.states.filled["a-main"]; len(filled) != 0 {
+		t.Errorf("the 44.1 kHz track was filled at %v; the AAC slate's silence is 48 kHz, "+
+			"so TIME-4 leaves the track unfilled on input loss", filled)
+	}
+	if len(run.states.filled["v720"]) == 0 {
+		t.Fatalf("the video leg was never filled either, so this run had no loss the channel "+
+			"filled and its audio's says nothing; states: %v", run.states.states)
+	}
+
+	if atOpen != 1 {
+		t.Errorf("the no-filler WARN was said %d times for a-main once Configuration %d had "+
+			"opened and before any loss, want once", atOpen, configs[0].ConfigID)
+	}
+	if throughLoss != atOpen {
+		t.Errorf("the no-filler WARN was said %d times for a-main across the loss, after %d at "+
+			"the open; it is said when a Configuration opens, not at the loss",
+			throughLoss-atOpen, atOpen)
+	}
+	if got := warnings.count("a-main"); got != len(configs) {
+		t.Errorf("the no-filler WARN was said %d times for a-main over %d Configurations, "+
+			"want once per Configuration open", got, len(configs))
+	}
+	if got := warnings.count("v720"); got != 0 {
+		t.Errorf("the no-filler WARN was said %d times for v720, which the slate fills", got)
+	}
+}
+
+// a441kASC is an AAC-LC AudioSpecificConfig for 44.1 kHz stereo: reconfASC at
+// the one rate TIME-4 accepts beside TIME-2's 48000.
+var a441kASC = []byte{0x12, 0x10}
+
+// a441kReconfigureUnits is reconfigureUnits with its audio leg at 44.1 kHz:
+// eight seconds of 1024-sample frames, stamped in the demux's 90 kHz clock the
+// way a transport stream carries them (2089.8 ticks a frame, floored), and
+// interleaved with the same video by arrival.
+func a441kReconfigureUnits(base time.Time) []api.MediaUnit {
+	units := slices.DeleteFunc(reconfigureUnits(base), func(unit api.MediaUnit) bool {
+		return unit.TrackID == "a-main"
+	})
+	for frame := int64(0); frame*1024 < 8*44100; frame++ {
+		pts := frame * 1024 * timing.MPEG2TSTimescale / 44100
+		unit := api.MediaUnit{
+			TrackID:      "a-main",
+			Payload:      []byte{0x21, byte(frame)},
+			PTS:          pts,
+			DTS:          pts,
+			ArrivalTS:    base.Add(time.Duration(pts) * time.Second / time.Duration(timing.MPEG2TSTimescale)),
+			RandomAccess: true,
+		}
+		if frame == 0 {
+			unit.ParamSets = &api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{a441kASC}}
+		}
+		units = append(units, unit)
+	}
+	slices.SortStableFunc(units, func(a, b api.MediaUnit) int { return a.ArrivalTS.Compare(b.ArrivalTS) })
+	return units
+}
+
+// a441kReconfigureBoundary is reconfigureBoundary over a441kReconfigureUnits:
+// everything before the frame that restates the video's parameter sets.
+func a441kReconfigureBoundary(units []api.MediaUnit) int {
+	for i, unit := range units {
+		if unit.TrackID == "v720" && unit.ParamSets != nil && i > 0 {
+			return i
+		}
+	}
+	return len(units)
+}
+
+// a441kNoFillerWarnings counts, per track, the WARN the slate generator says
+// when it refuses a track ("slate: no filler for this track", Supports). It is
+// read while the sink runs, so it is locked.
+type a441kNoFillerWarnings struct {
+	mu      sync.Mutex
+	byTrack map[string]int
+}
+
+func (*a441kNoFillerWarnings) Enabled(context.Context, slog.Level) bool { return true }
+
+func (w *a441kNoFillerWarnings) Handle(_ context.Context, record slog.Record) error {
+	if record.Level != slog.LevelWarn || record.Message != "slate: no filler for this track" {
+		return nil
+	}
+	record.Attrs(func(attr slog.Attr) bool {
+		if attr.Key != "track" {
+			return true
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.byTrack == nil {
+			w.byTrack = map[string]int{}
+		}
+		w.byTrack[attr.Value.String()]++
+		return false
+	})
+	return nil
+}
+
+func (w *a441kNoFillerWarnings) WithAttrs([]slog.Attr) slog.Handler { return w }
+func (w *a441kNoFillerWarnings) WithGroup(string) slog.Handler      { return w }
+
+func (w *a441kNoFillerWarnings) count(track api.TrackID) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.byTrack[string(track)]
+}
+
 // --- helpers -----------------------------------------------------------------
 
 // originOver serves what a run wrote, so a test can read the documents a player
@@ -2328,6 +2479,95 @@ func TestAChannelThatFailsOverFasterThanTheDefaultStillFillsWhatItIsBehindBy(t *
 					"producer", track, published[i-1], published[i], published[i-1]+1)
 			}
 		}
+	}
+}
+
+// TestASilencePastTheLossTimeoutThatEndsBetweenTwoTicksIsFilled is #2230: a
+// track silent for longer than the loss timeout, whose media comes back before
+// the next tick has judged it, still has the whole positions it skipped filled.
+//
+// The loss is otherwise judged only on the tick, every half segment here. The
+// audio stops at 7.94 s and is back at 10.03 s, a silence of 2.09 s against a
+// one-segment timeout, while the ticks at 9.5 s and 10.5 s see 1.56 s of it and
+// a track flowing again. No fill ever opened, so position [8 s, 10 s), which
+// the audio's media skipped whole, went to the packager's gap path. That is the
+// failover lane's shape: audio is remapped on the switch before the video
+// re-anchors, and a silence just past the timeout lands between two ticks
+// about half the time.
+func TestASilencePastTheLossTimeoutThatEndsBetweenTwoTicksIsFilled(t *testing.T) {
+	t.Parallel()
+	units := silenceBetween(ladderFixture(repeated(readFixture(t), 3)), "a-main",
+		7950*time.Millisecond, 10020*time.Millisecond)
+	run := startLadderPhased(t, pollStep/2, func(o *SinkOptions) {
+		filled(o)
+		o.Filler = fillerPolicy{Policy: loss.Policy{LossTimeout: sinkSegment, Hysteresis: fillHysteresis}}
+	})
+
+	run.feedPaced(units)
+	run.starve(6 * time.Second)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	for _, span := range missingSpansOf(t, run) {
+		t.Errorf("the log records %s missing over [%d, %d): a silence past the loss timeout "+
+			"skipped it, and the fill never ran over it", span.Track, span.From, span.To)
+	}
+	published := storedSegments(t, run.segments, "a-main")
+	if len(published) == 0 {
+		t.Fatal("a-main published nothing at all, so this measures nothing")
+	}
+	for i := 1; i < len(published); i++ {
+		if published[i] != published[i-1]+1 {
+			t.Errorf("a-main published position %d and then %d, leaving %d unwritten by either "+
+				"producer", published[i-1], published[i], published[i-1]+1)
+		}
+	}
+}
+
+// TestASilenceTheDebounceHeldOffStaysAGap is the edge of #2230's fill: a
+// silence past the loss timeout that a tick did judge down, but inside the
+// debounce of the track's last transition, so Decide opened no fill, keeps the
+// packager's gap. Filling it would be a fill the detector refused (the lead's
+// decision on #2230, 2026-11-19, option a of the merge review).
+//
+// The first silence, 4 s to 8 s, is filled by the tick and the verdict comes
+// back up at about 12.5 s; the second, 13 s to 16.2 s, is seen down by the tick
+// at 15.5 s while Hysteresis holds every transition off until about 16.5 s, and
+// its media is back at 16.2 s, between the two ticks. Position [14 s, 16 s) is
+// the one it skipped whole.
+func TestASilenceTheDebounceHeldOffStaysAGap(t *testing.T) {
+	t.Parallel()
+	units := ladderFixture(repeated(readFixture(t), 4))
+	units = silenceBetween(units, "a-main", 4000*time.Millisecond, 8000*time.Millisecond)
+	units = silenceBetween(units, "a-main", 13000*time.Millisecond, 16200*time.Millisecond)
+	run := startLadderPhased(t, pollStep/2, func(o *SinkOptions) {
+		filled(o)
+		o.Filler = fillerPolicy{Policy: loss.Policy{LossTimeout: sinkSegment, Hysteresis: fillHysteresis}}
+	})
+
+	run.feedPaced(units)
+	run.starve(6 * time.Second)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	video := storedSegments(t, run.segments, "v720")
+	if len(video) == 0 {
+		t.Fatal("v720 published nothing at all, so this measures nothing")
+	}
+	held := video[0] + 7
+	recorded := false
+	for _, span := range missingSpansOf(t, run) {
+		recorded = recorded || span.Track == "a-main" && span.From <= held && held < span.To
+	}
+	if !recorded {
+		t.Errorf("no segments.missing row names a-main at %d: the silence there was inside the "+
+			"debounce of the track's last transition, and the fill wrote what Decide refused", held)
+	}
+	if slices.Contains(storedSegments(t, run.segments, "a-main"), held) {
+		t.Errorf("a-main published position %d, which the debounce held off: it must stay the "+
+			"packager's gap", held)
 	}
 }
 

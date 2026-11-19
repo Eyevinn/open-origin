@@ -10,6 +10,9 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
+// Concern: a run judged refused and still held when the input ends (#2090) is
+// refused at the flush, as its bound would have refused it.
+
 // TestARefusedRunStillHeldWhenTheInputEndsIsRefused is #2090:
 // TestOneLegRestartingAloneNeverMovesTheGridUnderTheOthers with the input
 // ending before the leg's run reaches the evidence buffer's bound, which is the

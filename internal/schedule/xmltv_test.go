@@ -154,6 +154,37 @@ func TestTheOtherFieldTrialDocumentsLoad(t *testing.T) {
 	}
 }
 
+// A programme's sub-title, desc, category and icon are read with its title, the
+// first of each where the file gives several (one per lang), so the row the
+// node records carries them; a programme with none has none.
+func TestAnXMLTVProgrammesMetadataIsReadWithItsTitle(t *testing.T) {
+	got, err := parseXMLTV([]byte(`<tv>
+<programme channel="c" start="20261104183000 +0000" stop="20261104185500 +0000">
+  <title lang="sv">Rapport</title><title lang="en">Report</title>
+  <sub-title lang="sv">Kvällens nyheter</sub-title>
+  <desc lang="sv">Nyheter från Sverige och världen.</desc><desc lang="en">News.</desc>
+  <category lang="sv">Nyheter</category><category lang="en">News</category>
+  <icon src="https://example.com/rapport.jpg" width="600"/><icon src="https://example.com/other.jpg"/>
+</programme>
+<programme channel="c" start="20261104185500 +0000" stop="20261104190000 +0000"><title>Bare</title></programme>
+</tv>`), "c", "ch")
+	if err != nil {
+		t.Fatalf("parseXMLTV: %v", err)
+	}
+	want := []api.ProgrammeEntry{
+		{
+			ProgrammeID: "ch/2026-11-04T18:30:00Z", From: utc("2026-11-04T18:30:00Z"), To: utc("2026-11-04T18:55:00Z"),
+			Title: "Rapport", SubTitle: "Kvällens nyheter", Description: "Nyheter från Sverige och världen.",
+			Category: "Nyheter", Icon: "https://example.com/rapport.jpg",
+		},
+		{ProgrammeID: "ch/2026-11-04T18:55:00Z", From: utc("2026-11-04T18:55:00Z"), To: utc("2026-11-04T19:00:00Z"), Title: "Bare"},
+	}
+	if !slices.EqualFunc(got, want, sameEntry) {
+		t.Errorf("entries:\n got %+v\nwant %+v", got, want)
+	}
+}
+
 func sameEntry(a, b api.ProgrammeEntry) bool {
-	return a.ProgrammeID == b.ProgrammeID && a.From.Equal(b.From) && a.To.Equal(b.To) && a.Title == b.Title
+	return a.ProgrammeID == b.ProgrammeID && a.From.Equal(b.From) && a.To.Equal(b.To) && a.Title == b.Title &&
+		a.SubTitle == b.SubTitle && a.Description == b.Description && a.Category == b.Category && a.Icon == b.Icon
 }

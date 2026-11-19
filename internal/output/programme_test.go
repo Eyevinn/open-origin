@@ -3,9 +3,11 @@ package output
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -466,5 +468,47 @@ func TestANewTermOverAProgrammeTheLogHoldsAddsNoSecondRow(t *testing.T) {
 	want := []api.ProgrammeID{schedule.ProgrammeID("ch-a", hour), schedule.ProgrammeID("ch-a", hour.Add(time.Hour))}
 	if len(rows) != 2 || rows[0].ProgrammeID != want[0] || rows[1].ProgrammeID != want[1] {
 		t.Fatalf("a term-2 writer over a term-1 Programme left %+v on the log, want %v once each", rows, want)
+	}
+}
+
+// The journal's side of the writer (user, 2026-11-04: recordings survive a
+// restart). The rows a restart read back from the volume (Replayed) go on the
+// log once, at the opening, the one on air included and with what the schedule
+// said of it then; each Programme the writer records itself goes to Journal
+// once; and no replayed row is journalled again.
+func TestARestartsJournalledProgrammesGoBackOnTheLogAndOnlyNewOnesAreJournalled(t *testing.T) {
+	hour := time.Date(2026, time.October, 26, 10, 0, 0, 0, time.UTC)
+	clk := timing.NewScriptedClock(hour.Add(30 * time.Minute))
+	events := timeline.New()
+	t.Cleanup(func() { _ = events.Close() })
+
+	replayed := func(from time.Time, about string) api.ProgrammeEntry {
+		return api.ProgrammeEntry{
+			ProgrammeID: schedule.ProgrammeID("ch-a", from), From: from, To: from.Add(time.Hour),
+			Title: fmt.Sprintf("ch-a %02d:00", from.Hour()), Description: about,
+		}
+	}
+	earlier, onAir := replayed(hour.Add(-time.Hour), "aired before the restart"), replayed(hour, "on air across it")
+	var journalled []api.ProgrammeID
+	o := programmeOptions(events, clk, 0, polledSchedule(t, clk, nil))
+	o.Replayed = []api.ProgrammeEntry{earlier, onAir}
+	o.Journal = func(entry api.ProgrammeEntry) { journalled = append(journalled, entry.ProgrammeID) }
+	writer := programmeWriterWith(t, o)
+	writeSegments(t, writer, clk, hour.Add(90*time.Minute))
+
+	rows := programmeRows(t, events)
+	next := schedule.ProgrammeID("ch-a", hour.Add(time.Hour))
+	var ids []api.ProgrammeID
+	for _, row := range rows {
+		ids = append(ids, row.ProgrammeID)
+	}
+	if want := []api.ProgrammeID{earlier.ProgrammeID, onAir.ProgrammeID, next}; !slices.Equal(ids, want) {
+		t.Fatalf("the log holds %v, want %v: the two replayed once, then the next as it aired", ids, want)
+	}
+	if rows[0].Description != earlier.Description || rows[1].Description != onAir.Description {
+		t.Errorf("the replayed rows lost what the schedule said of them: %q, %q", rows[0].Description, rows[1].Description)
+	}
+	if want := []api.ProgrammeID{next}; !slices.Equal(journalled, want) {
+		t.Errorf("journalled %v, want only %v: a replayed row is on the volume already", journalled, want)
 	}
 }

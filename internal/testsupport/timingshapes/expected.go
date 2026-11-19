@@ -11,7 +11,7 @@ import (
 
 // RedClass is one entry of the oracle's expected-red list (user, 2026-10-28
 // on #1256): a defect inside a law's domain the oracle found, the class of
-// shapes that shows it, tied to its open issue under #1461. Member reads the
+// shapes that shows it, tied to its issue under #1461. Member reads the
 // shape's inputs, never a run's outcome, and Policy, when set, is the one
 // packager policy (GEN-8) the class is held under. Not every shape of a class is
 // red, because each defect needs more than its shape states and the issue
@@ -44,7 +44,9 @@ func (r Record) String() string { return fmt.Sprintf("{%d, %d, %#x}", r.Red, r.V
 // Accepted limits are not on it: they are outside the loss and sync laws'
 // domains by decision (Outside; law 5's restarts, #1446). The exceptions are
 // #1451, #1482 and #1898, accepted limits that stay as classes (2026-11-11;
-// #1451's narrowed 2026-11-16).
+// #1451's narrowed 2026-11-16). #2019 is not one: it was closed not planned as
+// found by synthetic test sweeps only, not seen on a real feed (user,
+// 2026-11-18, on #2019), and its class stays red.
 var ExpectedRed = []RedClass{
 	{
 		// A step on an arrival anchor moves a reordered GOP's tail across a
@@ -69,9 +71,9 @@ var ExpectedRed = []RedClass{
 		// position lists its frames' EXTINF while its last sample runs on to a
 		// later decode time, across the P that opened N+1. The refusal moves
 		// the packager's drop to the stage and leaves that position as it was.
-		// #2019 stays open for all three. First in the list: no shape of it was
-		// drawn before Fuzz reordered a step, so it takes none from another
-		// class.
+		// #2019 is closed, and its class stays red for all three. First in the
+		// list: no shape of it was drawn before Fuzz reordered a step, so it
+		// takes none from another class.
 		Issue: "#2019", Shape: "a reordered feed stepped on an arrival anchor",
 		Member: Feed.ReorderedAndStepped,
 		Red: map[string]map[int]Record{

@@ -123,6 +123,9 @@ opened, so that a restart whose declaration still matches it carries on in the
 namespace the previous run was writing instead of starting a new one. The same
 startup sweep keeps that file under a channel this node still has configured and
 deletes it with the rest of a channel that is no longer in the configuration.
+Beside it, .programmes.jsonl holds, a JSON line each, the programmes the channel
+recorded that are still in its window, so a restart lists them again; the sweep
+treats it as it treats .configuration.
 
 A process that drains on SIGTERM or SIGINT writes the footers of the packs it
 still had open, so a footerless pack under a configured channel means the
@@ -236,6 +239,18 @@ type Reclamation struct {
 // silent failure is the quota-understates-forever case arriving by the road
 // this function exists to close.
 func (s *Spill) ReclaimPreviousRuns(configured []api.ChannelID) (Reclamation, error) {
+	return s.ReclaimPreviousRunsKeeping(configured, nil)
+}
+
+// ReclaimPreviousRunsKeeping is ReclaimPreviousRuns with pending: configured
+// channels whose d is still to come, an hls-pull channel before its first
+// playlist read, which this sweep always precedes. A pending channel keeps its
+// committed media, resumption record and programme journal whatever its
+// window reads. That changes nothing for a config that loads: the loader
+// refuses a window that is not positive, and the gate below reads the window
+// alone, so such a channel is kept without being named. Kept from upstream so
+// later syncs do not conflict (#2201).
+func (s *Spill) ReclaimPreviousRunsKeeping(configured, pending []api.ChannelID) (Reclamation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -275,10 +290,11 @@ func (s *Spill) ReclaimPreviousRuns(configured []api.ChannelID) (Reclamation, er
 	// playlist read has not stated it yet (ADR-0015). Once the read does, the
 	// channel spills, reads back and evicts like any other, at positions its
 	// source's PDT puts exactly where the kept packs are. A read that never
-	// comes leaves the packs to dropIdleKept, one window later (#661).
+	// comes leaves the packs to dropIdleKept, one window later (#661). A channel
+	// the caller names pending keeps its media whatever its retention reads.
 	live := make(map[string]api.ChannelID, len(configured))
 	for _, id := range configured {
-		if s.retention(id).Window <= 0 {
+		if s.retention(id).Window <= 0 && !slices.Contains(pending, id) {
 			continue
 		}
 		live[pathComponent(string(id))] = id
@@ -430,6 +446,16 @@ func (w *sweep) directory(path string, level int) bool {
 				emptied = false
 			}
 		case level == configLevel && isConfigurationRecordTemp(entry):
+			if !w.abandonedRecord(child) {
+				emptied = false
+			}
+		// The programme journal (programmes.go) is kept and dropped as the
+		// record is, and a rewrite's abandoned temp is unlinked as a record's is.
+		case level == configLevel && isProgrammeJournal(entry):
+			if !w.record(child) {
+				emptied = false
+			}
+		case level == configLevel && isProgrammeJournalTemp(entry):
 			if !w.abandonedRecord(child) {
 				emptied = false
 			}
@@ -667,9 +693,9 @@ func isDecimalName(name string) bool {
 // says nothing about this one's, which is the same reason the projection queries
 // one channel's rows. The channel directory is found through pathComponent,
 // which *is* the non-injective half, so two channels whose ids differ only in
-// characters pathComponent folds would share a floor. Config validation bounds
-// that, and the direction it fails in is the safe one: a shared floor mints too
-// high, never too low.
+// characters pathComponent folds would share a floor. config.Load refuses such a
+// pair, and the direction it would fail in is the safe one: a shared floor mints
+// too high, never too low.
 //
 // **It stays true after the packs age out.** EvictPartition and dropKeptLocked
 // unlink pack files and never their directories, so `{channel}/{configID}/`

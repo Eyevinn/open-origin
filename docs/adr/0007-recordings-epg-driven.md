@@ -54,3 +54,12 @@ input's: a channel shows the same Programmes whichever ingest carries it (PRD pr
 SC-1, #1294). internal/demux still decodes the EIT present/following table, and nothing reads it
 (#1294). The rest of this ADR stands: Programmes are timeline entities, one row per Programme
 appended at its start, and they are what recording rules target.
+
+## Addendum (2026-11-18): when a Programme row is appended — #2203
+
+**Status:** accepted. Corrects one phrase of the 2026-10-27 addendum above and nothing else.
+
+The row is stamped with its Programme's start but is appended when the channel first has the
+Programme on air or, with segdir, replayed from the programme journal when the channel reopens after
+a restart; no reader depends on append order. "Appended at its start" above is read as that;
+DEMUX-12 in REQUIREMENTS.md carries the corrected wording.

@@ -246,7 +246,7 @@ type slowReclaimer struct{ release chan struct{} }
 
 func (r *slowReclaimer) Put(api.TrackRef, int64, []byte) error { return nil }
 
-func (r *slowReclaimer) ReclaimPreviousRuns([]api.ChannelID) (store.Reclamation, error) {
+func (r *slowReclaimer) ReclaimPreviousRunsKeeping(_, _ []api.ChannelID) (store.Reclamation, error) {
 	<-r.release
 	return store.Reclamation{}, nil
 }

@@ -417,6 +417,51 @@ func TestAnAudioTrackSlateCannotFillIsRefusedByName(t *testing.T) {
 	}
 }
 
+// TestA441kHzTrackGetsNoSlate is TIME-4's 44.1 kHz note on the generator: the
+// track is accepted and counted in 48000, the timescale every audio track is
+// written in, and the slate refuses it rather than filling it (#738 option (b′),
+// recorded by decision 2026-11-18 in #2174).
+//
+// It is not the table's "a timescale that is not the sampling rate" case. That
+// one asks with a 48 kHz config at 240000; this is the target a 44.1 kHz channel
+// actually hands the generator, the rate off TIME-2's and the timescale on it.
+// The committed silence frame is chosen by channel count alone, so a generator
+// that let this target through would fill a 44.1 kHz track with 48 kHz silence
+// under an init that says 44100.
+func TestA441kHzTrackGetsNoSlate(t *testing.T) {
+	var record bytes.Buffer
+	config := aac.AudioSpecificConfig{
+		ObjectType:           aac.AAClc,
+		ChannelConfiguration: 2,
+		SamplingFrequency:    44100,
+	}
+	if err := config.Encode(&record); err != nil {
+		t.Fatalf("encoding a 44.1 kHz AudioSpecificConfig: %v", err)
+	}
+	target := audioTarget(t, 2)
+	target.ParamSets.Records = [][]byte{record.Bytes()}
+	if target.Timescale != timing.AudioTimescale {
+		t.Fatalf("the target counts in %d, want TIME-4's %d", target.Timescale, timing.AudioTimescale)
+	}
+
+	generator := New(Options{})
+	if generator.Supports(target) {
+		t.Error("a 44.1 kHz track at timescale 48000 was claimed as fillable")
+	}
+	units, err := generator.Generate(target, api.SlateSpan{FirstSegment: 1, Segments: 2})
+	if len(units) != 0 {
+		t.Errorf("%d units of silence were generated for a 44.1 kHz track", len(units))
+	}
+	if !errors.Is(err, api.ErrUnsupportedCodec) {
+		t.Fatalf("error = %v, want it to match api.ErrUnsupportedCodec", err)
+	}
+	for _, want := range []string{"aac", "44100", "48000"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want it to name %q", err, want)
+		}
+	}
+}
+
 // TestAVideoLossAndAnAudioLossAreIndependent is AD-5 on the generator: one
 // generator serves both legs of a Configuration, and filling one track neither
 // needs nor disturbs the other.

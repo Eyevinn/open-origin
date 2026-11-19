@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -337,6 +339,98 @@ func TestAStandaloneRestartResumesItsNamespaceWhenNothingChanged(t *testing.T) {
 				"the wrong bytes", path)
 		}
 	}
+}
+
+// TestARestartOverAPopulatedVolumeWithNoUsableRecordMintsAboveItsNamespaces is
+// OUT-8's last clause at the channel level: a volume that holds no record that
+// can be resumed mints, and mints above the namespaces already on it, leaving
+// the previous run's packs where they were. internal/store's
+// TestAMissingOrCorruptResumptionRecordIsAbsentRatherThanAFailure holds the read;
+// this holds what the sink does with it. The two arms differ in what is said: a
+// corrupt record is warned about, at every start until somebody removes it, and
+// a missing one is silent, because it is what a first start looks like
+// (resumptionRecord).
+func TestARestartOverAPopulatedVolumeWithNoUsableRecordMintsAboveItsNamespaces(t *testing.T) {
+	t.Parallel()
+	const warning = "the resumption record beside segdir could not be used"
+
+	for _, arm := range []struct {
+		name     string
+		spoil    func(t *testing.T, record string)
+		wantWarn int
+	}{
+		{"corrupt", func(t *testing.T, record string) {
+			t.Helper()
+			if err := os.WriteFile(record, []byte(`{"type":`), 0o600); err != nil {
+				t.Fatalf("corrupting %s: %v", record, err)
+			}
+		}, 1},
+		{"missing", func(t *testing.T, record string) {
+			t.Helper()
+			if err := os.Remove(record); err != nil {
+				t.Fatalf("removing %s: %v", record, err)
+			}
+		}, 0},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+
+			first := editedTrunkRun(t, spilledStore(t, dir), newEvents(t), sinkEpoch, func(*SinkOptions) {})
+			if got := first.ConfigID(); got != 1 {
+				t.Fatalf("the first run wrote under Configuration %d, want 1", got)
+			}
+			before := spilledPacks(t, dir, "1")
+			if len(before) == 0 {
+				t.Fatalf("the first run spilled no packs under namespace 1; the volume has to be " +
+					"populated for this test to ask anything")
+			}
+			arm.spoil(t, filepath.Join(dir, "ch-a", ".configuration"))
+
+			logged := &restartMintLog{}
+			second := editedTrunkRun(t, spilledStore(t, dir), newEvents(t), sinkEpoch.Add(20*time.Second),
+				func(o *SinkOptions) {
+					o.Logger = slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+				})
+
+			if got := second.ConfigID(); got != 2 {
+				t.Errorf("a restart over namespace 1 with the record %s opened Configuration %d, "+
+					"want 2: a volume with no record that can be resumed mints, above the "+
+					"namespaces on it (OUT-8)", arm.name, got)
+			}
+			if names := spilledNamespaces(t, dir); len(names) != 2 {
+				t.Errorf("the volume holds namespaces %v after the restart, want two: the previous "+
+					"run's, left where it was, and the minted one", names)
+			}
+			if after := spilledPacks(t, dir, "1"); !maps.Equal(before, after) {
+				t.Errorf("namespace 1's packs changed across a restart that minted above it")
+			}
+			if got := strings.Count(logged.String(), warning); got != arm.wantWarn {
+				t.Errorf("the restart over a %s record logged %q %d times, want %d: a corrupt "+
+					"record is said, a missing one is a first start and silent:\n%s",
+					arm.name, warning, got, arm.wantWarn, logged.String())
+			}
+		})
+	}
+}
+
+// restartMintLog is a log sink a test reads back after the run, guarded
+// because the sink's goroutines write to it.
+type restartMintLog struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (l *restartMintLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *restartMintLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
 }
 
 // TestADeclarationThatChangesAndChangesBackMintsAThirdNamespace is the record's

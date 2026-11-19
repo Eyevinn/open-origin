@@ -109,7 +109,10 @@ ffplay 'http://127.0.0.1:8081/channels/demo/hls/index.m3u8'
 
 `SIGTERM` fails readiness, drains, and lets each channel finish its segment within
 `listeners.drainTimeout`, so a stop takes up to one segment duration. Meanwhile every door refuses
-a new session as `draining` and keeps the live ones until their channel stops.
+a new session as `draining` and keeps the live ones until their channel stops. The console's
+**Restart** (`POST /api/node/restart`, with a JSON body) drains the same way and exits with status
+75, for whatever supervises the node (systemd's `Restart=`, a container's restart policy, the laptop
+rig) to start the binary on disk again; with nothing supervising it, the node stays stopped.
 
 ### Trying the awkward moments by hand
 
@@ -186,7 +189,14 @@ channels: demo: {
   playlist restarts at one segment
   ([`internal/dchange-hls-2026-10-05.md`](internal/dchange-hls-2026-10-05.md)). DASH keeps the old
   Configuration as its own Period; give dash.js `timeline.mpd`. Do it in a maintenance window.
+- **Channel ids are storage keys too**: the store folds each id to one path element, writing every
+  character outside `A-Z a-z 0-9 . _ -` as `_`. Two ids that fold to the same element (`news 1` and
+  `news_1`) would share one configuration record and one pack directory, so the loader refuses the
+  configuration, at start and at reload, naming both ids and the shared element.
+  The fold keeps case, so `News` and `news` both load; on a case-insensitive volume (macOS's
+  default) they are one directory and write over each other. Keep ids apart by more than case.
 - **Track names are storage keys**: unique per channel, and never ending in `-iframe` or `-thumbs`.
+  The same fold applies: `v 1` and `v_1` on one channel are refused.
 - **Bandwidths are floors**: manifests state the larger of the declared and the measured peak.
 - **`startPolicy: "strict"`** (default) fails the channel at start if a declared track never
   arrives; `"degraded"` goes on air without it. Either fails if no track arrives.
@@ -258,6 +268,12 @@ refused route is logged by its declared parts only, since encoders carry credent
 milliseconds (section 6.1). The SRT loss count (`edge="ingest-demux"`) starts at a connection's first
 delivered packet: loss before it is not counted until gosrt exposes the initial sequence number
 (#1359, #1745; runbook [A10](runbook.md#a10-sustained-ingest-loss)).
+
+The SRT stack is `datarhei/gosrt` v0.13.0 (`go.mod`), in pure Go; there is no srtgo (libsrt) build
+and no build tag that selects one. TSBPD, too-late packet drop and live congestion control are
+always on and have no field: gosrt's `Config.Validate` forces all three on every listen and dial,
+so the TSBPD delay, `latency` below, is the only part of them an operator sets (pinned by
+`internal/ingest/srtfloor_test.go`).
 
 | Field | Default | What it decides |
 |---|---|---|
@@ -388,7 +404,8 @@ The noise band is measured, not enforced: runbook
 stage are `docs/internal/timing-replay-2026-10-26.md`.
 
 **Known limits** (accepted; the first entries measured in
-`docs/internal/archive/timing-contract-limits-2026-10-29.md`, the later ones in the issues they cite):
+`docs/internal/archive/timing-contract-limits-2026-10-29.md`, the step-and-restart ones in
+`docs/internal/archive/wave-h-timing-measurements-2026-11-18.md`, the rest in the issues they cite):
 
 - A jittered leg at another frame rate than the grid's can lock its GOP a millisecond off and stop
   the channel.
@@ -431,19 +448,15 @@ stage are `docs/internal/timing-replay-2026-10-26.md`.
   keyframe, the other tracks' units it parks behind it, and every unit the pacer queues, on the
   arrivals and on the wall clock alike, before it decides. A restart then places what it placed
   without the wait, with its cost (#271), released later: up to one position on a steady replay or
-  a pause, 1.8 s rather than 280 ms on a restart 200 ms into a position; with a stall inside the
-  wait, at the stall's end, so a unit's release minus its arrival is the stall plus up to about one
-  position (1.79 s of video and 1.49 s of audio measured), where without the wait the same rows
-  released within 0.28 s and 0.15 s of arrival, with up to 115 more units past their deadline, on 2
-  to 5 of 64 to 70 measured rows at 3.5 s, 13 or 14 at 10 s and 13 of 64 at 30 s (accepted, #2149,
-  2026-11-17 and 2026-11-18). If the input is lost inside the wait, what arrived in it is held
-  until the next arrival or until the input closes: on the measured rows 8 or 23 units lost 300 or
-  900 ms into the wait, released the gap plus that much after arrival (up to 10.9 s), all of them
-  past their deadline at a 10 s gap, where without the wait they went out within 0.28 s (accepted,
-  #2149, 2026-11-18). On such a restart or step whose audio did not step with
-  its video, a lost stretch after it moves the audio the break leaves behind from
-  `fluxpackr_dropped_units_total{edge="timing-reanchor"}` to `edge="packager"` (4 or 5 units on the
-  measured rows), and the same audio is lost (accepted, #2149, 2026-11-17).
+  a pause. With a stall inside the wait, it is released at the stall's end, so a unit's release minus
+  its arrival is the stall plus up to about one position, and more units pass their deadline than
+  without the wait. If the input is lost inside the wait, what arrived in it is held until the next
+  arrival or until the input closes, so it is released at least the gap late, all of it past its
+  deadline at a gap of 10 s. On such a restart or step whose audio did not step with its video, a
+  lost stretch after it moves a few of the audio units the break leaves behind from
+  `fluxpackr_dropped_units_total{edge="timing-reanchor"}` to `edge="packager"`, and the same audio
+  is lost. Accepted (#2149); the measured sizes are in
+  `docs/internal/archive/wave-h-timing-measurements-2026-11-18.md`.
 - Audio that resumes behind its video across a reference re-anchor keeps the offset the encoder
   stamped, about 1.5 s in the measured rows, with or without audio history. The ahead direction is
   corrected (#1840, #1842); this one is not (#1841).
@@ -457,24 +470,24 @@ stage are `docs/internal/timing-replay-2026-10-26.md`.
   stretch (#2142), the audio the follow overlaps is dropped, about the step (up to twice it on a
   half-second step at an IDR), and the next break keeps the follow, decided or still inside its
   debounce (#2141, #2150). The packager drops that audio on
-  `fluxpackr_dropped_units_total{edge="packager"}`: on the GOP lattice 46, 42 or
-  23 audio units on a step of −1.0, −0.9 or −0.5 s. When the follow reaches back into a position
-  already settled, the packager also logs at most one `packager: refusing a unit for a position
-  already settled` WARN per audio track for the break (#2146); most follows drop silently, and the
-  video's own concealed run can log one too. A WARN of this kind is expected, not a fault. A step
-  forward within the drift tolerance with no gap is repaired at the video's next IDR: the audio sits
-  the step behind its video until then and follows it there, with no step back (#2138); one whose
-  stall ends after that IDR catches up at the video's break (#2142), and the stall's late audio is
-  dropped at the stage: up to 89 units on a 3 s stall at +0.5 s and 136 at +1.0 s, the cost of
-  #2138's follow at the break. Across a lost gap of 9.5 s the audio follows at the break and steps
-  back with the video at its next lattice IDR, where the packager drops 27 or 28 audio units as
-  overlap and no audio is lost net, the cost of #2141. A step forward past the tolerance with a
-  stall of 1–4 s also catches up at the video's break, the stall's late audio dropped at the stage:
-  33 to 95 units on the GOP lattice at +1.5 s (#2140, #2150). A step back with a long lost gap
-  (9.5 s in the measured rows) can also log one such WARN, from the realign break moving the audio
-  back into a settled position, and drops up to 93 audio units (#2146, #2150). Outside the shapes
-  above the channel's map follows the reference video alone (ADR-0012, #1262), so the audio can sit
-  the step off its picture (#1470).
+  `fluxpackr_dropped_units_total{edge="packager"}`: from about 20 to 90 units in the measured rows,
+  more on a longer step. When the follow reaches back into a position already settled, the packager
+  also logs at most one `packager: refusing a unit for a position already settled` WARN per audio
+  track for the break (#2146); most follows drop silently, and the video's own concealed run can log
+  one too. A WARN of this kind is expected, not a fault. A step forward within the drift tolerance
+  with no gap is repaired at the video's next IDR: the audio sits the step behind its video until
+  then and follows it there, with no step back (#2138); one whose stall ends after that IDR catches
+  up at the video's break (#2142), and the stall's late audio is dropped at the stage, up to about
+  140 units in the measured rows, the cost of #2138's follow at the break. Across a lost gap the
+  audio follows at the break and steps back with the video at its next lattice IDR, where the
+  packager drops about 30 audio units as overlap and no audio is lost net, the cost of #2141. A
+  step forward past the tolerance with a stall of a few seconds also catches up at the video's
+  break, the stall's late audio dropped at the stage (#2140, #2150). A step back with a long lost
+  gap can also log one such WARN, from the realign break moving the audio back into a settled
+  position, and drops more audio than the same shape without the carry (#2146, #2150). Outside the
+  shapes above the channel's map follows the reference video alone (ADR-0012, #1262), so the audio
+  can sit the step off its picture (#1470). Accepted; the measured sizes are in
+  `docs/internal/archive/wave-h-timing-measurements-2026-11-18.md`.
 - A 90 kHz channel with no declared `frameRate` whose tracks hold 512 units (the held-unit bound)
   before the stage names the rate never starts, for example three renditions and three AAC tracks,
   or one rendition and four AAC tracks, at 23.976 fps. It covers every 90 kHz transport, CMAF-Ingest
@@ -551,8 +564,10 @@ reads that XMLTV channel's `<programme>` entries from an absolute path. `refresh
 often your converter rewrites the file. The node polls it every 30 s and keeps the last good read on
 failure, logging `the channel's schedule file could not be read` (or `… holds no programme for its
 XMLTV channel`) once per rewrite. Times are `YYYYMMDDhhmmss` with an optional UTC offset; one bad
-time fails the file. A programme without `stop` ends at the next start. Without a `schedule` the
-channel has an hourly one (`svt1 14:00`).
+time fails the file. A programme without `stop` ends at the next start. Its first `<title>`,
+`<sub-title>`, `<desc>` and `<category>`, and its first `<icon>`'s `src`, are recorded with it, and
+the programme list serves them as `title`, `subTitle`, `description`, `category` and `icon`.
+Without a `schedule` the channel has an hourly one (`svt1 14:00`).
 
 A reload applies a schedule change in place within one poll. Each Programme on air is recorded once
 as a `programme.entry` row at its start; rows are never changed or retracted. `/api/streams` and the
@@ -780,7 +795,7 @@ delivered for one `lossTimeout`.
 
 | Port | Purpose | Endpoints |
 |---|---|---|
-| `:8080` (control) | operators only; `/healthz` and `/readyz`'s status to anyone (the `/readyz` reason needs the token) | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/channels/{id}/events?from=&to=&exclude=&limit=` (one channel's timeline events in `[from, to)`, RFC 3339, and what was in force at `from`; by default the channel's `window` ending now; a span over 12 h is a 400; the span bounds the time, not the count: a channel concealing every position of a track writes one `concealed` event per position; `exclude` leaves out the event kinds it names, comma-separated or repeated (`configuration`, `interval`, `filler`, `programme`, `state`, `missing`, `concealed`, `pdt`; another name is a 400), and `limit`, given once, keeps the newest that many and adds `"truncated": true` when it left older ones out; with neither, every event of the span; the console's timeline asks with `exclude=concealed`, its recent-events list with `limit=40`), `/api/channels/{id}/series?name=&name=…&from=&to=` (the console's trends, any of 31 series in five groups: `freshness`, `produced`, `missed`, `filled`, `refused`, `missing`; `bitrate`, `datagrams`, `jitter`, `muxdelayp95`, `reordered`, `srtlatency`, `srtrtt`, `oneway`, `pullfailures`, `pullhedges`, `active`; `reanchors`, `avdrift`, `unanchorable`, `implausible`, `clockskew`; `dropped`, `queue`; `resident`, `evictions`, `spillpacks`, `spillrefused`, `spillreadfailures`, `spillbytes`, `timeshift`; queried from `prometheus.url` across every node it scrapes that runs the channel, each line the highest node's; by default the hour ending now, at 240 points and no finer than the scrape interval; another name, or a span over 24 h, is a 400; with no `prometheus.url` it is a 404; a Prometheus that is unreachable, slower than 5 s or holding fewer than two samples of the channel in the last 5 m is a 200 whose `error` says why, with no series and no `step`, never a 5xx, so an open console raises no [A21](runbook.md#a21-control-listener-errors)), `/api/channels/{id}/schedule?from=&to=` (every entry of the channel's planned schedule that overlaps `[from, to)`, as the feed plans them, of two with the same start the first in the file, one that overlaps another listed beside it, each whole, with its title, from and to; by default the 12 h from now; a span over 12 h is a 400; a schedule file not read yet answers no entries), `/api/channels/{id}/catchup` (each programme `/channels/{id}/programmes` lists as recorded or airing, with the timeline's counts over its span, the airing one's to now: `filler_seconds`, `segments_missing`, `segments_concealed` and `reanchors`; the console's health column), `/api/node/series?name=&name=…&from=&to=` (the overview's node trends, any of `units`, `delivery`, `deliveryp95`, `deliveryp95all`, `holds`, `control`, `controlp95`, `refusals`, `previews`, `previewfailures`, `previewp95`, `tlsexpiry`, `tlsrenewals`, `slew`, `cpu`, `rss` and `goroutines`, from `prometheus.url` with one line per scraped instance, since the node cannot tell which target is itself; otherwise on the channel series route's terms), `/api/config`, `POST /api/config/validate`, `PUT /api/config`, `PUT\|DELETE /api/config/channels/{id}`, `PUT\|DELETE /api/config/templates/{id}`, `GET /api/config/channels/{id}` and `/templates/{id}` (one member's own CUE text and the `ETag` to save it against), `GET /api/config/channels/{id}/evaluated` and `/templates/{id}/evaluated` (each field of the member declared as an expression, the value the node runs for it, and the text declared, under the member read's `ETag`), `/` (the operator console) and `/app/*` (its modules), `/origin/*` (GET and HEAD: the delivery origin's routes, for the console's player; counted in the delivery metrics like any viewer, and also in `fluxpackr_control_requests_total`, so an origin 5xx served there counts toward [A20](runbook.md#a20-delivery-server-errors) and also fires [A21](runbook.md#a21-control-listener-errors)), `/preview.jpg` |
+| `:8080` (control) | operators only; `/healthz` and `/readyz`'s status to anyone (the `/readyz` reason needs the token) | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/channels/{id}/events?from=&to=&exclude=&limit=` (one channel's timeline events in `[from, to)`, RFC 3339, and what was in force at `from`; by default the channel's `window` ending now; a span over 12 h is a 400; the span bounds the time, not the count: a channel concealing every position of a track writes one `concealed` event per position; `exclude` leaves out the event kinds it names, comma-separated or repeated (`configuration`, `interval`, `filler`, `programme`, `state`, `missing`, `concealed`, `pdt`; another name is a 400), and `limit`, given once, keeps the newest that many and adds `"truncated": true` when it left older ones out; with neither, every event of the span; the console's timeline asks with `exclude=concealed`, its recent-events list with `limit=40`), `/api/channels/{id}/series?name=&name=…&from=&to=` (the console's trends, any of 31 series in five groups: `freshness`, `produced`, `missed`, `filled`, `refused`, `missing`; `bitrate`, `datagrams`, `jitter`, `muxdelayp95`, `reordered`, `srtlatency`, `srtrtt`, `oneway`, `pullfailures`, `pullhedges`, `active`; `reanchors`, `avdrift`, `unanchorable`, `implausible`, `clockskew`; `dropped`, `queue`; `resident`, `evictions`, `spillpacks`, `spillrefused`, `spillreadfailures`, `spillbytes`, `timeshift`; queried from `prometheus.url` across every node it scrapes that runs the channel, each line the highest node's; by default the hour ending now, at 240 points and no finer than the scrape interval; another name, or a span over 24 h, is a 400; with no `prometheus.url` it is a 404; a Prometheus that is unreachable, slower than 5 s or holding fewer than two samples of the channel in the last 5 m is a 200 whose `error` says why, with no series and no `step`, never a 5xx, so an open console raises no [A21](runbook.md#a21-control-listener-errors)), `/api/channels/{id}/schedule?from=&to=` (every entry of the channel's planned schedule that overlaps `[from, to)`, as the feed plans them, of two with the same start the first in the file, one that overlaps another listed beside it, each whole, with its title, from and to; by default the 12 h from now; a span over 12 h is a 400; a schedule file not read yet answers no entries), `/api/channels/{id}/catchup` (each programme `/channels/{id}/programmes` lists as recorded or airing, with the timeline's counts over its span, the airing one's to now: `filler_seconds`, `segments_missing`, `segments_concealed` and `reanchors`; the console's health column), `/api/node/series?name=&name=…&from=&to=` (the overview's node trends, any of `units`, `delivery`, `deliveryp95`, `deliveryp95all`, `holds`, `control`, `controlp95`, `refusals`, `previews`, `previewfailures`, `previewp95`, `tlsexpiry`, `tlsrenewals`, `slew`, `cpu`, `rss` and `goroutines`, from `prometheus.url` with one line per scraped instance, since the node cannot tell which target is itself; otherwise on the channel series route's terms), `/api/config`, `POST /api/config/validate`, `PUT /api/config`, `PUT\|DELETE /api/config/channels/{id}`, `PUT\|DELETE /api/config/templates/{id}`, `POST /api/node/restart` (drain and exit 75 for the supervisor to start the binary again), `GET /api/config/channels/{id}` and `/templates/{id}` (one member's own CUE text and the `ETag` to save it against), `GET /api/config/channels/{id}/evaluated` and `/templates/{id}/evaluated` (each field of the member declared as an expression, the value the node runs for it, and the text declared, under the member read's `ETag`), `/` (the operator console) and `/app/*` (its modules), `/origin/*` (GET and HEAD: the delivery origin's routes, for the console's player; counted in the delivery metrics like any viewer, and also in `fluxpackr_control_requests_total`, so an origin 5xx served there counts toward [A20](runbook.md#a20-delivery-server-errors) and also fires [A21](runbook.md#a21-control-listener-errors)), `/preview.jpg` |
 | `:8081` (public) | players/CDN only | `/channels/{ch}/hls/index.m3u8`, `/channels/{ch}/hls/{track}.m3u8`, `/channels/{ch}/dash/manifest.mpd`, `/channels/{ch}/dash/timeline.mpd`, `/channels/{ch}/{configID}/{track}/init-{v}.mp4`, `…/{number}.m4s`, `…/time/{time}.m4s`, `…/{number}.jpg`, `/channels/{ch}/programmes`, `/channels/{ch}/programmes/{from}/…` (one programme's documents) |
 
 - **Gzip is negotiated for the four documents only** (`Vary: Accept-Encoding`); segments are never
@@ -1047,6 +1062,10 @@ The metrics to alert on, in order:
   how they code slices. The bytes are not compared, so an encoder back with only a new bitrate
   resumes. Nothing else in the declaration is: a track's `bandwidth` or `language` or the `window`
   can change across a restart without a mint.
+- **With `segdir`, the recorded programmes survive too**: each is kept as a JSON line in
+  `segdir/{channel}/.programmes.jsonl` when it starts, with its title, sub-title, description,
+  category and icon, and a restart lists the ones still in the window again. The rest of the
+  timeline (filler spans, re-anchors, earlier Configurations) is still the process's.
 - **An edit to the segment duration, the reference video or the track set, or an encoder back at
   another frame rate, resolution or codec, or coding its slices differently,** mints a new namespace
   that refills from the live edge: the advertised window restarts there, and the DVR before the

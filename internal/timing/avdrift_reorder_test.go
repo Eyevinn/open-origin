@@ -8,6 +8,9 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
+// Concern: the A/V drift gauge over reordered video (#2116): it reads an
+// audio offset, and not the video's reorder delay, as drift.
+
 // TestTheAVDriftGaugeReadsAnAudioOffsetAndNotTheVideosReorderDelay is #2116:
 // reordered video arrives in decode order, so its PTS runs ahead of its arrival
 // by the frame's reorder delay (PTS - DTS) and its ingest clock skew carries it,

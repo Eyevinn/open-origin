@@ -155,14 +155,14 @@ const (
 //     The frames between keep their jitter.
 //   - a hole is whole segments from a segment's first frame: a door delivers
 //     a segment or nothing.
-//   - a step is the timeline's, a whole d from -2 to +3, from a segment's
-//     first frame, on the legs Fuzz stepped, the audio and the reorder each
-//     on a draw of its own: a video segment a part of d off is refused. The
-//     reorder replaces Fuzz's, so no inherited shape moved with #2019's. A leg stepping apart from the
-//     reference is a ladder from several encoders, which neither door
-//     refuses and TIME-8 aligns on the reference rendition only. Audio
-//     stepping apart from the video is outside the contract (Outside) of
-//     laws 1a, 1b, 4, 5 and 8, and in the domain of laws 2, 6, monotonic and
+//   - a step is the timeline's, a whole d from -2 to +3, from a segment's first
+//     frame, on the legs Fuzz stepped, the audio and the reorder each on a draw
+//     of its own: a video segment a part of d off is refused. The reorder
+//     replaces Fuzz's, so no inherited shape moved with #2019's. A leg stepping
+//     apart from the reference is a ladder from several encoders, which neither
+//     door refuses and TIME-8 aligns on the reference rendition only. Audio
+//     stepping apart from the video is outside the contract (Outside) of laws
+//     1a, 1b, 4, 5 and 8, and in the domain of laws 2, 6, monotonic and
 //     C4, which is every input (#1771).
 //   - delivery: each segment at most 2·d after its end, the grace of
 //     hls-pull's deadline d·(N+1) + 2·d past which nothing is offered, the

@@ -34,14 +34,20 @@ import (
 var errNoSuchProgramme = errors.New("output: no such programme in this channel's window")
 
 // programmeView is one row of the programme list. from and to are spelled as
-// the {from} of a programme's documents (internal/schedule's ProgrammeID).
+// the {from} of a programme's documents (internal/schedule's ProgrammeID). The
+// sub-title, description, category and icon are the row's, left out where it
+// has none.
 type programmeView struct {
-	ID       api.ProgrammeID `json:"id"`
-	Title    string          `json:"title"`
-	From     string          `json:"from"`
-	To       string          `json:"to"`
-	State    string          `json:"state"`
-	Playable bool            `json:"playable"`
+	ID          api.ProgrammeID `json:"id"`
+	Title       string          `json:"title"`
+	SubTitle    string          `json:"subTitle,omitempty"`
+	Description string          `json:"description,omitempty"`
+	Category    string          `json:"category,omitempty"`
+	Icon        string          `json:"icon,omitempty"`
+	From        string          `json:"from"`
+	To          string          `json:"to"`
+	State       string          `json:"state"`
+	Playable    bool            `json:"playable"`
 }
 
 // programmes is channel's programme.entry rows started by now, ordered by From,
@@ -215,12 +221,16 @@ func (o *Origin) serveProgrammes(w http.ResponseWriter, r *http.Request) {
 
 func viewOf(entry api.ProgrammeEntry, state string, playable bool) programmeView {
 	return programmeView{
-		ID:       entry.ProgrammeID,
-		Title:    entry.Title,
-		From:     entry.From.UTC().Format(time.RFC3339),
-		To:       entry.To.UTC().Format(time.RFC3339),
-		State:    state,
-		Playable: playable,
+		ID:          entry.ProgrammeID,
+		Title:       entry.Title,
+		SubTitle:    entry.SubTitle,
+		Description: entry.Description,
+		Category:    entry.Category,
+		Icon:        entry.Icon,
+		From:        entry.From.UTC().Format(time.RFC3339),
+		To:          entry.To.UTC().Format(time.RFC3339),
+		State:       state,
+		Playable:    playable,
 	}
 }
 

@@ -2,11 +2,11 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "fluxpackr package dependencies at e2ba869",
+    "title": "fluxpackr package dependencies at acc31ff",
     "quality_profile": "showcase",
     "viewBox": [
       1360,
-      761
+      794
     ]
   },
   "components": [
@@ -101,7 +101,7 @@
       "sublabel": "four transports",
       "pos": [
         250,
-        456
+        489
       ],
       "size": [
         180,
@@ -115,7 +115,7 @@
       "sublabel": "a leaf on purpose",
       "pos": [
         60,
-        561
+        594
       ],
       "size": [
         170,
@@ -129,7 +129,7 @@
       "sublabel": "es, pes, psi",
       "pos": [
         250,
-        561
+        594
       ],
       "size": [
         170,
@@ -143,7 +143,7 @@
       "sublabel": "the grid",
       "pos": [
         440,
-        561
+        594
       ],
       "size": [
         170,
@@ -157,7 +157,7 @@
       "sublabel": "ring, spill",
       "pos": [
         630,
-        561
+        594
       ],
       "size": [
         170,
@@ -171,7 +171,7 @@
       "sublabel": "event log",
       "pos": [
         820,
-        561
+        594
       ],
       "size": [
         170,
@@ -179,14 +179,28 @@
       ]
     },
     {
+      "id": "pathelem",
+      "type": "security",
+      "label": "internal/pathelem",
+      "sublabel": "one fold to a path element",
+      "pos": [
+        590,
+        449
+      ],
+      "size": [
+        180,
+        52
+      ]
+    },
+    {
       "id": "api",
       "type": "security",
       "label": "pkg/api",
       "sublabel": "frozen, stdlib only",
-      "tag": "50 types",
+      "tag": "52 types",
       "pos": [
         590,
-        666
+        699
       ],
       "size": [
         180,
@@ -230,7 +244,7 @@
         ],
         [
           160,
-          493.0
+          526.0
         ]
       ]
     },
@@ -248,7 +262,7 @@
         ],
         [
           25,
-          598.0
+          631.0
         ]
       ]
     },
@@ -290,6 +304,16 @@
       "to": "ingest",
       "label": "the transport registry",
       "variant": "emphasis"
+    },
+    {
+      "id": "config-pathelem",
+      "from": "config",
+      "to": "pathelem",
+      "label": "refuses ids that fold together",
+      "labelAt": [
+        790,
+        437
+      ]
     },
     {
       "id": "ingest-loss",
@@ -371,7 +395,7 @@
       "items": [
         "internal/channel needs the down verdict per track, internal/ingest per input",
         "internal/channel imports internal/ingest, so the rule could not live in either",
-        "Thirteen of nineteen packages drawn; the seven omitted leaves would not change the shape"
+        "Fourteen of the twenty-two packages the Mermaid in docs/architecture.md draws; internal/store also imports internal/pathelem"
       ]
     }
   ]

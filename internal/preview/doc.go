@@ -10,15 +10,16 @@
 //
 // It owns the hardened decode. `/preview.jpg` is the first place in fluxpackr
 // where attacker-controlled bytes drive compute on the operator's own box, in
-// the monitoring path, where a hang looks exactly like a healthy quiet node — so
-// MON-4's four properties are the deliverable and each of them is structural
-// here rather than advisory: a capacity-one token channel per channel (not a
-// mutex and a comment) means at most one decode per channel; a pixel budget read off the SPS
-// *before* any slice is decoded means an oversized bitstream is refused rather
-// than half-reconstructed; a deadline and a `recover` sit on the
-// decoding goroutine's own boundary; and a failed decode marks *those bytes*
-// tried, so a permanently malformed IDR costs exactly one decode for as long as
-// it is the newest one — not one per request and not one per cadence tick.
+// the monitoring path, where a hang looks exactly like a healthy quiet node —
+// so MON-4's four properties are the deliverable and each of them is structural
+// here rather than advisory: a capacity-one permit, a one-slot Go chan held for
+// each fluxpackr channel (not a mutex and a comment), means at most one decode
+// per channel; a pixel budget read off the SPS *before* any slice is decoded
+// means an oversized bitstream is refused rather than half-reconstructed; a
+// deadline and a `recover` sit on the decoding goroutine's own boundary; and a
+// failed decode marks *those bytes* tried, so a permanently malformed IDR costs
+// exactly one decode for as long as it is the newest one — not one per request
+// and not one per cadence tick.
 //
 // It owns the IDR cell, which is the tap AD-3 asks for: the latest access unit
 // arrives from internal/channel's `deliver`, the same call the packager consumes,

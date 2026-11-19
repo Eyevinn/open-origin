@@ -25,6 +25,11 @@ const (
 	exitOK      = 0
 	exitFailure = 1
 	exitUsage   = 2
+	// exitRestart is serve's status after a restart asked for on the control
+	// listener (the console's Restart, user, 2026-11-04): the node drained as on
+	// SIGTERM, and whatever supervises it starts the binary on disk again. 75 is
+	// sysexits' EX_TEMPFAIL, "try again", which no other path here returns.
+	exitRestart = 75
 )
 
 const usage = `fluxpackr — a real-time CMAF packager on a wall-clock grid.

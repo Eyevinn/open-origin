@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { PROTOCOLS, behind, below, depth, dock, dvrOf, gone, head, imageStream, live, mount, offset, programmeRange, catchUp, rendition, sheets, tileAt, windowOf } from './player.js';
+import { PROTOCOLS, behind, below, depth, dock, dvrOf, gone, head, hlsConfig, imageStream, live, mount, offset, programmeRange, catchUp, rendition, sheets, tileAt, windowOf } from './player.js';
 
 const golden = (name) =>
   readFileSync(new URL(`../../../hls/testdata/TestTheImagePlaylistsAreAGolden/${name}`, import.meta.url), 'utf8');
@@ -219,4 +219,14 @@ test('the hover draws the right tile of the right sheet, read from the origin', 
     stop();
     for (const [name, value] of Object.entries(saved)) value === undefined ? delete globalThis[name] : (globalThis[name] = value);
   }
+});
+
+// hls.js 1.5.20 starts an open EVENT playlist's alternate-audio rendition at
+// its live-sync position whatever startPosition says, so a catch-up of a long
+// airing programme buffered video from 0 and audio from the edge and never
+// played (svt1, 2026-11-04). A programme gets its start and no live sync; live
+// gets hls.js's own defaults.
+test('hls.js plays a programme from its start with no live sync, and live with its defaults', () => {
+  assert.deepEqual(hlsConfig(undefined), {});
+  assert.deepEqual(hlsConfig(0), { startPosition: 0, liveSyncDurationCount: 1e6, liveMaxLatencyDurationCount: Infinity });
 });

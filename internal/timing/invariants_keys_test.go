@@ -91,7 +91,7 @@ func TestEachInvariantKeyHasAStateThatBreaksItAlone(t *testing.T) {
 		{"B1 no unit placed", "B1", func(_ *testing.T, _ *stage, w *watch) { delete(w.placed, video) }},
 		{"B1 lastPlaced", "B1", func(_ *testing.T, s *stage, _ *watch) { s.lastPlaced[video]++ }},
 		{"B1 placedDTS bound", "B1", func(_ *testing.T, s *stage, _ *watch) {
-			s.placedDTS[video] = make([]int64, s.suspectBound(video)+1)
+			s.placed[video] = make([]placedUnit, s.suspectBound(video)+1)
 		}},
 		{"B1 repeat", "B1 repeat", func(_ *testing.T, _ *stage, w *watch) {
 			gu := w.last[video]

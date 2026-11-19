@@ -589,14 +589,7 @@ func (h *Harness) startLadderHiThenLoOnEach(holds map[string][]time.Duration, hi
 	maps.Copy(copiers, h.copyLadderLegsToEach(holds, []ladderLeg{lo}, others, func() { sender, release = h.startHeldLeg(lo) }))
 	bound := ladderStartGrace - slices.Max(append([]time.Duration{0}, holds[lo.input]...))
 	for i, node := range append([]*Harness{h}, others...) {
-		node.WaitFor(bound-time.Since(began), fmt.Sprintf("node %d placing the hi leg's video inside the start grace, so it anchored on hi", i), func() (bool, string, error) {
-			body, err := node.metrics()
-			if err != nil {
-				return false, err.Error(), nil
-			}
-			_, placed := ParseMetrics(body)[`fluxpackr_ingest_clock_skew_seconds{channel="twoencoders",track="v1080"}`]
-			return placed, string(body), nil
-		})
+		node.waitForHiPlaced(bound-time.Since(began), fmt.Sprintf("node %d placing the hi leg's video inside the start grace, so it anchored on hi", i))
 	}
 	release()
 	h.waitForLadderProcess(sender, lo.input)

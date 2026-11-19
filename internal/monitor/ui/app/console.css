@@ -46,7 +46,11 @@ header {
   padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--line);
 }
 header .head { display: contents; }
-.wordmark { font-weight: 650; font-size: 15px; color: var(--text); letter-spacing: -.01em; }
+.wordmark { display: inline-flex; align-items: center; gap: 8px; font-weight: 650; font-size: 15px; color: var(--text);
+  letter-spacing: -.01em; }
+.wordmark .gopher { width: 28px; height: 28px; flex: none; }
+/* The node's Restart, last in the header (user, 2026-11-04). */
+.restart { margin-left: auto; }
 .switcher { position: relative; }
 .switcher > button {
   display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; cursor: pointer; font-weight: 600;

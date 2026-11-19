@@ -10,6 +10,10 @@ import (
 // anywhere but this listener (operator console FR-1). The modules' tests are
 // not embedded.
 //
+// app/favicon.svg is the repository's images/favico.svg, copied: the fluxpackr
+// gopher (adapted from the Go gopher by Renée French, CC BY 4.0, as its own
+// comment says) on a segment badge, the tab's icon and the header's mark.
+//
 // app/vendor/ is the player's two libraries (player.js, #1511, #1550): hls.js
 // 1.5.20's hls.min.js and its Apache-2.0 licence (LICENSE.txt), copied from
 // the release hack/player/package-lock.json pins, and dash.js 5.2.1's
@@ -23,7 +27,7 @@ import (
 // that fails exactly when a node is being debugged.
 var App, _ = fs.Sub(app, "app")
 
-//go:embed app/index.html app/*.js app/*.css app/vendor/*
+//go:embed app/index.html app/*.js app/*.css app/*.svg app/vendor/*
 var app embed.FS
 
 // AppPrefix is where internal/monitor serves App's files; index.html names its

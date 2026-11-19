@@ -7,6 +7,9 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/testsupport/timingshapes"
 )
 
+// Concern: audio leading its video at start (#1465, #1109's start case): it
+// loses nothing and sits on its video's map.
+
 // TestAudioLeadingItsVideoAtStartLosesNothingAndSitsOnIt is #1109 at start
 // (#1465): AAC from the video's encoder, arriving 1.5, 2 or 2.5 s before the
 // video of the same instant, at d = 2 s. Before any track is re-anchored,

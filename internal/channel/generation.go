@@ -346,6 +346,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	if err != nil {
 		return nil, err
 	}
+	replayed := s.journalledProgrammes(programmes)
 
 	writer, err := output.NewWriter(ctx, output.WriterOptions{
 		Channel:        s.options.Channel,
@@ -370,6 +371,8 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		Interval:   next.interval,
 		Schedule:   s.options.Schedule,
 		Programmes: programmes,
+		Replayed:   replayed,
+		Journal:    s.journalProgramme,
 		Logger:     s.channelLog(),
 	})
 	if err != nil {
@@ -2358,6 +2361,68 @@ func synthesiseTrack(track trackSpec, grid timing.Grid) (api.ParamSets, error) {
 // the default above. It is a constant so a typo reads as a compile error rather
 // than as a channel quietly synthesising AVC under an `hvc1` expectation.
 const hevcCodec = "hevc"
+
+// programmeJournal is the durable tier's journal of a channel's Programme rows
+// (store.Spill's, forwarded by store.Memory), which a chain with no disk under
+// it answers with nothing.
+type programmeJournal interface {
+	RecordProgramme(api.ChannelID, api.ProgrammeEntry) error
+	Programmes(api.ChannelID, time.Time) ([]api.ProgrammeEntry, error)
+}
+
+// journalledProgrammes reads back what the channel recorded before this process,
+// less what the log already holds, for the writer to replay: in the standalone
+// profile the log dies with the process, and the volume's journal is what is
+// left of a restart's Programmes (user, 2026-11-04). The floor is the channel's
+// window, so the journal also sheds what has left it. A journal that does not
+// read whole is logged and costs the lines that did not decode, never the open.
+func (s *Sink) journalledProgrammes(logged []api.ProgrammeID) []api.ProgrammeEntry {
+	journal, ok := s.options.Store.(programmeJournal)
+	if !ok || s.options.Schedule == nil {
+		return nil
+	}
+	window := s.options.Window
+	if s.options.LiveWindow != nil {
+		if live := s.options.LiveWindow(s.options.Channel); live > 0 {
+			window = live
+		}
+	}
+	entries, err := journal.Programmes(s.options.Channel, s.options.Clock.Now().Add(-window))
+	if err != nil {
+		if log := s.channelLog(); log != nil {
+			log.Warn("the programme journal beside segdir did not read whole; the programmes in it that "+
+				"decoded are listed again and the rest are not", "error", err)
+		}
+	}
+	held := make(map[api.ProgrammeID]bool, len(logged))
+	for _, id := range logged {
+		held[id] = true
+	}
+	var replay []api.ProgrammeEntry
+	for _, entry := range entries {
+		if !held[entry.ProgrammeID] {
+			replay = append(replay, entry)
+		}
+	}
+	return replay
+}
+
+// journalProgramme keeps a Programme row the writer has just recorded on the
+// volume, for the next process to replay. It runs under the writer's lock, once
+// a Programme, and a failure is logged and costs the next restart that
+// Programme, never this segment: recordConfiguration's posture.
+func (s *Sink) journalProgramme(entry api.ProgrammeEntry) {
+	journal, ok := s.options.Store.(programmeJournal)
+	if !ok {
+		return
+	}
+	if err := journal.RecordProgramme(s.options.Channel, entry); err != nil {
+		if log := s.channelLog(); log != nil {
+			log.Warn("the programme could not be kept beside segdir; it is on the timeline, and a restart "+
+				"will not list it again", "programme", string(entry.ProgrammeID), "error", err)
+		}
+	}
+}
 
 // recordedProgrammes reads back the Programmes the channel's log already
 // holds a row for, which the generation's writer then skips (#1293): a

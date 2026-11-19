@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -418,6 +419,25 @@ func (m *Memory) ConfigurationRecord(channel api.ChannelID) (api.ConfigurationOp
 		return api.ConfigurationOpened{}, false, nil
 	}
 	return m.durable.ConfigurationRecord(channel)
+}
+
+// RecordProgramme keeps one Programme row on the durable tier's journal
+// (Spill.RecordProgramme). A chain with no disk under it keeps none, which is
+// no failure, for RecordConfiguration's reason.
+func (m *Memory) RecordProgramme(channel api.ChannelID, entry api.ProgrammeEntry) error {
+	if m.durable == nil {
+		return nil
+	}
+	return m.durable.RecordProgramme(channel, entry)
+}
+
+// Programmes is the read half: the journal's rows still in the window, and
+// none on a chain with no disk under it.
+func (m *Memory) Programmes(channel api.ChannelID, floor time.Time) ([]api.ProgrammeEntry, error) {
+	if m.durable == nil {
+		return nil, nil
+	}
+	return m.durable.Programmes(channel, floor)
 }
 
 // namespace returns the track's state, creating it on first write.

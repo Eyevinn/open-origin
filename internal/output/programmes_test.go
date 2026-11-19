@@ -176,6 +176,50 @@ func TestTheProgrammeListKeepsTheLastRowPerProgrammeID(t *testing.T) {
 	}
 }
 
+// TestTheProgrammeListCarriesWhatTheScheduleSaidOfAProgramme: the sub-title,
+// description, category and icon on a programme's row are listed with it under
+// those names, and a row with none lists none of the four.
+func TestTheProgrammeListCarriesWhatTheScheduleSaidOfAProgramme(t *testing.T) {
+	described := recorded
+	described.SubTitle, described.Description = "Episode 2", "What happens in it."
+	described.Category, described.Icon = "News", "https://example.com/recorded.jpg"
+	origin := programmeOrigin(t, nil, described)
+
+	body, _ := get(t, origin, "/channels/ch-a/programmes?nowMS="+millis(viewAt))
+	var list []map[string]any
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("decoding %s: %v", body, err)
+	}
+	want := map[string]any{
+		"subTitle": "Episode 2", "description": "What happens in it.",
+		"category": "News", "icon": "https://example.com/recorded.jpg",
+	}
+	seen := 0
+	for _, row := range list {
+		got := map[string]any{}
+		for key := range want {
+			if value, ok := row[key]; ok {
+				got[key] = value
+			}
+		}
+		switch row["id"] {
+		case string(recorded.ProgrammeID):
+			seen++
+			if !maps.Equal(got, want) {
+				t.Errorf("%s lists %v, want %v", recorded.ProgrammeID, got, want)
+			}
+		case string(airing.ProgrammeID):
+			seen++
+			if len(got) != 0 {
+				t.Errorf("%s lists %v, which its row does not carry", airing.ProgrammeID, got)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("the list names %d of %s and %s: %s", seen, recorded.ProgrammeID, airing.ProgrammeID, body)
+	}
+}
+
 // TestTheProgrammeListFloorIsTheWindowNotTheStore: a programme starting between
 // the window's floor and the store's first position is playable, its documents
 // answer 200, and the floor is now − window to the second: a start on it is

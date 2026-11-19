@@ -15,7 +15,7 @@ import (
 // takes, judged by violated. The IDs and their wording are
 // docs/timing/invariants.md's (PR #1673); the production call site, its
 // counter and its WARN are #1678's. Every bound read here is the stage's own:
-// suspectBound, the grid, the lip-sync bound max(20 ms, half a frame) (law 5).
+// suspectBound, the grid, the lip-sync bound max(20 ms, half a frame).
 // D, conservation, reads no bound: the stage counts each unit it declines
 // (counted) and the caller each unit it forwards.
 //
@@ -220,7 +220,7 @@ func (s *stage) violated(w watch) []string {
 	}
 
 	// A2: the anchor moves only with a Boundary: every track owes one on the
-	// new anchor, or one went out on it (law 2 on state; #1482).
+	// new anchor, or one went out on it (on state; #1482).
 	if w.anchor != (Anchor{}) && s.anchor != w.anchor && !s.owesBoundary() &&
 		!slices.ContainsFunc(w.emitted, func(gu GridUnit) bool { return gu.Boundary && gu.Anchor == s.anchor }) {
 		broke("A2", "the anchor moved from %v to %v with no Boundary emitted or owed", w.anchor, s.anchor)
@@ -250,7 +250,7 @@ func (s *stage) violated(w watch) []string {
 	}
 
 	// A5: a replaced or overridden anchor has opened an Interval, or a track
-	// has a map of its own (law 2). It holds only until the first re-anchor's
+	// has a map of its own. It holds only until the first re-anchor's
 	// Boundary: w.boundaries counts every Boundary emitted since the watch
 	// began and is never reset, so once one has gone out A5 can no longer fail.
 	// A2 judges the channel anchor after that, on each move.
@@ -299,7 +299,7 @@ func (s *stage) violated(w watch) []string {
 	// replaced (the channel's, or the track's own if that break fell since the
 	// last check), the one still carrying the track in flight (carriedOn,
 	// #2048), the channel's first, or one a unit emitted since opened with a
-	// Boundary, in the order they went out (law 2).
+	// Boundary, in the order they went out.
 	opened := map[Anchor]bool{w.anchor: true, s.anchor: true, s.abandonedAnchor: true}
 	for i, gu := range w.emitted {
 		t := gu.Unit.TrackID
@@ -328,7 +328,7 @@ func (s *stage) trackViolations(w watch, t api.TrackID, broke func(id, format st
 	}
 
 	// B1: lastPlaced is the decode time of the track's last placed unit (the
-	// pacer's newest, or the last emitted), unwrapped; placedDTS is a window
+	// pacer's newest, or the last emitted), unwrapped; placed is a window
 	// of at most suspectBound decode times, which may still hold the closed
 	// Interval's across an anchor break (user, 2026-11-09 on #1702); and two
 	// units a track places one after the other on one anchor and one
@@ -356,9 +356,8 @@ func (s *stage) trackViolations(w watch, t api.TrackID, broke func(id, format st
 			broke("B1", "%s's lastPlaced is %d, its last placed unit's DTS %d", t, last, newest.Unit.DTS)
 		}
 	}
-	dts := s.placedDTS[t]
-	if bound := s.suspectBound(t); len(dts) > bound {
-		broke("B1", "%s's placedDTS holds %d decode times, past its bound %d", t, len(dts), bound)
+	if recent, bound := s.placed[t], s.suspectBound(t); len(recent) > bound {
+		broke("B1", "%s's placedDTS holds %d decode times, past its bound %d", t, len(recent), bound)
 	}
 	previous, seen := w.last[t]
 	for _, gu := range emitted {
@@ -383,7 +382,7 @@ func (s *stage) trackViolations(w watch, t api.TrackID, broke func(id, format st
 	}
 
 	// B3: a Boundary owed means nothing went out on the track on the anchor in
-	// force since the move; one paid went out on the first unit (law 2; #1482).
+	// force since the move; one paid went out on the first unit (#1482).
 	// A unit placed before the move went out on the anchor it replaced, equal
 	// in value or not (onAnchor; #1888).
 	owed := s.boundaryOwed[t].interval
@@ -458,7 +457,7 @@ func (s *stage) trackViolations(w watch, t api.TrackID, broke func(id, format st
 
 	// C2: an override leaves its track within lip-sync of the offset the
 	// Interval established for it, unless the track is the closed Interval's
-	// (law 5 on state; #1470).
+	// (no track's map further off the audio than lip-sync, on state; #1470).
 	if _, aside := s.abandoned[t]; overridden && !aside && override != w.trackAnchors[t] {
 		before, from := w.intervalDrift[t], t
 		known := false

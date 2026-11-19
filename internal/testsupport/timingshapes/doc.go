@@ -15,7 +15,7 @@
 // 2026-10-29 on #1256): Outside, whether the input contract covers a feed,
 // read off what the feed sent, where the domains of laws 1a, 1b, 4, 5 and 8
 // start; and the expected-red list
-// (ExpectedRed), each class an input predicate tied to its open issue, with
+// (ExpectedRed), each class an input predicate tied to its issue, with
 // the Tally every law counts its shapes on.
 //
 // It does not own the laws, the stage's options or any verdict: the laws live

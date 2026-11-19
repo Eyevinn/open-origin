@@ -3,9 +3,7 @@
 package live
 
 import (
-	"bytes"
 	"fmt"
-	"net"
 	"regexp"
 	"strings"
 	"testing"
@@ -118,25 +116,40 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 	// frame from its first, and none on lo's, which sit at least 8 ms off
 	// them. It returns the channel's re-anchors, and wants one at least: with
 	// none it holds only the first Interval (#1462 N3). hi's jitter at seed
-	// 1262 re-anchored every arm 1 to 2 times in #1674's survey (2b86525e,
-	// 2026-11-07), which covered only the three start() arms: the three
-	// started-apart arms came with 92ad1b6a (2026-11-10), after it, so their
-	// "at least one" is held by #2006's gate, --repeat 3, 3/3 green.
+	// 1262 first moves the map at its keyframe 10 s after its first frame
+	// (firstMove, the first of the list above), judged on the frame after it,
+	// so it waits for that re-anchor until hi's tap has sent its next keyframe,
+	// a GOP on: a judgement not made by then is a whole GOP late, and the next
+	// move, at 14 s, is a GOP further still. Inside the band reads once lo has
+	// sent 10 s, about hi's own 10 s, and a single read there raced the
+	// re-anchor and lost it under a full make live (#2226). The started-apart
+	// arms read with hi already past its 10 s keyframe, usually after the
+	// re-anchor; where it is not yet counted they wait the same way.
 	reanchoredOnHi := func(t *testing.T, h *Harness) float64 {
-		body, err := h.metrics()
-		if err != nil {
-			t.Fatalf("metrics: %v", err)
-		}
-		reanchors := reanchorsOf(ParseMetrics(body), "twoencoders")
-		if reanchors < 1 {
-			t.Errorf("the channel re-anchored %v times, want at least one: the lattice check below then holds "+
-				"only the first Interval (decision O1)", reanchors)
-		}
 		hi := h.taps["hi"].videoPTS()
 		if len(hi) == 0 {
 			t.Fatal("the hi tap saw no video")
 		}
 		const tick = 90 // 90 kHz ticks per millisecond
+		const firstMove = 5 * gop * frame
+		due := hi[0] + int64((firstMove+gop*frame)/time.Millisecond)*tick
+		var reanchors float64
+		h.WaitFor(settle*d+5*time.Second, "hi's first re-anchor, or hi's keyframe a GOP after it", func() (bool, string, error) {
+			body, err := h.metrics()
+			if err != nil {
+				return false, "", err
+			}
+			reanchors = reanchorsOf(ParseMetrics(body), "twoencoders")
+			sent := h.taps["hi"].videoPTS()
+			last := sent[len(sent)-1]
+			return reanchors >= 1 || last >= due, fmt.Sprintf("%v re-anchors, hi sent %.3f s of %.3f s",
+				reanchors, float64(last-hi[0])/90000, float64(due-hi[0])/90000), nil
+		})
+		if reanchors < 1 {
+			t.Errorf("the channel re-anchored %v times by hi's keyframe a GOP after the one its jitter first moves "+
+				"the map on, want at least one: the lattice check below then holds only the first Interval "+
+				"(decision O1)", reanchors)
+		}
 		key := int64(gop*frame/time.Millisecond) * tick
 		for _, interval := range openedIntervals(t, h, "twoencoders") {
 			if interval.Timescale <= 0 {
@@ -292,14 +305,19 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 	// stamped a whole number of GOPs on, which keeps its phase, it maps that far
 	// past the snap. Each arm aims lo's arrival at the middle of its window, the
 	// bounds asserted below, through a relay that holds each of lo's datagrams
-	// the same time, so that no sender's start-up moves where lo lands (#1983):
-	// stamped the fewest GOPs that leave lo's sender time to reach the relay,
-	// taken first to start at once. A sender slower than that is stopped before
-	// anything of it is passed on and started again on its own start-up. Not on
-	// hi's: a cold hi took seconds, and lo, stamped and held that much more,
-	// reached the node past its start grace, which decided lo absent (#2002).
-	// Where lo landed is read back off the channel's first Interval once it is
-	// on air.
+	// the same time, so that no sender's start-up moves where lo lands (#1983).
+	// lo's sender starts beside hi's, so their start-ups overlap: one after the
+	// other, under a full make live, hi's start-up and placement, lo's and a
+	// retry's added up past the start grace (#2227). Started before hi's phase on
+	// the grid is known, lo is stamped the fewest GOPs that keep its aim from
+	// falling before hi's first datagram at any phase, and the relay takes the
+	// aim once hi is placed. Not stamped on hi's start-up: a cold hi took
+	// seconds, and lo, stamped and held that much more, reached the node past its
+	// start grace, which decided lo absent (#2002). Where lo's aim fell before
+	// its sender reached the relay, or before hi was placed, the sender is
+	// stopped before anything of it is passed on and started again on its own
+	// start-up. Where lo landed is read back off the channel's first Interval
+	// once it is on air.
 	for _, arm := range []struct {
 		name     string
 		from, to time.Duration // the window lo arrives in behind its instants, open; negative is ahead
@@ -328,40 +346,40 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 			// trails the sink's start by up to that, and the start grace runs
 			// from the sink's.
 			began := time.Now()
-			h.startLadderSenders(ladderLeg{input: "hi", size: "640x360", audio: true, jitter: 1, seed: 1262})
-			h.WaitFor(15*time.Second, "the channel placing the hi leg's video", func() (bool, string, error) {
-				body, err := h.metrics()
-				if err != nil {
-					return false, err.Error(), nil
-				}
-				_, placed := ParseMetrics(body)[`fluxpackr_ingest_clock_skew_seconds{channel="twoencoders",track="v1080"}`]
-				return placed, string(body), nil
-			})
+			key, target := gop*frame, onset+(arm.from+arm.to)/2
+			loLeg := func(gops time.Duration) ladderLeg {
+				return ladderLeg{input: "lo", size: "320x180", offset: onset + gops*key, jitter: 1, seed: 1106}
+			}
+			h.startLadderProcess(ladderLeg{input: "hi", size: "640x360", audio: true, jitter: 1, seed: 1262})
+			gops := max(0, (d-target+key-1)/key)
+			aim, launched := make(chan time.Time, 1), time.Now()
+			sender, arrived := h.startAimedLeg(loLeg(gops), aim)
+			h.waitForHiPlaced(15*time.Second, "the channel placing the hi leg's video")
 			hi, _ := h.taps["hi"].returnedAt()
-			key := gop * frame
-			aimed := hi.Add(onset + (arm.from+arm.to)/2 - hi.Sub(time.Unix(0, 0))%d)
-			var startup, offset time.Duration
+			aimed := hi.Add(target - hi.Sub(time.Unix(0, 0))%d)
 			for {
-				gops := time.Duration(0)
-				if behind := time.Now().Add(startup).Sub(aimed); behind > 0 {
-					gops = (behind + key - 1) / key
-				}
 				due := aimed.Add(gops * key)
 				if after := due.Sub(began); after >= grace {
 					t.Fatalf("the rig would release lo %s after the channel started, past its start grace %s: "+
 						"the channel decides lo absent first, so the arm cannot reach what it holds", after, grace)
 				}
-				offset = onset + gops*key
-				launched := time.Now()
-				sender, first, ok := h.startAimedLeg(ladderLeg{input: "lo", size: "320x180", offset: offset, jitter: 1, seed: 1106},
-					due)
+				aim <- due
+				first, ok := arrived()
 				if ok {
 					break
 				}
 				stopProcess(sender)
-				startup = first.Sub(launched)
-				t.Logf("lo's sender took %s to send, past its aim: started again on that", startup)
+				startup := first.Sub(launched)
+				t.Logf("lo's aim fell before lo's sender reached the relay, %s after it started, "+
+					"or before hi was placed: started again on that", startup)
+				gops = 0
+				if behind := time.Now().Add(startup).Sub(aimed); behind > 0 {
+					gops = (behind + key - 1) / key
+				}
+				aim, launched = make(chan time.Time, 1), time.Now()
+				sender, arrived = h.startAimedLeg(loLeg(gops), aim)
 			}
+			offset := onset + gops*key
 			degraded := func() (bool, string) {
 				produced := metric(h, "fluxpackr_segments_produced_total", "v1080")
 				body, _ := h.metrics()
@@ -473,64 +491,41 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 
 // startAimedLeg starts leg's sender through a relay that holds each datagram
 // the sender writes the same time, so that the first reaches the leg's tap at
-// want whatever the sender took to start, and the rest at the sender's own
-// pacing (#1983). It returns the sender, when the relay read its first
-// datagram, and whether that was by want: if not, the relay passes nothing on.
-func (h *Harness) startAimedLeg(leg ladderLeg, want time.Time) (*Process, time.Time, bool) {
+// the instant aim gives whatever the sender took to start, and the rest at the
+// sender's own pacing (#1983). The relay takes that instant once it has read
+// the first datagram, so the sender can start before the instant is known
+// (#2227). arrived waits for that read and returns when it was and whether the
+// instant was still to come: if not, the relay passes nothing on.
+func (h *Harness) startAimedLeg(leg ladderLeg, aim <-chan time.Time) (sender *Process, arrived func() (time.Time, bool)) {
 	h.t.Helper()
-	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
-	if err != nil {
-		h.t.Fatal(err)
+	type read struct {
+		at time.Time
+		ok bool
 	}
-	h.t.Cleanup(func() { _ = socket.Close() })
-	relay := h.ladderLegRelay(leg.input)
-	tap := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: *relay}
-	type datagram struct {
-		body []byte
-		due  time.Time
-	}
-	queue := make(chan datagram, 1<<12)
-	firstRead := make(chan time.Time, 1)
-	go func() {
-		for d := range queue {
-			time.Sleep(time.Until(d.due))
-			_, _ = socket.WriteToUDP(d.body, tap)
-		}
-	}()
-	go func() {
-		defer close(queue)
-		buffer := make([]byte, 64<<10)
-		var hold time.Duration
-		for first := true; ; first = false {
-			n, err := socket.Read(buffer)
-			if err != nil {
-				return
-			}
-			read := time.Now()
-			if first {
-				firstRead <- read
-				if hold = want.Sub(read); hold < 0 {
-					return
-				}
-			}
-			queue <- datagram{body: bytes.Clone(buffer[:n]), due: read.Add(hold)}
-		}
-	}()
-	// The sender writes to the port that stands for the leg's tap, so the
-	// relay's stands there for the one start, as startLadderLegsOnEach does,
-	// restored by defer so that a failed start leaves Close's port check on
-	// the tap's.
-	defer func() { *relay = tap.Port }()
-	*relay = socket.LocalAddr().(*net.UDPAddr).Port
-	sender := h.startLadderProcess(leg)
-	var read time.Time
-	h.WaitFor(15*time.Second, "ladder leg "+leg.input+" reaching the rig's relay", func() (bool, string, error) {
+	firstRead, done := make(chan read, 1), make(chan struct{})
+	h.t.Cleanup(func() { close(done) })
+	sender = h.startRelayedLeg(leg, func(first time.Time) (time.Duration, bool) {
+		var want time.Time
 		select {
-		case read = <-firstRead:
-			return true, "", nil
-		default:
-			return false, processText(sender), nil
+		case want = <-aim:
+		case <-done:
+			return 0, false
 		}
+		ok := !want.Before(time.Now())
+		firstRead <- read{first, ok}
+		return want.Sub(first), ok
 	})
-	return sender, read, !read.After(want)
+	return sender, func() (time.Time, bool) {
+		h.t.Helper()
+		var got read
+		h.WaitFor(15*time.Second, "ladder leg "+leg.input+" reaching the rig's relay", func() (bool, string, error) {
+			select {
+			case got = <-firstRead:
+				return true, "", nil
+			default:
+				return false, processText(sender), nil
+			}
+		})
+		return got.at, got.ok
+	}
 }

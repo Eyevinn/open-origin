@@ -987,3 +987,88 @@ func TestARestartBehindWhatWasPublishedRefusesNoSegment(t *testing.T) {
 		}
 	}
 }
+
+// TestTheOldIntervalsTrailingSegmentFollowsTheGOPPolicy is #2244, the
+// re-anchor half of DEMUX-10's boundary rule, beside the reconfiguration half
+// TestTheOldConfigurationsTrailingSegmentFollowsTheGOPPolicy holds. The encoder
+// restarts one second into position 1 = [2 s, 4 s), its first picture an IDR
+// on timestamps back at zero. ADR-0002 snaps the new anchor down to that
+// position's start, so the new IDR decodes before the old Interval's held frame
+// and the packager truncates the position there (#271): the old frames keep
+// their second and GEN-8's policy answers the other. Under pad and splice the
+// position is concealed to the grid boundary; only short publishes it short,
+// and the row names the policy that answered. ADR-0008's Boundary placement
+// says an Interval's trailing segment is never run to the boundary with a
+// concealed tail; its 2026-11-18 note records the departure for a
+// reconfiguration only, and DEMUX-10 states the rule for every boundary.
+func TestTheOldIntervalsTrailingSegmentFollowsTheGOPPolicy(t *testing.T) {
+	t.Parallel()
+	// Frame 75 is mid-GOP, one second into position 1.
+	const restartAt = reconfGOP + reconfGOP/2
+	for _, tc := range []struct {
+		policy string
+		want   time.Duration
+	}{
+		{"short", sinkSegment / 2},
+		{"pad", sinkSegment},
+		{"splice", sinkSegment},
+	} {
+		t.Run(tc.policy, func(t *testing.T) {
+			t.Parallel()
+			segments := store.NewMemory(store.Options{})
+			events := timeline.New()
+			t.Cleanup(func() { _ = events.Close() })
+			options := sinkOptions(segments, events, sinkEpoch)
+			filled(&options)
+			options.Filler.GOPPolicy = tc.policy
+			sink := NewSink(options)
+
+			// No outage: the restart's IDR arrives in the frame slot after the
+			// old run's last picture.
+			units := restartAfterOutage(sinkEpoch, restartAt, 0, 0)
+			decodableBefore(t, units, restartAt)
+			in := make(chan api.MediaUnit)
+			go func() {
+				defer close(in)
+				for _, unit := range units {
+					in <- unit
+				}
+			}()
+			if err := sink.Drain(t.Context(), in, nil); err != nil {
+				t.Fatalf("Drain: %v", err)
+			}
+			run := trunkRun{sink: sink, segments: segments, events: events}
+			if got := run.ConfigID(); got != 1 {
+				t.Fatalf("the sink ended writing under Configuration %d, want 1: a restart that changed nothing is a re-anchor", got)
+			}
+
+			grid := run.grid(t)
+			cell := segmentAt(t, grid, sinkEpoch.Add(time.Duration(restartAt)*time.Second/25))
+			if opened := reanchoredInterval(t, run); segmentAt(t, grid, opened.Anchor.At) != cell {
+				t.Fatalf("Interval %d anchored at %s, outside position %d; the case is a re-anchor into the open position",
+					opened.IntervalID, opened.Anchor.At, cell)
+			}
+
+			ref := api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: "v720"}
+			var spans uint64
+			for _, sample := range segmentSamples(t, readSegmentRef(t, segments, ref, cell)) {
+				spans += uint64(sample.Dur)
+			}
+			if want := uint64(timing.TicksIn(tc.want, timing.VideoTimescale)); spans != want {
+				t.Errorf("under %s, Interval 1's trailing v720 position %d spans %d ticks, want %d (%s)",
+					tc.policy, cell, spans, want, tc.want)
+			}
+
+			var rows []api.SegmentConcealed
+			for _, event := range run.timelineEvents(t) {
+				if row, ok := event.(api.SegmentConcealed); ok && row.Track == "v720" && row.Position == cell {
+					rows = append(rows, row)
+				}
+			}
+			if len(rows) != 1 || string(rows[0].Policy) != tc.policy || rows[0].Shortfall != sinkSegment/2 {
+				t.Errorf("under %s, the concealment rows for v720 position %d are %+v, want one answered %s over %s",
+					tc.policy, cell, rows, tc.policy, sinkSegment/2)
+			}
+		})
+	}
+}

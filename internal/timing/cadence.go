@@ -461,8 +461,9 @@ func (s *stage) noteOpening(unit api.MediaUnit, segment int64) {
 		// and read as the frame it made the next opener a lost head IDR's gap
 		// for as long as it stayed in the window (#1384).
 		var steps []int64
-		for i := 1; i < len(s.placedDTS[unit.TrackID]); i++ {
-			if step := s.placedDTS[unit.TrackID][i] - s.placedDTS[unit.TrackID][i-1]; step > 0 {
+		recent := s.placed[unit.TrackID]
+		for i := 1; i < len(recent); i++ {
+			if step := recent[i].dts - recent[i-1].dts; step > 0 {
 				steps = append(steps, step)
 			}
 		}

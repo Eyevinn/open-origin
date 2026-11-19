@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "fluxpackr deployment at a43dc33: one process, and everything outside it",
+    "title": "fluxpackr deployment at acc31ff: one process, and everything outside it",
     "quality_profile": "showcase",
     "viewBox": [
       1360,
@@ -218,7 +218,7 @@
   "boundaries": [
     {
       "kind": "region",
-      "label": "fluxpackr node \u2014 one process, one static binary",
+      "label": "fluxpackr node — one process, one static binary",
       "wraps": [
         "doors",
         "socket",
@@ -264,7 +264,7 @@
       "id": "op-control",
       "from": "operator",
       "to": "control",
-      "label": "console, and the document",
+      "label": "console, the document, Restart",
       "variant": "security"
     },
     {
@@ -301,7 +301,7 @@
       "dot": "amber",
       "title": "No deployment descriptor exists",
       "items": [
-        "No Dockerfile, systemd unit, Kubernetes manifest or Terraform for the serving node; deploy/ holds only the alert rules and their promtool tests",
+        "No Dockerfile, systemd unit, Kubernetes manifest or Terraform for the serving node; after the console's Restart exits 75, only the laptop rig (hack/viewer/rig.py) starts it again; deploy/ holds only the alert rules and their promtool tests",
         "The one Dockerfile builds the DASH-IF conformance validator for the nightly lane; the one unit file is a macOS LaunchAgent for the weekly soak",
         "The three doors have no default port: examples/contribution-doors.cue picks 5010-5012, and those are the example's numbers"
       ]

@@ -144,9 +144,10 @@ func (p *ADTS) Parse(frame pes.Frame, out *[]api.MediaUnit) (*api.ParamSets, err
 
 func validateADTSForM1(header adtsHeader) error {
 	if header.objectType != int(aac.AAClc) {
-		// HE-AAC and its SBR/PS signalling are out of the MVP, and packaging one
-		// as if it were AAC-LC would produce an init segment a player trusts and
-		// a decoder rejects.
+		// An ADTS header states object types 1 to 4 only, so this refuses 1, 3
+		// and 4 (Main, SSR, LTP). HE-AAC is never seen here: ADTS cannot state
+		// SBR or PS, so its header says LC and it is packaged as LC (mp4a.40.2)
+		// at its core rate, half the output rate (docs/user-guide.md).
 		return fmt.Errorf("es: AAC object type %d is not AAC-LC, which is the only one M1 packages",
 			header.objectType)
 	}

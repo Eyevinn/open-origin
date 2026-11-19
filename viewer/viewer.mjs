@@ -60,7 +60,7 @@ export function stateNote(channel) { return channel.state === 'LIVE' ? '' : chan
 export function attach(engine, choice, mode, { Hls, dashjs, video, log, status, refused }) {
   if (engine === 'hlsjs') {
     if (!Hls || !Hls.isSupported()) return void status('hls.js is not available here');
-    const hls = new Hls(choice.start === undefined ? {} : { startPosition: choice.start });
+    const hls = new Hls(hlsSettings(choice.start));
     let origin = NaN;
     hls.on(Hls.Events.LEVEL_LOADED, (_e, d) => {
       const f = d.details.fragments[0];
@@ -150,16 +150,35 @@ export const RETRY_MS = 1000;
 
 // The guide's timeline: the median programme gets at least MIN_BLOCK px, ticks
 // are at least TICK_GAP px apart, a scrolled guide opens with now at NOW_AT of
-// its view, and a block narrower than TITLE_MIN px shows its title on hover only.
-export const MIN_BLOCK = 96;
+// its view, a block narrower than TITLE_MIN px shows its title on hover only,
+// and one at least POSTER_MIN px wide shows its poster beside it. MIN_BLOCK
+// leaves the median programme room for both (user, 2026-11-04; it was 96).
+export const MIN_BLOCK = 200;
 export const TICK_GAP = 70;
 export const NOW_AT = 0.7;
 export const TITLE_MIN = 40;
+export const POSTER_MIN = 150;
+
+// POSTER_MS is how far into a programme its own frame is taken for its poster:
+// past the cut into it, where the picture is the programme's.
+export const POSTER_MS = 30_000;
 
 const MINUTE = 60 * 1000;
 const TICKS = [5, 10, 15, 30, 60, 120, 180, 360].map((m) => m * MINUTE);
 
-export function hhmm(at) { return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
+// hourCycle is the clock the page writes a time of day in: 24-hour where the
+// viewer's time zone is in Europe, whatever the browser's language (an en-US
+// browser in Europe/Stockholm writes 21:00, user, 2026-11-04), else undefined,
+// the browser locale's own. A browser exposes its language but not the
+// region a viewer set beside it; the time zone is the region it does expose.
+export function hourCycle(timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone) {
+  return timeZone && timeZone.startsWith('Europe/') ? 'h23' : undefined;
+}
+const CLOCK = hourCycle();
+
+export function hhmm(at, cycle = CLOCK) {
+  return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: cycle });
+}
 
 // clock is a duration in seconds as m:ss, or h:mm:ss from an hour.
 export function clock(seconds) {
@@ -205,6 +224,19 @@ export function lags(stream, rows) {
 export function due(streams, lists, now) {
   if (streams.some((s) => lags(s, lists[s.id]))) return RETRY_MS;
   return dueIn(streams.flatMap((s) => lists[s.id] || []), now);
+}
+
+// hlsSettings is hls.js's config for what plays: its defaults for live, and
+// for a programme its start and no live sync. hls.js 1.5.20 starts an open
+// EVENT playlist's alternate-audio rendition at its live-sync position whatever
+// startPosition says, so a start-over of a long airing programme buffered video
+// from 0 and audio from the live edge and never played (svt1, 2026-11-04). A
+// sync distance longer than any programme puts that position at the playlist's
+// start, and an unbounded latency keeps hls.js from jumping to the edge, as
+// dashSettings keeps dash.js's catch-up off.
+export function hlsSettings(start) {
+  if (start === undefined) return {};
+  return { startPosition: start, liveSyncDurationCount: 1e6, liveMaxLatencyDurationCount: Infinity };
 }
 
 // dashSettings is the dash.js settings for what plays, hack/player's (user,
@@ -387,6 +419,42 @@ export function tileAt(list, at) {
   return { url: s.url, w, h, cols, rows, x: (i % cols) * w, y: Math.floor(i / cols) * h };
 }
 
+// poster is the picture a programme shows in the guide, on its card and in the
+// list: the schedule's image (the row's icon), else the image track's tile
+// POSTER_MS into it, or halfway to now while it is younger than twice that. A
+// programme not yet started, or whose instant no listed sheet holds, has none.
+// A tile is named by its column and row on the sheet, so it fills any box of
+// its aspect.
+export function poster(row, list, now) {
+  if (row.icon) return { url: row.icon };
+  const from = Date.parse(row.from), end = Math.min(Date.parse(row.to), now);
+  if (!(end > from)) return null;
+  const tile = tileAt(list, from + Math.min(POSTER_MS, (end - from) / 2));
+  return tile && { url: tile.url, cols: tile.cols, rows: tile.rows, col: tile.x / tile.w, row: tile.y / tile.h };
+}
+
+// posterStyle is the CSS that shows a poster: a schedule image covering its
+// box, a tile as its place on the sheet scaled to the box.
+export function posterStyle(p) {
+  const backgroundImage = `url("${p.url}")`;
+  if (!p.cols) return { backgroundImage, backgroundSize: 'cover', backgroundPosition: 'center' };
+  const at = (i, n) => (n > 1 ? (i / (n - 1)) * 100 : 0);
+  return {
+    backgroundImage, backgroundSize: `${p.cols * 100}% ${p.rows * 100}%`,
+    backgroundPosition: `${at(p.col, p.cols)}% ${at(p.row, p.rows)}%`,
+  };
+}
+
+// recordings is the shelf under the guide: a channel's playable recorded
+// programmes, newest first.
+export function recordings(rows) { return rows.filter((r) => r.state === 'recorded' && r.playable).reverse(); }
+
+// duration is a programme's length as its card states it.
+export function duration(row) {
+  const min = Math.round((Date.parse(row.to) - Date.parse(row.from)) / 60000);
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, '0')} min`;
+}
+
 // base is the instant a document's currentTime 0 stands for: origin once the
 // engine has read it, else the row's from.
 const base = (row, origin) => (Number.isFinite(origin) ? origin : Date.parse(row.from));
@@ -401,4 +469,6 @@ export function scrub(row, f, now, origin = NaN) {
   return { at, offset: (at - base(row, origin)) / 1000 };
 }
 
-export function hhmmss(at) { return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }); }
+export function hhmmss(at, cycle = CLOCK) {
+  return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: cycle });
+}

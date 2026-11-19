@@ -30,17 +30,18 @@ import (
 // things worth asserting are which channels the root named and which sentence
 // each Reclamation produces, and neither needs a real volume.
 type stubSweeper struct {
-	asked  []api.ChannelID
-	called int
-	result store.Reclamation
-	err    error
+	asked   []api.ChannelID
+	pending []api.ChannelID
+	called  int
+	result  store.Reclamation
+	err     error
 }
 
 func (s *stubSweeper) Put(api.TrackRef, int64, []byte) error { return nil }
 
-func (s *stubSweeper) ReclaimPreviousRuns(configured []api.ChannelID) (store.Reclamation, error) {
+func (s *stubSweeper) ReclaimPreviousRunsKeeping(configured, pending []api.ChannelID) (store.Reclamation, error) {
 	s.called++
-	s.asked = configured
+	s.asked, s.pending = configured, pending
 	return s.result, s.err
 }
 
@@ -235,7 +236,8 @@ func TestTheSweepIsToldWhichChannelsAreConfigured(t *testing.T) {
 // for a channel this tier will not spill for and deleted the channel's tree,
 // committed packs and resumption record alike, so the restart minted
 // Configuration 1 afresh and both manifests began at the live edge. A channel
-// beside it that declares its d was kept.
+// beside it that declares its d was kept. The sweep is called without a pending
+// list, so the gate alone keeps the channel (#2202).
 func TestAnHLSPullChannelWhoseDIsTheSourcesKeepsItsWindowThroughARestart(t *testing.T) {
 	const pulled, relayed api.ChannelID = "svt1", "svt1-relay"
 	d := 3200 * time.Millisecond
@@ -291,8 +293,12 @@ func TestAnHLSPullChannelWhoseDIsTheSourcesKeepsItsWindowThroughARestart(t *test
 	if err != nil {
 		t.Fatalf("NewSpill: %v", err)
 	}
-	logger, _ := captureLog(t)
-	reclaimSegDir(logger, restarted, cfg)
+	// No pending list: the node's own wiring (reclaimSegDir) names the pulled
+	// channel pending, which keeps it on its own and would hide the gate this
+	// test is about. That wiring is TestTheSweepIsToldWhichChannelsAwaitTheirFirstRead's.
+	if _, err := restarted.ReclaimPreviousRuns(cfg.ChannelIDs()); err != nil {
+		t.Fatalf("the restart's sweep: %v", err)
+	}
 
 	for _, channel := range []api.ChannelID{relayed, pulled} {
 		record, found, err := restarted.ConfigurationRecord(channel)
@@ -308,5 +314,27 @@ func TestAnHLSPullChannelWhoseDIsTheSourcesKeepsItsWindowThroughARestart(t *test
 				"input, and a d its source has not stated yet is not a removal",
 				channel, positions, err, written)
 		}
+	}
+}
+
+// An hls-pull channel awaiting its first playlist read has no d yet. The root
+// names it pending, and only it: a channel whose first read is applied, or
+// with no hls-pull input, is not. The sweep keeps such a channel on its window
+// alone, so the name changes nothing for a config that loads (#2201).
+func TestTheSweepIsToldWhichChannelsAwaitTheirFirstRead(t *testing.T) {
+	logger, _ := captureLog(t)
+	sweeper := &stubSweeper{}
+	cfg := configWithChannels("udp", "pulled", "read")
+	pull := map[string]config.Input{"main": {Address: config.Address{Transport: ingest.TransportHLSPull}}}
+	cfg.Channels["pulled"] = config.ChannelConfig{Inputs: pull}
+	cfg.Channels["read"] = config.ChannelConfig{Inputs: pull, FirstRead: true}
+
+	reclaimSegDir(logger, sweeper, cfg)
+
+	if want := []api.ChannelID{"pulled"}; !slices.Equal(sweeper.pending, want) {
+		t.Errorf("the sweep was told %v await their first read, want %v", sweeper.pending, want)
+	}
+	if len(sweeper.asked) != 3 {
+		t.Errorf("the sweep was told %v are configured, want all three", sweeper.asked)
 	}
 }

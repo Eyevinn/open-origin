@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/pathelem"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -1233,33 +1234,11 @@ func packFileName(entry os.DirEntry) (partition int64, numbered, ok bool) {
 	return value, hasBeside, true
 }
 
-// pathComponent reduces one id to a single safe path element. Anything that is
-// not an unreserved URL character becomes an underscore, which can collide —
-// two channels named "a/b" and "a_b" would share a directory — so the id keeps
-// its own characters wherever they are already safe. Nothing refuses the ones
-// that are not: the schema keys channels by any string
-// (internal/config/schema/config.cue), so the collision is unbounded and is the
-// operator's to avoid.
-func pathComponent(id string) string {
-	if id == "" {
-		return "_"
-	}
-	cleaned := strings.Map(func(r rune) rune {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
-			r == '-', r == '_', r == '.':
-			return r
-		default:
-			return '_'
-		}
-	}, id)
-	// "." and ".." are the two components that would mean something other than
-	// a name to the filesystem, and both survive the map above untouched.
-	if cleaned == "." || cleaned == ".." {
-		return strings.ReplaceAll(cleaned, ".", "_")
-	}
-	return cleaned
-}
+// pathComponent is the path element of one channel id or track name. The fold
+// is not injective, so two ids could share a directory; config.Load refuses a
+// configuration that holds such a pair, asking the same function
+// (internal/pathelem).
+func pathComponent(id string) string { return pathelem.Component(id) }
 
 // writeAndSync writes a whole buffer and puts it on the volume, which is two
 // calls that are never useful apart in this file.

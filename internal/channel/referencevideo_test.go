@@ -117,6 +117,54 @@ func TestAConfigurationIsResumedOnlyUnderTheReferenceItWasOpenedUnder(t *testing
 	}
 }
 
+// TestMovingTheReferenceMarkAcrossARestartOpensANewConfiguration is the third
+// edit TIME-8's note names (decision of 2026-11-12 on #1664): marking and
+// clearing are held above, and moving the mark from one video to another opens
+// a new Configuration too, because the namespace's Intervals were anchored on
+// the other leg. The grid, the track set and the inits do not change with a
+// moved mark, so only the reference compare can mint here; one that asked only
+// whether a reference is set would resume (probe A4). It runs on the ladder,
+// the one fixture that carries a second video to move the mark to, and moves
+// it back at the end, which mints again rather than resuming the first.
+func TestMovingTheReferenceMarkAcrossARestartOpensANewConfiguration(t *testing.T) {
+	t.Parallel()
+	segments := store.NewMemory(store.Options{})
+	events := newTimeline(t)
+
+	references := []api.TrackID{"v720", "v720", "v540", "v540", "v720"}
+	var configurations []api.ConfigID
+	for i, reference := range references {
+		base := sinkEpoch.Add(time.Duration(i) * 20 * time.Second)
+		options := sinkOptions(segments, events, base)
+		options.Tracks = ladderTracks()
+		options.ReferenceVideo = reference
+		run := restartMintLadderRun(t, NewSink(options), base)
+		configurations = append(configurations, run.ConfigID())
+	}
+	if want := []api.ConfigID{1, 1, 2, 2, 3}; !slices.Equal(configurations, want) {
+		t.Errorf("ladder runs declaring the references %v wrote under Configurations %v, want %v: "+
+			"a moved mark opens a new Configuration (TIME-8)", references, configurations, want)
+	}
+}
+
+// restartMintLadderRun is runSinkOn over the ladder fixture, whose three video
+// renditions are what a moved reference mark needs.
+func restartMintLadderRun(t *testing.T, sink *Sink, base time.Time) trunkRun {
+	t.Helper()
+	media, sourceEvents, err := syntheticSource(ladderFixture(readFixture(t)), base)(t.Context())
+	if err != nil {
+		t.Fatalf("starting the synthetic source: %v", err)
+	}
+	go func() {
+		for range sourceEvents {
+		}
+	}()
+	if err := sink.Drain(t.Context(), media, nil); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+	return trunkRun{sink: sink}
+}
+
 // runSinkOn is runTrunkOn with the sink built by the caller.
 func runSinkOn(t *testing.T, sink *Sink, base time.Time) trunkRun {
 	t.Helper()

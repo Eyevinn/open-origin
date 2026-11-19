@@ -37,6 +37,21 @@ test('the series named are the ones the routes answer, in their order: 31 channe
     ['Capacity', 'Delivery', 'Control', 'Ingest doors', 'Preview', 'TLS', 'Clock', 'Process']);
 });
 
+test('each channel series is drawn under the group MON-16 names it in', () => {
+  // MON-16 (REQUIREMENTS.md) lists each series under one of the five groups;
+  // within a group the names are in SERIES' order, which the test above ties
+  // to the route's.
+  const mon16 = {
+    Output: ['freshness', 'produced', 'missed', 'filled', 'refused', 'missing'],
+    Input: ['bitrate', 'datagrams', 'jitter', 'muxdelayp95', 'reordered', 'srtlatency', 'srtrtt', 'oneway', 'pullfailures', 'pullhedges', 'active'],
+    Timing: ['reanchors', 'avdrift', 'unanchorable', 'implausible', 'clockskew'],
+    Pipeline: ['dropped', 'queue'],
+    'Storage and retention': ['resident', 'evictions', 'spillpacks', 'spillrefused', 'spillreadfailures', 'spillbytes', 'timeshift'],
+  };
+  assert.deepEqual(SERIES.map((s) => [s.group, s.name]),
+    Object.entries(mon16).flatMap(([group, names]) => names.map((name) => [group, name])));
+});
+
 test('a chart draws each line at its points and breaks it where Prometheus has none', () => {
   const html = chart(answers.freshness, freshness);
   // y is 110 at zero and 0 at 3.25. v720's +60 s is alone between two gaps,

@@ -66,7 +66,7 @@ func (s *stage) legBandOf(track api.TrackID) *legBand {
 // the reference moving the map within it judges what was held again on the
 // new map, from where the unit that opened the hold's position sits on it, so
 // a ladder stepping together loses nothing to the order its legs' units
-// arrive in (law 6), and a map moved by less, as a reference's own jitter
+// arrive in (HA-4), and a map moved by less, as a reference's own jitter
 // moves it (#1101), leaves the departure shown. A leg whose own timeline goes
 // on across a re-anchor is judged on the new map against where its last unit
 // sits on it (noteBand). The hold's last instant, one segment on, is judged

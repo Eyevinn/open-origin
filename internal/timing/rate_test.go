@@ -133,19 +133,19 @@ func quantisedVideoUnits(frames int) []api.MediaUnit {
 // frame-rate change looks like: "A format / frame-rate change on a real feed
 // rarely happens frame-to-frame — the encoder reconfigures". The fixture is
 // therefore an encoder that stopped, reconfigured from 25 to 50 fps, and came
-// back: a jump past the tolerance whose resumed run steps at the new rate.
+// back: a step past the drift tolerance whose resumed run steps at the new rate.
 func TestARunThatSettledAtANewRateOpensAConfiguration(t *testing.T) {
 	t.Parallel()
 	const (
 		settled = 80
 		resumed = 40
 		newStep = videoStep / 2 // 50 fps on the same 90 kHz clock
-		jump    = 10 * int64(MPEG2TSTimescale)
+		stepBy  = 10 * int64(MPEG2TSTimescale)
 	)
 
 	units := skewedVideoUnits(settled, 0)
 	for frame := range resumed {
-		dts := int64(settled)*videoStep + jump + int64(frame)*newStep
+		dts := int64(settled)*videoStep + stepBy + int64(frame)*newStep
 		units = append(units, api.MediaUnit{
 			TrackID: "v720",
 			PTS:     dts,
@@ -214,13 +214,13 @@ func TestAReferenceSilentAfterItsEpochDoesNotHoldTheOtherTracks(t *testing.T) {
 	t.Parallel()
 	const (
 		settled = 100
-		jump    = 10 * int64(MPEG2TSTimescale)
+		stepBy  = 10 * int64(MPEG2TSTimescale)
 		after   = 16 * time.Second
 	)
 	units := skewedVideoUnits(settled, 0)
 	epoch := time.Duration(settled) * videoStep * time.Second / time.Duration(MPEG2TSTimescale)
-	units = append(units, api.MediaUnit{TrackID: "v720", PTS: int64(settled)*videoStep + jump,
-		DTS: int64(settled)*videoStep + jump, ArrivalTS: stageEpoch.Add(epoch), RandomAccess: true,
+	units = append(units, api.MediaUnit{TrackID: "v720", PTS: int64(settled)*videoStep + stepBy,
+		DTS: int64(settled)*videoStep + stepBy, ArrivalTS: stageEpoch.Add(epoch), RandomAccess: true,
 		ParamSets: &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}}}})
 	for frame := 0; ; frame++ {
 		unit := audioUnit(frame)
@@ -291,12 +291,12 @@ func TestABurstBehindAnEpochIsParkedNoFurtherThanItsBound(t *testing.T) {
 	t.Parallel()
 	const (
 		settled = 100
-		jump    = 10 * int64(MPEG2TSTimescale)
+		stepBy  = 10 * int64(MPEG2TSTimescale)
 	)
 	units := skewedVideoUnits(settled, 0)
 	epoch := stageEpoch.Add(time.Duration(settled) * videoStep * time.Second / time.Duration(MPEG2TSTimescale))
-	units = append(units, api.MediaUnit{TrackID: "v720", PTS: int64(settled)*videoStep + jump,
-		DTS: int64(settled)*videoStep + jump, ArrivalTS: epoch, RandomAccess: true,
+	units = append(units, api.MediaUnit{TrackID: "v720", PTS: int64(settled)*videoStep + stepBy,
+		DTS: int64(settled)*videoStep + stepBy, ArrivalTS: epoch, RandomAccess: true,
 		ParamSets: &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}}}})
 	options := twoTracks()
 	options.Classification = timingshapes.Feed{Segment: 2 * time.Second}.Policy()
@@ -335,7 +335,7 @@ func TestABurstBehindAnEpochIsParkedNoFurtherThanItsBound(t *testing.T) {
 		}
 		w = s.watched(w)
 	}
-	if s.epochWaits {
+	if s.waits == waitEpoch {
 		t.Errorf("%d units are parked behind the epoch after a burst of twice its bound", len(s.parked))
 	}
 }
@@ -353,15 +353,15 @@ func TestALiveSessionLostAfterItsEpochHoldsNothingWithTheInputOpen(t *testing.T)
 	t.Parallel()
 	const (
 		settled = 100
-		jump    = 10 * int64(MPEG2TSTimescale)
+		stepBy  = 10 * int64(MPEG2TSTimescale)
 	)
 	for _, lost := range []time.Duration{100 * time.Millisecond, time.Second, 1900 * time.Millisecond} {
 		t.Run(fmt.Sprintf("lost %v after the IDR", lost), func(t *testing.T) {
 			t.Parallel()
 			units := skewedVideoUnits(settled, 0)
 			epoch := stageEpoch.Add(time.Duration(settled) * videoStep * time.Second / time.Duration(MPEG2TSTimescale))
-			units = append(units, api.MediaUnit{TrackID: "v720", PTS: int64(settled)*videoStep + jump,
-				DTS: int64(settled)*videoStep + jump, ArrivalTS: epoch, RandomAccess: true,
+			units = append(units, api.MediaUnit{TrackID: "v720", PTS: int64(settled)*videoStep + stepBy,
+				DTS: int64(settled)*videoStep + stepBy, ArrivalTS: epoch, RandomAccess: true,
 				ParamSets: &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}}}})
 			for frame := 0; ; frame++ {
 				unit := audioUnit(frame)
@@ -468,7 +468,7 @@ func TestALiveSessionLostAfterItsEpochHoldsNothingWithTheInputOpen(t *testing.T)
 // a step, it sat a step back or forward off its video, and so did the audio
 // of a feed that stalled after a step forward (#2142; user 2026-11-17). So
 // does one whose first unit after the gap arrives 15 ms late, or whose frames
-// come two or three to a PES, each stamped with the PES's arrival: its hole
+// come two or three to a PES, each stamped with the PES's arrival: its skip
 // less its pause is within half its video's step of none (#2152; user
 // 2026-11-18). A follow still inside its debounce when its video breaks again
 // is carried across that break, not dropped (#2150). A lost session's step
@@ -506,21 +506,22 @@ func TestAnUndecidedRunWaitsForItsTracksNextUnitAcrossAGap(t *testing.T) {
 		step int
 		// midGOP: the frame the video steps at is no IDR.
 		midGOP bool
-		// jump: how far the video's timestamps step; zero is 10 s forward.
-		jump time.Duration
-		// audioSteps: the audio steps by jump with its video, at its instant.
+		// stepBy: how far the video's timestamps step; zero is 10 s forward.
+		stepBy time.Duration
+		// audioSteps: the audio steps by stepBy with its video, at its instant.
 		audioSteps bool
 		// jitter: how late the first audio unit after a lost session's gap
 		// arrives; pes: how many audio frames share one PES, all under one
 		// arrival, as the demux stamps every frame of a PES with the arrival of
-		// the packet that opened it (internal/demux/session.go:953-964), here
-		// the arrival of the PES's last frame.
+		// the packet that opened it (demux.Session's emit), here the arrival of
+		// the PES's last frame.
 		jitter time.Duration
 		pes    int
 		// returnsOnABoundary: the feed returns on a position boundary after a
 		// step back within the drift tolerance, where the video sits a segment
 		// and 0.6 s behind its arrival, with or without the fix for its audio:
-		// a defect of the video's placement, not the follow's (found on #2150).
+		// the video's placement, not the follow's (found on #2150), and #2161's
+		// off shape, accepted (docs/timing/predicates.md C11).
 		returnsOnABoundary bool
 	}{
 		{name: "a lost session returns in real time", skips: true, gap: 4 * time.Second},
@@ -543,43 +544,43 @@ func TestAnUndecidedRunWaitsForItsTracksNextUnitAcrossAGap(t *testing.T) {
 		{name: "a feed with reordered video stalls and catches up after a step mid-GOP", gap: 2500 * time.Millisecond, reorder: 4, step: 75, midGOP: true},
 		{name: "a feed stalls past the step and catches up after a step mid-GOP its run conceals", gap: 12 * time.Second, step: 110, midGOP: true},
 		{name: "a feed with reordered video stalls past the step and catches up after a step mid-GOP its run conceals", gap: 10 * time.Second, reorder: 4, step: 75, midGOP: true},
-		{name: "a feed steps back a second mid-GOP with no gap", step: 75, midGOP: true, jump: -time.Second},
-		{name: "a feed with reordered video steps back a second mid-GOP with no gap", reorder: 4, step: 110, midGOP: true, jump: -time.Second},
-		{name: "a feed steps back half a second mid-GOP with no gap", step: 75, midGOP: true, jump: -500 * time.Millisecond},
-		{name: "a feed steps back half a second mid-GOP with its audio, with no gap", step: 75, midGOP: true, jump: -500 * time.Millisecond, audioSteps: true},
-		{name: "a feed with reordered video steps back 233 ms mid-GOP with its audio, with no gap", reorder: 4, step: 120, midGOP: true, jump: -233 * time.Millisecond, audioSteps: true},
-		{name: "a feed steps forward half a second mid-GOP with no gap", step: 75, midGOP: true, jump: 500 * time.Millisecond},
-		{name: "a feed with reordered video steps forward a second mid-GOP with no gap", reorder: 4, step: 110, midGOP: true, jump: time.Second},
-		{name: "a feed steps forward half a second on an IDR off the GOP lattice with no gap", step: 75, jump: 500 * time.Millisecond},
-		{name: "a feed with reordered video steps forward a second on an IDR off the GOP lattice with no gap", reorder: 4, step: 130, jump: time.Second},
-		{name: "a feed steps forward half a second mid-GOP with its audio, with no gap", step: 75, midGOP: true, jump: 500 * time.Millisecond, audioSteps: true},
-		{name: "a lost session returns in real time after a step back a second mid-GOP", skips: true, gap: 4 * time.Second, step: 75, midGOP: true, jump: -time.Second},
-		{name: "a lost session returns in real time a second on after a step back a second mid-GOP", skips: true, gap: time.Second, step: 75, midGOP: true, jump: -time.Second},
-		{name: "a lost session with reordered video returns in real time after a step back a second on an IDR off the GOP lattice", skips: true, gap: 4 * time.Second, reorder: 4, step: 75, jump: -time.Second},
-		{name: "a lost session returns in real time after a step forward a second on an IDR off the GOP lattice", skips: true, gap: 4 * time.Second, step: 75, jump: time.Second},
-		{name: "a lost session's audio returns 15 ms late after a step back a second mid-GOP", skips: true, gap: 4 * time.Second, step: 75, midGOP: true, jump: -time.Second, jitter: 15 * time.Millisecond},
-		{name: "a lost session's audio returns 15 ms late a second on after a step back a second mid-GOP", skips: true, gap: time.Second, step: 75, midGOP: true, jump: -time.Second, jitter: 15 * time.Millisecond},
-		{name: "a lost session's audio returns 15 ms late with reordered video after a step back a second on an IDR off the GOP lattice", skips: true, gap: 4 * time.Second, reorder: 4, step: 75, jump: -time.Second, jitter: 15 * time.Millisecond},
-		{name: "a lost session's audio returns 15 ms late after a step forward a second on an IDR off the GOP lattice", skips: true, gap: 4 * time.Second, step: 75, jump: time.Second, jitter: 15 * time.Millisecond},
-		{name: "a lost session with two audio frames to a PES returns after a step back a second mid-GOP", skips: true, gap: 4 * time.Second, step: 75, midGOP: true, jump: -time.Second, pes: 2},
-		{name: "a lost session with two audio frames to a PES returns a second on after a step back a second mid-GOP", skips: true, gap: time.Second, step: 75, midGOP: true, jump: -time.Second, pes: 2},
-		{name: "a lost session with two audio frames to a PES and reordered video returns after a step back a second on an IDR off the GOP lattice", skips: true, gap: 4 * time.Second, reorder: 4, step: 75, jump: -time.Second, pes: 2},
-		{name: "a lost session with two audio frames to a PES returns after a step forward a second on an IDR off the GOP lattice", skips: true, gap: 4 * time.Second, step: 75, jump: time.Second, pes: 2},
-		{name: "a lost session with three audio frames to a PES returns after a step back a second mid-GOP", skips: true, gap: 4 * time.Second, step: 75, midGOP: true, jump: -time.Second, pes: 3},
-		{name: "a lost session with three audio frames to a PES returns a second on after a step back a second mid-GOP", skips: true, gap: time.Second, step: 75, midGOP: true, jump: -time.Second, pes: 3},
-		{name: "a lost session with three audio frames to a PES and reordered video returns after a step back a second on an IDR off the GOP lattice", skips: true, gap: 4 * time.Second, reorder: 4, step: 75, jump: -time.Second, pes: 3},
-		{name: "a lost session with three audio frames to a PES returns after a step forward a second on an IDR off the GOP lattice", skips: true, gap: 4 * time.Second, step: 75, jump: time.Second, pes: 3},
-		{name: "a lost session returns in real time after a step back ten seconds mid-GOP", skips: true, gap: 4 * time.Second, step: 75, midGOP: true, jump: -10 * time.Second},
-		{name: "a lost session returns in real time 9.5 s on after a step back half a second mid-GOP", skips: true, gap: 9500 * time.Millisecond, step: 110, midGOP: true, jump: -500 * time.Millisecond, returnsOnABoundary: true},
-		{name: "a lost session with reordered video returns in real time 9.5 s on after a step back 0.9 s mid-GOP", skips: true, gap: 9500 * time.Millisecond, reorder: 4, step: 210, midGOP: true, jump: -900 * time.Millisecond, returnsOnABoundary: true},
-		{name: "a feed stalls and catches up after a step forward 1.5 s mid-GOP", gap: 3 * time.Second, step: 75, midGOP: true, jump: 1500 * time.Millisecond},
-		{name: "a feed with reordered video stalls and catches up after a step forward 1.5 s mid-GOP", gap: 4 * time.Second, reorder: 4, step: 110, midGOP: true, jump: 1500 * time.Millisecond},
-		{name: "a feed stalls and catches up after a step forward half a second mid-GOP", gap: 4 * time.Second, step: 75, midGOP: true, jump: 500 * time.Millisecond},
-		{name: "a feed with reordered video stalls and catches up after a step forward a second on an IDR off the GOP lattice", gap: 4 * time.Second, reorder: 4, step: 110, jump: time.Second},
+		{name: "a feed steps back a second mid-GOP with no gap", step: 75, midGOP: true, stepBy: -time.Second},
+		{name: "a feed with reordered video steps back a second mid-GOP with no gap", reorder: 4, step: 110, midGOP: true, stepBy: -time.Second},
+		{name: "a feed steps back half a second mid-GOP with no gap", step: 75, midGOP: true, stepBy: -500 * time.Millisecond},
+		{name: "a feed steps back half a second mid-GOP with its audio, with no gap", step: 75, midGOP: true, stepBy: -500 * time.Millisecond, audioSteps: true},
+		{name: "a feed with reordered video steps back 233 ms mid-GOP with its audio, with no gap", reorder: 4, step: 120, midGOP: true, stepBy: -233 * time.Millisecond, audioSteps: true},
+		{name: "a feed steps forward half a second mid-GOP with no gap", step: 75, midGOP: true, stepBy: 500 * time.Millisecond},
+		{name: "a feed with reordered video steps forward a second mid-GOP with no gap", reorder: 4, step: 110, midGOP: true, stepBy: time.Second},
+		{name: "a feed steps forward half a second on an IDR off the GOP lattice with no gap", step: 75, stepBy: 500 * time.Millisecond},
+		{name: "a feed with reordered video steps forward a second on an IDR off the GOP lattice with no gap", reorder: 4, step: 130, stepBy: time.Second},
+		{name: "a feed steps forward half a second mid-GOP with its audio, with no gap", step: 75, midGOP: true, stepBy: 500 * time.Millisecond, audioSteps: true},
+		{name: "a lost session returns in real time after a step back a second mid-GOP", skips: true, gap: 4 * time.Second, step: 75, midGOP: true, stepBy: -time.Second},
+		{name: "a lost session returns in real time a second on after a step back a second mid-GOP", skips: true, gap: time.Second, step: 75, midGOP: true, stepBy: -time.Second},
+		{name: "a lost session with reordered video returns in real time after a step back a second on an IDR off the GOP lattice", skips: true, gap: 4 * time.Second, reorder: 4, step: 75, stepBy: -time.Second},
+		{name: "a lost session returns in real time after a step forward a second on an IDR off the GOP lattice", skips: true, gap: 4 * time.Second, step: 75, stepBy: time.Second},
+		{name: "a lost session's audio returns 15 ms late after a step back a second mid-GOP", skips: true, gap: 4 * time.Second, step: 75, midGOP: true, stepBy: -time.Second, jitter: 15 * time.Millisecond},
+		{name: "a lost session's audio returns 15 ms late a second on after a step back a second mid-GOP", skips: true, gap: time.Second, step: 75, midGOP: true, stepBy: -time.Second, jitter: 15 * time.Millisecond},
+		{name: "a lost session's audio returns 15 ms late with reordered video after a step back a second on an IDR off the GOP lattice", skips: true, gap: 4 * time.Second, reorder: 4, step: 75, stepBy: -time.Second, jitter: 15 * time.Millisecond},
+		{name: "a lost session's audio returns 15 ms late after a step forward a second on an IDR off the GOP lattice", skips: true, gap: 4 * time.Second, step: 75, stepBy: time.Second, jitter: 15 * time.Millisecond},
+		{name: "a lost session with two audio frames to a PES returns after a step back a second mid-GOP", skips: true, gap: 4 * time.Second, step: 75, midGOP: true, stepBy: -time.Second, pes: 2},
+		{name: "a lost session with two audio frames to a PES returns a second on after a step back a second mid-GOP", skips: true, gap: time.Second, step: 75, midGOP: true, stepBy: -time.Second, pes: 2},
+		{name: "a lost session with two audio frames to a PES and reordered video returns after a step back a second on an IDR off the GOP lattice", skips: true, gap: 4 * time.Second, reorder: 4, step: 75, stepBy: -time.Second, pes: 2},
+		{name: "a lost session with two audio frames to a PES returns after a step forward a second on an IDR off the GOP lattice", skips: true, gap: 4 * time.Second, step: 75, stepBy: time.Second, pes: 2},
+		{name: "a lost session with three audio frames to a PES returns after a step back a second mid-GOP", skips: true, gap: 4 * time.Second, step: 75, midGOP: true, stepBy: -time.Second, pes: 3},
+		{name: "a lost session with three audio frames to a PES returns a second on after a step back a second mid-GOP", skips: true, gap: time.Second, step: 75, midGOP: true, stepBy: -time.Second, pes: 3},
+		{name: "a lost session with three audio frames to a PES and reordered video returns after a step back a second on an IDR off the GOP lattice", skips: true, gap: 4 * time.Second, reorder: 4, step: 75, stepBy: -time.Second, pes: 3},
+		{name: "a lost session with three audio frames to a PES returns after a step forward a second on an IDR off the GOP lattice", skips: true, gap: 4 * time.Second, step: 75, stepBy: time.Second, pes: 3},
+		{name: "a lost session returns in real time after a step back ten seconds mid-GOP", skips: true, gap: 4 * time.Second, step: 75, midGOP: true, stepBy: -10 * time.Second},
+		{name: "a lost session returns in real time 9.5 s on after a step back half a second mid-GOP", skips: true, gap: 9500 * time.Millisecond, step: 110, midGOP: true, stepBy: -500 * time.Millisecond, returnsOnABoundary: true},
+		{name: "a lost session with reordered video returns in real time 9.5 s on after a step back 0.9 s mid-GOP", skips: true, gap: 9500 * time.Millisecond, reorder: 4, step: 210, midGOP: true, stepBy: -900 * time.Millisecond, returnsOnABoundary: true},
+		{name: "a feed stalls and catches up after a step forward 1.5 s mid-GOP", gap: 3 * time.Second, step: 75, midGOP: true, stepBy: 1500 * time.Millisecond},
+		{name: "a feed with reordered video stalls and catches up after a step forward 1.5 s mid-GOP", gap: 4 * time.Second, reorder: 4, step: 110, midGOP: true, stepBy: 1500 * time.Millisecond},
+		{name: "a feed stalls and catches up after a step forward half a second mid-GOP", gap: 4 * time.Second, step: 75, midGOP: true, stepBy: 500 * time.Millisecond},
+		{name: "a feed with reordered video stalls and catches up after a step forward a second on an IDR off the GOP lattice", gap: 4 * time.Second, reorder: 4, step: 110, stepBy: time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			jump := cmp.Or(tc.jump, 10*time.Second).Milliseconds() * int64(MPEG2TSTimescale) / 1000
+			stepTicks := cmp.Or(tc.stepBy, 10*time.Second).Milliseconds() * int64(MPEG2TSTimescale) / 1000
 			settled := cmp.Or(tc.step, 100)
 			epoch := instant(int64(settled) * videoStep)
 			silent, resumed := epoch.Add(lost), epoch.Add(lost+tc.gap)
@@ -595,7 +596,7 @@ func TestAnUndecidedRunWaitsForItsTracksNextUnitAcrossAGap(t *testing.T) {
 				}
 				return resumed, !tc.skips
 			}
-			// The video steps by jump at an IDR with new sets and carries on;
+			// The video steps by stepBy at an IDR with new sets and carries on;
 			// the audio does not step, unless audioSteps, so past the IDR it is a
 			// suspect run.
 			var units []api.MediaUnit
@@ -608,8 +609,8 @@ func TestAnUndecidedRunWaitsForItsTracksNextUnitAcrossAGap(t *testing.T) {
 				unit.ArrivalTS = at
 				unit.PTS += tc.reorder * videoStep
 				if frame >= settled {
-					unit.PTS += jump
-					unit.DTS += jump
+					unit.PTS += stepTicks
+					unit.DTS += stepTicks
 				}
 				if frame == settled {
 					unit.ParamSets = &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}}}
@@ -634,8 +635,8 @@ func TestAnUndecidedRunWaitsForItsTracksNextUnitAcrossAGap(t *testing.T) {
 				}
 				unit.ArrivalTS = at
 				if tc.audioSteps && !instant(unit.DTS).Before(epoch) {
-					unit.PTS += jump
-					unit.DTS += jump
+					unit.PTS += stepTicks
+					unit.DTS += stepTicks
 				}
 				units = append(units, media(unit, int64(frame)*audioStep))
 			}
@@ -661,8 +662,8 @@ func TestAnUndecidedRunWaitsForItsTracksNextUnitAcrossAGap(t *testing.T) {
 						// does the audio. A step within the drift tolerance makes none of
 						// the audio a suspect run. Nor does a stepped IDR still waiting
 						// for its next position's first unit (steppedOffLattice, #2149).
-						if _, holding := s.suspect["a-main"]; !holding && !s.stepWaits && !tc.midGOP &&
-							cmp.Or(tc.jump, 10*time.Second).Abs() > options.Classification.DriftTolerance {
+						if _, holding := s.suspect["a-main"]; !holding && s.waits != waitStep && !tc.midGOP &&
+							cmp.Or(tc.stepBy, 10*time.Second).Abs() > options.Classification.DriftTolerance {
 							t.Fatalf("%v with no arrival, the audio's undecided run is gone before its next unit", quiet)
 						}
 						waited++
@@ -750,11 +751,11 @@ func TestAnAudioRunHeldAcrossAMisplacedRealignIsCarriedOnTheReplacedAnchor(t *te
 	instant := func(ticks int64) time.Time {
 		return stageEpoch.Add(time.Duration(ticks) * time.Second / time.Duration(MPEG2TSTimescale))
 	}
-	for _, jump := range []time.Duration{-10 * time.Second, 10 * time.Second} {
+	for _, stepBy := range []time.Duration{-10 * time.Second, 10 * time.Second} {
 		for _, reorder := range []int64{0, 4} {
-			t.Run(fmt.Sprintf("jump %v reorder %d", jump, reorder), func(t *testing.T) {
+			t.Run(fmt.Sprintf("step %v reorder %d", stepBy, reorder), func(t *testing.T) {
 				t.Parallel()
-				step := jump.Milliseconds() * int64(MPEG2TSTimescale) / 1000
+				step := stepBy.Milliseconds() * int64(MPEG2TSTimescale) / 1000
 				epoch := instant(int64(settled) * videoStep)
 				silent, resumed := epoch.Add(lost), epoch.Add(lost+gap)
 				arrival := func(at time.Time) time.Time {
@@ -842,7 +843,7 @@ func TestAnAudioRunHeldAcrossAMisplacedRealignIsCarriedOnTheReplacedAnchor(t *te
 					// the video already placed: it is concealed as the anchor in
 					// force's continuation, and the map moves at the next lattice
 					// IDR, frame 100, by less than half a frame (#2149, V1).
-					if moved := (at.Sub(instant(ticks)) - before).Abs(); gu.Boundary && jump > 0 &&
+					if moved := (at.Sub(instant(ticks)) - before).Abs(); gu.Boundary && stepBy > 0 &&
 						(ticks/videoStep-reorder != 100 || moved > 20*time.Millisecond) {
 						t.Errorf("the video's Boundary is on frame %d, the map moved %v there, not on the lattice IDR",
 							ticks/videoStep-reorder, moved)
@@ -852,7 +853,7 @@ func TestAnAudioRunHeldAcrossAMisplacedRealignIsCarriedOnTheReplacedAnchor(t *te
 						boundaries++
 					}
 				}
-				if jump > 0 && boundaries != 1 {
+				if stepBy > 0 && boundaries != 1 {
 					t.Errorf("%d video Boundaries, not the lattice IDR's one", boundaries)
 				}
 				// A video frame decoded at or behind one placed before it is
@@ -962,7 +963,7 @@ func TestTheOtherTracksMeetAnEpochsBreakWhereTheyMetItBeforeTheWait(t *testing.T
 	t.Parallel()
 	const (
 		settled = 100
-		jump    = 10 * int64(MPEG2TSTimescale)
+		stepBy  = 10 * int64(MPEG2TSTimescale)
 		late    = 400 * time.Millisecond
 	)
 	for _, tc := range []struct {
@@ -976,7 +977,7 @@ func TestTheOtherTracksMeetAnEpochsBreakWhereTheyMetItBeforeTheWait(t *testing.T
 			t.Parallel()
 			units := skewedVideoUnits(settled, 0)
 			epoch := time.Duration(settled) * videoStep * time.Second / time.Duration(MPEG2TSTimescale)
-			idr := int64(settled)*videoStep + jump
+			idr := int64(settled)*videoStep + stepBy
 			units = append(units, api.MediaUnit{TrackID: "v720", PTS: idr, DTS: idr, ArrivalTS: stageEpoch.Add(epoch),
 				RandomAccess: true, ParamSets: &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}}}})
 			if tc.implausible {
@@ -1032,7 +1033,7 @@ func TestAnEpochFollowedByAStallIsStillBrokenOnItsIDR(t *testing.T) {
 	const (
 		settled = 100
 		resumed = 150
-		jump    = 10 * int64(MPEG2TSTimescale)
+		stepBy  = 10 * int64(MPEG2TSTimescale)
 	)
 	for _, stall := range []int64{5, 25, 50, 75} {
 		t.Run(fmt.Sprintf("%d frames", stall), func(t *testing.T) {
@@ -1040,7 +1041,7 @@ func TestAnEpochFollowedByAStallIsStillBrokenOnItsIDR(t *testing.T) {
 			frame := time.Duration(videoStep) * time.Second / time.Duration(MPEG2TSTimescale)
 			units := skewedVideoUnits(settled, 0)
 			epoch := stageEpoch.Add(settled * frame)
-			idr := int64(settled)*videoStep + jump
+			idr := int64(settled)*videoStep + stepBy
 			units = append(units, api.MediaUnit{TrackID: "v720", PTS: idr, DTS: idr, ArrivalTS: epoch,
 				RandomAccess: true, ParamSets: &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}}}})
 			for k := stall + 1; k <= resumed; k++ {
@@ -1194,12 +1195,12 @@ func TestAnInputThatClosesDuringAnEpochsWaitBreaksOnItsIDR(t *testing.T) {
 	t.Parallel()
 	const (
 		settled = 100
-		jump    = 10 * int64(MPEG2TSTimescale)
+		stepBy  = 10 * int64(MPEG2TSTimescale)
 	)
 	frame := time.Duration(videoStep) * time.Second / time.Duration(MPEG2TSTimescale)
 	units := skewedVideoUnits(settled, 0)
 	epoch := stageEpoch.Add(settled * frame)
-	idr := int64(settled)*videoStep + jump
+	idr := int64(settled)*videoStep + stepBy
 	units = append(units, api.MediaUnit{TrackID: "v720", PTS: idr, DTS: idr, ArrivalTS: epoch,
 		RandomAccess: true, ParamSets: &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}}}})
 	video := len(units)
@@ -1577,12 +1578,12 @@ func TestASettledRateWhoseGridIsRefusedIsReported(t *testing.T) {
 	const (
 		settled = 80
 		resumed = 40
-		jump    = 10 * int64(MPEG2TSTimescale)
+		stepBy  = 10 * int64(MPEG2TSTimescale)
 	)
 
 	units := skewedVideoUnits(settled, 0)
 	for frame := range resumed {
-		dts := int64(settled)*videoStep + jump + int64(frame)*ntscStep
+		dts := int64(settled)*videoStep + stepBy + int64(frame)*ntscStep
 		units = append(units, api.MediaUnit{
 			TrackID: "v720",
 			PTS:     dts,

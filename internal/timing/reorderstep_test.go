@@ -8,6 +8,9 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
+// Concern: a reordered GOP stepped across a position boundary no IDR opens
+// (#2019): no unit is placed in a position behind the one before it.
+
 // TestAReorderedGOPSteppedAcrossABoundaryNeverGoesBack is #2019: a feed sent in
 // decode order with two B-frames, stepped on an arrival anchor so that a
 // mini-GOP's tail crosses a boundary no IDR opens. Its P frame presents past

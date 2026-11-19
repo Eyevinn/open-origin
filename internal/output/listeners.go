@@ -618,7 +618,7 @@ func (s *boundServer) serve() error {
 // already gone. Hold one response and the same poll reads "draining" for the
 // whole deadline instead (MON-14).
 //
-// Reordering the three breaks nothing loudly — the drain still finishes, the
+// Reordering them breaks nothing loudly — the drain still finishes, the
 // process still exits zero, and the only casualty is anyone's ability to see it
 // happen — which is why TestTheControlPlaneOutlivesDeliveryDuringADrain exists
 // to make the swap fail, and why supervision.drain in cmd/fluxpackr is the one
@@ -675,7 +675,7 @@ func (s *boundServer) drain(ctx context.Context) error {
 		// than a slow exit.
 		//
 		// The listener is named here and not only in the caller's phase field.
-		// One deadline is spent by three phases, so more than one of them can
+		// One deadline is spent by three of the four phases, so more than one of them can
 		// come back holding this error, and the phase field names the first —
 		// which leaves "did the others overrun too, or did they merely have no
 		// time left" a question only the joined errors can answer.

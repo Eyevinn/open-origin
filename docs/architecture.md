@@ -12,55 +12,56 @@ there and not here has not been built.
 
 ## Scope
 
-- Mode: update. The previous pass read the tree at `70b77061` (2026-10-19), the fork's main after
-  the fixes the 24h trial milestone's self-review and coverage audit filed (#1138); this pass reads
-  it at `a43dc33e` (2026-11-03), the fork's main as milestone 4, "time-contract, hls-pull and
-  program", closes: the merged epics hls-cmaf-bridge (#1376), timing-contract (#1483),
-  programme-schedule (#1417), viewer-page (#1575) and operator-console (#1598). 516 paths changed
-  between them, over 49 first-parent commits. Six edits to this document landed between the passes
-  (#1292, #1402, #1423, #1434, #1435 and `f4716ac6`) and were re-verified with the rest.
+- Mode: update. The previous pass read the tree at `35a69c84` (2026-11-18), the fork's main as
+  milestone 5, "Stability and Improvements from Live demo", closed; this pass reads it at
+  `acc31ffd` (2026-11-19), the fork's main after that milestone's self-review: the merged
+  milestone-5-review epic (#2231), two upstream syncs (#2197, #2219) and four docs PRs (#2189,
+  #2190, #2196, #2199). 117 paths changed between them, over 7 first-parent commits. Three edits
+  to this document landed between the passes (#2189, `62a6f65a` and `2b9306aa`, the previous
+  pass; #2211, `13218ff4`; #2220, `e11ca0e2`) and were re-verified with the rest.
 - Tailoring: one binary, one team, but the system's substance is runtime behaviour (per-channel
   pipelines, supervision, drain) and it has a distinct operator audience with a runbook and alert
   rules, so development and process are merged into one Technical view rather than collapsed into
   a single diagram. Kept from the previous pass; nothing in the diff argues against it.
 - Views produced: Scenarios, Business, Technical, Deployment. Omitted: none.
 - Readers: developers joining the codebase, on-call operators, reviewers of the HA milestone.
-- Sources: repo at commit `a43dc33e`. Vocabulary from `CONTEXT.md`. Requirement IDs (`OUT-3`,
+- Sources: repo at commit `acc31ffd`. Vocabulary from `CONTEXT.md`. Requirement IDs (`OUT-3`,
   `HA-3`, ...) refer to `REQUIREMENTS.md`; rationale to `docs/adr/`. Alert IDs (`A1`, `A13`, ...)
   are the section anchors in `docs/runbook.md`; the rules themselves are in `deploy/alerts.yaml`,
   which names them differently — `A1` is `FluxpackrChannelWhollyOnFiller` (`deploy/alerts.yaml:83`).
 
 ### What this pass changed
 
-One package was added, `internal/schedule`, and its row and three import edges were already here
-from #1292; `go list` of `internal/...`, `cmd/...` and `pkg/...` gives 96 edges at the new commit
-against 89 at the old, and the seven new ones are those three, the three that point to it
-(`cmd`, `internal/channel`, `internal/monitor`) and one from the new test harness
-`internal/testsupport/timingshapes`. Four views moved.
+One package was added: `internal/pathelem`, the one fold of a channel id or track name to a path
+element, which `internal/config` refuses two ids by and `internal/store` keys by (#2192). `go list`
+of `internal/...`, `cmd/...` and `pkg/...` gives 31 packages and 98 import edges against 30 and 96;
+its build-unit row and its Mermaid edges landed with it (#2211) and were re-verified. All four
+views moved.
 
-- **Scenarios**: S1.1 to S1.3 gain the pulled input, the PDT anchor and the origin-edge clock
-  (ING-15, ADR-0015); S1.6 lists what the timeline says is closed on a PDT channel (#1343); S2.2
-  gains a pulled input's own loss; S4 gains the `awaiting_first_read` hold-out and the operator
-  console as a client of the transaction (MON-16, #1512); **S6 is new**: a viewer plays a
-  programme from its start, the last position cut at its end (DEMUX-12, OUT-12, ADR-0016).
-- **Business view**: a Schedule area and its two calls, a programmes route in the Delivery edge,
-  the pulled input in Ingest, the console in Node self-report, and a clause each for the
-  jitter, jump and step judgement and the input-shape report (Timing), the output identities
-  (Packaging), the pack `mfra` (Archive), the resolved-through checkpoint and Programme rows
-  (Timeline) and the declared-versus-evaluated read (Configuration plane).
-- **Technical view**: the package Mermaid carries `internal/schedule`; the `pkg/api` row and the
-  freeze sentence say 52 types, two of them the PDT events (`PDTOffsetChanged`, `PDTMissing`);
-  the build-unit rows name the new files; two runtime rows are new, the pull branch and the
-  console's series routes, and the control server, the CMAF-Ingest door (idle is per track,
-  #1271) and the store janitor (`window` is `4h` unset on a node with `segdir`, #1523) moved.
-- **Deployment view**: the node now dials out in two places on its own account, to an HLS origin
-  and to the Prometheus server `prometheus.url` names, and the control listener serves the
-  console and `/origin/*`.
-- **Gaps**: anchor sources are three of six; PKG-11 is built only as a spill pack's `mfra`; none
-  opened, none closed.
-- 76 line citations were refreshed and none was left unresolved; the rest of the range sits below
-  these views' level (demux and CMAF-Ingest hardening, hedged pull requests, tests, runbook and
-  guide cuts).
+- **Scenarios**: S3 says which three of the drain's four phases spend the deadline (delivery, the
+  channels, control; closing the doors spends none) and that the overrun line names the phase
+  (#2200); the console's Restart starts the same drain and the process then exits 75 for a
+  supervisor to start it again (MON-3); an `hls-pull` channel still awaiting its first read keeps
+  its media through the startup sweep (#2201); the programme journal is what a restart replays.
+  S4 says the console's one mutation besides saving is that Restart. S6 says each Programme row is
+  journalled on the volume and replayed after a restart (DEMUX-12, ADR-0007's 2026-11-18
+  addendum), and carries the schedule's sub-title, description, category and icon.
+- **Business view**: Archive gains the programme journal; Node self-report gains the Restart;
+  Generation calls Archive for the journal as well as the sheets.
+- **Technical view**: the signal loop's row takes a Restart as an input; the store and monitor
+  build-unit rows name `programmes.go` and `restart.go`; the S3 sequence gains the Restart as an
+  alternative trigger and the exit 75; the S3 traceability rows follow.
+- **Deployment view**: the process row says it exits 75 after a Restart for whatever supervises
+  it; no deployment supervisor is shipped, and only the laptop rig (`hack/viewer/rig.py`) starts it
+  again; the `segdir` volume holds the programme journals. The rendered view is
+  redrawn, as is the package view (Handoffs).
+- **Gaps**: none opened, none closed.
+- Every line citation was re-grepped: 40 had moved or changed, 38 were re-pointed and two went
+  with the text rewritten around them, none left unresolved; one more, `stage.go:1775`, was
+  re-pointed between the passes (#2220) and holds. The rest of the range sits below these views'
+  level (the viewer rig, the timing shapes and their fuzz lane, the band lane's sender start, the
+  review's renames and comment rewording in timing, demux and the packager, tests, records and
+  upstream syncs).
 
 ## Scenarios
 
@@ -74,7 +75,7 @@ against 89 at the old, and the seven new ones are those three, the three that po
    direction: an `hls-pull` input is one the node dials. It reads an origin's master playlist,
    follows each declared track's media playlist and fetches its CMAF segments, from the master's
    own host or an `allowHosts` entry and nowhere else, and it has no door
-   (`internal/ingest/hlspull.go:28-36`, ING-15, ADR-0015). A channel with one is held out as
+   (`internal/ingest/hlspull.go:29-37`, ING-15, ADR-0015). A channel with one is held out as
    `awaiting_first_read` until the first playlist read has said which declared tracks it packages
    and, unless the document writes one, its segment duration (`cmd/fluxpackr/firstread.go`,
    `internal/hub/admission.go:72`).
@@ -83,7 +84,7 @@ against 89 at the old, and the seven new ones are those three, the three that po
    `hls-pull` skip this: their wire format already frames access units, so they produce
    `api.MediaUnit` directly (`internal/ingest/seam.go`); a pulled segment goes through
    CMAF-Ingest's own decode path, so it meets that door's box bounds and refusals
-   (`internal/ingest/hlspull.go:28-36`).
+   (`internal/ingest/hlspull.go:29-37`).
 3. The branches merge into one access-unit stream (`internal/ingest/composite.go`). The first
    complete track set opens a Configuration and pins a timing anchor onto the wall-clock grid
    (`internal/channel/sink.go`, `internal/timing/anchor.go`). A channel on the
@@ -91,7 +92,7 @@ against 89 at the old, and the seven new ones are those three, the three that po
    own `EXT-X-PROGRAM-DATE-TIME`: a video segment at position PDT / d, refused as off the grid when
    its PDT is not within the printed resolution of a whole d, with no state carried from the
    segment before. A step of the PDT against the media's own decode times is told to the timeline
-   and moves nothing (`internal/ingest/hlspull.go:76-93`, `internal/channel/sink.go:877`
+   and moves nothing (`internal/ingest/hlspull.go:77-94`, `internal/channel/sink.go:921`
    `recordPDT`; ADR-0015, `CONTEXT.md` **PDT anchor**). Such a channel judges when a position is
    due on the origin's live edge, `ingest.Frontier`, and not on the wall clock
    (`internal/ingest/frontier.go:51`, `CONTEXT.md` **Origin-edge clock**).
@@ -107,7 +108,7 @@ against 89 at the old, and the seven new ones are those three, the three that po
    segment and a half plus 500ms — passes first (`internal/output/origin.go:542-558`, `:596`
    `holdManifest`; #338, #322). The HLS media and I-frame playlists list `hlsWindow` of the window,
    15 segments clamped to the window when it is unset; every other document lists the whole window, and a segment older
-   than the list is still served by its URL (`internal/config/schema/channel.cue:150-162`,
+   than the list is still served by its URL (`internal/config/schema/channel.cue:154-166`,
    `internal/output/origin.go:972` `listedFor`; #1018). On a PDT-anchor channel a renderer lists what
    the timeline says is closed, the packaged-through watermark or the newer resolved-through
    checkpoint, and not what the wall clock predicts, because that channel's positions are ruled on
@@ -119,7 +120,7 @@ against 89 at the old, and the seven new ones are those three, the three that po
    writes it to the store without passing through the packager; the DASH image AdaptationSet and
    the HLS image playlist list the sheets, and the origin serves one as stored under `.jpg`, never
    regenerated (`internal/channel/thumbnail.go:19-42`, `internal/dash/thumbnail.go`,
-   `internal/hls/image.go`, `internal/output/origin.go:1142` `serveSheet`; epic #477, ADR-0010).
+   `internal/hls/image.go`, `internal/output/origin.go:1143` `serveSheet`; epic #477, ADR-0010).
 
 ### S2. An input stops, and the channel does one of two things (degraded: ingest)
 
@@ -130,15 +131,15 @@ against 89 at the old, and the seven new ones are those three, the three that po
    track by the channel and per input by the arbiter, which is why it lives in a leaf both import.
    On a channel fed by several inputs the latch covers only the tracks the closed input declared,
    so one input's loss is not a whole-channel fill (`internal/loss/detector.go:245` `Observe`,
-   `internal/channel/sink.go:856` `lostTracks`; #349). A pulled input reports its own loss: a track
+   `internal/channel/sink.go:900` `lostTracks`; #349). A pulled input reports its own loss: a track
    its origin served nothing for 3·T, T the playlists' target duration, is idle, and when every
    track is the input is reported lost as `playlist.unreachable` and found again as
-   `playlist.recovered` (`internal/ingest/hlspull.go:94-101`, ADR-0015).
+   `playlist.recovered` (`internal/ingest/hlspull.go:95-102`, ADR-0015).
 3. **If the channel declared a standby input** (`role: "standby"`,
    `internal/config/schema/input.cue:33`), the arbiter switches the group's legs
    (`internal/ingest/redundancy.go`). The standby was already connected, demuxed and metered with
    its units discarded, so a failover is a decision and not a connection setup. It switches back
-   per `switchBack` — `manual` or `preferred` (`internal/config/schema/channel.cue:295`,
+   per `switchBack` — `manual` or `preferred` (`internal/config/schema/channel.cue:300`,
    `internal/ingest/redundancy.go:19-21`).
 4. **Otherwise** the channel switches that track to generated slate on the same grid under the same
    init segment; the channel state becomes `FILLER` or `DEGRADED` (`internal/channel/fill.go`,
@@ -153,7 +154,7 @@ against 89 at the old, and the seven new ones are those three, the three that po
    (`internal/loss/doc.go`). The channel returns to `LIVE`, still on the continuous grid, and
    re-anchors only when the anchor no longer places the returning media: an outage the encoder's
    timestamps run through keeps the anchor (`internal/timing/anchor.go`,
-   `internal/config/schema/channel.cue:402`; `CONTEXT.md` **Timing anchor**). A transport-stream
+   `internal/config/schema/channel.cue:408`; `CONTEXT.md` **Timing anchor**). A transport-stream
    session that rebinds after a loss flags each track's first unit, which the timing stage judges
    on the anchor, so a source that comes back late with its timestamps intact re-anchors rather
    than being placed behind its arrival (`internal/ingest/seam.go`, `internal/timing/stage.go`;
@@ -166,52 +167,74 @@ If `filler.maxDuration` is set and elapses, the channel is declared dead (A3,
 
 ### S3. The node is asked to stop, then comes back (operational)
 
-1. The process receives SIGTERM (`cmd/fluxpackr/serve.go:701` `supervise`). Signals are caught at
-   the top of `serve` and acted on once the loop runs (#772).
+1. The process receives SIGTERM (`cmd/fluxpackr/serve.go:779` `supervise`). Signals are caught at
+   the top of `serve` and acted on once the loop runs (#772). The operator console's Restart,
+   `POST /api/node/restart` on the control listener, starts the same drain from the same loop
+   (`internal/monitor/handler.go:428`, `internal/monitor/restart.go`,
+   `cmd/fluxpackr/serve.go:824-832`; MON-3).
 2. Readiness fails immediately so a load balancer stops routing.
-3. The drain runs in **three** phases in a fixed order, and the order is a guarantee rather than an
-   accident (`internal/output/listeners.go:565-623`): delivery drains and the contribution doors
-   stop accepting in the same phase; then the channels finish the position they are writing; then
-   the control listener drains last, so that all of the above can be watched on `/readyz`,
-   `/metrics` and `/api/streams`. The whole thing is bounded by one `drainTimeout`, 30s by default
-   (`internal/config/schema/defaults.cue:54`). That deadline starts at the signal and also cuts a
+3. The drain runs in **four** phases in a fixed order, and the order is a guarantee rather than an
+   accident (`internal/output/listeners.go:588-647`): as readiness fails, the contribution doors
+   refuse every new session as `draining` and keep the live ones; delivery drains; the channels
+   finish the position they are writing, on the feeds the doors kept; the doors close; and the
+   control listener drains last, so that all of the above can be watched on `/readyz`,
+   `/metrics` and `/api/streams` (`cmd/fluxpackr/serve.go:1168-1203`; NFR-13, SM3, #1724). The
+   whole thing is bounded by one `drainTimeout`, 30s by default
+   (`internal/config/schema/defaults.cue:54`), which three of the four phases spend: delivery,
+   the channels and control; closing the doors takes no context and spends none
+   (`cmd/fluxpackr/serve.go:1101-1112`; #2200). That deadline starts at the signal and also cuts a
    reconcile still in flight, and the channels stop under the control plane's transaction lock, so
    no transaction or reload applies during the drain; a SIGHUP then is refused with a line
-   (`cmd/fluxpackr/serve.go:1022-1051`; `internal/monitor/transaction.go:482` `draining`, `:500`
+   (`cmd/fluxpackr/serve.go:1111-1143`; `internal/monitor/transaction.go:482` `draining`, `:500`
    `Quiesce`; #573, #577, #772).
-4. A door is closed rather than drained. A contribution session has no end of its own — a
-   CMAF-Ingest POST is one request for the life of the channel — so a door that waited for its
-   sessions would spend the node's whole deadline; a door therefore never returns
-   `ErrDrainDeadline` (`internal/output/listeners.go:608-615`).
-5. The process exits. On restart it recomputes the grid position from the wall clock and continues
+4. A door is closed rather than drained, and only after the channel phase, because a door closed
+   earlier would cut the feed each channel's last position is made from. A contribution session has
+   no end of its own — a CMAF-Ingest POST is one request for the life of the channel — so a door
+   that waited for its sessions would spend the node's whole deadline; a channel's stop ends its
+   sessions instead, the close spends none of the deadline, and a door therefore never returns
+   `ErrDrainDeadline` (`internal/output/listeners.go:627-639`).
+5. The process exits: 0 after a signal, and 75 (`EX_TEMPFAIL`) after a Restart, for whatever
+   supervises it to start the binary on disk again; with nothing supervising it, the node stays
+   stopped (`cmd/fluxpackr/main.go:28-32` `exitRestart`, `cmd/fluxpackr/serve.go:90-104`
+   `exitFor`; MON-3). On restart it recomputes the grid position from the wall clock and continues
    the numbering (`docs/user-guide.md` §8).
 6. With `node.segdir` configured, the disk tier is reclaimed at startup and the DVR window resumes;
-   without it, the window refills from the live edge (`cmd/fluxpackr/serve.go:1614` `reclaimSegDir`,
-   `internal/store/reclaim.go`).
+   without it, the window refills from the live edge (`cmd/fluxpackr/serve.go:1713` `reclaimSegDir`,
+   `internal/store/reclaim.go`). An `hls-pull` channel still awaiting its first read keeps its
+   committed media, resumption record and programme journal through that sweep
+   (`cmd/fluxpackr/serve.go:1719-1728`, `internal/store/reclaim.go:245-253`
+   `ReclaimPreviousRunsKeeping`; #2201). The journal, `.programmes.jsonl` in the channel's
+   directory, holds the Programme rows the channel appended, and a reopened channel replays the
+   ones its timeline lacks (`internal/store/programmes.go:38`, `:51` `RecordProgramme`, `:82`
+   `Programmes`; DEMUX-12).
 
 Failure branch: if in-flight responses outlive `drainTimeout`, the drain returns `ErrDrainDeadline`
-and is logged as such (`internal/output/listeners.go:22`).
+and is logged as such, naming the phase that spent the deadline (`internal/output/listeners.go:22`,
+`cmd/fluxpackr/serve.go:1211-1224`).
 
 ### S4. An operator changes the configuration (control)
 
-1. Operator reads `GET /api/config` and takes its `ETag` (`internal/monitor/handler.go:357`,
-   `:545`).
-2. Operator sends `PUT /api/config` with `If-Match` (`internal/monitor/handler.go:394`). A single
-   channel or template can be replaced instead (`internal/monitor/handler.go:395`, `:397`).
+1. Operator reads `GET /api/config` and takes its `ETag` (`internal/monitor/handler.go:382`,
+   `:583`).
+2. Operator sends `PUT /api/config` with `If-Match` (`internal/monitor/handler.go:419`). A single
+   channel or template can be replaced instead (`internal/monitor/handler.go:420`, `:422`).
 3. The document is validated whole; on failure nothing is written and the errors are returned
    (`internal/monitor/transaction.go`, `internal/config/load.go`).
 4. On success the writable source file is replaced atomically and the running channels are
    reconciled: restart, update, or leave alone, per channel (`internal/config/document.go`,
    `internal/hub/reconcile.go`). Every channel the generation removes or rebuilds is drained at
    once, before any channel is built, inside the one drain deadline
-   (`internal/hub/reconcile.go:557-571` `stopChannels`; #493). A channel whose edit touches only
+   (`internal/hub/reconcile.go:562-576` `stopChannels`; #493). A channel whose edit touches only
    `window`, `hlsWindow`, `presentationDelay`, `periodPolicy` or `schedule` is updated in place rather than restarted, a
    `periodPolicy` edit taking effect from the next Interval and a `schedule` edit at the channel's
-   next poll (`internal/config/channel.go:711` `LiveFields`; #1018, #1063, #1423). The reconcile does not inherit
+   next poll (`internal/config/channel.go:746` `LiveFields`; #1018, #1063, #1423). On a channel with
+   an `hls-pull` input a `window` edit is the exception: the first read depends on it, so the
+   channel is stopped and stays off air until its read applies and a reapply starts it
+   (`internal/config/channel.go:735-745`; #1638). The reconcile does not inherit
    the request's cancellation, so a client that goes away does not cut the drains short
    (`internal/monitor/transaction.go:852`; #491).
 5. The same converge runs when the operator edits the file and sends SIGHUP
-   (`cmd/fluxpackr/serve.go:775` `reapply`). The reload runs under the control plane's transaction
+   (`cmd/fluxpackr/serve.go:863` `reapply`). The reload runs under the control plane's transaction
    lock, so a reload and a transaction never swap generations beside each other
    (`internal/monitor/transaction.go:410` `Reload`; #451).
 6. A listener is configured when it binds, and the logger and the spill tier when the node starts,
@@ -220,7 +243,7 @@ and is logged as such (`internal/output/listeners.go:22`).
    `takes_effect_on_restart`, and a reload and a transaction alike log them in one WARN line
    (`internal/config/restart.go:27`, `:86` `RestartRequired`; `internal/monitor/transaction.go:214`,
    `:593`; #494, #532). `logging.level` and the preview decoder's cadence and budget are re-read
-   for every generation (`cmd/fluxpackr/serve.go:2820` `resolveGeneration`; #532, #534).
+   for every generation (`cmd/fluxpackr/serve.go:2933` `resolveGeneration`; #532, #534).
 7. A changed `segmentDuration` restarts the channel, and its new pipeline opens a new Configuration
    on a new grid. The retired Configuration is bounded and swept on its own grid
    (`internal/timing/projection.go:251` `BoundOn`, `internal/store/partition.go:458`; #498, #533).
@@ -239,16 +262,19 @@ Those are reason strings on a `Rejection` matched with
 `errors.As`; the `errors.Is` sentinels the previous pass could have described were removed by #242.
 Whichever way the document arrives, the loader also refuses an input behind a door the document does
 not declare, two eRTMP inputs on one routing pair, and a `segmentDuration` no audio track can hold,
-naming the nearest one that loads (`internal/config/load.go:2412`, `:2545`, `:1838`; #776, #733,
+naming the nearest one that loads (`internal/config/load.go:2574`, `:2707`, `:1942`; #776, #733,
 #744).
 
 The operator console, `GET /` on the control listener, is a person's client for steps 1 and 2 and
-adds no mutation of its own. It is plain ES modules embedded in the binary, rendered in the
+adds no configuration change of its own. It is plain ES modules embedded in the binary, rendered in the
 browser from the control listener's JSON routes, and it saves through the same `PUT` and `DELETE`
-routes with `If-Match` (`internal/monitor/ui/ui.go:26`, `internal/monitor/handler.go:335-340`,
-`internal/monitor/doc.go`; MON-3, #1512). Its trends are the one place the node looks outward on
+routes with `If-Match` (`internal/monitor/ui/ui.go:30`, `internal/monitor/handler.go:360-365`,
+`internal/monitor/doc.go`; MON-3, #1512). Its one other mutation is Restart, the Control API's
+`POST /api/node/restart`: a request without `Content-Type: application/json` is a 415, a node
+started with no way to restart answers 501, and otherwise the answer is 202 and the node drains as
+in S3 (`internal/monitor/restart.go:19-30`). Its trends are the one place the node looks outward on
 a viewer's behalf: a series route asks the Prometheus server `prometheus.url` names for a fixed
-query, and answers 200 with the reason when it cannot be had (`internal/monitor/series.go:219`,
+query, and answers 200 with the reason when it cannot be had (`internal/monitor/series.go:222`,
 MON-16).
 
 ### S5. A channel's pipeline keeps failing (failure: pipeline)
@@ -258,10 +284,13 @@ MON-16).
    (`internal/hub/restart.go:33`, `:63-77`).
 3. If more than `maxIn` restarts land inside `window`, the channel enters lifecycle `failed` and
    stops retrying until an operator reapplies (`internal/hub/restart.go:45`, `:117-119`; alerts
-   A13/A14, `deploy/alerts.yaml:341`, `:352`).
+   A13/A14, `deploy/alerts.yaml:342`, `:353`).
 4. A permanent defect (a GOP that does not divide the segment duration, judged again whenever the
    stage locks a different cadence, so an encoder restarted mid-run is refused as at startup:
-   `internal/channel/sink.go:1021` `checkGOP`, #1168) fails at once with the stage's own sentence;
+   `internal/channel/sink.go:1065` `checkGOP`, #1168) fails at once with the stage's own sentence,
+   is counted once per track as `fluxpackr_units_unanchorable_total{reason="gop-off-grid"}`, which
+   A26 leaves out, and is paged by A14 on the failed lifecycle (`internal/monitor/collectors.go:89`,
+   `deploy/alerts.yaml:239`, `:353`; TIME-9, #1640);
    a stale write term fails at once as a demotion. The sentinel is
    `hub.ErrPermanentDefect` (`internal/hub/supervise.go:44`); `internal/channel/defect.go:36-39`
    wraps it in an unexported type whose `Unwrap` returns it. **The previous pass put this sentinel
@@ -275,29 +304,38 @@ reports 503 on `/readyz`; the operator reads the reason in `/api/streams`
 
 1. The channel's `schedule` names its Programmes: an XMLTV file the node re-reads when its
    modification time changes, polled every 30s, or, with none declared, a generated hourly
-   schedule (`internal/config/schema/channel.cue:303`, `internal/schedule/schedule.go`,
+   schedule (`internal/config/schema/channel.cue:309`, `internal/schedule/schedule.go`,
    DEMUX-12). It is the only source: the multiplex's EIT is never one.
 2. The channel's writer records the Programme on air in the channel's timeline when it opens and
    after each segment it completes, once per `ProgrammeID`, through its fenced appender
-   (`internal/output/writer.go:783` `RecordProgramme`; `internal/output/doc.go`, #1293).
+   (`internal/output/writer.go:815` `RecordProgramme`; `internal/output/doc.go`, #1293). With
+   `node.segdir` it also keeps each row in the channel's programme journal on the volume, and a
+   channel reopened after a restart appends the journalled rows its timeline lacks, so a
+   recording's Programme outlives a node restart (`internal/output/writer.go:152-163`,
+   `internal/channel/generation.go:2379` `journalledProgrammes`, `:2414` `journalProgramme`;
+   DEMUX-12, ADR-0007's 2026-11-18 addendum).
 3. A viewer reads `GET /channels/{channel}/programmes` on the public listener: the Programmes whose
    span ends after the window's floor, then the schedule's next, each `recorded`, `airing` or
-   `next` and playable or not (`internal/output/programmes.go:150` `serveProgrammes`, OUT-12).
+   `next` and playable or not (`internal/output/programmes.go:179` `serveProgrammes`, OUT-12).
+   Each carries the schedule's sub-title, description, category and icon where it gives them,
+   kept on the timeline row so a recording keeps what it aired as
+   (`internal/output/programmes.go:43-46`, `internal/schedule/xmltv.go:71-75`,
+   `pkg/api/timeline.go:734-742`).
 4. It then fetches `/channels/{channel}/programmes/{from}/…`, the channel's route tree again with
    its documents rendered over that Programme's `[From, To)` and rebased to zero, from the same
    timeline and the same stored bytes (`internal/output/origin.go:392`,
-   `internal/output/programmes.go:81` `programmeWindow`).
+   `internal/output/programmes.go:92` `programmeWindow`).
 5. Segments are the stored ones, except a Programme's last position, which is cut at the
    Programme's end: the one place the delivery edge serves a body derived from stored bytes and
-   not those bytes (`internal/output/programmes.go:218` `programmeEnd`,
-   `internal/output/origin.go:1213` `stream`; ADR-0016, #1532, #1577).
+   not those bytes (`internal/output/programmes.go:259` `programmeEnd`,
+   `internal/output/origin.go:1264` `stream`; ADR-0016, #1532, #1577).
 6. The operator console reads the same list and joins it, on `From`, with what the timeline holds
    over each span: filler seconds, missing and concealed segments, re-anchors
    (`internal/monitor/catchup.go:61` `catchUpRoute`, `GET /api/channels/{id}/catchup`).
 
 Expected behaviour: a Programme is playable from its start only while its `From` is no earlier than
 the window's floor, so the window's depth is the depth of catch-up. An unset `window` is `4h` on a
-node running with `node.segdir` and `60s` without (`internal/config/schema/channel.cue:138-148`; #1523).
+node running with `node.segdir` and `60s` without (`internal/config/schema/channel.cue:142-152`; #1523).
 
 ## Business view
 
@@ -381,21 +419,21 @@ flowchart LR
 
 | Area | Owns | Key entities | May call |
 |---|---|---|---|
-| Ingest | receiving each declared input over any of five pushed transports (udp, rtp, srt, ertmp, cmaf-ingest) and pulling a sixth, `hls-pull`, from an HLS origin (ING-15, `internal/ingest/hlspull.go`); the jitter and reorder window, the per-door limiter, input redundancy and the hot/standby switch; the origin-edge clock a PDT-anchor channel judges its positions on (`Frontier`, `internal/ingest/frontier.go:51`) | contribution feed, input, door, redundant group, pull ingest | Demux, Loss, Timing (`internal/ingest/doc.go`) |
+| Ingest | receiving each declared input over any of five pushed transports (udp, rtp, srt, ertmp, cmaf-ingest) and pulling a sixth, `hls-pull`, from an HLS origin (ING-15, `internal/ingest/hlspull.go`); the jitter and reorder window, the per-door limiter, input redundancy and the hot/standby switch; the origin-edge clock a PDT-anchor channel judges its positions on (`Frontier`, `internal/ingest/frontier.go:51`); the one-way latency from a sender's own clock stamp, an RTCP sender report on RTP or a `prft` on CMAF-Ingest (`internal/ingest/oneway.go`, MON-17, #1663) | contribution feed, input, door, redundant group, pull ingest | Demux, Loss, Timing (`internal/ingest/doc.go`) |
 | Loss | one question about one subject: is it down, and may its state change yet — the gap measurement, the transport latch, the sustained-recovery run | subject, leading edge, hysteresis window | none (`internal/loss/doc.go`) |
 | Demux | stream reconstruction, codec detection, parameter-set state, service info | access unit, program, parameter-set epoch | none (`internal/demux/doc.go`) |
-| Timing | grid arithmetic, frame rates, A/V alignment, anchor and re-anchor rule — a timestamp wrap continued per track rather than ending the Interval, a small step re-anchored when the encoder signals it (`internal/timing/stage.go:2783` `unwrap`; #1061, #1062) — the clock-skew report (reported, never corrected), the judgement of a keyframe's offset as jitter, a jump or a step (`internal/timing/classify.go`, TIME-8, DEMUX-10), the input-shape report — each video frame's residual against the frame lattice, reported and never acted on (`internal/timing/residual.go`) — the shared manifest projection and the thumbnail cadence | wall-clock grid, timing anchor, timing lock | none (`internal/timing/doc.go`) |
-| Generation | one Configuration's lifetime, content condition, track presence, filler policy, format adoption, defects, and the thumbnail stage: which positions are tiles, the sheet, its write | Configuration, Interval, filler span, Thumbnail track | Timing, Packaging, Loss, Slate, Ingest, Archive for sheets (`internal/channel/doc.go`) |
+| Timing | grid arithmetic, frame rates, A/V alignment, anchor and re-anchor rule — a timestamp wrap continued per track rather than ending the Interval, a small step re-anchored when the encoder signals it (`internal/timing/stage.go:1775` `unwrap`; #1061, #1062) — the clock-skew report (reported, never corrected), the judgement of a keyframe's offset as jitter, a jump or a step (`internal/timing/classify.go`, TIME-8, DEMUX-10), the input-shape report — each video frame's residual against the frame lattice, reported and never acted on (`internal/timing/residual.go`), ticketed past 2 ms as A29 (`deploy/alerts.yaml:501`, #1641) — the reference video, the track marked `reference: true` or else the first video track declared, read from the declaration (`internal/config/channel.go:359-362`, #1664), an invariant check of the stage's state after every unit, off unless `node.timingInvariants` turns it on (`internal/timing/invariants.go`, #1678), the shared manifest projection and the thumbnail cadence | wall-clock grid, timing anchor, timing lock | none (`internal/timing/doc.go`) |
+| Generation | one Configuration's lifetime, content condition, track presence, filler policy, format adoption, defects, and the thumbnail stage: which positions are tiles, the sheet, its write | Configuration, Interval, filler span, Thumbnail track | Timing, Packaging, Loss, Slate, Ingest, Archive for sheets and the programme journal (`internal/channel/doc.go`) |
 | Slate | the media that stands in for an absent input, as a pure function | slate, silence | none (`internal/slate/doc.go`) |
 | Packaging | init and chunked media segments, per-sample tables, codec descriptors, colour and HDR boxes, one producer-reference time per segment derived from the grid alone (#1064), the output's two identities checked as each position completes (`internal/packager/identity.go`) | Conditioned CMAF, segment, chunk | Timing (`internal/packager/doc.go`) |
-| Archive | grid-derived keys, idempotent writes, tier chain, coarse eviction, fenced sessions, the refusal to durably keep generated content, a committed pack that ends in an `mfra` any MP4 reader can seek by and that can be read by path with no node running (`internal/store/mfra.go`, `packread.go`) | Archive, partition, term | none (`internal/store/doc.go`) |
+| Archive | grid-derived keys, idempotent writes, tier chain, coarse eviction, fenced sessions, the refusal to durably keep generated content, a committed pack that ends in an `mfra` any MP4 reader can seek by and that can be read by path with no node running (`internal/store/mfra.go`, `packread.go`), and each channel's programme journal on the volume, which a restart replays (`internal/store/programmes.go`, DEMUX-12) | Archive, partition, term | none (`internal/store/doc.go`) |
 | Timeline | append-only event log, packaged-through watermark and, on a PDT-anchor channel, the resolved-through checkpoint beside it, watch for followers, an Interval row's stamp floored at its Configuration's (#1093), the Programme rows the writer records (`programme.entry`) | event, packaged-through watermark | none (`internal/timeline/doc.go`) |
 | Rendering | DASH MPD and HLS playlist views over a timeline at a stated instant, the I-frame and image playlists and the image AdaptationSet for trick play; a DASH Period per Configuration, or per Interval under the policy the Interval recorded (#1063), the DASH `@suggestedPresentationDelay` from the channel's `presentationDelay` or else 2·d plus, on a PDT-anchor channel, the playlists' target duration, and on that channel what the timeline says is closed rather than what a clock predicts (`pkg/api/manifest.go`) | period (a rendering only), playlist | Timing, and the sheet geometry from the preview decoder's package (`internal/dash/doc.go`, `internal/hls/doc.go`) |
 | Delivery edge | the public and control listeners **and the contribution doors**, drain, protocol shape of a segment, filler regeneration on read, a channel's programmes list and a Programme's documents over its own `[From, To)` with its last position cut at the end (OUT-12, ADR-0016) | public listener, control listener, contribution door, programme | Rendering, Archive, Timeline (`internal/output/doc.go`) |
 | Schedule | which Programme is on now and next, from an XMLTV file re-read when its modification time changes or the generated hourly default; the poll loop and its follower; the `ProgrammeID` derivation | Programme, schedule, ProgrammeID | Configuration plane, Timing (`internal/schedule/doc.go`) |
 | Supervision | admission and its cost model, the hold-out of a pull channel awaiting its first read, restart policy, reconcile to a new generation | ChannelConfig, lifecycle, generation | Generation (`internal/hub/doc.go`) |
 | Configuration plane | schema, precedence chain, validation, effective rendering, secret-reference resolution, the one writable document, the declared-versus-evaluated read of a member (`internal/config/expressions.go`) | document, generation, ChannelConfig, secret reference | none (`internal/config/doc.go`, `internal/config/secret.go`) |
-| Node self-report | health, readiness, metrics, preview picture, read and mutating control surface, the operator console (plain ES modules embedded in the binary, a client of the control routes), the events, schedule, catch-up and trend routes, and the delivery origin mounted on the control listener for the console's player (MON-3, MON-16) | readiness policy, SLI | Supervision, Configuration plane, Schedule; outward, only the Prometheus server `prometheus.url` names (`internal/monitor/doc.go`) |
+| Node self-report | health, readiness, metrics, preview picture, read and mutating control surface, the operator console (plain ES modules embedded in the binary, a client of the control routes), the events, schedule, catch-up and trend routes, and the delivery origin mounted on the control listener for the console's player, and the console's Restart, which hands the node to the signal loop's drain (`internal/monitor/restart.go`; MON-3, MON-16) | readiness policy, SLI | Supervision, Configuration plane, Schedule; outward, only the Prometheus server `prometheus.url` names (`internal/monitor/doc.go`) |
 
 Two axes are kept apart by name: a channel's **lifecycle** (admitted, rejected, running, restarting,
 stopping, stopped, failed) belongs to Supervision, its **health** (LIVE, DEGRADED, FILLER) belongs
@@ -417,8 +455,8 @@ Go module `github.com/Eyevinn/fluxpackr` (`go.mod`), one command, one frozen con
 internal packages one per business area.
 
 > Rendered view: [**package dependencies, with `pkg/api` at the bottom**](diagrams/package-dependencies.html)
-> — thirteen of the twenty packages, laid out so every arrow points down, with the two edges that
-> look backwards argued beside it. Source:
+> — fourteen of the twenty-two packages, laid out so every arrow points down, with the two edges
+> that look backwards argued beside it. Source:
 > [`diagrams/package-dependencies.architecture.json`](diagrams/package-dependencies.architecture.json).
 
 ```mermaid
@@ -443,11 +481,13 @@ flowchart TB
   timing["internal/timing"]
   paramsets["internal/paramsets"]
   iframe["internal/iframe"]
+  pathelem["internal/pathelem"]
   api["pkg/api (frozen, stdlib only)"]
   cmd --> channel & hub & ingest & output & monitor & store & timeline & config & preview & schedule
   cmd -.blank import.-> dash & hls
   channel --> config & demux & hub & ingest & loss & monitor & output & packager & preview & schedule & slate
-  config --> ingest
+  config --> ingest & pathelem
+  store --> pathelem
   ingest --> demux & loss
   monitor --> hub & config & preview & ingest & packager & schedule
   output --> monitor & packager & config & store
@@ -470,16 +510,17 @@ flowchart TB
 | `internal/loss` | Loss verdict | api | `internal/loss/detector.go` |
 | `internal/demux` | Demux | api, and its own `es`, `pes`, `psi` subpackages | `internal/demux/session.go`, `serviceinfo.go`, `es/`, `pes/`, `psi/` |
 | `internal/paramsets` | codec facts derived from parameter sets | api | `internal/paramsets/paramsets.go` |
-| `internal/timing` | Timing, plus the shared manifest projection | api | `internal/timing/anchor.go`, `grid.go`, `stage.go`, `projection.go`, `classify.go`, `residual.go` |
+| `internal/pathelem` | the one fold from a channel id or track name to a path element, asked by the store and by the loader's refusal of two ids that fold together | none | `internal/pathelem/pathelem.go` |
+| `internal/timing` | Timing, plus the shared manifest projection | api | `internal/timing/anchor.go`, `grid.go`, `stage.go`, `reanchor.go`, `projection.go`, `classify.go`, `residual.go`, `invariants.go` |
 | `internal/packager` | Packaging | paramsets, timing, api | `internal/packager/` |
 | `internal/slate` | Slate (AVC, HEVC video; AAC, AC-3, E-AC-3 silence) | paramsets, timing, api | `internal/slate/` |
-| `internal/store` | Archive (RAM ring, disk spill, partition janitor, reclaim, the filler refusal) | api | `internal/store/memory.go`, `spill.go`, `mfra.go`, `packread.go`, `partition.go`, `reclaim.go`, `filler.go`, `resumption.go` |
+| `internal/store` | Archive (RAM ring, disk spill, partition janitor, reclaim, the filler refusal) | pathelem, api | `internal/store/memory.go`, `spill.go`, `mfra.go`, `packread.go`, `partition.go`, `reclaim.go`, `filler.go`, `resumption.go`, `programmes.go` |
 | `internal/timeline` | Timeline (in-process sink) | api | `internal/timeline/inproc.go` |
 | `internal/schedule` | a channel's planned schedule: XMLTV or the hourly default, now/next (epic #1291); the XMLTV poll loop and its follower | config, timing, api | `internal/schedule/schedule.go`, `xmltv.go` |
 | `internal/dash`, `internal/hls`, `internal/iframe` | Rendering | iframe, paramsets, preview (the tile and sheet size, `internal/dash/thumbnail.go:88-89`, `internal/hls/image.go:66`), timing, api | `internal/dash/`, `internal/hls/`, `internal/iframe/iframe.go` |
 | `internal/output` | Delivery edge: the public and control pair, the contribution doors, TLS, drain, origin routes | config, iframe, monitor, packager, paramsets, store, timing, api | `internal/output/listeners.go`, `origin.go`, `programmes.go`, `filler.go`, `acme.go`, `writer.go` |
-| `internal/monitor` | Node self-report and control surface | config, hub, iframe, ingest, packager, preview, schedule, timing, api, its own `ui` | `internal/monitor/handler.go`, `auth.go`, `transaction.go`, `streams.go`, `collectors.go`, `nodeclock.go`, `console.go`, `events.go`, `catchup.go`, `schedule.go`, `series.go`, `origin.go`, `ui/app/` |
-| `internal/config` | Configuration plane (CUE schema, loader, document writer, secret resolution) | iframe, ingest, timing, api | `internal/config/schema/*.cue`, `load.go`, `document.go`, `secret.go` |
+| `internal/monitor` | Node self-report and control surface | config, hub, iframe, ingest, packager, preview, schedule, timing, api, its own `ui` | `internal/monitor/handler.go`, `auth.go`, `transaction.go`, `streams.go`, `collectors.go`, `nodeclock.go`, `console.go`, `events.go`, `catchup.go`, `schedule.go`, `series.go`, `origin.go`, `restart.go`, `ui/app/` |
+| `internal/config` | Configuration plane (CUE schema, loader, document writer, secret resolution) | iframe, ingest, pathelem, timing, api | `internal/config/schema/*.cue`, `load.go`, `document.go`, `secret.go` |
 | `internal/preview` | preview picture decoder, and the picture half of the Thumbnail track: a tile decoded behind the same permit, scaled, three composed into a sheet | paramsets, timing, api | `internal/preview/decoder.go`, `scale.go`, `sheet.go` |
 | `internal/testgolden`, `testroutes`, `testsupport`, `live` | test harnesses only | none | `internal/testgolden/`, `internal/live/` |
 
@@ -529,24 +570,24 @@ One OS process. Every unit below is a goroutine or goroutine group inside it; ev
 
 | Runtime unit | Runs | Invoked by | Concurrency | Talks to | Sync/async | Timeout | On failure |
 |---|---|---|---|---|---|---|---|
-| signal loop | `supervise` in `cmd/fluxpackr/serve.go:701` | SIGHUP, SIGTERM, SIGINT | main goroutine; a reload holds the control plane's transaction lock, so it never runs beside a control transaction (`serve.go:771-777`, #451) | config loader, hub reconcile, listeners drain | sync | drain 30s (`defaults.cue:54`) | SIGHUP with an invalid document leaves the running generation untouched (`serve.go:766`); a changed `listeners`, `logging` or `node` field that only a restart applies is left out, the rest is applied, and one WARN names it as taking effect on restart (`internal/config/restart.go:89`, `internal/monitor/transaction.go:593`, #494, #532) |
+| signal loop | `supervise` in `cmd/fluxpackr/serve.go:779` | SIGHUP, SIGTERM, SIGINT, and a Restart from the control server (`serve.go:824-832`) | main goroutine; a reload holds the control plane's transaction lock, so it never runs beside a control transaction (`serve.go:859-865`, #451) | config loader, hub reconcile, listeners drain | sync | drain 30s (`defaults.cue:54`) | SIGHUP with an invalid document leaves the running generation untouched (`serve.go:854`); a changed `listeners`, `logging` or `node` field that only a restart applies is left out, the rest is applied, and one WARN names it as taking effect on restart (`internal/config/restart.go:89`, `internal/monitor/transaction.go:593`, #494, #532) |
 | public delivery server | `internal/output/listeners.go`, routes in `origin.go:384` | HTTP from players and CDN on `:8081` (`defaults.cue:15-16`) | one goroutine per connection | store, timeline, renderers, slate regeneration | sync request/response, chunked body while a segment grows | readHeader 10s, read 30s, write 0s (unbounded, streaming), idle 120s (`defaults.cue:18-23`) | drained first on shutdown; 404 for unknown channel; 503 counted by A20 |
-| control server | `internal/output/listeners.go`, routes in `internal/monitor/handler.go:357-398` | HTTP from operators and Prometheus on `:8080` (`defaults.cue:44-45`) | one goroutine per connection | config store, hub, health, preview, timeline, schedules; the delivery origin's own handler under `/origin/*` for the console's player; Prometheus, for the series routes | sync | readHeader 10s, read 30s, write 30s, idle 120s (`defaults.cue:49-52`) | serves the operator console at `/` and its embedded files (`internal/monitor/handler.go:335-341`); bearer required off loopback, else startup refusal (`internal/monitor/auth.go`); `/healthz` and `/readyz`'s status answer without it, `/readyz`'s reason only with it (`internal/monitor/handler.go:306-313`, #798); drained last, outliving delivery and the channels |
-| SRT contribution door | `internal/ingest/srt.go:1118`, bound before the pair (`cmd/fluxpackr/serve.go:331-338`) | an SRT caller connecting, routed by `streamid`, which on a listener input must be the input's own `<channel>/<input>` (`input.cue:148-160`, #505) | one goroutine per connection | the per-input demux session | async | peer-idle 5s (`listeners.cue:434`), 30s without a payload (`:425`), TSBPD latency 120ms (`:417`) | closed, never drained; a door that dies is logged and left dead, delivery is untouched (`cmd/fluxpackr/serve.go:351-355`); a second caller for a route already held is refused and the incumbent keeps it (`internal/ingest/srt.go:138-145`, #347) |
-| eRTMP contribution door | accept loop from `internal/ingest/ertmp.go:805`; the socket is bound by `internal/output` | a publisher dialling, routed by `app` + stream key | one goroutine per connection | the per-input unit producer | async | idle 5s — a publish deadline, not an HTTP keep-alive (`listeners.cue:498`) | `republish` decides whether a second publisher is refused or replaces the incumbent (`input.cue:229`) |
-| CMAF-Ingest contribution door | HTTP handler from `internal/ingest/cmafingest.go`, mounted by `internal/output` | an encoder POSTing to a path prefix | one goroutine per request, and one request per track for the life of the channel | the per-input unit producer | async | read 0s, so a chunked POST is never cut on a timer (`listeners.cue:533`, #286), and a positive one beside `sourceIdleTimeout` is refused (`internal/config/load.go:1320`, #1152); idle 120s (`listeners.cue:574`), `sourceIdleTimeout` 8s between complete fragments of a track, the input reported gone once every track is past it and one idle track under a live one left to `lossTimeout` (`:565`, #1271) | the one transport delivering a whole segment at a time, which the liveness rules are told explicitly rather than left to infer (`internal/ingest/delivery.go`) |
+| control server | `internal/output/listeners.go`, routes in `internal/monitor/handler.go:382-428` | HTTP from operators and Prometheus on `:8080` (`defaults.cue:44-45`) | one goroutine per connection | config store, hub, health, preview, timeline, schedules; the delivery origin's own handler under `/origin/*` for the console's player; Prometheus, for the series routes | sync | readHeader 10s, read 30s, write 30s, idle 120s (`defaults.cue:49-52`) | serves the operator console at `/` and its embedded files (`internal/monitor/handler.go:360-366`); bearer required off loopback, else startup refusal (`internal/monitor/auth.go`); `/healthz` and `/readyz`'s status answer without it, `/readyz`'s reason only with it (`internal/monitor/handler.go:331-338`, #798); drained last, outliving delivery and the channels |
+| SRT contribution door | `internal/ingest/srt.go:1185`, bound before the pair (`cmd/fluxpackr/serve.go:350-357`) | an SRT caller connecting, routed by `streamid`, which on a listener input must be the input's own `<channel>/<input>` (`input.cue:148-160`, #505) | one goroutine per connection | the per-input demux session | async | peer-idle 5s (`listeners.cue:434`), 30s without a payload (`:425`), TSBPD latency 120ms (`:417`) | refuses a new caller as `draining` from the drain's start and is closed after the channel phase, never drained (`internal/ingest/srt.go:147-153`); a door that dies is logged and left dead, delivery is untouched (`cmd/fluxpackr/serve.go:370-374`); a second caller for a route already held is refused and the incumbent keeps it (`internal/ingest/srt.go:139-145`, #347) |
+| eRTMP contribution door | accept loop from `internal/ingest/ertmp.go:811`; the socket is bound by `internal/output` | a publisher dialling, routed by `app` + stream key | one goroutine per connection | the per-input unit producer | async | idle 5s — a publish deadline, not an HTTP keep-alive (`listeners.cue:498`) | `republish` decides whether a second publisher is refused or replaces the incumbent (`input.cue:229`); a new publish during a drain is refused as `draining` (`internal/ingest/ertmp.go:973`) |
+| CMAF-Ingest contribution door | HTTP handler from `internal/ingest/cmafingest.go`, mounted by `internal/output` | an encoder POSTing to a path prefix | one goroutine per request, and one request per track for the life of the channel | the per-input unit producer | async | read 0s, so a chunked POST is never cut on a timer (`listeners.cue:533`, #286), and a positive one beside `sourceIdleTimeout` is refused (`internal/config/load.go:1321`, #1152); idle 120s (`listeners.cue:574`), `sourceIdleTimeout` 8s between complete fragments of a track, the input reported gone once every track is past it and one idle track under a live one left to `lossTimeout` (`:565`, #1271) | the one transport delivering a whole segment at a time, which the liveness rules are told explicitly rather than left to infer (`internal/ingest/delivery.go`); a source not already publishing is refused as `draining` during a drain (`internal/ingest/cmafingest.go:3507`) |
 | door limiter, one per door | `internal/ingest/limits.go` | every accepted connection | shared, per door | the door's accept path | sync | — | bounds connections, attempts per minute and bytes per second per source, where every request of one CMAF-Ingest source shares one budget (`internal/ingest/limits.go:31-37`, #492); all three default to 0, meaning no bound (`listeners.cue:325-361`) |
-| channel supervisor, one per channel | `internal/hub/supervise.go` | `hub.Start` after listeners bind; reconcile | one goroutine per channel | builds source and sink | async | backoff base 1s, factor 2, cap 60s; stable after 5m (`defaults.cue:87-94`) | more than 5 restarts in 10m is terminal `failed` (`internal/hub/restart.go:117`); permanent defect or stale term fails at once |
+| channel supervisor, one per channel | `internal/hub/supervise.go` | `hub.Start` after listeners bind; reconcile | one goroutine per channel | builds source and sink | async | backoff base 1s, factor 2, cap 60s; stable after 5m (`defaults.cue:91-98`) | more than 5 restarts in 10m is terminal `failed` (`internal/hub/restart.go:117`); permanent defect or stale term fails at once |
 | ingest branch, one per input | `internal/ingest/composite.go`, `seam.go` | socket bound or connection accepted at channel start | one goroutine per input, merged into one trunk | a demux session (datagram shape) or the merge directly (unit shape) | async over `chan MediaUnit` | heartbeat 5s (`channel.cue:38`) | above the merge a bounded window may drop with gap accounting; below it dropping is forbidden (`internal/ingest/doc.go`) |
-| hls-pull ingest branch, one per `hls-pull` input, with a follower per bound track | `internal/ingest/hlspull.go:968` `dialHLSPull`, `:1114` `follower`; the first read, `:855` `ReadFirst`, is the composition root's (`cmd/fluxpackr/firstread.go`) | the channel's admission, once its first read is applied | one goroutine per bound track beside the session's | the origin's master and media playlists and segments, then CMAF-Ingest's decode path, and `ingest.Frontier` | async | a playlist request has T whole; a segment still in time has its position's deadline; a request with no headers after T/2 is sent again beside the first (`hlspull.go:47-59`) | a segment completing after its deadline is decoded and counted on `fluxpackr_dropped_units_total{edge="hls-pull"}` and never offered; one the origin never served costs its position, which the filler covers; a track idle for 3·T is counted, and every track idle reports the input lost (`hlspull.go:94-101`, #1285, #1286) |
-| redundancy arbiter, one per group | `internal/ingest/redundancy.go` | a standby declared on the channel | one per redundant group, inside the merge | one `loss.Detector` per leg | async | the channel's own `lossTimeout` and `hysteresis` — deliberately not a second set | switches the carrying leg; `switchBack` decides whether a recovered active takes it back (`channel.cue:295`) |
-| sink (anchor, packager, writer) | `internal/channel/sink.go` | the channel's pipeline | one goroutine per channel | store, timeline, preview cells, health reporter | async | segment 2s, chunk 500ms, hysteresis 5s, maxDuration 0s = off (`channel.cue:82`, `:117`, `:402`, `:414`) | loss switches the track to slate; a defect ends the run with `hub.ErrPermanentDefect` |
-| store janitor and spill | `internal/store/partition.go`, `spill.go` | partition roll | per store | disk when `segdir` is set | async | retention = `window` 60s, or 4h when unset on a node with a disk tier (`channel.cue:138-148`, #1523), never less than three target durations of whole segments plus two, (⌈3T/d⌉ + 2)·d (`channel.cue:125-132`, #523, #607, #662); with thumbnails on, never less than ⌈3T/S⌉·S plus two segments on the sheet span S = 3k·d, which is then the default too (`:134-139`, `internal/timing/window.go:55`, #1162) | a spill tier refusing packs is A11; eviction is by whole partition, never per segment; a quota is required alongside `segdir` (`node.cue:72`) |
-| timeline watcher | `logTimeline` in `cmd/fluxpackr/serve.go:608` | channel start | one goroutine | logger | async | none | logs a marshal error and continues |
-| preview decoder | `internal/preview/decoder.go:166` | control request for `/preview.jpg`, and a thumbnail stage's tile, which takes its channel's permit (`cmd/fluxpackr/serve.go:259-261`, #481) | one decode permit per channel, shared by its `/preview.jpg` and its tiles (#1604) | preview cells | sync on request | cadence 10s, deadline 2s, maxPixels 8912896 (`defaults.cue:116-120`), applied again on every reload (`decoder.go:256`, #534) | a decoder panic is A22 |
-| thumbnail stage, one per Configuration on a channel with `thumbnails: true` | `internal/channel/thumbnail.go:203` `start`, `:287` `run` | the Configuration opening, with an AVC or HEVC video track | one goroutine, fed by the sink through a queue one sheet's positions deep that it never waits on (`thumbnail.go:152`, `:217` `tap`) | the preview decoder, the store through the Configuration's writer | async | the decoder's deadline | a tile track whose picture the decode budget refuses opens no image track (`thumbnail.go:114`, #1158); a full queue or a failed decode leaves a blank tile, counted on `fluxpackr_thumbnail_failures_total` by reason; no media segment waits for it; a tile's decoder panic is A22 and one ERROR line (`deploy/alerts.yaml:536`, `thumbnail.go:347`; #481, #996, #1139); priced at admission as one unit (`internal/hub/cost.go:185`, #485) |
+| hls-pull ingest branch, one per `hls-pull` input, with a follower per bound track | `internal/ingest/hlspull.go:987` `dialHLSPull`, `:1145` `follower`; the first read, `:874` `ReadFirst`, is the composition root's (`cmd/fluxpackr/firstread.go`) | the channel's admission, once its first read is applied | one goroutine per bound track beside the session's | the origin's master and media playlists and segments, then CMAF-Ingest's decode path, and `ingest.Frontier` | async | a playlist request has T whole; a segment still in time has its position's deadline; a request with no headers after T/2 is sent again beside the first (`hlspull.go:48-60`) | a segment completing after its deadline is decoded and counted on `fluxpackr_dropped_units_total{edge="hls-pull"}` and never offered; one the origin never served costs its position, which the filler covers; a track idle for 3·T is counted, and every track idle reports the input lost (`hlspull.go:95-102`, #1285, #1286) |
+| redundancy arbiter, one per group | `internal/ingest/redundancy.go` | a standby declared on the channel | one per redundant group, inside the merge | one `loss.Detector` per leg | async | the channel's own `lossTimeout` and `hysteresis` — deliberately not a second set | switches the carrying leg; `switchBack` decides whether a recovered active takes it back (`channel.cue:300`) |
+| sink (anchor, packager, writer) | `internal/channel/sink.go` | the channel's pipeline | one goroutine per channel | store, timeline, preview cells, health reporter | async | segment 2s, chunk 500ms, hysteresis 5s, maxDuration 0s = off (`channel.cue:82`, `:121`, `:408`, `:420`) | loss switches the track to slate; a defect ends the run with `hub.ErrPermanentDefect` |
+| store janitor and spill | `internal/store/partition.go`, `spill.go` | partition roll | per store | disk when `segdir` is set | async | retention = `window` 60s, or 4h when unset on a node with a disk tier (`channel.cue:142-152`, #1523), never less than three target durations of whole segments plus two, (⌈3T/d⌉ + 2)·d (`channel.cue:129-136`, #523, #607, #662); with thumbnails on, never less than ⌈3T/S⌉·S plus two segments on the sheet span S = 3k·d, which is then the default too (`:138-143`, `internal/timing/window.go:55`, #1162) | a spill tier refusing packs is A11; eviction is by whole partition, never per segment; a quota is required alongside `segdir` (`node.cue:72`) |
+| timeline watcher | `logTimeline` in `cmd/fluxpackr/serve.go:656` | channel start | one goroutine | logger | async | none | logs a marshal error and continues |
+| preview decoder | `internal/preview/decoder.go:159-166` | control request for `/preview.jpg`, and a thumbnail stage's tile, which takes its channel's permit (`cmd/fluxpackr/serve.go:276-278`, #481) | one decode permit per channel, shared by its `/preview.jpg` and its tiles (#1604) | preview cells | sync on request | cadence 10s, deadline 2s, maxPixels 8912896 (`defaults.cue:120-124`), applied again on every reload (`decoder.go:256`, #534) | a decoder panic is A22 |
+| thumbnail stage, one per Configuration on a channel with `thumbnails: true` | `internal/channel/thumbnail.go:206` `start`, `:290` `run` | the Configuration opening, with an AVC or HEVC video track | one goroutine, fed by the sink through a queue one sheet's positions deep that it never waits on (`thumbnail.go:153`, `:220` `tap`) | the preview decoder, the store through the Configuration's writer | async | the decoder's deadline | a tile track whose picture the decode budget refuses opens no image track (`thumbnail.go:114`, #1158); a full queue or a failed decode leaves a blank tile, counted on `fluxpackr_thumbnail_failures_total` by reason; no media segment waits for it; a tile's decoder panic is A22 and one ERROR line (`deploy/alerts.yaml:562`, `thumbnail.go:350`; #481, #996, #1139); priced at admission as one unit (`internal/hub/cost.go:185`, #485) |
 | schedule poll loop, one per running channel with an XMLTV `schedule`, and its follower, one per running channel | `internal/schedule/schedule.go` `Schedule.Run`, started by its follower, `Followed.Run` in the same file, which the sink stage starts in `internal/channel/stages.go` | the channel's pipeline starting; stops with it | one goroutine; the follower is one more on every running channel, the hourly default's included, since that is how an added `schedule` is seen | the XMLTV file | async | polls every 30s (`schedule.PollInterval`); the follower reads the channel's `schedule` from the live configuration at the same cadence | a failed read or parse keeps the last good read; the WARN lines it logs, and when, are the user guide's (section 5, "The programme schedule"); a `schedule` edit is live (`config.LiveFields`), so it rebuilds nothing: the follower stops the loop and starts one on the new source; a hung read stalls only the loop inside it, and the sink, `/api/streams` and `/metrics` read the last good read, which ages; a loop stopped while its read hangs returns once the read does, so until then each stop leaves one goroutine behind: an edit's new loop reads its own file under its own lock, and a restart's waits on the hung loop's lock, a growth the restart-storm limit bounds (#1294, #1402, #1423) |
-| console series routes | `internal/monitor/series.go:219` `seriesRoute`, `:237` `nodeSeriesRoute` | the console asking for a channel's or the node's trend | one goroutine per request | the Prometheus server `prometheus.url` names: a `query_range` of a PromQL template the page picks by name and never writes | sync | 5s for every query of one request (`series.go:159`) | an unreachable, slow or too young Prometheus is a 200 whose body says why, never a 5xx, so an open console cannot raise A21; `prometheus` is read per request off the current generation, so repointing it restarts nothing (`internal/monitor/doc.go`, `internal/config/restart.go`; MON-16, #1510) |
+| console series routes | `internal/monitor/series.go:222` `seriesRoute`, `:240` `nodeSeriesRoute` | the console asking for a channel's or the node's trend | one goroutine per request | the Prometheus server `prometheus.url` names: a `query_range` of a PromQL template the page picks by name and never writes | sync | 5s for every query of one request (`series.go:162`) | an unreachable, slow or too young Prometheus is a 200 whose body says why, never a 5xx, so an open console cannot raise A21; `prometheus` is read per request off the current generation, so repointing it restarts nothing (`internal/monitor/doc.go`, `internal/config/restart.go`; MON-16, #1510) |
 | node clock sampler | `internal/monitor/nodeclock.go` | metric scrape | one per node | the wall and monotonic clocks | sync | absent until 60s of scrapes are in hand | publishes this host's own wall-versus-monotonic slew, so an operator can tell NTP here from a drifting encoder there; wired into no re-anchor decision on purpose |
 | ACME manager | `internal/output/acme.go:99` | a listener with `tls.mode: acme` | certmagic's own goroutines | ACME issuer, storage dir | async | `acmeObtainTimeout` at bind | bind fails if the first certificate cannot be obtained |
 
@@ -625,19 +666,24 @@ sequenceDiagram
   participant Door as contribution doors
   participant Pub as public server
   participant Ctl as control server
-  OS->>Sup: SIGTERM
+  alt a signal
+    OS->>Sup: SIGTERM
+  else the console's Restart
+    Ctl->>Sup: POST /api/node/restart
+  end
   Sup->>Rd: fail /readyz
-  Sup->>Pub: DrainDelivery (phase 1)
-  Pub->>Door: close, do not drain
-  Sup->>Hub: graceful stop, finish the in-flight position (phase 2)
-  Sup->>Ctl: DrainControl (phase 3, last)
-  Sup-->>OS: exit 0, or log ErrDrainDeadline
+  Sup->>Door: refuse new sessions as draining, keep the live ones
+  Sup->>Pub: DrainDelivery
+  Sup->>Hub: graceful stop, finish the in-flight position on the kept feeds
+  Sup->>Door: CloseIngest, close, do not drain
+  Sup->>Ctl: DrainControl (last)
+  Sup-->>OS: exit 0, or 75 after a Restart; an overrun logs ErrDrainDeadline and its phase
 ```
 
 ## Deployment view
 
 One static binary, `fluxpackr serve -config <file>.cue`, one process per node
-(`cmd/fluxpackr/main.go:30-42`; the command set is `serve` and `version`, nothing else). No
+(`cmd/fluxpackr/main.go:35-47`; the command set is `serve` and `version`, nothing else). No
 container image, unit file, or orchestration manifest for the serving node is in the repo. The one
 Dockerfile is the DASH-IF conformance validator the nightly lane runs
 (`hack/conformance/dashif.Dockerfile`), and the one unit file is a macOS LaunchAgent for the weekly
@@ -687,16 +733,16 @@ flowchart TB
 
 | Node | Hosts (runtime units) | Count | Environment | Exposed on | Backup / recovery |
 |---|---|---|---|---|---|
-| fluxpackr process | all runtime units above | 1 per node; role `all-in-one` default, `packager`, `view`, `worker` accepted (`node.cue:14`, `defaults.cue:64`) | none defined in repo | `:8081` public (host `""`), `:8080` control (host `127.0.0.1`) (`defaults.cue:15-16`, `:44-45`) | grid recomputed from wall clock on restart; the process is otherwise stateless |
-| contribution doors | the SRT, eRTMP and CMAF-Ingest accept paths | 0 to 3 per node, each optional (`listeners.cue:44-46`) | | an operator-declared host and port — **there is no default port**; `#Listener` constrains only the range (`listeners.cue:108`), and the loader refuses two listeners on one port and interface, the SRT door's UDP port excepted against TCP ones (`internal/config/load.go:1089`, #506). `examples/contribution-doors.cue:76-107` uses 5010, 5011 and 5012 | none; a door holds no state |
-| per-input UDP/RTP sockets | one ingest branch each | one per udp or rtp input | | the input's own `host` and `port` (`input.cue:62-107`); a multicast input binds wildcard and joins the group; the loader refuses either on the SRT door's UDP port and interface (`internal/config/load.go:1137-1149`, #524); with `allowSources` set, a datagram from any other address is dropped at the read and counted (`internal/ingest/udp.go:386` `sourceAllowlist`), and on Linux a multicast socket receives only the group it joined (`internal/ingest/multicastall_linux.go:11`; #826) | none |
+| fluxpackr process | all runtime units above | 1 per node; role `all-in-one` default, `packager`, `view`, `worker` accepted (`node.cue:14`, `defaults.cue:64`) | none defined in repo | `:8081` public (host `""`), `:8080` control (host `127.0.0.1`) (`defaults.cue:15-16`, `:44-45`) | grid recomputed from wall clock on restart; the process is otherwise stateless. After the console's Restart it exits 75 for whatever supervises it to start it again; no deployment supervisor is shipped, and only the laptop rig does (`cmd/fluxpackr/main.go:28-32`, `hack/viewer/rig.py:109-114`) |
+| contribution doors | the SRT, eRTMP and CMAF-Ingest accept paths | 0 to 3 per node, each optional (`listeners.cue:44-46`) | | an operator-declared host and port — **there is no default port**; `#Listener` constrains only the range (`listeners.cue:108`), and the loader refuses two listeners on one port and interface, the SRT door's UDP port excepted against TCP ones (`internal/config/load.go:1090`, #506). `examples/contribution-doors.cue:76-107` uses 5010, 5011 and 5012 | none; a door holds no state |
+| per-input UDP/RTP sockets | one ingest branch each | one per udp or rtp input | | the input's own `host` and `port` (`input.cue:62-107`); a multicast input binds wildcard and joins the group; the loader refuses either on the SRT door's UDP port and interface (`internal/config/load.go:1138-1150`, #524); with `allowSources` set, a datagram from any other address is dropped at the read and counted (`internal/ingest/udp.go:386` `sourceAllowlist`), and on Linux a multicast socket receives only the group it joined (`internal/ingest/multicastall_linux.go:11`; #826) | none |
 | in-memory ring | segment hot tier | 1 per process | | not exposed | lost on restart; refills at one segment per `d` |
-| `node.segdir` volume | disk spill tier, packs per partition | 0 or 1 per process (`node.cue:59`) | | not exposed | reclaimed at startup; survives SIGKILL (`internal/store/reclaim.go`). `segdirQuota` is required alongside it (`node.cue:72`) |
+| `node.segdir` volume | disk spill tier, packs per partition, each channel's programme journal (`internal/store/programmes.go:38`) | 0 or 1 per process (`node.cue:59`) | | not exposed | reclaimed at startup; survives SIGKILL (`internal/store/reclaim.go`). `segdirQuota` is required alongside it (`node.cue:72`) |
 | `tls.storage` directory | ACME certificates and account | 0 or 1 per listener (`internal/output/acme.go`) | | not exposed | renewed in-process by certmagic |
 | Prometheus | scrapes `/metrics`, evaluates `deploy/alerts.yaml`; and, when `prometheus.url` is set, answers the console's trend queries | external | | reaches `:8080`; the node reaches it at `prometheus.url`, an http or https URL with no credential in it (`internal/config/schema/config.cue`) | rules assume a 15s scrape, 1m evaluation and a 2s grid (`deploy/alerts.yaml:23-25`) |
-| HLS origin | the source of an `hls-pull` input: master and media playlists and CMAF segments | external, one per `hls-pull` input, and a channel takes at most one | | reached by the node, never reaching it: only the master's own host, at any port, and the hosts the input's `allowHosts` names, and a redirect hop is held to the same rule; the environment's proxy is never read (`internal/ingest/hlspull.go:108-112`, ADR-0015) | none; a restart reads the origin again |
+| HLS origin | the source of an `hls-pull` input: master and media playlists and CMAF segments | external, one per `hls-pull` input, and a channel takes at most one | | reached by the node, never reaching it: only the master's own host, at any port, and the hosts the input's `allowHosts` names, and a redirect hop is held to the same rule; the environment's proxy is never read (`internal/ingest/hlspull.go:109-113`, ADR-0015) | none; a restart reads the origin again |
 | CDN or load balancer | fronts the public listener, terminates TLS unless the listener does | external | | | readiness on `/readyz` drives routing during drain; the probe needs no token, the reason does (#798) |
-| Postgres | lease, timeline, config for multi-node HA | external | | | not connected in this build; configuration validates and warns `configured_inert` (`cmd/fluxpackr/serve.go:1398-1406`, `examples/ha-profile.cue`) |
+| Postgres | lease, timeline, config for multi-node HA | external | | | not connected in this build; configuration validates and warns `configured_inert` (`cmd/fluxpackr/serve.go:1497-1505`, `examples/ha-profile.cue`) |
 
 TLS is per listener, doors included: none, `static` (a certificate path plus a key reference), or
 `acme` (domains, email and storage required) (`internal/config/schema/listeners.cue:166-250`,
@@ -704,7 +750,7 @@ TLS is per listener, doors included: none, `static` (a certificate path plus a k
 its own encryption (`listeners.cue:372-374`). A door bound off loopback must be guarded: the loader
 refuses a CMAF-Ingest door with auth `none` there, and an SRT door with no passphrase unless every
 listener-mode input routed through it declares its own (`listeners.cue:381-387`,
-`:578-582`; #364, #509). Every door secret is at least 10 bytes (`cmd/fluxpackr/serve.go:2446`,
+`:578-582`; #364, #509). Every door secret is at least 10 bytes (`cmd/fluxpackr/serve.go:2554`,
 #774). Secrets are references to an environment variable or
 a file, never literals, and one function resolves them (`internal/config/secret.go:65`,
 `examples/ha-profile.cue`). CI runs on GitHub-hosted `ubuntu-latest`; the nightly oracle and DASH-IF
@@ -728,12 +774,12 @@ lanes need Docker (`.github/workflows/nightly.yml`).
 | S2.4 | Generation, Slate | `internal/channel/fill.go`, `internal/slate` | sink → slate generator → packager | fluxpackr process |
 | S2.5 | Delivery edge, Archive | `internal/output/filler.go`, `internal/store/filler.go` | public server → regenerate from the timeline | `:8081` |
 | S2.6 | Loss, Timing | `internal/loss`, `internal/ingest/seam.go`, `internal/timing/anchor.go`, `internal/timing/stage.go` | sustained run → `LIVE`, re-anchored only if the anchor no longer places it; a rebound session's first unit → judged on the anchor | fluxpackr process |
-| S3.1-2 | Node self-report | `internal/monitor` | signal loop → readiness | fluxpackr process; the CDN sees `/readyz` fail |
-| S3.3-4 | Delivery edge, Supervision, Node self-report | `internal/output/listeners.go`, `internal/hub`, `internal/monitor/transaction.go` | DrainDelivery → channels stop under the transaction lock → DrainControl | fluxpackr process; doors close in phase 1 |
-| S3.5-6 | Archive | `internal/store/reclaim.go` | startup → reclaim `segdir` | `segdir` volume |
+| S3.1-2 | Node self-report | `internal/monitor`, `internal/monitor/restart.go` | signal or Restart → signal loop → readiness | fluxpackr process; the CDN sees `/readyz` fail |
+| S3.3-4 | Ingest, Delivery edge, Supervision, Node self-report | `internal/ingest` (`RefusedDraining`), `internal/output/listeners.go`, `internal/hub`, `internal/monitor/transaction.go` | doors refuse new sessions → DrainDelivery → channels stop under the transaction lock → CloseIngest → DrainControl | fluxpackr process; doors close after the channel phase |
+| S3.5-6 | Archive | `internal/store/reclaim.go`, `internal/store/programmes.go` | exit 0 or 75 → startup → reclaim `segdir`, replay the programme journal | `segdir` volume |
 | S4.1-2 | Node self-report | `internal/monitor/handler.go` | operator → control server | `:8080` |
 | S4.3-4 | Configuration plane, Supervision | `internal/config`, `internal/hub/reconcile.go` | transaction → document write → reconcile | fluxpackr process, config file on local disk |
-| S4.5 | Configuration plane | `cmd/fluxpackr/serve.go:775` `reapply`, `internal/monitor/transaction.go` | SIGHUP → signal loop → reload under the transaction lock | fluxpackr process |
+| S4.5 | Configuration plane | `cmd/fluxpackr/serve.go:863` `reapply`, `internal/monitor/transaction.go` | SIGHUP → signal loop → reload under the transaction lock | fluxpackr process |
 | S4.6 | Configuration plane | `internal/config/restart.go`, `internal/monitor/transaction.go` | transaction or reload → restart-only fields named → answer and one WARN line | fluxpackr process |
 | S4.7 | Supervision, Timing, Rendering, Archive | `internal/hub/reconcile.go`, `internal/timing/projection.go`, `internal/hls`, `internal/dash`, `internal/store/partition.go` | reconcile → channel restart → new Configuration on the timeline → the retired one bounded on its own grid | fluxpackr process, in-memory ring |
 | S4 (console) | Node self-report | `internal/monitor/ui/ui.go`, `internal/monitor/series.go` | browser → control server → the same transaction as S4.2; a trend: control server → Prometheus | `:8080`, and the Prometheus at `prometheus.url` |
@@ -747,12 +793,12 @@ lanes need Docker (`.github/workflows/nightly.yml`).
 
 - **No deployment descriptor.** No Dockerfile, systemd unit, Kubernetes manifest, or Terraform for
   the serving node is in the repo, and `deploy/` holds two files: `alerts.yaml` and the promtool
-  cases `make alerts-test` evaluates it against, `alerts_test.yaml` (`Makefile:551-552`, #394).
+  cases `make alerts-test` evaluates it against, `alerts_test.yaml` (`Makefile:584-585`, #394).
   Environments (dev, staging, prod) are not defined anywhere. Likely lives in a separate deployment
   repository or is not yet written.
 - **Node roles are declared, not exercised.** The schema accepts `packager`, `view` and `worker`
   (`node.cue:14`), and ADR-0013 defines what each runs, but this build runs every role as
-  `all-in-one`; the HA profile logs `configured_inert` (`cmd/fluxpackr/serve.go:1398-1406`) and
+  `all-in-one`; the HA profile logs `configured_inert` (`cmd/fluxpackr/serve.go:1497-1505`) and
   `go.mod` carries no Postgres driver. ADR-0003's leader election, fencing across nodes, and
   follower backfill are design, not code, except for the term-fenced write and append sessions
   already in `internal/store` and `internal/timeline`.
@@ -765,7 +811,7 @@ lanes need Docker (`.github/workflows/nightly.yml`).
   `internal/packager/doc.go:4-10`, `internal/store/mfra.go:11-25`; #1041). The chunked segments S1.7
   streams are the low-latency half that is built.
 - **Anchor sources: three of six.** `arrival-time`, `cmaf-ingest-tfdt` and `hls-program-date-time`,
-  the last open only to a pulled input, are implemented (`internal/config/channel.go:559`,
+  the last open only to a pulled input, are implemented (`internal/config/channel.go:579`,
   ADR-0015). `temi`, `smpte-timecode` and `coordinated-external` are
   declarable, validated and refused by name — a channel that asked for one and silently got
   arrival-time anchoring would be a channel whose determinism claim is false.
@@ -786,7 +832,7 @@ lanes need Docker (`.github/workflows/nightly.yml`).
 
 - **ACME is accepted by the schema and refused by the loader.** The premise did not hold: the
   loader already accepted `mode: "acme"` at `75247a6` (`checkTLS`, now
-  `internal/config/load.go:1399`, which requires domains, email and storage under it), and
+  `internal/config/load.go:1400`, which requires domains, email and storage under it), and
   `internal/live/tls_acme_live_test.go` was in the tree. What the gap read was a stale schema
   comment, and #292 dropped it (`96b2d0e`); `listeners.cue:188-191` now says the loader requires
   the three fields and `internal/output` obtains the certificate at bind.
@@ -794,7 +840,7 @@ lanes need Docker (`.github/workflows/nightly.yml`).
   grep of `deploy/alerts.yaml` at `e2ba869` — but that is a decision the runbook argues, and argued
   at `75247a6` too: a door refuses as its ordinary work, a refusal that takes a channel off air
   arrives as A5 or A2, and the memory and CPU the bounds protect arrive as A23
-  (`docs/runbook.md:685`, § 7 "Watched but not alarmed").
+  (`docs/runbook.md:793`, § 7 "Watched but not alarmed").
 
 ## Handoffs
 
@@ -852,7 +898,7 @@ lanes need Docker (`.github/workflows/nightly.yml`).
   or door changed in the range.
 - Glossary, the `e9b4591..70b7706` pass: no term the views use is missing from `CONTEXT.md`; the
   **packaged-through watermark** the Timeline row now names is the one its **I-frame track** entry
-  uses (`CONTEXT.md:178`).
+  uses (`CONTEXT.md:249`).
 - For the owner of ADR-0004: `docs/adr/0004-channel-intervals.md:169` still says "produced-through
   watermark"; the code and `CONTEXT.md` call it the packaged-through watermark
   (`internal/timeline/doc.go:36`). This pass leaves the ADR alone.
@@ -873,3 +919,41 @@ lanes need Docker (`.github/workflows/nightly.yml`).
   (`internal/dash/doc.go:10-17`), so the item two passes back is closed. The item for ADR-0004
   stands: `docs/adr/0004-channel-intervals.md:169` still says "produced-through".
 
+- The `a43dc33..35a69c8` pass redrew no rendered view, and their titles still name `a43dc33`. The
+  package-dependencies view did not move: the import graph is the same 96 edges among the same 30
+  packages at both commits. The business-areas view did not move: no area or call changed, and the
+  rows that did (Timing, Ingest) gained clauses it does not draw. The deployment view did not move:
+  no port, node, volume, door or outbound call changed in the range, and the drain's order is not
+  drawn there.
+- Glossary, the `a43dc33..35a69c8` pass: `CONTEXT.md` now carries **Operator console**, so the
+  previous pass's item is closed, and its **Reference video** entry names `reference: true`
+  (#1664). No term the views use is missing from it; `draining` is a refusal reason in
+  `internal/ingest`'s vocabulary (`internal/ingest/srt.go:147-153`), not a domain term. The item
+  for ADR-0004 stands: `docs/adr/0004-channel-intervals.md:169` still says "produced-through".
+- For the owner of `cmd/fluxpackr`: at `35a69c84`, `supervision.drain`'s comment said the drain "has
+  three phases inside one deadline" (`cmd/fluxpackr/serve.go:1068` there), counting those that spend
+  it, while `internal/output/listeners.go:602-639` counts the ingest close as a phase too, and folds
+  the door refusal into "readiness fails". S3 follows the latter, and says which phases spend the
+  deadline.
+
+- The `35a69c8..acc31ff` pass redrew two rendered views from their edited `.architecture.json`, and
+  their titles now name `acc31ff`. The package-dependencies view gained `internal/pathelem` under
+  `internal/config` and the `config` → `pathelem` edge (#2192), and `pkg/api`'s type count; the
+  `store` → `pathelem` edge is not drawn, since every route from `store` to it crosses `hub` →
+  `ingest` or `config` → `ingest`, and the view already leaves out other real edges (`cmd` →
+  `config`, `channel` → `timing`); its card says `store` imports it, and the Mermaid above draws the
+  edge, though not every import either (most it leaves out go to `pkg/api` or `paramsets`). The
+  deployment view gained the console's Restart on the operator's edge, and its first card says what
+  starts the node again after the exit 75: no deployment supervisor is shipped, and only the laptop
+  rig (`hack/viewer/rig.py`) does. Each passed the same nine checks with no errors or warnings and
+  is contained at the four desktop sizes. The business-areas view did not move, and only its title
+  was re-rendered to name `acc31ff`: the programme journal is the Generation → Archive call already
+  drawn, and the Restart reaches the signal loop in the composition root, so Node self-report still
+  reads Supervision and never mutates it.
+- Glossary, the `35a69c8..acc31ff` pass: no term the views use is missing from `CONTEXT.md`.
+  Restart is the console's button and `POST /api/node/restart` its route, and the programme
+  journal is a file of `internal/store`; neither is domain language. The item for ADR-0004
+  stands: `docs/adr/0004-channel-intervals.md:169` still says "produced-through". The item for the
+  owner of `cmd/fluxpackr` above is closed: `supervision.drain`'s comment now says the drain "has
+  four phases inside one deadline" of which three spend it (`cmd/fluxpackr/serve.go:1111-1112`,
+  #2200), as `docs/runbook.md` §13 does.

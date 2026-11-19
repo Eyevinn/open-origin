@@ -41,6 +41,17 @@ WINDOW_HOURS = 2
 PROGRAMME_SECONDS = 300
 TITLES = ["Morning News", "Weather", "The Quiz", "Nature Hour", "Sport Today", "Late Film",
           "Music Live", "Kids Club"]
+# Each title's XMLTV <category> and <desc>, so the page has a programme's metadata to show.
+ABOUT = {
+    "Morning News": ("News", "The night's headlines and the day ahead, read over the test pattern."),
+    "Weather": ("Weather", "Five minutes of clear skies over the colour wheel."),
+    "The Quiz": ("Entertainment", "Contestants race the burnt-in clock, to the millisecond."),
+    "Nature Hour": ("Documentary", "The test pattern in its natural habitat, filmed at 25 frames a second."),
+    "Sport Today": ("Sport", "Results, highlights and a frame counter that never misses a beat."),
+    "Late Film": ("Film", "A five-minute feature in three renditions."),
+    "Music Live": ("Music", "A 440 Hz sine, live and in mono."),
+    "Kids Club": ("Children", "Counting frames together, twenty-five a second."),
+}
 # The console lane's Prometheus and scrape interval (user decisions on #1513).
 PROMETHEUS_IMAGE = "prom/prometheus@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2"
 PROMETHEUS_NAME = "fluxpackr-laptop-rig-prometheus"
@@ -66,14 +77,21 @@ SVT1_ALL_TRACKS = [
 SVT1_TRACKS = [t for t in SVT1_ALL_TRACKS if t[0] in ("v360", "v720", "a-swe")]
 
 
+def probe_addresses(platform=sys.platform):
+    """The addresses a port is tried on. macOS lets the wildcard bind beside a loopback listener and
+    the loopback beside a wildcard one, so both are tried there (hack/fieldtrial/rig.py's held()).
+    Linux refuses the loopback bind beside a wildcard listener, so loopback alone finds both, and a
+    listener on another address is no conflict for a rig that binds loopback: tailscale serve
+    fronting these ports on the tailnet held the wildcard probe (the trial box, 2026-11-04)."""
+    return ("127.0.0.1", "0.0.0.0") if platform == "darwin" else ("127.0.0.1",)
+
+
 def refuse_held_ports(ports=PORTS):
     """Raise SystemExit naming every port something else holds, TCP or (for the feed legs) UDP."""
     held = []
     for name, port in ports.items():
         kind = socket.SOCK_DGRAM if name in UDP else socket.SOCK_STREAM
-        # As hack/fieldtrial/rig.py's held(): macOS lets the wildcard bind beside a loopback
-        # listener and the loopback beside a wildcard one, so each address is tried.
-        for addr in ("127.0.0.1", "0.0.0.0"):
+        for addr in probe_addresses():
             with socket.socket(socket.AF_INET, kind) as s:
                 if kind == socket.SOCK_STREAM:  # as the servers bind: TIME_WAIT holds nothing
                     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -84,6 +102,16 @@ def refuse_held_ports(ports=PORTS):
                     break
     if held:
         raise SystemExit("ports held, nothing started: " + ", ".join(held))
+
+
+# The node's exit status after the console's Restart (cmd/fluxpackr's exitRestart): it drained, and
+# the rig starts ./fluxpackr again, the binary on disk, leaving the feed, the page and Prometheus up.
+NODE_RESTART = 75
+
+
+def restarts(name, returncode):
+    """Whether a process the rig started exited to be started again: the node, after a Restart."""
+    return name == "node" and returncode == NODE_RESTART
 
 
 def schedule(now, hours=26, length=PROGRAMME_SECONDS):
@@ -102,7 +130,8 @@ def xmltv(progs, channel):
     def t(epoch):
         return dt.datetime.fromtimestamp(epoch, dt.timezone.utc).strftime("%Y%m%d%H%M%S +0000")
     rows = [f'  <programme channel="{channel}" start="{t(p["start"])}" stop="{t(p["end"])}">'
-            f'<title>{p["title"]}</title></programme>' for p in progs]
+            f'<title>{p["title"]}</title><desc lang="en">{ABOUT[p["title"]][1]}</desc>'
+            f'<category lang="en">{ABOUT[p["title"]][0]}</category></programme>' for p in progs]
     return '<?xml version="1.0" encoding="UTF-8"?>\n<tv>\n' + "\n".join(rows) + "\n</tv>\n"
 
 
@@ -111,7 +140,7 @@ def quota_mib(bandwidths, hours=WINDOW_HOURS):
     return -(-sum(bandwidths) * hours * 3600 // (8 * 1024 * 1024))
 
 
-def cue(out, ports=PORTS, prometheus=False, svt1=True, svt1_all=False):
+def cue(out, ports=PORTS, prometheus=False, svt1=True, svt1_all=False, hours=WINDOW_HOURS):
     def tracks(ts):
         return ", ".join(f'{{name: "{n}", kind: "{k}", bandwidth: {b}'
                          + (', language: "en"' if k == "audio" else "") + "}" for n, k, b in ts)
@@ -124,7 +153,7 @@ def cue(out, ports=PORTS, prometheus=False, svt1=True, svt1_all=False):
 		}}
 		segmentDuration: "2s"
 		chunkDuration:   "500ms"
-		window:          "{WINDOW_HOURS}h"
+		window:          "{hours}h"
 		startPolicy:     "strict"
 		thumbnails:      true
 		schedule: xmltv: {{file: "{out}/test.xml", channel: "test.fluxpackr.test", refresh: "1h"}}
@@ -141,7 +170,7 @@ def cue(out, ports=PORTS, prometheus=False, svt1=True, svt1_all=False):
 		frameRate:    "50"
 		inputs: main: {{address: {{transport: "hls-pull", url: "{SVT1_MASTER}"}}, tracks: [{svt}]}}
 		chunkDuration: "800ms"
-		window:        "{WINDOW_HOURS}h"
+		window:        "{hours}h"
 		thumbnails:    true
 		schedule: xmltv: {{file: "{out}/svt1.xml", channel: "ch-svt1", refresh: "900s"}}
 	}}
@@ -153,7 +182,7 @@ listeners: {{
 	public: {{host: "127.0.0.1", port: {ports["public"]}}}
 }}
 logging: {{handler: "text", level: "info", utc: true}}
-node: {{role: "all-in-one", segdir: "{out}/segdir", segdirQuota: "{quota_mib(bandwidths)}MiB"}}
+node: {{role: "all-in-one", segdir: "{out}/segdir", segdirQuota: "{quota_mib(bandwidths, hours)}MiB"}}
 {prom}channels: {{
 {channels}}}
 """
@@ -236,6 +265,8 @@ def main():
                     help="run directory: the cue, the logs and the segdir (default under $TMPDIR)")
     ap.add_argument("--no-svt1", action="store_true", help="the test channel alone")
     ap.add_argument("--svt1-all", action="store_true", help="all of svt1-pull.cue's renditions for svt1")
+    ap.add_argument("--window", type=int, default=WINDOW_HOURS,
+                    help=f"hours each channel keeps, and the quota is sized for (default {WINDOW_HOURS})")
     args = ap.parse_args()
     out = os.path.abspath(args.out)
     if "'" in out:
@@ -252,12 +283,12 @@ def main():
     write(title, airing(progs, time.time()))
     prometheus = docker_ok()
     write(os.path.join(out, "rig.cue"), cue(out, prometheus=prometheus, svt1=not args.no_svt1,
-                                            svt1_all=args.svt1_all))
+                                            svt1_all=args.svt1_all, hours=args.window))
 
     procs = []
 
-    def spawn(name, argv):
-        with open(os.path.join(out, f"{name}.log"), "w") as log:
+    def spawn(name, argv, mode="w"):
+        with open(os.path.join(out, f"{name}.log"), mode) as log:
             # Its own session, so Ctrl-C reaches the rig alone and the teardown below sets the order.
             procs.append((name, subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, cwd=out,
                                                  start_new_session=True)))
@@ -284,7 +315,8 @@ def main():
                 time.sleep(0.5)
             else:
                 print(f"no SVT1 schedule yet; see {out}/svt-eit.log")
-        spawn("node", [node, "serve", "-config", os.path.join(out, "rig.cue")])
+        serve = [node, "serve", "-config", os.path.join(out, "rig.cue")]
+        spawn("node", serve)
         api = f"http://127.0.0.1:{PORTS['control']}/api/streams"
         for _ in range(60):
             try:
@@ -310,9 +342,16 @@ def main():
             write(title, airing(progs, time.time()))
             # svt-eit.py exits when its first fetch fails (offline); SVT1 then has no guide, and
             # the test channel runs on.
-            for name, p in procs:
-                if p.poll() is not None and name != "svt-eit":
+            for i, (name, p) in enumerate(procs):
+                if p.poll() is None or name == "svt-eit":
+                    continue
+                if not restarts(name, p.returncode):
                     raise SystemExit(f"{name} exited ({p.returncode}); see {out}/{name}.log")
+                # The console's Restart: the same ./fluxpackr path, so a make build since is what starts.
+                procs.pop(i)
+                spawn("node", serve, mode="a")
+                print("node restarted from the console: ./fluxpackr as it is on disk now", flush=True)
+                break
     except KeyboardInterrupt:
         pass
     finally:

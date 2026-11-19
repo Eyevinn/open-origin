@@ -82,10 +82,11 @@ const SameMapLag = "same-map lag"
 //     no stamp's rounding crosses one.
 //   - reorder: half of every family's shapes sent in decode order with two
 //     B-frames (Reorder, #1625), the ladder's double-rate leg, the steps and
-//     the inherited vector's stalls with them. A step mid-GOP sends a
-//     reordered GOP's B-frames back a position, which the stage refuses, but
-//     for a double-rate leg's step back (#2019), and FuzzInherited draws
-//     the reorder again on its own steps, which open a segment. Restart is Named's alone, and no named restart is reordered.
+//     the inherited vector's stalls with them. A step mid-GOP sends a reordered
+//     GOP's B-frames back a position, which the stage refuses, but for a
+//     double-rate leg's step back (#2019), and FuzzInherited draws the reorder
+//     again on its own steps, which open a segment. Restart is Named's alone,
+//     and no named restart is reordered.
 func Fuzz(r *rand.Rand, family string) Feed {
 	rate := Rates[r.Intn(len(Rates))]
 	nominal := int((rate.Num + rate.Den/2) / rate.Den)

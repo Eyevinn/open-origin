@@ -27,9 +27,9 @@ import (
 //
 // **It is datarhei/gosrt and not Eyevinn/gosrt.** The fork named in
 // REQUIREMENTS.md's dependency table is v0.4.1 and stale; the upstream this
-// pins is v0.13.0 and is where the protocol work happens. The correction is a
-// dated finding for the epic's docs sweep and not this file's to make, so
-// nothing outside go.mod and this test says so yet.
+// pins is v0.13.0 and is where the protocol work happens. ING-4's departure
+// paragraph in REQUIREMENTS.md records the choice, and docs/internal/reuse-risks.md
+// R-4 says why the fork's name cannot be imported.
 //
 // The compile-time half is the signatures. The measured half is the answers,
 // because a bump that keeps a signature and changes what it returns is the
@@ -161,6 +161,51 @@ func TestTheSRTFloorIsWhatTheTaskPlannedAgainst(t *testing.T) {
 	if srt.REJECT|srt.PUBLISH|srt.SUBSCRIBE != 0b111 {
 		t.Errorf("ConnType vocabulary = {%d, %d, %d}, want the three the plan was written against",
 			srt.REJECT, srt.PUBLISH, srt.SUBSCRIBE)
+	}
+}
+
+// TestGosrtValidateForcesTheLiveFieldsTheDoorNeverSets pins what ING-4's
+// departure paragraph leans on: TSBPD, TLPKTDROP and live congestion control
+// are not settings, because gosrt's Config.Validate, which Listen and Dial both
+// run on their own copy of the config, forces them on, and NAKReport with them.
+//
+// The door's listener config (NewSRTDoor) and the caller's (dialSRTCaller) both
+// start from DefaultConfig, which already carries all four on, so a gosrt whose
+// Validate stopped forcing them would change nothing either config holds today
+// and would fail no test that dials or listens. So the test starts from that
+// same DefaultConfig with the four turned off and asks Validate to turn them
+// back on. It does not pin that Listen and Dial call Validate: a gosrt that
+// stopped calling it would pass here, and the door would still get the four
+// from DefaultConfig.
+func TestGosrtValidateForcesTheLiveFieldsTheDoorNeverSets(t *testing.T) {
+	t.Parallel()
+
+	config := srt.DefaultConfig()
+	config.TSBPDMode = false
+	config.TooLatePacketDrop = false
+	config.NAKReport = false
+	config.Congestion = "file"
+
+	if err := config.Validate(); err != nil {
+		t.Fatalf("Validate on DefaultConfig with the forced fields off = %v, want nil: "+
+			"the library is meant to force them on, not refuse the config", err)
+	}
+
+	if !config.TSBPDMode {
+		t.Error("Validate left TSBPDMode off: SRT's reordering is gosrt's TSBPD (ING-6), " +
+			"which ING-4 says every Listen and Dial forces")
+	}
+	if !config.TooLatePacketDrop {
+		t.Error("Validate left TooLatePacketDrop off: a too-late packet must be a counted gap, never a stall, " +
+			"and ING-4 says every Listen and Dial forces TLPKTDROP")
+	}
+	if !config.NAKReport {
+		t.Error("Validate left NAKReport off: v0.13.0 forces it with the live profile, " +
+			"so a version that does not is one whose live profile moved")
+	}
+	if config.Congestion != "live" {
+		t.Errorf("Validate left Congestion = %q, want \"live\": ING-4 says every Listen and Dial forces "+
+			"live congestion control", config.Congestion)
 	}
 }
 

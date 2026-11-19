@@ -386,6 +386,15 @@ func TestTheRouteWalksOwnRequestsTouchNothing(t *testing.T) {
 		if route.Method == http.MethodGet || read || route.Pattern == "/api/config/validate" {
 			continue
 		}
+		// The console's Restart is not a transaction and takes no If-Match. The
+		// walk's request, with no JSON body, is refused and asks for nothing
+		// (restart_test.go).
+		if route.Pattern == "/api/node/restart" {
+			if got := node.send(t, route.Method, route.Target(), nil).Code; got < http.StatusBadRequest {
+				t.Errorf("%s with no JSON body = %d, want a refusal", route, got)
+			}
+			continue
+		}
 		walked++
 		response := node.send(t, route.Method, route.Target(), nil)
 		if response.Code != http.StatusPreconditionRequired {

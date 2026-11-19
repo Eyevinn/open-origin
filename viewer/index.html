@@ -3,10 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>fluxpackr viewer</title>
+<title>fluxplayr</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2214%22 fill=%22%230f172a%22/%3E%3Ccircle cx=%2213%22 cy=%2216%22 r=%227%22 fill=%22%235dc9e2%22 stroke=%22%230f172a%22 stroke-width=%222.5%22/%3E%3Ccircle cx=%2245%22 cy=%2216%22 r=%227%22 fill=%22%235dc9e2%22 stroke=%22%230f172a%22 stroke-width=%222.5%22/%3E%3Cpath d=%22M 8 34 C 8 10, 50 10, 50 34 L 52 56 C 52 60, 44 62, 29 62 C 14 62, 6 60, 6 56 Z%22fill=%22%237fd5ea%22 stroke=%22%230f172a%22 stroke-width=%222.5%22/%3E%3Ccircle cx=%2220%22 cy=%2228%22 r=%229.5%22 fill=%22%23ffffff%22 stroke=%22%230f172a%22 stroke-width=%222.5%22/%3E%3Ccircle cx=%2238%22 cy=%2228%22 r=%229.5%22 fill=%22%23ffffff%22 stroke=%22%230f172a%22 stroke-width=%222.5%22/%3E%3Ccircle cx=%2222%22 cy=%2228%22 r=%224%22 fill=%22%230f172a%22/%3E%3Ccircle cx=%2240%22 cy=%2228%22 r=%224%22 fill=%22%230f172a%22/%3E%3Ccircle cx=%2223.5%22 cy=%2226.5%22 r=%221.5%22 fill=%22%23ffffff%22/%3E%3Ccircle cx=%2241.5%22 cy=%2226.5%22 r=%221.5%22 fill=%22%23ffffff%22/%3E%3Crect x=%2225%22 y=%2240%22 width=%224.5%22 height=%227%22 rx=%221%22 fill=%22%23ffffff%22 stroke=%22%230f172a%22 stroke-width=%221.5%22/%3E%3Crect x=%2229.5%22 y=%2240%22 width=%224.5%22 height=%227%22 rx=%221%22 fill=%22%23ffffff%22 stroke=%22%230f172a%22 stroke-width=%221.5%22/%3E%3Cellipse cx=%2229%22 cy=%2238%22 rx=%228.5%22 ry=%224.5%22 fill=%22%23e2d1b5%22 stroke=%22%230f172a%22 stroke-width=%222%22/%3E%3Cellipse cx=%2229%22 cy=%2236%22 rx=%224%22 ry=%222.2%22 fill=%22%230f172a%22/%3E%3Ccircle cx=%2247%22 cy=%2247%22 r=%2215%22 fill=%22%230ea5e9%22 stroke=%22%230f172a%22 stroke-width=%223.5%22/%3E%3Cpath d=%22M42 39.5v15l12.5-7.5z%22 fill=%22%23fbbf24%22 stroke=%22%230f172a%22 stroke-width=%221.5%22 stroke-linejoin=%22round%22/%3E%3C/svg%3E">
 <style>
-  :root { --bg: #0f1012; --panel: #1a1b1f; --line: #2a2c31; --text: #e8e8ea; --muted: #8b8d94;
-          --live: #e5484d; --startover: #f5a524; --recorded: #4c8dff; --name: 160px; }
+  /* fluxpackr's logo colours: slate, sky and amber. */
+  :root { color-scheme: dark; --bg: #0b1120; --panel: #131c2e; --line: #23304a; --text: #e2e8f0; --muted: #8a9ab3; --accent: #38bdf8;
+          --live: #e5484d; --startover: #f5a524; --recorded: #38bdf8; --name: 160px; }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   body { font: 14px/1.4 system-ui, sans-serif; margin: 0; background: var(--bg); color: var(--text); }
@@ -14,8 +16,13 @@
                    border-radius: 6px; padding: 4px 10px; cursor: pointer; }
   button:hover, select:hover { border-color: var(--muted); }
   select { font-size: 12px; color: var(--muted); }
-  header { display: flex; gap: 12px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); }
-  .brand { font-weight: 600; flex: 1; }
+  header { display: flex; gap: 12px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line);
+           background: linear-gradient(180deg, #0f172a, var(--bg)); }
+  .brand { flex: 1; display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; }
+  .mark { width: 40px; height: 40px; flex: none; }
+  .wordmark { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+  .wordmark b { color: var(--accent); }
+  .by { font-size: 11px; color: var(--muted); align-self: flex-end; margin-bottom: 3px; }
   #status { color: var(--live); min-height: 1.2em; padding: 4px 16px 0; }
   h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0; padding: 12px 16px 4px; }
 
@@ -28,21 +35,51 @@
   .name { position: sticky; left: 0; z-index: 2; width: var(--name); flex: none; padding: 8px 12px;
           background: var(--bg); border-right: 1px solid var(--line); }
   .name small { display: block; color: var(--startover); font-size: 11px; }
-  .lane { position: relative; height: 56px; flex: none; }
+  .lane { position: relative; height: 72px; flex: none; }
   .ticks .lane { height: 24px; }
   .ticks .name { padding: 0; }
   .tick { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--line); padding: 3px 4px;
           font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .block { position: absolute; top: 6px; bottom: 6px; padding: 4px 6px; border: 1px solid var(--line);
-           border-radius: 4px; background: var(--panel); overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-           text-align: left; font-size: 12px; }
-  .block small { display: block; color: var(--muted); font-size: 11px; }
+  .block { position: absolute; top: 6px; bottom: 6px; padding: 4px 8px 4px 4px; border: 1px solid var(--line);
+           border-radius: 6px; background: var(--panel); overflow: hidden; white-space: nowrap; display: flex; gap: 8px;
+           align-items: center; text-align: left; font-size: 12px; }
+  .block .text { min-width: 0; padding-left: 2px; }
+  .block .text > * { display: block; overflow: hidden; text-overflow: ellipsis; }
+  .block small { color: var(--muted); font-size: 11px; }
+  .block .poster { height: 100%; flex: none; border-radius: 4px; }
+  /* A programme's poster: its schedule image or a frame of its own, 16:9. */
+  .poster { aspect-ratio: 16 / 9; background: #000 center / cover no-repeat; }
+  .poster.none { background: linear-gradient(135deg, #1e293b, #0f172a); display: grid; place-items: center;
+                 color: var(--muted); font-weight: 700; font-size: 18px; }
   .block.airing { border-color: var(--live); box-shadow: inset 3px 0 var(--live); }
   .block.recorded:hover, .block.airing:hover { border-color: var(--text); }
   .block.gone { cursor: default; color: var(--muted);
                 background: repeating-linear-gradient(45deg, var(--panel) 0 6px, var(--bg) 6px 12px); }
   .block.next { cursor: default; color: var(--muted); background: transparent; border-style: dashed; }
   .nowline { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--live); z-index: 1; pointer-events: none; }
+
+  /* Under the guide: each channel's recordings as cards, newest first. */
+  #shelves { padding: 0 16px 24px; }
+  #shelves > h2 { font-size: 18px; color: var(--text); padding: 8px 0 0; }
+  .shelf h3 { font-size: 15px; margin: 20px 0 10px; display: flex; gap: 8px; align-items: baseline; }
+  .shelf h3 small { color: var(--muted); font-weight: 400; font-size: 12px; }
+  .shelf .empty { color: var(--muted); font-size: 12px; margin: 0; }
+  .cards { display: grid; grid-auto-flow: column; grid-auto-columns: 248px; gap: 14px; overflow-x: auto; padding: 2px 2px 10px; }
+  .card { text-align: left; padding: 0; border-radius: 10px; background: var(--panel); overflow: hidden; display: flex;
+          flex-direction: column; transition: transform 0.15s, border-color 0.15s; }
+  .card:hover { transform: translateY(-2px); border-color: var(--accent); }
+  .card .poster { position: relative; }
+  .card .length { position: absolute; right: 6px; bottom: 6px; font-size: 11px; font-weight: 400; padding: 1px 6px;
+                  border-radius: 4px; background: rgb(0 0 0 / 0.72); color: #fff; font-variant-numeric: tabular-nums; }
+  .card .body { padding: 8px 10px 12px; display: grid; gap: 3px; }
+  .card .t, .card .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card .t { font-weight: 600; }
+  .card .sub { font-size: 12px; }
+  .card .meta { display: flex; gap: 6px; align-items: center; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .card .desc { font-size: 12px; color: var(--muted); margin: 2px 0 0; display: -webkit-box; -webkit-line-clamp: 2;
+                line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .chip { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; padding: 1px 6px; border-radius: 999px;
+          border: 1px solid var(--line); color: var(--muted); }
 
   /* The watch page: the player and its bar, the channel's programmes beside it, the debug tab under it. */
   #watch { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); }
@@ -53,26 +90,57 @@
   .tab.on { border-color: var(--text); }
   .tab .now { color: var(--muted); }
   .tab .state { color: var(--startover); font-size: 11px; }
-  video { width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 6px; display: block; }
+  video { width: 100%; aspect-ratio: 16 / 9; background: #000; display: block; }
+  /* The player: the video and the page's own controls over it, which go full
+     screen together. The controls hide while it plays and the pointer rests. */
+  #player { position: relative; background: #000; border-radius: 6px; overflow: hidden; }
+  #player:fullscreen { border-radius: 0; display: flex; align-items: center; }
+  #player:-webkit-full-screen { border-radius: 0; width: 100%; height: 100%; display: flex; align-items: center; }
+  #player:fullscreen video, #player:-webkit-full-screen video { height: 100%; aspect-ratio: auto; }
+  #controls, #ptitle { position: absolute; left: 0; right: 0; transition: opacity 0.25s; z-index: 2; }
+  #controls { bottom: 0; padding: 32px 12px 6px; background: linear-gradient(transparent, rgb(0 0 0 / 0.8)); color: #fff; }
+  #ptitle { top: 0; display: none; padding: 14px 18px 40px; font-size: 18px; font-weight: 600;
+            background: linear-gradient(rgb(0 0 0 / 0.7), transparent); }
+  #player:fullscreen #ptitle, #player:-webkit-full-screen #ptitle { display: block; }
+  #player.idle { cursor: none; }
+  #player.idle #controls, #player.idle #ptitle { opacity: 0; pointer-events: none; }
+  #buttons { display: flex; align-items: center; gap: 6px; }
+  #controls button { border: 0; padding: 4px; border-radius: 4px; color: #fff; }
+  #controls button:hover { background: rgb(255 255 255 / 0.15); }
+  #controls svg { width: 22px; height: 22px; fill: currentColor; display: block; }
+  #volume { width: 80px; accent-color: var(--accent); }
+  #span { font-size: 12px; font-variant-numeric: tabular-nums; color: #e2e8f0; white-space: nowrap; }
+  #buttons .push { flex: 1; }
+  #pill { padding: 2px 8px; }
+  #pill.startover, #pill.recorded { cursor: pointer; }
   #bar { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
   .badge { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 4px; color: #111; }
   .badge.live { background: var(--live); }
   .badge.startover { background: var(--startover); }
   .badge.recorded { background: var(--recorded); }
   #title { font-size: 16px; font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #span-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 12px; color: var(--muted);
-              font-variant-numeric: tabular-nums; }
-  #span-row { position: relative; }
-  #track { flex: 1; height: 16px; padding: 6px 0; background: var(--line) content-box; border-radius: 2px; overflow: hidden;
-           cursor: pointer; touch-action: none; }
-  #fill { display: block; height: 100%; width: 0; background: var(--live); }
-  #fill.startover { background: var(--startover); }
-  #fill.recorded { background: var(--recorded); }
+  /* The player's bar: the programme it spans, with a knob at the playhead; it thickens under the pointer. */
+  #span-row { display: flex; position: relative; }
+  #track { position: relative; flex: 1; height: 18px; padding: 7px 0; background: rgb(255 255 255 / 0.28) content-box;
+           border-radius: 2px; cursor: pointer; touch-action: none; transition: padding 0.1s; }
+  #track:hover, #player.pressed #track { padding: 6px 0; }
+  #fill { display: block; height: 100%; width: 0; background: var(--live); border-radius: 2px; }
+  #fill.startover, #head.startover { background: var(--startover); }
+  #fill.recorded, #head.recorded { background: var(--recorded); }
+  #head { position: absolute; top: 50%; left: 0; width: 12px; height: 12px; border-radius: 50%; background: var(--live);
+          transform: translate(-50%, -50%) scale(0); transition: transform 0.1s; }
+  #track:hover #head, #player.pressed #head { transform: translate(-50%, -50%) scale(1); }
   #note { color: var(--muted); margin-top: 6px; min-height: 1.4em; }
-  /* The scrub preview: the image track's tile and the instant, above the pointer on the bar. */
-  #scrub { position: absolute; bottom: 18px; transform: translateX(-50%); z-index: 3; pointer-events: none; padding: 3px;
-           background: var(--panel); border: 1px solid var(--line); border-radius: 4px; text-align: center; color: var(--text); }
-  #scrub-tile { display: block; width: 160px; background: #000 no-repeat; border-radius: 2px; margin-bottom: 2px; }
+  /* What the schedule says of the programme the bar spans. */
+  #about-head { display: flex; gap: 8px; align-items: center; }
+  #about-sub { font-weight: 600; }
+  #about-desc { color: var(--muted); margin: 6px 0 0; max-width: 72ch; }
+  /* The scrub preview: the image track's tile and the instant, above the pointer on the player's bar. */
+  #scrub { position: absolute; bottom: 22px; transform: translateX(-50%); z-index: 3; pointer-events: none; padding: 3px;
+           background: rgb(15 23 42 / 0.92); border: 1px solid rgb(255 255 255 / 0.2); border-radius: 6px; text-align: center;
+           color: #fff; font-size: 12px; font-variant-numeric: tabular-nums; }
+  #scrub-tile { display: block; width: 176px; background: #000 no-repeat; border-radius: 3px; margin-bottom: 2px; }
+  #player:fullscreen #scrub-tile, #player:-webkit-full-screen #scrub-tile { width: 256px; }
   aside { border-left: 1px solid var(--line); }
   ul { list-style: none; margin: 0; padding: 0; }
   #programmes li { padding: 8px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 8px; align-items: center; }
@@ -81,6 +149,7 @@
   #programmes li.on.startover { box-shadow: inset 3px 0 var(--startover); }
   #programmes li.on.recorded { box-shadow: inset 3px 0 var(--recorded); }
   #programmes li.off { opacity: 0.4; }
+  #programmes .poster { width: 64px; flex: none; border-radius: 3px; font-size: 13px; }
   .when { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 96px; }
   .title { flex: 1; min-width: 0; }
   .why { font-size: 12px; color: var(--muted); }
@@ -105,9 +174,10 @@
     #watch { display: flex; flex-direction: column; }
     #stage { display: contents; }
     #back { display: none; }
-    video { border-radius: 0; order: 1; }
-    #bar, #span-row, #note { padding: 0 12px; }
-    #bar { order: 2; } #span-row { order: 3; } #note { order: 4; }
+    #player { border-radius: 0; order: 1; }
+    #volume { display: none; }
+    #bar, #note, #about { padding: 0 12px; }
+    #bar { order: 2; } #note, #about { order: 4; }
     #tabs { display: flex; order: 5; }
     aside { order: 6; border-left: 0; border-top: 1px solid var(--line); }
     #debug { order: 7; margin: 12px; }
@@ -118,7 +188,16 @@
 </head>
 <body>
 <header>
-  <span class="brand">fluxpackr</span>
+  <a class="brand" href="#" aria-label="fluxplayr: the guide">
+    <!-- The fluxplayr gopher: fluxpackr's (images/favico.svg), adapted from the Go gopher by
+         Renée French, licensed under CC BY 4.0, with a play badge for its segment badge. -->
+    <svg class="mark" viewBox="0 0 64 64" role="img" aria-label="fluxplayr gopher">
+      <title>The fluxplayr gopher, adapted from the Go gopher by Renée French (CC BY 4.0)</title>
+      <rect width="64" height="64" rx="14" fill="#0f172a"/><circle cx="13" cy="16" r="7" fill="#5dc9e2" stroke="#0f172a" stroke-width="2.5"/><circle cx="45" cy="16" r="7" fill="#5dc9e2" stroke="#0f172a" stroke-width="2.5"/><path d="M 8 34 C 8 10, 50 10, 50 34 L 52 56 C 52 60, 44 62, 29 62 C 14 62, 6 60, 6 56 Z"fill="#7fd5ea" stroke="#0f172a" stroke-width="2.5"/><circle cx="20" cy="28" r="9.5" fill="#ffffff" stroke="#0f172a" stroke-width="2.5"/><circle cx="38" cy="28" r="9.5" fill="#ffffff" stroke="#0f172a" stroke-width="2.5"/><circle cx="22" cy="28" r="4" fill="#0f172a"/><circle cx="40" cy="28" r="4" fill="#0f172a"/><circle cx="23.5" cy="26.5" r="1.5" fill="#ffffff"/><circle cx="41.5" cy="26.5" r="1.5" fill="#ffffff"/><rect x="25" y="40" width="4.5" height="7" rx="1" fill="#ffffff" stroke="#0f172a" stroke-width="1.5"/><rect x="29.5" y="40" width="4.5" height="7" rx="1" fill="#ffffff" stroke="#0f172a" stroke-width="1.5"/><ellipse cx="29" cy="38" rx="8.5" ry="4.5" fill="#e2d1b5" stroke="#0f172a" stroke-width="2"/><ellipse cx="29" cy="36" rx="4" ry="2.2" fill="#0f172a"/><circle cx="47" cy="47" r="15" fill="#0ea5e9" stroke="#0f172a" stroke-width="3.5"/><path d="M42 39.5v15l12.5-7.5z" fill="#fbbf24" stroke="#0f172a" stroke-width="1.5" stroke-linejoin="round"/>
+    </svg>
+    <span class="wordmark">flux<b>playr</b></span>
+    <span class="by">on fluxpackr</span>
+  </a>
   <select id="engine" aria-label="Player">
     <option value="hlsjs">HLS · hls.js</option>
     <option value="native">HLS · Safari</option>
@@ -129,19 +208,38 @@
 <main id="guide" hidden>
   <div id="guide-bar"><span id="guide-note"></span><button id="now" hidden>Now</button></div>
   <div id="guide-scroll"><div id="grid"></div></div>
+  <section id="shelves"><h2>Recorded</h2><div id="shelf-list"></div></section>
 </main>
 <main id="watch" hidden>
   <section id="stage">
     <button id="back">← Guide</button>
-    <video id="video" controls playsinline></video>
+    <div id="player">
+      <video id="video" playsinline></video>
+      <div id="ptitle"></div>
+      <div id="controls">
+        <div id="span-row"><span id="track"><i id="fill"></i><i id="head"></i></span>
+          <div id="scrub" hidden><i id="scrub-tile"></i><span id="scrub-time"></span></div></div>
+        <div id="buttons">
+          <button id="playpause" aria-label="Play or pause (space)"></button>
+          <button id="mute" aria-label="Mute (m)"></button>
+          <input id="volume" type="range" min="0" max="1" step="0.05" aria-label="Volume">
+          <span id="span"></span>
+          <span class="push"></span>
+          <button id="pill" class="badge"></button>
+          <button id="fullscreen" aria-label="Full screen (f)"></button>
+        </div>
+      </div>
+    </div>
     <div id="bar">
       <span id="badge" class="badge"></span>
       <span id="title"></span>
       <button id="action" hidden></button>
     </div>
-    <div id="span-row"><span id="span"></span><span id="track"><i id="fill"></i></span>
-      <div id="scrub" hidden><i id="scrub-tile"></i><span id="scrub-time"></span></div></div>
     <div id="note"></div>
+    <div id="about" hidden>
+      <div id="about-head"><span id="about-sub"></span><span id="about-cat" class="chip"></span></div>
+      <p id="about-desc"></p>
+    </div>
     <nav id="tabs" aria-label="Channels"></nav>
     <details id="debug">
       <summary>Debug</summary>
@@ -167,8 +265,9 @@
 <script src="/vendor/hls.js/dist/hls.min.js"></script>
 <script src="/vendor/dashjs/dist/modern/umd/dash.all.min.js"></script>
 <script type="module">
-import { attach, block, bufferAhead, clock, documentURL, due, GROUPS, hashFor, hhmm, hhmmss, imageStream, logEvent, mode, nowBar,
-  programme, RETRY_MS, route, rowButtons, scrollTo, scrub, sheets, stateNote, tileAt, ticks, timeline, TITLE_MIN } from './viewer.mjs';
+import { attach, block, bufferAhead, clock, documentURL, due, duration, GROUPS, hashFor, hhmm, hhmmss, imageStream, logEvent, mode,
+  nowBar, poster, POSTER_MIN, POSTER_MS, posterStyle, programme, recordings, RETRY_MS, route, rowButtons, scrollTo, scrub,
+  sheets, stateNote, tileAt, ticks, timeline, TITLE_MIN } from './viewer.mjs';
 
 const $ = (id) => document.getElementById(id);
 const video = $('video');
@@ -189,6 +288,7 @@ let seekAt = 0; // the instant a release on live's bar starts the airing program
 let loads = 0; // the documents play has loaded: a canplay seek is for the load that armed it
 let pressed = false; // a primary-button press began on the bar
 let thumbs = { channel: '', list: [] }; // the channel's image track, read at each hover
+let posters = {}; // each channel's image track, by id, for its programmes' posters
 let stop = () => {};
 const events = [];
 const LEVELS = ['info', 'warn', 'error'];
@@ -299,16 +399,25 @@ function startWatching(r) {
 
 function renderBar() {
   const r = route(location.hash);
-  $('bar').hidden = $('span-row').hidden = !playing;
+  $('bar').hidden = $('span-row').hidden = $('about').hidden = !playing;
   if (!playing || !r) return;
   const bar = nowBar(playing, lists[r.channel] || [], Date.now(), video.currentTime || 0, engineOrigin());
   barRow = bar.row;
+  renderAbout(barRow);
   $('badge').textContent = bar.badge;
   $('badge').className = `badge ${bar.mode}`;
-  $('title').textContent = bar.title || r.channel;
-  $('span').textContent = bar.span;
-  $('fill').className = bar.mode;
-  $('fill').style.width = `${bar.progress * 100}%`;
+  $('title').textContent = $('ptitle').textContent = bar.title || r.channel;
+  // The playhead's instant on the viewer's clock, once the engine has read where its 0 is.
+  const playhead = engineOrigin() + (video.currentTime || 0) * 1000;
+  $('span').textContent = Number.isFinite(playhead) ? `${hhmmss(playhead)} · ${bar.span}` : bar.span;
+  $('fill').className = $('head').className = bar.mode;
+  // A drag holds the knob and the fill where the pointer is (scrubbing) until its release.
+  if (!pressed) $('fill').style.width = $('head').style.left = `${bar.progress * 100}%`;
+  // The pill names what plays, and takes a start-over or a recording to live.
+  $('pill').textContent = bar.badge;
+  $('pill').className = `badge ${bar.mode}`;
+  $('pill').title = bar.mode === 'live' ? '' : 'Go live';
+  $('pill').onclick = bar.mode === 'live' ? null : () => go(hashFor(r.channel));
   $('note').textContent = bar.note;
   const action = $('action');
   action.hidden = !bar.action;
@@ -340,7 +449,7 @@ function renderList(ch) {
       list.append(el('li', 'group', group));
     }
     const li = el('li');
-    li.append(el('span', 'when', `${hhmm(row.from)}–${hhmm(row.to)}`), el('span', 'title', row.title));
+    li.append(posterEl(ch, row), el('span', 'when', `${hhmm(row.from)}–${hhmm(row.to)}`), el('span', 'title', row.title));
     const buttons = rowButtons(ch, engineSelect.value, row, mpd);
     for (const b of buttons) {
       const button = el('button', '', b.label);
@@ -446,6 +555,62 @@ $('copy').onclick = () => {
 };
 $('debug').ontoggle = () => { const r = route(location.hash); if (r) renderDebug(r.channel); };
 
+// posterEl is a programme's poster in a 16:9 box; one with none shows its
+// title's first letter.
+function posterEl(ch, row) {
+  const p = poster(row, posters[ch] || [], Date.now());
+  const box = el('div', p ? 'poster' : 'poster none', p ? '' : (row.title || '').slice(0, 1));
+  if (p) Object.assign(box.style, posterStyle(p));
+  return box;
+}
+
+// card is one recording on the shelf: its poster and length, title, sub-title,
+// span, category and description; a click plays it.
+function card(ch, row) {
+  const node = el('button', 'card'), pic = posterEl(ch, row), body = el('div', 'body');
+  pic.append(el('span', 'length', duration(row)));
+  const meta = el('div', 'meta', `${hhmm(row.from)}–${hhmm(row.to)}`);
+  if (row.category) meta.append(el('span', 'chip', row.category));
+  body.append(el('span', 't', row.title));
+  if (row.subTitle) body.append(el('span', 'sub', row.subTitle));
+  body.append(meta);
+  if (row.description) body.append(el('p', 'desc', row.description));
+  node.title = [row.title, row.subTitle].filter(Boolean).join(' · ');
+  node.append(pic, body);
+  node.onclick = () => go(hashFor(ch, row.from));
+  return node;
+}
+
+// renderShelves is the shelf under the guide: per channel, a card for each of
+// its recordings, newest first.
+function renderShelves() {
+  const shelves = $('shelf-list');
+  shelves.textContent = '';
+  for (const c of channels) {
+    const recs = recordings(lists[c.id] || []), shelf = el('div', 'shelf'), head = el('h3', '', c.id);
+    if (recs.length) head.append(el('small', '', `${recs.length} recorded`));
+    shelf.append(head);
+    if (!recs.length) shelf.append(el('p', 'empty', 'Nothing recorded yet: a programme is here once it has ended on air.'));
+    else {
+      const cards = el('div', 'cards');
+      for (const row of recs) cards.append(card(c.id, row));
+      shelf.append(cards);
+    }
+    shelves.append(shelf);
+  }
+}
+
+// renderAbout is what the schedule says of the programme the bar spans.
+function renderAbout(row) {
+  const about = $('about');
+  about.hidden = !row || !(row.subTitle || row.category || row.description);
+  if (about.hidden) return;
+  $('about-sub').textContent = row.subTitle || '';
+  $('about-cat').textContent = row.category || '';
+  $('about-cat').hidden = !row.category;
+  $('about-desc').textContent = row.description || '';
+}
+
 // why is what hovering a block that cannot be clicked says.
 const WHY = { gone: 'its start has left the window', next: 'not on yet' };
 
@@ -482,8 +647,13 @@ function renderGuide() {
       node.style.left = `${x(Date.parse(p.from))}px`;
       node.style.width = `${w}px`;
       const span = `${hhmm(p.from)}–${hhmm(p.to)}`;
-      node.title = [p.title, span, WHY[b.kind]].filter(Boolean).join(' · ');
-      if (w >= TITLE_MIN) node.append(p.title, el('small', '', span));
+      node.title = [p.title, p.subTitle, span, p.category, WHY[b.kind]].filter(Boolean).join(' · ');
+      if (w >= POSTER_MIN) node.append(posterEl(c.id, p));
+      if (w >= TITLE_MIN) {
+        const text = el('span', 'text');
+        text.append(el('span', '', p.title), el('small', '', [span, p.category].filter(Boolean).join(' · ')));
+        node.append(text);
+      }
       if (b.hash) node.onclick = () => go(b.hash);
       lane.append(node);
     }
@@ -515,7 +685,8 @@ function render() {
     stop = () => {};
     playing = null;
     playingAt = '';
-    return renderGuide();
+    renderGuide();
+    return renderShelves();
   }
   clearInterval(nowTimer);
   guideScrolled = false;
@@ -535,12 +706,15 @@ function render() {
 // Scrubbing the bar under the player: hovering or dragging it shows the image
 // track's tile at the instant under the pointer, and a release plays from there:
 // a programme is seeked, and live starts the airing programme over from there.
-async function loadThumbs(ch) {
+async function loadThumbs(ch) { thumbs = { channel: ch, list: await channelSheets(ch) }; }
+
+// channelSheets is a channel's image track: its sheets, none with thumbnails off.
+async function channelSheets(ch) {
   const url = documentURL(ch, 'hlsjs');
   try {
     const stream = imageStream(await (await fetch(url, { cache: 'no-store' })).text(), url);
-    thumbs = { channel: ch, list: stream ? sheets(await (await fetch(stream, { cache: 'no-store' })).text(), stream) : [] };
-  } catch { thumbs = { channel: ch, list: [] }; }
+    return stream ? sheets(await (await fetch(stream, { cache: 'no-store' })).text(), stream) : [];
+  } catch { return []; }
 }
 
 function scrubbing(e) {
@@ -559,6 +733,12 @@ function scrubbing(e) {
     img.style.backgroundImage = `url("${tile.url}")`;
     img.style.backgroundSize = `${tile.cols * tile.w * k}px ${tile.rows * tile.h * k}px`;
     img.style.backgroundPosition = `${-tile.x * k}px ${-tile.y * k}px`;
+  }
+  if (pressed) {
+    // A drag moves the knob and the fill to the instant under the pointer.
+    const from = Date.parse(barRow.from), to = Date.parse(barRow.to);
+    const f = Math.min(Math.max((s.at - from) / (to - from), 0), 1);
+    $('fill').style.width = $('head').style.left = `${f * 100}%`;
   }
   return { r, row: barRow, s };
 }
@@ -582,6 +762,82 @@ $('track').onpointerup = (e) => {
   else if (at.row.playable) { seekAt = at.s.at; go(hashFor(at.r.channel, at.row.from)); }
 };
 
+// The player's own controls, drawn over the video in place of the browser's,
+// which cannot show the image track's tiles (user, 2026-11-04): the bar above
+// is the player's one bar, and the previews are on it in and out of full screen.
+const player = $('player');
+const ICONS = {
+  play: '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg>',
+  sound: '<svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zm12.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4z"/></svg>',
+  muted: '<svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zm15.6 3 2.1-2.1-1.4-1.4-2.1 2.1-2.1-2.1-1.4 1.4 2.1 2.1-2.1 2.1 1.4 1.4 2.1-2.1 2.1 2.1 1.4-1.4z"/></svg>',
+  enter: '<svg viewBox="0 0 24 24"><path d="M5 5h5v2H7v3H5zm9 0h5v5h-2V7h-3zM5 14h2v3h3v2H5zm12 0h2v5h-5v-2h3z"/></svg>',
+  exit: '<svg viewBox="0 0 24 24"><path d="M8 5h2v5H5V8h3zm6 0h2v3h3v2h-5zM5 14h5v5H8v-3H5zm9 0h5v2h-3v3h-2z"/></svg>',
+};
+const fullscreenElement = () => document.fullscreenElement || document.webkitFullscreenElement;
+
+function syncControls() {
+  $('playpause').innerHTML = video.paused ? ICONS.play : ICONS.pause;
+  $('mute').innerHTML = video.muted || video.volume === 0 ? ICONS.muted : ICONS.sound;
+  $('volume').value = video.muted ? 0 : video.volume;
+  $('fullscreen').innerHTML = fullscreenElement() ? ICONS.exit : ICONS.enter;
+}
+
+// toggleFullscreen takes the player full screen, its controls and preview with
+// the video. An iPhone full-screens a video only in its own player, so it gets that.
+function toggleFullscreen() {
+  if (fullscreenElement()) return (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+  if (player.requestFullscreen) return player.requestFullscreen();
+  if (player.webkitRequestFullscreen) return player.webkitRequestFullscreen();
+  if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
+}
+
+// The controls hide once the pointer has rested IDLE_MS on a playing video or
+// left it, and come back on any move, press or pause.
+const IDLE_MS = 2500;
+let idleTimer = 0, pointer = 'mouse';
+function wake() {
+  player.classList.remove('idle');
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => { if (!video.paused && !pressed) player.classList.add('idle'); }, IDLE_MS);
+}
+
+for (const name of ['play', 'pause', 'volumechange']) video.addEventListener(name, syncControls);
+video.addEventListener('pause', wake);
+for (const name of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(name, () => { syncControls(); wake(); });
+player.addEventListener('pointermove', wake);
+player.addEventListener('pointerdown', (e) => { pointer = e.pointerType; wake(); });
+player.addEventListener('pointerleave', () => { if (!video.paused && !pressed) player.classList.add('idle'); });
+// A click on the picture plays or pauses; a tap only brings the controls back.
+video.addEventListener('click', () => { if (pointer === 'mouse') $('playpause').click(); });
+video.addEventListener('dblclick', toggleFullscreen);
+$('playpause').onclick = () => (video.paused ? video.play().catch(() => {}) : video.pause());
+$('mute').onclick = () => {
+  video.muted = !(video.muted || video.volume === 0);
+  if (!video.muted && video.volume === 0) video.volume = 0.5;
+};
+$('volume').oninput = (e) => { video.volume = Number(e.target.value); video.muted = video.volume === 0; };
+$('fullscreen').onclick = toggleFullscreen;
+$('track').addEventListener('pointerdown', (e) => { if (e.button === 0) player.classList.add('pressed'); });
+for (const name of ['pointerup', 'pointercancel']) $('track').addEventListener(name, () => player.classList.remove('pressed'));
+
+// The player's keys, on a watch page and outside a form field: space or k plays
+// and pauses, f is full screen, m mutes, and the arrows step 5 s. Space on a
+// focused button is that button's.
+addEventListener('keydown', (e) => {
+  if (!route(location.hash) || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.closest('input, select, textarea, summary') || (e.key === ' ' && e.target.closest('button'))) return;
+  const key = e.key.toLowerCase();
+  if (key === ' ' || key === 'k') $('playpause').click();
+  else if (key === 'f') toggleFullscreen();
+  else if (key === 'm') $('mute').click();
+  else if (key === 'arrowleft' || key === 'arrowright') video.currentTime += key === 'arrowleft' ? -5 : 5;
+  else return;
+  e.preventDefault();
+  wake();
+});
+syncControls();
+
 // loadProgrammes reads one channel's list.
 async function loadProgrammes(id) {
   const r = await fetch(`/channels/${id}/programmes`, { cache: 'no-store' });
@@ -600,8 +856,10 @@ async function refresh() {
     const r = await fetch('/api/streams', { cache: 'no-store' });
     if (!r.ok) throw new Error(`/api/streams: ${r.status}`);
     const got = (await r.json()).channels || [];
-    const rows = await Promise.all(got.map((c) => loadProgrammes(c.id)));
+    const [rows, found] = await Promise.all([Promise.all(got.map((c) => loadProgrammes(c.id))),
+      Promise.all(got.map((c) => channelSheets(c.id)))]);
     channels = got;
+    posters = Object.fromEntries(got.map((c, i) => [c.id, found[i]]));
     lists = Object.fromEntries(got.map((c, i) => [c.id, rows[i]]));
     render();
     wait = due(channels, lists, Date.now());
@@ -612,6 +870,15 @@ async function refresh() {
   }
   if (wait !== null) reload = setTimeout(refresh, wait);
 }
+
+// An airing programme's poster is a frame of its own, so the guide reads the
+// image tracks again every POSTER_MS while it shows.
+setInterval(async () => {
+  if (route(location.hash) || !channels.length) return;
+  const found = await Promise.all(channels.map((c) => channelSheets(c.id)));
+  posters = Object.fromEntries(channels.map((c, i) => [c.id, found[i]]));
+  if (!route(location.hash)) { renderGuide(); renderShelves(); }
+}, POSTER_MS);
 
 video.addEventListener('timeupdate', () => {
   renderBar();

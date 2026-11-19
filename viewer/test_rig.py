@@ -5,6 +5,7 @@ import socket
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 import rig
 
@@ -36,8 +37,34 @@ class Schedule(unittest.TestCase):
         self.assertEqual(rows[0][2], progs[0]["title"])
         self.assertEqual(rows[0][1], rows[1][0])
 
+    def test_the_xmltv_gives_each_programme_its_titles_desc_and_category(self):
+        progs = rig.schedule(1_800_000_000, hours=1)
+        root = ET.fromstring(rig.xmltv(progs, "test.fluxpackr.test"))
+        got = {(p.findtext("title"), p.findtext("category"), p.findtext("desc")) for p in root.iter("programme")}
+        self.assertEqual(got, {(title, *rig.ABOUT[title]) for title in {p["title"] for p in progs}})
+        self.assertTrue(all(category and desc for _, category, desc in got))
+
+
+class Restart(unittest.TestCase):
+    def test_only_the_node_exiting_for_a_restart_is_started_again(self):
+        # The console's Restart drains the node and exits it with 75 (cmd/fluxpackr's exitRestart)
+        self.assertEqual(rig.NODE_RESTART, 75)
+        self.assertTrue(rig.restarts("node", 75))
+        self.assertFalse(rig.restarts("node", 0))
+        self.assertFalse(rig.restarts("node", 1))
+        self.assertFalse(rig.restarts("feed", 75))
+
 
 class Cue(unittest.TestCase):
+    def test_a_longer_window_is_every_channels_and_the_quota_follows_it(self):
+        # --window (user, 2026-11-04: 4 h on the trial box for a morning demo); 2 h stays the default
+        doc = rig.cue("/run", svt1=True, hours=4)
+        self.assertEqual(re.findall(r'window: +"(\d+)h"', doc), ["4", "4"])
+        declared = sum(int(b) for b in re.findall(r"bandwidth: (\d+)", doc))
+        mib = int(re.search(r'segdirQuota: "(\d+)MiB"', doc).group(1))
+        self.assertGreaterEqual(mib * 8 * 1024 * 1024, declared * 4 * 3600)
+        self.assertEqual(re.findall(r'window: +"(\d+)h"', rig.cue("/run", svt1=True)), ["2", "2"])
+
     def test_the_quota_holds_every_declared_track_for_the_window(self):
         for svt1_all in (False, True):
             with self.subTest(svt1_all=svt1_all):
@@ -144,6 +171,13 @@ class Ports(unittest.TestCase):
             port = s.getsockname()[1]
             with self.assertRaises(SystemExit):
                 rig.refuse_held_ports({"prometheus": port})
+
+    def test_only_macos_needs_the_wildcard_probe(self):
+        # Linux refuses a loopback bind beside a wildcard listener, so loopback finds both there,
+        # and a listener on another address is no conflict: tailscale serve fronting the rig's
+        # loopback ports on the tailnet held the wildcard probe (the trial box, 2026-11-04)
+        self.assertEqual(rig.probe_addresses("linux"), ("127.0.0.1",))
+        self.assertEqual(rig.probe_addresses("darwin"), ("127.0.0.1", "0.0.0.0"))
 
     def test_a_wildcard_udp_socket_is_refused(self):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:

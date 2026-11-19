@@ -217,13 +217,13 @@ func (s *stage) stepTolerance() int64 {
 }
 
 // duplicates reports whether a held unit behind the last one placed carries a
-// decode time its track has already placed (placedDTS): a unit re-delivered,
+// decode time its track has already placed (placed): a unit re-delivered,
 // which the packager's settled-position guard refuses one layer down. Read off
 // the placed units themselves, not a whole number of frame steps back, which a
 // timeline whose frame duration is no whole number of ticks (59.94 fps at
 // 90 kHz, a timeline stamped in milliseconds) never lands on.
 func (s *stage) duplicates(track api.TrackID, unit api.MediaUnit, last int64) bool {
-	return unit.DTS < last && slices.Contains(s.placedDTS[track], unit.DTS)
+	return unit.DTS < last && slices.ContainsFunc(s.placed[track], func(p placedUnit) bool { return p.dts == unit.DTS })
 }
 
 // flvDoor says the channel's input is the FLV door, Enhanced RTMP, the one
@@ -479,7 +479,7 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 //
 // A reference that stepped forward is judged here only when it stepped ahead
 // of its own clock (aheadOfItsClock: user decision on #2124). Its timestamps
-// jumped while its siblings' did not, and a step of whole positions keeps their
+// stepped while its siblings' did not, and a step of whole positions keeps their
 // keyframes aligned, so the band placed them one position or more behind it,
 // uncounted. An outage whose timestamps step with the clock and whose return is
 // late moves the map by the lateness too, but the siblings sharing that clock
@@ -523,7 +523,7 @@ func (s *stage) offItsReference(unit api.MediaUnit, trackGrid TrackGrid) bool {
 // map, less the lead the closed Interval measured of the leg over the reference
 // (abandonedLead). The differences cancel both snaps' residues and the mux's
 // steady skew, leaving the move the reference made against its own clock: one
-// whose timestamps jumped ahead moves its siblings behind (#2124), one that came
+// whose timestamps stepped ahead moves its siblings behind (#2124), one that came
 // back late after an outage moves them ahead (R9/R10, #2121 review).
 func (s *stage) aheadOfItsClock(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	lead, measured := s.abandonedLead[unit.TrackID]

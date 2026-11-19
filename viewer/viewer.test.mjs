@@ -5,9 +5,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
-  attach, BADGES, block, bufferAhead, clock, dashSettings, documentURL, due, dueIn, EVENTS_MAX, GROUPS, lags, hashFor, hhmm, imageStream, logEvent, MIN_BLOCK,
-  mode, NOW_AT, nowBar, programme, RETRY_MS, route, rowButtons, scrollTo, scrub, sheets, stateNote, TICK_GAP, ticks, tileAt, timeline,
-  TITLE_MIN,
+  attach, BADGES, block, bufferAhead, clock, dashSettings, documentURL, due, dueIn, duration, EVENTS_MAX, GROUPS, lags, hashFor, hhmm,
+  hhmmss, hourCycle, imageStream, logEvent, MIN_BLOCK, mode, NOW_AT, nowBar, poster, POSTER_MIN, POSTER_MS, posterStyle, programme,
+  recordings, RETRY_MS, route, rowButtons, scrollTo, scrub, sheets, stateNote, TICK_GAP, ticks, tileAt, timeline, TITLE_MIN,
 } from './viewer.mjs';
 
 const from = '2026-11-02T10:00:00Z';
@@ -143,6 +143,8 @@ const live = { url: '/channels/svt1/hls/index.m3u8' };
 const dashLive = { url: '/channels/svt1/dash/timeline.mpd' };
 const fromStart = (engine, state) => programme('svt1', engine, row(state, true));
 
+// A programme's start, and no live sync to pull an open EVENT playlist's
+// alternate audio to its edge (svt1's start-over, 2026-11-04).
 test('hls.js is handed the document, and startPosition only for a programme', () => {
   let s = stubs();
   attach('hlsjs', live, 'live', s.lib);
@@ -150,7 +152,8 @@ test('hls.js is handed the document, and startPosition only for a programme', ()
   for (const [state, mode] of [['airing', 'startover'], ['recorded', 'recorded']]) {
     s = stubs();
     attach('hlsjs', fromStart('hlsjs', state), mode, s.lib);
-    assert.deepEqual(s.calls, [['hls.new', { startPosition: 0 }], ['hls.loadSource', `/channels/svt1/programmes/${from}/hls/index.m3u8`],
+    const fromItsStart = { startPosition: 0, liveSyncDurationCount: 1e6, liveMaxLatencyDurationCount: Infinity };
+    assert.deepEqual(s.calls, [['hls.new', fromItsStart], ['hls.loadSource', `/channels/svt1/programmes/${from}/hls/index.m3u8`],
       ['hls.attachMedia', true]], `${mode}`);
   }
 });
@@ -214,7 +217,8 @@ const hours = (start, n, len) => Array.from({ length: n }, (_, i) => ({
 test('the page\'s words and measures are the approved ones', () => {
   assert.deepEqual(GROUPS, { recorded: 'Earlier', airing: 'On now', next: 'Up next' });
   assert.deepEqual(BADGES, { live: 'Live', startover: 'Start-over', recorded: 'Recorded' });
-  assert.deepEqual([MIN_BLOCK, TICK_GAP, NOW_AT, TITLE_MIN, RETRY_MS], [96, 70, 0.7, 40, 1000]);
+  // MIN_BLOCK was 96 until the guide's blocks carried a poster beside the title (user, 2026-11-04).
+  assert.deepEqual([MIN_BLOCK, TICK_GAP, NOW_AT, TITLE_MIN, RETRY_MS, POSTER_MIN, POSTER_MS], [200, 70, 0.7, 40, 1000, 150, 30000]);
 });
 
 test('the timeline spans every channel when the median programme gets MIN_BLOCK px that way', () => {
@@ -229,7 +233,7 @@ test('the timeline spans every channel when the median programme gets MIN_BLOCK 
 });
 
 test('the timeline zooms to MIN_BLOCK px per median programme and scrolls when the span does not fit', () => {
-  // A day of half-hour programmes in 1200 px is 25 px each: zoomed to 96.
+  // A day of half-hour programmes in 1200 px is 25 px each: zoomed to MIN_BLOCK.
   const t = timeline([hours('2026-11-02T00:00:00Z', 48, 30)], at('2026-11-02T12:00:00Z'), 1200);
   assert.equal(t.scrolls, true);
   assert.equal(t.perMs, MIN_BLOCK / (30 * MIN));
@@ -237,7 +241,7 @@ test('the timeline zooms to MIN_BLOCK px per median programme and scrolls when t
 });
 
 test('the timeline\'s scale follows the median programme, not the mean or the shortest', () => {
-  // 5, 30, 30, 30 and 120 min in 600 px: the 30 min median gets 96 px.
+  // 5, 30, 30, 30 and 120 min in 600 px: the 30 min median gets MIN_BLOCK px.
   const rows = [];
   let start = at('2026-11-02T08:00:00Z');
   for (const len of [5, 30, 30, 30, 120]) {
@@ -331,9 +335,9 @@ async function runRefresh(answer, render) {
   const env = {
     fetch: async (url) => answer(url), RETRY_MS, render, status() {},
     due: (c, l, n) => dueIn(Object.values(l).flat(), n),
-    setTimeout: (f, ms) => { armed.push(ms); }, clearTimeout() {},
+    setTimeout: (f, ms) => { armed.push(ms); }, clearTimeout() {}, channelSheets: async () => [],
   };
-  const run = new Function(...Object.keys(env), `let channels, lists, reload; ${src}
+  const run = new Function(...Object.keys(env), `let channels, lists, posters, reload; ${src}
     return refresh().then(() => lists);`);
   return { lists: await run(...Object.values(env)), armed };
 }
@@ -547,6 +551,54 @@ test('the tile at an instant is the one its sheet holds for it, and none outside
   assert.equal(tileAt([], sheet0), null);
 });
 
+// The clock follows where the viewer is, not only the browser's language: an
+// en-US browser in Europe/Stockholm writes 21:00 (user, 2026-11-04).
+test('times are 24-hour in a European time zone, and the browser locale\'s own elsewhere', () => {
+  assert.equal(hourCycle('Europe/Stockholm'), 'h23');
+  assert.equal(hourCycle('Europe/London'), 'h23');
+  assert.equal(hourCycle('America/New_York'), undefined);
+  assert.equal(hourCycle('Asia/Tokyo'), undefined);
+  const nine = '2026-11-04T21:05:07Z';
+  assert.doesNotMatch(hhmm(nine, 'h23'), /[AP]M/i);
+  assert.match(hhmm(nine, 'h23'), /^\d\d[:.]\d\d$/);
+  assert.match(hhmmss(nine, 'h23'), /^\d\d[:.]\d\d[:.]07$/);
+});
+
+test('a programme\'s poster is its schedule image, else its own frame POSTER_MS in, else none', () => {
+  const list = sheets(golden('v1080-thumbs.m3u8.golden'), thumbsURL);
+  const span = (from, to, extra = {}) => ({ from: new Date(from).toISOString(), to: new Date(to).toISOString(), ...extra });
+  const sheet = (n) => `/channels/svt1/7/v1080-thumbs/${59556842 + n}.jpg`;
+  const icon = 'https://www.svtstatic.se/image/custom/600/1/2';
+  assert.deepEqual(poster(span(sheet0, sheet0 + 30 * MIN, { icon }), list, sheet0 + 60 * MIN), { url: icon });
+  // 30 s in is the second sheet's first tile.
+  assert.deepEqual(poster(span(sheet0, sheet0 + 30 * MIN), list, sheet0 + 60 * MIN),
+    { url: sheet(1), cols: 3, rows: 1, col: 0, row: 0 });
+  // Airing for 20 s: halfway to now, 10 s in, is the first sheet's second tile.
+  assert.deepEqual(poster(span(sheet0, sheet0 + 30 * MIN), list, sheet0 + 20000),
+    { url: sheet(0), cols: 3, rows: 1, col: 1, row: 0 });
+  assert.equal(poster(span(sheet0 + MIN, sheet0 + 30 * MIN), list, sheet0), null, 'not started');
+  assert.equal(poster(span(sheet0 - 60 * MIN, sheet0 - 30 * MIN), list, sheet0), null, 'before the image track');
+});
+
+test('a tile poster is placed by its column and row, so it fills any box of its aspect', () => {
+  assert.deepEqual(posterStyle({ url: '/s.jpg', cols: 3, rows: 1, col: 1, row: 0 }),
+    { backgroundImage: 'url("/s.jpg")', backgroundSize: '300% 100%', backgroundPosition: '50% 0%' });
+  assert.equal(posterStyle({ url: '/s.jpg', cols: 3, rows: 1, col: 2, row: 0 }).backgroundPosition, '100% 0%');
+  assert.deepEqual(posterStyle({ url: 'https://x/i.jpg' }),
+    { backgroundImage: 'url("https://x/i.jpg")', backgroundSize: 'cover', backgroundPosition: 'center' });
+});
+
+test('the shelf is the channel\'s playable recordings, newest first, and a card states its length', () => {
+  const rows = [
+    { from: 'a', state: 'recorded', playable: false }, { from: 'b', state: 'recorded', playable: true },
+    { from: 'c', state: 'recorded', playable: true }, { from: 'd', state: 'airing', playable: true }, { from: 'e', state: 'next' },
+  ];
+  assert.deepEqual(recordings(rows).map((r) => r.from), ['c', 'b']);
+  assert.equal(rows[1].from, 'b', 'the list itself is left in its order');
+  assert.equal(duration({ from: '2026-11-04T18:30:00Z', to: '2026-11-04T18:55:00Z' }), '25 min');
+  assert.equal(duration({ from: '2026-11-04T18:00:00Z', to: '2026-11-04T19:05:00Z' }), '1 h 05 min');
+});
+
 test('the bar scrubs the programme it spans, never past now, in seconds from its start', () => {
   const news = guide[1]; // 10:00-10:30
   assert.deepEqual(scrub(news, 0.5, at('2026-11-02T11:00:00Z')), { at: at('2026-11-02T10:15:00Z'), offset: 900 });
@@ -556,6 +608,32 @@ test('the bar scrubs the programme it spans, never past now, in seconds from its
     'inside the programme: To and a sheet starting there are the next one\'s');
   assert.equal(nowBar({ mode: 'live' }, guide, at('2026-11-02T10:15:00Z'), 0).row, news, 'live spans the airing programme');
   assert.equal(nowBar({ mode: 'recorded', row: guide[0] }, guide, at('2026-11-02T10:15:00Z'), 0).row, guide[0]);
+});
+
+// The thumbnails belong on the player's own bar, in full screen too (user,
+// 2026-11-04): the browser's controls cannot show an image track, so the page
+// draws its own over the video, and full screen takes the player, controls
+// and preview with it, not the bare video.
+test('the player\'s own bar carries the previews, and goes full screen with the video', () => {
+  const page = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(page, /<video[^>]*\bcontrols\b/, 'no browser controls');
+  const player = page.match(/<div id="player">[\s\S]*?\n {4}<\/div>\n/)[0];
+  for (const id of ['video', 'track', 'fill', 'scrub', 'scrub-tile', 'playpause', 'mute', 'fullscreen']) {
+    assert.match(player, new RegExp(`id="${id}"`), `${id} is inside the player`);
+  }
+  assert.match(page, /if \(player\.requestFullscreen\) return player\.requestFullscreen\(\);/);
+});
+
+// A drag moves the knob (user, 2026-11-04: dragging the bar did not seem to
+// work, since the knob and fill stayed at the playhead until the release): a
+// press's moves put them at the instant under the pointer, and the playhead's
+// own redraw leaves them alone until the release.
+test('while the bar is pressed, the knob and the fill follow the pointer, not the playhead', () => {
+  const page = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const scrubbing = page.match(/function scrubbing\(e\) \{[\s\S]*?\n\}/)[0];
+  assert.match(scrubbing, /if \(pressed\) \{[\s\S]*?\$\('fill'\)\.style\.width = \$\('head'\)\.style\.left = /);
+  const renderBar = page.match(/function renderBar\(\) \{[\s\S]*?\n\}/)[0];
+  assert.match(renderBar, /if \(!pressed\) \$\('fill'\)\.style\.width = \$\('head'\)\.style\.left = /);
 });
 
 test('the page previews the image track on the bar, seeks a programme on release and starts live over from there', () => {

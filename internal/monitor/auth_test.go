@@ -130,6 +130,10 @@ func TestEveryNonGetControlRouteIsOneOfTheDeclaredMutations(t *testing.T) {
 		{Method: http.MethodPut, Pattern: "/api/config/templates/{id}"}:    "MON-9: stage one template",
 		{Method: http.MethodDelete, Pattern: "/api/config/templates/{id}"}: "MON-9: remove one template",
 
+		// The console's Restart (user, 2026-11-04): the node drains as on
+		// SIGTERM and exits for its supervisor to start the binary on disk again.
+		{Method: http.MethodPost, Pattern: "/api/node/restart"}: "the operator's restart: drain, exit, be started again",
+
 		// The delivery origin through the control port, for the console's
 		// player (#1511). HEAD is what the public listener answers on every
 		// delivery URL, and it changes nothing.

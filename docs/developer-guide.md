@@ -184,14 +184,14 @@ loses its parent (`go test` or `make` killed), and says so on stderr (`live: <wh
 process group(s)`, then `— stopped`; `armSweeps`, #1940). A binary that dies running none of its own
 code (a `kill -9` of it or of its whole process group, or a panic) is covered by a watchdog in a
 process group of its own, which stops what is left once the binary's pipe to it closes (`live: test
-binary ended — …`, #2155). A lane that fails after a first line failed because the sweep stopped its
-feeder. Outside both, stopped only by their lane's own cleanup that a run cut short never reaches:
-the player driver (`internal/live/player_live_test.go`), the console lane's docker container
-(`internal/live/console_live_test.go`) and the Chrome soak driver
-(`internal/live/macos_live_test.go`); a kill of the whole process tree takes the watchdog with it.
-After either, sweep the machine — `ps -Ao pid,ppid,comm` for `ffmpeg`, `fluxpackr`, `cmafposter`,
-`tsfeed` with PPID 1 (or your session's subreaper on Linux) — before the next run, and the numbers
-from any lane that followed it are suspect.
+binary ended — …`, #2155). If a lane fails after one of those lines, the sweep stopped its feeder:
+the failure is the cut's effect, not the lane's own. Outside both, stopped only by their lane's own
+cleanup that a run cut short never reaches: the player driver (`internal/live/player_live_test.go`),
+the console lane's docker container (`internal/live/console_live_test.go`) and the Chrome soak
+driver (`internal/live/macos_live_test.go`); a kill of the whole process tree takes the watchdog
+with it. After either, sweep the machine — `ps -Ao pid,ppid,comm` for `ffmpeg`, `fluxpackr`,
+`cmafposter`, `tsfeed` with PPID 1 (or your session's subreaper on Linux) — before the next run, and
+the numbers from any lane that followed it are suspect.
 
 **A capture through the stage.** `go run ./hack/timingreplay -vector <ts|ertmp|cmaf|cmaf-tfdt|hls-pdt|ladder>
 [-rate N/D] [-d D] FILE [FILE2]` replays a real encoder's stamps (an FLV, or a TS read by the TS
@@ -313,8 +313,8 @@ Each rule says whether a machine or a reviewer enforces it.
 - **Encoder side:** `fluxpackr_reanchors_total`, `fluxpackr_pts_implausible_total`,
   `fluxpackr_track_missing`. **Node side:** `fluxpackr_units_unanchorable_total{reason="off-map"}`
   (`reason="gop-off-grid"` is the encoder's keyframe interval).
-- **A live test failed:** its evidence is under `/tmp/fluxpackr-live/<TestName>-<timestamp>/`, written
-  before cleanup.
+- **A live test failed:** its evidence is under `/tmp/fluxpackr-live/<TestName>-<timestamp>/`,
+  written before cleanup.
 - **Reproducing a known finding:** the `*-diagnose` targets succeed on the expected verdict.
 - **Byte-level doubt:** `hack/inspect/mp4.sh`, `docs/internal/ffmpeg-references.md`, `make oracle`,
   `make dashif-check`.

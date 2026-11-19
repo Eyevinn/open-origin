@@ -112,7 +112,7 @@ func (s *stage) emit(
 // #2149): a restart's break then discards what the queue held when the IDR
 // arrived, as it did without the wait, rather than what the wait left in it.
 func (s *stage) drainPaced(ctx context.Context, out chan<- GridUnit) bool {
-	if s.stepWaits {
+	if s.waits == waitStep {
 		return true
 	}
 	return s.drainTo(ctx, s.arrived, out)
@@ -154,13 +154,13 @@ func (s *stage) releaseLost(ctx context.Context, now time.Time, out chan<- GridU
 		run.lost = len(run.held)
 	}
 	// A lost session's epoch has no next unit coming to end its wait (#1864).
-	if s.epochWaits && !s.endEpochWait(ctx, out) {
+	if s.waits == waitEpoch && !s.endWait(ctx, out) {
 		return false
 	}
 	// A stepped IDR's wait holds the queue here as in drainPaced: a pause in it
 	// releases nothing, and a stall's tail goes out once the next position's
 	// unit ends the wait (#2149, 2026-11-18).
-	if s.stepWaits {
+	if s.waits == waitStep {
 		return true
 	}
 	return s.drainTo(ctx, now, out)

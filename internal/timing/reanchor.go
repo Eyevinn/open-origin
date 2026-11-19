@@ -105,8 +105,8 @@ func (s *stage) runCause(track api.TrackID) ReanchorCause {
 }
 
 // steppedWithItsVideo reports whether track's held run stepped back as far as
-// the reference did inside its GOP (referenceStep), to within law 5's bound,
-// max(20 ms, half a frame). Such a run is concealed onto the anchor in force
+// the reference did inside its GOP (referenceStep), to within the lip-sync
+// bound, max(20 ms, half a frame). Such a run is concealed onto the anchor in force
 // rather than given a map of its own (#1470): the reference's run is concealed
 // there by its own continuation, and its video placed there a step off until
 // its next IDR moves the map, so the audio given its own map sat the step off
@@ -591,12 +591,12 @@ func (s *stage) breakAnchor(
 	// A stepped IDR whose snap lands behind media already placed is concealed
 	// as its continuation, and the map moves at the next lattice IDR
 	// (steppedOffLattice, #2149). Until that position's first unit arrives
-	// the run waits; endStepWait breaks it as before if none comes.
+	// the run waits; endWait breaks it as before if none comes.
 	continued, onLattice := Anchor{}, false
-	if suspect := s.suspect[track]; !suspect.judged && !suspect.misplaced && grid == s.grid && !s.stepGivenUp && track == s.reference {
+	if suspect := s.suspect[track]; !suspect.judged && !suspect.misplaced && grid == s.grid && s.givenUp != waitStep && track == s.reference {
 		var wait bool
 		continued, anchor, onLattice, wait = s.steppedOffLattice(track, run, idr, anchor)
-		if s.stepWaits = wait; wait {
+		if s.waitFor(waitStep, wait); wait {
 			return false
 		}
 	}
@@ -694,7 +694,7 @@ func (s *stage) breakAnchor(
 	s.breaks++
 	s.referenceStep = 0
 	// The anchor moved, so every track owes a Boundary on its first unit on it
-	// (law 2, TIME-8), not only this run's first unit: that one may never go out
+	// (TIME-8), not only this run's first unit: that one may never go out
 	// (stranded, refused, dropped below the boundary, #1121), and a track the
 	// new anchor places without one reaches the packager on a map it was never
 	// told opened.
@@ -866,7 +866,7 @@ func (s *stage) carryDrift(
 // carry the part of it the next break keeps (an owed step's kept), anchor the
 // map that puts it there, and last the newest unit of its own timeline, which
 // its next unit has to continue for it to stay on that map. by is the step a
-// hole in its timeline is told from a lost stretch by (pausedFor): the break's
+// skip in its timeline is told from a lost stretch by (pausedFor): the break's
 // own step as its video's arrival shows it, or lag for a sure follow.
 type following struct {
 	from, last, lag, carry, by int64
@@ -888,8 +888,8 @@ type following struct {
 // 2026-11-16). Only a timeline break steps: a judged jump, a realign and a
 // splice place the video on its own timeline, and carry a lag already held.
 // An encoder restart, whose audio steps too, does not continue, and follows
-// nothing. The step a hole in the track's timeline is told from a lost stretch
-// by is the video's own hole less its arrival's pause across the break, as
+// nothing. The step a skip in the track's timeline is told from a lost stretch
+// by is the video's own skip less its arrival's pause across the break, as
 // stepOn reads a step: a break across a cut the feed returned late from has a
 // step of the media lost and the lateness for this, and audio that returned as
 // late stepped with it, not paused (#2152; user 2026-11-18).
@@ -900,8 +900,8 @@ func (s *stage) followFrom(track api.TrackID, first api.MediaUnit, anchor Anchor
 		step = first.DTS - prev - s.unitStep[track]
 	}
 	by := step
-	if at := s.placedAt[track]; step != 0 && len(at) > 0 && !at[len(at)-1].IsZero() && !first.ArrivalTS.IsZero() {
-		by = first.DTS - prev - TicksIn(first.ArrivalTS.Sub(at[len(at)-1]), s.options.SourceTimescale)
+	if recent := s.placed[track]; step != 0 && len(recent) > 0 && !recent[len(recent)-1].at.IsZero() && !first.ArrivalTS.IsZero() {
+		by = first.DTS - prev - TicksIn(first.ArrivalTS.Sub(recent[len(recent)-1].at), s.options.SourceTimescale)
 	}
 	s.followBy(track, step, by, first.ArrivalTS, anchor)
 }
@@ -925,9 +925,9 @@ func (s *stage) followBy(track api.TrackID, step, by int64, stepped time.Time, a
 		return
 	}
 	lasts, ats := maps.Clone(s.lastPlaced), map[api.TrackID]time.Time{}
-	for id, at := range s.placedAt {
-		if len(at) > 0 {
-			ats[id] = at[len(at)-1]
+	for id, recent := range s.placed {
+		if len(recent) > 0 {
+			ats[id] = recent[len(recent)-1].at
 		}
 	}
 	for id, f := range held {
@@ -1115,7 +1115,8 @@ func (s *stage) continuedAcross(track api.TrackID, first int64) {
 // stepped, or never reached from on the timeline it numbers, has not. The
 // check opens a step early and bounds the step on both sides, because a track
 // that stepped back at the video's instant lands its first unit behind from
-// (by more than its step) or less than a step after its last (#2103, law 5).
+// (by more than its step) or less than a step after its last (#2103), and left
+// on the anchor in force it sits that step off its video's lip sync.
 // Stepped back by one, its first unit repeats the last and is refused (place),
 // so the units placed read as continued and the repeat is what says it stepped.
 // A run it holds says so too when its head is not one step after its last: it
@@ -1127,7 +1128,7 @@ func (s *stage) continuedAcross(track api.TrackID, first int64) {
 // step: a step within the drift tolerance is its unit step until the next, and
 // read as one step it hides itself (#2138).
 //
-// A hole the track's arrival paused for (pausedFor, against by, the video's
+// A skip the track's arrival paused for (pausedFor, against by, the video's
 // step being tested) is a stretch the feed lost while the timeline went on,
 // and continues it (#2142, #2152). Not one that opened
 // before the unit that took the break's step arrived (stepped): that step was
@@ -1138,52 +1139,54 @@ func (s *stage) continuedAcross(track api.TrackID, first int64) {
 // it: that is a frame, not a stretch lost, and fails only against a step the
 // shortest gap shrank. An audio that stepped back with its video by less than
 // one of its frames shows that gap, and read as paused, every frame after it
-// had it continue and follow the step a second time (#2168, law 5).
+// had it continue and follow the step a second time, past lip sync (#2168).
 func (s *stage) continuedSince(track api.TrackID, from, by int64, stepped time.Time) bool {
-	placed, step := s.placedDTS[track], s.unitStep[track]
+	placed, step := s.placed[track], s.unitStep[track]
 	frame := step
 	// The guard's edge: where the units' durations vary (Opus mixing 10 and 20
 	// ms frames) or a splice leaves a short or half frame in the window, every
 	// whole gap is past one and a half of the shortest, and a track that
 	// continued reads as stepped and does not follow. AAC's frames, 1890 or 1980
-	// ticks at 44.1 kHz on a 90 kHz clock, stay within half of the shortest.
+	// ticks at 48 kHz (2070 or 2160 at 44.1 kHz) when stamped in whole
+	// milliseconds on a 90 kHz clock, stay within half of the shortest.
 	for i := 1; i < len(placed); i++ {
-		if gap := placed[i] - placed[i-1]; gap > 0 && gap < step {
+		if gap := placed[i].dts - placed[i-1].dts; gap > 0 && gap < step {
 			step = gap
 		}
 	}
-	if len(placed) == 0 || step <= 0 || placed[0] > from-step {
+	if len(placed) == 0 || step <= 0 || placed[0].dts > from-step {
 		return false
 	}
-	if head, held := s.heldHead(track); held && !oneStep(placed[len(placed)-1], head.DTS, step) {
+	if head, held := s.heldHead(track); held && !oneStep(placed[len(placed)-1].dts, head.DTS, step) {
 		return false
 	}
 	if repeat, refused := s.repeated[track]; refused && repeat > from-step {
 		return false
 	}
-	at := s.placedAt[track]
 	for i := 1; i < len(placed); i++ {
-		if max(placed[i-1], placed[i]) > from-step && !oneStep(placed[i-1], placed[i], step) &&
-			(len(at) != len(placed) || at[i-1].Before(stepped) || continues(placed[i-1], placed[i], frame+frame/2) ||
-				!s.pausedFor(placed[i-1], at[i-1], placed[i], at[i], by)) {
+		last, next := placed[i-1], placed[i]
+		if max(last.dts, next.dts) > from-step && !oneStep(last.dts, next.dts, step) &&
+			(last.at.Before(stepped) || continues(last.dts, next.dts, frame+frame/2) ||
+				!s.pausedFor(last.dts, last.at, next.dts, next.at, by)) {
 			return false
 		}
 	}
-	return placed[len(placed)-1] > from
+	return placed[len(placed)-1].dts > from
 }
 
-// pausedFor reports whether a hole in a track's timeline, from decode time
+// pausedFor reports whether a skip in a track's timeline, from decode time
 // from, which arrived at at, to to, which arrived at arrived, is a stretch the
-// feed lost while the timeline went on: the hole less its arrival's pause is
+// feed lost while the timeline went on: the skip less its arrival's pause is
 // within half of by, the video's step the caller tests against, of none (user
 // 2026-11-18 on #2152). Audio that lost the same second as its video continued
-// across it; one that stepped with its video shows a hole longer than its
+// across it; one that stepped with its video shows a skip longer than its
 // pause by the step, and one off both by more is neither. Half the video's
 // step, not the track's own frame: a demux stamps one arrival on every frame
-// of a PES (internal/demux/session.go:952-965), so with n AAC frames to a PES
-// the pause is up to n-1 frames off the hole, and arrival jitters; half a frame
+// of a PES (demux.Session's emit), so with n AAC frames to a PES
+// the pause is up to n-1 frames off the skip, and arrival jitters; half a frame
 // missed both (#2152), while an audio co-step of less than a frame read as a
-// frame's wobble to a bound of a whole frame (law 5).
+// frame's wobble to a bound of a whole frame, past lip sync's max(20 ms, half a
+// frame).
 func (s *stage) pausedFor(from int64, at time.Time, to int64, arrived time.Time, by int64) bool {
 	return to > from && !at.IsZero() && !arrived.IsZero() &&
 		2*magnitude(to-from-TicksIn(arrived.Sub(at), s.options.SourceTimescale)) <= magnitude(by)
@@ -1197,7 +1200,7 @@ func oneStep(from, to, step int64) bool {
 // followItsVideo puts a track on the map followFrom set aside for it when its
 // first unit after the break continues the newest before it, and keeps it
 // there while each next one does: the first that does not ends the follow,
-// and the track is judged on its own from there. One after a hole its arrival
+// and the track is judged on its own from there. One after a skip its arrival
 // paused for (pausedFor, against the follow's by) continues: the feed lost that
 // stretch of every track (#2142, #2152).
 func (s *stage) followItsVideo(unit api.MediaUnit) {

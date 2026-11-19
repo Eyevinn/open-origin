@@ -135,7 +135,16 @@ func (h *Harness) startLadderHiThenLo(hi, lo ladderLeg) {
 	began := time.Now()
 	h.startLadderProcess(hi)
 	sender, release := h.startHeldLeg(lo)
-	h.WaitFor(ladderStartGrace-time.Since(began), "the channel placing the hi leg's video inside its start grace, so it anchored on hi", func() (bool, string, error) {
+	h.waitForHiPlaced(ladderStartGrace-time.Since(began), "the channel placing the hi leg's video inside its start grace, so it anchored on hi")
+	release()
+	h.waitForLadderProcess(sender, lo.input)
+}
+
+// waitForHiPlaced waits up to within for the twoencoders channel to place the
+// hi leg's video, which it shows as a clock skew for v1080 on /metrics.
+func (h *Harness) waitForHiPlaced(within time.Duration, what string) {
+	h.t.Helper()
+	h.WaitFor(within, what, func() (bool, string, error) {
 		body, err := h.metrics()
 		if err != nil {
 			return false, err.Error(), nil
@@ -143,8 +152,6 @@ func (h *Harness) startLadderHiThenLo(hi, lo ladderLeg) {
 		_, placed := ParseMetrics(body)[`fluxpackr_ingest_clock_skew_seconds{channel="twoencoders",track="v1080"}`]
 		return placed, string(body), nil
 	})
-	release()
-	h.waitForLadderProcess(sender, lo.input)
 }
 
 // startHeldLeg starts leg's sender through a relay that holds what the sender
@@ -152,14 +159,28 @@ func (h *Harness) startLadderHiThenLo(hi, lo ladderLeg) {
 // the leg arrives whole and at its own pacing, as if it had started there.
 func (h *Harness) startHeldLeg(leg ladderLeg) (*Process, func()) {
 	h.t.Helper()
+	var releasedAt time.Time
+	released := make(chan struct{})
+	release := sync.OnceFunc(func() { releasedAt = time.Now(); close(released) })
+	h.t.Cleanup(release)
+	return h.startRelayedLeg(leg, func(first time.Time) (time.Duration, bool) {
+		<-released
+		return max(0, releasedAt.Sub(first)), true
+	}), release
+}
+
+// startRelayedLeg starts leg's sender through a relay that passes each datagram
+// the sender writes on to the leg's tap, held the same time from when the
+// relay read it. hold is asked that time once, when the first is read, and
+// passes nothing on when it answers false. It is startHeldLeg's and
+// startAimedLeg's one relay (#2185).
+func (h *Harness) startRelayedLeg(leg ladderLeg, hold func(first time.Time) (time.Duration, bool)) *Process {
+	h.t.Helper()
 	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	var releasedAt time.Time
-	released := make(chan struct{})
-	release := sync.OnceFunc(func() { releasedAt = time.Now(); close(released) })
-	h.t.Cleanup(func() { _ = socket.Close(); release() })
+	h.t.Cleanup(func() { _ = socket.Close() })
 	relay := h.ladderLegRelay(leg.input)
 	tap := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: *relay}
 	type datagram struct {
@@ -179,29 +200,28 @@ func (h *Harness) startHeldLeg(leg ladderLeg) (*Process, func()) {
 		}
 	}()
 	go func() {
-		<-released
-		var hold time.Duration
-		for first := true; ; first = false {
-			d, ok := <-queue
-			if !ok {
-				return
-			}
-			if first {
-				hold = max(0, releasedAt.Sub(d.read))
-			}
-			time.Sleep(time.Until(d.read.Add(hold)))
-			if _, err := socket.WriteToUDP(d.body, tap); err != nil {
-				for range queue {
-				}
-				return
-			}
+		first, ok := <-queue
+		if !ok {
+			return
+		}
+		held, pass := hold(first.read)
+		for d, ok := first, pass; ok; d, ok = <-queue {
+			time.Sleep(time.Until(d.read.Add(held)))
+			// A datagram that fails to go is lost, as on a wire, and the
+			// leg goes on: once the cleanup closes the socket the reader
+			// closes the queue, so this ends within the hold.
+			_, _ = socket.WriteToUDP(d.body, tap)
+		}
+		for range queue {
 		}
 	}()
-	// The sender writes to the relay's port for the one start, as
-	// startAimedLeg's does, restored so that Close's port check is the tap's.
+	// The sender writes to the port that stands for the leg's tap, so the
+	// relay's stands there for the one start, as startLadderLegsOnEach does,
+	// restored by defer so that a failed start leaves Close's port check on
+	// the tap's.
 	defer func() { *relay = tap.Port }()
 	*relay = socket.LocalAddr().(*net.UDPAddr).Port
-	return h.startLadderProcess(leg), release
+	return h.startLadderProcess(leg)
 }
 
 // startLadderEncoder starts the legs from one ffmpeg, one output each, then

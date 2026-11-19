@@ -238,7 +238,8 @@ func (s *stage) lockGrid(rate api.Rational, fellBack, giveUp bool) {
 	// The map is the anchoring IDR's lattice slot, not its own stamp (user,
 	// 2026-11-10 on #1793): a jittered anchoring IDR otherwise puts every frame
 	// after it off its slot by the jitter, and the stage moved the map back
-	// with an Interval at the first IDR that opened a position (law 1b).
+	// with an Interval at the first IDR that opened a position, where jitter on
+	// an IDR alone never re-anchors.
 	slot, named := onSlot(grid, s.held[s.anchorIndex:], s.anchorTrack, s.options.SourceTimescale)
 	if !named && !giveUp {
 		s.pending.rate, s.pending.fellBack = rate, fellBack

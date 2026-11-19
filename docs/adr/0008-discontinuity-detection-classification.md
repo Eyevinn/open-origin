@@ -1,6 +1,6 @@
 # Discontinuity detection & classification: conceal / re-anchor / reconfigure
 
-**Status:** accepted — feeds ADR-0004; refines DEMUX-10, TIME-3/5/8, GEN-8 — amended by #959 (2026-10-12): a source clock's drift is not corrected, and TIME-5's re-anchor clause is refused — corrected by #1031 (2026-10-14): a fast clock is re-anchored at the lead cap, not stopped — noted by #1065 (2026-10-16): the debounce and the skip at the lead cap are accepted departures, and the costs of the timing epic (#1060) — corrected by the #1060 coverage audit (2026-10-16): the two-boundary cost of a corrupted SPS, the PMT's part in classification, and followers' adoption of the policy — corrected by #1156 (2026-10-19): a hidden step can cost more than one segment — noted by #1260 (2026-10-28): the input contract's thresholds and their sources — corrected by #1486 (2026-10-29): the lip-sync row's source — corrected by #1416 (2026-11-11): the reference wait's count — amended by #1878 (2026-11-12): a track-set add opens at the video's next random-access point — corrected by #2044 (2026-11-15): the add waits a position longer when the audio trails the video — noted by #2172 (2026-11-18): a reconfiguration's trailing segment takes the `gopPolicy` answer, and GEN-8's "corrupt" is structure and timeline
+**Status:** accepted — feeds ADR-0004; refines DEMUX-10, TIME-3/5/8, GEN-8 — amended by #959 (2026-10-12): a source clock's drift is not corrected, and TIME-5's re-anchor clause is refused — corrected by #1031 (2026-10-14): a fast clock is re-anchored at the lead cap, not stopped — noted by #1065 (2026-10-16): the debounce and the skip at the lead cap are accepted departures, and the costs of the timing epic (#1060) — corrected by the #1060 coverage audit (2026-10-16): the two-boundary cost of a corrupted SPS, the PMT's part in classification, and followers' adoption of the policy — corrected by #1156 (2026-10-19): a hidden step can cost more than one segment — noted by #1260 (2026-10-28): the input contract's thresholds and their sources — corrected by #1486 (2026-10-29): the lip-sync row's source — corrected by #1416 (2026-11-11): the reference wait's count — amended by #1878 (2026-11-12): a track-set add opens at the video's next random-access point — corrected by #2044 (2026-11-15): the add waits a position longer when the audio trails the video — noted by #2172 (2026-11-18): a reconfiguration's trailing segment takes the `gopPolicy` answer, and GEN-8's "corrupt" is structure and timeline — noted by #2246 (2026-11-19): a re-anchor's trailing segment takes it too
 
 > **Note, 2026-10-02.** This ADR is appended to, not rewritten. Its "drift is absorbed (drop/pad,
 > TIME-5)" under *Frame-rate specifics* names a mechanism the tree no longer has; the addendum at the
@@ -517,3 +517,27 @@ Lines are at `e47f9810`: `Sink.closeForReconfigure`, `internal/channel/sink.go:2
 `Sink.padded` and `Sink.spliced`, `internal/channel/fill.go:1208` and `:1174`. The test,
 `TestTheOldConfigurationsTrailingSegmentFollowsTheGOPPolicy` in `internal/channel/reconfigure_test.go`,
 asserts the trailing position's duration under each policy.
+
+## Note (2026-11-19, #2246): a re-anchor's trailing segment takes the `gopPolicy` answer too
+
+Appended, nothing above is rewritten. *Boundary placement* says the old Interval's trailing segment
+is "emitted short or dropped entirely (per policy) — never run to the grid boundary with a concealed
+tail". The note of 2026-11-18 above records the build's departure from that for a reconfiguration
+only. A re-anchor departs the same way, and this note records it; it changes neither the output nor
+the text above.
+
+- **What the build does.** An encoder that restarts inside an open position, with no outage, opens
+  a new Interval there, and the old Interval's trailing position goes through GEN-8's decision point
+  as a reconfiguration's does. Restarted one second into a 2 s position, the old Interval's last
+  v720 position spans d/2 under `short` and d under `pad` and `splice`, concealed to the grid
+  boundary, and its one concealment row names the policy that answered, with a shortfall of d/2
+  (`TestTheOldIntervalsTrailingSegmentFollowsTheGOPPolicy`, `internal/channel/reanchor_test.go`,
+  #2244).
+- **What agrees with it.** DEMUX-10's row in `REQUIREMENTS.md` states the rule for every boundary:
+  the trailing segment takes GEN-8's `gopPolicy` answer, concealed under `pad` and `splice`, short
+  under `short`, dropped when nothing was laid in it.
+- **What is not decided here.** The user's decision on #2172 covers a reconfiguration. No decision
+  on a re-anchor's trailing segment is recorded, and this note takes none: it records where
+  *Boundary placement* and the build part, and the test that shows it.
+
+Source: the milestone #5 close-out (#2246, the lead's comment of 2026-11-19, from #2244).

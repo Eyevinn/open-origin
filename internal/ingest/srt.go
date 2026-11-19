@@ -384,16 +384,17 @@ type srtReader struct {
 	// message should carry, once one has been read. The protocol's receiver
 	// gives up on a packet it can no longer deliver in time and delivers the
 	// one after it; that is a gap at the demux edge and never a stall, so the
-	// skip in sequence numbers is reported as it is read. Not the library's
-	// PktRecvDrop: gosrt v0.13.0 counts there every retransmission that
-	// arrives after its packet was received, acknowledged or delivered — a
-	// duplicate, or a late copy of a hole TSBPD already skipped — so it
-	// counts copies that arrived rather than packets that did not (#1352).
-	// The skipped hole itself is PktRecvLost, new in v0.12.0, which this reader
-	// does not read (congestion/live/receive.go).
+	// skip in sequence numbers is reported as it is read. The library counts
+	// the same skipped holes in PktRecvLost, which stats exports as Dropped
+	// (#2239); not in PktRecvDrop, where gosrt v0.13.0 counts every
+	// retransmission that arrives after its packet was received, acknowledged
+	// or delivered — a duplicate, or a late copy of a hole TSBPD already
+	// skipped — so copies that arrived rather than packets that did not
+	// (#1352, congestion/live/receive.go).
 	//
 	// One hole is outside this count: one ahead of a connection's first
-	// delivered packet, since the reader seeds next from that packet. The
+	// delivered packet, since the reader seeds next from that packet, while
+	// PktRecvLost counts it from the handshake's initial sequence number. The
 	// initial sequence number the handshake agreed would close it, and gosrt
 	// v0.13.0 still keeps it private: counting it is owed until a gosrt tag
 	// exposes it (#1359, user 2026-11-09).
@@ -433,8 +434,9 @@ func (r *srtReader) bound() (time.Duration, string) {
 
 // srtConn is the slice of gosrt's Conn this reader uses, declared here for the
 // reason Reporter is declared in this package: it is the documentation of what
-// the reader needs from a connection, and it is what lets a test drive a
-// TLPKTDROP gap, which loopback cannot be made to produce on demand.
+// the reader needs from a connection, and it is what lets a test script the
+// sequence numbers and statistics a TLPKTDROP gap leaves without a relay that
+// withholds a packet (srtdrop_test.go).
 type srtConn interface {
 	ReadPacket() (packet.Packet, error)
 	Stats(s *srt.Statistics)
@@ -555,9 +557,12 @@ func (r *srtReader) Close() error {
 
 // SRTStats is what one SRT connection's own statistics say about its link
 // (MON-17): the smoothed round-trip time, and the receiver's packets dropped
-// (too late for its latency window) and lost (found missing, whether or not a
-// retransmission recovered them), each since the connection opened. Lost is
-// gosrt's PktRecvLoss, libsrt's pktRcvLossTotal, not PktRecvLost.
+// (given up on, not received or recovered in time for its latency window) and
+// lost (found missing, whether or not a retransmission recovered them), each
+// since the connection opened. Dropped is gosrt's PktRecvLost, the holes TSBPD
+// skipped, and not its PktRecvDrop, which counts late and duplicate copies
+// that did arrive (#2239). Lost is gosrt's PktRecvLoss, libsrt's
+// pktRcvLossTotal.
 type SRTStats struct {
 	RTT           time.Duration
 	Dropped, Lost uint64
@@ -571,7 +576,7 @@ func (r *srtReader) stats() SRTStats {
 	r.conn.Stats(&s)
 	return SRTStats{
 		RTT:     time.Duration(s.Instantaneous.MsRTT * float64(time.Millisecond)),
-		Dropped: s.Accumulated.PktRecvDrop,
+		Dropped: s.Accumulated.PktRecvLost,
 		Lost:    s.Accumulated.PktRecvLoss,
 	}
 }

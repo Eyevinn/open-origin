@@ -80,11 +80,28 @@ func runServe(stdout, stderr io.Writer, args []string) int {
 		return exitUsage
 	}
 
-	if err := serve(stdout, stderr, flags); err != nil {
+	err := serve(stdout, stderr, flags)
+	if err != nil && !errors.Is(err, errRestart) {
 		_, _ = fmt.Fprintf(stderr, "fluxpackr: %v\n", err)
+	}
+	return exitFor(err)
+}
+
+// errRestart ends serve after a restart asked for on the control listener has
+// drained the node: not a failure, and not a plain stop either.
+var errRestart = errors.New("drained for a restart")
+
+// exitFor is serve's exit status: exitRestart after a restart's drain, the
+// failure status after any other error, and exitOK after a stop.
+func exitFor(err error) int {
+	switch {
+	case err == nil:
+		return exitOK
+	case errors.Is(err, errRestart):
+		return exitRestart
+	default:
 		return exitFailure
 	}
-	return exitOK
 }
 
 func serve(stdout, stderr io.Writer, flags *serveFlags) error {
@@ -377,7 +394,16 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		return err
 	}
 
+	// The console's Restart arrives here and is drained on by the signal loop;
+	// a second one asked for while the first is pending is the same restart.
+	restarts := make(chan struct{}, 1)
 	control := monitor.NewControlHandler(monitor.Options{
+		Restart: func() {
+			select {
+			case restarts <- struct{}{}:
+			default:
+			}
+		},
 		Store:           configs,
 		Document:        document,
 		DocumentRefusal: documentRefusal,
@@ -514,6 +540,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 
 		reloadOwed:  reloadOwed,
 		interrupted: interrupted,
+		restarts:    restarts,
 	}
 	if running {
 		// A read that resolves a channel re-applies the generation the node
@@ -731,6 +758,11 @@ type supervision struct {
 	// fixtures, is a start nobody signalled.
 	reloadOwed  bool
 	interrupted os.Signal
+
+	// restarts is where the control listener's restart (monitor.Options.Restart)
+	// arrives: the loop drains on it as on SIGTERM and returns errRestart. Nil,
+	// as in the fixtures, is a node nobody can restart that way.
+	restarts <-chan struct{}
 }
 
 // supervise is the signal loop: SIGHUP reapplies, SIGTERM and SIGINT drain.
@@ -788,6 +820,16 @@ func (s supervision) loop(signals <-chan os.Signal) error {
 			if again {
 				again, reapplying = false, reapply()
 			}
+
+		case <-s.restarts:
+			// The console's Restart: the drain a SIGTERM runs, then the status
+			// that tells the supervisor to start the binary on disk again.
+			s.logger.Info("restarting: draining, then exiting for the supervisor to start this binary again",
+				"exit", exitRestart)
+			if err := s.drain(signals); err != nil {
+				return err
+			}
+			return errRestart
 
 		case sig := <-signals:
 			if sig == syscall.SIGHUP {
@@ -1056,25 +1098,28 @@ func reconcileGeneration(
 	return plan
 }
 
-// The three phases of NFR-13's drain, named because the overrun line names the
-// one that spent the deadline. They are the log's vocabulary rather than the
-// code's — nothing branches on them — so they are strings and not a type.
+// The three phases of NFR-13's drain that spend its deadline, named because the
+// overrun line names the one that did. The fourth, CloseIngest, takes no context
+// and spends none, so it has no name here. They are the log's vocabulary rather
+// than the code's — nothing branches on them — so they are strings and not a type.
 const (
 	drainDelivery = "delivery"
 	drainChannels = "channels"
 	drainControl  = "control"
 )
 
-// drain is NFR-13, and it has three phases inside one deadline.
+// drain is NFR-13, and it has four phases inside one deadline: delivery,
+// channels, CloseIngest and control. Three of them spend it.
 //
 // Readiness fails first, so a load balancer stops sending work before the
-// process stops taking it. Then delivery drains, so the responses already going
+// process stops taking it, and the contribution doors begin refusing new
+// sessions. Then delivery drains, so the responses already going
 // out finish. Then the channels stop — and their open spill packs are sealed,
 // which is the one thing in this sequence that is about the *next* process
 // rather than this one's clients (#57, sealOpenPacks). Then the control plane
 // drains — last, so /readyz, /metrics and /api/streams are still answering while
 // all of the above happens and a draining node can be watched rather than
-// inferred (MON-14).
+// inferred (MON-14). The doors are closed between the last two, by CloseIngest.
 //
 // This is the only place the order is written down as an order. Everything it
 // calls is deliberately ignorant of what comes before and after it, which is
@@ -1084,10 +1129,10 @@ const (
 // The deadline is one promise about the node rather than one per phase, and it
 // starts at the signal: the supervise loop calls this the moment one arrives,
 // and a reconcile still in flight then is cut at the same deadline (#577). So
-// three things can now spend it. Which one did is a field on the overrun line:
+// three phases can now spend it. Which one did is a field on the overrun line:
 // "the drain ran out of time" without naming the phase sends an operator to
-// lengthen a deadline that was not the problem, and with three phases there are
-// now three wrong answers to reach for.
+// lengthen a deadline that was not the problem, and with three phases able to
+// spend it there are now three wrong answers to reach for.
 //
 // The two outcomes — finished, or ran out of time — are logged apart, because a
 // process that exits the same way in both cases has told an operator nothing.
@@ -1224,7 +1269,7 @@ func (s supervision) refuseReloads(ctx context.Context, signals <-chan os.Signal
 
 // shutdownDeadline is the one deadline a SIGTERM gives the whole shutdown
 // (#577). drainTimeout starts at the signal, and everything still running then
-// spends that one: the drain's three phases, its wait for the transaction lock,
+// spends that one: the three of the drain's four phases that take it, its wait for the transaction lock,
 // and the reconcile a reapply or a control transaction was in the middle of.
 // Before it, a reconcile in flight at the signal kept a fresh drainTimeout of
 // its own and the drain began after it, so a node answered ready for up to two
@@ -1607,7 +1652,7 @@ func openSpill(cfg *config.Config, retention func(api.ChannelID) store.Retention
 // RAM-only node's nil WriteThrough fails the assertion and this whole path says
 // nothing.
 type segDirReclaimer interface {
-	ReclaimPreviousRuns(configured []api.ChannelID) (store.Reclamation, error)
+	ReclaimPreviousRunsKeeping(configured, pending []api.ChannelID) (store.Reclamation, error)
 }
 
 // reclaimSegDir settles this node's account with whatever a previous run left
@@ -1671,7 +1716,16 @@ func reclaimSegDir(logger *slog.Logger, tier store.WriteThrough, cfg *config.Con
 		return
 	}
 
-	done, err := sweeper.ReclaimPreviousRuns(cfg.ChannelIDs())
+	// A channel awaiting its first read has no d yet; the sweep keeps its media
+	// on its window alone, so naming it pending changes nothing for a config
+	// that loads (store.Spill.ReclaimPreviousRunsKeeping).
+	var pending []api.ChannelID
+	for _, id := range cfg.ChannelIDs() {
+		if cfg.Channels[id].AwaitingFirstRead() {
+			pending = append(pending, id)
+		}
+	}
+	done, err := sweeper.ReclaimPreviousRunsKeeping(cfg.ChannelIDs(), pending)
 	if err != nil {
 		logger.Error("the spill directory could not be fully reclaimed: this node's quota now "+
 			"understates what is on the volume, and the shortfall grows with every restart",

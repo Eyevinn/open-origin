@@ -56,14 +56,19 @@ LIVE_CORRUPTION_SECONDS ?= 52
 # `go test`, validated as a positive integer, plus a margin over what the suite
 # measures. **The measurement, 2026-09-16 at LIVE_PARALLEL=4 on an 11-core
 # machine: 762 s** — a quarter past the default deadline, which is the whole
-# reason this knob exists. 2700 is three and a half times that, which is the
-# margin a slower box and a longer suite both need: the suite has grown by four
-# scenarios twice in one milestone, and the cost of a number that is too large
-# is nothing at all while the cost of one that is too small is the evidence.
+# reason this knob exists. 2700 was three and a half times that, a margin for a
+# slower box and a longer suite: the suite had grown by four scenarios twice in
+# one milestone, and the cost of a number that is too large is nothing at all
+# while the cost of one that is too small is the evidence.
+# **The suite outgrew 2700 too, 2026-11-19 at e1a9cd0e, same machine and
+# LIVE_PARALLEL=4:** the default run hit the deadline at 581 pass, 0 fail with
+# four lanes still running, and the same commit with 3600 passed 607 with
+# go test's own time at 2748 s (#2236). 3600 is the user's number (2026-11-19),
+# about 1.3 times that measurement, a smaller margin than 2700's was.
 # Raise it rather than lowering LIVE_PARALLEL if a slow box overruns.
 # docs/developer-guide.md section 4 is the gate table and says which end of a
 # run still leaves the machine dirty.
-LIVE_TIMEOUT_SECONDS ?= 2700
+LIVE_TIMEOUT_SECONDS ?= 3600
 # One calibration arm's deadline (make calibrate-weights): the settle cap
 # (scaleSettleCap, 720s) plus the cost window (scaleCostWindow, 120s) plus the
 # arm's own start-up bound (calibrationStartupWait, 180s), plus a margin for the

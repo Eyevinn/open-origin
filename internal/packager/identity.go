@@ -6,10 +6,12 @@ import (
 )
 
 // The output's two identities, checked at runtime as each position completes
-// (task #1259; laws 7 and 8 of the timing study; Apple HLS authoring 7.3 and
-// 8.1). A position that breaks one with no timeline row recording why is a WARN
-// and an increment of fluxpackr_output_identity_violations_total; nothing is
-// changed, since the bytes are already in the store.
+// (task #1259: a position's tfdt is the previous one's plus its duration inside
+// an Interval, and a playlist's EXTINF sum matches the media within one frame;
+// Apple HLS authoring 7.3 and 8.1). A position that breaks one with no timeline
+// row recording why is a WARN and an increment of
+// fluxpackr_output_identity_violations_total; nothing is changed, since the
+// bytes are already in the store.
 //
 // Only what no row records is counted (decisions 4 and 5 on #1259). The chain
 // is read within one anchor, from one position to the next, as decision 4 words

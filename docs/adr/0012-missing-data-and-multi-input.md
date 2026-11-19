@@ -306,3 +306,13 @@ among them, is concealed as before.
 `TestALadderReferenceRestartingAloneUnderTheBoundIsRefusedWhenTheInputEnds` pins it on the same
 ladder with the input ending 75 units after the restart: v720 and v540 each refuse those 75 units,
 hold no Configuration-2 segment, and are named once. No behaviour changes with this note.
+
+## Note (2026-11-18, #2188): the measurements of the 2026-11-16 note on #1465 are held in a record
+
+Appended, nothing above is rewritten; it changes no decision and no behaviour. The 2026-11-16 note on
+#1465 states what was decided and built. The measured block in it (the families measured on the stage
+at d = 1 s and 2 s, and the three that are worse) is evidence, and `docs/README.md` §3 sends evidence
+to a record. `docs/internal/archive/wave-h-timing-measurements-2026-11-18.md` holds that block's
+figures as that note gave them, with the costs of audio following its video's step that
+`docs/timing/predicates.md` and the user guide carried and now cite it for. The ADR's figures stay as
+written, since an ADR is not rewritten; cite the record for their size.

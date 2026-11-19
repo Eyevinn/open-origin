@@ -31,6 +31,8 @@ func TestTheConsoleIsServedWholeFromTheBinary(t *testing.T) {
 	for _, m := range named {
 		if !strings.HasPrefix(m[1], ui.AppPrefix) {
 			t.Errorf("the shell names %s, which is not one of the binary's console files", m[1])
+		} else if got := do(t, handler, http.MethodGet, m[1], nil).Code; got != http.StatusOK {
+			t.Errorf("the shell names %s, which GET answers %d: it is not embedded", m[1], got)
 		}
 	}
 

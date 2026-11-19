@@ -360,6 +360,11 @@ skipped between one delivered packet and the next. A hole ahead of a connection'
 packet, such as loss in a burst at connect, is not counted, because gosrt v0.13.0 keeps the
 connection's initial sequence number private. Until gosrt exposes it (#1359, criterion 3, owed; #1745), the
 count starts at the first delivered packet and undercounts a bad start.
+gosrt's own count of the holes its receiver skipped, `PktRecvLost`, does include that hole: with a
+connection's first data packet withheld it read 1 where `ingest-demux` read 0, in 3 runs of 3
+(#2249; gosrt `congestion/live/receive.go:73`, `:399-401`). So
+`fluxpackr_ingest_srt_recv_dropped_total`, which reads `PktRecvLost`, counts a start hole that
+`fluxpackr_dropped_units_total{edge="ingest-demux"}` does not.
 
 **SRT latency on a long path.** An SRT input's negotiated latency (`srt_latency_ms` in
 `/api/streams`) is the whole window in which a lost packet can be retransmitted, so it has to cover
@@ -497,9 +502,9 @@ re-anchors. A slow clock already loses positions' tails at the 2·`d` grace, lon
 alarm. **Ahead, nothing pages:** the pacer refuses units leading the clock by more than 30 s
 (`defaultMaxLead`, counted on [A8](#a8-implausible-timestamps)), so the gauge stops near 30 s, the
 stage re-anchors (`fluxpackr_reanchors_total{cause="timeline"}`), the held media is discarded on
-`fluxpackr_dropped_units_total{edge="timing-reanchor"}`, and the programme skips about 30 s every 30 s
-of lead. That skip is accepted (ADR-0008's note of 2026-10-16); the 5 s ticket on the ahead side for
-a real source is the trigger to revisit it.
+`fluxpackr_dropped_units_total{edge="timing-reanchor"}`, and the programme skips about 30 s every
+30 s of lead. That skip is accepted (ADR-0008's note of 2026-10-16); the 5 s ticket on the ahead side
+for a real source is the trigger to revisit it.
 
 **What to do.** Read `fluxpackr_node_clock_slew_ppm` to tell the encoder's clock from this node's
 ([Reading the clock series](#reading-the-clock-series)), fix NTP on the one that moves, then restart
@@ -530,6 +535,11 @@ of one rate.
   stamps are coarser than the millisecond-stamp line's 1 ms, or the rate is off the declared one
   over a long GOP; up to half a frame that is still inside the jitter clause:
   [A29](#a29-pts-residual-past-2-ms).
+  On an inherited timeline (`hls-program-date-time`, `cmaf-ingest-tfdt`) it is kept, though no cut
+  rule reads it there: it is the encoder's own stamps against the declared rate's lattice, so a
+  clean feed reads 0, filling `side="late"`'s first bucket with one sample per frame (about
+  180,000 an hour per track at 50 fps), and a residual there says the stamps are coarse or the
+  rate is off the declared one.
 - **`fluxpackr_ingest_frame_noise_seconds{track}`**: σ of the residuals frame to frame. When 3σ
   reaches half a frame the node logs `timing: the input's frame-to-frame noise reached half a frame`
   (and `fell back below half a frame`); past it the cut rule cannot tell jitter from a jump. Fix the
@@ -1134,13 +1144,14 @@ measure at the count you will run. The table is generated from `internal/hub/cos
 | **The reference channel**: HD video, one audio track, one UDP input | `ReferenceChannelUnits` | 14 |
 <!-- END GENERATED -->
 
-SRT costs about one and a half times UDP's CPU and no more memory, so an all-SRT node hits a CPU ceiling before
-`maxUnits` says so. `weightInputRTP` is unmeasured: the scale lanes feed UDP. Video is bucketed by
-declared bandwidth, not resolution, because `resolution` is usually empty. The preview decoder has
-one permit per channel (#1604) and no per-channel term: its decode work grows with the channel count,
-bounded per channel by `preview.cadence` and `preview.deadline`. `thumbnails: true` costs one unit, which under-prices
-its memory about 6.5 times: a node of thumbnail channels is memory-bound before `maxUnits` says so.
-Earlier sittings are in `docs/internal/archive/m3-contribution-verification.md`.
+SRT costs about one and a half times UDP's CPU and no more memory, so an all-SRT node hits a CPU
+ceiling before `maxUnits` says so. `weightInputRTP` is unmeasured: the scale lanes feed UDP. Video
+is bucketed by declared bandwidth, not resolution, because `resolution` is usually empty. The
+preview decoder has one permit per channel (#1604), which holds a channel to one decode at a time,
+but the cost model has no term for the decoder: its decode work grows with the channel count,
+bounded per channel by `preview.cadence` and `preview.deadline`. `thumbnails: true` costs one unit,
+which under-prices its memory about 6.5 times: a node of thumbnail channels is memory-bound before
+`maxUnits` says so. Earlier sittings are in `docs/internal/archive/m3-contribution-verification.md`.
 
 ### What the node exports about itself
 
@@ -1367,13 +1378,17 @@ scrape_configs:
 
 ## 13. Draining a node
 
-A drain is a rolling deploy's stop: three phases inside one `listeners.drainTimeout`.
+A drain is a rolling deploy's stop: four phases, three of which spend the one `listeners.drainTimeout`
+(delivery, channels and control; the overrun line names the one that ran out). The contribution doors
+refuse new sessions as `draining` from the start, and close in phase 3, which takes no time of the
+deadline.
 
 | Phase | What finishes | Log |
 |---|---|---|
 | 1 delivery | the segment responses already going out | `readiness failing; draining` opens the window |
 | 2 channels | each channel finishes the position it is writing, then stops | `timeline event … interval.closed reason=channel-stopped` |
-| 3 control | the control listener itself | `drained`, or `drain deadline expired` |
+| 3 contribution doors | the doors close, after the channels have finished on their feeds | none |
+| 4 control | the control listener itself | `drained`, or `drain deadline expired` |
 
 Phase 2 takes up to one segment duration (NFR-13), channels in parallel. A `SIGHUP` stops what it
 removes or rebuilds at once, short, so only a deploy ends on whole segments. A reapply stop that runs

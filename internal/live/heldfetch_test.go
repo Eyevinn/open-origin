@@ -217,31 +217,25 @@ func heldThroughAShutdown(t *testing.T, reference []byte) (whole, requests int) 
 	defer func() { _ = server.Close() }()
 
 	addr := listener.Addr().String()
-	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
 	// The lane's address shape, so the pipeline is as long as the lane's.
-	held := holdFetch(t, kilobyteReads{conn}, addr, "/channels/ladder/1a2b3c4d5e6f/video/1763290000.m4s", reference)
+	held := holdFetch(t, kilobyteReads{dialHeldFetch(t, addr)}, addr, "/channels/ladder/1a2b3c4d5e6f/video/1763290000.m4s", reference)
 	defer held.Close()
 	opening := held.readSome(t, 1)
 
 	// Blocked mid-write: a handler under way, and none finishing. A connection
 	// between two responses is one Shutdown closes as idle, which is not the
 	// case under test.
-	deadline := time.Now().Add(testsupport.WaitCap(t))
-	for last := int64(-1); ; {
-		done := finished.Load()
-		if started.Load() == done+1 && done == last {
-			break
+	last, lastBegan := int64(-1), int64(-1)
+	waitUntil(t, "the server to block mid-response", func() bool {
+		done, began := finished.Load(), started.Load()
+		if done != last || began != lastBegan {
+			// The counts a give-up is read against: the last line logged.
+			t.Logf("the server has started %d and finished %d of %d responses", began, done, held.requests)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the server never blocked mid-response: started %d, finished %d of %d",
-				started.Load(), done, held.requests)
-		}
-		last = done
-		time.Sleep(20 * time.Millisecond)
-	}
+		blocked := began == done+1 && done == last
+		last, lastBegan = done, began
+		return blocked
+	})
 
 	draining := make(chan struct{})
 	server.RegisterOnShutdown(func() { close(draining) })
@@ -253,6 +247,17 @@ func heldThroughAShutdown(t *testing.T, reference []byte) (whole, requests int) 
 		t.Fatalf("Shutdown: %v", err)
 	}
 	return whole, held.requests
+}
+
+// dialHeldFetch opens holdFetch's connection to addr. A loopback connect is
+// answered or refused at once, so it gives up only at the run's own deadline.
+func dialHeldFetch(t *testing.T, addr string) net.Conn {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", addr, testsupport.WaitCap(t))
+	if err != nil {
+		t.Fatalf("dialling %s: %v", addr, err)
+	}
+	return conn
 }
 
 // kilobyteReads hands its reader at most a kilobyte per Read, so a socket it

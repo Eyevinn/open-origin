@@ -46,13 +46,14 @@ import (
 type IntervalID uint64
 
 // ProgrammeID identifies an EPG entry — a titled span on the channel wall clock,
-// ingested from EIT or XMLTV. It is the unit recording rules target.
+// read from a channel's XMLTV file or generated hourly. It is the unit
+// recording rules target.
 //
 // Stability: frozen
 //
 // Designed against: ARC-5 (rule-based recordings are programme-scoped), DEMUX-12
-// (EIT/XMLTV ingest produces these), ARC-3 (a Programme is a timeline overlay, not
-// a media boundary).
+// (the programme schedule, from an XMLTV file or the hourly default, produces
+// these), ARC-3 (a Programme is a timeline overlay, not a media boundary).
 type ProgrammeID string
 
 // ChannelState is a channel's published condition as the timeline records it.
@@ -729,6 +730,16 @@ type ProgrammeEntry struct {
 
 	// Title is the programme's title as the schedule gave it.
 	Title string `json:"title"`
+
+	// SubTitle, Description and Category are the schedule's episode title,
+	// synopsis and genre, and Icon is the URL of an image of the programme, each
+	// empty where the schedule gives none and in a row written before they
+	// existed. They are on the row, not looked up, so a recording keeps what it
+	// aired as after the schedule has moved on.
+	SubTitle    string `json:"subTitle,omitempty"`
+	Description string `json:"description,omitempty"`
+	Category    string `json:"category,omitempty"`
+	Icon        string `json:"icon,omitempty"`
 }
 
 // Type implements TimelineEvent.

@@ -442,15 +442,15 @@ func (a *attempt) answer(at time.Time, picture Picture, err error) {
 // by advancing, and a decode's verdict no longer depends on how fast the machine
 // running the test is. The 2 s default keeps its measured derivation (budget.go).
 //
-// One deadline covers the whole attempt — the wait for the permit and the decode
-// behind it — so a request can never take longer than the budget however busy the
-// channel is. When it expires the caller stops waiting and the goroutine keeps the
-// permit until it actually returns. That is the deliberate trade: a decode that
-// overran cannot be joined by a second one, so the worst case is that this
-// channel's previews and tiles stop until the first finishes, with the budget
-// counter saying so, and
-// never that a stuck decode is multiplied by every request behind it. Nothing in
-// the media path is touched either way.
+// One deadline covers the whole attempt — the wait for the permit and the
+// decode behind it — so a request can never take longer than the budget however
+// busy the channel is. When it expires the caller stops waiting and the
+// goroutine keeps the permit until it actually returns. That is the deliberate
+// trade: a decode that overran cannot be joined by a second one, so the worst
+// case is that this channel's previews and tiles stop until the first finishes,
+// with the budget counter saying so, and never that a stuck decode is
+// multiplied by every request behind it. Nothing in the media path is touched
+// either way.
 func hardened[T any](ctx context.Context, d *Decoder, channel api.ChannelID, state *attempt,
 	latest *IDR, budget Budget, work func(*IDR, Budget) (T, error), counted bool,
 ) (T, error) {
@@ -538,11 +538,11 @@ type outcome[T any] struct {
 }
 
 // fail counts a `/preview.jpg` failure under its channel and bounded reason and
-// returns the error unchanged. Anything that is not one of this package's Failures is
-// counted as a decode error rather than given a label of its own, because the
-// label set is closed. A failure whose attempt Forget has dropped is not counted:
-// the decode outlived its channel, and counting it would export the removed
-// channel's series again for the life of the process.
+// returns the error unchanged. Anything that is not one of this package's
+// Failures is counted as a decode error rather than given a label of its own,
+// because the label set is closed. A failure whose attempt Forget has dropped
+// is not counted: the decode outlived its channel, and counting it would export
+// the removed channel's series again for the life of the process.
 func (d *Decoder) fail(channel api.ChannelID, state *attempt, err error) error {
 	reason := ReasonDecode
 	var failure *Failure

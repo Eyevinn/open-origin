@@ -12,6 +12,11 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
+// Concern: media the sink holds while a degraded start waits out its grace
+// (#1952). An encoder restart, a rate change, a format change or an epoch no
+// sample entry can carry, held before the open, replays after it as it would
+// have arrived, and none of it is dropped below the handover.
+
 // drainHeldDegraded drains units through a degraded start whose declared v540
 // never describes itself, so the sink holds everything until the grace expires,
 // and fails the test if the sink dropped any of it.
@@ -55,17 +60,18 @@ func drainHeld(t *testing.T, units []api.MediaUnit, grace time.Duration) (trunkR
 	return trunkRun{sink: sink, segments: segments, events: events}, segments, tracker, err
 }
 
-// TestAJumpBeforeADegradedOpenDropsNoHeldMedia is #1952. A declared track that
-// never describes itself holds the Configuration for the start grace, and the
-// encoder restarts inside it: the sink holds the media from before the jump and
-// the media from after it. The Configuration opens on the oldest held unit's
-// anchor, so the held jump opens Interval 2 through the re-anchor path, as it
-// does when it lands after the open. Before, Interval 1 opened on the newest
-// held unit's anchor and the media before the jump mapped below its handover,
-// where the sink dropped it: four seconds here, ten on the lane #1950 declared.
-func TestAJumpBeforeADegradedOpenDropsNoHeldMedia(t *testing.T) {
+// TestAnEncoderRestartBeforeADegradedOpenDropsNoHeldMedia is #1952. A declared
+// track that never describes itself holds the Configuration for the start
+// grace, and the encoder restarts inside it: the sink holds the media from
+// before the restart and the media from after it. The Configuration opens on the
+// oldest held unit's anchor, so the held restart opens Interval 2 through the
+// re-anchor path, as it does when it lands after the open. Before, Interval 1
+// opened on the newest held unit's anchor and the media before the restart
+// mapped below its handover, where the sink dropped it: four seconds here, ten
+// on the lane #1950 declared.
+func TestAnEncoderRestartBeforeADegradedOpenDropsNoHeldMedia(t *testing.T) {
 	t.Parallel()
-	// Past the restart at 4 s, so the jump is held when the grace expires.
+	// Past the restart at 4 s, so the restart is held when the grace expires.
 	run, segments := drainHeldDegraded(t, restartUnits(sinkEpoch, 100, nil), 6*time.Second)
 
 	opened := 0
@@ -75,13 +81,13 @@ func TestAJumpBeforeADegradedOpenDropsNoHeldMedia(t *testing.T) {
 		}
 	}
 	if opened != 2 {
-		t.Errorf("the log opened %d Intervals, want 2: the oldest held anchor's and the jump's", opened)
+		t.Errorf("the log opened %d Intervals, want 2: the oldest held anchor's and the restart's", opened)
 	}
 
 	// Eight seconds on a 2 s grid is four positions, and the restart at 4 s puts
-	// the first two before the jump.
+	// the first two before it.
 	if got := storedSegments(t, segments, "v720"); len(got) != 4 {
-		t.Errorf("v720 stored positions %v, want four: two before the jump and two after it", got)
+		t.Errorf("v720 stored positions %v, want four: two before the restart and two after it", got)
 	}
 }
 

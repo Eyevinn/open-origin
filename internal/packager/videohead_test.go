@@ -11,6 +11,9 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
+// Concern: when a late video head is recorded (#1937): past half a frame, and
+// only where the previous position's media ends before it.
+
 // TestAVideoHeadPastHalfAFrameIsRecordedOnlyOverAGap is #1937: a late step
 // lands the next IDR 2,970 ticks past d·N on a 3,003-tick frame and the stage
 // re-anchors there. The head was judged against the whole mean step, as

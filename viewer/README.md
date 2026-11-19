@@ -1,4 +1,4 @@
-# hack/viewer — the end-user page
+# hack/viewer — fluxplayr, the end-user page
 
 A page that lists a node's channels and each channel's programmes, and plays the channel live, the
 airing programme from its start, or a recorded programme from its start to its end, in hls.js,
@@ -10,24 +10,49 @@ npm ci --prefix hack/player          # once: the pinned hls.js and dash.js
 open http://127.0.0.1:8001/
 ```
 
-The page's layout and words are the user's, approved from five mockups on 2026-11-02 (#1552).
+The page's layout and words are the user's, approved from five mockups on 2026-11-02 (#1552). On
+2026-11-04 the user asked for a logo, programme thumbnails on the timeline and a shelf of recordings
+under it, which the page calls fluxplayr, and then for a gopher: fluxpackr's (`images/favico.svg`,
+adapted from the Go gopher by Renée French, CC BY 4.0) with a play badge for its segment badge, the
+header's mark and the favicon, in the fluxpackr logo's slate, sky and amber.
 
+- **Times of day** are on the viewer's clock, in the browser's language, and 24-hour wherever the
+  viewer's time zone is in Europe: a browser exposes its language but not the region set beside it,
+  so an en-US browser in Europe/Stockholm writes 21:00 (user, 2026-11-04). Elsewhere the browser
+  locale's own clock applies.
+- **Posters**: each programme's picture, in the guide, on its card and in "More from …", is the
+  schedule's image (the list's `icon`, SVT's for svt1), else a frame of its own from the image track
+  30 s in (halfway to now while it is younger than a minute), else its title's first letter.
 - **The guide** (the home, wider than 700 px): one row per channel, time across, a now line. Left of
   it is recorded, on it is live, right of it the one upcoming programme the node lists. A channel not
   LIVE says so under its name. Clicking the programme on now opens the channel live; clicking a
   recorded one plays it. One that has left the window is hatched and the next one dashed; neither is
   clickable, and hovering says why. The guide spans the earliest listed start to the latest end when
-  the median programme gets at least 96 px that way, else 96 px per median programme, scrolled
-  sideways with the channel names pinned, opening with now at 70 % of the view; **Now** scrolls back.
-  Ticks step 5, 10, 15, 30 min, 1, 2, 3 or 6 h, the first at least 70 px apart, on the viewer's
-  clock. A block under 40 px wide shows its title on hover only.
+  the median programme gets at least 200 px that way, else 200 px per median programme (96 until
+  blocks carried posters), scrolled sideways with the channel names pinned, opening with now at 70 %
+  of the view; **Now** scrolls back. Ticks step 5, 10, 15, 30 min, 1, 2, 3 or 6 h, the first at
+  least 70 px apart, on the viewer's clock. A block shows its poster from 150 px wide, its title,
+  span and category from 40 px, and under 40 px its title on hover only, where the sub-title joins
+  it.
+- **Recorded**, under the guide: per channel, a card for each playable recording, newest first,
+  scrolled sideways: its poster with its length, title, sub-title, span, category and two lines of
+  its description. A card plays the recording.
 - **The watch page**: `#{channel}` plays the channel live, `#{channel}/{from}` one programme, `from`
-  as the list spells it; both reload and share. The bar under the player names what plays
-  (**Live**, **Start-over**, **Recorded**) with the programme's span and progress and one action,
-  **Start over** while live and **Go live** otherwise. "More from …" lists the channel's programmes
+  as the list spells it; both reload and share. **The player has the page's own controls** over the
+  video, not the browser's, which cannot show an image track (user, 2026-11-04): its bar spans the
+  programme with a knob at the playhead, then play and pause, mute and volume, the playhead's
+  instant and the programme's span, a pill naming what plays (a start-over's or a recording's takes
+  it to live) and full screen. Full screen takes the player, controls and previews with the video;
+  an iPhone, which full-screens a video only in its own player, gets that. The controls hide after
+  2.5 s of a resting pointer on a playing video. Keys: space or k plays and pauses, f is full screen,
+  m mutes, the arrows step 5 s. The bar under the player names what plays
+  (**Live**, **Start-over**, **Recorded**) with the programme's title and one action,
+  **Start over** while live and **Go live** otherwise. Under it, the programme's sub-title, category
+  and description, where the schedule gives them. "More from …" lists the channel's programmes
   under **Earlier**, **On now** and **Up next**: **Live** and **From start** on the airing one,
   **Play** on a recorded one. **← Guide** goes back.
-- **Scrub previews** (#1579; user, 2026-11-02): hovering or dragging the bar under the player shows,
+- **Scrub previews** (#1579; user, 2026-11-02; on the player's own bar since 2026-11-04, in and out
+  of full screen): hovering or dragging the player's bar shows,
   above the pointer, the channel's image-track tile at that instant and the instant on the viewer's
   clock, for live, a start-over and a recorded programme, never past now. Letting go plays from
   there: a programme seeks, and live starts the airing programme over from that instant. A channel
@@ -52,7 +77,10 @@ dash.js for another engine can log `Cannot set properties of null (setting 'play
 `dash.all.min.js`: rate listeners dash.js 5.2.1's `reset()` leaves on the element, dash.js's own and
 harmless (seen on #1557; not reported upstream). dash.js
 runs with `hack/player`'s settings: live catch-up on at ±0.05 for live, off for a start-over and a
-recorded programme (user, 2026-11-02). `?mpd=manifest` hands dash.js `dash/manifest.mpd` in place
+recorded programme (user, 2026-11-02). hls.js plays a programme from its start with no live sync:
+hls.js 1.5.20 starts an open EVENT playlist's alternate audio at its live-sync position whatever
+`startPosition` says, so a start-over of a long airing programme (svt1) buffered video from 0, audio
+from the live edge, and never played (2026-11-04). `?mpd=manifest` hands dash.js `dash/manifest.mpd` in place
 of `dash/timeline.mpd`, as `hack/player`'s page does.
 
 The guide and the tabs reload when the earliest airing programme of any channel ends, or with none
@@ -81,6 +109,11 @@ open http://127.0.0.1:18592/     # the viewer page; the console is http://127.0.
   title turns on the programme's boundary by that clock, so it reads the same in a recording as live.
 - `svt1`: SVT1 pulled by the node, its 360p and 720p renditions and Swedish audio, on SVT's own
   schedule through `hack/fieldtrial/svt-eit.py`. `--no-svt1` leaves it out.
+- `--window N` keeps N hours on each channel instead of 2, and sizes `segdirQuota` for them.
+- **Restart** in the console's header starts a new build without stopping the rig: the node drains
+  and exits with status 75, and the rig starts `./fluxpackr` again as it is on disk, so `make build`
+  then Restart runs the new node beside the same feed, page and Prometheus. Any other exit of the
+  node stops the rig as before.
 - Both keep a 2 h window on disk, 8,482 MiB at most (`segdirQuota`, the declared bandwidths times
   the window; 18,031 MiB with `--svt1-all`), under `--out` (default `$TMPDIR/fluxpackr-laptop-rig`).
 - With Docker and the console lane's pinned Prometheus image pulled, a Prometheus scrapes the

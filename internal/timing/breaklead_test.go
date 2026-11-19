@@ -9,6 +9,9 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
+// Concern: audio arriving ahead of its video across a break (#1099's lane at
+// d = 1 s): the leading audio run is kept, not lost to the break.
+
 // leadCutShape is #1099's gap lane at d = 1 s: one encoder, video at 25 fps
 // with a 2 s GOP and AAC audio arriving lead ahead of the video of the same
 // PTS, both lagging the wall clock by 1 s at the anchor and closing to 200 ms

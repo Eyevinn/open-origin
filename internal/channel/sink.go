@@ -231,8 +231,8 @@ type SinkOptions struct {
 
 	// LiveWindow resolves the channel's window from the live configuration,
 	// the one the renderers list an image track's sheets across, read each
-	// time the thumbnail stage floors a jump (#1142). Nil, or a 0 from it,
-	// floors at Window.
+	// time the thumbnail stage raises a sheet the window has passed (#1142).
+	// Nil, or a 0 from it, floors at Window.
 	LiveWindow func(api.ChannelID) time.Duration
 
 	// PeriodPolicy is output.WriterOptions.PeriodPolicy, handed to every
@@ -1114,7 +1114,7 @@ func (s *Sink) checkGOP(placed timing.GridUnit) error {
 //     stream whose cadence is the actual defect. Requiring the lock also fixes the
 //     order between the two checks without either one knowing about the other.
 //   - The segment must be the immediate successor of the last one this track
-//     opened. A jump means the track joined or resumed, and every join lands
+//     opened. A skip means the track joined or resumed, and every join lands
 //     mid-GOP: that is what an input coming back after a loss looks like, and
 //     ADR-0012 makes that degraded rather than fatal.
 //
@@ -1197,7 +1197,7 @@ func (s *Sink) isVideo(track api.TrackID) bool {
 // generation once every declared track has spoken.
 func (s *Sink) observe(ctx context.Context, placed timing.GridUnit) error {
 	// The Configuration opens on the map the oldest held unit was placed on, so
-	// every held unit replays as if it arrived after the open: a jump judged
+	// every held unit replays as if it arrived after the open: a re-anchor judged
 	// while the sink waited opens Interval 2 through the re-anchor path rather
 	// than Interval 1, which left the media held before it below the handover,
 	// dropped (#1952). Each track keeps the first packageable parameter sets it
@@ -1506,6 +1506,8 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 		return s.holdPending(ctx, placed)
 	}
 
+	seenAt := s.arrival(placed.Unit)
+	stamp := s.stampAt(track, seenAt)
 	// The fill runs up to meet returning media before the media is written, so
 	// the positions between where slate stood and where the feed came back are
 	// not left to nobody. Before the re-anchor as well as before the push: the
@@ -1517,6 +1519,9 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 	if err := s.fillStep(track, placed.Segment); err != nil {
 		return err
 	}
+	if err := s.fillSilence(track, placed.Segment, stamp); err != nil {
+		return err
+	}
 
 	if placed.Boundary {
 		if err := s.reanchor(placed); err != nil {
@@ -1524,14 +1529,13 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 		}
 	}
 
-	seenAt := s.arrival(placed.Unit)
 	// The detector learns that real media is flowing here and nowhere else, which
 	// is what keeps a fill from ending itself: the generator's own units reach
 	// the packager through deliver below, and deliver never tells the detector
 	// anything. A quarantined epoch has already returned above, because media
 	// this Configuration cannot package is not media coming back.
 	if s.detector != nil {
-		s.detector.saw(track, s.stampAt(track, seenAt))
+		s.detector.saw(track, stamp)
 	}
 	if at, produced := s.slate.produced[track]; !produced || placed.Segment > at {
 		s.slate.produced[track] = placed.Segment

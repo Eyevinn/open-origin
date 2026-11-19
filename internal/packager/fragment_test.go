@@ -253,6 +253,121 @@ func ascWithChannels(t *testing.T, channels byte) []byte {
 	return out.Bytes()
 }
 
+// TestA441kHzTrackIsDescribedAt44100AndCountedIn48000 is TIME-4's 44.1 kHz note on
+// the packager: the track is accepted and not resampled, so its sample entry and
+// its esds state 44100, while its mdhd and its decode times count in 48000, the
+// timescale every audio track is written in. One 1024-sample frame is then about
+// 1114.6 ticks, which no sample can carry, so each lasts 1114 or 1115
+// (ADR-0002, "44.1 kHz AAC steps 1114 or 1115 ticks"). A sample entry that said
+// 48000 would tell a player to play the samples about 9% fast.
+func TestA441kHzTrackIsDescribedAt44100AndCountedIn48000(t *testing.T) {
+	spec := audioSpec()
+	spec.ParamSets.Records = [][]byte{ascAt44100(t)}
+
+	init := mustInit(t, spec)
+	trak := init.Moov.Traks[0]
+	if got, want := trak.Mdia.Mdhd.Timescale, uint32(timing.AudioTimescale); got != want {
+		t.Errorf("the 44.1 kHz track's mdhd counts in %d, want TIME-4's %d", got, want)
+	}
+	mp4a := trak.Mdia.Minf.Stbl.Stsd.Mp4a
+	if mp4a == nil {
+		t.Fatal("the 44.1 kHz track's sample entry is not an mp4a one")
+	}
+	if got := mp4a.SampleRate; got != 44100 {
+		t.Errorf("the mp4a sample entry states %d Hz for a 44.1 kHz track, want 44100: "+
+			"the track is not resampled", got)
+	}
+	if mp4a.Esds == nil {
+		t.Fatal("the mp4a carries no esds, so no decoder can configure itself")
+	}
+	config, err := aac.DecodeAudioSpecificConfig(bytes.NewReader(mp4a.Esds.DecConfigDescriptor.DecSpecificInfo.DecConfig))
+	if err != nil {
+		t.Fatalf("decoding the esds AudioSpecificConfig: %v", err)
+	}
+	if config.SamplingFrequency != 44100 {
+		t.Errorf("the esds AudioSpecificConfig states %d Hz, want 44100", config.SamplingFrequency)
+	}
+
+	grid := fixtureGrid(t)
+	audio, err := grid.Track(timing.AudioTimescale)
+	if err != nil {
+		t.Fatalf("the audio track's grid: %v", err)
+	}
+	anchor := timing.Anchor{PTS: 0, Timescale: timing.MPEG2TSTimescale, At: packagerEpoch}
+	written := newRecordingWriter()
+	media, err := New(Options{
+		Writer: written,
+		Tracks: []TrackSpec{spec},
+		Clock:  frozenClock{at: packagerEpoch},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	// A little over five seconds of 44.1 kHz frames, stamped in the demux's 90 kHz
+	// clock the way a transport stream carries them: 1024 samples is 2089.8 ticks
+	// of 90000, floored, so the 48000 decode times inherit no whole step either.
+	const frames = 230
+	for frame := range int64(frames) {
+		pts := frame * 1024 * timing.MPEG2TSTimescale / 44100
+		unit := timing.GridUnit{
+			Unit: api.MediaUnit{
+				TrackID:      spec.ID,
+				Payload:      payload(0x01, 96+int(frame%8)),
+				PTS:          pts,
+				DTS:          pts,
+				ArrivalTS:    anchor.At.Add(time.Duration(pts) * time.Second / time.Duration(timing.MPEG2TSTimescale)),
+				RandomAccess: true,
+			},
+			Grid:    grid,
+			Anchor:  anchor,
+			Segment: audio.Segment(anchor.GridTime(grid, pts, timing.AudioTimescale)),
+		}
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push, frame %d: %v", frame, err)
+		}
+	}
+
+	durations := map[uint32]int{}
+	for seg := firstSegment; seg < firstSegment+2; seg++ {
+		body, complete := written.segment(spec.ID, seg)
+		if !complete {
+			t.Fatalf("the 44.1 kHz track's segment %d was never completed", seg)
+		}
+		for _, fragment := range mustParseSegment(t, body).Segments[0].Fragments {
+			for _, sample := range fragment.Moof.Traf.Trun.Samples {
+				durations[sample.Dur]++
+			}
+		}
+	}
+	for duration, count := range durations {
+		if duration != 1114 && duration != 1115 {
+			t.Errorf("%d samples last %d ticks of 48000; a 44.1 kHz frame is about 1114.6, "+
+				"so each lasts 1114 or 1115", count, duration)
+		}
+	}
+	if durations[1114] == 0 || durations[1115] == 0 {
+		t.Errorf("the samples' durations are %v; a frame of about 1114.6 ticks steps by both "+
+			"1114 and 1115, and one alone is a whole-number frame the track does not have", durations)
+	}
+}
+
+// ascAt44100 is an AAC-LC AudioSpecificConfig for 44.1 kHz stereo: testASC at
+// the one rate TIME-4 accepts beside TIME-2's own.
+func ascAt44100(t *testing.T) []byte {
+	t.Helper()
+
+	var out bytes.Buffer
+	config := aac.AudioSpecificConfig{
+		ObjectType:           aac.AAClc,
+		ChannelConfiguration: 2,
+		SamplingFrequency:    44100,
+	}
+	if err := config.Encode(&out); err != nil {
+		t.Fatalf("encoding a 44.1 kHz AudioSpecificConfig: %v", err)
+	}
+	return out.Bytes()
+}
+
 // TestACodecThatIsDetectedButNotPackagedIsRefusedByName is DEMUX-2's posture: the
 // stream-type table is broader than what M1 packages, so an AV1 track reaching the
 // packager is reported rather than approximated. AV1 is the specimen now that

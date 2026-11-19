@@ -288,6 +288,16 @@ func (d *lossDetector) observe(event api.SourceEvent, tracks ...api.TrackID) {
 	d.core.Observe(event, tracks...)
 }
 
+// lapsed is whether a tick at a unit's stamp, judged before saw records the
+// unit, would take track down: Down, with the edge at the later of itself and
+// the stamp, and Settled, since Decide refuses a transition inside the debounce
+// of the last one. fillSilence reads it between two ticks (#2230). The edge it
+// advances is the one saw advances it to next.
+func (d *lossDetector) lapsed(track api.TrackID, at time.Time, starved bool) bool {
+	d.core.Advance(at)
+	return d.core.Down(track, starved) && d.core.Settled(track)
+}
+
 // flowing is whether real media is arriving on a track right now — the
 // machine's Flowing, and fill.go's fillTracks is what defers to it.
 func (d *lossDetector) flowing(track api.TrackID) bool { return d.core.Flowing(track) }

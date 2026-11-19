@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -226,4 +227,71 @@ func TestEffectiveIsACopy(t *testing.T) {
 	if second := cfg.Effective(); second[0] == 'X' {
 		t.Error("Effective handed out the snapshot's own backing array")
 	}
+}
+
+// requireOneRefusal holds a load to one refusal, at path, saying want.
+func requireOneRefusal(t *testing.T, path, want string, sources ...Source) {
+	t.Helper()
+	got := refusals(t, sources...)
+	if msg, ok := got[path]; len(got) != 1 || !ok || !strings.Contains(msg, want) {
+		t.Errorf("refusals = %v, want one at %s saying %q", got, path, want)
+	}
+}
+
+// TestChannelIDsThatFoldToOnePathElementAreRefused is #2192: the store folds an
+// id to one path element, so two ids that fold to the same one would share a
+// configuration record and a pack directory. The refusal names both ids and the
+// shared element, at the later id's path. "." and "_" fold together without a
+// character outside the safe set being involved.
+func TestChannelIDsThatFoldToOnePathElementAreRefused(t *testing.T) {
+	for _, c := range []struct{ first, second, element string }{
+		{"news 1", "news_1", "news_1"},
+		{"sport-ä", "sport-å", "sport-_"},
+		{".", "_", "_"},
+	} {
+		document := fmt.Sprintf("channels: {%q: {}, %q: {}}\n", c.first, c.second)
+		want := fmt.Sprintf("%q and %q fold to the same path element %q", c.first, c.second, c.element)
+		requireOneRefusal(t, "channels."+c.second, want, FromBytes("config.cue", []byte(document)))
+	}
+}
+
+// TestAReloadAddingAFoldingChannelIDIsRefused: a reload is a Load of the same
+// sources (cmd/fluxpackr/serve.go), so the file that loaded with one id is
+// refused once an edit adds the id that folds onto it.
+func TestAReloadAddingAFoldingChannelIDIsRefused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.cue")
+	if err := os.WriteFile(path, []byte("channels: \"news 1\": {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	requireLoads(t, FromFile(path))
+	if err := os.WriteFile(path, []byte("channels: {\"news 1\": {}, \"news_1\": {}}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	requireOneRefusal(t, "channels.news_1", `"news 1" and "news_1" fold to the same path element "news_1"`, FromFile(path))
+}
+
+// TestChannelIDsThatDoNotFoldTogetherLoad is the other side of the refusal: ids
+// that already differ in the characters the store keeps are not a collision.
+func TestChannelIDsThatDoNotFoldTogetherLoad(t *testing.T) {
+	requireLoads(t, FromBytes("config.cue", []byte("channels: {\"news-1\": {}, \"news_1\": {}}\n")))
+}
+
+// TestTrackNamesThatFoldToOnePathElementAreRefused is the same hazard one level
+// down (#2192, the user's 2026-11-18 decision): "v 1" and "v_1" on one channel
+// are one track directory, on one input or on two.
+func TestTrackNamesThatFoldToOnePathElementAreRefused(t *testing.T) {
+	const input = `channels: news: inputs: {
+	hi: {
+		address: {transport: "udp", host: "127.0.0.1", port: 5000}
+		tracks: [{name: "%s", kind: "video", bandwidth: 5_000_000}]
+	}
+	lo: {
+		address: {transport: "udp", host: "127.0.0.1", port: 5001}
+		tracks: [{name: "%s", kind: "video", bandwidth: 1_200_000}]
+	}
+}
+`
+	requireOneRefusal(t, "channels.news.inputs.lo.tracks[0].name", `"v 1" and "v_1" fold to the same path element "v_1"`,
+		FromBytes("config.cue", []byte(fmt.Sprintf(input, "v 1", "v_1"))))
+	requireLoads(t, FromBytes("config.cue", []byte(fmt.Sprintf(input, "v-1", "v_1"))))
 }

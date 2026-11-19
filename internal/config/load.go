@@ -27,6 +27,7 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/iframe"
 	"github.com/Eyevinn/fluxpackr/internal/ingest"
+	"github.com/Eyevinn/fluxpackr/internal/pathelem"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -1618,9 +1619,27 @@ func checkChannels(cfg *Config, skipped skips) error {
 	// pairs is every eRTMP routing pair declared so far, across channels, by
 	// reference: the door is node-level too (checkRouting).
 	pairs := map[ertmpPair]ertmpHolder{}
+	// elements is the first channel id for each path element the store folds an
+	// id to (#2192): the fold is not injective, so two ids with one element would
+	// share a configuration record and a pack directory. checkChannels is the
+	// check of load and of reload alike, since a reload is a Load.
+	elements := map[string]api.ChannelID{}
 	for _, id := range cfg.ChannelIDs() {
 		channel := cfg.Channels[id]
 		prefix := "channels." + string(id) + "."
+		element := pathelem.Component(string(id))
+		if first, folds := elements[element]; folds {
+			out.Fields = append(out.Fields, FieldError{
+				Path: "channels." + string(id),
+				Msg: fmt.Sprintf(
+					"%q and %q fold to the same path element %q: a channel id is a storage-key component, "+
+						"so two ids with one element would share one configuration record and one "+
+						"pack directory",
+					first, id, element),
+			})
+		} else {
+			elements[element] = id
+		}
 		readsD := func(fields ...string) bool {
 			paths := make([]string, len(fields))
 			for i, field := range fields {
@@ -2331,6 +2350,29 @@ func article(kind string) string {
 // than discovered later as a refusal counter.
 func checkTrackNames(channel ChannelConfig, prefix string) []FieldError {
 	var out []FieldError
+
+	// folded is the first track name declared for each path element, across every
+	// input of the channel (#2192). A standby repeats an active's name on purpose
+	// and is the same name; two different names with one element are two tracks
+	// in one directory.
+	folded := map[string]string{}
+	for _, name := range channel.InputNames() {
+		for i, track := range channel.Inputs[name].Tracks {
+			element := pathelem.Component(track.Name)
+			first, seen := folded[element]
+			if !seen {
+				folded[element] = track.Name
+			} else if first != track.Name {
+				out = append(out, FieldError{
+					Path: fmt.Sprintf("%sinputs.%s.tracks[%d].name", prefix, name, i),
+					Msg: fmt.Sprintf(
+						"%q and %q fold to the same path element %q: a track name is a storage-key component, "+
+							"so two names with one element would be two tracks in one directory",
+						first, track.Name, element),
+				})
+			}
+		}
+	}
 
 	// activeOn is which active input declares a name, and video is the video
 	// half of that set — the whole a standby has to declare. Two passes and not

@@ -30,7 +30,7 @@ import (
 	srt "github.com/datarhei/gosrt"
 )
 
-// The drain's phases are three things that have to happen, not three things to
+// The drain's phases are four things that have to happen, not four things to
 // try while there is time left. This file is the difference.
 
 // TestEveryDrainPhaseRunsEvenWhenTheOneBeforeItOverran is the unconditional half
@@ -107,7 +107,7 @@ func TestEveryDrainPhaseRunsEvenWhenTheOneBeforeItOverran(t *testing.T) {
 
 	logged := log.String()
 	if !strings.Contains(logged, `msg="drain deadline expired" phase=delivery`) {
-		t.Errorf("the overrun did not name the phase that spent the deadline; with three phases able "+
+		t.Errorf("the overrun did not name the phase that spent the deadline; with three of the four phases able "+
 			"to spend one, an unattributed overrun sends an operator to lengthen a deadline that was "+
 			"not the problem\n%s", logged)
 	}
@@ -263,7 +263,7 @@ func TestADeclaredContributionDoorBindsAndSaysNobodyIsServingIt(t *testing.T) {
 }
 
 // TestAnOverrunBehindAnOverrunIsStillReported is the other half of one deadline
-// spent by three phases.
+// spent by three of the four phases.
 //
 // The phase field names the first failure, which is right: the ones behind it
 // are usually consequences of it, and lengthening the deadline for the wrong one

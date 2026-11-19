@@ -69,25 +69,49 @@ type clockedUnit struct {
 // then, which is when the packager could first have it.
 func runStageClocked(t *testing.T, units []api.MediaUnit, options StageOptions) []clockedUnit {
 	t.Helper()
+	return runStageOnClock(t, units, options, false)
+}
+
+// runStageOnClock is runStageClocked, and with ticks also the wall clock's
+// ticks between arrivals, every lostAfter, as the run loop delivers them
+// (releaseLost): a tick's output is stamped with the tick's instant.
+func runStageOnClock(t *testing.T, units []api.MediaUnit, options StageOptions, ticks bool) []clockedUnit {
+	t.Helper()
 	s, err := newStage(options)
 	if err != nil {
 		t.Fatalf("newStage: %v", err)
 	}
-	out := make(chan GridUnit, len(units))
+	out := make(chan GridUnit, 4*len(units))
 	var placed []clockedUnit
-	collect := func() {
+	collect := func(clock time.Time) {
 		for len(out) > 0 {
-			placed = append(placed, clockedUnit{GridUnit: <-out, clock: s.arrived})
+			placed = append(placed, clockedUnit{GridUnit: <-out, clock: clock})
+		}
+	}
+	tick := stageEpoch
+	advance := func(to time.Time) {
+		for ; ticks && !tick.Add(s.lostAfter()).After(to); tick = tick.Add(s.lostAfter()) {
+			if !s.releaseLost(t.Context(), tick.Add(s.lostAfter()), out) {
+				t.Fatal("the stage stopped")
+			}
+			collect(tick.Add(s.lostAfter()))
 		}
 	}
 	for _, unit := range units {
+		advance(unit.ArrivalTS)
 		if !s.forward(t.Context(), unit, out) {
 			t.Fatal("the stage stopped")
 		}
-		collect()
+		collect(s.arrived)
 	}
+	if !ticks {
+		s.flush(t.Context(), out)
+		collect(s.arrived)
+		return placed
+	}
+	advance(units[len(units)-1].ArrivalTS.Add(s.lostAfter()))
 	s.flush(t.Context(), out)
-	collect()
+	collect(tick)
 	return placed
 }
 

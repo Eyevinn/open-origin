@@ -46,44 +46,6 @@ func restartWithSilence(delta, length time.Duration) ([]api.MediaUnit, time.Time
 	return units, to
 }
 
-// runStageTicked is runStageClocked with the wall clock's ticks between
-// arrivals, every lostAfter, as the run loop delivers them (releaseLost): a
-// tick's output is stamped with the tick's instant.
-func runStageTicked(t *testing.T, units []api.MediaUnit, options StageOptions) []clockedUnit {
-	t.Helper()
-	s, err := newStage(options)
-	if err != nil {
-		t.Fatalf("newStage: %v", err)
-	}
-	out := make(chan GridUnit, 4*len(units))
-	var placed []clockedUnit
-	collect := func(clock time.Time) {
-		for len(out) > 0 {
-			placed = append(placed, clockedUnit{GridUnit: <-out, clock: clock})
-		}
-	}
-	tick := stageEpoch
-	advance := func(to time.Time) {
-		for ; !tick.Add(s.lostAfter()).After(to); tick = tick.Add(s.lostAfter()) {
-			if !s.releaseLost(t.Context(), tick.Add(s.lostAfter()), out) {
-				t.Fatal("the stage stopped")
-			}
-			collect(tick.Add(s.lostAfter()))
-		}
-	}
-	for _, unit := range units {
-		advance(unit.ArrivalTS)
-		if !s.forward(t.Context(), unit, out) {
-			t.Fatal("the stage stopped")
-		}
-		collect(s.arrived)
-	}
-	advance(units[len(units)-1].ArrivalTS.Add(s.lostAfter()))
-	s.flush(t.Context(), out)
-	collect(tick)
-	return placed
-}
-
 // placements is each placed unit's track, session, PTS, position, map and
 // Boundary, in output order.
 func placements(placed []clockedUnit) []string {
@@ -119,7 +81,7 @@ func TestAPauseOrAStallInAStepWaitPlacesWhatTheRestartPlacedWithout(t *testing.T
 		return o
 	}
 	steady, _ := restartWithSilence(0, 0)
-	want := placements(runStageTicked(t, steady, options()))
+	want := placements(runStageOnClock(t, steady, options(), true))
 	for _, silence := range []struct {
 		name          string
 		delta, length time.Duration
@@ -132,7 +94,7 @@ func TestAPauseOrAStallInAStepWaitPlacesWhatTheRestartPlacedWithout(t *testing.T
 	} {
 		t.Run(fmt.Sprintf("%s of %v at %v", silence.name, silence.length, silence.delta), func(t *testing.T) {
 			units, end := restartWithSilence(silence.delta, silence.length)
-			placed := runStageTicked(t, units, options())
+			placed := runStageOnClock(t, units, options(), true)
 			if got := placements(placed); silence.steady && !slices.Equal(got, want) {
 				i := 0
 				for i < min(len(got), len(want)) && got[i] == want[i] {

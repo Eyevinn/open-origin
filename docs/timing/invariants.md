@@ -33,7 +33,7 @@ CMAF-Ingest on arrival time and on tfdt; hls-pull on PDT; a ladder from two enco
 
 | ID | Invariant | Reads | Encodes |
 |---|---|---|---|
-| B1 | `lastPlaced[t]` is the DTS of the last unit emitted on t, unwrapped, and `placedDTS[t]` is strictly increasing | the placement records | monotonic positions |
+| B1 | `lastPlaced[t]` is the DTS of the last unit emitted on t, unwrapped, and the decode times in `placed[t]` are strictly increasing (its bound WARN still names it placedDTS) | the placement records | monotonic positions |
 | B2 | `lastPlaced` is cleared only in `breakAnchor`, and then `abandoned` holds it unless splice or misplaced; a track with neither is reachable only before its first placement | `breakAnchor`, `abandoned` | a decision: #1458 is fixed only if it is #1459's cause |
 | B3 | `boundaryOwed[t]` set ⇒ nothing emitted on t since the move; cleared ⇒ the first unit carried the Boundary | `boundaryOwed` | law 2 on state; #1482 |
 | B4 | `inFlight[t] ⇒ abandonedAnchor` is set and the placements lie below the new boundary, read on the track's own map (the channel's, or its map of its own); below a stepped IDR's lattice boundary, on its carrier alone | `inFlight`, `abandonedAnchor`, `trackAnchors`, `continuation` | the judged-jump path, a misplaced IDR's re-anchor over a held run (#2106), and a stepped IDR concealed as its continuation (#2149) |

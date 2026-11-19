@@ -346,7 +346,8 @@ func (f *fragmenter) conceal(next int64) error {
 	// (TIME-3), so a video head counts once it is beyond half the mean step,
 	// but only where the previous position's media ends before it: a step
 	// that lands the IDR 2,970 ticks late on a 3,003-tick frame is a
-	// re-anchor's tfdt gap, and the row is what law 7 reads, while a late IDR
+	// re-anchor's tfdt gap, and the row is what tells a tfdt that is not the
+	// previous position's plus its duration from one that is, while a late IDR
 	// the previous position's last frame runs up to loses nothing (user,
 	// 2026-11-12 and 2026-11-16 on #1937).
 	tail := max(end-f.segEnd, 0)

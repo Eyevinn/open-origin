@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/output"
+	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -152,5 +153,84 @@ func TestARestartThatChangesOnlyTheFrameRateMintsAndKeepsTheOldNamespaceFetchabl
 		t.Errorf("GET %s after the mint answered %d bytes that are not the %d the first run "+
 			"stored there; the previous Configuration's spilled segments stay fetchable by URL "+
 			"(OUT-8)", path, len(got), len(stored))
+	}
+}
+
+// TestARestartOverARecordDifferingOnlyInTimescaleOrAvailabilityStartMints is
+// OUT-8's two grid fields no run of this build can change: every grid is built
+// at timing.VideoTimescale from timing.Epoch(), so a record differing in either
+// was written by something else (hand-edited, another build's, a restored
+// volume). The match compares the whole grid, so such a record mints above the
+// volume rather than resuming onto a grid the namespace was not cut on. Each
+// arm rewrites `.configuration` between the runs, through the store's own
+// writer, with that one field changed (probes B1 and B2); the unchanged arm
+// rewrites it as read and resumes, so the rewrite is not what mints.
+func TestARestartOverARecordDifferingOnlyInTimescaleOrAvailabilityStartMints(t *testing.T) {
+	t.Parallel()
+
+	for _, arm := range []struct {
+		name     string
+		edit     func(*api.GridConfig)
+		wantMint bool
+	}{
+		{"unchanged", func(*api.GridConfig) {}, false},
+		{"timescale", func(grid *api.GridConfig) { grid.Timescale *= 2 }, true},
+		{"availability start", func(grid *api.GridConfig) {
+			grid.AvailabilityStart = grid.AvailabilityStart.Add(time.Second)
+		}, true},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+
+			first := editedTrunkRun(t, spilledStore(t, dir), newEvents(t), sinkEpoch, func(*SinkOptions) {})
+			if got := first.ConfigID(); got != 1 {
+				t.Fatalf("the first run wrote under Configuration %d, want 1", got)
+			}
+			if len(spilledPacks(t, dir, "1")) == 0 {
+				t.Fatalf("the first run spilled no packs under namespace 1; a restart over an " +
+					"empty volume mints whatever the record says and this test asserts nothing")
+			}
+			restartMintRewriteRecord(t, dir, arm.edit)
+
+			second := editedTrunkRun(t, spilledStore(t, dir), newEvents(t),
+				sinkEpoch.Add(20*time.Second), func(*SinkOptions) {})
+
+			if minted := second.ConfigID() != first.ConfigID(); minted != arm.wantMint {
+				t.Errorf("a restart over a record whose %s was rewritten opened Configuration %d "+
+					"after %d: minted %t, want %t; the match compares the whole grid, the "+
+					"timescale and the availability start included (OUT-8)",
+					arm.name, second.ConfigID(), first.ConfigID(), minted, arm.wantMint)
+			}
+			wantNamespaces := 1
+			if arm.wantMint {
+				wantNamespaces = 2
+			}
+			if names := spilledNamespaces(t, dir); len(names) != wantNamespaces {
+				t.Errorf("the volume holds namespaces %v after the restart, want %d", names, wantNamespaces)
+			}
+		})
+	}
+}
+
+// restartMintRewriteRecord rewrites the fixture channel's resumption record
+// with its grid edited, through the store's own reader and writer, so the file
+// differs from what the run wrote in the edited field and nothing else.
+func restartMintRewriteRecord(t *testing.T, dir string, edit func(*api.GridConfig)) {
+	t.Helper()
+
+	record, found, err := store.ReadConfigurationRecord(dir, "ch-a")
+	if err != nil || !found {
+		t.Fatalf("reading the resumption record under %s: found %t, %v", dir, found, err)
+	}
+	edit(&record.Grid)
+	spill, err := store.NewSpill(store.SpillOptions{Dir: dir, Retention: func(api.ChannelID) store.Retention {
+		return store.Retention{Window: time.Minute, SegmentDuration: sinkSegment}
+	}})
+	if err != nil {
+		t.Fatalf("NewSpill(%s): %v", dir, err)
+	}
+	if err := spill.RecordConfiguration("ch-a", record); err != nil {
+		t.Fatalf("rewriting the resumption record: %v", err)
 	}
 }

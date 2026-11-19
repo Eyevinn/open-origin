@@ -215,15 +215,15 @@ func Named() []Feed {
 			feeds = append(feeds, f)
 		}
 	}
-	// #2124: the reference and the audio jumping forward alone at frame 100, on
+	// #2124: the reference and the audio stepping forward alone at frame 100, on
 	// #2113's five phases, while v720 and v540 keep counting. At 2 s, one whole
 	// position, the band placed the siblings a position behind, uncounted.
-	for _, jump := range []time.Duration{1200 * time.Millisecond, 2 * time.Second, 2500 * time.Millisecond,
+	for _, stepBy := range []time.Duration{1200 * time.Millisecond, 2 * time.Second, 2500 * time.Millisecond,
 		3500 * time.Millisecond, 4 * time.Second} {
 		for _, phase := range []time.Duration{0, 200 * time.Millisecond, 600 * time.Millisecond, time.Second, 1600 * time.Millisecond} {
-			f := base(fmt.Sprintf("#2124 the reference jumping forward alone %v, phase %v", jump, phase), 400, 50)
+			f := base(fmt.Sprintf("#2124 the reference stepping forward alone %v, phase %v", stepBy, phase), 400, 50)
 			f.Legs, f.Phase = three(), phase
-			f.Restart = &Restart{At: 100, Offset: 100*frame25 + int64(jump/time.Millisecond)*90, Legs: []api.TrackID{V1080}}
+			f.Restart = &Restart{At: 100, Offset: 100*frame25 + int64(stepBy/time.Millisecond)*90, Legs: []api.TrackID{V1080}}
 			feeds = append(feeds, f)
 		}
 	}

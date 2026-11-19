@@ -225,6 +225,10 @@ type ProgrammeEntry struct
 	From time.Time `json:"from"`
 	To time.Time `json:"to"`
 	Title string `json:"title"`
+	SubTitle string `json:"subTitle,omitempty"`
+	Description string `json:"description,omitempty"`
+	Category string `json:"category,omitempty"`
+	Icon string `json:"icon,omitempty"`
 	func (ProgrammeEntry) At() time.Time
 	func (ProgrammeEntry) Type() EventType
 	func (ProgrammeEntry) isTimelineEvent()

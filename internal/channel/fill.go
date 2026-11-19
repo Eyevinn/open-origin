@@ -511,7 +511,8 @@ func (s *Sink) fillToMeet(track api.TrackID, resumed int64) error {
 // (the user's decision of 2026-10-23 on #1249), and fillStep fills them when
 // the track's media lands at the stepped position. A backward step, a step that
 // is not a whole number of d (a tfdt reset under a continuous PDT), and a missing PDT fill
-// nothing: every other missing position keeps the packager's gap path.
+// nothing: every other missing position keeps the packager's gap path, unless
+// a silence past the loss timeout skipped it (fillSilence).
 func (s *Sink) noteStep(fact ingest.PDTFact) {
 	d := s.segmentDuration()
 	if fact.Missing || fact.Step <= 0 || fact.Step%d != 0 {
@@ -544,10 +545,40 @@ func (s *Sink) fillStep(track api.TrackID, at int64) error {
 	if _, filling := s.slate.fills[track]; filling || at != step.to || s.options.Slate == nil || s.detector == nil {
 		return nil
 	}
+	return s.fillSkipped(track, step.from, at)
+}
+
+// fillSilence fills the positions a silence skipped on track, as its first
+// unit past them is pushed: fillStep's run, for a silence the loss timeout
+// judged rather than a step an input told (#2230). A loss is otherwise judged
+// only on the tick, so a track silent for the loss timeout that resumes between
+// two ticks is never judged down, no fill is open for fillToMeet to run, and the
+// whole positions it skipped were the packager's gap. It is judged as a tick at
+// the later of the detector's edge and the unit's stamp would judge it, before
+// saw moves the track's last real unit: presence gates it, and a track inside
+// the debounce of its last transition is refused, as Decide refuses it, so a
+// silence the tick saw and the debounce held off keeps the gap (lapsed).
+func (s *Sink) fillSilence(track api.TrackID, at int64, stamp time.Time) error {
+	if _, filling := s.slate.fills[track]; filling || s.options.Slate == nil || s.detector == nil {
+		return nil
+	}
+	produced, ok := s.slate.produced[track]
+	if wrote, generated := s.slate.generated[track]; generated {
+		produced = max(produced, wrote)
+	}
+	if !ok || at <= produced+1 || !s.detector.lapsed(track, stamp, s.presence.starving()[track]) {
+		return nil
+	}
+	return s.fillSkipped(track, produced+1, at)
+}
+
+// fillSkipped runs a fill over positions skipped to at-1, which track's media
+// skipped, and closes it again: fillStep's and fillSilence's shared body.
+func (s *Sink) fillSkipped(track api.TrackID, skipped, at int64) error {
 	edge := timing.SegmentAt(s.current.grid.Config(), s.frontierAt(s.options.Clock.Now()))
-	open := &slateFill{next: max(step.from, s.fillFrom(track, edge))}
+	open := &slateFill{next: max(skipped, s.fillFrom(track, edge))}
 	from := open.next
-	// A sibling's step can have opened the span above this step's first
+	// A sibling's fill can have opened the span above the first skipped
 	// position: an audio track whose media straddles that position fills from
 	// the next one (#1344). fillFrom's floor (#603) would then leave this
 	// track's first skipped position to the backstop, a gap, where the step
@@ -557,10 +588,10 @@ func (s *Sink) fillStep(track api.TrackID, at int64) error {
 	// position instead: its row is dated below the opening one, and every read
 	// sorts it first.
 	floor := s.slate.from
-	lowered := s.slate.open && step.from < floor && s.spanMoves(step.from)
+	lowered := s.slate.open && skipped < floor && s.spanMoves(skipped)
 	if lowered {
-		s.slate.from = step.from
-		from = max(step.from, s.fillFrom(track, edge))
+		s.slate.from = skipped
+		from = max(skipped, s.fillFrom(track, edge))
 		open.next, s.slate.from = from, min(floor, from)
 	}
 	s.slate.fills[track] = open

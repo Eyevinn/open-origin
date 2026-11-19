@@ -192,6 +192,12 @@ type Options struct {
 	// Nil is http.DefaultClient; a test passes its own.
 	Prometheus *http.Client
 
+	// Restart asks the node to drain as a SIGTERM drains it and exit, for
+	// whatever supervises it to start the binary on disk again: the console's
+	// Restart (user, 2026-11-04). It returns at once; the drain runs in the
+	// signal loop. Nil is a node with no way to restart, and the route says so.
+	Restart func()
+
 	Readiness *Readiness
 	Metrics   *Metrics
 	Clock     timing.Clock
@@ -306,6 +312,7 @@ func NewControlHandler(o Options) *ControlPlane {
 		origin:       o.Origin,
 		prometheus:   o.Prometheus,
 		readiness:    o.Readiness,
+		restartNode:  o.Restart,
 		clock:        o.Clock,
 		logger:       o.Logger,
 		auth:         o.Auth,
@@ -414,6 +421,11 @@ func NewControlHandler(o Options) *ControlPlane {
 			mutating.Delete("/config/channels/{id}", h.deleteChannel)
 			mutating.Put("/config/templates/{id}", h.putTemplate)
 			mutating.Delete("/config/templates/{id}", h.deleteTemplate)
+
+			// The console's Restart (restart.go): not a transaction, and not
+			// one of MON-9's, but a mutation of the node all the same, so it is
+			// in this group and on auth_test.go's list.
+			control.Post("/node/restart", h.restart)
 		})
 	})
 	return &ControlPlane{router: router, transactions: h.transactions}
@@ -428,6 +440,8 @@ type controlHandler struct {
 	schedules *schedule.Schedules
 	origin    http.Handler
 	readiness *Readiness
+	// restartNode is Options.Restart.
+	restartNode func()
 
 	// prometheus is Options.Prometheus, the series route's client.
 	prometheus *http.Client

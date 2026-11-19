@@ -149,6 +149,19 @@ type WriterOptions struct {
 	// a new term) adds no second row for it.
 	Programmes []api.ProgrammeID
 
+	// Replayed are Programme rows the log does not hold and the volume's
+	// journal does: what the channel recorded before a node restart, read back
+	// by internal/channel (store.Spill.Programmes). The writer appends them
+	// once, with its opening rows, and records none of them again. Nil, on a
+	// node without segdir or a log that kept them, replays none.
+	Replayed []api.ProgrammeEntry
+
+	// Journal is told each Programme row the writer appends from the
+	// schedule, after the append, for internal/channel to keep it on the
+	// volume (store.Spill.RecordProgramme) so a restart can replay it. A
+	// replayed row is not told again. Nil journals none.
+	Journal func(api.ProgrammeEntry)
+
 	// Logger is the channel's logger, which a Programme row the writer fails to
 	// append after a segment is logged on. Nil discards.
 	Logger *slog.Logger
@@ -231,6 +244,7 @@ type Writer struct {
 
 	mu       sync.Mutex
 	recorded map[api.ProgrammeID]bool // the Programmes the log holds a row for
+	journal  func(api.ProgrammeEntry) // WriterOptions.Journal
 	interval api.IntervalID
 	inits    map[api.TrackID]api.InitRef
 	opened   time.Time
@@ -366,6 +380,7 @@ func NewWriter(ctx context.Context, o WriterOptions) (*Writer, error) {
 		schedule:    o.Schedule,
 		log:         o.Logger,
 		recorded:    make(map[api.ProgrammeID]bool, len(o.Programmes)),
+		journal:     o.Journal,
 	}
 	for _, id := range o.Programmes {
 		w.recorded[id] = true
@@ -447,6 +462,18 @@ func (w *Writer) open(o WriterOptions) error {
 	}
 	if err := w.record(append(opening, w.adoptedHoles(o, at)...)...); err != nil {
 		return err
+	}
+	// What the channel recorded before a restart, back on the log with the
+	// opening rows and marked recorded, so the Programme on air is not added
+	// again when it is one of them (WriterOptions.Replayed).
+	for _, entry := range o.Replayed {
+		if w.recorded[entry.ProgrammeID] {
+			continue
+		}
+		if err := w.record(entry); err != nil {
+			return err
+		}
+		w.recorded[entry.ProgrammeID] = true
 	}
 	return w.recordProgramme(w.onAir(at))
 }
@@ -816,6 +843,9 @@ func (w *Writer) recordProgramme(now *api.ProgrammeEntry) error {
 		return err
 	}
 	w.recorded[now.ProgrammeID] = true
+	if w.journal != nil {
+		w.journal(*now)
+	}
 	return nil
 }
 

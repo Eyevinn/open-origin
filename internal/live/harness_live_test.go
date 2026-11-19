@@ -930,8 +930,8 @@ func trackProcess(t *testing.T, p *Process) {
 // not told was stopped. Its stdin is a pipe whose only write end this test
 // binary holds, so it ends however the binary does: a SIGKILL of it or of its
 // make's whole group, or a panic, none of which runs a line of the binary's
-// own code (#2155). Its grace is sweepGrace's two seconds. It ignores SIGPIPE
-// so a closed stderr cannot stop it before its kills.
+// own code (#2155). Its first argument is its grace, sweepGrace. It ignores
+// SIGPIPE so a closed stderr cannot stop it before its kills.
 const watchdogScript = `trap '' PIPE
 groups=
 while read -r op pid; do
@@ -945,7 +945,7 @@ for g in $groups; do kill -s 0 -- "-$g" 2>/dev/null && { alive="$alive $g"; n=$(
 [ "$n" -gt 0 ] || exit 0
 echo "live: test binary ended — stopping $n process group(s) this suite had started" >&2
 for g in $alive; do kill -s INT -- "-$g" 2>/dev/null; done
-sleep 2
+sleep "$1"
 for g in $alive; do kill -s KILL -- "-$g" 2>/dev/null; done
 echo "live: test binary ended — stopped $n process group(s) this suite had started" >&2
 `
@@ -962,7 +962,7 @@ func startWatchdog(t *testing.T) {
 		return
 	}
 	defer r.Close()
-	cmd := exec.Command("sh", "-c", watchdogScript)
+	cmd := exec.Command("sh", "-c", watchdogScript, "watchdog", fmt.Sprint(sweepGrace.Seconds()))
 	cmd.Stdin, cmd.Stderr = r, os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {

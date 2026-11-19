@@ -1,8 +1,5 @@
 package timing
 
-// referencealone_test.go is a concern file: a ladder's reference restarting
-// alone, with its audio, while its siblings keep counting (#2113).
-
 import (
 	"fmt"
 	"log/slog"
@@ -14,6 +11,9 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
+
+// Concern: a ladder's reference restarting alone, with its audio, while its
+// siblings keep counting (#2113).
 
 // TestAReferenceRestartingAloneLeavesItsSiblingsRefusedAtEveryArrivalPhase is
 // #2113: ReferenceVideo (v1080) and the audio restart four seconds into the run
@@ -228,27 +228,27 @@ func TestAReferenceOutageReturningLateKeepsTheSiblingsThatShareItsClock(t *testi
 	}
 }
 
-// TestAReferenceJumpingForwardAloneLeavesItsSiblingsRefused is #2124: the
-// reference (v1080) and the audio jump forward onto a new timeline four seconds
+// TestAReferenceSteppingForwardAloneLeavesItsSiblingsRefused is #2124: the
+// reference (v1080) and the audio step forward onto a new timeline four seconds
 // in, their arrivals unbroken, while v720 and v540 keep counting. The map moves
-// by the jump, and the siblings, which did not follow, are missing data, refused
+// by the step, and the siblings, which did not follow, are missing data, refused
 // on A26 with one WARN naming each (user decision on #2124). At 2 s, one whole
 // position, their keyframes stayed aligned and the band placed them one position
 // behind the reference, uncounted; from 1.2 s to 3.5 s some or all of their
 // units were placed, or held off the map uncounted. A late return after an outage moves the map forward too,
 // but its siblings stay placed
 // (TestAReferenceOutageReturningLateKeepsTheSiblingsThatShareItsClock).
-func TestAReferenceJumpingForwardAloneLeavesItsSiblingsRefused(t *testing.T) {
+func TestAReferenceSteppingForwardAloneLeavesItsSiblingsRefused(t *testing.T) {
 	t.Parallel()
 	const frames = 400
-	jumpAt := stageEpoch.Add(4 * time.Second) // two segments, on a GOP boundary
-	jumped := []api.TrackID{legHi, legAud}
+	stepAt := stageEpoch.Add(4 * time.Second) // two segments, on a GOP boundary
+	stepped := []api.TrackID{legHi, legAud}
 
-	for _, jump := range []time.Duration{1200 * time.Millisecond, 2 * time.Second, 2500 * time.Millisecond,
+	for _, step := range []time.Duration{1200 * time.Millisecond, 2 * time.Second, 2500 * time.Millisecond,
 		3500 * time.Millisecond, 4 * time.Second} {
 		for _, shift := range []time.Duration{-600 * time.Millisecond, -400 * time.Millisecond, 0,
 			400 * time.Millisecond, time.Second} {
-			t.Run(fmt.Sprintf("jump %v, arrivals %v", jump, shift), func(t *testing.T) {
+			t.Run(fmt.Sprintf("step %v, arrivals %v", step, shift), func(t *testing.T) {
 				t.Parallel()
 				report := &recordingReporter{}
 				options := ladderTracks()
@@ -257,9 +257,9 @@ func TestAReferenceJumpingForwardAloneLeavesItsSiblingsRefused(t *testing.T) {
 				options.Logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
 				units := skewedLadder(frames, nil)
-				ticks := TicksIn(jump, MPEG2TSTimescale)
+				ticks := TicksIn(step, MPEG2TSTimescale)
 				for i := range units {
-					if slices.Contains(jumped, units[i].TrackID) && !units[i].ArrivalTS.Before(jumpAt) {
+					if slices.Contains(stepped, units[i].TrackID) && !units[i].ArrivalTS.Before(stepAt) {
 						units[i].PTS += ticks
 						units[i].DTS += ticks
 					}
@@ -279,17 +279,17 @@ func TestAReferenceJumpingForwardAloneLeavesItsSiblingsRefused(t *testing.T) {
 					refused[unit.track]++
 				}
 
-				for _, track := range jumped {
+				for _, track := range stepped {
 					if onNewMap[track] == 0 {
-						t.Errorf("%s placed nothing on the map the reference's jump set", track)
+						t.Errorf("%s placed nothing on the map the reference's step set", track)
 					}
 					if refused[track] != 0 {
-						t.Errorf("A26 refused %d of %s's units, want none: it jumped with the reference", refused[track], track)
+						t.Errorf("A26 refused %d of %s's units, want none: it stepped with the reference", refused[track], track)
 					}
 				}
 				for _, leg := range []api.TrackID{legMid, legLo} {
 					if onNewMap[leg] != 0 {
-						t.Errorf("%s placed %d units on the map the reference's jump set, want none: a sibling "+
+						t.Errorf("%s placed %d units on the map the reference's step set, want none: a sibling "+
 							"the reference leaves off the map is missing data (ADR-0012, #1262)", leg, onNewMap[leg])
 					}
 					if all[leg]+refused[leg] != frames {

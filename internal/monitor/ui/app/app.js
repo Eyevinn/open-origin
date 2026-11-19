@@ -31,6 +31,11 @@ let error = null;
 let current = null;
 let shown = location.hash;
 let menuOpen = false;
+// The Restart in the header (user, 2026-11-04): null, 'asked' once the node
+// accepted it, 'gone' once a poll has failed since. The poll watches the node
+// go and come back, and the page reloads then, so a new build's console is the
+// one shown.
+let restarting = null;
 
 function overview(element) {
   element.innerHTML = '<div class="fleet"></div><div class="ov"><section class="panel node" data-slot="node"></section></div>' +
@@ -90,10 +95,14 @@ function draw() {
       menu(body ?? {}, current.id);
   }
   top.querySelector('.head').innerHTML = head;
-  down.innerHTML = error
-    ? `<div class="banner err"><b>The node did not answer /api/streams</b>: ${escape(error)}. ` +
-      `Showing what it said at ${clock(body?.node?.at)}; asking again every ${REFRESH_MS / 1000}s.</div>`
-    : '';
+  down.innerHTML = restarting
+    ? `<div class="banner"><b>Restarting</b>: the node is draining, and whatever supervises it (the laptop ` +
+      `rig, systemd, a container) starts the binary on disk again. This page reloads when it answers` +
+      `${restarting === 'gone' ? '; with nothing supervising it, it stays stopped' : ''}.</div>`
+    : error
+      ? `<div class="banner err"><b>The node did not answer /api/streams</b>: ${escape(error)}. ` +
+        `Showing what it said at ${clock(body?.node?.at)}; asking again every ${REFRESH_MS / 1000}s.</div>`
+      : '';
 }
 
 async function poll() {
@@ -105,8 +114,28 @@ async function poll() {
   } catch (err) {
     error = err.message;
   }
+  if (restarting === 'asked' && error) restarting = 'gone';
+  else if (restarting === 'gone' && !error) return location.reload();
   draw();
 }
+
+// restart asks the node to drain and exit for its supervisor to start the
+// binary on disk again (POST /api/node/restart). The JSON body is what the
+// route insists on: no other site can send one to this port.
+async function restart() {
+  if (!confirm('Restart the node? It drains every channel and exits, and whatever supervises it ' +
+    '(the laptop rig, systemd, a container) starts the binary on disk again.')) return;
+  const response = await fetch('/api/node/restart', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+  });
+  if (response.status !== 202) {
+    alert(`The node did not restart: ${response.status} ${await response.text()}`);
+    return;
+  }
+  restarting = 'asked';
+  draw();
+}
+document.getElementById('restart').addEventListener('click', restart);
 
 // The switcher (§3): Enter, Space or ArrowDown opens it, the arrows move,
 // Enter goes, Esc or a click outside closes it.

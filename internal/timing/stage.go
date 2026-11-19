@@ -703,13 +703,11 @@ type stage struct {
 	// which sizes its evidence buffer (suspectBound).
 	unitStep map[api.TrackID]int64
 
-	// placedDTS is, per track, the decode times of the units it placed last, as
-	// many as its evidence buffer holds (suspectBound): what tells a unit
-	// re-delivered from behind from a corrupt one (duplicates).
-	placedDTS map[api.TrackID][]int64
-	// placedAt is placedDTS's arrivals, one per decode time: what tells a hole
-	// in a track's timeline its arrival paused for from a step (pausedFor).
-	placedAt map[api.TrackID][]time.Time
+	// placed is, per track, the units it placed last, as many as its evidence
+	// buffer holds (suspectBound): their decode times tell a unit re-delivered
+	// from behind from a corrupt one (duplicates), and their arrivals a skip in
+	// a track's timeline its arrival paused for from a step (pausedFor).
+	placed map[api.TrackID][]placedUnit
 
 	// lastPlaced is, per track, the source timestamp of the most recent unit this
 	// stage emitted. It is what a new unit's step is measured against, which is
@@ -723,10 +721,10 @@ type stage struct {
 	// it, so lastPlaced would count it again as a step of a frame.
 	stepBase map[api.TrackID]api.MediaUnit
 
-	// emittedAt is, per track, the grid position of the most recent unit this
+	// lastEmitted is, per track, the grid position of the most recent unit this
 	// stage emitted, the anchor that placed it and its decode time: what a
 	// reordered unit placed behind it is refused against (#2019, behindEmitted).
-	emittedAt map[api.TrackID]emittedPosition
+	lastEmitted map[api.TrackID]emittedPosition
 
 	// mappedBelow is, per track, the decode time of the last unit its own map
 	// (trackAnchors), or that map carried on the replaced anchor (#2106), put
@@ -901,7 +899,7 @@ type stage struct {
 	// boundaryOwed is, per track, the Boundary the anchor in force still owes
 	// it: breakAnchor owes one to every track as it moves the anchor, and the
 	// first unit a track emits on that anchor carries it, whichever run the unit
-	// comes from (law 2). See place.
+	// comes from: no anchor moves without one (TIME-8). See place.
 	boundaryOwed map[api.TrackID]boundaryKind
 
 	// breaks counts breakAnchor's breaks: a replay whose IDR snaps to the
@@ -923,7 +921,7 @@ type stage struct {
 	// cleared when the reference's run is released concealed: that release is
 	// what places its video the step off, and audio arriving later than its
 	// video comes after it. So a lone backward unit of the reference sets it
-	// too, and an audio run stepped alone by as much, to within law 5's bound,
+	// too, and an audio run stepped alone by as much, to within the lip-sync bound,
 	// outside the contract, is then concealed rather than given its own map,
 	// until the anchor moves or the reference's next backward run replaces it.
 	referenceStep int64
@@ -977,22 +975,16 @@ type stage struct {
 	// counts them with what the stage still holds (#658).
 	unsent []api.MediaUnit
 
-	// parked are the other tracks' units that arrived while the reference's
-	// out-of-band epoch waited for its run to be judged (epochWaits,
-	// rateAcrossEpoch, #1864). They are sent once its verdict is acted on, as
-	// they were sent after the break that verdict used to make at once, so
-	// their output is what it was before the wait. The wait is bounded
-	// (epochLapsed); past it, epochGivenUp has the epoch judged with classify's
-	// own verdict.
-	parked       []api.MediaUnit
-	epochWaits   bool
-	epochGivenUp bool
-
-	// stepWaits parks them too while the reference holds a stepped IDR whose
-	// map waits for the next position's first unit (steppedOffLattice, #2149),
-	// and stepGivenUp has the run break as it did before that wait.
-	stepWaits   bool
-	stepGivenUp bool
+	// parked are the other tracks' units that arrived while the reference
+	// waits (waits): for its out-of-band epoch's run to be judged (waitEpoch),
+	// or for the next position's first unit after a stepped IDR (waitStep).
+	// They are sent once the wait ends, as they were sent after the break the
+	// reference used to make at once, so their output is what it was before
+	// the wait. The wait is bounded (epochLapsed); past it, endWait judges the
+	// run with givenUp set to the wait it gives up.
+	parked  []api.MediaUnit
+	waits   waitKind
+	givenUp waitKind
 
 	grid  Grid
 	built bool
@@ -1399,33 +1391,29 @@ func (s *stage) forward(ctx context.Context, unit api.MediaUnit, out chan<- Grid
 		if track.Video && s.estimating() {
 			s.observeGOP(unit)
 		}
-		if _, holding := s.suspect[s.reference]; s.stepWaits && !holding {
-			s.stepWaits = false
+		if _, holding := s.suspect[s.reference]; !holding {
+			s.waitFor(waitStep, false)
 		}
-		if s.stepWaits && unit.TrackID != s.reference {
+		if s.waits != waitNone && unit.TrackID != s.reference {
 			s.parked = append(s.parked, unit)
-			return !s.epochLapsed(unit) || s.endStepWait(ctx, out)
-		}
-		if s.epochWaits && unit.TrackID != s.reference {
-			s.parked = append(s.parked, unit)
-			return !s.epochLapsed(unit) || s.endEpochWait(ctx, out)
+			return !s.epochLapsed(unit) || s.endWait(ctx, out)
 		}
 		if unit.TrackID == s.reference && !s.offsetImplausible(unit) {
 			// send drops an implausible unit unjudged, and the epoch waits on.
-			if run, holding := s.suspect[s.reference]; s.epochWaits && holding && len(run.held) > run.from &&
+			if run, holding := s.suspect[s.reference]; s.waits == waitEpoch && holding && len(run.held) > run.from &&
 				s.rateAcrossEpoch(append(slices.Clip(run.held[run.from:]), unit)) == VerdictReconfigured {
 				// No rate to fit across this step: the IDR breaks alone, as
 				// before the wait, and the unit follows it (review r2 of #2020).
-				return s.endEpochWait(ctx, out) && s.send(ctx, unit, out) && s.unpark(ctx, out)
+				return s.endWait(ctx, out) && s.send(ctx, unit, out) && s.unpark(ctx, out)
 			}
-			s.epochWaits = false
+			s.waitFor(waitEpoch, false)
 		}
 		return s.send(ctx, unit, out) && s.unpark(ctx, out)
 	}
 
 	if len(s.held) >= s.options.MaxHeld {
 		// The stream never produced an IDR and two agreeing steps, so the grid is
-		// unknowable. Dropping the held units would silently package a hole;
+		// unknowable. Dropping the held units would silently lose media;
 		// stopping is the honest answer and the supervisor's to report (ING-12).
 		//
 		// Said before returning, because the return itself cannot say it: the
@@ -1674,7 +1662,7 @@ func (s *stage) send(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 			return alive
 		}
 	}
-	if s.stepWaits && unit.TrackID == s.reference || s.anomalous(unit, trackGrid) {
+	if s.waits == waitStep && unit.TrackID == s.reference || s.anomalous(unit, trackGrid) {
 		return s.hold(ctx, unit, out)
 	}
 
@@ -1783,7 +1771,7 @@ type mappedTail struct {
 // own PTS and DTS. Only a TS framing's 90 kHz clock wraps at 2^33, and a tfdt is
 // 64 bits, so another timescale, an inherited timeline and a channel with no TS
 // input (NoTSFraming) are not touched. The counter moves one wrap per unit, so a
-// tfdt that jumped many wraps would hold every unit until it caught up.
+// tfdt that stepped many wraps would hold every unit until it caught up.
 func (s *stage) unwrap(unit api.MediaUnit) api.MediaUnit {
 	if s.options.SourceTimescale != MPEG2TSTimescale || s.options.InheritedTimeline || s.options.NoTSFraming {
 		return unit
@@ -1853,7 +1841,7 @@ func (s *stage) unwrap(unit api.MediaUnit) api.MediaUnit {
 //     for a corrupt 33-bit PTS, and on this path a corrupt tfdt lands off the
 //     grid and is refused at the door instead (ingest.RefusedOffGrid) — so what
 //     is lost is the clamp's cover for a corruption that stayed *on* the grid,
-//     which is a whole multiple of d and therefore an encoder that jumped a
+//     which is a whole multiple of d and therefore an encoder that stepped a
 //     round number of segments rather than a bit flip.
 func (s *stage) drift(unit api.MediaUnit, trackGrid TrackGrid) (int64, bool) {
 	if unit.ArrivalTS.IsZero() || s.options.InheritedTimeline {
@@ -1881,17 +1869,21 @@ func (s *stage) placedOn(unit api.MediaUnit) {
 	s.lastPlaced[unit.TrackID] = unit.DTS
 	s.baseSteps(unit)
 	s.latestPlaced, s.placedAny = unit.DTS, true
-	if s.placedDTS == nil {
-		s.placedDTS, s.placedAt = map[api.TrackID][]int64{}, map[api.TrackID][]time.Time{}
+	if s.placed == nil {
+		s.placed = map[api.TrackID][]placedUnit{}
 	}
-	recent := append(s.placedDTS[unit.TrackID], unit.DTS)
-	s.placedDTS[unit.TrackID] = recent
-	s.placedAt[unit.TrackID] = append(s.placedAt[unit.TrackID], unit.ArrivalTS)
+	recent := append(s.placed[unit.TrackID], placedUnit{dts: unit.DTS, at: unit.ArrivalTS})
+	s.placed[unit.TrackID] = recent
 	if over := len(recent) - s.suspectBound(unit.TrackID); over > 0 {
-		s.continuedAcross(unit.TrackID, recent[over])
-		s.placedDTS[unit.TrackID] = recent[over:]
-		s.placedAt[unit.TrackID] = s.placedAt[unit.TrackID][over:]
+		s.continuedAcross(unit.TrackID, recent[over].dts)
+		s.placed[unit.TrackID] = recent[over:]
 	}
+}
+
+// placedUnit is one unit a track placed: its decode time and its arrival.
+type placedUnit struct {
+	dts int64
+	at  time.Time
 }
 
 // drop records that a unit will not reach the output, handing its parameter
@@ -1976,7 +1968,7 @@ func (s *stage) hold(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 		s.suspect = map[api.TrackID]*suspicion{}
 	}
 	run, holding := s.suspect[unit.TrackID]
-	if holding && s.stepWaits && unit.TrackID == s.reference {
+	if holding && s.waits == waitStep && unit.TrackID == s.reference {
 		// The run's verdict is the break it waits to place: each unit only
 		// says whether the next position has begun (steppedOffLattice). A
 		// session that skipped the gap, a run at its bound, or a unit that
@@ -1986,7 +1978,7 @@ func (s *stage) hold(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 			run.held = append(run.held, unit)
 			return s.reanchor(ctx, unit.TrackID, s.runCause(unit.TrackID), out) || ctx.Err() == nil
 		}
-		if !s.endStepWait(ctx, out) {
+		if !s.endWait(ctx, out) {
 			s.unsent = append(s.unsent, unit)
 			return false
 		}
@@ -2046,12 +2038,12 @@ func (s *stage) judgeHeld(ctx context.Context, track api.TrackID, out chan<- Gri
 	run := s.suspect[track]
 	evidence := run.held[min(run.from, len(run.held)):]
 	verdict := classify(evidence, s.options.Classification, s.lockedRate())
-	if verdict == VerdictReconfigured && s.canBreakAnchor(track) && !s.epochGivenUp {
+	if verdict == VerdictReconfigured && s.canBreakAnchor(track) && s.givenUp == waitNone {
 		verdict = s.rateAcrossEpoch(evidence)
 		// The wait lasts while the run is unjudged: parked units sent before its
 		// verdict land on the anchor the verdict may replace (review r4 of PR
 		// #2020). epochLapsed, releaseLost and flush bound it.
-		s.epochWaits = verdict == VerdictUndecided
+		s.waitFor(waitEpoch, verdict == VerdictUndecided)
 	}
 	if n := len(evidence); (verdict == VerdictConcealed || verdict == VerdictAbsorbed) &&
 		n > 2 && n <= s.options.Classification.Debounce && corroborated(evidence[:n-1], s.lockedRate().tolerance()) {
@@ -2163,15 +2155,43 @@ func (s *stage) epochLapsed(unit api.MediaUnit) bool {
 		unit.ArrivalTS.Sub(epoch.ArrivalTS) > s.maxArrivalGap()
 }
 
-// endEpochWait gives up waiting for the reference's next unit: its run is
-// judged with classify's verdict, Reconfigured, as it was before #1864, and the
-// parked units follow the break that verdict makes.
-func (s *stage) endEpochWait(ctx context.Context, out chan<- GridUnit) bool {
-	s.epochWaits = false
+// waitKind is what the reference waits for while the other tracks' units are
+// parked (parked).
+type waitKind uint8
+
+const (
+	waitNone waitKind = iota
+	// waitEpoch: an out-of-band epoch's run waits to be judged
+	// (rateAcrossEpoch, #1864).
+	waitEpoch
+	// waitStep: a stepped IDR's map waits for the next position's first unit
+	// (steppedOffLattice, #2149).
+	waitStep
+)
+
+// waitFor starts a wait of kind when on, and otherwise ends one of kind,
+// leaving a wait of the other kind as it was.
+func (s *stage) waitFor(kind waitKind, on bool) {
+	switch {
+	case on:
+		s.waits = kind
+	case s.waits == kind:
+		s.waits = waitNone
+	}
+}
+
+// endWait gives up the reference's wait: its run is judged as it was before
+// the wait, and the parked units follow the break that verdict makes. An
+// epoch's run takes classify's verdict, Reconfigured, as before #1864; a
+// stepped IDR's run breaks as before steppedOffLattice, and rateAcrossEpoch
+// does not judge it either (givenUp).
+func (s *stage) endWait(ctx context.Context, out chan<- GridUnit) bool {
+	kind := s.waits
+	s.waits = waitNone
 	if _, holding := s.suspect[s.reference]; holding {
-		s.epochGivenUp = true
+		s.givenUp = kind
 		alive := s.judgeHeld(ctx, s.reference, out)
-		s.epochGivenUp = false
+		s.givenUp = waitNone
 		if !alive {
 			return false
 		}
@@ -2179,26 +2199,10 @@ func (s *stage) endEpochWait(ctx context.Context, out chan<- GridUnit) bool {
 	return s.unpark(ctx, out)
 }
 
-// endStepWait gives up waiting for the position after a stepped IDR's
-// (steppedOffLattice): its run breaks as it did before the wait, and the
-// parked units follow that break.
-func (s *stage) endStepWait(ctx context.Context, out chan<- GridUnit) bool {
-	s.stepWaits = false
-	if _, holding := s.suspect[s.reference]; holding {
-		s.stepGivenUp, s.epochGivenUp = true, true
-		alive := s.judgeHeld(ctx, s.reference, out)
-		s.stepGivenUp, s.epochGivenUp = false, false
-		if !alive {
-			return false
-		}
-	}
-	return s.unpark(ctx, out)
-}
-
-// unpark sends the units parked behind the reference's epoch, once it no
+// unpark sends the units parked behind the reference's wait, once it no
 // longer waits, leaving those after a failed send in unsent for abandon.
 func (s *stage) unpark(ctx context.Context, out chan<- GridUnit) bool {
-	if s.epochWaits || s.stepWaits {
+	if s.waits != waitNone {
 		return true
 	}
 	parked := s.parked
@@ -2225,14 +2229,14 @@ func (s *stage) unpark(ctx context.Context, out chan<- GridUnit) bool {
 // settledRate reads a run), is no rate change, and the epoch is Reconfigured
 // one unit later than classify said, on the same IDR. Nor is a step that is no
 // broadcast rate's frame (fitBroadcastRate, the fit settledRate names a new
-// rate with): that is a stall or a jump, not a cadence, and a rate change can
+// rate with): that is a stall or a step, not a cadence, and a rate change can
 // settle only on a rate the fit can name. Any other step has the
 // run judged on its timing, as classify judges an inband epoch: a run that
 // settled at a new rate is Rerated, and the Configuration that opens carries
 // the epoch's sets; any other verdict is the epoch's Reconfigured.
 //
 // While the epoch waits for its verdict, the other tracks' units are parked
-// (epochWaits), so they meet the break where they met it before the wait:
+// (waitEpoch), so they meet the break where they met it before the wait:
 // placed on the old anchor first, a ladder leg that did not restart placed
 // one more position under the old Configuration than it did before.
 func (s *stage) rateAcrossEpoch(evidence []api.MediaUnit) Verdict {
@@ -2483,7 +2487,7 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 		Unit:         s.carry(unit),
 		Grid:         s.grid,
 		Anchor:       anchor,
-		OnInterval:   anchor == s.anchor && s.breaks > 0 && (s.ownSince[unit.TrackID] != s.breaks || opens.interval) || inFlight && s.carrierOf(unit.TrackID).onInterval,
+		OnInterval:   s.onInterval(unit.TrackID, anchor, inFlight, opens.interval),
 		Segment:      segment,
 		GOP:          s.gopOf(unit.TrackID),
 		Boundary:     opens.interval,
@@ -2506,12 +2510,12 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 	if !carried {
 		return false, true
 	}
-	if s.emittedAt == nil {
-		s.emittedAt = map[api.TrackID]emittedPosition{}
+	if s.lastEmitted == nil {
+		s.lastEmitted = map[api.TrackID]emittedPosition{}
 	}
 	// An in-flight unit emitted on the closed Interval's anchor between two on
 	// the anchor in force resets the mark: that fails open, to the packager.
-	s.emittedAt[unit.TrackID] = emittedPosition{anchor: anchor, segment: segment, dts: unit.DTS}
+	s.lastEmitted[unit.TrackID] = emittedPosition{anchor: anchor, segment: segment, dts: unit.DTS}
 	if _, own := s.trackAnchors[unit.TrackID]; own && !inFlight {
 		if s.ownSince == nil {
 			s.ownSince = map[api.TrackID]int{}
@@ -2529,6 +2533,9 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 	if !unit.ArrivalTS.IsZero() {
 		arrivalTicks := s.grid.TicksSince(unit.ArrivalTS, trackGrid.Timescale)
 		skew := ticksDuration(gridTime-arrivalTicks, trackGrid.Timescale)
+		// The frame's reorder delay: how far its PTS runs ahead of its DTS on
+		// the grid (#2095, #2116).
+		reorder := gridTime - anchor.GridTime(s.grid, unit.DTS, trackGrid.Timescale)
 		if s.intervalDrift == nil {
 			s.intervalDrift = map[api.TrackID]int64{}
 		}
@@ -2542,7 +2549,7 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 			if s.intervalReorder == nil {
 				s.intervalReorder = map[api.TrackID]int64{}
 			}
-			s.intervalReorder[unit.TrackID] = gridTime - anchor.GridTime(s.grid, unit.DTS, trackGrid.Timescale)
+			s.intervalReorder[unit.TrackID] = reorder
 			if s.intervalDriftAt == nil {
 				s.intervalDriftAt = map[api.TrackID]time.Time{}
 			}
@@ -2553,8 +2560,7 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 		switch unit.TrackID {
 		case s.options.ReferenceVideo:
 			s.latestReferenceVideoSkew, s.haveReferenceVideo = skew, true
-			s.latestReferenceVideoReorder = ticksDuration(
-				gridTime-anchor.GridTime(s.grid, unit.DTS, trackGrid.Timescale), trackGrid.Timescale)
+			s.latestReferenceVideoReorder = ticksDuration(reorder, trackGrid.Timescale)
 		case s.options.ReferenceAudio:
 			s.latestReferenceAudioSkew, s.haveReferenceAudio = skew, true
 		}
@@ -2602,7 +2608,7 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 // track's first unit the new anchor places. A track on a map of its own
 // (trackAnchors) is carried on that map, not on the channel's replaced anchor:
 // that one never placed it, and carried there its unit moved back by the
-// override's offset onto a map with no Boundary (law 2, #2125). Below the new
+// override's offset onto a map with no Boundary, which TIME-8 forbids (#2125). Below the new
 // boundary is read on the track's own map, where B4 reads it too: a track
 // whose timeline runs off the channel's (a ten-second step its video took
 // alone) is past that boundary on the channel's map while its own puts it
@@ -2611,7 +2617,7 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 // A track still in flight when a second judged jump comes stays on the anchor
 // that carried it (carriedOn, #2048): the one the second jump replaced never
 // placed it, so carried there its first unit moved onto a map with no Boundary
-// (law 2), and a Boundary paid there re-opens the older map behind the newer
+// (TIME-8), and a Boundary paid there re-opens the older map behind the newer
 // (the sink opens an Interval for a Boundary on any other anchor).
 //
 // Below a stepped IDR's lattice boundary (continuation, #2149) only the carrier
@@ -2632,6 +2638,16 @@ func (s *stage) carriedBy(unit api.MediaUnit, trackGrid TrackGrid) (Anchor, bool
 		return anchor, false
 	}
 	return replaced, true
+}
+
+// onInterval is GridUnit.OnInterval for a unit of track placed on anchor: the
+// anchor in force once a break set it, unless the track is back on it from its
+// own map since that break and its unit opens no Interval (ownSince, #1963);
+// or, in flight, the carrier a break set.
+func (s *stage) onInterval(track api.TrackID, anchor Anchor, inFlight, opens bool) bool {
+	setByBreak := anchor == s.anchor && s.breaks > 0
+	returned := s.ownSince[track] == s.breaks && !opens
+	return (setByBreak && !returned) || (inFlight && s.carrierOf(track).onInterval)
 }
 
 // carrier is the anchor that carries a track in flight, and whether a break
@@ -2668,8 +2684,8 @@ func (s *stage) stillCarried() map[api.TrackID]carrier {
 // for its grid instant, so at the jump its queue holds units the replaced
 // anchor placed at or past the new boundary, which B4 forbids. From the first
 // such unit, the track's queue is re-placed on the anchor in force, in decode
-// order, and the Boundary the jump owes the track goes on that first unit (law
-// 2, TIME-8). Its timestamps are not rewritten (decision 10); its position and
+// order, and the Boundary the jump owes the track goes on that first unit
+// (TIME-8). Its timestamps are not rewritten (decision 10); its position and
 // instant are the new map's.
 func (s *stage) replaceCarried() {
 	for _, track := range s.pacedOrder {
@@ -2757,7 +2773,7 @@ type emittedPosition struct {
 // it goes back a position, which #2019's records hold. A sync unit is never
 // refused here: it opens its own position.
 func (s *stage) behindEmitted(unit api.MediaUnit, anchor Anchor, segment int64) bool {
-	was, emitted := s.emittedAt[unit.TrackID]
+	was, emitted := s.lastEmitted[unit.TrackID]
 	return emitted && !unit.RandomAccess && was.anchor == anchor && segment < was.segment && unit.DTS > was.dts
 }
 
@@ -2898,8 +2914,10 @@ func (s *stage) deliver(ctx context.Context, placed GridUnit, out chan<- GridUni
 // What the stage held before it could anchor at all goes too, and both are
 // counted on StageEdge (#658): it is media, and it never reaches a viewer.
 func (s *stage) flush(ctx context.Context, out chan<- GridUnit) {
-	// A closed input's epoch has no next unit coming to end its wait (#1864).
-	if (s.epochWaits && !s.endEpochWait(ctx, out)) || (s.stepWaits && !s.endStepWait(ctx, out)) || !s.unpark(ctx, out) ||
+	// A closed input's wait has no next unit coming to end it (#1864): an
+	// epoch's, and then the step wait its verdict's break may start (#2149).
+	// A step wait given up starts none, so neither runs twice.
+	if (s.waits == waitEpoch && !s.endWait(ctx, out)) || (s.waits == waitStep && !s.endWait(ctx, out)) || !s.unpark(ctx, out) ||
 		!s.releaseJudged(ctx, out) || !s.releaseBands(ctx, out) {
 		s.abandon()
 		return
