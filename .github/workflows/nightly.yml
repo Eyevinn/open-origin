@@ -31,7 +31,11 @@ concurrency:
 jobs:
   race:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # make race took 25m55s and 26m44s on the two nightlies that passed at
+    # ace3ffd7 (2026-11-14, 2026-11-17), and three of six were cancelled at 30
+    # minutes. 60 is about twice the slower one, and stays above make race's
+    # per-binary -timeout 25m, so a hang still dumps its goroutines first.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

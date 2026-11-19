@@ -223,7 +223,7 @@ golden:
 	@git diff --quiet -- ':(glob)**/testdata/**' || { \
 		echo "goldens updated and verified; review the diff, then run make test"; exit 1; }
 
-## race: repeat the whole suite under the race detector; -timeout 25m sits below the nightly job's 30 min so a hang still dumps goroutines.
+## race: repeat the whole suite under the race detector; -timeout 25m sits below the nightly job's 60 min so a hang still dumps goroutines.
 race:
 	go test -race -count=2 -timeout 25m ./...
 
