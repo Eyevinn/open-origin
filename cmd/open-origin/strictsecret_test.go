@@ -232,7 +232,7 @@ channels: keyed: inputs: hi: {
 					previous := ingest.InstallSRT(nil)
 					t.Cleanup(func() { ingest.InstallSRT(previous) })
 					var door *ingest.SRTDoor
-					door, _, err = srtDoor(config.NewStore(cfg), clock, monitor.NewHealth(clock), logger)
+					door, _, err = srtDoor(config.NewStore(cfg), clock, monitor.NewHealth(clock), logger, false)
 					if door != nil {
 						_ = door.Close()
 					}

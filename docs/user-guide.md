@@ -712,7 +712,7 @@ size, so 1080p and 720p50 advertise a level below their pictures: test on a real
 A filler span is a function of the Configuration, so it is never offered to `node.segdir`; a past
 filler position is regenerated on read, byte-identical while `filler.appearance` is unchanged, and in
 the appearance the channel has now once it changes (a CDN may hold the old bytes for up to the hour
-`max-age=3600` allows). A node restart keeps no filler row, so past filler becomes `EXT-X-GAP`.
+`max-age=3600` allows). A restart that projects the timeline database keeps the filler rows, so past filler is regenerated as before; one that rebuilds from the packs (a segdir written before the database, or a database that would not open or was set aside) keeps none, so past filler becomes `EXT-X-GAP`.
 Thumbnail sheets holding slate are stored like any sheet. `open_origin_segments_filled_total` is the
 archive's expected shortfall, not a fault.
 
@@ -1064,8 +1064,13 @@ The metrics to alert on, in order:
   can change across a restart without a mint.
 - **With `segdir`, the recorded programmes survive too**: each is kept as a JSON line in
   `segdir/{channel}/.programmes.jsonl` when it starts, with its title, sub-title, description,
-  category and icon, and a restart lists the ones still in the window again. The rest of the
-  timeline (filler spans, re-anchors, earlier Configurations) is still the process's.
+  category and icon, and a restart lists the ones still in the window again.
+- **With `segdir`, the timeline survives too**: Configurations, Intervals with their anchor, filler
+  spans and programmes are kept in `segdir/.state/timeline.db` (below), and the restarted node
+  projects the log it left. It keeps the anchor of the Interval it stopped on when the feed's
+  timestamps continue across the restart, so a position keeps its time, and it lists the seconds it
+  was down as a gap. An encoder that began its timeline again, or came back later than the drift
+  tolerance, gets a new anchor, as a break with no restart would give it (OUT-8).
 - **An edit to the segment duration, the reference video or the track set, or an encoder back at
   another frame rate, resolution or codec, or coding its slices differently,** mints a new namespace
   that refills from the live edge: the advertised window restarts there, and the DVR before the
@@ -1081,3 +1086,74 @@ On a node with `node.segdir`, a channel that leaves `window` unset keeps 4 h: si
 packs, never a refused start.
 Drain one node at a time, never kill: runbook [section 13](runbook.md#13-draining-a-node). Developer
 guide §8.8 to §8.11 are the mechanism.
+
+### Replacing a running node: `serve --takeover`
+
+A restart costs the seconds a node is down. A planned upgrade can cost none: start the new binary
+beside the running node, and it takes the node's sockets and its writer, packages the same input
+until both have cut a position alike, and answers; only then does the old process exit
+([ADR-0017](adr/0017-takeover.md); OUT-8).
+
+```sh
+open-origin serve --config node.cue --takeover   # the same config and segdir as the running node
+```
+
+The config needs `node.segdir` and `node.segdirQuota`, since the hand-off socket is under the segdir;
+without them the takeover is refused. Give the new process the running node's config: one that cuts
+a position differently is refused (below). On `udp` and `rtp` input no position is a gap and no `EXT-X-DISCONTINUITY`
+or new Period opens. A sender on a connection (SRT, RTMP, CMAF ingest) is not carried over: the
+running node closes its doors when the new process answers, and the sender reconnects through its
+own retry, which is a restart for that encoder.
+
+A plain `serve` on a segdir a running node holds still refuses (one ERROR, `a running node holds
+this segdir, so this start is refused; serve --takeover takes a running node over`, exit status 1),
+because starting would take the running node's writer role and stop its channels.
+
+**What the logs say.** Every refusal leaves the running node running, and the new process exits
+with status 1. Before the seal it has written nothing; one that ends after the seal has committed
+what it wrote.
+
+| Where | Line | What it means, and what to do |
+|---|---|---|
+| running node, INFO | `passed this node's listening sockets and anchors to the process taking it over` | the takeover has begun; it is forwarding what it reads until both cut a position alike on every track |
+| running node, WARN | `hand-off send buffer smaller than requested` | the host capped the hand-off connection's send buffer; raise `net.core.wmem_max` ([runbook](runbook.md)) |
+| running node, ERROR | `the takeover is refused before the seal; this node runs on`, with `the taker cut <track> position N differently from this node` | the two processes cut one position differently (a different binary or config); nothing was written |
+| the same line | `the taker cut no position alike on every forwarded track within the drain timeout of …` | no agreement within `listeners.drainTimeout`; a forwarded input that is silent, or a channel on filler from it, never agrees |
+| the same line | `the running node speaks version 1, the taker version …` | the two builds speak different hand-off protocol versions; a taker built before versions counts as version 0. The new process logs `the takeover is refused before the seal; the running node runs on and this process exits` |
+| running node, ERROR | `the takeover is refused: this node could not commit every pack it had open` | the seal failed; the node writes again, and a pack it was committing may be swept by the next start |
+| running node, INFO | `sealed for the process taking this node over; running on until it answers` | the writer is about to switch; the node still reads, packages and serves |
+| running node, WARN | `the process taking this node over went away before it sealed`, or `stopped reading what this node forwards before it sealed; this node takes the takeover back and runs on` | the new process died or stalled before the seal; nothing was written, and the node runs on |
+| running node, WARN or ERROR | `… stopped reading what this node forwards before it was told the seal; …` | the new process stalled at the seal. The WARN says the node took the takeover back, wrote what it held and runs on; the ERROR (`and this node could not write what it held; it runs on`) says the held writes were not released |
+| running node, WARN | `the process taking this node over went away before it answered; this node takes its writer terms back and runs on` | the new process died after the seal and before it answered; the node takes its writer terms back and runs on |
+| running node, ERROR | `… did not answer within the drain timeout after the seal; this node ends the takeover, takes its writer terms back and runs on` | the new process is alive but wedged; the same take-back |
+| running node, ERROR | `the process taking this node over went away or did not answer, and this node could not take its writer terms back; it runs on` | the take-back failed: the node runs on, but its writer terms or held writes were not secured, so check that no other process still writes this segdir |
+| running node, ERROR | `the process taking this node over answered but had not read what this node forwarded` | the running node's last reads, and its newest position, never reached the new process: look for a gap at the switch |
+| running node, INFO | `handed over to the process taking this node over; exiting` | done; the old process exits with status 0 |
+| running node, ERROR | `the hand-off socket stopped accepting` | the socket failed while the node ran; no takeover can reach it until the node restarts |
+| new process, INFO | `took the running node's listening sockets and anchors over its hand-off socket` | the sockets arrived. `anchors` counts what was passed; the new process keeps each anchor from the timeline database |
+| new process, ERROR | `the takeover ended before this node answered; it exits, and the running node runs on` | the takeover ended before the new process answered, and its `error` says why: the running node refused (its own line says which), went away before the seal, or a SIGTERM or SIGINT arrived; after the seal, a writer term the running node had taken back, or what this process held could not be committed or released. The running node runs on |
+| new process, ERROR | `the running node took the takeover back before this node's answer reached it; it exits, and the running node runs on` | the running node gave up on the answer first (it wrote again under a higher term); the new process exits |
+| new process, INFO | `the running node sealed and this node answered: it writes from here on` | the switch is done; the old process now drains and exits |
+| new process, ERROR | `the srt door could not take the running node's port` | the SRT door did not bind after the old node's closed; SRT senders cannot connect until it does |
+| new process, WARN | `the running node had not stopped reading, been caught up with and exited within the drain timeout of the answer; serving on` | the old process was slow to exit; the new one serves on regardless |
+| new process, ERROR | `serve --takeover was stopped before the running node handed its sockets over; nothing was taken, exiting` | a SIGTERM or SIGINT ended it while it waited |
+| new process, ERROR | `another start is taking this segdir, so this takeover is refused; retry once that start has finished` | two takeovers at once; the first one finishes |
+| stderr | `open-origin: --takeover: ingest: no running node answers on the hand-off socket …` | nothing runs on this segdir, or its node has no hand-off socket (it logged `starts without its hand-off socket` when it started); start the node as usual |
+
+### What `<segdir>/.state/` holds
+
+`.state/` is the node's state, as the channel directories are its media. Its files, by name:
+
+- `timeline.db`, the timeline's database (SQLite), with the `timeline.db-wal` and `timeline.db-shm`
+  files SQLite keeps beside it while it is open. A segdir written before the database has none and
+  resumes each channel from its packs and `.configuration`.
+- `handoff.sock`, mode 0600, the socket a running node answers a takeover on. A stopped node's is
+  replaced by the next start.
+- `timeline.db.untrusted`, a marker: a row could not be written, the file would not open, or a newer
+  build's file was found, so the file no longer holds what the run served. The run goes on with its timeline in memory.
+- `timeline.db.broken-<time>`, the file the next start set aside because of that marker, with its
+  `-wal` and `-shm`, and a `-1`, `-2` suffix after the time where the name was taken. It is never
+  overwritten; look into it or delete it. The start then begins an empty database.
+
+The folder's name is `.state`, with the dot. Packs and the per-channel records stay in the channel
+directories.

@@ -63,6 +63,9 @@ type IntervalBoundary struct {
 	// Anchor is the new Interval's PTS-to-grid map.
 	Anchor TimingAnchor
 
+	// Drift is the new Interval's IntervalOpened.Drift.
+	Drift *int64
+
 	// Reason is why the previous Interval ended.
 	Reason IntervalReason
 

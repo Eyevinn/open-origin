@@ -309,3 +309,97 @@ func UnitEnd(unit api.MediaUnit) time.Time {
 	end := unit.DTS + unit.Duration
 	return time.Unix(end/deliveredTimescale, (end%deliveredTimescale)*int64(time.Second)/deliveredTimescale)
 }
+
+// Arrivals is the clock a push channel judges its positions on while input
+// waits to be read: the wall clock less the age of the oldest datagram still in
+// a socket's queue, and the wall clock once nothing waits (#2265, the user's
+// rule of 2026-11-18). A pause in reading left media queued while the backstop
+// counted from the wall clock, and gave up the positions that media was for.
+// Judged on this clock they wait for it, and a sender that goes silent leaves
+// nothing queued, so its positions fall due at the same instant as on the wall
+// clock.
+//
+// The clock runs at most window − 2·d behind the wall clock, the second term of
+// Frontier's cap and for its reason: the channel's newest segment stays inside
+// the window a wall-clock client may still fetch (the user, 2026-11-21). A
+// reader stuck behind a full queue is judged at that bound.
+//
+// It decides when a position is due and nothing else. It is not a Frontier, so
+// a push channel's renderers keep the view instant and its documents do not
+// change (the user, 2026-11-21); timing.MissingSegments states what that
+// leaves.
+//
+// One Arrivals per channel, built by internal/channel. An input's branch holds a
+// view of it (to, carrying) whose sockets count only while the input carries
+// the channel, so a hot standby's queue never holds the clock back. A nil
+// Arrivals reads the wall clock.
+type Arrivals struct {
+	to       *Arrivals
+	carrying func() bool
+
+	// limit is window − 2·d, the most the clock may run behind.
+	limit time.Duration
+
+	mu      sync.Mutex
+	next    int
+	waiting map[int]Waiting
+}
+
+// Waiting is one socket's report: how long the oldest datagram in its queue has
+// waited, and whether one waits at all.
+type Waiting func() (age time.Duration, waits bool)
+
+// NewArrivals is the input clock of a channel keeping window at segment
+// duration d.
+func NewArrivals(window, segment time.Duration) *Arrivals {
+	return &Arrivals{limit: max(window-2*segment, 0), waiting: map[int]Waiting{}}
+}
+
+// Await adds a socket's report to the clock and returns the call that removes
+// it. A nil Arrivals records nothing.
+func (a *Arrivals) Await(report Waiting) (remove func()) {
+	if a == nil {
+		return func() {}
+	}
+	if a.to != nil {
+		// carrying takes the arbiter's lock, so it is asked with none of the
+		// channel's held (At).
+		return a.to.Await(func() (time.Duration, bool) {
+			if !a.carrying() {
+				return 0, false
+			}
+			return report()
+		})
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	id := a.next
+	a.next++
+	a.waiting[id] = report
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		delete(a.waiting, id)
+	}
+}
+
+// At is the channel's input clock at wall instant t: t less the age of the
+// oldest datagram waiting on any socket, never more than the limit behind t.
+func (a *Arrivals) At(t time.Time) time.Time {
+	if a == nil {
+		return t
+	}
+	a.mu.Lock()
+	reports := make([]Waiting, 0, len(a.waiting))
+	for _, report := range a.waiting {
+		reports = append(reports, report)
+	}
+	a.mu.Unlock()
+	var lag time.Duration
+	for _, report := range reports {
+		if age, waits := report(); waits {
+			lag = max(lag, age)
+		}
+	}
+	return t.Add(-min(lag, a.limit))
+}

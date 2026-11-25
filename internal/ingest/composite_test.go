@@ -65,6 +65,7 @@ func TestALoopbackUDPInputProducesAccessUnitsOnEveryDeclaredTrack(t *testing.T) 
 	address := Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
 	reporter := &recordingReporter{}
 
+	sent := time.Now()
 	units, drained := runComposite(t, clock, address, reporter, func(conn net.Conn) {
 		for _, datagram := range captureDatagrams(t)[:sentDatagrams] {
 			if _, err := conn.Write(datagram); err != nil {
@@ -74,6 +75,7 @@ func TestALoopbackUDPInputProducesAccessUnitsOnEveryDeclaredTrack(t *testing.T) 
 		}
 	})
 	<-drained
+	residency := time.Since(sent)
 	assertNoGoroutineGrowth(t, baseline)
 
 	byTrack := map[api.TrackID]int{}
@@ -93,9 +95,11 @@ func TestALoopbackUDPInputProducesAccessUnitsOnEveryDeclaredTrack(t *testing.T) 
 		if first[track].ParamSets == nil {
 			t.Errorf("track %s's first access unit carries no parameter sets", track)
 		}
-		if !first[track].ArrivalTS.Equal(epoch) {
-			t.Errorf("track %s's first unit is stamped %v, want the scripted clock's %v",
-				track, first[track].ArrivalTS, epoch)
+		// The arrival is the scripted clock less the datagram's real wait in the
+		// socket's queue (#2290), which is no longer than the test has run.
+		if at := first[track].ArrivalTS; at.After(epoch) || at.Before(epoch.Add(-residency)) {
+			t.Errorf("track %s's first unit is stamped %v, want the scripted clock's %v less at most "+
+				"the %v the datagrams can have waited", track, at, epoch, residency)
 		}
 	}
 	if dropped := reporter.dropped(edge); dropped != 0 {
@@ -188,8 +192,12 @@ func TestALoopbackRTPInputAccountsForEveryDatagramItDidNotGet(t *testing.T) {
 	if len(units) == 0 {
 		t.Fatal("an RTP input over loopback produced no access units")
 	}
-	if dropped := reporter.dropped(edge); dropped != 1 {
-		t.Errorf("the edge reports %d dropped, want exactly the one datagram that was never sent", dropped)
+	// Two: the datagram the window declared lost, and the one frame its
+	// missing packets tore, which the demuxer dropped at the continuity break
+	// (#2279). The swap costs nothing.
+	if dropped := reporter.dropped(edge); dropped != 2 {
+		t.Errorf("the edge reports %d dropped, want 2: the one datagram that was never sent and "+
+			"the one frame it tore", dropped)
 	}
 	if depth := reporter.maxDepth(edge); depth == 0 {
 		t.Error("the edge never reported a queue depth, so the reorder window was never exercised")
@@ -241,16 +249,14 @@ func TestALoopbackRTPInputFollowsASenderThatRestarts(t *testing.T) {
 // TestALoopbackUDPInputCannotAccountForTheDatagramItDidNotGet is the negative
 // half of the test above, and it exists because that asymmetry is documented to
 // operators. open_origin_dropped_units_total's help text tells whoever reads
-// /metrics that on a plain-UDP input this series does not see wire loss —
+// /metrics that on a plain-UDP input this series does not see the datagram —
 // ING-1 buys no sequence number, so depacketize has nothing to count by and
-// returns the datagram untouched. Nothing else would notice if that stopped
-// being true, and a counter that quietly began counting on UDP would make the
-// help text a lie without failing a build.
+// returns the datagram untouched. What it does see is the frame the demuxer
+// dropped at the continuity break the missing datagram left (#2279).
 //
-// So the assertion is the zero, over exactly the gap the RTP test counts as
-// one: the same capture, the same missing datagram, a different transport. The
-// loss is not invisible — the demuxer finds the continuity break and marks the
-// unit after it — it is merely not this edge's to count.
+// So the assertion is one, over exactly the gap the RTP test counts as two: the
+// same capture, the same missing datagram, a different transport. The torn
+// frame is counted; the datagram is not.
 func TestALoopbackUDPInputCannotAccountForTheDatagramItDidNotGet(t *testing.T) {
 	baseline := goroutineBaseline(t)
 
@@ -277,9 +283,9 @@ func TestALoopbackUDPInputCannotAccountForTheDatagramItDidNotGet(t *testing.T) {
 	if len(units) == 0 {
 		t.Fatal("a UDP input over loopback produced no access units")
 	}
-	if dropped := reporter.dropped(edge); dropped != 0 {
-		t.Errorf("the edge reports %d dropped over a plain-UDP gap, want 0: plain UDP carries no "+
-			"sequence number, and open_origin_dropped_units_total's help text says so", dropped)
+	if dropped := reporter.dropped(edge); dropped != 1 {
+		t.Errorf("the edge reports %d dropped over a plain-UDP gap, want 1: the frame the gap tore, "+
+			"and not the datagram, since plain UDP carries no sequence number", dropped)
 	}
 	if reordered := reporter.reordered("main"); reordered != 0 {
 		t.Errorf("the input reports %d recovered by reordering on a transport with nothing to "+
@@ -296,7 +302,7 @@ func TestALoopbackUDPInputCannotAccountForTheDatagramItDidNotGet(t *testing.T) {
 	}
 	if discontinuous == 0 {
 		t.Error("no access unit is marked discontinuous, so the skipped datagram never reached " +
-			"the demuxer and the zero above proves nothing")
+			"the demuxer")
 	}
 }
 
@@ -507,6 +513,9 @@ type recordingReporter struct {
 	rejections map[string]map[string]int
 	latency    map[string]time.Duration
 
+	// receiveBuffer is the last UDPReceiveBuffer per input (#2266).
+	receiveBuffer map[string]int
+
 	// fetchFailures is FetchFailed per "input object reason" (#1248).
 	fetchFailures map[string]int
 	// hedges is Hedged per "input object outcome".
@@ -693,6 +702,15 @@ func (r *recordingReporter) SRTLatency(input string, latency time.Duration) {
 		r.latency = map[string]time.Duration{}
 	}
 	r.latency[input] = latency
+}
+
+func (r *recordingReporter) UDPReceiveBuffer(input string, granted int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.receiveBuffer == nil {
+		r.receiveBuffer = map[string]int{}
+	}
+	r.receiveBuffer[input] = granted
 }
 
 func (r *recordingReporter) FormatChanged(track api.TrackID, n int) {

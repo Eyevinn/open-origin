@@ -72,6 +72,10 @@ var eventTable = map[EventType]eventSpec{
 		e.Closed = e.Closed.UTC()
 		return e
 	}),
+	EventIntervalDriftMeasured: spec(KindInterval, func(e IntervalDriftMeasured) IntervalDriftMeasured {
+		e.Measured = e.Measured.UTC()
+		return e
+	}),
 	EventFillerOpened: spec(KindFiller, func(e FillerOpened) FillerOpened {
 		e.From = e.From.UTC()
 		return e
@@ -172,6 +176,7 @@ func EventTypes() []EventType {
 		EventSegmentConcealed,
 		EventPDTOffsetChanged,
 		EventPDTMissing,
+		EventIntervalDriftMeasured,
 	}
 }
 

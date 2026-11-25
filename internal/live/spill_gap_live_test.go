@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -39,14 +40,17 @@ import (
 //     all, listed as media, or listed as gaps — it does not look at.
 //
 // So this is the second half of that kill: the same crash, measured at the
-// playlist. A SIGKILL leaves the partition the channel was writing unsealed;
-// the next start reclaims it, so its positions are gone from the store while
-// the partitions below it are kept and still serve. The resumed run therefore
-// has to advertise a window with a hole *behind its live edge* — the reclaimed
-// positions listed and marked EXT-X-GAP, the committed positions below them
-// served, and this run's own positions above them — and the depth has to still
-// reach past the hole, because a hole that truncates the window is #39's defect
-// wearing #119's clothes.
+// playlist. A SIGKILL leaves the partition the channel was writing unsealed.
+// Until #2261 the next start unlinked it and the resumed run listed its
+// positions as gaps; now it recovers the pack's whole segments and commits
+// them, so a crash loses at most two positions a track — the one being built,
+// and one listed but not yet written — and only at the killed run's live edge.
+// The resumed run therefore has to advertise a window with no gap inside it:
+// the committed floor and the recovered positions served with the bytes they
+// had, the lost positions above them listed and marked EXT-X-GAP, and this
+// run's own positions above those — and the depth has to still reach past the
+// hole, because a hole that truncates the window is #39's defect wearing #119's
+// clothes.
 //
 // The one thing a gap must never be is paint over media that is there: ADR-0004
 // and #21's failure. requireCompleteAvailability and the Gap404 rows below are
@@ -111,7 +115,7 @@ func packPartitionOf(path, track string) (int64, bool) {
 	return partition, true
 }
 
-func TestASIGKILLMidPartitionLeavesAGapInsideTheResumedWindow(t *testing.T) {
+func TestASIGKILLMidPartitionLeavesNoGapInsideTheResumedWindow(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "spill")
 	h.expectsWarning("a previous run left spill packs with no commit footer",
@@ -189,19 +193,19 @@ func TestASIGKILLMidPartitionLeavesAGapInsideTheResumedWindow(t *testing.T) {
 			"grid; a kill with the partition already sealed loses nothing and this scenario would " +
 			"measure a restart that has no hole in it (#120)")
 	}
-	var reclaimed, committed []int64
+	var killed, committed []int64
 	for _, position := range listedBefore {
 		if position.Number/livePartitionPositions == killedPartition {
-			reclaimed = append(reclaimed, position.Number)
+			killed = append(killed, position.Number)
 		} else {
 			committed = append(committed, position.Number)
 		}
 	}
-	if len(reclaimed) == 0 || len(committed) < livePartitionPositions {
+	if len(killed) == 0 || len(committed) < livePartitionPositions {
 		t.Fatalf("at the signal the playlist lists %v, which splits into %v inside partition %d and %v "+
 			"below it; this scenario needs the positions the kill takes and a floor of at least a whole "+
 			"partition (%d positions) for them to be a hole in, which the two-committed-packs wait above "+
-			"is there to guarantee\n%s", positionNumbers(listedBefore), reclaimed, killedPartition,
+			"is there to guarantee\n%s", positionNumbers(listedBefore), killed, killedPartition,
 			committed, livePartitionPositions, playlistBefore)
 	}
 
@@ -239,10 +243,9 @@ func TestASIGKILLMidPartitionLeavesAGapInsideTheResumedWindow(t *testing.T) {
 	h.restartNode()
 	waitForLive(t, h, "v1080", "a-main")
 	startup := processText(h.node)
-	if !strings.Contains(startup, reclaimedOnStart) {
-		t.Errorf("the restarted node never logged %q; the pack above was footerless on the volume, and "+
-			"a start that did not reclaim it kept unreadable media against its quota (#57)\n%s",
-			reclaimedOnStart, startup)
+	if !strings.Contains(startup, "segments_recovered=") || strings.Contains(startup, "segments_recovered=0 ") {
+		t.Errorf("the restarted node never said it recovered segments from the footerless pack above "+
+			"(#2261)\n%s", startup)
 	}
 	if !strings.Contains(startup, unfinishedOnStart) {
 		t.Errorf("the restarted node never warned that its predecessor did not finish draining; that "+
@@ -287,6 +290,28 @@ func TestASIGKILLMidPartitionLeavesAGapInsideTheResumedWindow(t *testing.T) {
 		after[position.Number] = position
 	}
 
+	// What the start recovered, off the pack's own index: the killed run's
+	// listed positions it kept join the floor, and the hole is what it lost.
+	recoveredPacks, err := inspectPacks(h.tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recovered packFact
+	for _, fact := range recoveredPacks {
+		if fact.Path == openPack.Path {
+			recovered = fact
+		}
+	}
+	lost, bounded := lostToTheKill(listedBefore, killedPartition, recovered.Segments)
+	if !recovered.FooterValid || len(recovered.Segments) == 0 || !bounded {
+		t.Fatalf("the start left the killed partition's pack committed=%t with %v; of its listed positions %v "+
+			"it lost %v, and a crash loses at most the highest of them (#2261)",
+			recovered.FooterValid, recovered.Segments, killed, lost)
+	}
+	committed = slices.DeleteFunc(slices.Clone(positionNumbers(listedBefore)), func(n int64) bool {
+		return slices.Contains(lost, n)
+	})
+
 	// The window has to be one run of grid positions for a media sequence
 	// number to mean a grid position at all: the floor the volume kept, the
 	// hole the kill took, and this run's own positions, numbered end to end.
@@ -301,7 +326,7 @@ func TestASIGKILLMidPartitionLeavesAGapInsideTheResumedWindow(t *testing.T) {
 	// The hole itself: every position the kill took is listed, and every one of
 	// them is marked EXT-X-GAP.
 	var unlisted, asMedia []int64
-	for _, number := range reclaimed {
+	for _, number := range lost {
 		position, listed := after[number]
 		switch {
 		case !listed:
@@ -312,12 +337,23 @@ func TestASIGKILLMidPartitionLeavesAGapInsideTheResumedWindow(t *testing.T) {
 	}
 
 	// And the floor under it. The position immediately below the hole is
-	// singled out because it is the sharpest form of "the gap is inside the
-	// window": it is the last thing the killed run committed, it is one
-	// position from the hole, and a window truncated at the hole would not list
-	// it. Everything else that was digested and is still listed is held to the
-	// same bytes further down, because the window slid under none of it.
-	belowHole := killedPartition*livePartitionPositions - 1
+	// singled out because it is the sharpest form of "the gap is at the edge":
+	// it is the last thing the start recovered, it is one position from the
+	// hole, and a window truncated at the hole would not list it. Everything
+	// else that was digested and is still listed is held to the same bytes
+	// further down, because the window slid under none of it.
+	belowHole := slices.Max(recovered.Segments)
+	var inside []int64
+	for _, position := range listedAfter {
+		if position.Gap && position.Number < belowHole {
+			inside = append(inside, position.Number)
+		}
+	}
+	if len(inside) > 0 {
+		t.Errorf("the resumed window lists %v as gaps below %d, the last position the start recovered; a "+
+			"crash loses only the live edge, so no gap lands inside the window (#2261)\n%s",
+			inside, belowHole, playlistAfter)
+	}
 	var floorLost, floorGapped []int64
 	for _, number := range committed {
 		position, listed := after[number]
@@ -330,23 +366,23 @@ func TestASIGKILLMidPartitionLeavesAGapInsideTheResumedWindow(t *testing.T) {
 	}
 	if position, listed := after[belowHole]; !listed || position.Gap {
 		t.Errorf("the position immediately below the hole, %d, is listed=%t gap=%t in a window of %v; "+
-			"the killed run committed it and the sweep kept its pack, so a resumed window that stops "+
+			"the start recovered it and kept its pack, so a resumed window that stops "+
 			"at the hole or paints over it has truncated the depth rather than described it "+
 			"(#39, #119)\n%s", belowHole, listed, position.Gap, positionNumbers(listedAfter), playlistAfter)
 	}
 	if len(unlisted) > 0 || len(asMedia) > 0 || len(floorGapped) > 0 {
 		dir := h.persistReport("sigkill-window-misdescribed", map[string]any{
-			"liveEdgeAtKill": edge, "killedPartition": killedPartition, "reclaimedPositions": reclaimed,
-			"committedBefore": committed, "windowAfter": positionNumbers(listedAfter),
+			"liveEdgeAtKill": edge, "killedPartition": killedPartition, "lostPositions": lost,
+			"recovered": recovered.Segments, "committedBefore": committed, "windowAfter": positionNumbers(listedAfter),
 			"unlisted": unlisted, "listedAsMedia": asMedia,
 			"floorLost": floorLost, "floorGapped": floorGapped,
 			"playlistBefore": playlistBefore, "playlistAfter": playlistAfter, "startupLog": startup,
 		})
 		t.Fatalf("after a SIGKILL inside partition %d the resumed run describes the window wrongly: of "+
 			"the positions the kill took, %v are missing from the playlist and %v are listed as "+
-			"ordinary media; of the floor below them, %v are listed as gaps. A reclaimed partition is "+
-			"listed inside the advertised window and marked EXT-X-GAP — counted in the depth, never "+
-			"served — over a floor the committed packs still hold (OUT-8, #119, #120); evidence in "+
+			"ordinary media; of the floor below them, %v are listed as gaps. A lost position is "+
+			"listed at the edge of the advertised window and marked EXT-X-GAP — counted in the depth, never "+
+			"served — over a floor the committed and recovered packs hold (OUT-8, #119, #2261); evidence in "+
 			"%s\n%s", killedPartition, unlisted, asMedia, floorGapped, dir, playlistAfter)
 	}
 
@@ -375,14 +411,14 @@ func TestASIGKILLMidPartitionLeavesAGapInsideTheResumedWindow(t *testing.T) {
 		answered[row.Number] = row.Status
 	}
 	var servedAnyway []int64
-	for _, number := range reclaimed {
+	for _, number := range lost {
 		if code, wasProbed := answered[number]; wasProbed && code != 404 {
 			servedAnyway = append(servedAnyway, number)
 		}
 	}
 	if len(servedAnyway) > 0 {
 		dir := h.persistReport("sigkill-gap-over-served-media", map[string]any{
-			"killedPartition": killedPartition, "reclaimedPositions": reclaimed,
+			"killedPartition": killedPartition, "lostPositions": lost,
 			"gapsThatServed": servedAnyway, "availability": report, "playlistAfter": playlistAfter,
 		})
 		t.Errorf("positions %v are flagged EXT-X-GAP by the resumed run and served anyway; a gap over "+
@@ -453,7 +489,8 @@ func TestASIGKILLMidPartitionLeavesAGapInsideTheResumedWindow(t *testing.T) {
 		"killedPartition":         killedPartition,
 		"killedPartitionOffset":   edge % livePartitionPositions,
 		"unsealedPack":            openPack,
-		"reclaimedPositions":      reclaimed,
+		"lostPositions":           lost,
+		"recoveredPositions":      recovered.Segments,
 		"committedBefore":         committed,
 		"positionBelowTheHole":    belowHole,
 		"windowAfter":             positionNumbers(listedAfter),

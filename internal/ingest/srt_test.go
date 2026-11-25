@@ -312,6 +312,7 @@ func (r *countingReport) DialRejected(string, string)                       {}
 func (r *countingReport) FetchFailed(string, string, string)                {}
 func (r *countingReport) Hedged(string, string, string)                     {}
 func (r *countingReport) SRTLatency(string, time.Duration)                  {}
+func (r *countingReport) UDPReceiveBuffer(string, int)                      {}
 func (r *countingReport) SRTConnection(string, func() SRTStats) func()      { return func() {} }
 func (r *countingReport) OneWayLatency(string, string, time.Duration)       {}
 func (r *countingReport) DTSRecurred(string, api.TrackID)                   {}

@@ -371,6 +371,10 @@ const (
 	// the row that opened it.
 	EventIntervalClosed EventType = "interval.closed"
 
+	// EventIntervalDriftMeasured is an open Interval's drift read again, under
+	// the anchor it opened with.
+	EventIntervalDriftMeasured EventType = "interval.drift-measured"
+
 	// EventFillerOpened is dead air beginning: a span of one Configuration
 	// served by the generator rather than by an ingest, materialised live as
 	// slate and never archived.
@@ -549,7 +553,8 @@ func (e ConfigurationOpened) isTimelineEvent() {}
 // records is established by snapping an IDR's arrival to the grid), ARC-3 (an
 // Interval is the span a manifest is regenerated over), HA-4 (the per-Interval
 // half of the adopted Timing lock), DEMUX-10 (the DASH Period a re-anchor opens
-// under PeriodPolicy).
+// under PeriodPolicy), OUT-8 (a restart keeps the anchor and drift this records
+// when its feed continues them).
 type IntervalOpened struct {
 	// ConfigID is the Configuration this Interval runs under.
 	ConfigID ConfigID `json:"configID"`
@@ -570,7 +575,54 @@ type IntervalOpened struct {
 	// An Interval keeps the policy it opened under, so an edit applies from the
 	// next Interval and a published Period is never re-split.
 	PeriodPolicy string `json:"periodPolicy,omitempty"`
+
+	// Drift is how far the IDR the Anchor was set on sat on the grid from its
+	// own arrival, grid time less arrival, in the Configuration's timescale:
+	// the Interval's own offset, which a gap in a continuing feed is judged
+	// against. A restart keeps the Anchor exactly when its first IDR sits
+	// within the drift tolerance of this, or of the IntervalDriftMeasured the
+	// Interval recorded since (OUT-8, #2260). Nil on a row written
+	// before the field existed, or where the anchor was set on no IDR's
+	// arrival; a restart then derives its anchor afresh.
+	Drift *int64 `json:"drift,omitempty"`
 }
+
+// IntervalDriftMeasured records an open Interval's drift read again: a feed
+// that came back late on the same map (#1421) kept the Interval and its anchor,
+// and the node judges its gaps from the drift it read on the return, not the
+// one IntervalOpened recorded. A restart is judged against the latest of the
+// two for the Interval, so it keeps the anchor exactly when a live gap would
+// (OUT-8, #2260).
+//
+// It is its own row, and not a new Interval, because nothing the documents draw
+// moved: the anchor, the positions and the Period are the ones the Interval
+// opened with.
+//
+// Stability: frozen
+//
+// Designed against: OUT-8 (a restart keeps the anchor exactly when its feed
+// continues it), ARC-3 (the reference a gap is judged against is explained by
+// the log).
+type IntervalDriftMeasured struct {
+	// ConfigID and IntervalID name the Interval whose drift was read again.
+	ConfigID   ConfigID   `json:"configID"`
+	IntervalID IntervalID `json:"intervalID"`
+
+	// Drift is the new reading, as IntervalOpened.Drift: grid time less
+	// arrival, in the Configuration's timescale.
+	Drift int64 `json:"drift"`
+
+	// Measured is when the node placed the unit it read the drift on.
+	Measured time.Time `json:"measured"`
+}
+
+// Type implements TimelineEvent.
+func (e IntervalDriftMeasured) Type() EventType { return EventIntervalDriftMeasured }
+
+// At implements TimelineEvent.
+func (e IntervalDriftMeasured) At() time.Time { return e.Measured }
+
+func (e IntervalDriftMeasured) isTimelineEvent() {}
 
 // The values IntervalOpened.PeriodPolicy records: a channel's periodPolicy.
 const (

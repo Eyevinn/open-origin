@@ -2525,18 +2525,19 @@ func TestASilencePastTheLossTimeoutThatEndsBetweenTwoTicksIsFilled(t *testing.T)
 	}
 }
 
-// TestASilenceTheDebounceHeldOffStaysAGap is the edge of #2230's fill: a
+// TestASilenceTheDebounceHeldOffIsFilled is the edge of #2230's fill: a
 // silence past the loss timeout that a tick did judge down, but inside the
-// debounce of the track's last transition, so Decide opened no fill, keeps the
-// packager's gap. Filling it would be a fill the detector refused (the lead's
-// decision on #2230, 2026-11-19, option a of the merge review).
+// debounce of the track's last transition, so Decide opened no fill, is filled
+// as its media returns. The debounce spaces the verdict's transitions, and this
+// fill moves no verdict (the user's decision on #2300, 2026-11-23, which
+// reverses the lead's option a on #2230 of 2026-11-19).
 //
 // The first silence, 4 s to 8 s, is filled by the tick and the verdict comes
 // back up at about 12.5 s; the second, 13 s to 16.2 s, is seen down by the tick
 // at 15.5 s while Hysteresis holds every transition off until about 16.5 s, and
 // its media is back at 16.2 s, between the two ticks. Position [14 s, 16 s) is
 // the one it skipped whole.
-func TestASilenceTheDebounceHeldOffStaysAGap(t *testing.T) {
+func TestASilenceTheDebounceHeldOffIsFilled(t *testing.T) {
 	t.Parallel()
 	units := ladderFixture(repeated(readFixture(t), 4))
 	units = silenceBetween(units, "a-main", 4000*time.Millisecond, 8000*time.Millisecond)
@@ -2557,17 +2558,152 @@ func TestASilenceTheDebounceHeldOffStaysAGap(t *testing.T) {
 		t.Fatal("v720 published nothing at all, so this measures nothing")
 	}
 	held := video[0] + 7
-	recorded := false
 	for _, span := range missingSpansOf(t, run) {
-		recorded = recorded || span.Track == "a-main" && span.From <= held && held < span.To
+		if span.Track == "a-main" && span.From <= held && held < span.To {
+			t.Errorf("the log records a-main missing over [%d, %d): the debounce held the verdict "+
+				"off, and the fill never ran over the position the silence skipped", span.From, span.To)
+		}
 	}
-	if !recorded {
-		t.Errorf("no segments.missing row names a-main at %d: the silence there was inside the "+
-			"debounce of the track's last transition, and the fill wrote what Decide refused", held)
+	if !slices.Contains(storedSegments(t, run.segments, "a-main"), held) {
+		t.Errorf("a-main did not publish position %d, which the silence skipped whole", held)
 	}
-	if slices.Contains(storedSegments(t, run.segments, "a-main"), held) {
-		t.Errorf("a-main published position %d, which the debounce held off: it must stay the "+
-			"packager's gap", held)
+}
+
+// TestASilenceNoTickRuledOnInsideTheDebounceIsFilled is #2270: a silence past
+// the loss timeout that begins just after the track was believed back, and
+// whose media returns before any tick found it down, is filled although it ends
+// inside the debounce of that transition. No tick ruled on it, so no verdict
+// was held off, and the position it skipped whole is filler rather than a gap
+// (the user's decision on #2270, 2026-11-22).
+//
+// It is the failover lane's timeline at the lane's 2 s loss timeout and 3 s
+// hysteresis, with the poll at x.5 s: the first silence, 4 s to 8 s, is filled
+// by the tick and the verdict comes back up at 11.5 s, so the debounce runs to
+// 14.5 s. The second, 11.7 s to 14.3 s, is the leg cut after the switch-back:
+// the tick at 13.5 s sees 1.8 s of it, short of the timeout, and its media is
+// back at 14.3 s, before the next. Position [12 s, 14 s) is the one it skipped
+// whole. In review-2268-r3's run the same three instants were 19.840, 22.689
+// and 22.840, and the tick before the unit saw 1.3 s.
+func TestASilenceNoTickRuledOnInsideTheDebounceIsFilled(t *testing.T) {
+	t.Parallel()
+	units := ladderFixture(repeated(readFixture(t), 4))
+	units = silenceBetween(units, "a-main", 4000*time.Millisecond, 8000*time.Millisecond)
+	units = silenceBetween(units, "a-main", 11700*time.Millisecond, 14300*time.Millisecond)
+	run := startLadderPhased(t, pollStep/2, func(o *SinkOptions) {
+		filled(o)
+		o.Filler = fillerPolicy{Policy: loss.Policy{LossTimeout: sinkSegment, Hysteresis: 3 * time.Second}}
+	})
+
+	run.feedPaced(units)
+	run.starve(6 * time.Second)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	video := storedSegments(t, run.segments, "v720")
+	if len(video) == 0 {
+		t.Fatal("v720 published nothing at all, so this measures nothing")
+	}
+	skipped := video[0] + 6
+	for _, span := range missingSpansOf(t, run) {
+		if span.Track == "a-main" && span.From <= skipped && skipped < span.To {
+			t.Errorf("the log records a-main missing over [%d, %d): no tick judged the silence "+
+				"down, so the debounce held nothing off, and the fill never ran over it",
+				span.From, span.To)
+		}
+	}
+	if !slices.Contains(storedSegments(t, run.segments, "a-main"), skipped) {
+		t.Errorf("a-main did not publish position %d, which the silence skipped whole", skipped)
+	}
+}
+
+// TestASilenceATickRuledOnInsideTheDebounceIsFilled is #2300: the failover
+// lane's silence when a tick does find it down inside the debounce, and the
+// media is back before the debounce ends. It is filled, as
+// TestASilenceTheDebounceHeldOffIsFilled's is (the user's decision, 2026-11-23).
+//
+// The lane's timeline at its 2 s loss timeout and 3 s hysteresis, with the poll
+// at x.5 s: the first silence, 4 s to 8 s, is filled by the tick and the verdict
+// comes back up at 11.5 s, so the debounce runs to 14.5 s. The second, 11.4 s to
+// 14.1 s, starts just before that release: the tick at 13.5 s finds it down by
+// 2.1 s and Decide holds it off, and the media is back at 14.1 s, before the
+// next. Position [12 s, 14 s) is the one it skipped whole. In the red run
+// (f56d9119) the three instants were 26.898, 28.898 and 29.360, a-main
+// returning early through a map of its own on the switch away.
+func TestASilenceATickRuledOnInsideTheDebounceIsFilled(t *testing.T) {
+	t.Parallel()
+	units := ladderFixture(repeated(readFixture(t), 4))
+	units = silenceBetween(units, "a-main", 4000*time.Millisecond, 8000*time.Millisecond)
+	units = silenceBetween(units, "a-main", 11400*time.Millisecond, 14100*time.Millisecond)
+	run := startLadderPhased(t, pollStep/2, func(o *SinkOptions) {
+		filled(o)
+		o.Filler = fillerPolicy{Policy: loss.Policy{LossTimeout: sinkSegment, Hysteresis: 3 * time.Second}}
+	})
+
+	run.feedPaced(units)
+	run.starve(6 * time.Second)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	video := storedSegments(t, run.segments, "v720")
+	if len(video) == 0 {
+		t.Fatal("v720 published nothing at all, so this measures nothing")
+	}
+	skipped := video[0] + 6
+	for _, span := range missingSpansOf(t, run) {
+		if span.Track == "a-main" && span.From <= skipped && skipped < span.To {
+			t.Errorf("the log records a-main missing over [%d, %d): a tick judged the silence "+
+				"down inside the debounce, and the fill never ran over it", span.From, span.To)
+		}
+	}
+	if !slices.Contains(storedSegments(t, run.segments, "a-main"), skipped) {
+		t.Errorf("a-main did not publish position %d, which the silence skipped whole", skipped)
+	}
+}
+
+// TestASilenceAfterARuledOneEndedIsJudgedOnItsOwn: a silence a tick ruled on
+// leaves nothing behind it, so a later silence inside the same debounce that no
+// tick found down is filled. A ruling that outlived its silence would keep every
+// later one on the track a gap, which is #2270 back (#2270's mark, since
+// removed by #2300).
+//
+// A 2 s loss timeout and an 8 s hysteresis, with the poll at x.5 s: the first
+// silence, 4 s to 8 s, is filled and the verdict comes back up at 16.5 s, so
+// the debounce runs to 24.5 s. The second, 16.7 s to 19.8 s, is found down by
+// the tick at 19.5 s and held off: a ruled silence that skips no position whole.
+// The third, 21.7 s to 24.3 s, is seen at 1.8 s by the tick at 23.5 s and is
+// back before the next. Position [22 s, 24 s) is the one it skipped whole.
+func TestASilenceAfterARuledOneEndedIsJudgedOnItsOwn(t *testing.T) {
+	t.Parallel()
+	units := ladderFixture(repeated(readFixture(t), 5))
+	units = silenceBetween(units, "a-main", 4000*time.Millisecond, 8000*time.Millisecond)
+	units = silenceBetween(units, "a-main", 16700*time.Millisecond, 19800*time.Millisecond)
+	units = silenceBetween(units, "a-main", 21700*time.Millisecond, 24300*time.Millisecond)
+	run := startLadderPhased(t, pollStep/2, func(o *SinkOptions) {
+		filled(o)
+		o.Filler = fillerPolicy{Policy: loss.Policy{LossTimeout: sinkSegment, Hysteresis: 8 * time.Second}}
+	})
+
+	run.feedPaced(units)
+	run.starve(6 * time.Second)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	video := storedSegments(t, run.segments, "v720")
+	if len(video) == 0 {
+		t.Fatal("v720 published nothing at all, so this measures nothing")
+	}
+	skipped := video[0] + 11
+	for _, span := range missingSpansOf(t, run) {
+		if span.Track == "a-main" && span.From <= skipped && skipped < span.To {
+			t.Errorf("the log records a-main missing over [%d, %d): no tick judged this silence "+
+				"down, and the fill never ran over it", span.From, span.To)
+		}
+	}
+	if !slices.Contains(storedSegments(t, run.segments, "a-main"), skipped) {
+		t.Errorf("a-main did not publish position %d, which the silence skipped whole", skipped)
 	}
 }
 
@@ -2582,4 +2718,161 @@ func missingSpansOf(t *testing.T, run *starvedRun) []api.SegmentsMissing {
 		}
 	}
 	return spans
+}
+
+// TestAFillableOutageOnALateAnchorLeavesNoPositionMissing is #2303's
+// cold-start lane at unit level: an encoder whose units arrive most of a
+// segment behind the grid instant they are placed at, stopped late in a
+// position.
+//
+// ADR-0002 snaps the anchoring IDR's arrival down to its boundary, so every
+// arrival lags its grid instant by up to one d (the snap residual the
+// backstop's grace bounds). The loss timeout runs from the last arrival and the
+// backstop's deadline from the grid, so the fill comes due up to one d and one
+// poll later against the backstop than it does on a feed placed on its own
+// arrival. The landed position holds media and is concealed; the one after it
+// held none, and it is the fill's: no tick had ruled on it when the fill came
+// due. It was the backstop's on the same tick instead, as an EXT-X-GAP the
+// HEVC cold-start lane polled twelve times (OUT-8).
+//
+// The lag is the fixture shifted later than the boundary its first IDR snaps
+// to; the cuts land the last video unit early, mid and late in its position;
+// the phases put the deadline poll on and off the boundaries.
+func TestAFillableOutageOnALateAnchorLeavesNoPositionMissing(t *testing.T) {
+	t.Parallel()
+	const lag = 1800 * time.Millisecond
+	for _, onGrid := range []time.Duration{2200 * time.Millisecond, 3 * time.Second, 3800 * time.Millisecond} {
+		for _, phase := range []time.Duration{0, 250 * time.Millisecond, 650 * time.Millisecond} {
+			t.Run(fmt.Sprintf("last unit at %s on the grid, poll at +%s", onGrid, phase), func(t *testing.T) {
+				var units []fixtureUnit
+				for _, unit := range ladderFixture(readFixture(t)) {
+					if unit.arrivalOffset < onGrid {
+						unit.arrivalOffset += lag
+						units = append(units, unit)
+					}
+				}
+				run := startLadderPhased(t, phase, filled)
+				run.feed(units)
+				run.starve(20 * time.Second)
+				if err := run.stop(); err != nil {
+					t.Fatalf("Drain: %v", err)
+				}
+				for _, track := range ladderTrackIDs() {
+					if len(run.states.filled[track]) == 0 {
+						t.Fatalf("track %s was never filled, so this is not a fillable outage; filled: %v",
+							track, run.states.filled)
+					}
+				}
+				if spans := missingSpansOf(t, run); len(spans) != 0 {
+					t.Errorf("a fillable outage on an anchor %s behind its arrivals left %d position spans "+
+						"missing, want none: %+v; filled from %v", lag, len(spans), spans, run.states.filled)
+				}
+			})
+		}
+	}
+}
+
+// refuseOneStore refuses one track's bytes at one position, the way an archive
+// refuses a span that contradicts what the key already holds, and writes every
+// other span to the real store.
+type refuseOneStore struct {
+	api.SegmentStore
+	track api.TrackID
+	seg   int64
+}
+
+func (s refuseOneStore) OpenWrite(ctx context.Context, scope api.WriteScope) (api.SegmentWriteSession, error) {
+	inner, err := s.SegmentStore.OpenWrite(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	return refuseOneSession{SegmentWriteSession: inner, track: s.track, seg: s.seg}, nil
+}
+
+type refuseOneSession struct {
+	api.SegmentWriteSession
+	track api.TrackID
+	seg   int64
+}
+
+func (s refuseOneSession) AppendChunk(track api.TrackID, seg int64, chunk []byte) error {
+	if track == s.track && seg == s.seg {
+		return fmt.Errorf("segment %d of %s: %w", seg, track, api.ErrUnwritable)
+	}
+	return s.SegmentWriteSession.AppendChunk(track, seg, chunk)
+}
+
+// TestALateFillNeverTakesBackAGapAnOpenSpanAdvertised is #2303's late fill with
+// a missing span already open on the track: the archive refuses the landed
+// position, so the backstop rules it missing and the span stands open while the
+// fill comes due. An open span's renderers extend it to the clock-estimated
+// frontier (timing's missingSpans), so a position the backstop has not ruled can
+// already be listed as EXT-X-GAP. The fill must not then write it: a mark a
+// player was served is never taken back (#21).
+//
+// It renders the track's gaps off the rows the log held at every 50 ms, and
+// asserts no position ever advertised as a gap was later filled.
+func TestALateFillNeverTakesBackAGapAnOpenSpanAdvertised(t *testing.T) {
+	t.Parallel()
+	const (
+		lag     = 1800 * time.Millisecond
+		onGrid  = 3800 * time.Millisecond
+		refused = api.TrackID("v720")
+	)
+	grid := ladderGrid()
+	landed := timing.SegmentAt(grid, sinkEpoch.Add(onGrid-sinkSegment/2))
+	for _, phase := range []time.Duration{0, 250 * time.Millisecond, 650 * time.Millisecond} {
+		t.Run(fmt.Sprintf("poll at +%s", phase), func(t *testing.T) {
+			var units []fixtureUnit
+			for _, unit := range ladderFixture(readFixture(t)) {
+				if unit.arrivalOffset < onGrid {
+					unit.arrivalOffset += lag
+					units = append(units, unit)
+				}
+			}
+			run := startLadderPhased(t, phase, func(o *SinkOptions) {
+				filled(o)
+				o.Store = refuseOneStore{SegmentStore: o.Store, track: refused, seg: landed}
+			})
+			run.feed(units)
+			run.starve(20 * time.Second)
+			if err := run.stop(); err != nil {
+				t.Fatalf("Drain: %v", err)
+			}
+			if len(run.states.refused) == 0 || len(run.states.filled[refused]) == 0 {
+				t.Fatalf("want %s's position %d refused and the track filled; refused %+v, filled %v",
+					refused, landed, run.states.refused, run.states.filled[refused])
+			}
+
+			var rows []api.SegmentsMissing
+			for _, span := range missingSpansOf(t, run) {
+				if span.Track == refused {
+					rows = append(rows, span)
+				}
+			}
+			advertised := map[int64]time.Time{}
+			for now := sinkEpoch; now.Before(sinkEpoch.Add(20 * time.Second)); now = now.Add(50 * time.Millisecond) {
+				var held []api.TimelineEvent
+				for _, row := range rows {
+					if !row.Detected.After(now) {
+						held = append(held, row)
+					}
+				}
+				in := api.ManifestInput{NowMS: now.UnixMilli(), Events: held}
+				segs := timing.SegmentRun{First: timing.SegmentAt(grid, sinkEpoch), Last: timing.SegmentAt(grid, now) - 1}
+				for seg := range timing.MissingSegments(in, 1, grid, refused, segs) {
+					if _, seen := advertised[seg]; !seen {
+						advertised[seg] = now
+					}
+				}
+			}
+			for _, seg := range run.states.filled[refused] {
+				if at, gap := advertised[seg]; gap {
+					t.Errorf("%s's position %d was advertised as a gap at %s and then filled: a served gap "+
+						"was taken back (#21); rows %+v, filled %v",
+						refused, seg, at.Format("15:04:05.000"), rows, run.states.filled[refused])
+				}
+			}
+		})
+	}
 }

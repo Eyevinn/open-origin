@@ -21,8 +21,10 @@ import (
 // deadline backstop, and the input is still placed — because a draining channel
 // has to produce what a running one would have produced for the rest of that
 // position. What changes is when the sink returns, and the drain deadline is
-// still there behind it: a channel that cannot reach a boundary is cancelled,
-// which is today's behaviour and today's timing (internal/hub's Channel.Stop).
+// still there behind it: a channel that cannot reach a boundary is cancelled on
+// today's timing (internal/hub's Channel.Stop), and it abandons the position it
+// had open rather than concluding it short, so that position is a gap (#2318,
+// Sink.stopOverran).
 
 // boundaryStop is a graceful stop in progress: the position the channel has to
 // finish before the sink may return, and which tracks have crossed it.

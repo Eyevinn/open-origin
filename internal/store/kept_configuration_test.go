@@ -117,6 +117,10 @@ func keptThenRegrid(t *testing.T, resume bool) (spill *Spill, dir string, keptBy
 // as one of config 2's.
 func TestAKeptConfigurationsFloorIsNotReadOnTheNextOnesGrid(t *testing.T) {
 	spill, dir, _ := keptThenRegrid(t, true)
+	// An eviction that reaches a pack still committing leaves its unlink and
+	// its credit to the commit, so the volume and the quota say what the
+	// sweep left only once the commits have landed (#2284).
+	spill.Settle()
 	if packs := packsUnder(t, spill.trackDir(refFor(trackV0, 1))); len(packs) > 0 {
 		t.Errorf("config 1 still has %d packs on the volume after its window passed: %v", len(packs), packs)
 	}

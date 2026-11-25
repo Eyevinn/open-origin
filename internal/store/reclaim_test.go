@@ -171,6 +171,7 @@ func memoryOver(spill *Spill, window time.Duration) *Memory {
 // number already is — and a getter shipped for a test's benefit is a getter the
 // next reader has to work out the intended caller for.
 func (s *Spill) quotaTotal() int64 {
+	s.Settle()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.total
@@ -808,6 +809,47 @@ func TestOnlyAConfiguredChannelsFooterlessPackIsCountedAsUnfinished(t *testing.T
 	}
 }
 
+// TestTheSweepSaysWhichTrackItFoundAFooterlessPackUnder is the sign a restart
+// with no surviving timeline log has of a SIGKILL (#2296). Recovery commits the
+// pack, so once the sweep is done the volume reads as a clean stop's; the tier
+// keeps, per track, that the pack it recovered had no footer. A committed pack
+// beside it, and the same track under another Configuration, say nothing.
+func TestTheSweepSaysWhichTrackItFoundAFooterlessPackUnder(t *testing.T) {
+	segments := map[int64][]byte{0: gridSegment(t, 0, 64), 1: gridSegment(t, 1, 64)}
+	raw, _ := footerlessPack(t, segments, []int64{0, 1})
+
+	dir := t.TempDir()
+	seedCommittedPack(t, dir, string(channelA), "1", "a0", 0, 2)
+	path := packPathIn(dir, 0)
+	if err := os.MkdirAll(filepath.Dir(path), spillDirMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, spillFileMode); err != nil {
+		t.Fatal(err)
+	}
+	spill := newSpillWith(t, dir, time.Minute, 0, nil)
+	done, err := spill.ReclaimPreviousRuns([]api.ChannelID{channelA})
+	if err != nil {
+		t.Fatalf("ReclaimPreviousRuns: %v", err)
+	}
+	if done.Unfinished != 1 || done.Recovered != 2 {
+		t.Fatalf("Unfinished = %d, Recovered = %d; want the one footerless pack and its 2 segments",
+			done.Unfinished, done.Recovered)
+	}
+	for _, c := range []struct {
+		ref  api.TrackRef
+		want bool
+	}{
+		{refFor(trackV0, 1), true},
+		{refFor("a0", 1), false},
+		{refFor(trackV0, 2), false},
+	} {
+		if got := spill.Unfinished(c.ref); got != c.want {
+			t.Errorf("Unfinished(%s/%d) = %t, want %t", c.ref.Track, c.ref.ConfigID, got, c.want)
+		}
+	}
+}
+
 // TestTheCommittedPositionsOfANamespaceComeOffThePacksOwnIndexes is the reader
 // #119 rests on: a restarted node asking the volume which grid positions the
 // previous run actually committed under the namespace it has just resumed.
@@ -880,6 +922,7 @@ func TestARunResumingIntoAKeptPartitionWritesABesidePackAndLeavesTheKeptOneWhole
 	memStore := memoryOver(spill, 40*time.Second)
 	session := openSession(t, memStore, 0)
 	writeSegmentsFrom(t, session, 2, 2*testPartition)
+	spill.Settle()
 
 	if got := digestOf(t, kept); got != before {
 		t.Errorf("the pack the sweep kept is no longer the bytes the previous run committed; a " +
@@ -967,6 +1010,7 @@ func TestAResumedRunWritesBesideACommittedPackTheSweepDidNotKeep(t *testing.T) {
 	memStore := memoryOver(spill, 40*time.Second)
 	session := openSession(t, memStore, 0)
 	writeSegmentsFrom(t, session, 2, 2*testPartition)
+	spill.Settle()
 
 	if got := digestOf(t, committed); got != before {
 		t.Errorf("the committed pack was truncated by the run that resumed into its partition; a "+

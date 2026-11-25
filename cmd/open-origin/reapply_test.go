@@ -409,7 +409,7 @@ func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 	if rig.srt {
 		previous := ingest.InstallSRT(nil)
 		t.Cleanup(func() { ingest.InstallSRT(previous) })
-		if door, srtKeys, err = srtDoor(configs, clock, monitor.NewHealth(clock), logger); err != nil || door == nil {
+		if door, srtKeys, err = srtDoor(configs, clock, monitor.NewHealth(clock), logger, false); err != nil || door == nil {
 			t.Fatalf("binding the fixture's srt door: door %v, error %v", door, err)
 		}
 		served := make(chan error, 1)

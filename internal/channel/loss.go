@@ -282,20 +282,26 @@ func newLossDetector(policy fillerPolicy, report fillReporter, log *slog.Logger,
 // saw records a real unit for a track, and observe folds one api.SourceEvent in.
 // Both are the machine's, forwarded so this package's call sites read in this
 // package's vocabulary.
-func (d *lossDetector) saw(track api.TrackID, at time.Time) { d.core.Saw(track, at) }
+func (d *lossDetector) saw(track api.TrackID, at time.Time) {
+	d.core.Saw(track, at)
+}
 
 func (d *lossDetector) observe(event api.SourceEvent, tracks ...api.TrackID) {
 	d.core.Observe(event, tracks...)
 }
 
-// lapsed is whether a tick at a unit's stamp, judged before saw records the
-// unit, would take track down: Down, with the edge at the later of itself and
-// the stamp, and Settled, since Decide refuses a transition inside the debounce
-// of the last one. fillSilence reads it between two ticks (#2230). The edge it
-// advances is the one saw advances it to next.
+// lapsed is whether a silence that ends at a unit's stamp, judged before saw
+// records the unit, lapsed past the loss timeout: Down, with the edge at the
+// later of itself and the stamp. The debounce is not asked. It spaces the
+// verdict's transitions, and the fill a lapsed silence takes moves no verdict
+// (fillSkipped records no transition), so a silence inside the debounce of the
+// last transition is filled whether or not a tick found it down there (#2270,
+// and #2300, the user's decision of 2026-11-23, which reverses #2230's option
+// a). fillSilence reads it between two ticks. The edge it advances is the one
+// saw advances it to next.
 func (d *lossDetector) lapsed(track api.TrackID, at time.Time, starved bool) bool {
 	d.core.Advance(at)
-	return d.core.Down(track, starved) && d.core.Settled(track)
+	return d.core.Down(track, starved)
 }
 
 // flowing is whether real media is arriving on a track right now — the
@@ -337,7 +343,8 @@ func (d *lossDetector) evaluate(now time.Time, starved map[api.TrackID]bool) fil
 		if was && d.policy.SegmentGranular && d.policy.Silence > 0 {
 			starve = starve && d.core.Quiet(track)
 		}
-		d.core.Decide(track, d.core.Down(track, starve))
+		down := d.core.Down(track, starve)
+		d.core.Decide(track, down)
 		if was && !d.core.Verdict(track) {
 			d.held[track] = d.core.Edge().Add(d.policy.Poll)
 		}

@@ -112,8 +112,10 @@ The clock a channel on the PDT anchor judges its positions on, in place of the n
 newest segment end its origin's playlists list, plus the time since it was first listed, never ahead
 of the wall clock and never more than a cap behind it (`ingest.Frontier`, #1342). It decides only when
 a position is due, for the follower's deadline, the packager's backstop, the fill and the silence
-clauses; it places nothing. Every other channel's clock is the wall clock, and so is this one's before
-its first playlist load and once no track's listed edge is younger than the cap plus 3·T.
+clauses; it places nothing. Every other channel's clock is the wall clock, less the age of the oldest
+datagram still waiting in an input's socket queue and never more than window − 2·d behind
+(`ingest.Arrivals`, #2265), and so is this one's before its first playlist load and once no track's
+listed edge is younger than the cap plus 3·T.
 _Avoid_: "frontier" (the timing code's word for the wall clock's position less the deadline grace,
 the edge a renderer predicts from), "lag" (how far the clock runs behind is never published)
 

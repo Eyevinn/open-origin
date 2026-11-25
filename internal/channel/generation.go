@@ -51,6 +51,7 @@ import (
 type observation struct {
 	grid   timing.Grid
 	anchor timing.Anchor
+	drift  *int64 // anchor's api.IntervalOpened.Drift
 	sets   map[api.TrackID]api.ParamSets
 }
 
@@ -96,6 +97,11 @@ type generation struct {
 	// to prevent.
 	anchor api.TimingAnchor
 
+	// drift is the open Interval's drift as the log last recorded it: its
+	// api.IntervalOpened.Drift, or the api.IntervalDriftMeasured a same-map
+	// release wrote after it (recordDrift).
+	drift *int64
+
 	// handover is the grid position *this run's* numbering takes over at: the
 	// position the anchor the stream established names, after ADR-0004's
 	// push-forward.
@@ -113,6 +119,13 @@ type generation struct {
 	// reads it for the same reason — a cold-started channel fills from its own
 	// handover (#23), never from a window it inherited and did not write.
 	handover int64
+
+	// held is, per track, the first position this run may write: the handover,
+	// or the position above the newest one the namespace already holds for the
+	// track (trackHandovers). A held position keeps the bytes it was served
+	// with, so push drops a unit below it as it drops one below the handover
+	// (OUT-8, #2271).
+	held map[api.TrackID]int64
 
 	// wrote is the tracks that have placed a unit under this Configuration, and
 	// tracks is how many it has to hold before this Configuration is one a
@@ -348,6 +361,18 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	}
 	replayed := s.journalledProgrammes(programmes)
 
+	// Before the writer, which seeds this Configuration's watermarks: after it,
+	// a log that outlived its process would read as one this process published,
+	// and the raise off the volume would never be taken (packagedThrough).
+	building := s.killedBuilding(next, specNames(specs))
+	handovers := s.trackHandovers(next, live, specs, building)
+	for track, at := range building {
+		// Below live, unsettled's span from the newest pack already covers it.
+		if at >= live {
+			resumed.Holes = append(resumed.Holes, output.Hole{Track: track, From: at, To: at + 1})
+		}
+	}
+
 	writer, err := output.NewWriter(ctx, output.WriterOptions{
 		Channel:        s.options.Channel,
 		ConfigID:       configID,
@@ -362,6 +387,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		Inits:          inits,
 		Classification: s.options.Classification,
 		Anchor:         announced,
+		Drift:          observed.drift,
 		Resumed:        resumed,
 		PeriodPolicy:   s.options.PeriodPolicy,
 		// The renderers list what the backstop ruled, on the anchor whose
@@ -390,7 +416,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	media, err := packager.New(packager.Options{
 		Writer:   writer,
 		Tracks:   specs,
-		Handover: s.trackHandovers(next, live, specs),
+		Handover: handovers,
 		Clock:    s.options.Clock,
 		// Through the tracker rather than straight to the node's reporter. The
 		// packager's deadline backstop is what decides that a track stopped
@@ -457,7 +483,9 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		packager: media,
 		interval: max(firstInterval, next.interval),
 		anchor:   stated,
+		drift:    observed.drift,
 		handover: live,
+		held:     handovers,
 		wrote:    make(map[api.TrackID]bool, len(specs)),
 		// The declared tracks, not every spec: a derived track is packaged from
 		// its parent's units inside packager.Push and never reaches deliver, so
@@ -1052,14 +1080,11 @@ func inheritedWindow(tracks []api.TrackID, held map[api.TrackID][]int64, from, l
 // the last completed position plus one — is closed at its own From as well, so
 // the amendment does not depend on that arithmetic staying true.
 func (s *Sink) unsettled(next opening, live int64, specs []packager.TrackSpec) []output.Hole {
-	if len(next.continuing) == 0 {
+	if len(next.continuing) == 0 || s.predecessorRuns() {
 		return nil
 	}
 
-	var watermarks map[api.TrackID]int64
-	if published, ok := s.options.Timeline.(packagedWatermarks); ok {
-		watermarks = published.PackagedThrough(s.options.Channel, next.configID)
-	}
+	watermarks := s.packagedThrough(next.configID, specNames(specs))
 
 	var holes []output.Hole
 	for _, spec := range specs {
@@ -1103,8 +1128,11 @@ func (s *Sink) unsettled(next opening, live int64, specs []packager.TrackSpec) [
 // lands a cell later, ruled missing from the handover, would put EXT-X-GAP over
 // media the origin serves (#21). The newest position held is read where
 // unsettled and resumedWindow read it: the log's watermarks over a surviving
-// log, the volume's packs on a standalone resume.
-func (s *Sink) trackHandovers(next opening, live int64, specs []packager.TrackSpec) map[api.TrackID]int64 {
+// log, the volume's packs on a standalone resume. A position a killed
+// predecessor was building (killedBuilding) is held as well: it was listed, and
+// its bytes are lost.
+func (s *Sink) trackHandovers(next opening, live int64, specs []packager.TrackSpec,
+	building map[api.TrackID]int64) map[api.TrackID]int64 {
 	from := make(map[api.TrackID]int64, len(specs))
 	for _, spec := range specs {
 		from[spec.ID] = live
@@ -1114,10 +1142,13 @@ func (s *Sink) trackHandovers(next opening, live int64, specs []packager.TrackSp
 			from[track] = held + 1
 		}
 	}
-	if published, ok := s.options.Timeline.(packagedWatermarks); ok && len(next.continuing) > 0 {
-		for track, through := range published.PackagedThrough(s.options.Channel, next.configID) {
+	if len(next.continuing) > 0 {
+		for track, through := range s.packagedThrough(next.configID, specNames(specs)) {
 			raise(track, through)
 		}
+	}
+	for track, at := range building {
+		raise(track, at)
 	}
 	if durable, ok := s.options.Store.(spilledConfigIDs); ok && next.resumed {
 		for _, spec := range specs {
@@ -1130,6 +1161,89 @@ func (s *Sink) trackHandovers(next opening, live int64, specs []packager.TrackSp
 		}
 	}
 	return from
+}
+
+// killedBuilding is, per track, the position a killed predecessor of the same
+// ConfigID was building: the one above the newest in a committed pack. It is
+// empty unless the log survived a process that never closed its newest Interval
+// (writer.Close), so a SIGKILL, and this process holds no checkpoint for it.
+//
+// The watermark advances on a segment's first chunk (output's segmentWriter),
+// while the pack takes the segment only on completion, so that position was
+// listed and may have been served, and the volume has no byte of it. A crash
+// loses it (OUT-8): it is marked missing and never packaged again, since only a
+// position never served is packaged (#2271, #2293). A kill before its first
+// chunk loses a position nobody was served, which OUT-8 allows.
+//
+// A volume resume has no log to read it off, and the sign is on the volume
+// instead: a footerless pack the startup sweep recovered (killedOnVolume).
+func (s *Sink) killedBuilding(next opening, tracks []api.TrackID) map[api.TrackID]int64 {
+	if s.predecessorRuns() {
+		return nil
+	}
+	if next.resumed {
+		return s.killedOnVolume(next.configID, tracks)
+	}
+	if len(next.continuing) == 0 {
+		return nil
+	}
+	newest := lastInterval(next.continuing, next.configID)
+	for _, event := range next.continuing {
+		if row, ok := event.(api.IntervalClosed); ok && row.ConfigID == next.configID && row.IntervalID == newest {
+			return nil
+		}
+	}
+	if published, ok := s.options.Timeline.(packagedWatermarks); !ok ||
+		len(published.PackagedThrough(s.options.Channel, next.configID)) > 0 {
+		return nil
+	}
+	building := s.packagedThrough(next.configID, tracks)
+	for track := range building {
+		building[track]++
+	}
+	return building
+}
+
+// unfinishedPacks is the durable tier's per-track account of the footerless
+// packs its startup sweep recovered (store.Spill.Unfinished, #2296).
+type unfinishedPacks interface {
+	Unfinished(track api.TrackRef) bool
+}
+
+// killedOnVolume is killedBuilding on a resume with no surviving log: per
+// track whose pack the sweep found footerless, the position above the newest
+// that pack holds once recovered. A pack takes a segment only on completion,
+// so that position was being built, was listed, and has no byte on the volume.
+//
+// The volume is blind until the run's first segment completes, since only then
+// is a pack open: a kill before that leaves no footerless pack, so the run's
+// first position is not held, and it may have been listed and partly served.
+// That is narrower than killedBuilding's limit over a log (before a position's
+// first chunk, when nobody was served), and base packaged it again too.
+//
+// The sign is also broader than a kill: a SIGTERM whose channels stopped in
+// time but whose seal hit its deadline (serve's sealOpenPacks) leaves
+// footerless packs as well, and the position above the newest is then held
+// though the stopped run never listed it. The log tells the two apart by
+// IntervalClosed; the volume cannot. It costs one never-served position per
+// track, only with no log and a restart within that position's cell.
+func (s *Sink) killedOnVolume(configID api.ConfigID, tracks []api.TrackID) map[api.TrackID]int64 {
+	durable, positioned := s.options.Store.(spilledConfigIDs)
+	signs, signed := s.options.Store.(unfinishedPacks)
+	if !positioned || !signed {
+		return nil
+	}
+	building := make(map[api.TrackID]int64)
+	for _, track := range tracks {
+		ref := api.TrackRef{Channel: s.options.Channel, ConfigID: configID, Track: track}
+		if !signs.Unfinished(ref) {
+			continue
+		}
+		if positions, err := durable.CommittedPositions(ref); err == nil && len(positions) > 0 {
+			building[track] = slices.Max(positions) + 1
+		}
+	}
+	return building
 }
 
 // retiredTail is what the Configuration a mint takes over from left unruled
@@ -1193,13 +1307,13 @@ func (s *Sink) retiredTail(next opening, grid api.GridConfig, handover int64) []
 	if next.retiring.ConfigID == 0 {
 		return nil
 	}
-	published, ok := s.options.Timeline.(packagedWatermarks)
-	if !ok {
-		return nil
-	}
 	prior := next.retiring
 	bound := timing.BoundOn(prior.Grid, grid, handover)
-	watermarks := published.PackagedThrough(s.options.Channel, prior.ConfigID)
+	tracks := make([]api.TrackID, 0, len(prior.Inits))
+	for _, init := range prior.Inits {
+		tracks = append(tracks, init.Track)
+	}
+	watermarks := s.packagedThrough(prior.ConfigID, tracks)
 
 	var holes []output.Hole
 	for _, init := range prior.Inits {
@@ -1522,10 +1636,17 @@ func lastClosed(events []api.TimelineEvent, configID api.ConfigID) (time.Time, b
 }
 
 // settledThrough is the newest position any track of one Configuration has
-// completed in the store, read off the log's watermarks as unsettled and
-// trackHandovers read it, or unoccupied where the timeline cannot answer.
-// Every track's and not one's, for handoverFloor's reason: a handover is one
-// position for the whole channel (#923).
+// completed in the store, read off the log's watermarks, or unoccupied where the
+// timeline cannot answer. Every track's and not one's, for handoverFloor's
+// reason: a handover is one position for the whole channel (#923).
+//
+// It reads this process's checkpoints and never the volume (packagedThrough):
+// it floors the handover, and a handover floored past what a previous process
+// left would drop the whole cell a returning feed brings back on every track,
+// which an hls-pull channel does on every restart, since it rejoins its origin
+// at a position its PDT says the previous run already packaged. A node without
+// the database never dropped that, and the per-track raise trackHandovers reads
+// off the volume is what keeps EXT-X-GAP off the media it holds (#21, #2269).
 func (s *Sink) settledThrough(configID api.ConfigID) int64 {
 	settled := unoccupied
 	if published, ok := s.options.Timeline.(packagedWatermarks); ok {
@@ -1534,6 +1655,46 @@ func (s *Sink) settledThrough(configID api.ConfigID) int64 {
 		}
 	}
 	return settled
+}
+
+// packagedThrough is one Configuration's per-track watermarks, read off the
+// log's checkpoint, or, where this process has published none for it, off the
+// volume: the newest position each of tracks holds in a committed pack.
+//
+// That second answer is for a log that outlived the process that published its
+// checkpoints (HA-1, #2259). The rows survive a restart and the checkpoints do
+// not (internal/timeline's charter), and three readers here ask how far each
+// track got: the restart's outage (unsettled), each track's first ruling
+// (trackHandovers) and a retired Configuration's tail (retiredTail). The
+// handover floor (settledThrough) does not ask the volume, for the reason it
+// gives. The packs
+// are the account of it that survived, and a stricter one than the watermark: a
+// partition the previous run still had open and the startup sweep dropped is
+// not in it, so it is marked missing rather than listed over positions that
+// 404. A Configuration this process opened always has a checkpoint, since its
+// writer seeds one, so an in-process restart reads exactly what it did.
+func (s *Sink) packagedThrough(configID api.ConfigID, tracks []api.TrackID) map[api.TrackID]int64 {
+	published, ok := s.options.Timeline.(packagedWatermarks)
+	if !ok {
+		return nil
+	}
+	if through := published.PackagedThrough(s.options.Channel, configID); len(through) > 0 {
+		return through
+	}
+	durable, ok := s.options.Store.(spilledConfigIDs)
+	if !ok {
+		return nil
+	}
+	through := make(map[api.TrackID]int64, len(tracks))
+	for _, track := range tracks {
+		positions, err := durable.CommittedPositions(api.TrackRef{
+			Channel: s.options.Channel, ConfigID: configID, Track: track,
+		})
+		if err == nil && len(positions) > 0 {
+			through[track] = positions[len(positions)-1]
+		}
+	}
+	return through
 }
 
 // gridDuration is a grid's d as a duration.
@@ -1730,6 +1891,20 @@ func (g *generation) close() (err error) {
 	return g.packager.Close()
 }
 
+// abandon tears the generation down the way a SIGKILL would have: the packager
+// completes nothing and the writer records nothing (output.Writer.Abandon), so
+// the position being built reaches no pack and the Interval stays open. It is
+// the close of a graceful stop the drain deadline cut short (#2318): that
+// position is a gap, never served half-built (#2315), and the next process
+// holds it as killedBuilding does a SIGKILL's.
+func (g *generation) abandon() error {
+	if g == nil {
+		return nil
+	}
+	g.thumbs.close()
+	return g.writer.Abandon()
+}
+
 // closeForReconfigure tears the generation down the way a Configuration
 // boundary does: the packager completes its trailing segments exactly as close
 // does, so the channel's gopPolicy answers each one's missing tail (concealed
@@ -1764,6 +1939,53 @@ func lastInterval(events []api.TimelineEvent, configID api.ConfigID) api.Interva
 		}
 	}
 	return last
+}
+
+// leftAnchor is the map this channel's log last published, for the anchoring
+// stage to keep when the feed continues it (timing.StageOptions.Adopt, OUT-8,
+// #2260): the newest Interval of the Configuration in force, still open after a
+// crash or closed by the stop before this run (writer.Close). Zero when the log
+// holds no Configuration, or one opened under another reference video, which
+// matches would not resume. It runs at every Sink build, so a supervised
+// restart, a reapply and a DELETE+PUT offer the map as a process restart does.
+func (s *Sink) leftAnchor() timing.Adoptable {
+	events, err := s.options.Timeline.QueryChannel(s.options.Channel, time.Time{}, time.Time{})
+	if err != nil {
+		// Defensive, and no test reaches it: the in-process log never fails a
+		// query, and a log that did would fail Sink.open's read (nextConfigID).
+		if log := s.channelLog(); log != nil {
+			log.Warn("the channel's log could not be read for the anchor it left, so this run "+
+				"derives its anchor afresh", "error", err)
+		}
+		return timing.Adoptable{}
+	}
+	prior, err := api.TimingLockAt(events, s.options.Clock.Now())
+	if err != nil || prior.ReferenceVideo != s.options.ReferenceVideo {
+		return timing.Adoptable{}
+	}
+	left := timing.Adoptable{Grid: prior.Grid}
+	var interval api.IntervalID
+	measured := map[api.IntervalID]int64{}
+	for _, event := range events {
+		switch event := event.(type) {
+		case api.IntervalOpened:
+			if event.ConfigID == prior.ConfigID {
+				left.Anchor, left.Drift, interval = event.Anchor, event.Drift, event.IntervalID
+			}
+		case api.IntervalDriftMeasured:
+			if event.ConfigID == prior.ConfigID {
+				measured[event.IntervalID] = event.Drift
+			}
+		}
+	}
+	// The drift the Interval's gaps were last judged from, so a restart is
+	// judged as a live gap would have been (#2260).
+	if drift, ok := measured[interval]; ok {
+		left.Drift = &drift
+	}
+	// Read when the first IDR is adopted: a takeover only while the running node still runs (#2333).
+	left.Takeover = s.predecessorRuns
+	return left
 }
 
 // sameParamSets compares two epochs by codec and raw records.
@@ -2444,4 +2666,11 @@ func (s *Sink) recordedProgrammes() ([]api.ProgrammeID, error) {
 		}
 	}
 	return ids, nil
+}
+
+// predecessorRuns is whether the process before this one is still running, the
+// running node of a takeover (#2264): nothing it left is unsettled or killed,
+// since it still writes and seals it.
+func (s *Sink) predecessorRuns() bool {
+	return s.options.PredecessorRuns != nil && s.options.PredecessorRuns()
 }

@@ -194,7 +194,7 @@ func srtConfig(t *testing.T, shape func(*config.Config)) *config.Config {
 func TestTheSRTDoorBindsItsOwnSocketAndNeitherOfTheNodesListeners(t *testing.T) {
 	cfg := srtConfig(t, nil)
 	door, _, err := srtDoor(config.NewStore(cfg), timing.NewScriptedClock(srtDoorEpoch),
-		monitor.NewHealth(timing.NewScriptedClock(srtDoorEpoch)), slog.New(slog.DiscardHandler))
+		monitor.NewHealth(timing.NewScriptedClock(srtDoorEpoch)), slog.New(slog.DiscardHandler), false)
 	if err != nil {
 		t.Fatalf("binding the srt door: %v", err)
 	}
@@ -259,7 +259,7 @@ func TestTheSRTDoorBindsItsOwnSocketAndNeitherOfTheNodesListeners(t *testing.T) 
 func TestANodeThatDeclaresNoSRTListenerBindsNone(t *testing.T) {
 	cfg := srtConfig(t, func(c *config.Config) { c.Listeners.SRT = nil })
 	door, _, err := srtDoor(config.NewStore(cfg), timing.NewScriptedClock(srtDoorEpoch),
-		monitor.NewHealth(timing.NewScriptedClock(srtDoorEpoch)), slog.New(slog.DiscardHandler))
+		monitor.NewHealth(timing.NewScriptedClock(srtDoorEpoch)), slog.New(slog.DiscardHandler), false)
 	if err != nil {
 		t.Fatalf("a node with no srt block failed to start: %v", err)
 	}
@@ -412,7 +412,7 @@ func TestTheDoorsLatencyIsWhateverTheDocumentSays(t *testing.T) {
 			cfg.Listeners.SRT.Host = "127.0.0.1"
 
 			door, _, err := srtDoor(config.NewStore(cfg), timing.NewScriptedClock(srtDoorEpoch),
-				monitor.NewHealth(timing.NewScriptedClock(srtDoorEpoch)), slog.New(slog.DiscardHandler))
+				monitor.NewHealth(timing.NewScriptedClock(srtDoorEpoch)), slog.New(slog.DiscardHandler), false)
 			if err != nil {
 				t.Fatalf("binding the srt door: %v", err)
 			}

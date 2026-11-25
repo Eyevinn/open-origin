@@ -75,15 +75,15 @@ func TestACorruptPackInsideAFillerSpanIs404NotSlate(t *testing.T) {
 		t.Fatalf("GET %d from the whole pack = %d (%q), want 200 %q", spanFrom, response.Code, body, media)
 	}
 
-	// The index starts after the one segment's bytes and the 8-byte header of the
-	// free box that holds it; flipping its first byte breaks the checksum the
-	// footer carries (ErrPackCorrupt).
+	// The index starts after the one segment's 28-byte marker, its bytes and the
+	// 8-byte header of the free box that holds it; flipping its first byte breaks
+	// the checksum the footer carries (ErrPackCorrupt).
 	pack := onlyPack(t, dir)
 	raw, err := os.ReadFile(pack) //nolint:gosec // a path under the test's own TempDir
 	if err != nil {
 		t.Fatalf("reading %s: %v", pack, err)
 	}
-	raw[len(media)+8] ^= 0xff
+	raw[28+len(media)+8] ^= 0xff
 	if err = os.WriteFile(pack, raw, 0o600); err != nil {
 		t.Fatalf("writing %s: %v", pack, err)
 	}

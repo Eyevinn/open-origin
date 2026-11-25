@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"testing"
 	"time"
 
@@ -170,6 +171,20 @@ func TestAParamsetChangeMintsANewConfiguration(t *testing.T) {
 	}
 	if opened[0].ConfigID != 1 || opened[1].ConfigID != 2 {
 		t.Errorf("the two Configurations are %d and %d, want 1 then 2", opened[0].ConfigID, opened[1].ConfigID)
+	}
+
+	// The change breaks no anchor, so the minted Configuration's Interval
+	// records the drift the anchor it inherits was set with, which a restart
+	// judges the feed against (OUT-8, #2260).
+	drift := map[api.ConfigID]*int64{}
+	for _, event := range events {
+		if row, ok := event.(api.IntervalOpened); ok {
+			drift[row.ConfigID] = row.Drift
+		}
+	}
+	if drift[1] == nil || drift[2] == nil || *drift[1] != *drift[2] {
+		t.Errorf("the Intervals under Configurations 1 and 2 record drift %s and %s, want one value",
+			recordedDrift(drift[1]), recordedDrift(drift[2]))
 	}
 
 	// The second Configuration's init describes 1080p, not 720p: the change
@@ -577,4 +592,12 @@ func storedSegmentsUnderConfig(t *testing.T, segments *store.Memory, configID ap
 	t.Helper()
 
 	return segments.SegmentNumbers(api.TrackRef{Channel: "ch-a", ConfigID: configID, Track: track})
+}
+
+// recordedDrift is a row's drift as a failure states it.
+func recordedDrift(drift *int64) string {
+	if drift == nil {
+		return "none"
+	}
+	return strconv.FormatInt(*drift, 10)
 }

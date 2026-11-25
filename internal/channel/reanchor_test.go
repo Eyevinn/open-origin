@@ -194,6 +194,15 @@ func TestAPTSJumpClosesTheIntervalAndOpensTheNext(t *testing.T) {
 	if got, want := opened[second].Opened, opened[second].Anchor.At; !got.Equal(want) {
 		t.Errorf("Interval %d opened at %s, want its own anchor's grid boundary %s", second, got, want)
 	}
+
+	// Each row records the drift its anchor was set with, which a restart
+	// judges the feed against (OUT-8, #2260): without it the restart after
+	// a re-anchor derives its anchor afresh and moves the map.
+	for id, row := range opened {
+		if row.Drift == nil {
+			t.Errorf("Interval %d's row records no drift", id)
+		}
+	}
 }
 
 // TestARestartThatChangedNothingKeepsItsConfiguration: ADR-0004's rule, and the

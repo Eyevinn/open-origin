@@ -645,3 +645,48 @@ func TestASteppedLegIsNotFailedOverOnTheRepeatsItDropped(t *testing.T) {
 		})
 	}
 }
+
+// TestArrivalsLagTheWallClockByTheOldestWaitAndNoMoreThanWindowLessTwoD is
+// Arrivals' arithmetic (#2265): the clock is the wall clock less the longest
+// wait any socket reports, nothing waiting is no lag whatever age a socket
+// states, and a wait past window − 2·d (the user's bound of 2026-11-21) is
+// judged at that bound.
+func TestArrivalsLagTheWallClockByTheOldestWaitAndNoMoreThanWindowLessTwoD(t *testing.T) {
+	t.Parallel()
+	type report struct {
+		age   time.Duration
+		waits bool
+	}
+	at := time.Unix(1_800_000_000, 0)
+	for _, row := range []struct {
+		name    string
+		reports []report
+		want    time.Duration
+	}{
+		{"nothing reports", nil, 0},
+		{"nothing waits", []report{{3 * time.Second, false}}, 0},
+		{"the oldest wait", []report{{time.Second, true}, {3 * time.Second, true}, {9 * time.Second, false}},
+			3 * time.Second},
+		{"a wait past the bound", []report{{time.Minute, true}}, 60*time.Second - 2*2*time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			arrivals := NewArrivals(60*time.Second, 2*time.Second)
+			for _, r := range row.reports {
+				arrivals.Await(func() (time.Duration, bool) { return r.age, r.waits })
+			}
+			if got := at.Sub(arrivals.At(at)); got != row.want {
+				t.Errorf("the clock ran %v behind, want %v", got, row.want)
+			}
+		})
+	}
+	var none *Arrivals
+	if got := none.At(at); !got.Equal(at) {
+		t.Errorf("a nil Arrivals read %v at %v, want the wall clock", got, at)
+	}
+	arrivals := NewArrivals(60*time.Second, 2*time.Second)
+	remove := arrivals.Await(func() (time.Duration, bool) { return time.Second, true })
+	remove()
+	if got := arrivals.At(at); !got.Equal(at) {
+		t.Errorf("a removed socket still held the clock back to %v at %v", got, at)
+	}
+}

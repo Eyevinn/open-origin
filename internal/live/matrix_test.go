@@ -148,6 +148,10 @@ type scenarioSpec struct {
 	// no operator deploys.
 	Passphrase bool
 
+	// SegDir gives the node a spill directory, which serve --takeover needs:
+	// the takeover arm of the restart scenario sets it (#2264).
+	SegDir bool
+
 	// InputHost and AllowSources are the UDP row's input address, read on that
 	// row alone. Empty InputHost is 127.0.0.1. The allowlist lane binds every
 	// interface so that an injector can arrive from a second address (#826).
@@ -245,6 +249,10 @@ func scenarioDocument(s scenarioSpec) []byte {
 	b.WriteString("logging: {handler: \"text\", level: \"info\", utc: true}\n")
 	b.WriteString("node: role: \"all-in-one\"\n")
 	b.WriteString("node: timingInvariants: true\n")
+	if s.SegDir {
+		b.WriteString("node: segdir: @SEGDIR@\n")
+		b.WriteString("node: segdirQuota: \"1GiB\"\n")
+	}
 	b.WriteString("channels: ladder: {\n")
 	if s.Declared {
 		// The grid's rate, declared: a grid whose rate is discovered has

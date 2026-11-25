@@ -207,6 +207,143 @@ func TestAContinuityBreakMidPESDropsTheFrameRatherThanSplicingIt(t *testing.T) {
 	}
 }
 
+// TestAContinuityBreakCountsTheFrameItDrops is #2279: the frame the reset above
+// drops is counted, once, and a break that finds no frame in progress counts
+// nothing, because it dropped nothing.
+func TestAContinuityBreakCountsTheFrameItDrops(t *testing.T) {
+	header := []byte{0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0x80, 0x05, 0x21, 0x00, 0x01, 0x00, 0x01}
+	fill := bytes.Repeat([]byte{0xAA}, 32)
+	opening := append(slices.Clone(header), fill...)
+	for _, tc := range []struct {
+		name    string
+		packets [][]byte
+		want    int
+	}{
+		{"one counter lost mid-PES", [][]byte{
+			pesPacket(craftedVideoPID, 0, true, opening),
+			pesPacket(craftedVideoPID, 1, false, fill),
+			pesPacket(craftedVideoPID, 3, false, fill),
+			pesPacket(craftedVideoPID, 4, true, opening),
+		}, 1},
+		{"control: one counter lost before any PES start", [][]byte{
+			pesPacket(craftedVideoPID, 0, false, fill),
+			pesPacket(craftedVideoPID, 2, false, fill),
+			pesPacket(craftedVideoPID, 3, true, opening),
+		}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session, err := New(Options{
+				Input:  "crafted",
+				Tracks: []TrackBinding{{ID: videoTrack, Kind: KindVideo}},
+			})
+			if err != nil {
+				t.Fatalf("building the session: %v", err)
+			}
+			arrival := time.Unix(0, 0).UTC()
+			var units []api.MediaUnit
+			program := [][]byte{
+				psiPacket(0, 0, patSection(1, craftedPMTPID)),
+				psiPacket(craftedPMTPID, 0, pmtSection(1, 0, craftedVideoPID, []craftedStream{
+					{Type: streamTypeAVC, PID: craftedVideoPID},
+				})),
+			}
+			for _, pkt := range program {
+				if err := session.Feed(pkt, arrival, &units); err != nil {
+					t.Fatalf("feeding the program information: %v", err)
+				}
+			}
+			session.streams[craftedVideoPID].parser = &recordingParser{}
+			for _, pkt := range tc.packets {
+				if err := session.Feed(pkt, arrival, &units); err != nil {
+					t.Fatalf("feeding the elementary stream: %v", err)
+				}
+			}
+			if got := session.ContinuityDrops(); got != tc.want {
+				t.Errorf("the session counted %d frames dropped at a continuity break, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestAnArrivalGapCountsTheFrameItDrops is #2286: the tear an input's silence
+// makes drops the frame in progress on each declared track, and counts it once,
+// whether or not the counter also jumps across the silence. A silence that finds
+// no frame in progress counts nothing, and a pause shorter than the bound tears
+// nothing.
+func TestAnArrivalGapCountsTheFrameItDrops(t *testing.T) {
+	header := []byte{0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0x80, 0x05, 0x21, 0x00, 0x01, 0x00, 0x01}
+	fill := bytes.Repeat([]byte{0xAA}, 32)
+	opening := append(slices.Clone(header), fill...)
+	type fed struct {
+		pkt   []byte
+		after time.Duration
+	}
+	for _, tc := range []struct {
+		name    string
+		packets []fed
+		want    int
+	}{
+		{"a silence mid-PES, the counter unbroken", []fed{
+			{pesPacket(craftedVideoPID, 0, true, opening), 0},
+			{pesPacket(craftedVideoPID, 1, false, fill), 0},
+			{pesPacket(craftedVideoPID, 2, false, fill), 2 * maxArrivalSilence},
+			{pesPacket(craftedVideoPID, 3, true, opening), 0},
+		}, 1},
+		{"a silence mid-PES, the counter jumping across it", []fed{
+			{pesPacket(craftedVideoPID, 0, true, opening), 0},
+			{pesPacket(craftedVideoPID, 1, false, fill), 0},
+			{pesPacket(craftedVideoPID, 9, true, opening), 2 * maxArrivalSilence},
+		}, 1},
+		{"control: a silence before any PES start", []fed{
+			{pesPacket(craftedVideoPID, 0, false, fill), 0},
+			{pesPacket(craftedVideoPID, 1, false, fill), 2 * maxArrivalSilence},
+			{pesPacket(craftedVideoPID, 2, true, opening), 0},
+		}, 0},
+		{"control: a pause within the bound", []fed{
+			{pesPacket(craftedVideoPID, 0, true, opening), 0},
+			{pesPacket(craftedVideoPID, 1, false, fill), maxArrivalSilence / 2},
+			{pesPacket(craftedVideoPID, 2, true, opening), 0},
+		}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session, err := New(Options{
+				Input:  "crafted",
+				Tracks: []TrackBinding{{ID: videoTrack, Kind: KindVideo}},
+			})
+			if err != nil {
+				t.Fatalf("building the session: %v", err)
+			}
+			arrival := time.Unix(0, 0).UTC()
+			var units []api.MediaUnit
+			program := [][]byte{
+				psiPacket(0, 0, patSection(1, craftedPMTPID)),
+				psiPacket(craftedPMTPID, 0, pmtSection(1, 0, craftedVideoPID, []craftedStream{
+					{Type: streamTypeAVC, PID: craftedVideoPID},
+				})),
+			}
+			for _, pkt := range program {
+				if err := session.Feed(pkt, arrival, &units); err != nil {
+					t.Fatalf("feeding the program information: %v", err)
+				}
+			}
+			session.streams[craftedVideoPID].parser = &recordingParser{}
+			for _, p := range tc.packets {
+				arrival = arrival.Add(p.after)
+				if err := session.Feed(p.pkt, arrival, &units); err != nil {
+					t.Fatalf("feeding the elementary stream: %v", err)
+				}
+			}
+			if got := session.TearDrops(); got != tc.want {
+				t.Errorf("the session counted %d frames dropped at an arrival gap, want %d", got, tc.want)
+			}
+			if got := session.ContinuityDrops(); got != 0 {
+				t.Errorf("the session counted %d frames dropped at a continuity break, want 0: the tear "+
+					"already dropped and counted them", got)
+			}
+		})
+	}
+}
+
 // recordingParser keeps every frame it is handed and emits nothing.
 type recordingParser struct{ frames [][]byte }
 

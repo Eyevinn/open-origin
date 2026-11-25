@@ -57,7 +57,7 @@ Living documents by ID, cited by issues, named shapes and the map records; each 
 | [`contracts/assumptions.md`](contracts/assumptions.md) | What does one component assume of another, of a door, or of a channel before its first read, and what holds it? It refuses the timing stage's own contract (the timing documents, `timing/`), thresholds (the runbook), measurements (the records) and rationale (the ADRs). |
 | [`contracts/state-machines.md`](contracts/state-machines.md) | What states can this be in, and what moves it? It answers for four machines no type states: a channel's lifecycle against its content word, a door's loss latch, the node drain, and a missing span, each with the code that moves it and the test that holds it. It refuses thresholds (the runbook), measurements (the records), rationale (the ADRs), and the states of any machine it does not list. |
 
-### ADRs — 15 files
+### ADRs — 17 files
 
 Each answers "what was decided, between which alternatives, and what does it commit us to".
 
@@ -79,6 +79,7 @@ Each answers "what was decided, between which alternatives, and what does it com
 | [`adr/0014`](adr/0014-av1-support.md) | AV1 support: `av01` packaging, inband sequence headers, hiav1 slate — *decided, and not built in M3* |
 | [`adr/0015`](adr/0015-pull-ingest.md) | Pull ingest: `hls-pull`, the outbound-request policy (`allowHosts`) and the `hls-program-date-time` anchor — *decided; the input and the first read are built (#1248), the per-segment PDT offset and its refusals are #1249's* |
 | [`adr/0016`](adr/0016-programme-last-position-trim.md) | A programme's last position is trimmed at delivery: the one exception to ARC-4's no media rewrite |
+| [`adr/0017`](adr/0017-takeover.md) | A takeover: a new process takes a running node's sockets and writer beside resume and mint (`serve --takeover`); the term it switches on is one node's, not HA-2's lease |
 
 ### Records — `internal/`
 

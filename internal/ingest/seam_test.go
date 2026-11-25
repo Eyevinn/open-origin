@@ -168,15 +168,17 @@ var _ unitProducer = (*scriptedProducer)(nil)
 // from nothing else (NFR-5), on both seam shapes.
 //
 // The clock is scripted and never advanced, so a stamp taken from anywhere else
-// — time.Now(), the wire, the demuxer — reads as a wall-clock instant and fails
-// the equality. On the datagram shape the instant is the reader's, taken at the
-// read; on the access-unit shape it is the branch's, taken when the units
-// reached it. Both are this one clock.
+// — time.Now(), the wire, the demuxer — reads as a wall-clock instant and fails.
+// On the datagram shape the instant is the reader's, taken at the read less the
+// datagram's real wait in the socket's queue (#2290), so it lies no further
+// before the scripted instant than the test has run; on the access-unit shape it
+// is the branch's, taken when the units reached it. Both are this one clock.
 func TestEveryUnitIsStampedFromTheInjectedClockOnBothSeamShapes(t *testing.T) {
 	t.Run("the datagram shape", func(t *testing.T) {
 		baseline := goroutineBaseline(t)
 		clock := timing.NewScriptedClock(epoch)
 		address := Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
+		sent := time.Now()
 		units, drained := runComposite(t, clock, address, nil, func(conn net.Conn) {
 			for _, datagram := range captureDatagrams(t)[:sentDatagrams] {
 				if _, err := conn.Write(datagram); err != nil {
@@ -186,14 +188,15 @@ func TestEveryUnitIsStampedFromTheInjectedClockOnBothSeamShapes(t *testing.T) {
 			}
 		})
 		<-drained
+		residency := time.Since(sent)
 		assertNoGoroutineGrowth(t, baseline)
 
 		if len(units) == 0 {
 			t.Fatal("the datagram shape produced no units")
 		}
 		for i, unit := range units {
-			if !unit.ArrivalTS.Equal(epoch) {
-				t.Fatalf("unit %d is stamped %s, want the scripted instant %s", i, unit.ArrivalTS, epoch)
+			if at := unit.ArrivalTS; at.After(epoch) || at.Before(epoch.Add(-residency)) {
+				t.Fatalf("unit %d is stamped %s, want the scripted instant %s less at most %s", i, at, epoch, residency)
 			}
 		}
 	})

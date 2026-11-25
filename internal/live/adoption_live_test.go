@@ -376,6 +376,10 @@ func adoptionLane(t *testing.T, template string, want adoptionExpectation) {
 	}
 	h.expectsTruncationDiscards(splice, "the encoder restarts at the splice, and its new run's IDR can land inside the position the "+
 		"old run left open: 48 units in the run that first counted it")
+	h.expectsDiscards("ingest-demux", "the feeder leaves the first encode at whatever datagram it reached and "+
+		"enters the second at a PAT, so each PID's continuity counter jumps and the frame the first encode "+
+		"had in progress is dropped at that break and counted (#2279): at most one per track at the splice, "+
+		"none if it tears no frame")
 	if want.splice == spliceTracks {
 		h.expectsDiscards("sink", "the added audio track's units from before the first video random-access "+
 			"point that opens a position are dropped below the handover and counted (#1878): the boundary "+

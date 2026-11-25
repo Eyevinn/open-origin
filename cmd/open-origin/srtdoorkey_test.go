@@ -68,7 +68,7 @@ channels: %[2]s: inputs: hi: {
 	previous := ingest.InstallSRT(nil)
 	t.Cleanup(func() { ingest.InstallSRT(previous) })
 	door, _, err := srtDoor(config.NewStore(cfg), timing.NewScriptedClock(srtDoorEpoch),
-		monitor.NewHealth(timing.NewScriptedClock(srtDoorEpoch)), slog.New(slog.DiscardHandler))
+		monitor.NewHealth(timing.NewScriptedClock(srtDoorEpoch)), slog.New(slog.DiscardHandler), false)
 	if err != nil {
 		t.Fatalf("binding the srt door: %v", err)
 	}

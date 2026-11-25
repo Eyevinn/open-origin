@@ -48,11 +48,12 @@ var _ api.SegmentStore = (*store.Memory)(nil)
 const spillWindow = 40 * time.Second
 
 // spillQuota is deliberately below what spillWindow needs, which is the
-// misconfiguration the live run made by hand. One segment is 24 bytes here and a
-// committed pack is 296 (5 segments, a free box holding a fixed-width index and
-// the footer, and an mfra with no entries, since the segments are not MP4), so
-// this holds two packs where the window asks for five.
-const spillQuota = 594
+// misconfiguration the live run made by hand. One segment is 24 bytes here, 52
+// behind its 28-byte marker, and a committed pack is 436 (5 segments, a free box
+// holding a fixed-width index and the footer, and an mfra with no entries, since
+// the segments are not MP4), so this holds two packs where the window asks for
+// five.
+const spillQuota = 874
 
 // countingReporter is store.Reporter, hand-written, recording only the one
 // series an assertion here reads. All eight methods are implemented because the
@@ -65,6 +66,7 @@ type countingReporter struct {
 
 func (r *countingReporter) PartitionEvicted(api.TrackRef, int64, int)   {}
 func (r *countingReporter) Resident(api.TrackRef, int)                  {}
+func (r *countingReporter) HeldByCommit(api.TrackRef, int)              {}
 func (r *countingReporter) TimeShiftDepth(api.ChannelID, time.Duration) {}
 func (r *countingReporter) SpillResident(api.TrackRef, int64)           {}
 func (r *countingReporter) PackWritten(api.TrackRef, int64, int64)      {}
@@ -170,6 +172,12 @@ func spilledChannel(t *testing.T, segments int64) (*store.Memory, *timeline.InPr
 			t.Fatalf("Complete(%d) = %v, want nil — a full volume must not stop a channel packaging",
 				firstSegment+i, err)
 		}
+		// A node's commits land within the partition after their roll; here the
+		// whole run takes microseconds, so an evicted pack's quota would still be
+		// in flight when the next pack asks for room, and which packs are refused
+		// would follow the scheduler (#2304). Settle gives each segment the time
+		// a real partition would.
+		spill.Settle()
 	}
 	return memStore, events, reporter
 }

@@ -5,10 +5,13 @@ package live
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
 // This file is #52's overrun path, and it is the lane the restart/drain
@@ -19,7 +22,7 @@ import (
 // two things supervise.drain does on that branch were observed by hand and
 // measured by nothing — it skips sealOpenPacks, because a channels phase that
 // overran has not established that nobody is writing, and the next start then
-// reads this run's open packs as a crash's and reclaims them.
+// reads this run's open packs as a crash's and recovers them (#2261).
 //
 // What is pinned is what that costs and how it is listed, the paragraph the
 // runbook's "Watching a drain" states under "size drainTimeout against that":
@@ -29,11 +32,15 @@ import (
 //   - (b) `sealed this run's open spill packs` is not logged, and every pack
 //     that was open at the signal is still footerless on the volume once the
 //     process is gone;
-//   - (c) the next start with the same declaration reclaims them and says so,
-//     and the resumed run lists that partition's positions as EXT-X-GAP
-//     *inside* its window: below them the positions the previous run committed
-//     are listed and served, so the gap is a break in the window and not its
-//     edge.
+//   - (c) the next start with the same declaration recovers their whole
+//     segments and says so, and the resumed run lists that partition's
+//     positions as media inside its window over the positions the previous run
+//     committed; what the overrun cost is at most the one position it had
+//     listed and not yet written, the highest, listed as EXT-X-GAP (#2261);
+//   - (d) the position the overrun could not finish, the live edge at the
+//     signal, is a gap on every track, never served half-built; every other
+//     gap lies between it and the restarted node's first anchored position,
+//     which is stored and served (#2293, #2315, #2318).
 //
 // The deadline is 1 s against d = 2 s, and the value is arithmetic rather than
 // taste: half a segment is long enough that the delivery phase, with nothing in
@@ -73,13 +80,26 @@ const channelsOverrunLine = `msg="drain deadline expired" phase=channels ` +
 // a skipped one does, and only the log can tell the two apart.
 const sealRanOnDrain = "this run's open spill packs"
 
-func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunListsThatPartitionAsGaps(t *testing.T) {
+func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunKeepsThatPartition(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "spill-overrun")
 	h.expectsWarning("drain deadline expired",
 		"a one-second deadline against a two-second grid is what this lane configures, and the overrun is the outcome it measures")
 	h.expectsWarning("a previous run left spill packs with no commit footer",
 		"the retiring run skipped its seal by design, so the restarted node finding footerless packs is the outcome this lane asserts")
+	// The overrun abandons the position it was building and leaves the newest
+	// Interval open, so the restarted node holds that position and lists it as
+	// a gap (the user's decisions of 2026-11-23 on #2293 and of 2026-11-24 on
+	// #2315, which extends it to this SIGTERM overrun; #2318; asserted as (d)
+	// below). When the restart lands inside a held position, the returning
+	// feed's units for it are dropped and counted on sink, once per restart
+	// (the user's decision of 2026-11-23 on #2271): media for a position
+	// already lost, not more of it. The count stays unbounded here because (d)
+	// bounds the positions it is the media of. The retiring node's own sink
+	// count for the units it abandoned (#2318) is not swept: the sweep scrapes
+	// the node running at teardown.
+	h.expectsDiscards("sink", "the restarted run rejoins the feed inside a position the overrun "+
+		"could not finish, which is held and listed as a gap, so the feed's units there are dropped (#2271, #2293)")
 	waitForLive(t, h, "v1080", "a-main")
 	if configured := effectiveDrainTimeout(t, h); configured != overrunDrainDeadline {
 		t.Fatalf("the node is running drainTimeout %s but this scenario asserts against %s; "+
@@ -213,10 +233,9 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunListsThatPartitionAsGaps(
 	h.restartNode()
 	waitForLive(t, h, "v1080", "a-main")
 	startup := processText(h.node)
-	if !strings.Contains(startup, reclaimedOnStart) {
-		t.Errorf("the restarted node never logged %q; the packs above were footerless on the volume, "+
-			"and a start that did not reclaim them kept unreadable media against its quota (#52, #57)\n%s",
-			reclaimedOnStart, startup)
+	if !strings.Contains(startup, "segments_recovered=") || strings.Contains(startup, "segments_recovered=0 ") {
+		t.Errorf("the restarted node never said it recovered segments from the footerless packs above "+
+			"(#2261)\n%s", startup)
 	}
 	if !strings.Contains(startup, unfinishedOnStart) {
 		t.Errorf("the restarted node never warned that its predecessor did not finish draining; that "+
@@ -224,18 +243,34 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunListsThatPartitionAsGaps(
 			"rather than by routine (#57)\n%s", startup)
 	}
 
-	// The reclaimed positions are the ones the previous run advertised in the
-	// partition it was writing: the open pack held every one it had completed,
-	// and the live edge itself was cancelled mid-write and written nowhere. What
-	// it committed sits below that partition. The playlist is waited for until
-	// the resumed run has *served* media past the previous edge — the outage
-	// cell between the two runs is listed as a gap too, and a wait that stopped
-	// at it would read the sweep's first draft of the window rather than the
-	// resumed run — and every listed position answers, so the reclaimed gaps
-	// are read with served positions on both sides of them.
+	// The open pack held every position the previous run had completed in the
+	// partition it was writing, and the live edge itself was cancelled
+	// mid-write and written nowhere. The start recovers what the pack holds, off
+	// its own index, and what the overrun lost is the rest of what it listed: at
+	// most the highest. The playlist is waited for until the resumed run has
+	// *served* media past the previous edge — the outage cell between the two
+	// runs is listed as a gap, and a wait that stopped at it would read the
+	// sweep's first draft of the window rather than the resumed run — and every
+	// listed position answers.
+	afterStart, err := inspectPacks(h.tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recovered packFact
+	for _, fact := range afterStart {
+		if at, ok := packPartitionOf(fact.Path, "v1080"); ok && at == partition && slices.Contains(open, fact.Path) {
+			recovered = fact
+		}
+	}
+	lost, bounded := lostToTheKill(listedBefore, partition, recovered.Segments)
+	if !recovered.FooterValid || len(recovered.Segments) == 0 || !bounded {
+		t.Fatalf("the start left partition %d's open v1080 pack committed=%t with %v; of the positions the "+
+			"previous run listed there it lost %v, and an overrun loses at most the highest (#2261)\n%+v",
+			partition, recovered.FooterValid, recovered.Segments, lost, afterStart)
+	}
 	var reclaimed, committed []int64
 	for _, position := range listedBefore {
-		if position.Number/livePartitionPositions == partition {
+		if slices.Contains(lost, position.Number) {
 			reclaimed = append(reclaimed, position.Number)
 		} else {
 			committed = append(committed, position.Number)
@@ -262,6 +297,70 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunListsThatPartitionAsGaps(
 	for _, position := range listedAfter {
 		after[position.Number] = position
 	}
+
+	// (d) The position the overrun could not finish is a gap, never served
+	// half-built (the user's decisions of 2026-11-23 on #2293 and 2026-11-24 on
+	// #2315; #2318). That position is the live edge at the signal: the stop's
+	// boundary, which the channel was still building when the deadline cut it.
+	// It is asserted by identity, not by a count. The restart's own downtime
+	// costs the positions between that edge and the restarted node's first
+	// anchored position as well, as a clean restart's does, and how many there
+	// are depends on when the new node joins against the next IDR. So (i) the
+	// edge is a gap on every track, (ii) every other gap lies strictly between
+	// the edge and that first anchored position, and (iii) that position is
+	// stored and served, held with the rest of the window by
+	// requireCompleteAvailability above.
+	opened := recordsOfType(timelineRecords(t, h), "interval.opened")
+	if len(opened) == 0 {
+		t.Fatalf("the restarted node logged no interval.opened, so it anchored nowhere\n%s", startup)
+	}
+	anchor, _ := opened[0].Payload["anchor"].(map[string]any)
+	anchoredAt, err := time.Parse(time.RFC3339Nano, fmt.Sprint(anchor["at"]))
+	if err != nil {
+		t.Fatalf("the restarted node's interval.opened carries no anchor instant (%v): %v", err, opened[0].Payload)
+	}
+	grid := ladderGrid()
+	grid.AvailabilityStart = time.Unix(0, 0).UTC() // the ladder's grid is epoch-anchored
+	firstAnchored := timing.SegmentAt(grid, anchoredAt)
+	between := func(position int64) bool { return edge < position && position < firstAnchored }
+	var offTracks, strayMissing []string
+	for _, track := range []string{"v1080", "a-main"} {
+		edgeMissing := false
+		for _, span := range missingSpans(h) {
+			if span.Track != track {
+				continue
+			}
+			for position := span.From; position < span.To; position++ {
+				switch {
+				case position == edge:
+					edgeMissing = true
+				case !between(position):
+					strayMissing = append(strayMissing, fmt.Sprintf("%s:%d", track, position))
+				}
+			}
+		}
+		if !edgeMissing {
+			offTracks = append(offTracks, track)
+		}
+	}
+	var strayGaps []int64
+	for _, position := range listedAfter {
+		if position.Gap && position.Number != edge && !between(position.Number) {
+			strayGaps = append(strayGaps, position.Number)
+		}
+	}
+	edgeAt, edgeListed := after[edge]
+	resumed, resumedListed := after[firstAnchored]
+	if firstAnchored <= edge || len(offTracks) > 0 || len(strayMissing) > 0 || len(strayGaps) > 0 ||
+		!edgeListed || !edgeAt.Gap || !resumedListed || resumed.Gap {
+		t.Errorf("the live edge at the signal is %d and the restarted node anchored at %d (%s); the edge is "+
+			"missing on no row for %v, listed=%t gap=%t; missing outside (%d, %d): %v; gaps outside it: %v; "+
+			"position %d listed=%t gap=%t. The position the overrun could not finish is a gap on every track, "+
+			"never served half-built, every other gap is the restart's downtime between it and the first "+
+			"anchored position, and that position is served (#2293, #2315, #2318)\n%s",
+			edge, firstAnchored, anchoredAt.Format(time.RFC3339Nano), offTracks, edgeListed, edgeAt.Gap,
+			edge, firstAnchored, strayMissing, strayGaps, firstAnchored, resumedListed, resumed.Gap, playlistAfter)
+	}
 	var unlisted, asMedia []int64
 	for _, number := range reclaimed {
 		position, listed := after[number]
@@ -284,16 +383,16 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunListsThatPartitionAsGaps(
 	}
 	if len(unlisted) > 0 || len(asMedia) > 0 || len(floorLost) > 0 || len(floorGapped) > 0 {
 		dir := h.persistReport("overrun-window-misdescribed", map[string]any{
-			"liveEdgeAtSignal": edge, "openPartition": partition, "reclaimedPositions": reclaimed,
+			"liveEdgeAtSignal": edge, "openPartition": partition, "lostPositions": reclaimed,
 			"committedBefore": committed, "windowAfter": positionNumbers(listedAfter),
 			"unlisted": unlisted, "listedAsMedia": asMedia, "floorLost": floorLost, "floorGapped": floorGapped,
 			"playlistBefore": playlistBefore, "playlistAfter": playlistAfter, "startupLog": startup,
 		})
-		t.Errorf("the resumed run lists partition %d's reclaimed positions %v with %v missing from the "+
-			"window and %v listed as media, and below them the previous run's committed positions %v "+
-			"with %v missing and %v listed as gaps; a reclaimed partition is listed as EXT-X-GAP inside the "+
-			"window the resumed run advertises — counted in the depth, no longer served — over a floor the "+
-			"committed packs still hold (#52, #119); evidence in %s\n%s",
+		t.Errorf("the resumed run lists partition %d's lost positions %v with %v missing from the "+
+			"window and %v listed as media, and below them the previous run's committed and recovered "+
+			"positions %v with %v missing and %v listed as gaps; a lost position is listed as EXT-X-GAP at "+
+			"the edge of the window the resumed run advertises — counted in the depth, never served — over "+
+			"a floor the committed and recovered packs hold (#52, #119, #2261); evidence in %s\n%s",
 			partition, reclaimed, unlisted, asMedia, committed, floorLost, floorGapped, dir, playlistAfter)
 	}
 
@@ -304,16 +403,16 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunListsThatPartitionAsGaps(
 		}
 	}
 	h.persistReport("channels-overrun-skips-the-seal", map[string]any{
-		"drainTimeout":       overrunDrainDeadline.String(),
-		"exitedAfter":        elapsed.String(),
-		"liveEdgeAtSignal":   edge,
-		"openPartition":      partition,
-		"openAtSignal":       open,
-		"reclaimedPositions": reclaimed,
-		"committedBefore":    committed,
-		"windowAfter":        positionNumbers(listedAfter),
-		"gapPositionsAfter":  gaps,
-		"availability":       report,
+		"drainTimeout":      overrunDrainDeadline.String(),
+		"exitedAfter":       elapsed.String(),
+		"liveEdgeAtSignal":  edge,
+		"openPartition":     partition,
+		"openAtSignal":      open,
+		"lostPositions":     reclaimed,
+		"committedBefore":   committed,
+		"windowAfter":       positionNumbers(listedAfter),
+		"gapPositionsAfter": gaps,
+		"availability":      report,
 	})
 	h.Close()
 }

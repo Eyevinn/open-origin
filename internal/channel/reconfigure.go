@@ -72,6 +72,7 @@ type pendingReconfigure struct {
 	// exception: see adds.
 	grid   timing.Grid
 	anchor timing.Anchor
+	drift  *int64
 
 	// adds is a track-set add the video has no part in: a declared non-video
 	// track the Configuration opened without has stated its first epoch, with
@@ -105,6 +106,7 @@ func newPendingReconfigure(placed timing.GridUnit, expectedVideo []api.TrackID) 
 		expectedVideo: expectedVideo,
 		grid:          placed.Grid,
 		anchor:        placed.Anchor,
+		drift:         placed.Drift,
 		reached:       map[api.TrackID]bool{},
 		last:          map[api.TrackID]int64{},
 	}
@@ -145,7 +147,7 @@ func (p *pendingReconfigure) keepsOld(placed timing.GridUnit) bool {
 		p.reached[track] = true
 		if !p.atRAP {
 			p.atRAP = true
-			p.opened, p.grid, p.anchor = placed.Segment, placed.Grid, placed.Anchor
+			p.opened, p.grid, p.anchor, p.drift = placed.Segment, placed.Grid, placed.Anchor, placed.Drift
 		}
 		return false
 	}
@@ -236,6 +238,7 @@ func (p *pendingReconfigure) next(current observation) (observation, []timing.Gr
 	merged := observation{
 		grid:   p.grid,
 		anchor: p.anchor,
+		drift:  p.drift,
 		sets:   make(map[api.TrackID]api.ParamSets, len(current.sets)+len(p.sets)),
 	}
 	for id, sets := range current.sets {

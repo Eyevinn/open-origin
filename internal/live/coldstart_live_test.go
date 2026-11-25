@@ -108,8 +108,15 @@ func TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt(t *tes
 		videoEncoder: encoderX265,
 		coldStart:    true,
 	})
-	h.expectsFillerReturnDiscards(requiredAtEvents, "the channel starts on slate, and the encoder that joins it arrives into positions the fill "+
-		"already wrote: 144 units in the run that first counted it")
+	// Bounded and not required (#2321), as the matrix's cold-start lane is
+	// (#921, #933): whether the join binds in a position the fill wrote turns on
+	// the join's phase against the fill's tick. Five archived runs joined 34 to
+	// 595 ms after a boundary, before the fill wrote the next position, and
+	// nothing was dropped on sink. This lane's rows do tell the shapes apart
+	// (filler.closed's log instant against its `to`), so requiring the drop
+	// only when the join came before `to` is a possible follow-up.
+	h.expectsFillerReturnDiscards(boundedByEvents, "the channel starts on slate, and the encoder that joins it arrives into positions the fill "+
+		"already wrote, or into one it has not reached and drops nothing: 144 units in the run that first counted it")
 	tracks := []string{"v720", "a-main"}
 	started := firstNodeLogInstant(t, h)
 

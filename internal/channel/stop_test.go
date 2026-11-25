@@ -3,6 +3,8 @@ package channel
 import (
 	"errors"
 	"io"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -78,6 +80,15 @@ func TestAGracefulStopCompletesThePositionItWasWriting(t *testing.T) {
 	if rows := concealedPositions(t, run); len(rows) != 0 {
 		t.Errorf("the drain concealed %v; a position completed at its boundary is short of nothing (NFR-13)", rows)
 	}
+	closedInterval := false
+	for _, event := range channelEvents(t, run.events) {
+		_, isClosed := event.(api.IntervalClosed)
+		closedInterval = closedInterval || isClosed
+	}
+	if !closedInterval {
+		t.Error("a stop that finished at its boundary left its Interval open; only one the deadline cut " +
+			"short ends as a kill (#2318)")
+	}
 	// The capture runs a whole position past the boundary, so a channel that
 	// kept writing after it would have published one. Nothing past the boundary
 	// is this stop's to publish: the next position belongs to whoever takes the
@@ -147,12 +158,15 @@ func TestAGracefulStopWhoseInputDiedStopsAtTheFilledBoundary(t *testing.T) {
 	}
 }
 
-// TestACancelledGracefulStopStillConcludesTheOpenPosition is the deadline's half
-// of NFR-13, and it is the behaviour #45 recorded: a channel that is cancelled
-// before it reaches its boundary concludes the position where it stands. The
-// graceful request having been raised first changes nothing about it — which is
+// TestACancelledGracefulStopAbandonsTheOpenPosition is the deadline's half of
+// NFR-13. A channel cancelled before it reaches its boundary used to conclude the
+// position where it stood (#45), and a restart then served that concealed
+// position as media. The user's decision of 2026-11-24 on #2315 makes it a gap
+// instead, never served half-built, so the stop ends as a SIGKILL would have
+// (#2318): nothing is concealed, and the Interval stays open for the next
+// process to hold the position as killedBuilding does. The cancellation is still
 // what makes the drain deadline a real bound and not an aspiration.
-func TestACancelledGracefulStopStillConcludesTheOpenPosition(t *testing.T) {
+func TestACancelledGracefulStopAbandonsTheOpenPosition(t *testing.T) {
 	t.Parallel()
 	units := ladderFixture(readFixture(t))
 	run, graceful := startStoppableLadder(t, func(*SinkOptions) {})
@@ -168,9 +182,75 @@ func TestACancelledGracefulStopStillConcludesTheOpenPosition(t *testing.T) {
 	if err := run.awaitDrain(); err != nil {
 		t.Fatalf("a cancelled stop returned %v; cancelling a channel is how it is stopped, not a failure", err)
 	}
-	if rows := concealedPositions(t, run); len(rows) == 0 {
-		t.Error("a cancelled stop concealed nothing; the position in flight was half written, and " +
-			"concluding it short is what cancellation does (#45)")
+	if rows := concealedPositions(t, run); len(rows) != 0 {
+		t.Errorf("a cancelled stop concealed %v; a position the stop could not finish is a gap, never "+
+			"served half-built (#2315, #2318)", rows)
+	}
+	for _, event := range channelEvents(t, run.events) {
+		if row, closed := event.(api.IntervalClosed); closed {
+			t.Errorf("a cancelled stop closed Interval %d (%s); it stays open, so the next process holds "+
+				"the position the stop could not finish as missing (#2318)", row.IntervalID, row.Reason)
+		}
+	}
+}
+
+// TestAnAbandonedPositionCountsTheUnitsItDroppedOnTheSinkEdge is the count half
+// of the stop above (#2323). Abandoning the open position drops the units it
+// holds, so each is counted on monitor.EdgeSink as the sink's other teardown
+// drops are (#764, #2318). The hub ledger sees a missing count only when its
+// cancel happens to land inside a position that holds units; here the position
+// is held open by construction and the stop is overrun at a point the test
+// chooses, so the count is read every run.
+//
+// What the position held is worked out from the feed and the archive, not asked
+// of the packager: per track, the units fed less the samples the archive has
+// stored. The cut is part way into a chunk, so what is dropped is the unflushed
+// chunk and the held sample both.
+func TestAnAbandonedPositionCountsTheUnitsItDroppedOnTheSinkEdge(t *testing.T) {
+	t.Parallel()
+	units := ladderFixture(readFixture(t))
+	run, graceful := startStoppableLadder(t, func(*SinkOptions) {})
+
+	// 400 ms past midPosition: the chunks flush on the half second, so on every
+	// track the last flush is behind the cut and the next is not yet reached.
+	before, _ := splitAtArrival(units, midPosition+400*time.Millisecond)
+	run.feed(before)
+	// One poll, only to have the sink finished with the last unit it was fed:
+	// feed's barrier counts a unit when the sink takes it, not when it has
+	// pushed it, and the archive is read next.
+	run.starve(pollStep)
+
+	want := map[api.TrackID]int{}
+	for _, unit := range before {
+		want[unit.track]++
+	}
+	written := run.written()
+	for track := range want {
+		for _, position := range storedPositions(written, track) {
+			want[track] -= len(storedSamples(t, run, track, position))
+		}
+		if want[track] <= 0 {
+			delete(want, track)
+		}
+	}
+	if len(want) == 0 {
+		t.Fatal("the position in flight holds no units, so there is nothing for the stop to drop")
+	}
+	if !slices.ContainsFunc(slices.Collect(maps.Values(want)), func(n int) bool { return n > 1 }) {
+		t.Fatalf("no track holds more than its held sample (%v), so the cut at midPosition+400ms no longer "+
+			"lands inside a chunk: a flush now falls on it, and the chunk's units are not under test", want)
+	}
+
+	close(graceful)
+	run.cancel() // the drain deadline: nothing more arrives, so the boundary is out of reach
+	if err := run.awaitDrain(); err != nil {
+		t.Fatalf("an overrun stop returned %v", err)
+	}
+
+	if got := run.states.droppedOnTracks(monitor.EdgeSink); !maps.Equal(got, want) {
+		t.Errorf("the abandoned position dropped %v on %q, but the feed less the archive leaves %v; "+
+			"the units a stop gives up are counted where the sink counts its other teardown drops (#2318)",
+			got, monitor.EdgeSink, want)
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -152,6 +153,11 @@ type Harness struct {
 	// streamid names a different route, and its door carries no key, so it is
 	// its own flag rather than a case inside that one.
 	srtIdentity bool
+
+	// srtStandby is a udp active with an srt standby (#2313): fed over udp
+	// first like every udp scenario, its door's key written before the node
+	// starts like srtListener's, and its standby dialled by the lane.
+	srtStandby bool
 
 	// rtmpPublish marks the scenario whose feed is ffmpeg publishing to the
 	// node's own RTMP door (ING-5). It is a template flag for the reason
@@ -612,6 +618,25 @@ func newHarnessWith(t *testing.T, template string, choice feedChoice) *Harness {
 	return newHarnessFromBody(t, template, body, choice)
 }
 
+// shortTempDir is a test's temporary directory under /tmp rather than under
+// t.TempDir's $TMPDIR. The node keeps its hand-off socket at
+// <segdir>/.state/handoff.sock, and on macOS t.TempDir's path makes that longer
+// than a Unix socket address holds (103 bytes), so every node with a segdir
+// would start without the socket and log the WARN that says so.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "fxlive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Errorf("removing the test's directory %s: %v", dir, err)
+		}
+	})
+	return dir
+}
+
 // newHarnessFromBody is newHarnessWith for a document this process generated
 // rather than one committed under hack/live.
 //
@@ -628,7 +653,7 @@ func newHarnessWith(t *testing.T, template string, choice feedChoice) *Harness {
 func newHarnessFromBody(t *testing.T, template string, body []byte, choice feedChoice) *Harness {
 	t.Helper()
 	requireTimingInvariants(t, template, body)
-	h := &Harness{t: t, tmp: t.TempDir(), control: &http.Client{Timeout: 2 * time.Second}, public: &http.Client{Timeout: 2 * time.Second}}
+	h := &Harness{t: t, tmp: shortTempDir(t), control: &http.Client{Timeout: 2 * time.Second}, public: &http.Client{Timeout: 2 * time.Second}}
 	h.choice = choice
 	h.rtp = template == "rtp"
 	h.adoption = strings.HasPrefix(template, "adoption")
@@ -661,6 +686,7 @@ func newHarnessFromBody(t *testing.T, template string, body []byte, choice feedC
 	h.cmafIngestPost = strings.HasPrefix(template, "cmaf-ingest")
 	h.hlsPull = strings.HasPrefix(template, "hls-pull")
 	h.srtIdentity = template == "srt-identity"
+	h.srtStandby = template == "srt-standby"
 	h.redundancy = template == "redundancy"
 	// A generated arm names its door, because the three things the name-based
 	// flags above decide are all true of it and none of them can be read off
@@ -712,7 +738,7 @@ func newHarnessFromBody(t *testing.T, template string, body []byte, choice feedC
 		if err := os.WriteFile(configPath, rendered, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if h.srtListener {
+		if h.srtListener || h.srtStandby {
 			// The SRT door's pre-shared key, written where the rendered
 			// document points at it and before the node starts — a #SecretRef
 			// is resolved once, at bind, so a file that arrived later would be
@@ -778,7 +804,7 @@ func newHarnessFromBody(t *testing.T, template string, body []byte, choice feedC
 			// same fact one layer further on, and a feeder that never accepted
 			// would fail it.
 			if !h.srtCaller {
-				h.WaitFor(15*time.Second, "feed progress", func() (bool, string, error) {
+				h.WaitFor(feedProgressTimeout, "feed progress", func() (bool, string, error) {
 					log := processText(h.feed)
 					// A tsfeed feeder prints its plan's first phase rather
 					// than ffmpeg's frame counter, and every scenario whose
@@ -789,6 +815,15 @@ func newHarnessFromBody(t *testing.T, template string, body []byte, choice feedC
 					return strings.Contains(log, "frame=") ||
 						(h.rtp || h.adoption) && strings.Contains(log, "-> clean"), log, nil
 				})
+				if !h.rtp && !h.adoption {
+					h.waitForFeedCaughtUp(h.feed)
+					// A redundancy lane's standby leg is a feed too: with a
+					// locked standby it shares the active's timeline, and a
+					// lag it drains moves that timeline the same way.
+					if h.standbyFeed != nil {
+						h.waitForFeedCaughtUp(h.standbyFeed)
+					}
+				}
 			}
 		}
 		if h.startNode(10 * time.Second) {
@@ -805,6 +840,113 @@ func newHarnessFromBody(t *testing.T, template string, body []byte, choice feedC
 	}
 	t.Fatal("unreachable")
 	return nil
+}
+
+// readrateCatchup is the rate ffmpeg's -re reads at while the input is behind
+// wall time: 1.05 times the read rate unless -readrate_catchup says otherwise
+// (fftools/ffmpeg_demux.c), and no feed this harness starts says otherwise.
+const readrateCatchup = 1.05
+
+// feedProgressTimeout is how long a feed started first has to show progress
+// at all, and so how long its lag may still grow while its encoder starts.
+const feedProgressTimeout = 15 * time.Second
+
+// ffmpegStatsPeriod is how often ffmpeg prints a -progress block: its
+// stats_period default, 500000 µs (fftools/ffmpeg_opt.c:81 in n9.0.1). A
+// reading is up to one period old, so the deadline allows one more.
+const ffmpegStatsPeriod = 500 * time.Millisecond
+
+// feedRate is the frame rate the feed's own command line asks its lavfi source
+// for (`testsrc2=...:rate=25`), which every ffmpeg feed this harness starts has.
+var feedRate = regexp.MustCompile(`:rate=([0-9]+)(?:/([0-9]+))?`)
+
+// waitForFeedCaughtUp holds the node back until the feed's lag behind wall
+// time is within one of its frames (#2339). An encoder slow to start under
+// contention leaves an -re feed seconds behind, and -re then reads faster than
+// real time until it has caught up: a node anchored before that sees the
+// feed's timestamps gain the whole lag on wall time, and a restart's kept
+// anchor is then rightly refused on drift (c8547e11: 3.8 s at the first anchor).
+//
+// The lag is ffmpeg's own, from its latest -progress block: speed is out_time
+// over the wall time ffmpeg has run, so the lag is out_time/speed - out_time.
+// The deadline is the earliest a feed can drain its worst lag at -re's catch-up
+// rate (plus one stats period, the age a reading may have), counted from the
+// reading that showed it. A feed that shows no reading at all within
+// feedProgressTimeout fails too. The worst may move while the
+// encoder starts (feedProgressTimeout); after that a lag that grows or stops
+// falling meets the deadline, and the wait fails naming the lag.
+func (h *Harness) waitForFeedCaughtUp(feed *Process) {
+	h.t.Helper()
+	args := strings.Join(feed.cmd.Args, " ")
+	rate := feedRate.FindStringSubmatch(args)
+	if rate == nil {
+		h.t.Fatalf("no frame rate in the feed's command line to bound its lag by: %s", args)
+	}
+	frames, _ := strconv.ParseFloat(rate[1], 64)
+	per := 1.0
+	if rate[2] != "" {
+		per, _ = strconv.ParseFloat(rate[2], 64)
+	}
+	frame := time.Duration(per / frames * float64(time.Second))
+	var first, worst time.Duration
+	var firstAt, worstAt, deadline time.Time
+	entered := time.Now()
+	for {
+		lag, read := feedLag(processText(feed))
+		now := time.Now()
+		if read && lag <= frame {
+			if deadline.IsZero() {
+				h.t.Logf("%s: the feed's lag is %v, within a frame (%v), at its first reading", feed.name, lag, frame)
+				return
+			}
+			h.t.Logf("%s: the feed's lag is %v, within a frame (%v), after %v of waiting; it was %v at its first "+
+				"reading and %v at its worst, which -re drains by %v after it, and it took %v (margin %v)",
+				feed.name, lag, frame, now.Sub(entered).Round(time.Millisecond), first, worst,
+				deadline.Sub(worstAt).Round(time.Millisecond), now.Sub(worstAt).Round(time.Millisecond),
+				deadline.Sub(now).Round(time.Millisecond))
+			return
+		}
+		if !read && now.Sub(entered) > feedProgressTimeout {
+			h.t.Fatalf("%s: no -progress block carried both out_time and speed within %v, so the feed's lag "+
+				"cannot be read\n%s", feed.name, feedProgressTimeout, h.diagnostics(processText(feed), nil))
+		}
+		if read && (deadline.IsZero() || lag > worst && now.Sub(firstAt) < feedProgressTimeout) {
+			if deadline.IsZero() {
+				first, firstAt = lag, now
+			}
+			worst, worstAt = lag, now
+			deadline = now.Add(time.Duration(float64(lag)/(readrateCatchup-1)) + ffmpegStatsPeriod)
+		}
+		if !deadline.IsZero() && now.After(deadline) {
+			h.t.Fatalf("%s: the feed is %v behind wall time and never came within a frame (%v) of it: at -re's "+
+				"catch-up rate (%.2fx) its worst lag, %v, drains by %s\n%s", feed.name, lag, frame, readrateCatchup,
+				worst, deadline.Format(time.RFC3339Nano), h.diagnostics(processText(feed), nil))
+		}
+		select {
+		case <-time.After(waitForPoll):
+		case <-h.t.Context().Done():
+			h.t.Fatalf("waiting for %s to catch up\n%s", feed.name, h.diagnostics(processText(feed), nil))
+		}
+	}
+}
+
+// feedLag is the lag behind wall time ffmpeg's latest -progress block shows:
+// out_time/speed - out_time. read is false until a block carries both.
+func feedLag(progress string) (lag time.Duration, read bool) {
+	var out float64
+	for line := range strings.Lines(progress) {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
+		value = strings.TrimSpace(value)
+		switch key {
+		case "out_time_us":
+			out, _ = strconv.ParseFloat(value, 64)
+		case "speed":
+			if speed, err := strconv.ParseFloat(strings.TrimSuffix(value, "x"), 64); err == nil && speed > 0 && out > 0 {
+				lag, read = time.Duration((out/speed-out)*float64(time.Microsecond)), true
+			}
+		}
+	}
+	return lag, read
 }
 
 // startNode hands the node the ports its own configuration names and starts it.
@@ -831,6 +973,43 @@ func (h *Harness) restartNode() {
 		"every channel starts again, dropping what its first anchor leaves behind")
 	if !h.startNode(10 * time.Second) {
 		h.t.Fatalf("restarted open-origin did not become ready\n%s", h.diagnostics("restart", nil))
+	}
+}
+
+// takeOverNode starts serve --takeover on the running node's configuration and
+// waits for it to serve and for the running node to hand over and exit
+// (ADR-0017, #2264). The taker inherits every socket, so no port is yielded.
+func (h *Harness) takeOverNode() {
+	h.t.Helper()
+	h.expectsDiscards("timing", "a takeover ends every channel's pipeline in the running node at a "+
+		"boundary, and the taker starts each channel again, dropping what its first anchor leaves behind")
+	h.expectsDiscards("sink", "the taker packages beside the running node from the first datagram it is "+
+		"forwarded, so it packages positions the running node seals, and a position a committed pack holds "+
+		"is not written twice (OUT-8, rule c)")
+	running := h.node
+	h.stopWatchingChannelStarts()
+	h.readTimingInvariants()
+	h.node = startProcess(h.t, "open-origin", os.Getenv("OPEN_ORIGIN_BIN"), "serve", "--takeover", "-config", h.configPath)
+	h.watchChannelStarts()
+	if !h.waitForNodeStartup(30 * time.Second) {
+		h.t.Fatalf("the taking node did not serve\n%s", h.diagnostics("takeover", nil))
+	}
+	// The taker serves before the seal, so a refusal comes after
+	// waitForNodeStartup passed: the running node runs on and the taker exits.
+	// Retired first, so a failure's report holds the running node's log too.
+	h.retired = append(h.retired, running)
+	select {
+	case <-running.done:
+	case <-h.node.done:
+		h.t.Fatalf("the taker exited and the running node runs on, which a refused takeover does (#2333)\n"+
+			"running node:\n%s\ntaker:\n%s", processText(running), processText(h.node))
+	case <-time.After(30 * time.Second):
+		// A refusal the taker has not yet exited on is a refusal still (#2333).
+		if log := processText(running); strings.Contains(log, "the takeover is refused") {
+			h.t.Fatalf("the running node refused the takeover and runs on (#2333)\nrunning node:\n%s\ntaker:\n%s",
+				log, processText(h.node))
+		}
+		h.t.Fatalf("the running node did not exit once the taker served\n%s", processText(running))
 	}
 }
 
@@ -1315,8 +1494,19 @@ func (h *Harness) stopFeed() {
 	h.feed = nil
 }
 
+// feedRestartedOnItsSession is the reason a lane that stops its feed and
+// starts it again on the same UDP session declares ingest-demux: the new
+// encoder starts every counter at zero, so the frame each track still held from
+// the old run is dropped and counted, whatever the pause (#2279, #2286).
+const feedRestartedOnItsSession = "the restarted encoder starts every counter again on the same session, and the " +
+	"frame each track still held from the old run is dropped: by the counter jump when it is back within a second " +
+	"(#2279), by the arrival gap when it is not (#2286)"
+
 func (h *Harness) restartFeed() {
 	h.expectsTruncationDiscards(anyAmount, "the restarted feed's first IDR can land inside the position the old run left open")
+	// At most one unit per track, and a video PES with no length is held until
+	// the next one starts, so nearly always one.
+	h.expectsDiscards("ingest-demux", feedRestartedOnItsSession)
 	h.startFeed()
 	h.WaitFor(15*time.Second, "restarted ffmpeg frame progress", func() (bool, string, error) {
 		log := processText(h.feed)

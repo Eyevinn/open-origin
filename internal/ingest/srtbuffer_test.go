@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net"
+	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -109,4 +111,116 @@ func boundReceiveBuffer(t *testing.T, address string) int {
 	}
 	t.Fatalf("no UDP socket of this process is bound to port %d", port)
 	return 0
+}
+
+// TestAUDPInputGrantedLessThanItAskedSaysSoOnceAndExportsTheGrant is the
+// user's decision of 2026-11-18 on #2266: a UDP or RTP input whose socket the
+// kernel granted less than socketBuffer logs one WARN, "udp receive buffer
+// smaller than requested", with the asked and granted bytes and the sysctl to
+// raise, however often it redials, and the gauge holds the raw read-back. The
+// seam that grants less is a real socket sized to 64 KiB, below any cap; a
+// full grant is a read-back no kernel here would give to an unprivileged
+// socket, so it is handed in.
+func TestAUDPInputGrantedLessThanItAskedSaysSoOnceAndExportsTheGrant(t *testing.T) {
+	t.Parallel()
+	bind := func(granted func(*branch)) (warnings []string, gauge map[string]int) {
+		var lines bytes.Buffer
+		recorded := &recordingReporter{}
+		b := &branch{
+			log: slog.New(slog.NewTextHandler(&lines, nil)), said: map[string]bool{},
+			report: report{to: recorded}, input: InputSpec{Name: "main"},
+		}
+		for range 2 { // a redial
+			granted(b)
+		}
+		for _, line := range strings.Split(strings.TrimSpace(lines.String()), "\n") {
+			if strings.Contains(line, "level=WARN") {
+				warnings = append(warnings, line)
+			}
+		}
+		return warnings, recorded.receiveBuffer
+	}
+
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetReadBuffer(64 << 10); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	readBack := receiveBuffer(raw)
+	short, gauge := bind(func(b *branch) { b.reportReceiveBuffer(receiveBuffer(raw)) })
+	if len(short) != 1 || !strings.Contains(short[0], `msg="udp receive buffer smaller than requested"`) ||
+		!strings.Contains(short[0], "requested_bytes=4194304") ||
+		!strings.Contains(short[0], "granted_bytes="+strconv.Itoa(readBack)) ||
+		!strings.Contains(short[0], "net.core.rmem_max") {
+		t.Errorf("an input granted %d bytes, bound twice, logged %q; want one WARN with the asked and "+
+			"granted bytes and net.core.rmem_max", readBack, short)
+	}
+	if readBack == 0 || gauge["main"] != readBack {
+		t.Errorf("the gauge holds %v for a read-back of %d, want the read-back", gauge, readBack)
+	}
+
+	// Linux reports double what it took, darwin what it took: 8 MiB read back
+	// is a full grant on both, and 4 MiB is a full grant only on darwin.
+	for readBack, short := range map[int]bool{8 << 20: false, 4 << 20: runtime.GOOS == "linux"} {
+		warnings, gauge := bind(func(b *branch) { b.reportReceiveBuffer(readBack) })
+		if (len(warnings) == 1) != short || len(warnings) > 1 {
+			t.Errorf("a read-back of %d on %s logged %q; want a WARN: %v", readBack, runtime.GOOS, warnings, short)
+		}
+		if gauge["main"] != readBack {
+			t.Errorf("a read-back of %d exported %v, want the read-back", readBack, gauge)
+		}
+	}
+}
+
+// TestATakersSRTDoorBindsOnlyOnceTheRunningNodesHasClosed is #2264's SRT door:
+// serve --takeover builds its door while the running node's still holds the
+// port, binds it once that one has closed, and a door closed unbound ends its
+// Serve with nothing bound.
+func TestATakersSRTDoorBindsOnlyOnceTheRunningNodesHasClosed(t *testing.T) {
+	options := func(port int, later bool) SRTDoorOptions {
+		return SRTDoorOptions{Host: "127.0.0.1", Port: port, Clock: timing.NewScriptedClock(srtEpoch), BindLater: later}
+	}
+	running, err := NewSRTDoor(options(0, false))
+	if err != nil {
+		t.Fatalf("binding the running node's door: %v", err)
+	}
+	_, port, _ := net.SplitHostPort(running.Addr())
+	p, _ := strconv.Atoi(port)
+	if _, err := NewSRTDoor(options(p, false)); err == nil {
+		t.Fatal("a second door bound the running node's port: the test cannot tell a later bind from an early one")
+	}
+	taker, err := NewSRTDoor(options(p, true))
+	if err != nil {
+		t.Fatalf("building the taker's door beside the running node's: %v", err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- taker.Serve() }()
+	_ = running.Close()
+	if err := taker.Bind(); err != nil {
+		t.Fatalf("binding the taker's door once the running node's closed: %v", err)
+	}
+	if taker.Addr() != running.Addr() {
+		t.Errorf("the taker's door took %s, want the running node's %s", taker.Addr(), running.Addr())
+	}
+	_ = taker.Close()
+	if err := <-served; err != nil {
+		t.Errorf("Serve: %v", err)
+	}
+
+	unbound, err := NewSRTDoor(options(p, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { served <- unbound.Serve() }()
+	_ = unbound.Close()
+	if err := <-served; err != nil || unbound.Bind() != nil {
+		t.Errorf("a door closed before it bound served %v and bound again", err)
+	}
 }

@@ -554,6 +554,7 @@ func TestPlayersStayContinuousAcrossAnHEVCFillerSpan(t *testing.T) {
 	h.expectsReanchorDiscards(boundedByEvents, "each restarted encoder is re-anchored on, and the units of the new "+
 		"session that no Interval can place are discarded: 2 to 3 units of a-main in the three runs that first "+
 		"counted it (#645, #1003)")
+	h.expectsDiscards("ingest-demux", feedRestartedOnItsSession)
 	waitForLive(t, h, "v720", "a-main")
 	waitForPlayableWindow(t, h, "v720", "a-main")
 	assertVideoIsHEVCOnTheWire(t, h)

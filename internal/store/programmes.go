@@ -29,9 +29,11 @@ import (
 // an operator reads the file with jq a line at a time (user, 2026-11-04: JSON
 // lines for now).
 //
-// It is not the log and does not try to be: the Configurations, Intervals and
-// filler spans are still the process's. With a durable timeline (HA-1) the log
-// answers for itself and nothing here is read.
+// It is not the log and does not try to be. With the timeline's database under
+// segdir (HA-1, #2259) the log answers for itself: the journal is still read at
+// every open, and internal/channel replays only the Programmes the log does not
+// hold (journalledProgrammes), so a log the database brought back gets nothing
+// twice and a segdir written before the database gets its Programmes back.
 
 // programmeJournalName is the journal's file name, a sibling of the namespaces
 // and of the resumption record, and hidden for the record's reason.
@@ -49,6 +51,12 @@ var ErrJournalCorrupt = errors.New("store: a programme journal line does not dec
 // the layout, and the one other writer of that file, Programmes' rewrite, runs
 // when the channel opens, before its writer records anything.
 func (s *Spill) RecordProgramme(channel api.ChannelID, entry api.ProgrammeEntry) error {
+	write := func() error { return s.writeProgramme(channel, entry) }
+	return s.unlessHeld(heldWrite{write: write}, write)
+}
+
+// writeProgramme is RecordProgramme's write, once the tier is not held.
+func (s *Spill) writeProgramme(channel api.ChannelID, entry api.ProgrammeEntry) error {
 	line, err := journalLine(entry)
 	if err != nil {
 		return fmt.Errorf("store: encoding %s's programme %s: %w", channel, entry.ProgrammeID, err)

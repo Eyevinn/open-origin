@@ -169,10 +169,13 @@ func admitSRT(t *testing.T, door *ingest.SRTDoor, channel, key string) srt.Conn 
 func TestAnERTMPStreamKeyRotatedLiveEndsThePublishAdmittedWithTheOldKey(t *testing.T) {
 	const oldKey, newKey, steadyKey = "the-leaked-stream-key", "the-rotated-stream-key", "the-steady-stream-key"
 	t.Setenv("OPEN_ORIGIN_TEST_RTMP_STEADY_KEY", steadyKey)
-	for _, arrival := range generationArrivals {
+	for i, arrival := range generationArrivals {
 		t.Run(arrival, func(t *testing.T) {
 			t.Parallel()
-			app := fmt.Sprintf("rotrtmp%d", time.Now().UnixNano())
+			// The arrival's index keeps the two parallel subtests' apps apart: the
+			// eRTMP router is the process's, and a darwin clock read in the same
+			// microsecond would give both the one route (#2308).
+			app := fmt.Sprintf("rotrtmp%d%d", i, time.Now().UnixNano())
 			steady := app + "steady"
 			keyFile := writeStreamKeyFile(t, oldKey)
 			node := newReapplyNode(t, reapplyRig{

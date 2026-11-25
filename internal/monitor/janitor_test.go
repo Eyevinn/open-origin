@@ -38,6 +38,43 @@ func TestResidentIsAbsentBeforeTheFirstSweep(t *testing.T) {
 	}
 }
 
+// TestHeldByCommitIsExportedPerTrackAndGoesWithTheNamespace is #2322's gauge:
+// absent until the store reports it, the sum of a track's namespaces while it
+// does, back to 0 when the commit settles, and gone with the last namespace.
+func TestHeldByCommitIsExportedPerTrackAndGoesWithTheNamespace(t *testing.T) {
+	health := NewHealth(timing.NewScriptedClock(healthEpoch))
+	health.Channel("ch-a")
+	const family = "open_origin_partition_held_by_commit"
+	if exported := scrape(t, health); strings.Contains(exported, family) {
+		t.Errorf("a channel the store has not reported for exports %s:\n%s", family, exported)
+	}
+
+	retired := api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: "v720"}
+	live := api.TrackRef{Channel: "ch-a", ConfigID: 2, Track: "v720"}
+	for _, step := range []struct {
+		ref        api.TrackRef
+		partitions int
+		want       string
+	}{
+		{retired, 1, "1"},
+		{live, 2, "3"},
+		{retired, 0, "2"},
+		{live, 0, "0"},
+	} {
+		health.HeldByCommit(step.ref, step.partitions)
+		line := family + `{channel="ch-a",track="v720"} ` + step.want + "\n"
+		if exported := scrape(t, health); !strings.Contains(exported, line) {
+			t.Errorf("after config %d reported %d, want %q:\n%s", step.ref.ConfigID, step.partitions, line, exported)
+		}
+	}
+
+	health.Released(retired)
+	health.Released(live)
+	if exported := scrape(t, health); strings.Contains(exported, family) {
+		t.Errorf("a track whose last namespace was released still exports %s:\n%s", family, exported)
+	}
+}
+
 // TestEvictionsAreAbsentUntilTheFirstNonEmptyEviction: a zero-segment eviction
 // (a partition the track never wrote into) must not grow a series, the same
 // reading Dropped(edge, n) already gives for n <= 0 — an alert should not have
@@ -300,6 +337,7 @@ func TestOpenCutsEveryNamespaceOfADroppedTracksResidentGauges(t *testing.T) {
 		ref := api.TrackRef{Channel: "ch-a", ConfigID: configID, Track: "v1080"}
 		health.Resident(ref, 3)
 		health.SpillResident(ref, 100)
+		health.HeldByCommit(ref, 1)
 	}
 	health.Open("ch-a", []api.TrackID{"v720"}, nil, false)
 

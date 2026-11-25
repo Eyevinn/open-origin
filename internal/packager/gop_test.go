@@ -1,11 +1,14 @@
 package packager
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/gob"
 	"fmt"
+	"log/slog"
 	"math"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -115,6 +118,32 @@ func TestTheDamagedCaptureCarriesAllThreeDamageClasses(t *testing.T) {
 	}
 	t.Error("the damaged capture's audio stops no later than its video;" +
 		" per-track damage is what this fixture is for")
+}
+
+// TestAHoleInsideAPositionIsAWarning is #2267's second decision: a position the
+// packager cuts short at a hole drops the rest of its media, and the drops are a
+// counter and the shortfall an INFO segment.concealed row, so nothing in the log
+// at WARN said a picture was lost. The capture's two holes inside a position are
+// two WARNs, one each, naming the track and the position; the third damaged
+// position, where the stream simply stops, is no hole and no WARN.
+func TestAHoleInsideAPositionIsAWarning(t *testing.T) {
+	var logged bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	_, first := packageDamagedLogging(t, PolicyShort, logger)
+
+	var positions []string
+	for line := range strings.Lines(logged.String()) {
+		if strings.Contains(line, "a hole inside a position") {
+			if !strings.Contains(line, "track=v720") {
+				t.Errorf("the hole's WARN does not name the video track: %s", line)
+			}
+			positions = append(positions, regexp.MustCompile(`position=(\d+)`).FindStringSubmatch(line)[1])
+		}
+	}
+	if want := []string{fmt.Sprint(first), fmt.Sprint(first + 1)}; !slices.Equal(positions, want) {
+		t.Errorf("the hole WARNs name positions %v, want %v — one for each of the capture's two holes "+
+			"inside a position, and none for the stream that stops\n%s", positions, want, logged.String())
+	}
 }
 
 // TestNoPolicyPublishesAFrameFromAfterAHole is the "no corrupt segment is ever
@@ -644,6 +673,12 @@ func TestAConcealedSegmentIsAGolden(t *testing.T) {
 // wall clock the fixture's units arrive on.
 func packageDamaged(t *testing.T, policy Policy) (*recordingWriter, int64) {
 	t.Helper()
+	return packageDamagedLogging(t, policy, nil)
+}
+
+// packageDamagedLogging is packageDamaged with the packager's log handed in.
+func packageDamagedLogging(t *testing.T, policy Policy, logger *slog.Logger) (*recordingWriter, int64) {
+	t.Helper()
 
 	written := newRecordingWriter()
 	media, err := New(Options{
@@ -653,6 +688,7 @@ func packageDamaged(t *testing.T, policy Policy) (*recordingWriter, int64) {
 		Concealed: written,
 		GOPPolicy: policy,
 		Conceal:   newSlateConcealer(t),
+		Logger:    logger,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

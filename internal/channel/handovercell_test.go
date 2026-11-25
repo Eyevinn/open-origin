@@ -164,6 +164,18 @@ func TestAResumedTrackStartingPastTheHandoverGapsNothingTheStoreHolds(t *testing
 				return resumedStore(t, dir), newEvents(t)
 			}
 		}},
+		// The log survives in the timeline's database and the watermarks do not,
+		// so what the namespace holds is read off the packs (packagedThrough, #2259).
+		{"over the timeline database", func(t *testing.T) (*store.Memory, *timeline.InProcess, func() (*store.Memory, *timeline.InProcess)) {
+			dir := t.TempDir()
+			segments, spill := spillingStore(t, dir)
+			events := durableEvents(t, dir)
+			return segments, events, func() (*store.Memory, *timeline.InProcess) {
+				sealed(t, spill)
+				_ = events.Close()
+				return resumedStore(t, dir), durableEvents(t, dir)
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			units := readFixture(t)

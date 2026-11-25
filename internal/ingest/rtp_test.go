@@ -7,7 +7,6 @@ import (
 	"errors"
 	"log/slog"
 	"net"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -296,7 +295,9 @@ func senderReportAt(ntp uint64) []byte {
 // time it carries, under source rtcp-sr. Nothing else does (#1663's decision:
 // no sender report or no NTP sync, nothing): a zero stamp, a stamp ahead of the
 // arrival, a receiver report as long as a sender report, and a sender report
-// whose length does not hold the sender info.
+// whose length does not hold the sender info. The arrival is the scripted
+// clock less the report's real wait in the socket's queue (#2290), so the
+// latency is half a second less at most as long as the test has run.
 func TestAnRTCPSenderReportGivesTheRTPInputsOneWayLatency(t *testing.T) {
 	clock := timing.NewScriptedClock(time.Date(2026, 10, 9, 0, 0, 0, 0, time.UTC))
 	second := uint64(clock.Now().Unix()+ntpEpochOffset) << 32
@@ -340,6 +341,7 @@ func TestAnRTCPSenderReportGivesTheRTPInputsOneWayLatency(t *testing.T) {
 		t.Fatalf("dialing the input: %v", err)
 	}
 	defer func() { _ = sender.Close() }()
+	sent := time.Now()
 	for _, datagram := range [][]byte{
 		senderReportAt(0),
 		senderReportAt(second + half),
@@ -357,12 +359,16 @@ func TestAnRTCPSenderReportGivesTheRTPInputsOneWayLatency(t *testing.T) {
 	if _, _, err := reader.ReadDatagram(ctx); err != nil {
 		t.Fatalf("reading: %v", err)
 	}
+	residency := time.Since(sent)
 
 	recorder.mu.Lock()
 	defer recorder.mu.Unlock()
-	want := map[string]map[string][]time.Duration{"main": {OneWayRTCPSR: {500 * time.Millisecond}}}
-	if !reflect.DeepEqual(recorder.oneWay, want) {
-		t.Errorf("one-way latencies reported = %v, want only the stamped report's %v", recorder.oneWay, want)
+	const want = 500 * time.Millisecond
+	got := recorder.oneWay["main"][OneWayRTCPSR]
+	if len(recorder.oneWay) != 1 || len(recorder.oneWay["main"]) != 1 || len(got) != 1 ||
+		got[0] > want || got[0] < want-residency {
+		t.Errorf("one-way latencies reported = %v, want only the stamped report's %v less at most %v",
+			recorder.oneWay, want, residency)
 	}
 }
 

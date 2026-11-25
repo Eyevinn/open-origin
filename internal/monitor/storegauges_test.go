@@ -89,8 +89,10 @@ func TestTheResidentGaugesSumATracksNamespacesThroughAReconfiguration(t *testing
 			health.Open("ch-a", []api.TrackID{"v0"}, nil, false)
 			reporter := &namespaces{Health: health, ring: map[api.TrackRef]int64{}, disk: map[api.TrackRef]int64{}}
 			options := store.Options{Retention: retention, Reporter: reporter}
+			var spill *store.Spill
 			if spilled {
-				spill, err := store.NewSpill(store.SpillOptions{Dir: t.TempDir(), Retention: retention, Reporter: reporter})
+				var err error
+				spill, err = store.NewSpill(store.SpillOptions{Dir: t.TempDir(), Retention: retention, Reporter: reporter})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -120,6 +122,10 @@ func TestTheResidentGaugesSumATracksNamespacesThroughAReconfiguration(t *testing
 					if !check {
 						continue
 					}
+					if spill != nil {
+						// A roll's commit lands off the sink goroutine (#2267).
+						spill.Settle()
+					}
 					exported := scrape(t, health)
 					ring, _ := gaugeOf(t, exported, "open_origin_partition_resident_segments")
 					disk, _ := gaugeOf(t, exported, "open_origin_spill_resident_bytes")
@@ -144,7 +150,8 @@ func TestTheResidentGaugesSumATracksNamespacesThroughAReconfiguration(t *testing
 				t.Fatalf("the store released no namespace, so this proves nothing: %v", reporter.ring)
 			}
 			exported := scrape(t, health)
-			for _, family := range []string{"open_origin_partition_resident_segments", "open_origin_spill_resident_bytes"} {
+			for _, family := range []string{"open_origin_partition_resident_segments", "open_origin_spill_resident_bytes",
+				"open_origin_partition_held_by_commit"} {
 				if value, present := gaugeOf(t, exported, family); present {
 					t.Errorf("%s outlived the release of the track's last namespace at %d", family, value)
 				}

@@ -555,9 +555,10 @@ func (s *Sink) fillStep(track api.TrackID, at int64) error {
 // two ticks is never judged down, no fill is open for fillToMeet to run, and the
 // whole positions it skipped were the packager's gap. It is judged as a tick at
 // the later of the detector's edge and the unit's stamp would judge it, before
-// saw moves the track's last real unit: presence gates it, and a track inside
-// the debounce of its last transition is refused, as Decide refuses it, so a
-// silence the tick saw and the debounce held off keeps the gap (lapsed).
+// saw moves the track's last real unit: presence gates it, and the debounce
+// does not. A silence inside the debounce of the track's last transition is
+// filled whether or not a tick saw it down there and Decide held it off
+// (#2270, #2300, lapsed).
 func (s *Sink) fillSilence(track api.TrackID, at int64, stamp time.Time) error {
 	if _, filling := s.slate.fills[track]; filling || s.options.Slate == nil || s.detector == nil {
 		return nil
@@ -779,6 +780,17 @@ func (s *Sink) deliverFilled(units []api.MediaUnit, grid timing.Grid,
 // marker — and every position above it is filled, whatever the loss timeout,
 // which is fillBacklog's subject.
 //
+// The grace counted from the edge is the backstop's frontier as the clock says
+// it could stand, and the position after the track's last one can be above
+// where it does stand. It is when the loss timeout comes due on the tick that
+// position's deadline falls on: the fill runs first on that tick (sink.go), so
+// nothing has ruled on the position yet. A feed anchored late lands there: its
+// arrivals lag the grid by up to ADR-0002's snap residual, the loss timeout
+// runs from the last arrival and the deadline from the grid, and the edge has
+// moved past the position by the time the fill comes due. Nobody else writes
+// that position, so the fill takes it while the backstop has not ruled
+// (unruled), and leaves it to the backstop once it has (#2303).
+//
 // Except at a handover the ingest never reached, which is the one place the
 // argument above inverts. A Configuration that has produced nothing has had
 // nothing judged — the backstop has no position established to be overdue about
@@ -793,7 +805,7 @@ func (s *Sink) fillFrom(track api.TrackID, edge int64) int64 {
 	if produced && at+1 < from {
 		from = at + 1
 	}
-	if oldest := edge - s.fillBacklog(); from < oldest {
+	if oldest := edge - s.fillBacklog(); from < oldest && !s.unruled(track, from) {
 		from = oldest
 	}
 	if handover := s.current.handover; from > handover && (!produced || at < handover) {
@@ -819,6 +831,17 @@ func (s *Sink) fillFrom(track api.TrackID, edge int64) int64 {
 		from = at + 1
 	}
 	return from
+}
+
+// unruled is whether the deadline backstop has yet to rule on a track's
+// position: whether it is at or above the packager's frontier for that track,
+// with no missing span open on it. Such a position carries no missing row, and
+// no open span's renderers extend over it, so no document can have marked it a
+// gap (#21); the fill writing it is the ordinary closure of the position before
+// it (#2303).
+func (s *Sink) unruled(track api.TrackID, at int64) bool {
+	next, ruling := s.current.packager.Unruled(track)
+	return ruling && at >= next
 }
 
 // spanHolds is whether a position is inside the open span or, with none open,

@@ -192,13 +192,13 @@ PKG ?= ./...
 RUN ?=
 GO_TEST_RUN = $(if $(RUN),-run '$(RUN)',)
 
-.PHONY: check build test golden race cover vet-tags conventions doc-refs prbody-check conformance-verdict-check tsfeed-check fieldtrial-check alerts-test handover-facts lint vulncheck api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose console-check viewer-check player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
+.PHONY: check build test golden race cover vet-tags conventions doc-refs prbody-check conformance-verdict-check tsfeed-check slowdisk-check fieldtrial-check alerts-test handover-facts lint vulncheck api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check takeover-model fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose console-check viewer-check player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
 
 ## check: build, test, lint, the tagged-file type check, the two pkg/api gates,
 ## the convention greps, the doc-reference check, the PR-body and
 ## conformance-verdict tests, the console's and viewer's JS tests and the
 ## alert-rule tests — the one command CI runs
-check: build test lint vet-tags api-deps api-freeze silence-check conventions doc-refs prbody-check conformance-verdict-check tsfeed-check fieldtrial-check console-check viewer-check alerts-test
+check: build test lint vet-tags api-deps api-freeze silence-check conventions doc-refs prbody-check conformance-verdict-check tsfeed-check slowdisk-check fieldtrial-check console-check viewer-check alerts-test
 
 ## build: the single static pure-Go binary. Version identity comes from
 ## runtime/debug.ReadBuildInfo inside the binary, so nothing is stamped here.
@@ -561,6 +561,11 @@ conformance-verdict-check:
 ## tsfeed-check: duration scaling and RTP framing/loss/reorder state, stdlib only.
 tsfeed-check:
 	python3 -m unittest discover -s hack/tsfeed -p 'test_*.py'
+
+## slowdisk-check: the #2267 slow-disk rig's own logic (refusals, the scope, the device's teardown
+## with fake tools, the parsing and the analysis), stdlib only. The rig itself runs on Linux.
+slowdisk-check:
+	python3 -m unittest discover -s hack/slowdisk -p 'test_*.py'
 
 ## fieldtrial-check: the #475 field-trial rig (relay loop, sampler, portal server and freeze), stdlib only.
 ## Its tests wait on real subprocesses and timers, so each TestCase class runs in
@@ -1131,6 +1136,12 @@ fixtures:
 ## NEEDS FFMPEG.
 fixtures-check: dolby-silence-check
 	cd internal/channel && go run gen.go -check
+
+## takeover-model: the takeover's TLA+ model (hack/models/takeover, #2264) checks clean at the
+## recorded bounds, and each rule taken out is a fault TLC finds. NEEDS JAVA and tla2tools.jar
+## v1.7.4 in TLA2TOOLS_JAR (download URL in check.sh's header), which is why it is not in `check`.
+takeover-model:
+	bash hack/models/takeover/check.sh
 
 ## timecode-check: an independent probe reads the Time Code SEI off a generated
 ## HEVC span, at the four rates GEN-6 names. NEEDS FFPROBE — which is why it is

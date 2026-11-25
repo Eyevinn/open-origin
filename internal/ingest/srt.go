@@ -1045,6 +1045,13 @@ type SRTDoorOptions struct {
 	// unregistered route as a stopped one, which is what a test that only cares
 	// about the routing wants.
 	Declares func(channel, input string) RouteDeclaration
+
+	// BindLater builds the door without binding its socket, which Bind does:
+	// serve --takeover's door, whose port the running node's door holds until
+	// it stops reading (#2264). gosrt owns its socket, so the door cannot be
+	// passed as the datagram sockets are. Until Bind, Addr is the configured
+	// address and Serve waits.
+	BindLater bool
 }
 
 // RouteDeclaration is what the node's document says about a route, and it is the
@@ -1079,7 +1086,13 @@ const (
 // each of those is a refusal with its own reason rather than an accepted
 // connection nothing reads.
 type SRTDoor struct {
+	// listen binds the socket, and is nil once it has or the door has closed;
+	// ready is closed then. bindMu guards both and listener.
+	bindMu   sync.Mutex
+	listen   func() (srt.Listener, error)
+	ready    chan struct{}
 	listener srt.Listener
+	address  string
 	options  SRTDoorOptions
 	limiter  *Limiter
 	log      *slog.Logger
@@ -1187,34 +1200,65 @@ func NewSRTDoor(options SRTDoorOptions) (*SRTDoor, error) {
 	}
 
 	address := net.JoinHostPort(options.Host, strconv.Itoa(options.Port))
-	listener, err := srt.Listen("srt", address, config)
-	if err != nil {
-		return nil, fmt.Errorf("ingest: binding the srt door on %s: %w", address, err)
-	}
-
 	log := options.Logger
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	log = log.With("door", TransportSRT, "address", listener.Addr().String())
-	// INFO and not WARN although the OS usually grants less than asked: darwin
-	// does on every bind, and the grant is a reading, not a fault.
-	log.Info("the srt door bound its socket", "receive_buffer_asked_bytes", srtReceiveBuffer,
-		"receive_buffer_granted_bytes", granted)
-	return &SRTDoor{
-		listener: listener,
-		options:  options,
-		limiter:  limiter,
-		parse:    parseStreamID,
-		log:      log,
-		routes:   map[SRTRoute]*srtRegistration{},
-		said:     newRefusalLog(options.Clock),
-	}, nil
+	listen := func() (srt.Listener, error) {
+		listener, err := srt.Listen("srt", address, config)
+		if err != nil {
+			return nil, fmt.Errorf("ingest: binding the srt door on %s: %w", address, err)
+		}
+		// INFO and not WARN although the OS usually grants less than asked:
+		// darwin does on every bind, and the grant is a reading, not a fault.
+		log.Info("the srt door bound its socket", "door", TransportSRT, "address", listener.Addr().String(),
+			"receive_buffer_asked_bytes", srtReceiveBuffer, "receive_buffer_granted_bytes", granted)
+		return listener, nil
+	}
+	door := &SRTDoor{
+		listen:  listen,
+		ready:   make(chan struct{}),
+		address: address,
+		options: options,
+		limiter: limiter,
+		parse:   parseStreamID,
+		routes:  map[SRTRoute]*srtRegistration{},
+		said:    newRefusalLog(options.Clock),
+	}
+	if !options.BindLater {
+		if err := door.Bind(); err != nil {
+			return nil, err
+		}
+	}
+	door.log = log.With("door", TransportSRT, "address", door.Addr())
+	return door, nil
+}
+
+// Bind binds the door's socket, once: NewSRTDoor does unless BindLater. A door
+// closed first binds nothing.
+func (d *SRTDoor) Bind() error {
+	d.bindMu.Lock()
+	defer d.bindMu.Unlock()
+	if d.listen == nil {
+		return nil
+	}
+	listener, err := d.listen()
+	d.listen, d.listener = nil, listener
+	close(d.ready)
+	return err
 }
 
 // Addr reports the address the door actually took, which is not always the
-// configured one: port 0 asks the kernel to choose.
-func (d *SRTDoor) Addr() string { return d.listener.Addr().String() }
+// configured one: port 0 asks the kernel to choose. Before Bind it is the
+// configured one.
+func (d *SRTDoor) Addr() string {
+	d.bindMu.Lock()
+	defer d.bindMu.Unlock()
+	if d.listener == nil {
+		return d.address
+	}
+	return d.listener.Addr().String()
+}
 
 // Latency is the TSBPD delay this door negotiates every arriving connection
 // with, zero for a door left on the protocol's own default.
@@ -1233,7 +1277,15 @@ func (d *SRTDoor) Drain() { d.draining.Store(true) }
 
 // Close stops the door. It is what ends Serve.
 func (d *SRTDoor) Close() error {
-	d.listener.Close()
+	d.bindMu.Lock()
+	defer d.bindMu.Unlock()
+	if d.listen != nil {
+		d.listen = nil
+		close(d.ready)
+	}
+	if d.listener != nil {
+		d.listener.Close()
+	}
 	return nil
 }
 
@@ -1249,8 +1301,15 @@ func (d *SRTDoor) Close() error {
 // and the door goes on accepting — asserted by a test that panics in the parser
 // and then connects again.
 func (d *SRTDoor) Serve() error {
+	<-d.ready
+	d.bindMu.Lock()
+	listener := d.listener
+	d.bindMu.Unlock()
+	if listener == nil { // closed before it bound, or its bind failed
+		return nil
+	}
 	for {
-		request, err := d.listener.Accept2()
+		request, err := listener.Accept2()
 		if err != nil {
 			if errors.Is(err, srt.ErrListenerClosed) {
 				// A deliberate stop, read the way internal/output's AcceptLoop

@@ -183,6 +183,7 @@ func TestARemovedChannelIsReleasedOneWindowAfterItStops(t *testing.T) {
 			if spill == nil {
 				return
 			}
+			spill.Settle()
 			var packsA []string
 			var onDisk int64
 			if err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {

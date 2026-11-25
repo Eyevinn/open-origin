@@ -124,10 +124,43 @@ func (h *Harness) declarations() sweepDeclarations {
 
 // declareDiscards is every discard declaration's one path: per is the event
 // whose size bounds the edge, unless bound is anyAmount.
+//
+// A lane that permits the packager's drops permits its hole WARN with them: the
+// packager logs one beside the drops of each position it cuts short at a hole
+// (#2267), and which drops are a hole's rather than a re-anchor's or a lost
+// head's depends on where the event lands against the grid. A lane that permits
+// ingest-demux's drops permits its continuity WARN on the same reasoning: the
+// branch logs one beside each datagram whose continuity break dropped a frame
+// (#2279), and whether a cut tears a frame on the counter depends on where it
+// lands in the stream. The same holds for its arrival-gap WARN (#2286), logged
+// beside the frames a silence of over a second tore: whether a lane's loss is
+// seen as a silence or as a counter break depends on how long the cut lasts.
 func (h *Harness) declareDiscards(edge string, per discardEvent, bound discardBound, reason string) {
 	h.t.Helper()
 	h.declarations().declareDiscards(edge, per, bound, reason)
+	switch edge {
+	case packagerEdge:
+		h.expectsWarning(holeWarning, "the lane permits the packager's drops: "+reason)
+	case ingestDemuxEdge:
+		h.expectsWarning(continuityWarning, "the lane permits ingest-demux's drops: "+reason)
+		h.expectsWarning(tearWarning, "the lane permits ingest-demux's drops: "+reason)
+	}
 }
+
+// packagerEdge is the packager's discard edge (packager.StageEdge), and
+// holeWarning the line it logs once for each position it cuts short at a hole.
+const (
+	packagerEdge = "packager"
+	holeWarning  = "packager: a hole inside a position"
+
+	// ingestDemuxEdge is the demux's own loss edge (monitor.EdgeIngestDemux),
+	// continuityWarning the line a branch logs beside each datagram whose
+	// continuity break dropped a frame, and tearWarning the one it logs beside
+	// each arrival gap that dropped one (#2286).
+	ingestDemuxEdge   = "ingest-demux"
+	continuityWarning = "a continuity-counter break on this input dropped the frame in progress"
+	tearWarning       = "an arrival gap on this input dropped the frame in progress"
+)
 
 // expectsReanchorDiscards declares that this scenario re-anchors and that the
 // re-anchor may discard media (#645): at most a position of each track's media

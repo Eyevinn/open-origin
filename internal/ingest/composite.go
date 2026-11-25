@@ -225,6 +225,11 @@ type CompositeOptions struct {
 	// record into it, and the redundancy arbiter judges its legs' silence on it.
 	// Nil, every other channel's, is the wall clock.
 	Frontier *Frontier
+
+	// Arrivals is the clock a push channel judges its positions on while
+	// input waits in a socket's queue (#2265): its datagram sockets report
+	// into it. Nil reads the wall clock.
+	Arrivals *Arrivals
 }
 
 // gridTicks is the channel's d in the timescale an input delivers in, or zero
@@ -398,7 +403,8 @@ func Composite(o CompositeOptions) func(context.Context) (<-chan api.MediaUnit, 
 //
 // Its Frontier is the input's view of the channel's on the same terms: a
 // standby's origin, which may stand at another lag, never sets the clock the
-// carried media is judged on (#1342).
+// carried media is judged on (#1342). So is its Arrivals: a standby's queue
+// never holds the channel's clock back (#2265).
 func (o CompositeOptions) withPDTOf(input InputSpec, arbitrating *atomic.Pointer[arbiter]) CompositeOptions {
 	carrying := func() bool {
 		if decide := arbitrating.Load(); decide != nil {
@@ -411,6 +417,9 @@ func (o CompositeOptions) withPDTOf(input InputSpec, arbitrating *atomic.Pointer
 	}
 	if channel := o.Frontier; channel != nil {
 		o.Frontier = &Frontier{to: channel, carrying: carrying}
+	}
+	if channel := o.Arrivals; channel != nil {
+		o.Arrivals = &Arrivals{to: channel, carrying: carrying}
 	}
 	return o
 }
@@ -546,6 +555,14 @@ type branch struct {
 	// already reached the door counter, so a session polled once per datagram
 	// counts each stream once.
 	reportedUnsupported int
+
+	// reportedContinuityDrops is how many of the session's continuity-break
+	// drops have already reached the edge counter (#2279).
+	reportedContinuityDrops int
+
+	// reportedTearDrops is how many of the session's arrival-gap drops have
+	// already reached the edge counter (#2286).
+	reportedTearDrops int
 
 	// reportedService is the instant of the last SDT forwarded, so a table
 	// repeating every two seconds is forwarded once per section rather than once
@@ -781,8 +798,11 @@ func (b *branch) run(ctx context.Context) {
 		// window whose sequence numbers are a different sender's, the jitter
 		// estimator's transit, and the arrival meter's half-open window. What is
 		// reset here is what the branch itself keeps — the per-track format
-		// change counts, which are counts on a demuxer that no longer exists.
+		// change counts and the continuity and arrival-gap drops already
+		// counted, which are counts on a demuxer that no longer exists.
 		b.reportedFormatChanges = map[api.TrackID]int{}
+		b.reportedContinuityDrops = 0
+		b.reportedTearDrops = 0
 	}
 }
 
@@ -1011,7 +1031,33 @@ func (b *branch) demuxDatagram(
 	b.reportFormatChanges(session)
 	b.reportServiceInformation(session)
 	b.reportUnsupportedCodecs(session)
+	b.reportDrops(session.ContinuityDrops(), &b.reportedContinuityDrops,
+		"a continuity-counter break on this input dropped the frame in progress")
+	b.reportDrops(session.TearDrops(), &b.reportedTearDrops,
+		"an arrival gap on this input dropped the frame in progress")
 	b.reportMuxDelays(session)
+}
+
+// reportDrops counts, on this branch's edge, the frames the demux dropped
+// since the last call, and says so in one WARN per datagram that dropped any.
+// It reports two causes: a continuity break (#2279), where a lost
+// transport packet is loss on this edge whether or not a sequence number above
+// it saw the gap, and an arrival gap (#2286), where this input went silent for
+// longer than a healthy one can. The demux drops the frame it tore rather than
+// package it corrupt, so that frame is the unit.
+//
+// A WARN per datagram rather than once per branch, because a log line is owed
+// beside each loss: a branch's first line says nothing about its tenth.
+// Every packet of a datagram shares its arrival, so a tear is at most one per
+// datagram and a WARN per datagram is a WARN per tear.
+func (b *branch) reportDrops(dropped int, reported *int, msg string) {
+	if dropped <= *reported {
+		return
+	}
+	frames := dropped - *reported
+	*reported = dropped
+	b.report.Dropped(b.options.Edge, frames)
+	b.log.Warn(msg, "frames", frames, "total", dropped)
 }
 
 // reportMuxDelays forwards each mux delay the session sampled at a video PES

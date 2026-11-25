@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strconv"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"golang.org/x/net/ipv4"
@@ -151,8 +154,19 @@ func listen(ctx context.Context, address Address) (*net.UDPConn, error) {
 	if ip == nil {
 		return nil, fmt.Errorf("ingest: %q is not an IP address; an input names an address, not a host", address.Host)
 	}
+	// A socket the node this one took over passed is taken, never bound
+	// again (ADR-0017), and its group memberships and options came with it.
+	if conn, err := inheritedUDP(address); conn != nil || err != nil {
+		if conn != nil {
+			held(address, conn)
+		}
+		return conn, err
+	}
 
-	config := net.ListenConfig{Control: setReusePort}
+	config := net.ListenConfig{Control: func(network, address string, conn syscall.RawConn) error {
+		stampArrivals(conn)
+		return setReusePort(network, address, conn)
+	}}
 	bind := net.JoinHostPort("", strconv.Itoa(address.Port))
 	if !ip.IsMulticast() {
 		// A unicast input binds the address it was given, so a host with several
@@ -186,6 +200,7 @@ func listen(ctx context.Context, address Address) (*net.UDPConn, error) {
 			return nil, err
 		}
 	}
+	held(address, conn)
 	return conn, nil
 }
 
@@ -275,6 +290,29 @@ type datagramSocket struct {
 	conn   *net.UDPConn
 	buffer []byte
 
+	// oob takes a read's kernel arrival stamp, raw asks the queue whether a
+	// datagram waits, and since is the instant no datagram still queued can
+	// have arrived before, in Unix nanoseconds: the later of the newest stamp
+	// read and the last instant the queue was seen empty (waiting, #2265), and
+	// only ever moved forward (advance). withdraw takes this socket's report
+	// out of the channel's Arrivals.
+	oob      []byte
+	raw      syscall.RawConn
+	since    atomic.Int64
+	withdraw func()
+
+	// wall is the wall clock a kernel stamp is measured against (time.Now; a
+	// test steps it), last is the latest arrival receive handed out, and
+	// stamp is the newest read's kernel stamp, which a takeover forwards.
+	wall  func() time.Time
+	last  time.Time
+	stamp time.Time
+
+	// key is the socket's hand-off key, and queue the datagrams the node this
+	// one takes over reads from it and forwards, read ahead of it (#2264).
+	key   string
+	queue atomic.Pointer[pending]
+
 	clock  timing.Clock
 	report report
 	input  string
@@ -312,17 +350,133 @@ func dialSocket(ctx context.Context, b *branch) (*datagramSocket, error) {
 	if err != nil {
 		return nil, err
 	}
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("ingest: binding %s: %w", b.input.Address, err)
+	}
+	b.warnUnstamped(raw)
+	b.reportReceiveBuffer(receiveBuffer(raw))
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	return &datagramSocket{
+	socket := &datagramSocket{
 		allow:   sourceAllowlist(b.input.Address),
 		conn:    conn,
 		buffer:  make([]byte, readBufferSize),
+		oob:     make([]byte, stampSpace),
+		raw:     raw,
 		clock:   b.options.Clock,
 		report:  b.report,
 		input:   b.input.Name,
 		edge:    b.options.Edge,
 		release: stop,
-	}, nil
+		wall:    time.Now,
+		key:     b.input.Address.String(),
+	}
+	if q := queuedFor(socket.key); q != nil {
+		socket.queue.Store(q)
+	}
+	socket.advance(time.Now())
+	socket.withdraw = b.options.Arrivals.Await(socket.waiting)
+	return socket, nil
+}
+
+// warnUnstamped says, once per input and never per redial, that the kernel
+// refused to stamp this socket's datagrams: each read is then stamped with its
+// own instant, so a pause in reading again gives up the positions whose media
+// is queued (the user, 2026-11-21, on #2265; no metric).
+func (b *branch) warnUnstamped(raw syscall.RawConn) {
+	if !stamping(raw) {
+		b.once("arrival-stamps", "the kernel refused arrival stamps (SO_TIMESTAMP) on this input; its "+
+			"position deadline falls back to the read instant")
+	}
+}
+
+// reportReceiveBuffer exports the receive buffer the kernel read back for this
+// input's socket, bound or inherited, and says once per input and never per
+// redial that it holds less than socketBuffer (the user, 2026-11-18, on
+// #2266). The gauge and the line carry the raw read-back, as the SRT door's
+// line does; only the comparison halves it, on Linux alone, which reports
+// double what it took (socket(7)) where darwin reports what it took. Zero is a
+// read-back this build does not make.
+func (b *branch) reportReceiveBuffer(granted int) {
+	if granted == 0 {
+		return
+	}
+	b.report.UDPReceiveBuffer(b.input.Name, granted)
+	if took(granted) < socketBuffer {
+		b.once("receive-buffer", "udp receive buffer smaller than requested",
+			"requested_bytes", socketBuffer, "granted_bytes", granted, "sysctl", "net.core.rmem_max")
+	}
+}
+
+// took is the buffer the kernel took, from what it read back as granted: half
+// of it on Linux, which reports double what it took (socket(7)), and all of it
+// on darwin, which reports what it took.
+func took(granted int) int {
+	if runtime.GOOS == "linux" {
+		return granted / 2
+	}
+	return granted
+}
+
+// waiting is this socket's report to the channel's Arrivals (#2265): whether a
+// datagram waits in its queue, and how long the oldest one can have waited.
+// The read takes one datagram at a time, so a queued datagram's own stamp is
+// unknown until it is read; every one still queued arrived after the newest
+// stamp read and after the queue was last seen empty, so the age is counted
+// from the later of the two and is never less than the oldest datagram's: the
+// clock runs at the rule or behind it, never ahead. It is on the kernel's
+// clock, as the stamps are, and the channel subtracts it from its own.
+func (s *datagramSocket) waiting() (time.Duration, bool) {
+	now := time.Now()
+	if q := s.queue.Load(); q != nil {
+		oldest, ok, handed := q.front()
+		if ok {
+			return now.Sub(oldest.Stamp), true
+		}
+		if !handed {
+			return 0, false
+		}
+	}
+	if !queued(s.raw) {
+		s.advance(now)
+		return 0, false
+	}
+	return now.Sub(time.Unix(0, s.since.Load())), true
+}
+
+// advance moves since to at if at is later. The reader and the channel's tick
+// both move it, and a plain store let the reader's older stamp overwrite the
+// tick's newer empty-queue instant, holding the clock back further than either
+// says.
+func (s *datagramSocket) advance(at time.Time) {
+	for next := at.UnixNano(); ; {
+		held := s.since.Load()
+		if held >= next || s.since.CompareAndSwap(held, next) {
+			return
+		}
+	}
+}
+
+// next takes one datagram off the queue and records its kernel stamp, or the
+// instant it was read where the kernel stamps nothing (waiting). It returns how
+// long the datagram sat in the queue before this read: zero where the kernel
+// stamps nothing, and never less than zero, since a datagram cannot arrive
+// after it is read.
+func (s *datagramSocket) next() (int, netip.AddrPort, time.Duration, error) {
+	read, oob, _, from, err := s.conn.ReadMsgUDPAddrPort(s.buffer, s.oob)
+	var residency time.Duration
+	if err == nil {
+		now := s.wall()
+		stamp, ok := receiveStamp(s.oob[:oob])
+		if !ok {
+			stamp = now
+		}
+		s.advance(stamp)
+		s.stamp = stamp
+		residency = max(now.Sub(stamp), 0)
+	}
+	return read, from, residency, err
 }
 
 // read takes one datagram off the wire, meters it, and reports the instant it
@@ -349,24 +503,98 @@ func (s *datagramSocket) meter(size int, arrival time.Time) {
 //
 // The arrival comes off the injected clock, which is the whole of NFR-5 on this
 // path: it becomes api.MediaUnit.ArrivalTS, and a scripted-clock test and a live
-// node have to agree about the same line.
+// node have to agree about the same line. It is the clock's reading less the
+// datagram's residency in the queue (next), the kernel stamp carried onto the
+// injected clock (the user, 2026-11-23, on #2290): identity with the kernel
+// stamp on a live node, so a reader that stalls with datagrams queued is not
+// read as an input gone silent, and a demux arrival-gap tear is not taken on
+// a frame the queue still holds.
+//
+// The residency is a wall-clock difference, the kernel's stamp having no
+// monotonic reading, so a wall clock stepped forward while a datagram waits
+// would put its arrival that far early. The queue is first in, first out: no
+// datagram arrived before the one read ahead of it, so no arrival is handed out
+// before the last one. That bounds a step's error by the datagram's true gap to
+// the one before it instead of by the step, and keeps ArrivalTS from stepping
+// back where two datagrams share a kernel microsecond (#2290 review).
 //
 // A datagram from a source the allowlist does not name is counted on ts-ingest
 // and the read takes the next one: the filter sits here, ahead of the meter and
 // of any classification, so what is metered is what the input was fed.
+//
+// A taker reads what the node it takes over forwards, with the arrival its
+// kernel stamp gives it, and the socket only once that node has stopped
+// reading it; a refused taker never reads it. Each datagram read is forwarded
+// in turn while a takeover of this node runs, and once this node has stopped
+// reading for its taker it reads nothing more (#2264); while a taker that
+// stopped reading after the seal pauses it, it waits (#2314).
 func (s *datagramSocket) receive(ctx context.Context) ([]byte, time.Time, error) {
-	read, from, err := s.conn.ReadFromUDPAddrPort(s.buffer)
-	for err == nil && len(s.allow) > 0 && !slices.Contains(s.allow, from.Addr().Unmap()) {
-		s.report.Dropped(TSIngestEdge, 1)
-		read, from, err = s.conn.ReadFromUDPAddrPort(s.buffer)
-	}
-	if err != nil {
-		if ctx.Err() != nil {
+	if q := s.queue.Load(); q != nil {
+		d, state := q.next(ctx)
+		switch state {
+		case queueGot:
+			s.advance(d.Stamp)
+			return s.deliver(copy(s.buffer, d.Payload), d.Stamp, max(s.wall().Sub(d.Stamp), 0))
+		case queueStopped:
+			<-ctx.Done()
 			return nil, time.Time{}, nil
 		}
-		return nil, time.Time{}, fmt.Errorf("ingest: reading %s: %w", s.input, err)
+		s.queue.Store(nil)
 	}
-	return s.buffer[:read], s.clock.Now(), nil
+	for {
+		datagram, arrival, wait, err := s.readSocket(ctx)
+		if wait == nil {
+			return datagram, arrival, err
+		}
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return nil, time.Time{}, nil
+		}
+	}
+}
+
+// readSocket is receive's read of the socket itself, held against a takeover's
+// End so what it reads is forwarded first; wait is what a read a takeover
+// halted (halted) waits on before it reads again.
+func (s *datagramSocket) readSocket(ctx context.Context) ([]byte, time.Time, <-chan struct{}, error) {
+	reading.RLock()
+	defer reading.RUnlock()
+	if wait := halted(); wait != nil {
+		return nil, time.Time{}, wait, nil
+	}
+	read, from, residency, err := s.next()
+	for err == nil && len(s.allow) > 0 && !slices.Contains(s.allow, from.Addr().Unmap()) {
+		s.report.Dropped(TSIngestEdge, 1)
+		read, from, residency, err = s.next()
+	}
+	if err != nil {
+		if wait := halted(); wait != nil {
+			return nil, time.Time{}, wait, nil
+		}
+		if ctx.Err() != nil {
+			return nil, time.Time{}, nil, nil
+		}
+		return nil, time.Time{}, nil, fmt.Errorf("ingest: reading %s: %w", s.input, err)
+	}
+	datagram, arrival, err := s.deliver(read, s.stamp, residency)
+	return datagram, arrival, nil, err
+}
+
+// deliver hands out the read datagram's first read bytes, forwarded first if
+// a takeover runs, with its arrival.
+func (s *datagramSocket) deliver(read int, stamp time.Time, residency time.Duration) ([]byte, time.Time, error) {
+	forward(s.key, stamp, s.buffer[:read])
+	s.last = latest(s.last, s.clock.Now().Add(-residency))
+	return s.buffer[:read], s.last, nil
+}
+
+// latest is the later of a and b.
+func latest(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }
 
 // sourceAllowlist is address's allowSources as the read compares them:
@@ -394,6 +622,10 @@ func sourceAllowlist(address Address) []netip.Addr {
 }
 
 func (s *datagramSocket) Close() error {
+	if s.withdraw != nil {
+		s.withdraw()
+		s.withdraw = nil
+	}
 	if s.release != nil {
 		s.release()
 		s.release = nil

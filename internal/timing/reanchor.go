@@ -550,7 +550,7 @@ func (s *stage) rerate(ctx context.Context, track api.TrackID, cause ReanchorCau
 func (s *stage) arrivedLate(unit api.MediaUnit) bool {
 	trackGrid := s.tracks[unit.TrackID]
 	drift, judgeable := s.drift(unit, trackGrid)
-	settled, known := s.intervalDrift[unit.TrackID]
+	settled, known := s.judgedFrom(unit.TrackID)
 	return judgeable && known && settled-drift > TicksIn(s.options.driftTolerance(), trackGrid.Timescale)
 }
 
@@ -690,6 +690,7 @@ func (s *stage) breakAnchor(
 	replaced := s.anchor
 	s.followFrom(track, run[0], anchor)
 	s.grid, s.tracks, s.anchor = grid, tracks, anchor
+	s.recordDrift(grid, anchor, run[idr])
 	s.continuation = continued
 	s.breaks++
 	s.referenceStep = 0

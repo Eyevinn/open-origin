@@ -20,12 +20,12 @@ import (
 // reports against what the store actually evicted.
 
 // packQuota is two committed packs and not a byte more. A segment here is 4
-// bytes and a partition is 5 of them, so a committed pack is 20 bytes of media,
-// the free box's 8-byte header, a 120-byte index, a 24-byte footer and a
-// 24-byte mfra with no entries, since these segments are not MP4: 196. Two of
-// those are 392, and 394 leaves no room for the first segment of the third
-// partition.
-const packQuota = 394
+// bytes behind a 28-byte marker and a partition is 5 of them, so a committed
+// pack is 160 bytes of media, the free box's 8-byte header, a 120-byte index, a
+// 24-byte footer and a 24-byte mfra with no entries, since these segments are
+// not MP4: 336. Two of those are 672, and 674 leaves no room for the first
+// segment of the third partition.
+const packQuota = 674
 
 // retainedFrom is RetainedFrom for the one track these tests write, with the
 // "no entry" case spelled out rather than folded into a zero — the distinction
@@ -119,8 +119,12 @@ func TestTheFloorIsTheNodesDepthAndNotTheRings(t *testing.T) {
 	// partitions written puts four of them behind the unlink cursor. So the
 	// node's depth is partitions 4..9 and the ring's is 8..9.
 	const written = 10 * testPartition
-	memStore, _, _ := spilling(t, 50*time.Second, 0, nil)
+	memStore, spill, _ := spilling(t, 50*time.Second, 0, nil)
 	writeSegments(t, openSession(t, memStore, 0), written)
+	// An evicted pack still committing is served by a read that lands between
+	// its footer and its settle, so the position below the floor misses only
+	// once the commits have landed (#2284).
+	spill.Settle()
 
 	floor, claimed := retainedFrom(t, memStore)
 	if !claimed {
@@ -151,13 +155,14 @@ func TestARefusedPackRaisesTheFloorAboveThePacksBelowIt(t *testing.T) {
 	reporter := newRecordingReporter()
 	memStore, spill, _ := spilling(t, 100*time.Second, packQuota, reporter)
 	writeSegments(t, openSession(t, memStore, 0), written)
+	spill.Settle()
 
 	if refused := reporter.packsRefused(); len(refused) == 0 {
 		t.Fatal("nothing was refused: the quota is not below the window, so this test asserts nothing")
 	}
 	if committed := reporter.packsWritten(); len(committed) != 2 {
-		t.Fatalf("packs committed = %v, want partitions 0 and 1 — the fixture needs packs below the hole",
-			committed)
+		t.Fatalf("packs committed = %v, want partitions 0 and 1 — the fixture needs packs below the hole (refused %v)",
+			committed, reporter.packsRefused())
 	}
 
 	floor, claimed := retainedFrom(t, memStore)
@@ -232,6 +237,7 @@ func TestAnUnlinkedPartitionRaisesTheFloorToo(t *testing.T) {
 	const written = 6 * testPartition
 	memStore, spill, _ := spilling(t, 10*time.Second, 0, nil)
 	writeSegments(t, openSession(t, memStore, 0), written)
+	spill.Settle()
 
 	if got, want := spill.ContiguousFrom(refFor(trackV0, 1)), int64(4); got != want {
 		t.Errorf("the tier holds every partition from %d, want %d — the first not unlinked", got, want)
@@ -262,14 +268,7 @@ func TestTheFloorIsPerTrackAndPerConfiguration(t *testing.T) {
 	// The second track's run begins where the first's ended, so the two
 	// namespaces sweep four partitions apart and neither floor can coincide
 	// with the other by accident.
-	for seg := int64(4 * testPartition); seg < 8*testPartition; seg++ {
-		if err := session.AppendChunk(other, seg, bytesFor(seg)); err != nil {
-			t.Fatalf("AppendChunk(%s, %d): %v", other, seg, err)
-		}
-		if err := session.CompleteSegment(other, seg); err != nil {
-			t.Fatalf("CompleteSegment(%s, %d): %v", other, seg, err)
-		}
-	}
+	writeTrackFrom(t, session, other, 4*testPartition, 8*testPartition)
 
 	floors := memStore.RetainedFrom(channelA, 1)
 	if len(floors) != 2 {

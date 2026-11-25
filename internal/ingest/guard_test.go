@@ -118,6 +118,10 @@ func (p *panickingReporter) QueueDepth(edge string, depth int) {
 // would panic there first.
 func (p *panickingReporter) MuxDelay(string, time.Duration) {}
 
+// UDPReceiveBuffer is called at every bind (#2266), before the source reports
+// SourceConnected, for the same reason.
+func (p *panickingReporter) UDPReceiveBuffer(string, int) {}
+
 // safeBuffer is a log sink several goroutines write to at once.
 type safeBuffer struct {
 	mu  sync.Mutex

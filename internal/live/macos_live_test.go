@@ -1250,6 +1250,7 @@ func runComposedMacOSVerification(t *testing.T, kind string, msvTimeoutSeconds i
 			"of a-main and 1250 of each video track over 23 returns in the 600 s run of #1705")
 		h.expectsReanchorDiscards(boundedByEvents, "each restarted encoder is re-anchored on, and the units of the new "+
 			"session no Interval can place are discarded: 23 units of a-main over 23 re-anchors in the same run")
+		h.expectsDiscards("ingest-demux", feedRestartedOnItsSession)
 	} else {
 		for _, scenario := range []string{"abr-settle", "forced-switch"} {
 			steps = append(steps, runChromeScenario(t, proxyBase, scenario))

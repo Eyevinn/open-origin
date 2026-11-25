@@ -372,6 +372,50 @@ func (p *Packager) OpenPosition(track api.TrackID) (int64, bool) {
 	return fragmenter.openSeg, true
 }
 
+// OpenUnits reports, per track, how many pushed units the packager holds that
+// it has not yet written to the archive: those in the chunk not yet flushed,
+// and the sample held for a duration it has not yet been given. It is what a
+// caller that abandons the Configuration rather than closing it drops (#2318);
+// the open position's flushed chunks were already appended. Like
+// OpenPosition, asking changes nothing. A slate frame is not a pushed
+// unit's loss, so a filled position's frames are not in it, and a derived
+// track carries nothing its parent does not, so it has no entry.
+func (p *Packager) OpenUnits() map[api.TrackID]int {
+	units := map[api.TrackID]int{}
+	for _, id := range p.order {
+		f := p.tracks[id]
+		if f.spec.DerivedFrom != "" {
+			continue
+		}
+		n := f.chunkUnits
+		if f.holding && !f.heldFilled {
+			n++
+		}
+		if n > 0 {
+			units[id] = n
+		}
+	}
+	return units
+}
+
+// Unruled reports the first grid position this track's deadline backstop has
+// not yet ruled on: every position below it is closed, complete or recorded
+// missing, and none at or above it is. It is the backstop's frontier as it
+// stands, not as the clock says it could, which is the bound internal/channel's
+// fill reaches back to (#2303). A track this Configuration does not carry, or
+// one that has written nothing for the backstop to rule on yet, answers false.
+// So does a track with a missing span open: its renderers already extend that
+// span to the clock's frontier, past the ruling, and a position they listed as
+// a gap is never written afterwards (#21).
+func (p *Packager) Unruled(track api.TrackID) (int64, bool) {
+	fragmenter, declared := p.tracks[track]
+	if !declared || fragmenter.missingFrom != noSegment {
+		return 0, false
+	}
+	next := fragmenter.nextUnresolved()
+	return next, next != noSegment
+}
+
 // CheckDeadlines completes, short, any track whose open segment has run past
 // its deadline — the backstop that closes a segment nothing else closed.
 //
@@ -509,6 +553,11 @@ type fragmenter struct {
 	// maximum rather than a scan because with reordering the last sample added is
 	// routinely not the last one shown. Meaningless while chunk is empty.
 	chunkEnd int64
+
+	// chunkUnits is how many of chunk's samples are pushed units rather than
+	// concealing or slate frames: what OpenUnits says abandoning the chunk
+	// unwritten would drop (#2318).
+	chunkUnits int
 
 	// held is the sample whose duration is not yet known. A sample's duration is
 	// the step to the next sample's decode time, so exactly one sample is always
@@ -852,6 +901,15 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		// (ADR-0008), which reaches this package as a decode timeline that
 		// steps over frames that never arrived. The media ends here and the
 		// policy covers the rest — see gop.go.
+		//
+		// The drops are counted on the packager edge and the position's
+		// segment.concealed row is INFO, so this WARN is what puts the hole in
+		// the log: once per position, since truncate settles the rest of it
+		// (#2267). A derived track counts nothing, and its source track warns.
+		if f.spec.DerivedFrom == "" {
+			f.packager.log.Warn("packager: a hole inside a position; its media ends at the hole",
+				"track", f.spec.ID, "position", gu.Segment, "step_ticks", dts-f.heldDTS, "frame_ticks", f.frameDuration)
+		}
 		return f.truncate(gu.Segment)
 	}
 
@@ -1656,6 +1714,9 @@ func (f *fragmenter) emitHeld(duration int64, nextPresentation int64) error {
 			f.spec.ID, f.heldSeg, f.openSeg)
 	}
 
+	if !f.heldFilled {
+		f.chunkUnits++
+	}
 	err := f.addSample(sample, nextPresentation)
 	if lag > 0 {
 		// addSample read the lag as screen time; GEN-8 measures a shortfall
@@ -2037,7 +2098,7 @@ func producerReference(ast time.Time, tfdt, timescale uint64) *mp4.PrftBox {
 // payload it referenced alive.
 func (f *fragmenter) resetChunk() {
 	clear(f.chunk)
-	f.chunk, f.chunkEnd = f.chunk[:0], 0
+	f.chunk, f.chunkEnd, f.chunkUnits = f.chunk[:0], 0, 0
 }
 
 // sequenceNumber is the mfhd sequence_number of the fragment about to be

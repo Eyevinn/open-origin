@@ -34,9 +34,12 @@ import (
 //
 // **The guard is as durable as the hazard, and no more**, which is the sentence
 // HighestConfigID's own doc comment ends on. Without segdir there is no record
-// and no bytes to resume. With a durable timeline (HA-1) the projection answers
-// for itself and nothing here is ever read. The record exists precisely where
-// the problem does.
+// and no bytes to resume. With the timeline's database under segdir (HA-1,
+// #2259) the projection answers for itself, and the record is read only when the
+// log holds no Configuration for the channel: a segdir written before the
+// database, a database that would not open or was set aside after a failed
+// write, or a channel the log has never seen. It is still written on every open, so such a start has it. The record
+// exists precisely where the problem does.
 //
 // It is deliberately *not* an index of what is on the volume, and it does not
 // need to be one. This record answers which namespace the run continues in; the
@@ -105,6 +108,12 @@ func (s *Spill) RecordConfiguration(channel api.ChannelID, opened api.Configurat
 	// The grid first and whatever the volume does next: the packs this
 	// Configuration cuts are cut on it, write or no write of the record.
 	s.grids.record(channel, opened)
+	write := func() error { return s.writeConfiguration(channel, opened) }
+	return s.unlessHeld(heldWrite{write: write}, write)
+}
+
+// writeConfiguration is RecordConfiguration's write, once the tier is not held.
+func (s *Spill) writeConfiguration(channel api.ChannelID, opened api.ConfigurationOpened) error {
 	eventType, payload, err := api.MarshalEvent(opened)
 	if err != nil {
 		return fmt.Errorf("store: encoding %s's resumption record: %w", channel, err)

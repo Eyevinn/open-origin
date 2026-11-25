@@ -94,3 +94,18 @@ layout into the other would churn paths across `internal/demux`,
 `internal/ingest`, `internal/packager`, and `internal/channel/gen.go` itself for
 no behavioral gain, which is why the two layouts are documented here rather
 than normalized into one.
+
+## Outside both: `previousformat/`, a previous binary's volume
+
+```
+previousformat/segdir/         a segdir origin/main's binary wrote at 52995d73
+previousformat/served.sha256   the digest of each v720 and a-main segment that binary served
+```
+
+Neither generator-owned nor a golden: `segdir/` is what a released binary left on
+disk (FLXPACK2 packs and `.configuration`, no `.state/`), and `served.sha256` is
+what that binary served from it on the v720 and a-main playlists (the
+v720-iframe track is on the volume but has no digest), so nothing in this tree
+can rederive either.
+Only `previousformat_test.go` reads them; its header comment says how they were
+written. They change only by re-capturing with a released binary.

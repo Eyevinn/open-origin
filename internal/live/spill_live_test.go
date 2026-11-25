@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/hls-m3u8/m3u8"
 	"github.com/Eyevinn/mp4ff/bits"
 	"github.com/Eyevinn/mp4ff/mp4"
 )
@@ -35,16 +37,17 @@ import (
 // one alone could be a coincidence. TestSIGKILLMidRollDiscardsFooterlessBytes
 // AndKeepsCommittedPacks kills the node mid-partition and restarts it against the
 // same segdir, then reads pack/footer/segment-range facts back off disk to prove
-// the footer-less bytes were discarded and the committed pack survived — this is
+// the footer-less pack's whole segments were recovered and committed, its torn
+// tail discarded, and the committed pack left byte for byte (#2261) — this is
 // the scenario that found the crash-recovery premise error the Phase 4 closing
 // assessment describes (reclaimSegDir deleting every previous run's packs
 // because resumability was projected from an in-process log that a restart
 // empties).
 
-// livePackMagic is "FLXPACK2". A committed pack is its segments, a free box
-// holding the index and this footer, and an mfra last, whose mfro's final four
-// bytes give the mfra's size (internal/store/mfra.go).
-const livePackMagic uint64 = 0x32_4b_43_41_50_58_4c_46
+// livePackMagic is "FLXPACK3". A committed pack is its segments, each behind a
+// marker, a free box holding the index and this footer, and an mfra last, whose
+// mfro's final four bytes give the mfra's size (internal/store/mfra.go).
+const livePackMagic uint64 = 0x33_4b_43_41_50_58_4c_46
 
 // livePartitionPositions is the grid's K at these templates' d = 2 s:
 // partitionDuration is max(10s, 5·d) (internal/store/partition.go), so a
@@ -379,30 +382,128 @@ func TestSIGKILLMidRollDiscardsFooterlessBytesAndKeepsCommittedPacks(t *testing.
 		t.Fatalf("committed baseline fetch status=%d err=%v", status, err)
 	}
 	digest := sha256.Sum256(body)
+	if _, named := packPartitionOf(openPath, "v1080"); !named {
+		t.Fatalf("the open pack %s is not named {partition}.pack under v1080", openPath)
+	}
+	// The positions each track had listed, read as the last thing before the
+	// signal: what the bound below is measured against, on every track the
+	// template declares, since a crash costs each track its own open pack.
+	tracks := []string{"v1080", "a-main"}
+	listedAtKill := map[string][]Position{}
+	for _, track := range tracks {
+		listed, playlist, listErr := mediaPositions(h, track)
+		if listErr != nil {
+			t.Fatalf("no %s media playlist at the signal: %v\n%s", track, listErr, playlist)
+		}
+		listedAtKill[track] = listed
+	}
 	h.stopNode(syscall.SIGKILL)
+	atDeath, err := inspectPacks(h.tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digestsAtDeath := map[string][32]byte{}
+	for _, fact := range atDeath {
+		if fact.Path == openPath && fact.Committed {
+			t.Fatalf("the pack %s rolled before the kill landed, so there is no footerless pack to recover", openPath)
+		}
+		if fact.FooterValid {
+			body, readErr := os.ReadFile(fact.Path)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			digestsAtDeath[fact.Path] = sha256.Sum256(body)
+		}
+	}
 	h.restartNode()
 	waitForLive(t, h, "v1080", "a-main")
 	after, err := inspectPacks(h.tmp)
 	if err != nil {
 		t.Fatal(err)
 	}
-	footerlessGone := true
-	committedPresent := false
+	byPath := map[string]packFact{}
 	for _, fact := range after {
-		if fact.Path == openPath {
-			footerlessGone = false
+		byPath[fact.Path] = fact
+	}
+
+	// Each track's open pack at the kill: committed after the start with every
+	// whole segment, or, for a pack the kill caught before its first segment
+	// was whole, gone. Either way the track lost at most its highest listed
+	// position inside that partition (lostToTheKill). v1080's is the pack this
+	// lane watched grow, so it has to have recovered something.
+	var failures []string
+	measured := 0
+	for _, open := range atDeath {
+		track := filepath.Base(filepath.Dir(open.Path))
+		partition, named := packPartitionOf(open.Path, track)
+		if open.Committed || open.Size == 0 || !named || !slices.Contains(tracks, track) {
+			continue
 		}
-		if fact.Path == committed.Path && fact.FooterValid {
-			committedPresent = true
+		recovered, present := byPath[open.Path]
+		lost, bounded := lostToTheKill(listedAtKill[track], partition, recovered.Segments)
+		switch {
+		case present && !recovered.FooterValid:
+			failures = append(failures, fmt.Sprintf("%s is still footerless after the start", open.Path))
+		case open.Path == openPath && len(recovered.Segments) == 0:
+			failures = append(failures, fmt.Sprintf("%s recovered no segment", open.Path))
+		case !bounded:
+			failures = append(failures, fmt.Sprintf("%s: of partition %d's listed positions %v the kill lost %v, "+
+				"and a crash loses at most the highest", track, partition, positionNumbers(listedAtKill[track]), lost))
 		}
+		measured++
+	}
+	// A track always has an open pack once it has written: the previous one
+	// stays open until the next partition's first segment rolls it.
+	if measured != len(tracks) {
+		failures = append(failures, fmt.Sprintf("%d open packs at the kill for the %d tracks %v", measured, len(tracks), tracks))
+	}
+	// Every committed byte unchanged: each pack that carried a footer at the
+	// kill and is still on the volume is the same file.
+	for path, want := range digestsAtDeath {
+		if _, present := byPath[path]; !present {
+			continue
+		}
+		body, _ := os.ReadFile(path)
+		if sha256.Sum256(body) != want {
+			failures = append(failures, fmt.Sprintf("the committed pack %s changed across the restart", path))
+		}
+	}
+	if _, present := byPath[committed.Path]; !present {
+		failures = append(failures, fmt.Sprintf("the committed pack %s is gone", committed.Path))
 	}
 	restored, restoredStatus, restoredErr := h.get(h.public, selected.URI)
 	restoredDigest := sha256.Sum256(restored)
-	if !footerlessGone || !committedPresent || restoredErr != nil || restoredStatus != 200 || restoredDigest != digest {
-		dir := h.persistReport("crash-recovery-mismatch", map[string]any{"before": before, "after": after, "openPath": openPath, "committed": committed, "segment": selected, "digestBefore": fmt.Sprintf("%x", digest), "digestAfter": fmt.Sprintf("%x", restoredDigest), "statusAfter": restoredStatus, "errorAfter": fmt.Sprint(restoredErr)})
-		t.Fatalf("crash recovery footerlessGone=%t committedPresent=%t status=%d digestEqual=%t err=%v; evidence in %s", footerlessGone, committedPresent, restoredStatus, restoredDigest == digest, restoredErr, dir)
+	if len(failures) > 0 || restoredErr != nil || restoredStatus != 200 || restoredDigest != digest {
+		listed := map[string][]int64{}
+		for track, positions := range listedAtKill {
+			listed[track] = positionNumbers(positions)
+		}
+		dir := h.persistReport("crash-recovery-mismatch", map[string]any{"before": before, "atDeath": atDeath, "after": after, "openPath": openPath, "listedAtKill": listed, "failures": failures, "committed": committed, "segment": selected, "digestBefore": fmt.Sprintf("%x", digest), "digestAfter": fmt.Sprintf("%x", restoredDigest), "statusAfter": restoredStatus, "errorAfter": fmt.Sprint(restoredErr)})
+		t.Fatalf("crash recovery (#2261): %v; baseline segment status=%d digestEqual=%t err=%v; evidence in %s",
+			failures, restoredStatus, restoredDigest == digest, restoredErr, dir)
 	}
 	h.Close()
+}
+
+// lostToTheKill is the positions a killed run had listed inside one partition
+// that the next start's recovery did not keep, against the pack's own index read
+// back off the volume. A position is readable once complete and is handed to
+// the disk tier a moment later (internal/store/memory.go, CompleteSegment), so a
+// kill loses at most one listed position, the highest; the other one a crash
+// costs, the position being built, was never listed (#2261). bounded says the
+// loss is within that.
+func lostToTheKill(listed []Position, partition int64, recovered []int64) (lost []int64, bounded bool) {
+	var highest int64 = -1
+	for _, position := range listed {
+		if position.Gap || position.Number/livePartitionPositions != partition {
+			continue
+		}
+		highest = max(highest, position.Number)
+		if !slices.Contains(recovered, position.Number) {
+			lost = append(lost, position.Number)
+		}
+	}
+	return lost, len(lost) == 0 || len(lost) == 1 && lost[0] == highest
 }
 
 // digestWindow fetches every non-gap position a track's media playlist lists and
@@ -431,6 +532,32 @@ func digestWindow(t *testing.T, h *Harness, track string) map[int64][32]byte {
 		digests[position.Number] = sha256.Sum256(body)
 	}
 	return digests
+}
+
+// pdtPerPosition is the instant a media playlist dates each position it lists
+// at: its EXT-X-PROGRAM-DATE-TIME, or the last one plus the EXTINFs between.
+func pdtPerPosition(t *testing.T, playlist string) map[int64]time.Time {
+	t.Helper()
+
+	decoded, kind, err := m3u8.DecodeFrom(strings.NewReader(playlist), false)
+	if err != nil || kind != m3u8.MEDIA {
+		t.Fatalf("parsing a media playlist for its dates: %v\n%s", err, playlist)
+	}
+	out := map[int64]time.Time{}
+	var at time.Time
+	for _, segment := range decoded.(*m3u8.MediaPlaylist).Segments {
+		if segment == nil {
+			continue
+		}
+		if !segment.ProgramDateTime.IsZero() {
+			at = segment.ProgramDateTime
+		}
+		if !at.IsZero() {
+			out[int64(segment.SeqId)] = at
+			at = at.Add(time.Duration(math.Round(segment.Duration*1000)) * time.Millisecond)
+		}
+	}
+	return out
 }
 
 // TestASpilledWindowSurvivesANodeRestart is OUT-8's other half, and it is the
@@ -485,8 +612,23 @@ func digestWindow(t *testing.T, h *Harness, track string) map[int64][32]byte {
 // node, as a restart losing the window (#55). Taken here the position is two
 // partitions behind the live edge at the stop, four inside the floor, and the
 // restart is the only thing standing between the two fetches.
+//
+// The takeover arm (ADR-0017, #2264) replaces the stop and the start with serve
+// --takeover beside the running node, and claims more: the running node seals
+// at a boundary and the taker carries on from the next position with what was
+// forwarded to it, so no position after the takeover is a gap and the MPD
+// opens no new Period, on top of everything the restart is held to.
 func TestASpilledWindowSurvivesANodeRestart(t *testing.T) {
 	t.Parallel()
+	for _, arm := range []string{"restart", "takeover"} {
+		t.Run(arm, func(t *testing.T) {
+			t.Parallel()
+			spilledWindowSurvives(t, arm == "takeover")
+		})
+	}
+}
+
+func spilledWindowSurvives(t *testing.T, takeover bool) {
 	h := newHarness(t, "spill")
 	waitForLive(t, h, "v1080", "a-main")
 	// The negative case, and the one that would silently cost every running node
@@ -551,12 +693,24 @@ func TestASpilledWindowSurvivesANodeRestart(t *testing.T) {
 	// fetches cost a fraction of a second, which is what keeps this inside the
 	// window the ordering argument above reserves for the stop.
 	digestsBefore := digestWindow(t, h, "v1080")
+	_, playlistBefore, err := mediaPositions(h, "v1080")
+	if err != nil {
+		t.Fatalf("reading the pre-restart media playlist: %v\n%s", err, playlistBefore)
+	}
 
-	h.stopNode(syscall.SIGINT)
-	h.restartNode()
+	if takeover {
+		h.takeOverNode()
+	} else {
+		h.stopNode(syscall.SIGINT)
+		h.restartNode()
+	}
 	waitForLive(t, h, "v1080", "a-main")
 
 	afterAttribute, afterMPD := publishedGrid(t, h, "post-restart")
+	if before, after := strings.Count(string(beforeMPD), "<Period"), strings.Count(string(afterMPD), "<Period"); takeover && after > before {
+		t.Errorf("the MPD lists %d Periods after the takeover and %d before it; the taker carries on the "+
+			"running node's Interval, so it opens none (#2264)\n%s", after, before, afterMPD)
+	}
 	if afterAttribute != beforeAttribute || afterAttribute != epochGridAvailabilityStartTime {
 		t.Fatalf("availabilityStartTime is %s after the restart, was %s before it, want the epoch "+
 			"literal %s\n%s", afterAttribute, beforeAttribute, epochGridAvailabilityStartTime, afterMPD)
@@ -698,6 +852,45 @@ func TestASpilledWindowSurvivesANodeRestart(t *testing.T) {
 			"almost none of it", compared, len(digestsBefore))
 	}
 
+	// A plain restart keeps the anchor (#2260). The feeder runs on through
+	// the restart, so its timestamps continue, and the restarted node adopts the
+	// map its log left rather than snapping a new one. Every position listed on
+	// both sides carries the PDT it did, its grid instant. On this epoch grid a
+	// PDT is the position's alone (internal/hls/media.go), so a moved map shows
+	// as the EXT-X-DISCONTINUITY the renderer draws where the resumed Interval's
+	// map is not the one before it (timing.SameMap): there must be none.
+	pdtBefore, pdtAfter := pdtPerPosition(t, playlistBefore), pdtPerPosition(t, playlistAfter)
+	dated := 0
+	for number, after := range pdtAfter {
+		grid := time.Unix(0, 0).Add(time.Duration(number) * ladderSegmentDuration)
+		if before, listed := pdtBefore[number]; (listed && !before.Equal(after)) || !after.Equal(grid) {
+			t.Errorf("position %d is dated %s after the restart and %s before it (listed %t), want its "+
+				"grid instant %s\nbefore:\n%s\nafter:\n%s", number, after.UTC(), before.UTC(), listed,
+				grid.UTC(), playlistBefore, playlistAfter)
+		} else if listed {
+			dated++
+		}
+	}
+	if dated < len(digestsBefore)/2 {
+		t.Errorf("only %d positions were dated on both sides of the restart, of %d digested before it",
+			dated, len(digestsBefore))
+	}
+	if marks := strings.Count(playlistAfter, "#EXT-X-DISCONTINUITY\n"); marks != 0 {
+		t.Errorf("the post-restart playlist lists %d EXT-X-DISCONTINUITY; the feed ran on through the "+
+			"restart, so the resumed Interval keeps the map its log left and draws no boundary "+
+			"(#2260)\n%s", marks, playlistAfter)
+	}
+	// Neither reading above tells a kept anchor from one derived again: a
+	// derivation snaps onto the same map unless the first IDR's arrival crossed
+	// into another cell, which a steady feed rarely does (3 of 84 cold starts,
+	// #2260's draft). So the node's own sentence names the mechanism, as the
+	// kept-packs line below does for the window (#2260's probe went green
+	// without it).
+	if kept := "kept the anchor the channel's log left"; !strings.Contains(processText(h.node), kept) {
+		t.Errorf("the restarted node never logged %q, so its anchor was derived again rather than "+
+			"kept from the log the previous run left (#2260):\n%s", kept, processText(h.node))
+	}
+
 	depth := advertisedDepth(t, afterMPD)
 	edgeAfter := listedAfter[len(listedAfter)-1].Number
 	reach := edgeAfter + 1 - int64((depth+ladderSegmentDuration-1)/ladderSegmentDuration)
@@ -729,6 +922,15 @@ func TestASpilledWindowSurvivesANodeRestart(t *testing.T) {
 		})
 	requireCompleteAvailability(t, "post-restart spill v1080", positions, report, nil)
 	requireOneAdvertisedWindow(t, h, "post-restart")
+	if takeover {
+		for _, listed := range [][]Position{listedAfter, positions} {
+			if gapped := gapNumbers(listed); len(gapped) != 0 {
+				t.Errorf("positions %v are gaps after the takeover; the running node sealed at a boundary "+
+					"and the taker read on from it with what was forwarded, so none is lost (#2264)\n%v",
+					gapped, positionNumbers(listed))
+			}
+		}
+	}
 
 	// The measurement #119 asks for, written where a controller can read it back
 	// off the run rather than off a screenshot of one: how deep the window was
@@ -834,4 +1036,15 @@ func TestARemovedChannelsPacksLeaveTheVolumeOneWindowLater(t *testing.T) {
 	if gone < 15*time.Second {
 		t.Errorf("the removed channel's packs left %s after the removal, inside its %s window", gone, window)
 	}
+}
+
+// gapNumbers is the positions listed marked a gap.
+func gapNumbers(listed []Position) []int64 {
+	var gapped []int64
+	for _, position := range listed {
+		if position.Gap {
+			gapped = append(gapped, position.Number)
+		}
+	}
+	return gapped
 }

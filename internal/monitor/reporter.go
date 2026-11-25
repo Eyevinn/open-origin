@@ -420,6 +420,10 @@ type Reporter interface {
 	// it can differ from what this node configured.
 	SRTLatency(input string, latency time.Duration)
 
+	// UDPReceiveBuffer reports the receive buffer one UDP or RTP input's socket
+	// holds, as the kernel reads it back, at each bind (#2266).
+	UDPReceiveBuffer(input string, granted int)
+
 	// SRTConnection hands over how to read one SRT input's live connection's
 	// own statistics when the connection opens (MON-17), and returns what its
 	// close calls to take that read back. The read is called at scrape time,
@@ -534,6 +538,11 @@ type Health struct {
 	// what MON-12 asks of it: both halves are closed vocabularies
 	// internal/ingest declares, and neither is a string the peer chose.
 	doorRefusals map[doorRefusal]int64
+
+	// segmentsRecovered is the other node-level fact: what the start-up sweep
+	// recovered from footerless spill packs, which belong to no TrackRef the
+	// sweep can name (SpillSegmentsRecovered).
+	segmentsRecovered int64
 }
 
 // doorRefusal is one cell of open_origin_ingest_refusals_total: which door, and
@@ -671,6 +680,10 @@ type channelHealth struct {
 	dialRejections map[string]map[string]int64
 	srtLatency     map[string]time.Duration
 
+	// udpBuffer is each UDP or RTP input's socket receive buffer as the
+	// kernel read it back at its last bind, absent until its first (#2266).
+	udpBuffer map[string]int
+
 	// srt is each SRT input's connection statistics (SRTConnection), absent
 	// until its first connection; oneWay is the last one-way latency per input
 	// and source (OneWayLatency), absent until the first reading.
@@ -705,6 +718,11 @@ type channelHealth struct {
 	// {channel, track} for a window, each sweep reporting its own (#786).
 	resident  map[api.TrackID]map[api.ConfigID]int64
 	evictions map[api.TrackID]int64
+
+	// heldByCommit is the partitions the ring keeps past its hot tail because
+	// their pack's commit has not settled (#2322), per Configuration for
+	// resident's reason. It is reported only with a spill tier attached.
+	heldByCommit map[api.TrackID]map[api.ConfigID]int64
 
 	// spillResident, packs and packsRefused are the disk tier's own three
 	// per-track series (internal/store/spill.go). spillResident is a gauge and
@@ -810,6 +828,7 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 			fetchFailures:  map[string]map[fetchFailure]int64{},
 			hedges:         map[string]map[hedgeOutcome]int64{},
 			srtLatency:     map[string]time.Duration{},
+			udpBuffer:      map[string]int{},
 			srt:            map[string]*srtReading{},
 			oneWay:         map[string]map[string]time.Duration{},
 			reordered:      map[string]int64{},
@@ -818,6 +837,7 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 			adoptions:      map[api.TrackID]map[Adoption]int64{},
 			resident:       map[api.TrackID]map[api.ConfigID]int64{},
 			evictions:      map[api.TrackID]int64{},
+			heldByCommit:   map[api.TrackID]map[api.ConfigID]int64{},
 
 			spillResident:     map[api.TrackID]map[api.ConfigID]int64{},
 			packs:             map[api.TrackID]int64{},
@@ -868,6 +888,7 @@ func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string, t
 			retain(series, tracks)
 		}
 		retain(c.resident, tracks)
+		retain(c.heldByCommit, tracks)
 		retain(c.spillResident, tracks)
 		retain(c.produced, tracks)
 		retain(c.missing, tracks)
@@ -904,6 +925,7 @@ func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string, t
 		retain(c.fetchFailures, inputs)
 		retain(c.hedges, inputs)
 		retain(c.srtLatency, inputs)
+		retain(c.udpBuffer, inputs)
 		retain(c.srt, inputs)
 		retain(c.oneWay, inputs)
 		retain(c.dtsRecurrences, inputs)
@@ -934,6 +956,20 @@ func (h *Health) Forget(id api.ChannelID) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.channels, id)
+}
+
+// Carrying is whether each input of a channel's redundant group carries it now,
+// as InputActive last reported; nil for a channel with no group, or a nil store.
+func (h *Health) Carrying(id api.ChannelID) map[string]bool {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if channel, known := h.channels[id]; known && len(channel.inputActive) > 0 {
+		return maps.Clone(channel.inputActive)
+	}
+	return nil
 }
 
 // retain deletes every key of series that keep does not name.
@@ -1292,6 +1328,10 @@ func (r channelReporter) SRTLatency(input string, latency time.Duration) {
 	r.edit(func(c *channelHealth) { c.srtLatency[input] = latency })
 }
 
+func (r channelReporter) UDPReceiveBuffer(input string, granted int) {
+	r.edit(func(c *channelHealth) { c.udpBuffer[input] = granted })
+}
+
 // srtReading is one SRT input's statistics across its connections: the live
 // connection, nil between connections, and the counts every closed connection
 // ended on, so the exported counters only ever rise (MON-17).
@@ -1437,6 +1477,13 @@ func (h *Health) Resident(ref api.TrackRef, segments int) {
 	h.editTrack(ref, func(c *channelHealth) { setNamespace(c.resident, ref, int64(segments)) })
 }
 
+// HeldByCommit records the partitions the ring keeps past its hot tail
+// because their pack's commit has not settled (#2322). A zero is written, as
+// for Resident: it is the steady state, and the reading a stalled commit moves.
+func (h *Health) HeldByCommit(ref api.TrackRef, partitions int) {
+	h.editTrack(ref, func(c *channelHealth) { setNamespace(c.heldByCommit, ref, int64(partitions)) })
+}
+
 // setNamespace sets one namespace's figure of a per-Configuration gauge.
 func setNamespace(series map[api.TrackID]map[api.ConfigID]int64, ref api.TrackRef, value int64) {
 	if series[ref.Track] == nil {
@@ -1507,6 +1554,7 @@ func (h *Health) SpillReadFailed(ref api.TrackRef) {
 func (h *Health) Released(ref api.TrackRef) {
 	h.editTrack(ref, func(c *channelHealth) {
 		releaseNamespace(c.resident, ref)
+		releaseNamespace(c.heldByCommit, ref)
 		releaseNamespace(c.spillResident, ref)
 		if slices.Contains(c.declared, ref.Track) {
 			return
@@ -1517,6 +1565,16 @@ func (h *Health) Released(ref api.TrackRef) {
 			delete(series, ref.Track)
 		}
 	})
+}
+
+// SpillSegmentsRecovered records the whole segments the start-up sweep kept out
+// of a previous run's footerless spill packs (store.RecoveryReporter, #2261). It
+// is node-level for DoorRefused's first two reasons: the sweep runs before any
+// channel and knows directory names, not tracks.
+func (h *Health) SpillSegmentsRecovered(segments int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.segmentsRecovered += int64(segments)
 }
 
 // DoorRefused records one connection a contribution door turned away, under the

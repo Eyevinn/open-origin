@@ -100,6 +100,10 @@ var deliberatelyZero = map[string]string{
 		"bound would skip the event a channel comes up on.",
 	"branch.reportedUnsupported": "zero is \"none of this session's dropped codecs has reached the " +
 		"door counter yet\", which is true of a branch with no session.",
+	"branch.reportedContinuityDrops": "zero is \"none of this session's continuity-break drops has " +
+		"reached the edge yet\", which is true of a branch with no session (#2279).",
+	"branch.reportedTearDrops": "zero is \"none of this session's arrival-gap drops has reached the " +
+		"edge yet\", which is true of a branch with no session (#2286).",
 	"branch.reportedService": "the zero instant is \"no service information has been forwarded\", " +
 		"which is what makes the first SDT forwarded rather than deduplicated against a fact that " +
 		"does not exist.",
@@ -122,6 +126,22 @@ var deliberatelyZero = map[string]string{
 		"session on purpose — a redial builds a new socket, and a half-open window is not a " +
 		"reading about the new one — so a socket constructed with one would carry the dead " +
 		"session's bytes into the new input's first MON-3 sample.",
+	"datagramSocket@dialSocket.since": "an atomic, which a literal cannot set: dialSocket stores the bind's " +
+		"instant into it on the next line, before the socket is handed to anything that reads it (#2265).",
+	"datagramSocket.stamp": "the newest read's kernel stamp, which next sets on every read; no read " +
+		"has been made when the socket is built (#2264).",
+	"datagramSocket@dialSocket.queue": "an atomic pointer, which a literal cannot set: dialSocket " +
+		"stores queuedFor's queue on the next line (#2264).",
+	"SRTDoor@NewSRTDoor.bindMu": "a mutex, whose zero value is the unlocked one (#2264).",
+	"SRTDoor@NewSRTDoor.listener": "Bind sets it, on the next lines unless BindLater, else once the " +
+		"running node's door has closed (#2264).",
+	"SRTDoor@NewSRTDoor.log": "set on the line after the literal, once Addr names the address the door " +
+		"took (#2264).",
+	"datagramSocket@dialSocket.withdraw": "Arrivals.Await's answer to the socket's own waiting method, so " +
+		"it is set on the line after the literal that builds the socket; Close calls it (#2265).",
+	"datagramSocket@dialSocket.last": "the latest arrival receive handed out, and none has been: zero bounds " +
+		"no arrival. It is not seeded at the bind because an inherited socket's queue can hold datagrams " +
+		"that arrived before it (#2290).",
 
 	// --- Limiter (limits.go): every door's admission bound -------------------
 

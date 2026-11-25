@@ -1,0 +1,28 @@
+open-origin spill directory (node.segdir).
+
+Media below this file is written as {channel}/{configID}/{track}/{partition}.pack.
+
+At startup open-origin keeps every pack that carries a commit footer and belongs to
+a channel this node still has configured: those packs go on being served, their
+bytes are counted against node.segdir_quota, and they leave later on the ordinary
+live-window policy. It deletes the rest — a pack with no footer, which holds
+nothing a reader can address, and any pack under a channel that is no longer in
+the configuration.
+
+Inside each channel directory, beside its {configID} namespaces, sits
+.configuration: a hidden file holding the latest Configuration that channel
+opened, so that a restart whose declaration still matches it carries on in the
+namespace the previous run was writing instead of starting a new one. The same
+startup sweep keeps that file under a channel this node still has configured and
+deletes it with the rest of a channel that is no longer in the configuration.
+Beside it, .programmes.jsonl holds, a JSON line each, the programmes the channel
+recorded that are still in its window, so a restart lists them again; the sweep
+treats it as it treats .configuration.
+
+A process that drains on SIGTERM or SIGINT writes the footers of the packs it
+still had open, so a footerless pack under a configured channel means the
+previous run did not finish draining: it was killed, it crashed, or this volume
+refused the write. That is logged as a warning at the next start.
+
+open-origin deletes only files matching that layout, and only in a directory
+holding this marker. Do not keep anything else here.

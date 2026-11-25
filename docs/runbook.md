@@ -332,11 +332,22 @@ rate(open_origin_dropped_units_total{edge="ingest-demux"}[5m]) > 3
 `for: 15m`, **ticket**.
 
 The ingest→demux edge drops by policy (ING-11), so a lossy network moves it. The edge below the
-merge, `open_origin_dropped_units_total{edge="demux-trunk"}`, blocks instead and always reads 0. Three
-a second is roughly half a percent of a 6 Mbit/s stream in 7-packet datagrams: recompute it for
-other bitrates. A lost datagram counts once for seven transport packets, so read the value as a
-trend. **On plain UDP this rule is close to blind**: UDP has no sequence number, so network loss shows
-as continuity errors and concealment instead.
+merge, `open_origin_dropped_units_total{edge="demux-trunk"}`, blocks instead and always reads 0. On RTP
+and SRT a lost datagram counts once as the gap, and once more for each track whose frame in progress
+it tore, which the demuxer drops at the continuity break that follows (#2279). So each loss counts
+at least twice, and three a second is roughly a quarter of a percent of a 6 Mbit/s stream in
+7-packet datagrams, or less when a datagram tears a video and an audio frame: recompute it for other
+bitrates, and read the value as a trend. **On plain UDP this rule is close to blind**: UDP has no
+sequence number, so network loss shows only where a continuity break tears a frame, one count per
+break, beside the WARN `a continuity-counter break on this input dropped the frame in progress`.
+That is a lower bound on frames lost: a lost packet that held a frame's start loses the frame held
+before it and the next one, and counts one; on audio the frame is a PES, which can carry several AAC
+frames. On every transport-stream input, a silence of over a second within one session (a UDP or RTP
+feed that stops and resumes, or an SRT connection that stays open) drops the frame each track held
+when it went quiet, at most one per track, and counts them when the input resumes, beside the WARN
+`an arrival gap on this input dropped the frame in progress` (#2286). So every such loss of over a
+second moves this edge. A shorter cut the counter cannot see counts nothing, and shows as concealment
+instead.
 
 **What to do.** The contribution network. `open_origin_ingest_jitter_seconds`,
 `open_origin_ingest_reordered_packets_total`, `open_origin_ingest_bitrate_bps`,
@@ -354,6 +365,17 @@ reports that, so a default `net.core.rmem_max` of 212,992 reads as 425,984; macO
 `net.core.rmem_max` (Linux) or `kern.ipc.maxsockbuf` (macOS) and restart the node. On a host that
 drops, `netstat -su` counts the drops as receive buffer errors (Linux) or "dropped due to full
 socket buffers" (macOS).
+
+**UDP and RTP inputs.** Each input asks for a 4 MiB receive buffer at bind. A grant below the ask
+logs one WARN per input, `udp receive buffer smaller than requested`, with `requested_bytes`,
+`granted_bytes` and `sysctl=net.core.rmem_max` (#2266), and
+`open_origin_ingest_udp_receive_buffer_bytes{channel,input}` holds the read-back. Both carry the
+figure as the kernel reports it, doubled on Linux as above, so a full grant there reads 8,388,608
+and the default cap 425,984. Raise `net.core.rmem_max` to at least 4,194,304 and restart the node.
+A takeover's hand-off connection asks for the same 4 MiB send buffer per forwarded input; a grant
+below the ask logs one WARN, `hand-off send buffer smaller than requested`, with
+`sysctl=net.core.wmem_max` (#2314). Raise `net.core.wmem_max` beside `rmem_max`; macOS grants two
+inputs' 8 MiB and caps a third at `kern.ipc.maxsockbuf`.
 
 **SRT loss before the first packet.** On an SRT input `ingest-demux` counts the sequence numbers
 skipped between one delivered packet and the next. A hole ahead of a connection's first delivered
@@ -400,8 +422,10 @@ Known shapes:
   millisecond PDT. That one stays firing for as long as the channel runs.
 
 [A10](#a10-sustained-ingest-loss) and [A18](#a18-re-anchor-churn) move `packager` and
-`timing-reanchor` too: read them first. An input whose late returns keep staying on the map in force
-(#1421) moves `timing-reanchor` with neither: the metrics table's row for it describes that return.
+`timing-reanchor` too: read them first. A `packager` climb at a hole has one `packager: a hole
+inside a position` WARN per track and position beside it, naming the position. An input whose late
+returns keep staying on the map in force (#1421) moves `timing-reanchor` with neither: the metrics
+table's row for it describes that return.
 
 **What to do.** `sum by (track) (rate(open_origin_dropped_units_total{channel="<channel>",edge="<edge>"}[5m]))`
 names the track. On any other edge, with no other rule firing, file the channel, edge, track and
@@ -808,14 +832,17 @@ Series for a dashboard, not a rule, and why.
 |---|---|
 | `open_origin_partition_evictions_total` | Climbs harmlessly with a spill tier (section [1](#the-eviction-trap)). |
 | `open_origin_partition_resident_segments`, `open_origin_spill_resident_bytes` | Memory and capacity graphs; the condition is the refusal (A11). |
+| `open_origin_partition_held_by_commit{channel,track}` | Partitions the RAM ring keeps past its hot tail because their pack's commit has not settled. 0 in steady state; above 0 is a commit stalled in its fsync, and it names why `open_origin_partition_resident_segments` is climbing. It returns to 0 at the first partition roll after the commit settles. A commit that then fails counts on `open_origin_spill_packs_refused_total` (A11). |
 | `open_origin_spill_packs_total` | One per partition roll: a cadence. |
 | `open_origin_spill_read_failures_total{channel,track}` | Reads of a committed pack that failed (a damaged index, a short file, a volume that will not open it). The viewer sees the same 404 as eviction, so this is the only series that tells a failing disk apart. Any increase is worth a look; the WARN `a spill pack does not read back` (or `a spill directory does not read`) names the path: check the volume (`dmesg`, SMART). |
+| `open_origin_spill_segments_recovered_total` | Whole segments the start-up sweep kept out of the packs a previous run left with no commit footer, then committed. It moves once, at a start after a run that did not finish draining (killed, crashed, or a volume that refused a footer), and holds; nothing is left to act on. The WARN `a previous run left spill packs with no commit footer` beside it gives `segments_recovered` and `bytes_dropped`. |
 | `open_origin_queue_depth` | Non-zero is the buffer working; its bound is a drop on the same edge. |
 | `open_origin_channel_heartbeat_age_seconds` | Carries no content signal; A5 is the liveness question. |
 | `open_origin_segments_produced_total` | Beside `segments_filled_total`, the share of a day on slate. |
 | `open_origin_ingest_jitter_seconds`, `open_origin_ingest_reordered_packets_total` | A10's diagnostics; absent on plain UDP. |
 | `open_origin_ingest_mux_delay_seconds{channel,input}` | MON-17: how far ahead of its PCR a transport-stream input sends each video frame (PTS − PCR at the PES start), a histogram the console shows as p95 per input. The sender's choice (ffmpeg's `-muxdelay`, 0.7 s by default; the frames behind a large IDR read lower), so no healthy value to name. A PCR break or wrap is not measured across. UDP, RTP and SRT only. |
 | `open_origin_ingest_bitrate_bps`, `open_origin_ingest_datagrams_per_second`, `open_origin_ingest_rate_age_seconds` | The arrival meter on datagram transports; no healthy value to name. Read the age first: the bitrate holds its last reading on a silent input. |
+| `open_origin_ingest_udp_receive_buffer_bytes{channel,input}` | A UDP or RTP input's socket receive buffer as the kernel read it back at bind: a setting of the host, doubled on Linux ([A10](#a10-sustained-ingest-loss)); below the ask, the input's WARN names the sysctl. |
 | `open_origin_format_adoptions_total{channel,track,outcome}` | What the channel did about each format change: `absorbed` costs nothing, `adopted` is what A19 counts, `rate` is a frame rate that settled anew. |
 | `open_origin_ingest_refusals_total{transport,reason}` | A door's ordinary work; the reason is the diagnosis ([below](#reading-a-doors-refusal-reasons)). |
 | `open_origin_pull_fetch_failures_total{channel,input,object,reason}` | Requests an `hls-pull` origin did not serve, the other direction from refusals: never sum the two ([below](#reading-an-hls-pull-inputs-refusals-and-failed-requests)). |
@@ -832,7 +859,7 @@ Series for a dashboard, not a rule, and why.
 | `open_origin_timing_invariant_violations_total{channel,invariant}` | Exported only by a node with `node.timingInvariants: true`, as every live lane and field trial runs; absent on a release node. Units after which, and channel stops at which (each judged once), the timing stage's state broke an invariant (`A1` to `E2`, each stated in `internal/timing/invariants.go`); the first while one anchor is in force logs `timing: the stage's state breaks a timing invariant`. Nothing is refused. Always 0; an increment is a timing-stage defect: file it with the WARN line. A rule waits for one on a release node (#1678). |
 | `open_origin_dropped_units_total{edge="timing-reanchor"}` | The cost of a re-anchor (up to about a GOP plus the mux's audio lead), of an audio re-map, or of a late return, after a cut, a stall or a fill, whose IDR stays on the map in force (#1421): that drops the video ahead of the first IDR the return delivers, under a GOP when that IDR is the return's first, more when it was lost, never audio, and moves no re-anchor counter, so frames here with `open_origin_reanchors_total` flat are that return, not a climb with no event. |
 | `open_origin_dropped_units_total{edge="timing"}` | What the stage held at a pipeline end, the partial GOP before the first anchor, early audio below it, and B-frames a step sent a position behind their own P frame (#2019). A step back stays `packager`'s. |
-| `open_origin_dropped_units_total{edge="sink"}` | Media for positions the fill wrote (at most two per return), media below a handover or past a stop, and a quarantined or not-yet-stated track's units. Each moves with its event; a climb with none is A28's. |
+| `open_origin_dropped_units_total{edge="sink"}` | Media for positions the fill wrote (at most two per return), media below a handover or past a stop, a restarted run's media for a position the volume already holds (once per restart, #2271), and a quarantined or not-yet-stated track's units. Each moves with its event; a climb with none is A28's. |
 | `open_origin_dropped_units_total{edge="packager"}` | The rest of a position cut at a hole or a re-anchored IDR (GEN-8), a lost head, units for a settled position, and audio duplicates at one tick. Read it beside A10 and A18. |
 | `open_origin_dropped_units_total{edge="cmaf-ingest"}`, `open_origin_dropped_units_total{edge="ertmp-ingest"}`, `open_origin_dropped_units_total{edge="ts-ingest"}` | What a door held when its session closed or its channel stopped, about one position at most; on a redundant input, also what a leg held at a cancel or switch. `ts-ingest`'s `track=""` series is datagrams `allowSources` refused. |
 | `open_origin_dropped_units_total{edge="hls-pull"}` | Segments delivered past their deadline, and units that repeat media already offered. |
@@ -1399,7 +1426,9 @@ maintenance window: both disturb HLS clients (user guide section 5).
 
 **Size `drainTimeout` for the seal.** A dead input's position is concluded by the backstop, up to
 three segment durations in; a channels phase that overruns skips `sealOpenPacks`, and the last
-partition comes back as gaps. The 30 s default has room. The control listener drains last, so a
+partition comes back as gaps. Any overrun, in the delivery or the channels phase, abandons the
+position each channel was building: it is a gap on the next start, and the log has no
+`interval.closed` or STOPPED row for that stop (#2318). The 30 s default has room. The control listener drains last, so a
 draining node can be polled. The deadline starts at the signal and covers any reconcile in flight. A
 draining node refuses every configuration change with 503 (`reload refused: this node is draining`
 for a SIGHUP); the dry run still answers. A signal during startup is held until it can act.

@@ -46,6 +46,7 @@ type recordingReporter struct {
 	// (filler_test.go, ARC-2).
 	evictedSegments []int
 	resident        []int
+	heldByCommit    []int
 	depth           []time.Duration
 	spillResident   map[api.TrackID]int64
 	written         []int64
@@ -69,6 +70,12 @@ func (r *recordingReporter) Resident(_ api.TrackRef, segments int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.resident = append(r.resident, segments)
+}
+
+func (r *recordingReporter) HeldByCommit(_ api.TrackRef, partitions int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.heldByCommit = append(r.heldByCommit, partitions)
 }
 
 func (r *recordingReporter) TimeShiftDepth(_ api.ChannelID, depth time.Duration) {
@@ -166,14 +173,26 @@ func writeSegmentsFrom(t *testing.T, session api.SegmentWriteSession, from, to i
 // a channel does to another: a partition is a channel-wide interval and the
 // durable tier evicts one, so a second track is the only way to ask whether it
 // evicted it for everybody.
-func writeTrackFrom(t *testing.T, session api.SegmentWriteSession, track api.TrackID, from, to int64) {
+func writeTrackFrom(t *testing.T, writer api.SegmentWriteSession, track api.TrackID, from, to int64) {
 	t.Helper()
 
+	// Each rolled pack lands before the next segment opens, as one does on a
+	// disk that keeps up: the ring keeps a partition whose commit is still in
+	// flight (#2307), and a test writing faster than its commits would see the
+	// hot tail one partition deeper than a node does. A test about a lagging
+	// commit holds one and writes without this helper.
+	var spill *Spill
+	if open, ok := writer.(*session); ok {
+		spill = open.store.durable
+	}
 	for seg := from; seg < to; seg++ {
-		if err := session.AppendChunk(track, seg, bytesFor(seg)); err != nil {
+		if spill != nil {
+			spill.Settle()
+		}
+		if err := writer.AppendChunk(track, seg, bytesFor(seg)); err != nil {
 			t.Fatalf("AppendChunk(%s, %d): %v", track, seg, err)
 		}
-		if err := session.CompleteSegment(track, seg); err != nil {
+		if err := writer.CompleteSegment(track, seg); err != nil {
 			t.Fatalf("CompleteSegment(%s, %d): %v", track, seg, err)
 		}
 	}
@@ -274,10 +293,11 @@ func TestTheRingKeepsOnlyTheHotTailOnceADurableTierIsAttached(t *testing.T) {
 func TestAPartitionThatLeavesTheWindowIsUnlinked(t *testing.T) {
 	// window = one partition: resident = 2, so at partition 3 everything below
 	// partition 2 has left the window.
-	memStore, _, dir := spilling(t, 10*time.Second, 0, nil)
+	memStore, spill, dir := spilling(t, 10*time.Second, 0, nil)
 	session := openSession(t, memStore, 0)
 
 	writeSegments(t, session, 4*testPartition)
+	spill.Settle()
 
 	for _, partition := range []int64{0, 1} {
 		if _, err := os.Stat(packPathIn(dir, partition)); !errors.Is(err, os.ErrNotExist) {
@@ -310,10 +330,13 @@ func TestATruncatedPackWithNoFooterIsDiscarded(t *testing.T) {
 		"the mfro's last byte":     1,
 	} {
 		t.Run(name, func(t *testing.T) {
-			memStore, _, dir := spilling(t, 40*time.Second, 0, nil)
+			memStore, spill, dir := spilling(t, 40*time.Second, 0, nil)
 			// Three partitions, not two: with the hot tail two deep, partition 0 has to
 			// have left the ring or Read never reaches the pack at all.
 			writeSegments(t, openSession(t, memStore, 0), 3*testPartition)
+			// The cut is measured back from the committed tail, so the commit has to
+			// have landed: one still in flight writes its footer after the cut (#2284).
+			spill.Settle()
 
 			pack := packPathIn(dir, 0)
 			info, err := os.Stat(pack)
@@ -341,8 +364,11 @@ func TestATruncatedPackWithNoFooterIsDiscarded(t *testing.T) {
 // broken volume. Reporting it as ErrNotFound would let a failing disk read as a
 // working eviction policy.
 func TestACommittedPackThatDoesNotReadBackIsNotAMiss(t *testing.T) {
-	memStore, _, dir := spilling(t, 40*time.Second, 0, nil)
+	memStore, spill, dir := spilling(t, 40*time.Second, 0, nil)
 	writeSegments(t, openSession(t, memStore, 0), 3*testPartition)
+	// The index is found from the end of a committed pack, so the commit has to
+	// have landed: read before it, the offset falls in the media (#2284).
+	spill.Settle()
 
 	// Corrupt one byte of the index, leaving the footer — and therefore the
 	// pack's claim to be committed — intact.
@@ -442,6 +468,7 @@ func TestARollNeverCommitsPastTheQuota(t *testing.T) {
 		if err := spill.Put(ref, testPartition, nil); err != nil {
 			t.Fatal(err)
 		}
+		spill.Settle()
 		return spill, reporter
 	}
 
@@ -469,8 +496,9 @@ func TestARollNeverCommitsPastTheQuota(t *testing.T) {
 // between them — no per-segment header, because the index is the header.
 func TestAPackIsSegmentsConcatenatedInGridOrder(t *testing.T) {
 	reporter := newRecordingReporter()
-	memStore, _, dir := spilling(t, 40*time.Second, 0, reporter)
+	memStore, spill, dir := spilling(t, 40*time.Second, 0, reporter)
 	writeSegments(t, openSession(t, memStore, 0), 2*testPartition)
+	spill.Settle()
 
 	pack := packPathIn(dir, 0)
 	raw, err := os.ReadFile(pack) //nolint:gosec // a path this test just built
@@ -480,10 +508,10 @@ func TestAPackIsSegmentsConcatenatedInGridOrder(t *testing.T) {
 
 	var want []byte
 	for seg := int64(0); seg < testPartition; seg++ {
-		want = append(want, bytesFor(seg)...)
+		want = append(want, encodePackMarker(seg, bytesFor(seg))...)
 	}
 	if got := raw[:len(want)]; string(got) != string(want) {
-		t.Errorf("the pack's media region = %q, want the segments concatenated: %q", got, want)
+		t.Errorf("the pack's media region = %q, want the segments concatenated behind their markers: %q", got, want)
 	}
 	wantSize := len(want) + packFreeHeaderSize + testPartition*packEntrySize + packFooterSize + int(mfraSize(nil))
 	if got := len(raw); got != wantSize {

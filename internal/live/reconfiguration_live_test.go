@@ -307,6 +307,7 @@ func TestAResolutionChangeKeepsBothProtocolsContinuous(t *testing.T) {
 		t.Fatalf("initial Period IDs and Configuration paths absent: periods=%v configs=%v segments=%v", retainedPeriods, seenConfigs, configSegments)
 	}
 	hlsMonitor := startHLSContinuityMonitor(t, h)
+	h.expectsDiscards("ingest-demux", feedRestartedOnItsSession)
 	for cycle, sizes := range [][3]string{{"800x450", "640x360", "400x224"}, {"640x360", "480x270", "320x180"}} {
 		hlsMonitor.setCycle(cycle + 1)
 		h.stopFeed()
@@ -461,6 +462,8 @@ func TestAnInputLostThenResumedAtANewFormatSlatesTheOldConfigurationThenOpensANe
 	}
 	d := cfg.Channels["ladder"].SegmentDuration.Duration()
 
+	h.expectsDiscards("ingest-demux", "the feed resumes after a fill, more than a second of silence on the same "+
+		"session, and the arrival gap drops the frame each track still held from the old run (#2286)")
 	h.stopFeed()
 	waitForFilledSegments(t, h, tracks...)
 	// The slate is told from media by the node's own row (developer guide §6,

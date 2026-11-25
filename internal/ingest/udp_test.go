@@ -379,3 +379,53 @@ func TestAMulticastInputDropsAUnicastDatagramFromASourceItsAllowlistDoesNotName(
 		})
 	}
 }
+
+// TestBindingAUDPInputReportsTheBufferTheKernelGrantedItsSocket is ING-16's wiring
+// (#2365): srtbuffer_test.go proves reportReceiveBuffer, and this proves
+// dialSocket calls it, so the gauge's source is the socket's own read-back. The
+// grant differs by OS (Linux doubles the request, darwin caps it), so the test
+// asks for the kind, a non-zero grant equal to what the bound socket reads back,
+// and no configured number.
+func TestBindingAUDPInputReportsTheBufferTheKernelGrantedItsSocket(t *testing.T) {
+	t.Parallel()
+	recorder := &recordingReporter{}
+	b := &branch{
+		log: slog.New(slog.DiscardHandler), said: map[string]bool{},
+		input: InputSpec{Name: "main", Address: Address{
+			Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t),
+		}},
+		options: CompositeOptions{Clock: timing.SystemClock{}, Edge: "ingest-demux"},
+		report:  report{to: recorder},
+	}
+	socket, err := dialSocket(t.Context(), b)
+	if err != nil {
+		t.Fatalf("binding the input: %v", err)
+	}
+	defer func() { _ = socket.Close() }()
+
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	granted, ok := recorder.receiveBuffer["main"]
+	if !ok || granted == 0 {
+		t.Fatalf("binding input main reported a receive buffer of %v, want its granted size", recorder.receiveBuffer)
+	}
+	if readBack := receiveBuffer(socket.raw); granted != readBack {
+		t.Errorf("binding reported %d bytes, but the bound socket reads back %d", granted, readBack)
+	}
+}
+
+// TestASocketsQueueFloorOnlyMovesForward is N1 of #2268's review: the reader
+// and the channel's tick both move a socket's since, and an older stamp landing
+// after a newer empty-queue instant must not hold the clock back further than
+// either says (#2265).
+func TestASocketsQueueFloorOnlyMovesForward(t *testing.T) {
+	t.Parallel()
+	var s datagramSocket
+	empty, read := time.Unix(1_800_000_001, 0), time.Unix(1_800_000_000, 0)
+	s.advance(empty)
+	s.advance(read)
+	if got := time.Unix(0, s.since.Load()); !got.Equal(empty) {
+		t.Errorf("a stamp read %v after the queue was seen empty at %v moved since to %v, want %v",
+			read, empty, got, empty)
+	}
+}

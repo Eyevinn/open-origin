@@ -76,8 +76,9 @@ import (
 // for every track class, which is what lets M1 ship one number and no
 // per-track-class knob. It was 30s (with a 15·d multiplier) until 2026-08-26;
 // nothing in ADR-0009 pins the larger figure — its ceiling is "not an hour" —
-// and the smaller one costs three times the pack count for a crash-loss and
-// eviction cadence a third as long.
+// and the smaller one costs three times the pack count for an eviction cadence
+// a third as long. A crash's loss no longer follows it: the start-up sweep keeps
+// an open pack's whole segments (reclaim.go, #2261).
 const minPartitionDuration = 10 * time.Second
 
 // partitionDuration is the nominal partition size an operator never sets —
@@ -134,7 +135,9 @@ func residentPartitions(window, d time.Duration, k int64) int64 {
 
 // hotTailPartitions is how many partitions the RAM ring keeps once a durable
 // tier is attached (Decision 11): the one being written and the one before it,
-// and never a number derived from window.
+// and never a number derived from window. It keeps more only while a commit is
+// in flight (#2307): a partition whose pack is still committing stays, and every
+// one above it, until the commit settles (sweepLocked).
 //
 // Two is the floor residentPartitions already banks, so a channel whose window
 // is smaller than the hot tail behaves identically with and without spill —
@@ -299,6 +302,13 @@ type Reporter interface {
 	// hot tail rather than the window once a durable tier is attached.
 	Resident(ref api.TrackRef, segments int)
 
+	// HeldByCommit reports how many partitions this track's namespace keeps in
+	// RAM past its hot tail right after a sweep, because their pack's commit
+	// has not settled (#2307, #2322). It is reported beside Resident whenever a
+	// durable tier is attached, zero included: zero is the steady state, and a
+	// stalled fsync is what moves it.
+	HeldByCommit(ref api.TrackRef, partitions int)
+
 	// TimeShiftDepth reports the depth this channel's retention arithmetic
 	// keeps this node to across every tier it has — resident partitions times
 	// the effective partition size, which is the number the SIGHUP
@@ -412,7 +422,9 @@ func (m *Memory) sweepLocked(ref api.TrackRef, state *trackState, ret Retention,
 	// once a durable tier is attached (Decision 11). Deriving both from the
 	// same resident is what makes the ring's cursor provably never lag the
 	// disk's: ringKeepFrom >= diskKeepFrom for every window, so a partition is
-	// dropped from RAM before it is unlinked and never the other way round.
+	// dropped from RAM before it is unlinked and never the other way round,
+	// except while a commit is in flight (#2307): the loop below keeps a
+	// partition whose pack is still committing, which the disk may unlink.
 	resident := residentPartitions(ret.Window, ret.SegmentDuration, k)
 	diskKeepFrom := current - resident + 1
 	ringKeepFrom := current - ringPartitions(resident, m.durable != nil) + 1
@@ -421,11 +433,16 @@ func (m *Memory) sweepLocked(ref api.TrackRef, state *trackState, ret Retention,
 		ringKeepFrom = min(ringKeepFrom, last)
 	}
 
-	for partition := state.sweptTo; partition < ringKeepFrom; partition++ {
-		evicted = append(evicted, m.evictPartitionLocked(ref, state, partition, k)...)
-	}
-	if ringKeepFrom > state.sweptTo {
-		state.sweptTo = ringKeepFrom
+	// A partition whose pack is still committing stays, and every one above it
+	// with it, since sweptTo is one cursor (#2307): a failed commit raises the
+	// disk floor past it, and until then the floor listed it, so only the ring
+	// can serve what was listed. It goes at the first roll after the commit
+	// settles, which is a refused pack's rule too (spill.go's commitLocked).
+	for ; state.sweptTo < ringKeepFrom; state.sweptTo++ {
+		if m.durable != nil && m.durable.committingPartition(ref, state.sweptTo) {
+			break
+		}
+		evicted = append(evicted, m.evictPartitionLocked(ref, state, state.sweptTo, k)...)
 	}
 
 	// The partitions to unlink are returned rather than unlinked, because an
@@ -445,6 +462,9 @@ func (m *Memory) sweepLocked(ref api.TrackRef, state *trackState, ret Retention,
 	released = stale && state.sweptTo > last && (m.durable == nil || state.unlinkedTo > last)
 	if m.reporter != nil {
 		m.reporter.Resident(ref, len(state.segments))
+		if m.durable != nil {
+			m.reporter.HeldByCommit(ref, int(max(0, ringKeepFrom-state.sweptTo)))
+		}
 		if !stale {
 			// The channel's depth is the live Configuration's to report; a
 			// namespace ageing out of the window would flap it.

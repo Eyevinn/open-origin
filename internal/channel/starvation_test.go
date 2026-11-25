@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"cmp"
 	"context"
 	"testing"
 	"time"
@@ -55,6 +56,13 @@ type starvedRun struct {
 	// fails an assertion by name instead of leaving the run to fail an
 	// unrelated one later.
 	t *testing.T
+
+	// step is the advance starve makes per poll: pollStep, or the cadence of
+	// a sink whose d is not sinkSegment's. A step across several of the sink's
+	// ticks leaves the last of them to SettleTicks' redelivery, whose handling
+	// nothing waits for, so a verdict it reaches lands either side of the next
+	// advance (#2278).
+	step time.Duration
 }
 
 // startLadder puts the four-rendition ladder on air and leaves it there.
@@ -192,14 +200,15 @@ func (r *starvedRun) feedPlaced(count int, send func()) {
 func (r *starvedRun) starve(d time.Duration) {
 	r.t.Helper()
 
-	for elapsed := time.Duration(0); elapsed < d; elapsed += pollStep {
+	step := cmp.Or(r.step, pollStep)
+	for elapsed := time.Duration(0); elapsed < d; elapsed += step {
 		if len(r.drained) > 0 {
 			// The channel is already gone. Advancing a clock nothing reads is
 			// only real time spent, and a test that stopped it deliberately has
 			// already had every tick it is going to get.
 			return
 		}
-		r.clock.Advance(pollStep)
+		r.clock.Advance(step)
 		if !awaitPoll(r.t, r.clock, r.drained) {
 			r.t.Fatalf("the sink did not finish the poll at %s before the test's deadline",
 				r.clock.Now().Sub(sinkEpoch))

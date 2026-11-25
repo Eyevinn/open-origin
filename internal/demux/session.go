@@ -190,6 +190,15 @@ type Session struct {
 	// so the counter and the log line can never say different numbers.
 	unsupported int
 
+	// continuityDrops counts the frames a continuity break discarded: one for
+	// each break that found a frame in progress on a declared track (#2279).
+	continuityDrops int
+
+	// tearDrops counts the frames an arrival gap's tear discarded: one for each
+	// declared track that had a frame in progress when the input went silent
+	// (#2286).
+	tearDrops int
+
 	// pending is a discontinuity detected on the transport that has not yet been
 	// stamped on a unit.
 	pending map[int]bool
@@ -438,6 +447,9 @@ func (s *Session) continuityBroken(pid int, pkt *packet.Packet, signalled bool) 
 		return false
 	}
 
+	if st, known := s.streams[pid]; known && st.assembler != nil && st.assembler.Buffered() > 0 {
+		s.continuityDrops++
+	}
 	s.reset(pid)
 	return true
 }
@@ -477,7 +489,10 @@ func (s *Session) tear() {
 	s.eit.Reset()
 	clear(s.lastPayload)
 	s.havePCR = false
-	for pid := range s.streams {
+	for pid, st := range s.streams {
+		if st.assembler != nil && st.assembler.Buffered() > 0 {
+			s.tearDrops++
+		}
 		s.resetStream(pid)
 	}
 }
@@ -888,6 +903,24 @@ func (s *Session) unsupportedOnce(st *stream, track TrackBinding) {
 // whether that is also a door's refusal is internal/ingest's translation to
 // make (#191).
 func (s *Session) UnsupportedCodecs() int { return s.unsupported }
+
+// ContinuityDrops is how many frames in progress a continuity break discarded
+// (#2279): the reset continuityBroken makes drops the open frame rather than
+// splicing it, and this counts one per break that tore a frame, read off the
+// session for UnsupportedCodecs' reason. It is a lower bound on frames lost: a
+// lost packet that held a frame's start loses the frame held before it and the
+// next one, and counts one. A break that found nothing in progress drops
+// nothing here, and neither does an arrival gap's tear, which is the same reset
+// for every PID and is counted by TearDrops.
+func (s *Session) ContinuityDrops() int { return s.continuityDrops }
+
+// TearDrops is how many frames in progress an arrival gap's tear discarded
+// (#2286): one per declared track that held a frame when the input went silent
+// for longer than maxArrivalSilence. A video PES without a length is held until
+// the next one starts, so almost every such silence drops the video track's last
+// frame, complete or not. A counter that also jumps across the silence finds the
+// frame already gone and counts nothing more at its continuity break.
+func (s *Session) TearDrops() int { return s.tearDrops }
 
 // describe says once what the input carries that no track claimed.
 //

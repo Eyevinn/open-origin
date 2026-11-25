@@ -338,3 +338,31 @@ func TestTheSweepIsToldWhichChannelsAwaitTheirFirstRead(t *testing.T) {
 		t.Errorf("the sweep was told %v are configured, want all three", sweeper.asked)
 	}
 }
+
+// TestAFooterlessPackWarnsWhatWasKeptAndWhatWasDropped is the user's wording for
+// the footerless WARN once the sweep recovers (#2261, 2026-11-21): still a WARN,
+// since the previous run did not finish draining, and it says what was kept,
+// with the segments recovered and the bytes dropped as fields. The sentence holds
+// when a pack held no whole segment and was deleted (segments_recovered=0).
+func TestAFooterlessPackWarnsWhatWasKeptAndWhatWasDropped(t *testing.T) {
+	logger, logged := captureLog(t)
+	sweeper := &stubSweeper{result: store.Reclamation{Unfinished: 2, UnfinishedBytes: 9000, Recovered: 7,
+		Dropped: 311, Kept: 2, KeptBytes: 8900}}
+
+	reclaimSegDir(logger, sweeper, configWithChannels("demo"))
+
+	line := logged.String()
+	for _, want := range []string{
+		"level=WARN msg=\"a previous run left spill packs with no commit footer",
+		"Every whole segment in them was kept and its pack committed",
+		"and any pack holding none, were dropped",
+		"packs=2", "segments_recovered=7", "bytes_dropped=311",
+	} {
+		if !strings.Contains(line, want) {
+			t.Errorf("the footerless line does not carry %q:\n%s", want, line)
+		}
+	}
+	if strings.Contains(line, "never readable") {
+		t.Errorf("the footerless line still says the media was never readable:\n%s", line)
+	}
+}

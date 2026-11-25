@@ -2,7 +2,7 @@
 // UDP and multicast, RTP, SRT, Enhanced RTMP, DASH-IF CMAF-Ingest, HLS pull, later MoQ —
 // together with the per-source jitter and reorder window, input redundancy and
 // failover between two sources for one program, and the hardening that treats
-// every byte as adversarial (ING-1..15).
+// every byte as adversarial (ING-1..16).
 //
 // Two contracts are this package's alone to keep:
 //
@@ -32,17 +32,30 @@
 // declares a transport no constructor has registered is refused at load rather
 // than accepted and silently unserved ("declared, not built").
 //
+// It also hosts the takeover hand-off (ADR-0017; handoff.go, handover.go), the
+// running node's half of replacing it without a stop: over a Unix socket under
+// segdir it passes its listening sockets, as descriptors, and each channel's
+// anchor; forwards the datagrams it reads, which the taker packages in step;
+// digests each position it packages and compares it with the taker's (the
+// same-cut gate); and, once every pack it has open is committed, seals and hands
+// over each channel's writer term. Each end is a process of the same user on the
+// same segdir, so what the other sends is trusted (ING-12's carve-out). The
+// sequence's rules are the ADR's; this package keeps them at the wire.
+//
 // It does not own the meaning of the bytes. Parsing PAT/PMT/PES, detecting a
 // codec, and tracking parameter sets are internal/demux's; this package binds the
 // socket, recovers datagram order, and stamps arrival time. It does not own the
 // grid either: arrival wall-clock time rides on api.MediaUnit.ArrivalTS, and
-// internal/timing decides what it means (TIME-8). It keeps one clock of its own,
-// Frontier: the origin-edge clock an hls-program-date-time channel judges its
-// positions on in place of the wall clock (ADR-0015, #1342). It is read from the
-// pulled playlists, which only this package sees, and the follower's deadline,
-// the packager's backstop, the fill and the silence clauses all read it; it says
-// when a position is due and never where it lies, which stays PDT over d. Every other
-// channel has none and runs on the wall clock. It does not own classification:
+// internal/timing decides what it means (TIME-8). It keeps two clocks of its
+// own. Frontier is the origin-edge clock an hls-program-date-time channel judges
+// its positions on in place of the wall clock (ADR-0015, #1342). It is read from
+// the pulled playlists, which only this package sees, and the follower's
+// deadline, the packager's backstop, the fill and the silence clauses all read
+// it; it says when a position is due and never where it lies, which stays PDT
+// over d. Every other channel has none. Arrivals is the wall clock less the age
+// of the oldest datagram still waiting in an input's socket queue, which only
+// this package can ask (#2265); the same verdicts read it on every channel, and
+// it moves no renderer. It does not own classification:
 // a branch reports what its transport lost and its demuxer detected, and the
 // verdict is a channel-level fact one branch cannot see (DEMUX-10).
 //
@@ -54,7 +67,7 @@
 // nothing and says so: the honest state of a node being set up rather than a
 // channel that looks alive and carries no media (see CompositeOptions.Inputs).
 //
-// Governed by: ING-1..15, MEDIA-1, MEDIA-2, MEDIA-3, NFR-3, NFR-4, NFR-6,
+// Governed by: ING-1..16, MEDIA-1, MEDIA-2, MEDIA-3, NFR-3, NFR-4, NFR-6,
 // NFR-13, MON-11; ADR-0002, ADR-0012, ADR-0013, ADR-0015.
 //
 // Vocabulary (CONTEXT.md): arrival time is not media time — ArrivalTS is the

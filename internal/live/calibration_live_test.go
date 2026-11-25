@@ -151,7 +151,7 @@ func reserveCalibrationReservation(t *testing.T, transport string, channels int)
 // Every channel reaching LIVE is the caller's assertion, not this function's.
 func startCalibrationRun(t *testing.T, transport string, channels int, thumbnails bool, window string) *calibrationRun {
 	t.Helper()
-	h := &Harness{t: t, tmp: t.TempDir(),
+	h := &Harness{t: t, tmp: shortTempDir(t),
 		control: &http.Client{Timeout: 10 * time.Second},
 		public:  &http.Client{Timeout: 10 * time.Second}}
 	// The one line every node this harness starts logs on the way up. The spill

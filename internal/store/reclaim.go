@@ -3,10 +3,12 @@ package store
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
@@ -49,14 +51,15 @@ import (
 // So the rule is narrower than "delete what the log cannot vouch for", and it
 // is three rules rather than one:
 //
-//   - a pack with **no commit footer** is unlinked. No reader can address it
-//     (Decision 13), and an unfinished partition needs an unlink rather than a
-//     repair pass. This is the half the first version already had right. Since
-//     #57 it also *means* more than it did: a draining process seals its own
-//     open packs (Spill.CommitOpenPacks), so a footerless pack here is a run
-//     that did not finish draining rather than the ordinary residue of a clean
-//     stop — counted apart as Reclamation.Unfinished, and said out loud by the
-//     composition root, but still only unlinked.
+//   - a pack with **no commit footer** is recovered: every whole segment
+//     behind its marker is kept, the torn tail after the last one is cut, and
+//     the pack is committed and kept as the next rule keeps it (recoverPack,
+//     #2261). One that holds no whole segment, a FLXPACK2 one among them, is
+//     unlinked. Since #57 a draining process seals its own open packs
+//     (Spill.CommitOpenPacks), so a footerless pack here is a run that did not
+//     finish draining rather than the ordinary residue of a clean stop —
+//     counted apart as Reclamation.Unfinished, and said out loud by the
+//     composition root.
 //   - a **committed** pack under a channel this node **still has configured** is
 //     kept: left on the volume so its positions keep serving, and its bytes
 //     credited to Spill.total so the ceiling stays true. It is then evicted by
@@ -101,6 +104,36 @@ import (
 // rest.
 const segDirMarker = ".open-origin-segdir"
 
+// stateDir is the dot-directory under segdir that holds the node's state rather
+// than media, and timelineDatabase the timeline's file in it (HA-1, #2259; user,
+// 2026-11-21). A dotfile for the marker's reason. A channel whose id is ".state"
+// writes to the same directory, and no file clashes: its namespaces are decimal
+// directories and its records are dotfiles, so the sweep walks the directory as
+// the channel's and leaves the database's three files alone (isTimelineDatabase).
+const (
+	stateDir         = ".state"
+	timelineDatabase = "timeline.db"
+	handoffSocket    = "handoff.sock"
+)
+
+// TimelineDatabase is where the timeline's database lives under a segdir.
+func TimelineDatabase(segdir string) string {
+	return filepath.Join(segdir, stateDir, timelineDatabase)
+}
+
+// HandoffSocket is where a running node answers the process taking it over
+// (ADR-0017, #2263; user, 2026-11-21), mode 0600, beside the timeline's database.
+func HandoffSocket(segdir string) string {
+	return filepath.Join(segdir, stateDir, handoffSocket)
+}
+
+// isTimelineDatabase reports whether one entry under stateDir is one of the
+// database's files: the database, the -wal and -shm SQLite keeps beside it, the
+// marker a failed write leaves, or a file set aside after one (internal/timeline).
+func isTimelineDatabase(entry os.DirEntry) bool {
+	return entry.Type().IsRegular() && strings.HasPrefix(entry.Name(), timelineDatabase)
+}
+
 // segDirMarkerText is written into the marker rather than leaving it empty,
 // because the person who finds this file is an operator wondering what created
 // it, and an empty file answers nothing. It states the layout, what survives a
@@ -113,9 +146,10 @@ Media below this file is written as {channel}/{configID}/{track}/{partition}.pac
 At startup open-origin keeps every pack that carries a commit footer and belongs to
 a channel this node still has configured: those packs go on being served, their
 bytes are counted against node.segdir_quota, and they leave later on the ordinary
-live-window policy. It deletes the rest — a pack with no footer, which holds
-nothing a reader can address, and any pack under a channel that is no longer in
-the configuration.
+live-window policy. A pack with no footer under such a channel is cut after its
+last whole segment and committed, and kept the same way; one with no whole
+segment is deleted, and so is any pack under a channel that is no longer in the
+configuration.
 
 Inside each channel directory, beside its {configID} namespaces, sits
 .configuration: a hidden file holding the latest Configuration that channel
@@ -127,10 +161,20 @@ Beside it, .programmes.jsonl holds, a JSON line each, the programmes the channel
 recorded that are still in its window, so a restart lists them again; the sweep
 treats it as it treats .configuration.
 
+.state/timeline.db is the channels' timeline (their Configurations, Intervals,
+filler spans and programmes), an SQLite database a restart reads back to carry
+on where the previous run left off; SQLite keeps timeline.db-wal and
+timeline.db-shm beside it. A database that stopped taking rows is set aside at
+the next start as timeline.db.broken-<time>, kept for whoever looks into it. The
+sweep never deletes any of them. Removing them while open-origin is stopped costs
+the next start that history, which it then rebuilds from .configuration and the
+packs.
+
 A process that drains on SIGTERM or SIGINT writes the footers of the packs it
 still had open, so a footerless pack under a configured channel means the
 previous run did not finish draining: it was killed, it crashed, or this volume
-refused the write. That is logged as a warning at the next start.
+refused the write. That is logged as a warning at the next start, with the
+segments it kept and the bytes it dropped.
 
 open-origin deletes only files matching that layout, and only in a directory
 holding this marker. Do not keep anything else here.
@@ -156,10 +200,11 @@ type Reclamation struct {
 	Kept      int
 	KeptBytes int64
 
-	// Unfinished is the subset of Packs that were unlinked for having no commit
-	// footer under a channel this node still has configured — as against the
-	// rest, which are the packs of a channel that has left the configuration and
-	// say nothing about how the previous run ended.
+	// Unfinished is the packs found with no commit footer under a channel this
+	// node still has configured, and UnfinishedBytes their size as found — as
+	// against the packs of a channel that has left the configuration, which say
+	// nothing about how the previous run ended. Each was recovered, and is then
+	// in Kept, or held no whole segment and is in Packs (#2261).
 	//
 	// It is counted apart because since #57 the two mean different things. A
 	// draining process seals its open packs (Spill.CommitOpenPacks), so a
@@ -172,6 +217,12 @@ type Reclamation struct {
 	// meant to.
 	Unfinished      int
 	UnfinishedBytes int64
+
+	// Recovered is the whole segments those packs kept, and Dropped the bytes
+	// of them that were not kept: each torn tail, and every pack that kept
+	// nothing.
+	Recovered int
+	Dropped   int64
 
 	// Foreign is how many entries did not match the layout and were therefore
 	// left strictly alone. A non-zero count is worth an operator's attention
@@ -187,16 +238,18 @@ type Reclamation struct {
 
 // ReclaimPreviousRuns settles this tier's account with whatever a previous run
 // of this node left on its volume, and does it before this tier has written a
-// byte. Every committed pack of a configured channel is kept and counted; every
-// footer-less pack, and everything under a channel that is no longer
+// byte. Every committed pack of a configured channel is kept and counted, and so
+// is every footer-less one once its whole segments are recovered and committed;
+// a footer-less pack with none, and everything under a channel that is no longer
 // configured, is unlinked.
 //
 // **It deletes, rather than refusing to start or warning and continuing**, and
 // that is the load-bearing choice for the two categories above because deleting
 // media is the destructive option. The argument is not "these bytes are
-// probably stale". A pack with no footer is provably unreadable — Get finds no
-// magic and answers ErrNotFound, so no client can ever be served a byte of it
-// (Decision 13) — and a pack under a channel that has left the configuration is
+// probably stale". A pack with no footer and no whole segment behind a marker is
+// provably unreadable — Get finds no magic and answers ErrNotFound, so no client
+// can ever be served a byte of it (Decision 13) — and a pack under a channel that
+// has left the configuration is
 // provably unclaimable, because no session will ever open that namespace. The
 // two alternatives both fail on something concrete: refusing to start turns a
 // disk condition into lost liveness, which is the one trade Decision 14 forbids
@@ -302,7 +355,7 @@ func (s *Spill) ReclaimPreviousRunsKeeping(configured, pending []api.ChannelID) 
 
 	run := &sweep{}
 	for _, entry := range entries {
-		if entry.Name() == segDirMarker {
+		if entry.Name() == segDirMarker || entry.Name() == segDirLock {
 			continue
 		}
 		if !isLayoutDir(entry, channelLevel) {
@@ -320,7 +373,18 @@ func (s *Spill) ReclaimPreviousRunsKeeping(configured, pending []api.ChannelID) 
 	for name := range s.kept {
 		s.keptOwner[name] = live[name]
 	}
+	if counter, counts := s.reporter.(RecoveryReporter); counts && run.result.Recovered > 0 {
+		counter.SpillSegmentsRecovered(run.result.Recovered)
+	}
 	return run.result, errors.Join(run.failures...)
+}
+
+// RecoveryReporter is the one series the sweep feeds,
+// open_origin_spill_segments_recovered_total (#2261), asked of the tier's Reporter
+// rather than added to it: Reporter is per track and a sweep knows directory
+// names, not TrackRefs, so the count is the node's.
+type RecoveryReporter interface {
+	SpillSegmentsRecovered(segments int)
 }
 
 // adoptLocked takes the previous run's committed packs onto this tier's books:
@@ -355,7 +419,12 @@ func (s *Spill) adoptUnmarkedLocked(marker string) (Reclamation, error) {
 	if err != nil {
 		return out, fmt.Errorf("store: reading %s: %w", s.dir, err)
 	}
-	out.Foreign = len(entries)
+	// The lock HoldSegDir took before the sweep is this node's, not content.
+	for _, entry := range entries {
+		if entry.Name() != segDirLock {
+			out.Foreign++
+		}
+	}
 
 	if err = os.WriteFile(marker, []byte(segDirMarkerText), spillFileMode); err != nil {
 		return out, fmt.Errorf("store: claiming %s as a spill directory: %w", s.dir, err)
@@ -408,6 +477,12 @@ type keptPack struct {
 	path      string
 	partition int64
 	bytes     int64
+
+	// unfinished is that the pack had no footer when the sweep found it and was
+	// recovered: the one sign of a SIGKILL a restart with no surviving timeline
+	// log has, per track (#2296). Recovery commits the pack, so the volume
+	// cannot say it afterwards.
+	unfinished bool
 }
 
 // directory sweeps one directory of the layout and reports whether it is now
@@ -459,6 +534,15 @@ func (w *sweep) directory(path string, level int) bool {
 			if !w.abandonedRecord(child) {
 				emptied = false
 			}
+		// The timeline's database is the node's, never a channel's: kept
+		// whatever the channel directory it shares is (#2259).
+		case level == configLevel && w.channel == stateDir && isTimelineDatabase(entry):
+			emptied = false
+		// The hand-off socket is the running node's, or a stopped one's the
+		// next start replaces (#2263).
+		case level == configLevel && w.channel == stateDir && entry.Name() == handoffSocket &&
+			entry.Type()&os.ModeSocket != 0:
+			emptied = false
 		case !isLayoutDir(entry, level):
 			w.result.Foreign++
 			emptied = false
@@ -483,6 +567,10 @@ func (w *sweep) within(entry os.DirEntry, level int) *sweep {
 	return w
 }
 
+// sweepOpened runs between the sweep's open of a pack and its lock: nothing in
+// production, the writer's unlink and re-create in the test that races them.
+var sweepOpened = func(string) {}
+
 // pack decides one pack's fate and reports whether the file is gone.
 //
 // The size is measured before anything else because it is the only moment it
@@ -499,6 +587,24 @@ func (w *sweep) pack(path string, entry os.DirEntry, partition int64) bool {
 		// walk's whole posture is that it acts only on what it can see.
 		w.fail(fmt.Errorf("store: measuring %s before reclaiming it: %w", path, err))
 		return false
+	}
+	// A pack another process holds is one it is still writing (ADR-0017 rule (a),
+	// #2262): neither recovered nor unlinked. The lock taken here is held
+	// through what follows, so that process cannot start writing it meanwhile.
+	// What follows acts by path, so the locked file must still be the one
+	// there: a writer can unlink the pack between the open and the lock and
+	// create the path again, locked, as a new file.
+	if held, openErr := os.Open(path); openErr == nil { //nolint:gosec // the path came from ReadDir under segdir
+		defer held.Close() //nolint:errcheck // a read-only handle has nothing to report on close
+		sweepOpened(path)
+		if errors.Is(lockFile(held, true), errHeld) {
+			return false
+		}
+		locked, lockedErr := held.Stat()
+		there, thereErr := os.Lstat(path)
+		if lockedErr != nil || thereErr != nil || !os.SameFile(locked, there) {
+			return false
+		}
 	}
 
 	// Whether this pack is evidence of a run that never finished draining, or
@@ -522,6 +628,22 @@ func (w *sweep) pack(path string, entry os.DirEntry, partition int64) bool {
 			return false
 		}
 		unfinished = true
+		w.result.Unfinished++
+		w.result.UnfinishedBytes += info.Size()
+		segments, media, size, recoverErr := recoverPack(path)
+		if recoverErr != nil {
+			// The footer read's answer, for its reason: the file is left as it
+			// is, and the failure is loud.
+			w.fail(fmt.Errorf("store: recovering %s: %w", path, recoverErr))
+			return false
+		}
+		if segments > 0 {
+			w.result.Recovered += segments
+			w.result.Dropped += info.Size() - media
+			w.keep(path, partition, size)
+			w.kept[len(w.kept)-1].unfinished = true
+			return false
+		}
 	}
 
 	if err = os.Remove(path); err != nil {
@@ -531,10 +653,42 @@ func (w *sweep) pack(path string, entry os.DirEntry, partition int64) bool {
 	w.result.Packs++
 	w.result.Bytes += info.Size()
 	if unfinished {
-		w.result.Unfinished++
-		w.result.UnfinishedBytes += info.Size()
+		w.result.Dropped += info.Size()
 	}
 	return true
+}
+
+// recoverPack commits a footerless pack's whole segments where it lies: the file
+// is cut where the last one ends (recoverPackIndex), and the index, footer and
+// mfra are written in commitLocked's two syncs, so a crash inside this leaves a
+// footerless pack the next start recovers again. It reports the segments kept,
+// the bytes of them and their markers, and the committed size; a pack with none
+// is left as it was, for the caller to unlink.
+func recoverPack(path string) (segments int, media, size int64, err error) {
+	file, err := os.OpenFile(path, os.O_RDWR, 0) //nolint:gosec // the path came from ReadDir under segdir
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	defer file.Close() //nolint:errcheck // closed explicitly on the path that wrote
+
+	index, syncs, media, err := recoverPackIndex(file)
+	if err != nil || len(index) == 0 {
+		return 0, 0, 0, err
+	}
+	tail, commit := encodePackTail(index, media, syncs)
+	if err = file.Truncate(media); err != nil {
+		return 0, 0, 0, err
+	}
+	if _, err = file.Seek(media, io.SeekStart); err != nil {
+		return 0, 0, 0, err
+	}
+	if err = writeAndSync(file, tail); err != nil {
+		return 0, 0, 0, err
+	}
+	if err = writeAndSync(file, commit); err != nil {
+		return 0, 0, 0, err
+	}
+	return len(index), media, media + int64(len(tail)+len(commit)), file.Close()
 }
 
 // keep records one committed pack the tier is taking over. The partition comes
@@ -810,6 +964,30 @@ func (s *Spill) CommittedPositions(track api.TrackRef) ([]int64, error) {
 	}
 	slices.Sort(positions)
 	return positions, nil
+}
+
+// Unfinished reports whether this start's sweep recovered a footerless pack of
+// track: the previous run was killed while that track had a pack open, so it
+// was building the position after the newest one the pack holds (#2296).
+// Reclamation.Unfinished counts these packs for the node; this asks it of one
+// track, from the kept books, which name a pack by the path packPath gave it.
+func (s *Spill) Unfinished(track api.TrackRef) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	dir := s.trackDir(track)
+	for _, p := range s.kept[pathComponent(string(track.Channel))] {
+		if p.unfinished && p.configID == track.ConfigID && filepath.Dir(p.path) == dir {
+			return true
+		}
+	}
+	return false
+}
+
+// Unfinished hands on the durable tier's answer; a chain with no local disk
+// under it found no pack at all.
+func (m *Memory) Unfinished(track api.TrackRef) bool {
+	return m.durable != nil && m.durable.Unfinished(track)
 }
 
 // readPackAt opens one pack by path and reads its index, which is what

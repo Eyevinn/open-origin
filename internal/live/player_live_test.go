@@ -658,6 +658,7 @@ func TestPlayersSurviveEncoderRestartAndReconfiguration(t *testing.T) {
 			// pause outlasts the loss timeout and each restart returns into filled
 			// positions; reconfigure-encoder starts at once, so its new IDR can land
 			// inside the position the old run left open instead.
+			h.expectsDiscards("ingest-demux", feedRestartedOnItsSession)
 			if scenario == "encoder-restart" {
 				h.expectsFillerReturnDiscards(boundedByEvents, "each of the three restarts goes to filler, and the restarted "+
 					"encoder's media for the filled positions is dropped: 150 units of each video track and 282 of "+
@@ -712,6 +713,8 @@ func TestPlayersStayContinuousAcrossAFillerSpan(t *testing.T) {
 	t.Parallel()
 	requirePlayerDriver(t)
 	h := newIntervalHarness(t, "filler")
+	h.expectsDiscards("ingest-demux", "each restart follows a six-second pause on the same session, and the "+
+		"arrival gap drops the frame each track still held from the old run (#2286)")
 	h.expectsFillerReturnDiscards(boundedByEvents, "each of the three restarts returns into positions the fill wrote: 150 "+
 		"units of v720 and 282 of a-main in each of the three runs that first counted it (#1003)")
 	h.expectsReanchors("ladder", 3, "encoder restart", boundedByEvents, "each restarted encoder begins a timeline of "+
@@ -775,6 +778,7 @@ func TestPlayersAnswerThumbnailsBesideTheLadder(t *testing.T) {
 		"the one archived run, of 2026-11-03; at most one at each of its three events (#1674)")
 	h.expectsReanchorDiscards(boundedByEvents, "each reconfigure-encoder restarts the encoder, which is re-anchored "+
 		"on, and the units of the new session that no Interval can place are discarded")
+	h.expectsDiscards("ingest-demux", feedRestartedOnItsSession)
 	pc := startPlayerControl(t, h)
 	proxyBase, proxy := startPlayerProxy(t, h)
 

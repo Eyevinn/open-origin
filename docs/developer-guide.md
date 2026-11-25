@@ -193,6 +193,13 @@ with it. After either, sweep the machine — `ps -Ao pid,ppid,comm` for `ffmpeg`
 `cmafposter`, `tsfeed` with PPID 1 (or your session's subreaper on Linux) — before the next run, and
 the numbers from any lane that followed it are suspect.
 
+**A Linux live host needs `net.core.rmem_max` ≥ 4194304.** Below it, every UDP/RTP lane's teardown
+sweep goes red on the WARN `udp receive buffer smaller than requested` (#2266), and it is meant to:
+the rig would otherwise measure loss and timing on a socket with a fraction of the buffer the lanes
+assume. Read `sysctl net.core.rmem_max` before the run. A Mac's default cap grants the 4 MiB. A
+takeover lane needs `net.core.wmem_max` ≥ 4194304 per forwarded input as well, or its sweep goes red
+on `hand-off send buffer smaller than requested` (#2314).
+
 **A capture through the stage.** `go run ./hack/timingreplay -vector <ts|ertmp|cmaf|cmaf-tfdt|hls-pdt|ladder>
 [-rate N/D] [-d D] FILE [FILE2]` replays a real encoder's stamps (an FLV, or a TS read by the TS
 door's own demuxer) through `timing.Stage` under one ingest's option vector, with the invariants on,
@@ -414,14 +421,22 @@ restarted node publishes `floor(now / d)`, so the restart lane compares the raw 
 ### 8.9 The DVR window is memory, so it comes back empty
 
 Without `segdir` the depth after a restart is what was rebuilt since. With it, a startup sweep keeps
-footered packs of configured channels, credits `segdirQuota`, drops a crash's footerless remains and
-unconfigured channels' packs (`internal/store/reclaim.go`, and the `.open-origin-segdir` marker).
+footered packs of configured channels, credits `segdirQuota`, commits the whole segments of a crash's
+footerless packs after cutting their torn tails, and drops unconfigured channels' packs
+(`internal/store/reclaim.go`, and the `.open-origin-segdir` marker).
 
-The ConfigID log is in-process, so the volume answers for it: every ConfigID minted is above the
-namespaces `segdir` already holds, and `.configuration` holds the last Configuration, so a restart
-whose declaration matches **resumes** that namespace. Anything else mints; a spent ConfigID is never
-reused. Two nodes on one `segdir` for one channel overwrite each other. A restart inside the previous
-partition writes `{partition}.1.pack` beside the kept one.
+The ConfigID log is the database at `<segdir>/.state/timeline.db` (HA-1) where one opens, and a
+restart projects it. Where none does (a segdir written before it, or a file that would not open) the
+volume answers for the log: every ConfigID minted is above the namespaces `segdir` already holds, and
+`.configuration` holds the last Configuration, so a restart whose declaration matches **resumes** that
+namespace. Anything else mints; a spent ConfigID is never reused. Two processes on one `segdir` are
+fenced two ways (`internal/store/fence.go`): the channel's writer term, a row in that database that
+every `Put` and commit reads back before a byte reaches the file while the database takes rows (after
+a failed write or open the term is held in memory and fences nothing), and a lock on each open pack and on
+the segdir (`flock`), so a plain start is refused where a node runs and only `serve --takeover`
+(ADR-0017) shares the segdir. **The lock holds on unix only**: where `flock` does not exist
+(`internal/store/packlock_other.go`) it is a no-op, and the term check is all that fences two
+processes. A restart inside the previous partition writes `{partition}.1.pack` beside the kept one.
 
 ### 8.10 What a player actually sees
 

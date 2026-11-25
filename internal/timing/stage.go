@@ -185,6 +185,12 @@ type GridUnit struct {
 	// Anchor is the Interval's PTS-to-grid map, for the same reason.
 	Anchor Anchor
 
+	// Drift is Anchor's api.IntervalOpened.Drift, for the same reason, and nil
+	// where the stage set Anchor on no IDR's arrival (recordDrift). A same-map
+	// release reads it again (remeasured), and the units after that carry the
+	// new reading.
+	Drift *int64
+
 	// OnInterval says Anchor is a map a break set (breakAnchor): the channel's in
 	// force after one, or the one a later jump replaced (carriedBy). The
 	// channel's first map is set by no break, and a track's own re-map
@@ -446,6 +452,27 @@ type StageOptions struct {
 	// has the run it opens judged on the anchor to its end, where every other
 	// source of the flag is judged on its own unit. Nil answers no.
 	Resumed func(api.MediaUnit) bool
+
+	// Adopt is the map the channel's log last published, and the grid it was
+	// published on: the newest Interval of the Configuration in force, open or
+	// closed by a stop (OUT-8, #2260). The first anchor takes it in place of
+	// one derived again when the anchoring IDR continues it (adopt). Zero
+	// adopts nothing.
+	Adopt Adoptable
+}
+
+// Adoptable is a published map and the grid it was published on.
+type Adoptable struct {
+	Grid   api.GridConfig
+	Anchor api.TimingAnchor
+	// Drift is the Interval's api.IntervalOpened.Drift. Nil adopts nothing.
+	Drift *int64
+	// Takeover reports whether the running node this start takes over (#2264)
+	// still runs. Read once, when the first IDR is adopted: only while the
+	// predecessor still runs is the map kept on the half-frame rule alone, with
+	// the same-cut gate as the backstop, refusing a taker whose cuts differ from
+	// the running node's (user, 2026-11-24 on #2333). Nil is never a takeover.
+	Takeover func() bool
 }
 
 // driftTolerance is the evidence buffer's entry trigger: how far a unit's
@@ -1013,6 +1040,19 @@ type stage struct {
 	segment segmentOnSource
 
 	anchor Anchor
+
+	// takeover is Adopt.Takeover as adopt read it (#2333).
+	takeover bool
+
+	// anchorDrift is the drift the log records for anchor `on`: that of the IDR
+	// it was set on, from `track` (recordDrift), the drift an adopted map opened
+	// with (kept), or the reading a same-map release took again (remeasured).
+	anchorDrift struct {
+		on    Anchor
+		track api.TrackID
+		ticks *int64
+		kept  bool
+	}
 
 	// arrived is the newest arrival stamp this stage has seen, on any track: the
 	// wall clock as the stream itself reports it.
@@ -2487,6 +2527,7 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 		Unit:         s.carry(unit),
 		Grid:         s.grid,
 		Anchor:       anchor,
+		Drift:        s.driftOn(anchor),
 		OnInterval:   s.onInterval(unit.TrackID, anchor, inFlight, opens.interval),
 		Segment:      segment,
 		GOP:          s.gopOf(unit.TrackID),
@@ -2546,6 +2587,7 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 		if _, known := s.intervalDrift[unit.TrackID]; !known && !inFlight &&
 			(s.remeasure.anchor != s.anchor || anchor != s.anchor || unit.PTS >= s.remeasure.from) {
 			s.intervalDrift[unit.TrackID] = gridTime - arrivalTicks
+			s.remeasured(unit, anchor)
 			if s.intervalReorder == nil {
 				s.intervalReorder = map[api.TrackID]int64{}
 			}

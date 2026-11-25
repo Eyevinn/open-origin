@@ -103,6 +103,9 @@ type WriterOptions struct {
 	// Anchor is the opening Interval's PTS-to-grid map.
 	Anchor api.TimingAnchor
 
+	// Drift is the opening Interval's api.IntervalOpened.Drift.
+	Drift *int64
+
 	// PeriodPolicy resolves the channel's periodPolicy as each Interval opens,
 	// and the writer records the answer on that Interval's api.IntervalOpened:
 	// the DASH renderer reads the policy off the log (ARC-3), so an Interval
@@ -453,6 +456,7 @@ func (w *Writer) open(o WriterOptions) error {
 			Anchor:       o.Anchor,
 			Opened:       at,
 			PeriodPolicy: w.periodPolicy(),
+			Drift:        o.Drift,
 		},
 		api.StateChange{
 			ChannelID: w.channel,
@@ -801,6 +805,18 @@ func (w *Writer) RecordPDT(event api.TimelineEvent) error {
 	return w.record(event)
 }
 
+// RecordDrift appends an open Interval's drift read again, an
+// api.IntervalDriftMeasured (#2260), for RecordMissing's reason.
+func (w *Writer) RecordDrift(event api.IntervalDriftMeasured) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.closed {
+		return nil
+	}
+	return w.record(event)
+}
+
 // RecordProgramme appends the Programme on air now, unless the log already
 // holds a row for it (DEMUX-12, #1293). Only the Programme on air: one that
 // started and ended while the channel was not writing gets no row, since no
@@ -957,6 +973,7 @@ func (w *Writer) StartInterval(boundary api.IntervalBoundary) error {
 			Anchor:       boundary.Anchor,
 			Opened:       at,
 			PeriodPolicy: w.periodPolicy(),
+			Drift:        boundary.Drift,
 		},
 	)
 	if err != nil {
@@ -1029,6 +1046,23 @@ func (w *Writer) Close() error {
 		appendErr = nil
 	}
 	return errors.Join(appendErr, w.events.Close(), w.segments.Close())
+}
+
+// Abandon releases both sessions and records nothing, which is what a SIGKILL
+// leaves: the open Interval stays open and the segments still open are
+// abandoned, so none of them reaches a pack. A drain that ran out of time ends a
+// channel this way (#2318), so the next process holds the position it was
+// building as missing (internal/channel's killedBuilding) rather than serving it
+// half-built (the user's decision of 2026-11-24 on #2315).
+func (w *Writer) Abandon() error {
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return nil
+	}
+	w.closed = true
+	w.mu.Unlock()
+	return errors.Join(w.events.Close(), w.segments.Close())
 }
 
 // CloseForReconfigure ends this writer's Configuration the way ADR-0004 says a

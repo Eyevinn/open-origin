@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,17 +43,22 @@ import (
 // was never written. That is the correct reading rather than a convenient one: a
 // pack that has not rolled holds only positions the hot tier still has (the ring
 // keeps at least the current partition and the one before it, Decision 11), so
-// nothing is lost by a reader treating it as absent, and a crash mid-pack leaves
-// a file that needs no repair pass — only an unlink.
+// nothing is lost by a reader treating it as absent.
 //
-// A committed pack is the segments, then the index and the footer inside one
-// free box, then the mfra (mfra.go), so the whole file is a run of MP4 boxes
-// and the mfra is the last of them. A reader finds the footer by the size field
-// of the mfro, which ends the file.
+// A crash is where that stops being free, so each segment is appended behind a
+// marker (packMarkerSize), in the same write: a free box carrying the segment's
+// position, its length and a CRC32C over both and the segment. The start-up
+// sweep walks a footerless pack marker to marker, keeps every whole segment and
+// commits it (recoverPack, #2261); Get still reads only a committed pack.
+//
+// A committed pack is the segments behind their markers, then the index and the
+// footer inside one free box, then the mfra (mfra.go), so the whole file is a
+// run of MP4 boxes and the mfra is the last of them. A reader finds the footer
+// by the size field of the mfro, which ends the file.
 //
 // What this tier does *not* do, deliberately: it does not fsync per segment
-// (only per roll, twice — see commitLocked), it does not cache an index across
-// requests, and NewSpill does not scan segdir. The first is the durability
+// (only per roll, twice, off the caller — see commitLocked), it does not cache
+// an index across requests, and NewSpill does not scan segdir. The first is the durability
 // bargain a live packager wants; the second is measured work nobody has measured
 // yet; the third is a split rather than an omission — the walk is here, in
 // reclaim.go, and only ReclaimPreviousRuns runs it, from the composition root
@@ -73,10 +80,15 @@ const (
 	spillDirMode  os.FileMode = 0o755
 )
 
-// packMagic is "FLXPACK2" read as a little-endian uint64. It is checked before
+// packMagic is "FLXPACK3" read as a little-endian uint64. It is checked before
 // anything else in a footer is believed, which is what makes "a file with no
 // footer" and "a file whose last 24 bytes happen to be segment media" the same
 // answer: not committed.
+//
+// packMagicV2, "FLXPACK2", is the same layout with no marker before each
+// segment. A reader addresses a segment by the index, so it reads both alike;
+// only recovery needs the markers, and a footerless FLXPACK2 pack recovers
+// nothing.
 //
 // packMagicV1, "FLXPACK1", is the footer a pack committed with before packs
 // carried an mfra: the same 24 bytes, last in the file, with the index right
@@ -84,7 +96,8 @@ const (
 // distinct magic is what keeps a new pack whose mfra was cut short from reading
 // as an old pack that committed.
 const (
-	packMagic   uint64 = 0x32_4b_43_41_50_58_4c_46
+	packMagic   uint64 = 0x33_4b_43_41_50_58_4c_46
+	packMagicV2 uint64 = 0x32_4b_43_41_50_58_4c_46
 	packMagicV1 uint64 = 0x31_4b_43_41_50_58_4c_46
 )
 
@@ -93,11 +106,15 @@ const (
 // by index arithmetic rather than by parsing forward through the media. A
 // variable-width index would make a reader's cost a function of how many
 // segments happen to precede the one it wants. packFreeHeaderSize is the free
-// box's header, which precedes the index.
+// box's header, which precedes the index. packMarkerSize is the free box
+// before each segment: its header, then seg int64, length int64 and a CRC32C of
+// those sixteen bytes and the segment's, so a torn field fails the check as a
+// torn segment does.
 const (
 	packEntrySize      = 24 // seg int64, offset int64, length int64
 	packFooterSize     = 24 // magic uint64, entries uint32, indexCRC uint32, indexOffset int64
 	packFreeHeaderSize = 8
+	packMarkerSize     = packFreeHeaderSize + 20
 )
 
 // packSuffix is the pack file's extension. It is not ".mp4" or ".m4s": a pack
@@ -202,6 +219,18 @@ type Spill struct {
 	// open is the pack currently being appended to, one per namespace. A
 	// namespace with no entry has not written since its last roll.
 	open map[trackKey]*pack
+	// committing is every pack that has rolled and whose index and footer are
+	// still on their way to the volume, by path. The two syncs and the Close
+	// run on a goroutine of their own and outside mu (finishCommit), so one
+	// namespace's roll on a slow disk holds no other namespace's Put, nor its
+	// own (#2267). It is what CommitOpenPacks and sealChannel wait on, what
+	// createLocked steps past, what EvictPartition leaves to the committer, and
+	// what Get waits on rather than read a rolled position as absent. It is a
+	// sync.Map, written under mu, so that Get can ask it without mu.
+	committing sync.Map // path -> *committingPack
+	// syncPack is how finishCommit puts a pack's tail on the volume:
+	// writeAndSync, which a test swaps to hold a commit inside its sync.
+	syncPack func(file *os.File, data []byte) error
 	// resident is committed bytes per namespace, the SpillResident gauge. It
 	// counts what this process wrote and has not unlinked, which is not the
 	// same as what is on the volume: a previous run's packs this node kept at
@@ -295,6 +324,16 @@ type Spill struct {
 	// packs (#661).
 	keptOwner map[string]api.ChannelID
 	keptIdle  map[string]time.Time
+
+	// termMu guards terms and held, the writer fence (fence.go, #2262). It is
+	// not mu because a fence check waits on the database, and mu is every
+	// namespace's write lock (#2267).
+	termMu sync.Mutex
+	terms  Terms
+	held   map[api.ChannelID]api.Term
+
+	// hold is a takeover's hold on what this tier writes (takeover.go, #2264).
+	hold hold
 }
 
 // keptKey is one Configuration of one channel, the channel named the way kept
@@ -360,6 +399,8 @@ func NewSpill(o SpillOptions) (*Spill, error) {
 		keptGone:   make(map[keptKey]int64),
 		keptOwner:  make(map[string]api.ChannelID),
 		keptIdle:   make(map[string]time.Time),
+		held:       make(map[api.ChannelID]api.Term),
+		syncPack:   writeAndSync,
 	}, nil
 }
 
@@ -379,7 +420,20 @@ func NewSpill(o SpillOptions) (*Spill, error) {
 // reached this tier out of order, which the hot tier's own monotonicity fence
 // (ErrOutOfOrder) is supposed to make impossible. Reporting it as a refusal
 // would file a store invariant violation under "the disk is full".
+//
+// The other is a fence the write is not inside (fence.go, #2262): another
+// process has taken the channel's term, so this one is no longer its writer.
+// That is api.ErrStaleTerm, as the hot tier's own fence returns, and the
+// channel's open pack is refused with nothing more written to it.
 func (s *Spill) Put(track api.TrackRef, seg int64, data []byte) error {
+	s.observed(track, seg, data)
+	return s.unlessHeld(heldWrite{track: track, seg: seg, data: data}, func() error {
+		return s.put(track, seg, data)
+	})
+}
+
+// put is Put once the tier is not held.
+func (s *Spill) put(track api.TrackRef, seg int64, data []byte) error {
 	k, spilling := s.gridFor(track)
 	if !spilling {
 		// No window and no d for this channel: the same "nothing to evict"
@@ -389,6 +443,14 @@ func (s *Spill) Put(track api.TrackRef, seg int64, data []byte) error {
 		return nil
 	}
 	partition := partitionOf(seg, k)
+	if err := s.fence(track.Channel, true); err != nil {
+		s.mu.Lock()
+		if current := s.open[keyOf(track)]; current != nil && !current.refused {
+			s.refuseLocked(track, keyOf(track), current, err)
+		}
+		s.mu.Unlock()
+		return fmt.Errorf("store: %s/%d/%s segment %d: %w", track.Channel, track.ConfigID, track.Track, seg, err)
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -418,23 +480,47 @@ func (s *Spill) Put(track api.TrackRef, seg int64, data []byte) error {
 		s.open[key] = created
 	}
 
-	syncs := append(current.syncs, syncSamples(data, current.written)...)
+	// The marker and the segment are one write, so a crash leaves a whole
+	// marker before every whole segment and nothing a CRC passes after it.
+	record := encodePackMarker(seg, data)
+	at := current.written + packMarkerSize
+	syncs := append(current.syncs, syncSamples(data, at)...)
 	tail := packTail(len(current.index)+1, syncs) - packTail(len(current.index), current.syncs)
-	if s.quota > 0 && s.total+s.tails+int64(len(data))+tail > s.quota {
+	if s.quota > 0 && s.total+s.tails+int64(len(record))+tail > s.quota {
 		s.refuseLocked(track, key, current, fmt.Errorf("the %d-byte quota is full", s.quota))
 		return nil
 	}
-	if _, err := current.file.Write(data); err != nil {
+	if _, err := current.file.Write(record); err != nil {
 		s.refuseLocked(track, key, current, err)
 		return nil
 	}
 	current.syncs = syncs
-	current.index = append(current.index, packEntry{seg: seg, offset: current.written, length: int64(len(data))})
-	current.written += int64(len(data))
-	s.total += int64(len(data))
+	current.index = append(current.index, packEntry{seg: seg, offset: at, length: int64(len(data))})
+	current.written += int64(len(record))
+	s.total += int64(len(record))
 	s.tails += tail
 	return nil
 }
+
+// encodePackMarker is one segment as Put appends it: its marker, then its bytes.
+func encodePackMarker(seg int64, data []byte) []byte {
+	out := make([]byte, packMarkerSize, packMarkerSize+len(data))
+	binary.BigEndian.PutUint32(out, packMarkerSize)
+	copy(out[4:], "free")
+	binary.LittleEndian.PutUint64(out[8:], uint64(seg))
+	binary.LittleEndian.PutUint64(out[16:], uint64(len(data)))
+	binary.LittleEndian.PutUint32(out[24:], markerCRC(out[8:24], data))
+	return append(out, data...)
+}
+
+// markerCRC is the CRC32C a marker carries: over its position and length, then
+// the segment.
+func markerCRC(fields, data []byte) uint32 {
+	return crc32.Update(crc32.Checksum(fields, castagnoli), castagnoli, data)
+}
+
+// castagnoli is the CRC32C table every checksum a pack carries is taken with.
+var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 
 // packTail is what a pack of entries segments and syncs mfra entries commits
 // with after its media: the free box holding the index and the footer, and the
@@ -464,6 +550,16 @@ func (s *Spill) Get(track api.TrackRef, seg int64) ([]byte, error) {
 	partition := partitionOf(seg, k)
 	path := s.packPath(track, partition)
 
+	// A pack still committing is noted before it is read, not after: a commit
+	// that lands between a footerless read and a later look would leave the
+	// read a miss and the look empty, a 404 for a pack that has just committed.
+	var inFlight []*committingPack
+	note := func(path string) {
+		if c, committing := s.committing.Load(path); committing {
+			inFlight = append(inFlight, c.(*committingPack))
+		}
+	}
+	note(path)
 	data, found, err := segmentFromPack(path, seg)
 	if found || err != nil {
 		return data, err
@@ -479,10 +575,27 @@ func (s *Spill) Get(track api.TrackRef, seg int64) ([]byte, error) {
 		return nil, err
 	}
 	for _, other := range beside {
+		note(other)
 		data, found, err = segmentFromPack(other, seg)
 		if found || err != nil {
 			return data, err
 		}
+	}
+
+	// A pack that has rolled and is still committing has no footer yet. On a
+	// direct Spill.Get its positions may already have left the ring: the commit
+	// lands off the sink goroutine (#2267), so the ring's partition behind the
+	// current one is no longer a promise that the pack has landed. Memory's
+	// read does not reach here for them, since its ring keeps a partition until
+	// its pack's commit settles (#2307). The read waits for the footer
+	// instead, and asks once more. The wait has no bound: a commit that lags
+	// the ring by more than a partition holds the read until its fsync returns,
+	// and one that never returns holds it for good.
+	for _, c := range inFlight {
+		<-c.done
+	}
+	if len(inFlight) > 0 {
+		return s.Get(track, seg)
 	}
 	return nil, s.missing(track, seg)
 }
@@ -541,6 +654,11 @@ func segmentFromPack(path string, seg int64) ([]byte, bool, error) {
 // already dropped it agrees about the outcome (RemoveSegment takes the same
 // posture).
 func (s *Spill) EvictPartition(track api.TrackRef, partition int64) error {
+	// A held tier unlinks nothing: the process it is held for may still serve
+	// the pack, and the next eviction after the release passes over it.
+	if s.holds() {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -589,6 +707,12 @@ func (s *Spill) EvictPartition(track api.TrackRef, partition int64) error {
 		return err
 	}
 	for _, victim := range append([]string{path}, beside...) {
+		if c, committing := s.committing.Load(victim); committing && !c.(*committingPack).settled {
+			// Rolled, but its commit is still on the volume's queue: the
+			// unlink waits for the Close and is finishCommit's, with the credit.
+			c.(*committingPack).evicted = true
+			continue
+		}
 		if s.keptAtLocked(track.Channel, victim) {
 			// Still on the kept books, which means dropKeptLocked could not
 			// unlink it. Crediting it here as well would take its bytes off the
@@ -615,16 +739,19 @@ func (s *Spill) EvictPartition(track api.TrackRef, partition int64) error {
 // open and reports how many it sealed. It is what a process calls on its way
 // out, and it is the writer's half of the startup sweep's first rule.
 //
-// The rule reclaim.go states is that a pack with no commit footer is unlinked,
-// because it is provably unreadable. That is true of the file and used to be
-// read as true of the run: a footerless pack meant a crash. It did not. A pack
-// rolls when a segment arrives for the *next* partition, so a process that stops
-// deliberately leaves exactly one open pack per track — never rolled, never
-// footered — and the next process's sweep, which can only see the file, cannot
-// tell it from one a SIGKILL abandoned mid-write. It unlinks it, and a partition
-// of spilled media per track goes with it on every rolling deploy, at the newest
-// end of the window (#57). Only the writer knows it is exiting on purpose, so
-// only the writer can say so, and the footer is the sentence it says it in.
+// The rule reclaim.go states was that a pack with no commit footer is unlinked,
+// because it is provably unreadable, and that was read as true of the run: a
+// footerless pack meant a crash. It did not. A pack rolls when a segment arrives
+// for the *next* partition, so a process that stops deliberately leaves exactly
+// one open pack per track — never rolled, never footered — and the next
+// process's sweep, which can only see the file, cannot tell it from one a
+// SIGKILL abandoned mid-write. It unlinked it, and a partition of spilled media
+// per track went with it on every rolling deploy, at the newest end of the
+// window (#57). Only the writer knows it is exiting on purpose, so only the
+// writer can say so, and the footer is the sentence it says it in. Since #2261
+// the sweep recovers a footerless pack's whole segments instead, so a seal now
+// spares the warning and the positions a crash still loses: at most two a
+// track, the one being built and one listed but not yet written.
 //
 // **A partition that is not full commits exactly as a full one does**, and that
 // is a property of the format rather than a concession made here. The footer is
@@ -636,8 +763,9 @@ func (s *Spill) EvictPartition(track api.TrackRef, partition int64) error {
 // partition roll makes, reached one segment earlier.
 //
 // **It is bounded, and by a context rather than by a count of packs**, because
-// the hazard is one stalled fsync rather than many slow ones: commitLocked syncs
-// twice and neither sync can be interrupted, so the only thing a drain can bound
+// the hazard is one stalled fsync rather than many slow ones: finishCommit syncs
+// twice and neither sync can be interrupted, and the seal waits for the rolls
+// still committing as well as for its own, so the only thing a drain can bound
 // is how long it *waits*. The work therefore runs on its own goroutine and this
 // returns when the deadline says so, leaving the volume to finish or not — a
 // pack whose footer never lands is a pack the next sweep reclaims, which is
@@ -653,7 +781,15 @@ func (s *Spill) EvictPartition(track api.TrackRef, partition int64) error {
 // the one moment the statement it makes — nobody is going to write here again
 // — is true.
 func (s *Spill) CommitOpenPacks(ctx context.Context) (int, error) {
-	var sealed atomic.Int64
+	sealed, _, err := s.commitOpenPacks(ctx)
+	return sealed, err
+}
+
+// commitOpenPacks is CommitOpenPacks, also answering how many open packs it
+// found, refused ones included, so a takeover's seal can say whether every one
+// of them committed (takeover.go).
+func (s *Spill) commitOpenPacks(ctx context.Context) (int, int, error) {
+	var sealed, attempted atomic.Int64
 	done := make(chan struct{})
 	// stopped is the context's error at the early return, read only after done
 	// closes: a seal the deadline cut short must not answer nil whichever select
@@ -662,42 +798,57 @@ func (s *Spill) CommitOpenPacks(ctx context.Context) (int, error) {
 	go func() {
 		defer close(done)
 		s.mu.Lock()
-		defer s.mu.Unlock()
-
 		// The keys are taken first because commitLocked deletes from the map it
-		// would otherwise be iterating, and refuseLocked puts one back.
+		// would otherwise be iterating.
 		keys := make([]trackKey, 0, len(s.open))
 		for key := range s.open {
 			keys = append(keys, key)
 		}
+		var sealing []*committingPack
 		for _, key := range keys {
 			if err := ctx.Err(); err != nil {
 				stopped = err
+				s.mu.Unlock()
 				return
 			}
 			open := s.open[key]
 			if open == nil {
 				continue
 			}
+			attempted.Add(1)
 			track := api.TrackRef{Channel: key.channel, ConfigID: key.configID, Track: key.track}
-			s.commitLocked(track, key, open)
 			// A refused pack has no file to seal — commitLocked only admits the
-			// hole — so counting it would report media kept that was already
-			// gone before the signal arrived.
+			// hole — so it is not counted: that would report media kept that
+			// was already gone before the signal arrived.
+			s.commitLocked(track, key, open)
 			if !open.refused {
-				sealed.Add(1)
+				c, _ := s.committing.Load(open.path)
+				sealing = append(sealing, c.(*committingPack))
 			}
 		}
+		s.mu.Unlock()
+		// The commits run on finishCommit's goroutines; the seal is done when
+		// they are, and so are the rolls still landing from before the signal.
+		// Only the packs sealed here are counted, as they land.
+		for _, c := range sealing {
+			<-c.done
+			s.mu.Lock()
+			if c.committed {
+				sealed.Add(1)
+			}
+			s.mu.Unlock()
+		}
+		s.waitCommits(func(trackKey) bool { return true })
 	}()
 
 	select {
 	case <-done:
 		if stopped != nil {
-			return int(sealed.Load()), fmt.Errorf("store: sealing the open packs in %s: %w", s.dir, stopped)
+			return int(sealed.Load()), int(attempted.Load()), fmt.Errorf("store: sealing the open packs in %s: %w", s.dir, stopped)
 		}
-		return int(sealed.Load()), nil
+		return int(sealed.Load()), int(attempted.Load()), nil
 	case <-ctx.Done():
-		return int(sealed.Load()), fmt.Errorf("store: sealing the open packs in %s: %w", s.dir, ctx.Err())
+		return int(sealed.Load()), int(attempted.Load()), fmt.Errorf("store: sealing the open packs in %s: %w", s.dir, ctx.Err())
 	}
 }
 
@@ -718,6 +869,10 @@ func (s *Spill) CommitOpenPacks(ctx context.Context) (int, error) {
 // OpenWrite has taken the mark back before its writer can call one. Lock order
 // is s.mu then m.mu; nothing takes s.mu under m.mu (finishSweeps).
 func (s *Spill) sealChannel(channel api.ChannelID, stillRemoved func(api.ChannelID) bool) {
+	// The seal is done when its commits have landed, which finishCommit does
+	// outside mu: the caller sweeps the ring next and must find every position
+	// in a pack that answers for it. The channel's rolls still landing count.
+	defer s.waitCommits(func(key trackKey) bool { return key.channel == channel })
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !stillRemoved(channel) {
@@ -756,6 +911,21 @@ func (s *Spill) ContiguousFrom(track api.TrackRef) int64 {
 		s.keptGone[keptKey{channel: pathComponent(string(track.Channel)), configID: track.ConfigID}])
 }
 
+// committingPartition reports whether a pack of one partition has rolled and
+// is still on its way to the volume. The ring keeps such a partition (#2307):
+// a commit that fails raises the floor past it, and only a ring that still
+// holds it serves what the floor listed until then (OUT-8). It reads the
+// sync.Map alone, never mu, because the sweep asks it under m.mu.
+func (s *Spill) committingPartition(track api.TrackRef, partition int64) bool {
+	key, held := keyOf(track), false
+	s.committing.Range(func(_, value any) bool {
+		c := value.(*committingPack)
+		held = c.key == key && c.pack.partition == partition
+		return !held
+	})
+	return held
+}
+
 // release forgets a namespace the ring has released, once its last partitions
 // are unlinked (#525): it holds no bytes and no ring namespace asks for its
 // floor, so its two book entries would only stay for the life of the process.
@@ -765,6 +935,12 @@ func (s *Spill) release(track api.TrackRef) {
 	key := keyOf(track)
 	delete(s.resident, key)
 	delete(s.contiguous, key)
+	s.committing.Range(func(_, value any) bool {
+		if c := value.(*committingPack); c.key == key {
+			c.released = true
+		}
+		return true
+	})
 }
 
 // raiseContiguousLocked moves the cursor up and never down. Monotonic because
@@ -925,7 +1101,8 @@ func (s *Spill) partitionEnd(channel api.ChannelID, configID api.ConfigID, parti
 // whatever reason this read did and the partition is refused, which is an answer;
 // stepping past an error that repeats at every name would be a loop under s.mu.
 func (s *Spill) occupiedLocked(channel api.ChannelID, path string) bool {
-	if s.keptAtLocked(channel, path) {
+	if c, committing := s.committing.Load(path); committing && !c.(*committingPack).settled ||
+		s.keptAtLocked(channel, path) {
 		return true
 	}
 	committed, err := packCommitted(path)
@@ -999,28 +1176,45 @@ func (s *Spill) createLocked(track api.TrackRef, partition int64) (*pack, error)
 	for beside := 1; s.occupiedLocked(track.Channel, path); beside++ {
 		path = s.packPathBeside(track, partition, beside)
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, spillFileMode) //nolint:gosec // see Get
+	// Locked before it is truncated, and held until the pack is closed: a
+	// footerless pack another process holds is one it is still writing, which
+	// this run refuses rather than truncates (ADR-0017 rule (a), #2262).
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, spillFileMode) //nolint:gosec // see Get
+	if err == nil {
+		if err = lockFile(file, false); err == nil {
+			err = file.Truncate(0)
+		}
+		if err != nil {
+			_ = file.Close()
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("creating %s: %w", path, err)
 	}
 	return &pack{partition: partition, path: path, file: file}, nil
 }
 
-// commitLocked writes the index, the footer and the mfra and closes the pack,
-// which is what makes every segment in it readable.
+// commitLocked takes a rolled pack out of the open map and hands it to
+// finishCommit, which writes the index, the footer and the mfra and closes the
+// pack, which is what makes every segment in it readable.
 //
-// It syncs twice, and the order is the property rather than the durability. The
-// first sync puts the data and the index on the volume; only then are the
-// footer and the mfra written and synced. A crash between the two leaves a pack
-// with no footer, which Get already reads as absent — whereas a footer that
-// reached the volume ahead of the index it points at would be a pack that
-// claims to be committed and is not, and that is the one failure Get cannot
-// tell from corruption. The mfra goes in the second write because its mfro is
-// how a reader finds the footer: a pack is committed once its last byte is.
+// The writing is not done here, under mu and on the caller, and that is #2267:
+// the caller is a sink goroutine, the two syncs wait on the volume, and mu is
+// every namespace's write lock, so on a slow disk one track's roll held every
+// channel's packager behind it. What it costs is that the pack is durable one
+// commit later than the roll that closed it. Until finishCommit lands, the ring
+// still holds the partition, past its hot tail if the commit lags (#2307), and a
+// Get that reaches the tier waits for the commit; a crash in that window leaves a
+// footerless pack, which the start-up sweep recovers marker to marker (#2261).
+//
+// Nothing pushes back. "One commit later" holds while each commit lands within
+// a partition; on a volume slower than that, rolled packs pile up in flight, one
+// goroutine and one descriptor each, and the ring holds every partition from the
+// oldest of them up in RAM until it settles, as unbounded as the fsync; a power
+// cut loses all of them, and a Get for one of them waits, without a bound, for
+// its fsync.
 func (s *Spill) commitLocked(track api.TrackRef, key trackKey, p *pack) {
 	delete(s.open, key)
-
-	index, commit := encodePackTail(p.index, p.written, p.syncs)
 
 	if p.refused {
 		// Refused partway through: the file is already closed and unlinked and
@@ -1047,28 +1241,136 @@ func (s *Spill) commitLocked(track api.TrackRef, key trackKey, p *pack) {
 		return
 	}
 
-	if err := writeAndSync(p.file, index); err != nil {
-		s.refuseLocked(track, key, p, err)
-		return
+	index, commit := encodePackTail(p.index, p.written, p.syncs)
+	c := &committingPack{key: key, pack: p, done: make(chan struct{})}
+	s.committing.Store(p.path, c)
+	go s.finishCommit(track, c, index, commit)
+}
+
+// committingPack is one rolled pack on its way to the volume (Spill.committing).
+// done closes once finishCommit has settled its books and told the Reporter;
+// settled, committed and evicted are read and written under mu.
+type committingPack struct {
+	key  trackKey
+	pack *pack
+	done chan struct{}
+	// settled is set once the books are; from then on the pack is an ordinary
+	// committed file, or gone, and an eviction treats it as one.
+	settled bool
+	// committed is whether the footer landed, for CommitOpenPacks's count.
+	committed bool
+	// evicted is set by an EvictPartition that reached the pack before its
+	// commit finished: the unlink and the credit are then finishCommit's.
+	evicted bool
+	// released is set by a release of the namespace before the commit
+	// finished: its books and its gauge are gone, and the Reporter has had
+	// its last word on it, so the commit moves neither.
+	released bool
+}
+
+// finishCommit is commitLocked's I/O, outside mu. It syncs twice, and the order
+// is the property rather than the durability. The first sync puts the data and
+// the index on the volume; only then are the footer and the mfra written and
+// synced. A crash between the two leaves a pack with no footer, which Get
+// already reads as absent — whereas a footer that reached the volume ahead of
+// the index it points at would be a pack that claims to be committed and is
+// not, and that is the one failure Get cannot tell from corruption. The mfra
+// goes in the second write because its mfro is how a reader finds the footer: a
+// pack is committed once its last byte is.
+//
+// A failure refuses the partition as refuseLocked would, and raises the floor at
+// once rather than at the next roll, because the roll is behind it already.
+// The Reporter's per-pack counters are called after mu is let go, so a slow
+// Reporter holds no Put either.
+func (s *Spill) finishCommit(track api.TrackRef, c *committingPack, index, commit []byte) {
+	p := c.pack
+	defer func() {
+		s.committing.Delete(p.path)
+		close(c.done)
+	}()
+	// A commit under a term another process has taken writes nothing (#2262).
+	err := s.fence(track.Channel, false)
+	if err == nil {
+		err = s.syncPack(p.file, index)
 	}
-	if err := writeAndSync(p.file, commit); err != nil {
-		s.refuseLocked(track, key, p, err)
-		return
+	if err == nil {
+		err = s.syncPack(p.file, commit)
 	}
-	if err := p.file.Close(); err != nil {
-		s.refuseLocked(track, key, p, err)
-		return
+	if err != nil {
+		// Unlinked while the pack's lock is held, so another process that
+		// creates the path once Close lets it go is not the one unlinked.
+		_ = os.Remove(p.path)
+	}
+	if closeErr := p.file.Close(); err == nil && closeErr != nil {
+		err = closeErr
+		_ = os.Remove(p.path)
 	}
 
+	s.mu.Lock()
+	c.settled = true
 	s.tails -= packTail(len(p.index), p.syncs)
+	p.file = nil
 	size := p.written + int64(len(index)+len(commit))
-	// The segment bytes were already counted as they were written; only the
-	// index, the footer and the mfra are new to the total here.
-	s.total += int64(len(index) + len(commit))
-	s.resident[key] += size
-	if s.reporter != nil {
-		s.reporter.PackWritten(track, p.partition, size)
-		s.reporter.SpillResident(track, s.resident[key])
+	evicted, released := c.evicted, c.released
+	switch {
+	case evicted:
+		// EvictPartition has raised the floor already, and left this path for
+		// here; the segment bytes are all the total ever counted of it.
+		_ = os.Remove(p.path)
+		s.creditTotalLocked(-p.written)
+	case err != nil:
+		s.creditTotalLocked(-p.written)
+		if !released {
+			s.raiseContiguousLocked(c.key, p.partition+1)
+		}
+	default:
+		// The segment bytes were already counted as they were written; only
+		// the index, the footer and the mfra are new to the total here.
+		s.total += int64(len(index) + len(commit))
+		if !released {
+			s.resident[c.key] += size
+		}
+		c.committed = true
+	}
+	if !released {
+		s.report(track)
+	}
+	s.mu.Unlock()
+
+	// Neither an evicted pack nor a released namespace is reported: the
+	// release's Reporter.Released has deleted the series, and a count after it
+	// would bring them back.
+	if s.reporter == nil || evicted || released {
+		return
+	}
+	if err != nil {
+		s.reporter.PackRefused(track, p.partition)
+		return
+	}
+	s.reporter.PackWritten(track, p.partition, size)
+}
+
+// Settle waits until every pack that has rolled so far has committed or been
+// refused. Nothing on the node's own path needs it — CommitOpenPacks and the
+// removed channel's seal wait for the commits they owe — it is for a caller
+// that reads the tier's books or its volume right after a roll and wants them
+// to say what the roll left, not what is still on its way.
+func (s *Spill) Settle() { s.waitCommits(func(trackKey) bool { return true }) }
+
+// waitCommits waits for every pack finishCommit has in hand whose namespace
+// wanted names. It takes mu only to list them.
+func (s *Spill) waitCommits(wanted func(trackKey) bool) {
+	s.mu.Lock()
+	var pending []*committingPack
+	s.committing.Range(func(_, value any) bool {
+		if c := value.(*committingPack); wanted(c.key) {
+			pending = append(pending, c)
+		}
+		return true
+	})
+	s.mu.Unlock()
+	for _, c := range pending {
+		<-c.done
 	}
 }
 
@@ -1105,8 +1407,9 @@ func (s *Spill) discardFileLocked(p *pack) {
 	}
 	s.total -= p.written
 	s.tails -= packTail(len(p.index), p.syncs)
-	_ = p.file.Close()
+	// Unlinked before the close lets the pack's lock go: see finishCommit.
 	_ = os.Remove(p.path)
+	_ = p.file.Close()
 	p.file = nil
 	p.written = 0
 	p.index = nil
@@ -1273,7 +1576,7 @@ func encodePackTail(entries []packEntry, media int64, syncs []syncSample) (index
 	copy(index[4:], "free")
 	index = append(index, encoded...)
 
-	crc := crc32.Checksum(encoded, crc32.MakeTable(crc32.Castagnoli))
+	crc := crc32.Checksum(encoded, castagnoli)
 	commit = append(encodePackFooter(len(entries), crc, media+packFreeHeaderSize), encodeMfra(syncs)...)
 	return index, commit
 }
@@ -1312,11 +1615,11 @@ func readPackIndex(file *os.File) ([]packEntry, bool, error) {
 	if _, err = file.ReadAt(footer, size-packFooterSize); err != nil {
 		return nil, false, fmt.Errorf("reading the footer: %w: %w", err, ErrPackCorrupt)
 	}
-	footerAt, free, mfra, magic := size-packFooterSize, int64(0), int64(0), packMagicV1
+	footerAt, free, mfra := size-packFooterSize, int64(0), int64(0)
 	mfro := footer[packFooterSize-mfroSize:]
 	if binary.BigEndian.Uint32(mfro) == mfroSize && string(mfro[4:8]) == "mfro" {
 		mfra = int64(binary.BigEndian.Uint32(mfro[12:]))
-		footerAt, free, magic = size-mfra-packFooterSize, packFreeHeaderSize, packMagic
+		footerAt, free = size-mfra-packFooterSize, packFreeHeaderSize
 		if mfra < mfraHeaderSize+mfroSize || footerAt < 0 {
 			return nil, false, nil
 		}
@@ -1324,7 +1627,8 @@ func readPackIndex(file *os.File) ([]packEntry, bool, error) {
 			return nil, false, fmt.Errorf("reading the footer: %w: %w", err, ErrPackCorrupt)
 		}
 	}
-	if binary.LittleEndian.Uint64(footer) != magic {
+	if magic := binary.LittleEndian.Uint64(footer); free == 0 && magic != packMagicV1 ||
+		free > 0 && magic != packMagic && magic != packMagicV2 {
 		return nil, false, nil
 	}
 
@@ -1358,7 +1662,7 @@ func readPackIndex(file *os.File) ([]packEntry, bool, error) {
 		}
 	}
 	raw = raw[free : free+entries*packEntrySize]
-	if got := crc32.Checksum(raw, crc32.MakeTable(crc32.Castagnoli)); got != indexCRC {
+	if got := crc32.Checksum(raw, castagnoli); got != indexCRC {
 		return nil, false, fmt.Errorf("index checksum is %08x, the footer says %08x: %w", got, indexCRC, ErrPackCorrupt)
 	}
 
@@ -1377,4 +1681,123 @@ func readPackIndex(file *os.File) ([]packEntry, bool, error) {
 		}
 	}
 	return index, true, nil
+}
+
+// recoverPackIndex reads a footerless pack the way the start-up sweep and
+// hack/packextract both do (#2261): marker to marker from the first byte,
+// keeping each whole segment, and stopping at the first marker that is not
+// one, whose length runs past the file's end, whose CRC fails, or whose
+// position its segment's mfhd disagrees with (strides). end is where the last
+// whole segment ends, which is where the pack is cut before it commits. A
+// FLXPACK2 pack opens on its first segment's own box rather than a marker, so it
+// recovers nothing.
+func recoverPackIndex(file *os.File) (index []packEntry, syncs []syncSample, end int64, err error) {
+	info, err := file.Stat()
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	size := info.Size()
+	var check strides
+	marker := make([]byte, packMarkerSize)
+	for end+packMarkerSize <= size {
+		if _, err = file.ReadAt(marker, end); err != nil {
+			return nil, nil, 0, fmt.Errorf("reading the marker at %d: %w", end, err)
+		}
+		seg, length := int64(binary.LittleEndian.Uint64(marker[8:])), int64(binary.LittleEndian.Uint64(marker[16:]))
+		at := end + packMarkerSize
+		if binary.BigEndian.Uint32(marker) != packMarkerSize || string(marker[4:8]) != "free" ||
+			length < 0 || length > size-at {
+			break
+		}
+		data := make([]byte, length)
+		if _, err = file.ReadAt(data, at); err != nil {
+			return nil, nil, 0, fmt.Errorf("reading segment %d at [%d,+%d): %w", seg, at, length, err)
+		}
+		if markerCRC(marker[8:24], data) != binary.LittleEndian.Uint32(marker[24:]) || !check.admit(seg, data) {
+			break
+		}
+		index = append(index, packEntry{seg: seg, offset: at, length: length})
+		syncs = append(syncs, syncSamples(data, at)...)
+		end = at + length
+	}
+	return index, syncs, end, nil
+}
+
+// strides is the position check over one pack: the mfhd strides its segments so
+// far agree with. The packager numbers a position's first fragment
+// (position mod ⌊MaxUint32/stride⌋)·stride + 1, with a stride frozen per track
+// (internal/packager/fragment.go, sequenceNumber), and neither the pack nor the
+// marker carries the stride: Spill.Put is handed bytes and a position, through
+// an api.SegmentWriteSession that is frozen. So the pack's own segments decide
+// it. Every stride the first numbered segment fits is a candidate (each divides
+// its number less one), each later segment keeps the candidates it fits, and a
+// segment that leaves none is at a position its bytes disagree with. Two limits
+// follow. The first segment is held only to the strides its own number allows,
+// and a large one fits about half of all wrong first markers at wall-clock
+// positions, so the check stops a writer's wrong position reliably from the
+// second segment on. And the stride is frozen only once a track has measured a
+// sample: a position that closed before that is numbered on stride 1, so a pack
+// holding it and later positions recovers it alone. A segment
+// with no moof (a thumbnail tile) is not numbered and is not checked, and one
+// numbered 1 narrows nothing, since every stride gives position 0 that number.
+type strides struct {
+	fit      []int64
+	narrowed bool
+}
+
+// admit reports whether one segment's first mfhd agrees with its position under
+// a stride the segments before it agree with.
+func (s *strides) admit(position int64, data []byte) bool {
+	seq, numbered := firstSequenceNumber(data)
+	switch {
+	case !numbered:
+		return true
+	case seq == 0:
+		return false
+	case s.narrowed:
+		s.fit = slices.DeleteFunc(s.fit, func(stride int64) bool { return !numbers(position, stride, seq) })
+		return len(s.fit) > 0
+	case seq == 1:
+		return true
+	}
+	v := int64(seq) - 1
+	for d := int64(1); d*d <= v; d++ {
+		if v%d != 0 {
+			continue
+		}
+		for _, stride := range []int64{d, v / d} {
+			if numbers(position, stride, seq) && !slices.Contains(s.fit, stride) {
+				s.fit = append(s.fit, stride)
+			}
+		}
+	}
+	s.narrowed = true
+	return len(s.fit) > 0
+}
+
+// numbers reports whether the packager numbers position's first fragment seq
+// under stride: sequenceNumber at fragment 0.
+func numbers(position, stride int64, seq uint32) bool {
+	positions := int64(math.MaxUint32) / stride
+	return uint32(((position%positions)+positions)%positions*stride)+1 == seq
+}
+
+// firstSequenceNumber is the mfhd sequence_number of a segment's first moof, and
+// false for bytes that hold no moof opening on an mfhd.
+func firstSequenceNumber(data []byte) (uint32, bool) {
+	for pos := 0; len(data)-pos >= 8; {
+		size := int(binary.BigEndian.Uint32(data[pos:]))
+		if size < 8 || size > len(data)-pos {
+			return 0, false
+		}
+		if string(data[pos+4:pos+8]) == "moof" {
+			moof := data[pos+8 : pos+size]
+			if len(moof) < 16 || string(moof[4:8]) != "mfhd" {
+				return 0, false
+			}
+			return binary.BigEndian.Uint32(moof[12:]), true
+		}
+		pos += size
+	}
+	return 0, false
 }

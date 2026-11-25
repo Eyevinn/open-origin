@@ -568,6 +568,24 @@ func TestAnSRTCallersRejectedDialsAndNegotiatedLatencyAreExportedPerInput(t *tes
 	}
 }
 
+// TestAUDPInputsReceiveBufferIsExportedAsItsLastReadBack is #2266's gauge at
+// the collector: the bytes the kernel read back at the input's last bind, per
+// input, and absent for an input that never bound.
+func TestAUDPInputsReceiveBufferIsExportedAsItsLastReadBack(t *testing.T) {
+	health := NewHealth(timing.NewScriptedClock(healthEpoch))
+	reporter := health.Channel("ch-a")
+	reporter.UDPReceiveBuffer("main", 8388608)
+	reporter.UDPReceiveBuffer("main", 425984)
+
+	exported := scrape(t, health)
+	if want := `open_origin_ingest_udp_receive_buffer_bytes{channel="ch-a",input="main"} 425984`; !strings.Contains(exported, want) {
+		t.Errorf("missing %q:\n%s", want, exported)
+	}
+	if strings.Count(exported, "open_origin_ingest_udp_receive_buffer_bytes{") != 1 {
+		t.Errorf("want one series, for the one input that bound:\n%s", exported)
+	}
+}
+
 // TestAnHLSPullInputsHedgedRequestsAreExportedPerObjectAndAnswer: absent
 // until an input's first hedge, then counted per object and per outcome, which
 // request answered.

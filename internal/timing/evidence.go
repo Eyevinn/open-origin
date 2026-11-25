@@ -398,7 +398,7 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	// steady skew never reaches it: the step arm above returns first, its steps
 	// being exactly one frame duration.
 	drift, judgeable := s.drift(unit, trackGrid)
-	if !judgeable {
+	if !judgeable || s.takenOver(unit) {
 		return false
 	}
 	// A ladder leg other than the reference with nothing placed goes on the
@@ -438,7 +438,8 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 		return true
 	}
 	margin := trackGrid.SegmentDuration + TicksIn(tolerance, trackGrid.Timescale)
-	if forward := drift - s.intervalDrift[unit.TrackID]; forward > 0 {
+	judged, _ := s.judgedFrom(unit.TrackID)
+	if forward := drift - judged; forward > 0 {
 		// Except for a track other than video with nothing placed on the
 		// channel's first map, before any track is re-anchored (#1109, #1465):
 		// the snap that leaves the reference up to a segment behind its arrival
@@ -461,7 +462,7 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	// position already settled, or appended it into the open one. Only on a
 	// step: late arrival alone moves drift and not the step.
 	stepped := comparable && (step > s.stepTolerance() || replayed)
-	if settled, known := s.intervalDrift[unit.TrackID]; known && stepped &&
+	if settled, known := s.judgedFrom(unit.TrackID); known && stepped &&
 		settled-drift > TicksIn(tolerance, trackGrid.Timescale) {
 		s.heldLate = ticksDuration(settled-drift, trackGrid.Timescale)
 		return true

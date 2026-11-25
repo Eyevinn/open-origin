@@ -12,6 +12,7 @@
 #   #1880: the time.Now().Add deadlines (behaviour inputs)
 #   #1881: the two hls-pull rows in hlspull_test.go and hlspullreview_test.go (graded for #1874)
 #   #1668: the door's refused-row absence window from #1784 (graded when main reached the epic)
+#   #2267: spillroll_test.go's Get-waits absence window (a read that must still wait for a held commit)
 # A wait for something that should come takes testsupport.WaitCap(t) instead. Entries are
 # compared as a multiset, so a second identical line in a file is a new hit.
 cmd/open-origin/drain_test.go: case <-time.After(250 * time.Millisecond):
@@ -50,4 +51,5 @@ internal/output/listeners_test.go: ctx, cancel := context.WithTimeout(context.Ba
 internal/output/tlschannel_test.go: _ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 internal/output/tlsmetrics_test.go: NotAfter:              time.Now().Add(1234 * time.Hour),
 internal/output/tlsmetrics_test.go: ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+internal/store/spillroll_test.go: case <-time.After(100 * time.Millisecond):
 internal/store/terminal_release_test.go: case <-time.After(2 * time.Second):

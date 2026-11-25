@@ -76,6 +76,7 @@ type Protocol string
 type IntervalBoundary struct
 	IntervalID IntervalID
 	Anchor TimingAnchor
+	Drift *int64
 	Reason IntervalReason
 	At time.Time
 
@@ -191,9 +192,19 @@ type IntervalOpened struct
 	Anchor TimingAnchor `json:"anchor"`
 	Opened time.Time `json:"opened"`
 	PeriodPolicy string `json:"periodPolicy,omitempty"`
+	Drift *int64 `json:"drift,omitempty"`
 	func (IntervalOpened) At() time.Time
 	func (IntervalOpened) Type() EventType
 	func (IntervalOpened) isTimelineEvent()
+
+type IntervalDriftMeasured struct
+	ConfigID ConfigID `json:"configID"`
+	IntervalID IntervalID `json:"intervalID"`
+	Drift int64 `json:"drift"`
+	Measured time.Time `json:"measured"`
+	func (IntervalDriftMeasured) At() time.Time
+	func (IntervalDriftMeasured) Type() EventType
+	func (IntervalDriftMeasured) isTimelineEvent()
 
 type IntervalClosed struct
 	ConfigID ConfigID `json:"configID"`

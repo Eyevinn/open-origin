@@ -137,7 +137,7 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 		// 2 s is what makes K = 5 — and K is the arithmetic the spill lanes land
 		// their signals with: livePartitionPositions, the offset inside a
 		// partition that says how much of it is left, and the margin
-		// TestASIGKILLMidPartitionLeavesAGapInsideTheResumedWindow needs between
+		// TestASIGKILLMidPartitionLeavesNoGapInsideTheResumedWindow needs between
 		// the last check and the kill (#120). Lengthen d here and K stops being
 		// 5, the offset guard starts admitting signals with no margin, and a
 		// lane that can no longer land mid-partition reports a flake rather than

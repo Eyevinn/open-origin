@@ -1295,86 +1295,117 @@ func lastOutTime(t *testing.T, log string) time.Duration {
 // scenario measures what an operator actually cares about on a contribution
 // node: how long after a restart the channel is serving again once the encoder
 // has reconnected, and whether the grid the player was using survived it.
+//
+// Each arm runs twice: as a restart, and as a takeover (ADR-0017, #2264), where
+// serve --takeover starts beside the running node on a spill directory and the
+// running node hands over and exits. The takeover is graded on the UDP/TS arm,
+// where the feed runs on through it; on a door the encoder's connection ends
+// at the seal and it reconnects to the taker, which is recorded.
 func TestANodeRestartRepublishesTheSameGridOnEveryTransport(t *testing.T) {
 	t.Parallel()
-	for _, arm := range matrixOutageArms() {
-		if arm.name == "cmaf-ingest-per-fragment" {
-			continue // One CMAF row, for the encoder-restart scenario's reason.
-		}
-		runCell(t, arm.name, arm.cell(), arm.feed.chunked, 1, func(t *testing.T, sender string) {
-			r := startMatrix(t, scenarioSpec{Transport: arm.transport, Framing: arm.framing, LossTimeout: "10s",
-				Passphrase: arm.transport == "srt"}, sender)
-			if arm.transport == "cmaf-ingest" {
-				// Declared ahead of declareOutageNoise's #232 line, which the
-				// same WARN would match first: the sweep takes the first match.
-				r.expectsWarning("reason=fragment-malformed",
-					"the node's graceful stop closes the encoder's in-flight POST inside a fragment, "+
-						"or the encoder cuts it between Drain and CloseIngest, and the door refuses "+
-						"that fragment-malformed (#1958, #1790; user, 2026-11-12, #1960)")
+	for _, takeover := range []bool{false, true} {
+		for _, arm := range matrixOutageArms() {
+			if arm.name == "cmaf-ingest-per-fragment" {
+				continue // One CMAF row, for the encoder-restart scenario's reason.
 			}
-			r.declareOutageNoise()
-			r.expectsTruncationDiscards(anyAmount, "the encoder is taken away with the node wherever the stream is, "+
-				"and the one that reconnects can open on an IDR inside the position the old one left open")
-			r.startFeed(arm.feed)
-			waitForLive(t, r.Harness, r.tracks()...)
-			waitForPublishedHLSPlaylists(t, r.Harness)
-			beforeAttribute, beforeMPD := publishedGrid(t, r.Harness, arm.name+" before the node restart")
-
-			// The node goes down and comes back. On a door the encoder's
-			// connection dies with it, so the feed is restarted too — which is
-			// the scenario, not a workaround: an encoder whose receiver
-			// restarted has to reconnect, and a lane that pretended otherwise
-			// would be measuring UDP's indifference on every transport.
-			stopped := time.Now()
-			r.stopNode(os.Interrupt)
-			if arm.transport != "udp" {
-				r.stopFeed()
+			name, how := arm.name, "restart"
+			if takeover {
+				name, how = arm.name+"-takeover", "takeover"
 			}
-			r.restartNode()
-			if arm.transport != "udp" {
-				r.startFeed(arm.feed)
-			}
-			waitForLive(t, r.Harness, r.tracks()...)
-			recovered := time.Since(stopped)
-
-			afterAttribute, afterMPD := publishedGrid(t, r.Harness, arm.name+" after the node restart")
-			if afterAttribute != beforeAttribute {
-				t.Fatalf("%s: availabilityStartTime is %s after the node restart and was %s before "+
-					"it; the grid origin moved across a restart (TIME-1)\nbefore:\n%s\nafter:\n%s",
-					arm.name, afterAttribute, beforeAttribute, beforeMPD, afterMPD)
-			}
-			if afterAttribute != epochGridAvailabilityStartTime {
-				t.Fatalf("%s: availabilityStartTime is %s, want the epoch literal %s\n%s",
-					arm.name, afterAttribute, epochGridAvailabilityStartTime, afterMPD)
-			}
-
-			// And the channel serves again: every position the playlist
-			// advertises after the restart is fetchable.
-			var positions []Position
-			r.WaitFor(40*time.Second, "positions that serve after the node restart",
-				func() (bool, string, error) {
-					found, playlist, err := mediaPositions(r.Harness, r.video)
-					if err != nil || len(found) == 0 {
-						return false, playlist, err
-					}
-					probe, probeErr := ProbeAvailability(t.Context(), r.public, found)
-					if probeErr != nil || probe.Plain404 != 0 || len(probe.Unexpected) != 0 {
-						return false, fmt.Sprintf("probe=%+v\n%s", probe, playlist), probeErr
-					}
-					positions = found
-					return true, "serving", nil
-				})
-
-			dir := r.persistReport("matrix-node-restart-"+arm.name, map[string]any{
-				"transport": arm.transport, "arm": arm.name, "recovered": recovered.String(),
-				"availabilityStartTime": afterAttribute, "positions": len(positions),
+			runCell(t, name, arm.cell(), arm.feed.chunked, 1, func(t *testing.T, sender string) {
+				nodeRestartRepublishesTheSameGrid(t, arm, sender, how)
 			})
-			t.Logf("%s: the node restarted and the channel was LIVE again %s later on the same "+
-				"grid (%s), serving %d positions; evidence in %s",
-				arm.name, recovered, afterAttribute, len(positions), dir)
-			r.Close()
-		})
+		}
 	}
+}
+
+func nodeRestartRepublishesTheSameGrid(t *testing.T, arm matrixArm, sender, how string) {
+	takeover := how == "takeover"
+	r := startMatrix(t, scenarioSpec{Transport: arm.transport, Framing: arm.framing, LossTimeout: "10s",
+		Passphrase: arm.transport == "srt", SegDir: takeover}, sender)
+	if arm.transport == "cmaf-ingest" {
+		// Declared ahead of declareOutageNoise's #232 line, which the
+		// same WARN would match first: the sweep takes the first match.
+		r.expectsWarning("reason=fragment-malformed",
+			"the node's graceful stop closes the encoder's in-flight POST inside a fragment, "+
+				"or the encoder cuts it between Drain and CloseIngest, and the door refuses "+
+				"that fragment-malformed (#1958, #1790; user, 2026-11-12, #1960)")
+	}
+	r.declareOutageNoise()
+	r.expectsTruncationDiscards(anyAmount, "the encoder is taken away with the node wherever the stream is, "+
+		"and the one that reconnects can open on an IDR inside the position the old one left open")
+	r.startFeed(arm.feed)
+	waitForLive(t, r.Harness, r.tracks()...)
+	waitForPublishedHLSPlaylists(t, r.Harness)
+	beforeAttribute, beforeMPD := publishedGrid(t, r.Harness, arm.name+" before the node restart")
+
+	// The node goes down and comes back. On a door the encoder's
+	// connection dies with it, so the feed is restarted too — which is
+	// the scenario, not a workaround: an encoder whose receiver
+	// restarted has to reconnect, and a lane that pretended otherwise
+	// would be measuring UDP's indifference on every transport.
+	stopped := time.Now()
+	if takeover {
+		r.takeOverNode()
+		if arm.transport != "udp" {
+			r.stopFeed()
+			r.startFeed(arm.feed)
+		}
+	} else {
+		r.stopNode(os.Interrupt)
+		if arm.transport != "udp" {
+			r.stopFeed()
+		}
+		r.restartNode()
+		if arm.transport != "udp" {
+			r.startFeed(arm.feed)
+		}
+	}
+	waitForLive(t, r.Harness, r.tracks()...)
+	recovered := time.Since(stopped)
+
+	afterAttribute, afterMPD := publishedGrid(t, r.Harness, arm.name+" after the node restart")
+	if afterAttribute != beforeAttribute {
+		t.Fatalf("%s: availabilityStartTime is %s after the node restart and was %s before "+
+			"it; the grid origin moved across a restart (TIME-1)\nbefore:\n%s\nafter:\n%s",
+			arm.name, afterAttribute, beforeAttribute, beforeMPD, afterMPD)
+	}
+	if afterAttribute != epochGridAvailabilityStartTime {
+		t.Fatalf("%s: availabilityStartTime is %s, want the epoch literal %s\n%s",
+			arm.name, afterAttribute, epochGridAvailabilityStartTime, afterMPD)
+	}
+
+	// And the channel serves again: every position the playlist
+	// advertises after the restart is fetchable.
+	var positions []Position
+	r.WaitFor(40*time.Second, "positions that serve after the node restart",
+		func() (bool, string, error) {
+			found, playlist, err := mediaPositions(r.Harness, r.video)
+			if err != nil || len(found) == 0 {
+				return false, playlist, err
+			}
+			probe, probeErr := ProbeAvailability(t.Context(), r.public, found)
+			if probeErr != nil || probe.Plain404 != 0 || len(probe.Unexpected) != 0 {
+				return false, fmt.Sprintf("probe=%+v\n%s", probe, playlist), probeErr
+			}
+			positions = found
+			return true, "serving", nil
+		})
+
+	gapped := gapNumbers(positions)
+	if takeover && arm.name == "udp" && len(gapped) != 0 {
+		t.Errorf("%s: positions %v are gaps after the takeover; the feed ran on through it and "+
+			"the taker read on from the running node's seal, so none is lost (#2264)",
+			arm.name, gapped)
+	}
+	dir := r.persistReport("matrix-node-"+how+"-"+arm.name, map[string]any{
+		"transport": arm.transport, "arm": arm.name, "recovered": recovered.String(),
+		"availabilityStartTime": afterAttribute, "positions": len(positions), "gaps": gapped,
+	})
+	t.Logf("%s: the node's %s left the channel LIVE again %s later on the same "+
+		"grid (%s), serving %d positions, gaps %v; evidence in %s",
+		arm.name, how, recovered, afterAttribute, len(positions), gapped, dir)
+	r.Close()
 }
 
 // mustScrape is one /metrics read that fails the test rather than returning an

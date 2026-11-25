@@ -92,6 +92,7 @@ func TestAnEncoderRestartOnADeclaredChannelPadsWhatTheDecoderCanRead(t *testing.
 	// encoder comes back inside the cell its predecessor's tail is still open
 	// in, and the rest of that position is the pad.
 	padsBefore := len(padRows(timelineRecords(t, h), "v720"))
+	h.expectsDiscards("ingest-demux", feedRestartedOnItsSession)
 	h.stopFeed()
 	h.startColdStartFeed(declaredRestartSize, feedVideoFrameRate)
 	var rows []timelineRecord

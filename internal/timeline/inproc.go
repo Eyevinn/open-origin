@@ -76,6 +76,10 @@ type InProcess struct {
 	// keeps, for the same reason (HA-3).
 	terms map[api.ChannelID]api.Term
 
+	// writers is each channel's writer term as this process last took or read
+	// it (database.go's TakeTerm): what the term is once there is no file.
+	writers map[api.ChannelID]api.Term
+
 	// configOpened is the latest ConfigurationOpened instant per {channel,
 	// Configuration}: the floor an Interval row's stamp is raised to.
 	configOpened map[configKey]time.Time
@@ -100,12 +104,23 @@ type InProcess struct {
 
 	nextWatcher int
 	watchers    map[int]chan Record
+
+	// file is the database the log is written to (database.go), nil for a log
+	// that lives only in memory or whose file has stopped taking rows; replayed
+	// is how many records were read back from it at Open.
+	file     *database
+	replayed int
+
+	// held is a takeover's hold on the file (takeover.go), nil when rows go
+	// straight to it.
+	held *heldRows
 }
 
 // New builds an empty timeline.
 func New() *InProcess {
 	return &InProcess{
 		terms:        make(map[api.ChannelID]api.Term),
+		writers:      make(map[api.ChannelID]api.Term),
 		configOpened: make(map[configKey]time.Time),
 		produced:     make(map[packagedKey]int64),
 		resolved:     make(map[packagedKey]int64),
@@ -241,10 +256,15 @@ func (t *InProcess) Close() error {
 	t.closed = true
 	watchers := t.watchers
 	t.watchers = make(map[int]chan Record)
+	file := t.file
+	t.file = nil
 	t.mu.Unlock()
 
 	for _, records := range watchers {
 		close(records)
+	}
+	if file != nil {
+		return file.db.Close()
 	}
 	return nil
 }
@@ -266,6 +286,14 @@ func (t *InProcess) append(scope api.WriteScope, event api.TimelineEvent) error 
 
 	event = t.floored(scope.Channel, event)
 	record := Record{Scope: scope, Event: event}
+	if t.held != nil {
+		t.held.keep(record)
+	} else if t.file != nil {
+		if err := t.file.insert(record); err != nil {
+			t.file.failed(err)
+			t.file = nil
+		}
+	}
 	t.records = append(t.records, record)
 
 	for id, records := range t.watchers {

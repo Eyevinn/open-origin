@@ -53,7 +53,7 @@ func TestADeclaredSRTPassphraseOutsideTheSpecsRangeFailsTheStart(t *testing.T) {
 
 				door, _, err := srtDoor(config.NewStore(srtConfig(t, declare)),
 					timing.NewScriptedClock(srtDoorEpoch), monitor.NewHealth(timing.NewScriptedClock(srtDoorEpoch)),
-					slog.New(slog.DiscardHandler))
+					slog.New(slog.DiscardHandler), false)
 				if door != nil {
 					_ = door.Close()
 				}

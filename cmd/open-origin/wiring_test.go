@@ -90,6 +90,8 @@ var deliberatelyZero = map[string]string{
 		"root wants; only a test supplies one.",
 	"ingest.CMAFIngestOptions.FragmentBudget": "zero is internal/ingest's own defaultFragmentBudget; " +
 		"no document declares a per-fragment budget.",
+	"ingest.SRTDoorOptions@srtDoorOptions.BindLater": "srtDoor sets it on the next line, for " +
+		"serve --takeover's door alone (#2264).",
 	"monitor.Options.Prometheus": "nil is http.DefaultClient, which is the root's client; the " +
 		"server is prometheus.url, read per request, and only a test supplies a client of its own.",
 }

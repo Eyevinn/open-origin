@@ -103,6 +103,9 @@ func describe(event api.TimelineEvent, join bool) string {
 	case api.IntervalOpened:
 		detail = fmt.Sprintf("interval %d opened under configuration %d: the channel anchored its PTS onto the grid",
 			e.IntervalID, e.ConfigID)
+	case api.IntervalDriftMeasured:
+		detail = fmt.Sprintf("interval %d under configuration %d read its drift again on the same anchor: "+
+			"its gaps, and a restart's, are judged from this reading", e.IntervalID, e.ConfigID)
 	case api.IntervalClosed:
 		detail = fmt.Sprintf("interval %d closed under configuration %d: %s",
 			e.IntervalID, e.ConfigID, e.Reason)

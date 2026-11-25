@@ -106,6 +106,11 @@ type Reporter interface {
 	// per connection and in either mode (#272).
 	SRTLatency(input string, latency time.Duration)
 
+	// UDPReceiveBuffer reports the receive buffer one UDP or RTP input's
+	// socket holds, as the kernel reads it back (Linux's figure is double what
+	// it took, socket(7)), at each bind (#2266).
+	UDPReceiveBuffer(input string, granted int)
+
 	// SRTConnection hands over how to read one SRT input's live connection's
 	// own statistics (MON-17), once when the connection opens, and returns
 	// what the connection's close calls to take back that read and no other.
@@ -227,6 +232,12 @@ func (r report) Hedged(input, object, outcome string) {
 func (r report) SRTLatency(input string, latency time.Duration) {
 	if r.to != nil {
 		r.to.SRTLatency(input, latency)
+	}
+}
+
+func (r report) UDPReceiveBuffer(input string, granted int) {
+	if r.to != nil {
+		r.to.UDPReceiveBuffer(input, granted)
 	}
 }
 

@@ -34,6 +34,11 @@ func TestAnHLSPullChannelKeepsItsWindowThroughAGracefulRestart(t *testing.T) {
 	body = strings.Replace(body, `window:      "20s"`, `window:      "60s"
 	hlsWindow:   "60s"`, 1)
 	h := pullHarness(t, []byte(body))
+	// The user's decision of 2026-11-23 on #2271: the restarted run rejoins the
+	// origin inside a cell the volume holds, keeps that position's served bytes,
+	// and drops the returning feed's units there, counted on the sink edge.
+	h.expectsDiscards("sink", "the restarted run rejoins the origin inside the newest position the "+
+		"volume holds, which keeps its served bytes, so the feed's units there are dropped (#2271)")
 	tracks := []string{"v4000", "v2000", "v1000", "a0", "a1"}
 	waitForLiveChannel(t, h, "uncapped", tracks...)
 
@@ -92,8 +97,10 @@ func TestAnHLSPullChannelKeepsItsWindowThroughAGracefulRestart(t *testing.T) {
 	// The drain is waited out to its deadline, as a supervisor does, so the run
 	// is sealed. stopNode kills at 3 s, and in this lane's first gate the
 	// channel took 3.0 s from stopping to stopped, so the node was killed
-	// before it sealed its packs; the next start reclaimed them as footerless
-	// whatever this lane is about (#57).
+	// before it sealed its packs; the next start found them footerless and
+	// reclaimed them, which since #2261 is a recovery of their whole segments
+	// that still loses the positions a crash loses, whatever this lane is about
+	// (#57).
 	signalled := time.Now()
 	_ = h.node.cmd.Process.Signal(syscall.SIGTERM)
 	requireExit(t, h, signalled, schemaDrainDefault+5*time.Second)

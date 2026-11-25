@@ -1,0 +1,41 @@
+// Runtime media scratch: @SEGDIR@
+//
+// A udp active with an srt standby carrying the same tracks (ING-13), on a node
+// with a spill directory so it can be taken over (FR-6 A). The lane behind it
+// fails the udp active over to the srt standby and takes the node over: the
+// same-cut gate judges only the tracks the running node forwards the taker, and
+// an srt leg forwards it nothing (#2313).
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+	// The door's pre-shared key, written by the harness where this points
+	// before the node starts, as srt.cue.tmpl's is.
+	srt: {
+		host: "127.0.0.1", port: @SRT_PORT@
+		passphraseRef: file: @SEGDIR@ + "/srt-passphrase"
+	}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: {
+	role: "all-in-one"
+	segdir: @SEGDIR@
+	segdirQuota: "1GiB"
+	timingInvariants: true
+}
+channels: ladder: {
+	inputs: {
+		hi: {
+			role:    "active"
+			address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}
+			tracks: [{name: "v1080", kind: "video", bandwidth: 3000000}, {name: "a-main", kind: "audio", bandwidth: 128000}]
+		}
+		backup: {
+			role: "standby"
+			address: {transport: "srt", mode: "listener", streamid: "ladder/backup", allowSources: ["127.0.0.1"]}
+			tracks: [{name: "v1080", kind: "video", bandwidth: 3000000}, {name: "a-main", kind: "audio", bandwidth: 128000}]
+		}
+	}
+	segmentDuration: "2s"
+	chunkDuration: "500ms"
+	window: "60s"
+}

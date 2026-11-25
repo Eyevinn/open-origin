@@ -40,6 +40,15 @@ const OpenBound = int64(math.MaxInt64)
 // handed it by its caller, and the fill reads it beside the backstop on the
 // same tick. MissingSegments below still counts from its view instant, which a
 // renderer on that clock has to be handed instead (#1343).
+//
+// A push channel's instant is the wall clock less the age of the oldest
+// datagram still waiting in an input's socket queue, and the wall clock once
+// nothing waits (internal/ingest's Arrivals, #2265). Its renderers are not
+// handed it, by the user's decision of 2026-11-21, so a push channel's
+// documents do not change. That is a limit: while a reader is paused with a
+// missing span already open, MissingSegments extends the span on the view
+// instant, up to the pause ahead of what the backstop has ruled, and media or a
+// fill landing in that reach takes the mark back as #21's did.
 const DeadlineGraceSegments = int64(2)
 
 // ConfigSpan is one Configuration's place in a rendered document: the run of

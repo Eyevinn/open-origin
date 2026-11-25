@@ -361,7 +361,17 @@ func (h *Hub) occupancyLocked() (running, used int) {
 // It waits under the same ctx for the leftovers, the pipelines a reapply's
 // deadline cut, and names each one that does not end in time: those were
 // cancelled already, so there is nothing to ask them, only the wait (#771).
-func (h *Hub) Stop(ctx context.Context) error {
+func (h *Hub) Stop(ctx context.Context) error { return h.stop(ctx, true) }
+
+// StopAtOnce is Stop with every channel cancelled rather than asked to finish
+// the position it is writing (Channel.StopAtOnce). It is the stop of a node
+// taken over: from the answer on the taker writes, and this node's writes are
+// dropped, so no position is finished for anyone. A graceful stop there waited
+// on a channel whose input closed at the answer until its fill reached a
+// boundary, and the taker's doors with it (#2264).
+func (h *Hub) StopAtOnce(ctx context.Context) error { return h.stop(ctx, false) }
+
+func (h *Hub) stop(ctx context.Context, atBoundary bool) error {
 	h.mu.Lock()
 	h.closed = true
 	channels := make([]*Channel, 0, len(h.order))
@@ -380,7 +390,7 @@ func (h *Hub) Stop(ctx context.Context) error {
 	var wg sync.WaitGroup
 	for i, channel := range stops {
 		if i < len(channels) {
-			wg.Go(func() { failures[i] = channel.Stop(ctx) })
+			wg.Go(func() { failures[i] = channel.stop(ctx, atBoundary) })
 			continue
 		}
 		wg.Go(func() {

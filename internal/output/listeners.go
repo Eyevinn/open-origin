@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 
 	"github.com/Eyevinn/open-origin/internal/config"
@@ -66,6 +67,11 @@ type boundServer struct {
 	name     string
 	server   *http.Server
 	listener net.Listener
+
+	// socket is listener's TCP socket under any termination, and key what it
+	// is passed under to a process taking this node over (Sockets).
+	socket net.Listener
+	key    string
 
 	// accept is the non-HTTP shape of a contribution door: eRTMP speaks its own
 	// protocol over TCP, so there is no http.Server to hand the socket to and
@@ -233,13 +239,13 @@ func Bind(o BindOptions) (*Listeners, error) {
 		}
 	}
 
-	controlServer, err := bind("control", o.Listeners.Control, o.Control, logger, series)
+	controlServer, err := bind("control", o.Listeners.Control, o.Control, o.Inherited, logger, series)
 	if err != nil {
 		return nil, err
 	}
 	bound = append(bound, controlServer)
 
-	publicServer, err := bind("public", o.Listeners.Public, o.Public, logger, series)
+	publicServer, err := bind("public", o.Listeners.Public, o.Public, o.Inherited, logger, series)
 	if err != nil {
 		// The control listener is already holding a port; releasing it keeps a
 		// failed start from looking like a running node to anything that probes.
@@ -251,7 +257,7 @@ func Bind(o BindOptions) (*Listeners, error) {
 	// The doors are last, so a node that declares none binds exactly what it
 	// always did.
 	for _, door := range o.Ingest {
-		server, err := bindDoor(door, logger, series)
+		server, err := bindDoor(door, o.Inherited, logger, series)
 		if err != nil {
 			unwind()
 			return nil, err
@@ -288,7 +294,16 @@ type BindOptions struct {
 
 	Metrics *monitor.Metrics
 	Logger  *slog.Logger
+
+	// Inherited is the socket a node this one took over passed under a key
+	// (SocketKey), which a listener takes in place of binding (ADR-0017, #2263);
+	// nil, or a nil file, binds.
+	Inherited func(key string) *os.File
 }
+
+// SocketKey is what the listener name binds on address is passed under: the
+// name too, so two listeners the document puts on port 0 keep a key each.
+func SocketKey(name, address string) string { return name + " tcp://" + address }
 
 // terminates reports whether any listener in this set has a tls block. It is
 // what decides whether the TLS series is registered at all, and a door counts:
@@ -307,9 +322,13 @@ func (o BindOptions) terminates() bool {
 	return false
 }
 
-func bind(name string, cfg config.ListenerConfig, handler http.Handler,
+func bind(name string, cfg config.ListenerConfig, handler http.Handler, inherited func(string) *os.File,
 	logger *slog.Logger, series *monitor.TLS) (*boundServer, error) {
-	listener, termination, stopTLS, err := listen(name, cfg, logger, series)
+	socket, err := tcpSocket(name, cfg, inherited)
+	if err != nil {
+		return nil, err
+	}
+	listener, termination, stopTLS, err := listen(name, socket, cfg, logger, series)
 	if err != nil {
 		return nil, err
 	}
@@ -321,6 +340,8 @@ func bind(name string, cfg config.ListenerConfig, handler http.Handler,
 	return &boundServer{
 		name:     name,
 		listener: listener,
+		socket:   socket,
+		key:      SocketKey(name, cfg.Address()),
 		stopTLS:  stopTLS,
 		server:   server,
 		draining: draining,
@@ -334,14 +355,21 @@ func bind(name string, cfg config.ListenerConfig, handler http.Handler,
 // door gets its accept loop and no server at all, and a door with neither gets
 // a bound socket and nothing, which is what "declared, not built" looks like
 // from outside the process.
-func bindDoor(door IngestDoor, logger *slog.Logger, series *monitor.TLS) (*boundServer, error) {
-	listener, termination, stopTLS, err := listen(door.Name, door.Listener, logger, series)
+func bindDoor(door IngestDoor, inherited func(string) *os.File, logger *slog.Logger,
+	series *monitor.TLS) (*boundServer, error) {
+	socket, err := tcpSocket(door.Name, door.Listener, inherited)
+	if err != nil {
+		return nil, err
+	}
+	listener, termination, stopTLS, err := listen(door.Name, socket, door.Listener, logger, series)
 	if err != nil {
 		return nil, err
 	}
 	server := &boundServer{
 		name:     door.Name,
 		listener: listener,
+		socket:   socket,
+		key:      SocketKey(door.Name, door.Listener.Address()),
 		stopTLS:  stopTLS,
 		accept:   door.Accept,
 	}
@@ -364,13 +392,8 @@ func bindDoor(door IngestDoor, logger *slog.Logger, series *monitor.TLS) (*bound
 // A certificate this process cannot load releases the port before returning,
 // for Bind's reason: a failed start that holds a port looks like a running node
 // to anything that probes it.
-func listen(name string, cfg config.ListenerConfig, logger *slog.Logger,
+func listen(name string, listener net.Listener, cfg config.ListenerConfig, logger *slog.Logger,
 	series *monitor.TLS) (net.Listener, *tls.Config, func(), error) {
-	listener, err := net.Listen("tcp", cfg.Address())
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("output: binding the %s listener on %s: %w",
-			name, cfg.Address(), err)
-	}
 	termination, stopTLS, err := terminationConfig(name, cfg.TLS, logger, series)
 	if err != nil {
 		_ = listener.Close()
@@ -386,6 +409,26 @@ func listen(name string, cfg config.ListenerConfig, logger *slog.Logger,
 		listener = tls.NewListener(listener, termination)
 	}
 	return listener, termination, stopTLS, nil
+}
+
+// tcpSocket is a listener's socket: the one a node this one took over passed
+// for its address, or one bound now.
+func tcpSocket(name string, cfg config.ListenerConfig, inherited func(string) *os.File) (net.Listener, error) {
+	if inherited != nil {
+		if file := inherited(SocketKey(name, cfg.Address())); file != nil {
+			defer func() { _ = file.Close() }()
+			listener, err := net.FileListener(file)
+			if err != nil {
+				return nil, fmt.Errorf("output: taking the passed %s listener on %s: %w", name, cfg.Address(), err)
+			}
+			return listener, nil
+		}
+	}
+	listener, err := net.Listen("tcp", cfg.Address())
+	if err != nil {
+		return nil, fmt.Errorf("output: binding the %s listener on %s: %w", name, cfg.Address(), err)
+	}
+	return listener, nil
 }
 
 func httpServer(handler http.Handler, termination *tls.Config, cfg config.ListenerConfig) *http.Server {
@@ -457,6 +500,23 @@ func terminationConfig(name string, cfg *config.TLSConfig, logger *slog.Logger,
 		MinVersion:   tls.VersionTLS12,
 		NextProtos:   []string{"h2", "http/1.1"},
 	}, nil, nil
+}
+
+// Sockets is every listener's TCP socket by SocketKey, each a duplicate the
+// caller closes, for the process taking this node over (ADR-0017, #2263). A
+// socket closed since it was bound is left out.
+func (l *Listeners) Sockets() map[string]*os.File {
+	files := map[string]*os.File{}
+	for _, s := range append([]*boundServer{l.control, l.public}, l.ingest...) {
+		socket, ok := s.socket.(interface{ File() (*os.File, error) })
+		if !ok {
+			continue
+		}
+		if file, err := socket.File(); err == nil {
+			files[s.key] = file
+		}
+	}
+	return files
 }
 
 // PublicAddr and ControlAddr report the addresses actually bound, which is not

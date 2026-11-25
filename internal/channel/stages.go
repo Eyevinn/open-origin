@@ -101,6 +101,11 @@ type Options struct {
 	// from (#1357). Nil records none.
 	Frontiers *Frontiers
 
+	// arrivals records the input clock each channel's ingest and sink share
+	// (ingest.Arrivals), so a test reports a socket's queue into the one the
+	// built sink reads (#2367). Nil records none, and no node sets it.
+	arrivals *arrivalsTable
+
 	// Schedules is the node's table of channel schedules, which /api/streams
 	// reads now/next and the schedule's age from (#1294). Nil builds each
 	// channel's schedule anew on every build.
@@ -135,6 +140,9 @@ type Options struct {
 	// schedule installed now would outlive the table's Forget. Nil keeps the
 	// schedule the channel was built with.
 	LiveSchedule func(api.ChannelID) (*config.Schedule, bool)
+
+	// PredecessorRuns is SinkOptions.PredecessorRuns for every channel.
+	PredecessorRuns func() bool
 
 	// TimingInvariants is node.timingInvariants: every channel's timing stage
 	// judges its state invariants after each unit (SinkOptions.TimingInvariants).
@@ -279,6 +287,23 @@ func (t *Frontiers) PresentationDelay(id api.ChannelID) time.Duration {
 // Forget drops a channel's entry, for a channel a reapply removed.
 func (t *Frontiers) Forget(id api.ChannelID) { t.set(id, nil) }
 
+// arrivalsTable is each channel's input clock as Stages last built it
+// (Options.arrivals). A nil table holds nothing.
+type arrivalsTable struct {
+	mu   sync.Mutex
+	held map[api.ChannelID]*ingest.Arrivals
+}
+
+// set records the input clock a channel was built with.
+func (t *arrivalsTable) set(id api.ChannelID, arrivals *ingest.Arrivals) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.held[id] = arrivals
+}
+
 // fillTargets is how many tracks one Configuration of a channel fills: each
 // declared track, and the I-frame track derived from each video one (#667).
 func fillTargets(cfg config.ChannelConfig) int {
@@ -358,6 +383,12 @@ func Stages(o Options) hub.Stages {
 			frontier = ingest.NewFrontier(stage.Config.Window.Duration(), stage.Config.SegmentDuration.Duration())
 		}
 		o.Frontiers.set(stage.ID, frontier)
+		// The clock a push channel's positions fall due on while input waits
+		// in a socket's queue (#2265). Every channel has one and only datagram
+		// sockets report into it; it is not a Frontier, so it moves no
+		// renderer and no presentation delay.
+		arrivals := ingest.NewArrivals(stage.Config.Window.Duration(), stage.Config.SegmentDuration.Duration())
+		o.arrivals.set(stage.ID, arrivals)
 		source := ingest.Composite(ingest.CompositeOptions{
 			Channel:   stage.ID,
 			Inputs:    specs,
@@ -380,6 +411,7 @@ func Stages(o Options) hub.Stages {
 			Resumptions:     resumptions,
 			PDT:             pdt,
 			Frontier:        frontier,
+			Arrivals:        arrivals,
 		})
 
 		// The anchor source the channel pins its grid with, as the document's own
@@ -432,12 +464,14 @@ func Stages(o Options) hub.Stages {
 			Slate:             slates.For(stage.ID, stage.Config),
 			Preview:           o.Preview.For(stage.ID),
 			Thumbnails:        thumbnails,
+			PredecessorRuns:   o.PredecessorRuns,
 			Report:            announceRefusals(report, o.Logger, stage.ID, stage.Clock),
 			TimingInvariants:  o.TimingInvariants,
 			Logger:            o.Logger,
 			Resumed:           resumptions.Resumed,
 			PDT:               pdt,
 			Frontier:          frontier,
+			Arrivals:          arrivals,
 			Schedule:          plan,
 		})
 		if report != nil {

@@ -247,8 +247,24 @@ func (s *stage) lockGrid(rate api.Rational, fellBack, giveUp bool) {
 	}
 	s.stamped = anchor
 	anchor.PTS += slot
+	adopted, continues := s.adopt(grid, s.held[s.anchorIndex])
+	if continues {
+		s.stamped, anchor = adopted, adopted
+		// Said because a derived anchor is usually the same map: only this line
+		// tells an operator, or a lane, which of the two the restart took.
+		s.note("timing: kept the anchor the channel's log left, since the feed's timestamps continue it",
+			"track", s.anchorTrack, "at", adopted.At.UTC().Format(time.RFC3339Nano), "takeover", s.takeover)
+	}
 
 	s.tracks, s.grid, s.anchor, s.slotted, s.built = tracks, grid, anchor, anchor, true
+	s.recordDrift(grid, anchor, s.held[s.anchorIndex])
+	if continues {
+		// The map keeps the drift it opened with, which the next restart is
+		// judged against as a live gap is: this run's own reading would let each
+		// restart move the reference by up to the tolerance (review r2 on #2260).
+		opened := *s.options.Adopt.Drift
+		s.anchorDrift.ticks, s.anchorDrift.kept = &opened, true
+	}
 	if fellBack {
 		// Once: observeRate stops at the grid it has just built.
 		r := s.rates[s.anchorTrack]
@@ -280,6 +296,147 @@ func (s *stage) lockGrid(rate api.Rational, fellBack, giveUp bool) {
 		}
 		c.gop, c.measured, c.steps = 0, 0, 0
 	}
+}
+
+// adopt is the map the channel's log last published (StageOptions.Adopt), on
+// this stage's source clock, and whether the anchoring IDR continues it: a
+// restarted node keeps the anchor it left rather than deriving one again (OUT-8,
+// #2260; user, 2026-11-18: within the tolerance a live track is judged by).
+//
+// It keeps it exactly when a live gap of the same length would (user,
+// 2026-11-23 on #2260): the IDR's drift under the map, grid time less arrival,
+// within DriftTolerance of the drift in force when the node stopped, which the log
+// records (the last api.IntervalDriftMeasured, else api.IntervalOpened.Drift),
+// as anomalous judges a return against intervalDrift. Outside that the feed did not continue (an encoder that began
+// its timeline again, a feed back later than the tolerance), and the anchor is
+// derived as before. A log row with no drift, written before the field existed,
+// adopts nothing, nor does a map published on another grid, which is another
+// Configuration's.
+//
+// The published PTS is Published's floor undone. On a TS clock it moves by the
+// whole 2^33 wraps that put the IDR nearest the map, because a new stage counts
+// its wraps from zero (unwrap); SameMap reads the two as one map (#1061).
+func (s *stage) adopt(grid Grid, idr api.MediaUnit) (Anchor, bool) {
+	left, timescale := s.options.Adopt, s.options.SourceTimescale
+	if left.Anchor.At.IsZero() {
+		return Anchor{}, false
+	}
+	if left.Drift == nil || left.Grid != grid.cfg || idr.ArrivalTS.IsZero() {
+		s.note("timing: derived the anchor afresh, since the map the channel's log left is on another grid, "+
+			"records no drift, or meets an IDR with no arrival",
+			"track", s.anchorTrack, "drift", left.Drift != nil, "sameGrid", left.Grid == grid.cfg,
+			"arrival", !idr.ArrivalTS.IsZero())
+		return Anchor{}, false
+	}
+	adopted := Anchor{
+		PTS:       -Rescale(-left.Anchor.PTS, grid.cfg.Timescale, timescale),
+		Timescale: timescale,
+		At:        left.Anchor.At,
+	}
+	arrival := grid.TicksSince(idr.ArrivalTS, timescale)
+	if timescale == MPEG2TSTimescale && !s.options.NoTSFraming {
+		drift := adopted.GridTime(grid, idr.PTS, timescale) - arrival
+		adopted.PTS += floorDiv(drift+ptsWrap/2, ptsWrap) * ptsWrap
+	}
+	drift := adopted.GridTime(grid, idr.PTS, timescale) - arrival
+	opened := -Rescale(-*left.Drift, grid.cfg.Timescale, timescale)
+	// A takeover skips it while the running node still runs (user, 2026-11-24
+	// on #2333): drift is not read again on a gapless flow, so an encoder that
+	// caught up from a late start fails it with no gap. A feed that reconnects
+	// once that node stopped is judged as any restart is.
+	s.takeover = left.Takeover != nil && left.Takeover()
+	if !s.takeover && magnitude(drift-opened) > TicksIn(s.options.driftTolerance(), timescale) {
+		s.note("timing: derived the anchor afresh, since the feed's first IDR sits further from the map the "+
+			"channel's log left than the drift tolerance",
+			"track", s.anchorTrack, "drift", renderTicks(drift, timescale), "opened", renderTicks(opened, timescale),
+			"tolerance", s.options.driftTolerance())
+		return Anchor{}, false
+	}
+
+	// And the IDR opens a position on it, within half a frame of a boundary
+	// (cellOf's cut rule): one that does not is a map the stage breaks at that
+	// IDR, as it would mid-run, so it is derived at once instead. Restated at
+	// that position, where SnapToGrid states a derived one, without moving the
+	// map: the Interval's numbering takes over where this run's media begins,
+	// not where the log's Interval did.
+	t := adopted.GridTime(grid, idr.PTS, grid.cfg.Timescale)
+	cell := grid.Segment(t)
+	switch {
+	case grid.WithinHalfFrame(grid.PresentationStart(cell+1)-t, grid.cfg.Timescale):
+		cell++
+	case !grid.WithinHalfFrame(t-grid.PresentationStart(cell), grid.cfg.Timescale):
+		s.note("timing: derived the anchor afresh, since the feed's first IDR is more than half a frame off "+
+			"a position boundary on the map the channel's log left",
+			"track", s.anchorTrack, "offBoundary", renderTicks(t-grid.PresentationStart(cell), grid.cfg.Timescale))
+		return Anchor{}, false
+	}
+	at := InstantOfSegment(grid.cfg, cell)
+	adopted.PTS += grid.TicksSince(at, timescale) - grid.TicksSince(adopted.At, timescale)
+	adopted.At = at
+	return adopted, true
+}
+
+// recordDrift keeps the drift of the IDR an anchor was set on, grid time less
+// arrival in the Configuration's timescale, for the log to record with the
+// Interval it opens (api.IntervalOpened.Drift): the reading intervalDrift takes
+// on that IDR when it is placed, taken here because the Interval is opened
+// before it is. None for an IDR with no arrival.
+func (s *stage) recordDrift(grid Grid, anchor Anchor, idr api.MediaUnit) {
+	s.anchorDrift.on, s.anchorDrift.track, s.anchorDrift.ticks, s.anchorDrift.kept = anchor, idr.TrackID, nil, false
+	if idr.ArrivalTS.IsZero() {
+		return
+	}
+	drift := anchor.GridTime(grid, idr.PTS, grid.cfg.Timescale) - grid.TicksSince(idr.ArrivalTS, grid.cfg.Timescale)
+	s.anchorDrift.ticks = &drift
+}
+
+// remeasured records again the drift of the anchor in force when a same-map
+// release (#1421) has read its track's offset under it afresh: a live gap is
+// judged from that reading on, so the log records it for a restart to be
+// judged from the same one (user, 2026-11-23 on #2260). A fresh pointer, since
+// units already placed carry the old one.
+func (s *stage) remeasured(unit api.MediaUnit, anchor Anchor) {
+	if unit.TrackID != s.anchorDrift.track || anchor != s.anchorDrift.on || s.remeasure.anchor != anchor ||
+		s.anchorDrift.ticks == nil {
+		return
+	}
+	drift := anchor.GridTime(s.grid, unit.PTS, s.grid.cfg.Timescale) - s.grid.TicksSince(unit.ArrivalTS, s.grid.cfg.Timescale)
+	s.anchorDrift.ticks, s.anchorDrift.kept = &drift, false
+}
+
+// judgedFrom is the offset a live gap on track is judged from: its
+// intervalDrift, except on a map a restart kept, where the anchoring track is
+// judged from the drift the map opened with, as the next restart is (user,
+// 2026-11-23 on #2260). Only once the track has a reading: until then it has
+// nothing to be late against, kept or not.
+func (s *stage) judgedFrom(track api.TrackID) (int64, bool) {
+	settled, known := s.intervalDrift[track]
+	if !known || !s.anchorDrift.kept || track != s.anchorDrift.track || s.anchor != s.anchorDrift.on {
+		return settled, known
+	}
+	return -Rescale(-*s.anchorDrift.ticks, s.grid.cfg.Timescale, s.tracks[track].Timescale), true
+}
+
+// takenOver is whether unit is the first a takeover places on the anchoring
+// track of the map it kept (#2333). It continues the running node's track,
+// which that node judged by its one-frame step and never on its drift, so it
+// is not judged on the drift adopt skipped either (user, 2026-11-24). The
+// units after it are judged as the running node's are.
+func (s *stage) takenOver(unit api.MediaUnit) bool {
+	_, placed := s.intervalDrift[unit.TrackID]
+	return s.takeover && s.anchorDrift.kept && !placed &&
+		unit.TrackID == s.anchorDrift.track && s.anchor == s.anchorDrift.on
+}
+
+// driftOn is anchor's recorded drift, and nil for an anchor recordDrift did not
+// set (an inherited one, the map a break replaced). The anchor check is for
+// api.IntervalOpened.Drift: Sink.recordDrift compares the anchor itself, so for
+// an api.IntervalDriftMeasured row the check is redundant.
+func (s *stage) driftOn(anchor Anchor) *int64 {
+	if anchor != s.anchorDrift.on {
+		return nil
+	}
+	return s.anchorDrift.ticks
 }
 
 // onSlot is how far, in source ticks, the anchoring IDR's lattice slot sits

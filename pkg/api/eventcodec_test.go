@@ -58,6 +58,12 @@ var sampleEvents = map[string]TimelineEvent{
 		Reason:     IntervalAnchorBroken,
 		Closed:     codecEpoch.Add(2 * time.Second),
 	},
+	"IntervalDriftMeasured": IntervalDriftMeasured{
+		ConfigID:   7,
+		IntervalID: 12,
+		Drift:      -415_800,
+		Measured:   codecEpoch.Add(3 * time.Second),
+	},
 	"FillerOpened": FillerOpened{
 		ConfigID: 7,
 		From:     codecEpoch.Add(2 * time.Second),
