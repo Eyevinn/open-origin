@@ -57,7 +57,10 @@ export function stateNote(channel) { return channel.state === 'LIVE' ? '' : chan
 // the MPD's availabilityStartTime, which dash.js counts currentTime from. It is
 // not a row's from: a document lists from the segment holding from, or from the
 // store's first position on a programme the channel joined late.
-export function attach(engine, choice, mode, { Hls, dashjs, video, log, status, refused }) {
+// count is the load's harness counters (counters below): attach counts the
+// engine's fatal errors and fragment requests and whether its first document was
+// live; lib, in what it returns, is the engine's hls.js or dash.js object.
+export function attach(engine, choice, mode, { Hls, dashjs, video, log, status, refused, count = counters() }) {
   if (engine === 'hlsjs') {
     if (!Hls || !Hls.isSupported()) return void status('hls.js is not available here');
     const hls = new Hls(hlsSettings(choice.start));
@@ -65,10 +68,12 @@ export function attach(engine, choice, mode, { Hls, dashjs, video, log, status, 
     hls.on(Hls.Events.LEVEL_LOADED, (_e, d) => {
       const f = d.details.fragments[0];
       if (f && f.programDateTime) origin = f.programDateTime - f.start * 1000;
+      if (count.startedLive === null) count.startedLive = d.details.live;
     });
+    hls.on(Hls.Events.FRAG_LOADING, () => fragment(count));
     hls.on(Hls.Events.ERROR, (_e, d) => {
       log('hls.js', d.fatal ? 'error' : 'warn', d.type, d.details);
-      if (d.fatal) status(`hls.js: ${d.details}`);
+      if (d.fatal) { count.fatalErrors++; status(`hls.js: ${d.details}`); }
     });
     hls.on(Hls.Events.MANIFEST_PARSED, (_e, d) => log('hls.js', 'info', 'manifestParsed', `${d.levels.length} levels`));
     hls.on(Hls.Events.LEVEL_SWITCHED, (_e, d) => log('hls.js', 'info', 'levelSwitched', `level ${d.level}`));
@@ -81,6 +86,7 @@ export function attach(engine, choice, mode, { Hls, dashjs, video, log, status, 
       },
       stop: () => hls.destroy(),
       origin: () => origin,
+      lib: hls,
     };
   }
   if (engine === 'native') {
@@ -116,6 +122,12 @@ export function attach(engine, choice, mode, { Hls, dashjs, video, log, status, 
     player.play();
   });
   on('DYNAMIC_TO_STATIC', 'info');
+  // PLAYBACK_ERROR is the element giving up: dash.js's ERROR carries no fatal flag.
+  player.on(dashjs.MediaPlayer.events.PLAYBACK_ERROR, () => { count.fatalErrors++; });
+  player.on(dashjs.MediaPlayer.events.FRAGMENT_LOADING_STARTED, () => fragment(count));
+  player.on(dashjs.MediaPlayer.events.STREAM_INITIALIZED, () => {
+    if (count.startedLive === null) count.startedLive = player.isDynamic();
+  });
   let origin = NaN;
   player.on(dashjs.MediaPlayer.events.MANIFEST_LOADED, (e) => {
     const ast = e.data && e.data.availabilityStartTime;
@@ -132,7 +144,54 @@ export function attach(engine, choice, mode, { Hls, dashjs, video, log, status, 
     stop: () => player.reset(),
     origin: () => origin,
     plays: true,
+    lib: player,
   };
+}
+
+// The harness (#2395): window.openOriginHarness.snapshot() is hack/player's
+// (hack/player/README.md) over this page's one player, so drive.mjs --page viewer
+// judges it as it judges that page. counters is one load's: the element's
+// waiting, stalled and error events and where it first played, which the page
+// counts, and what attach counts.
+export function counters() {
+  return { waiting: 0, stalled: 0, error: 0, fatalErrors: 0, fragmentRequests: 0, lastFragmentRequestAt: 0,
+    firstPlayingTime: null, startedLive: null };
+}
+
+function fragment(count) { count.fragmentRequests++; count.lastFragmentRequestAt = performance.now(); }
+
+// harnessSnapshot is snapshot()'s players: the chosen engine's under its name in
+// hack/player's snapshot (hls for hlsjs, dash), the other {unsupported: true}, as
+// both are for Safari's own. lib is the engine's object, null until it is
+// attached; probe is the frame and audio probe's fields, none without ?harness.
+export function harnessSnapshot(engine, lib, video, count, probe = {}) {
+  const s = video.seekable;
+  const common = {
+    decodedWidth: video.videoWidth, decodedHeight: video.videoHeight, currentTime: video.currentTime,
+    playbackRate: video.playbackRate, bufferAhead: bufferAhead(video.buffered, video.currentTime),
+    readyState: video.readyState, networkState: video.networkState, ...count,
+    seekable: s && s.length ? { start: s.start(0), end: s.end(s.length - 1) } : null,
+    // A live document's duration is Infinity, which JSON cannot carry.
+    ended: video.ended, duration: Number.isFinite(video.duration) ? video.duration : null, ...probe,
+  };
+  const none = { unsupported: true };
+  if (engine === 'hlsjs') {
+    const levels = lib ? lib.levels || [] : [], level = lib ? lib.currentLevel : null;
+    return { hls: { level, levelHeight: levels[level] ? levels[level].height : null,
+      levels: levels.map((l) => ({ height: l.height, bitrate: l.bitrate })), auto: lib ? lib.autoLevelEnabled : null, ...common }, dash: none };
+  }
+  if (engine !== 'dash') return { hls: none, dash: none };
+  let quality = null, qualities = [], auto = null, liveLatency = null, targetLatency = null;
+  try {
+    const list = lib.getRepresentationsByType('video') || [], current = lib.getCurrentRepresentationForType('video');
+    qualities = list.map((r) => ({ height: r.height, bitrate: r.bandwidth }));
+    quality = current ? list.findIndex((r) => r.id === current.id) : null;
+    auto = lib.getSettings().streaming.abr.autoSwitchBitrate.video;
+    liveLatency = lib.getCurrentLiveLatency();
+    targetLatency = lib.getTargetLiveDelay();
+  } catch { /* none attached, or before STREAM_INITIALIZED */ }
+  return { hls: none, dash: { quality, qualityHeight: qualities[quality] ? qualities[quality].height : null, qualities, auto, liveLatency, targetLatency,
+    ...common } };
 }
 
 // The page's own words and measures (#1552), as the user approved them from
@@ -187,6 +246,16 @@ export function clock(seconds) {
   return s >= 3600 ? `${Math.floor(s / 3600)}:${mm}:${ss}` : `${Math.floor(s / 60)}:${ss}`;
 }
 
+// listChannels reads the node's channels off the public listener's GET /channels
+// (OUT-13), a bare list of {id, state, programme}: the page reads no control
+// route, so a node with a control token lists its channels to it (#2394). get
+// is fetch, a parameter so a test can stand in for the node.
+export async function listChannels(get = fetch) {
+  const r = await get('/channels', { cache: 'no-store' });
+  if (!r.ok) throw new Error(`/channels: ${r.status}`);
+  return r.json();
+}
+
 // dueIn is how long until the guide is due again, in ms after now (ms since the
 // epoch): when the earliest airing programme ends or the earliest next one
 // starts, so the guide turns over with the schedule and on no timer of its own.
@@ -201,8 +270,8 @@ export function dueIn(rows, now) {
 
 // lags says the channel's list has not caught up with its schedule's turn: the
 // node writes a programme's row at the first segment it completes after the
-// programme starts, while /api/streams names it on now at once. True while
-// stream (one /api/streams channels[] entry) names a programme on now that rows
+// programme starts, while /channels names it on now at once. True while
+// stream (one /channels entry) names a programme on now that rows
 // do not list airing, and only while the channel is LIVE, whatever rows records
 // (user, 2026-11-03: a channel that has recorded nothing yet gets its first row
 // the same way), or its last recorded row ends at that programme's start, which
@@ -220,7 +289,7 @@ export function lags(stream, rows) {
 
 // due is how long until the page reloads every channel, in ms after now: RETRY_MS
 // while any channel's list lags its schedule's turn, else dueIn over all lists.
-// streams is /api/streams channels[], lists each channel's rows by id.
+// streams is the /channels list, lists each channel's rows by id.
 export function due(streams, lists, now) {
   if (streams.some((s) => lags(s, lists[s.id]))) return RETRY_MS;
   return dueIn(streams.flatMap((s) => lists[s.id] || []), now);

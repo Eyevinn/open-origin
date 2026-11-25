@@ -60,8 +60,8 @@ Other agents and sessions often share this clone and this machine. Most of these
     constant on one rig. Read a decision's side effect before merging, never widen it to a new kind
     by precedent: ask. A change to the common path's output is shown to the user, head against base,
     before it merges, whoever decided it. (harvest 22, 23, 25; #554, #646, #654, #1076)
-21. No path to your machine or scratchpad, host name, session id or fork handle enters the tree.
-    (harvest 26; #1223)
+21. No path on your own machine (a home, temporary or agent working directory), host name, session
+    id or fork handle enters the tree. (harvest 26; #1223)
 
 ## Where the other rules live
 

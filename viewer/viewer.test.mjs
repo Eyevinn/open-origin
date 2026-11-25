@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
-  attach, BADGES, block, bufferAhead, clock, dashSettings, documentURL, due, dueIn, duration, EVENTS_MAX, GROUPS, lags, hashFor, hhmm,
-  hhmmss, hourCycle, imageStream, logEvent, MIN_BLOCK, mode, NOW_AT, nowBar, poster, POSTER_MIN, POSTER_MS, posterStyle, programme,
+  attach, BADGES, block, bufferAhead, clock, counters, dashSettings, documentURL, due, dueIn, duration, EVENTS_MAX, GROUPS, lags, hashFor, hhmm,
+  harnessSnapshot, hhmmss, hourCycle, imageStream, listChannels, logEvent, MIN_BLOCK, mode, NOW_AT, nowBar, poster, POSTER_MIN, POSTER_MS, posterStyle, programme,
   recordings, RETRY_MS, route, rowButtons, scrollTo, scrub, sheets, stateNote, TICK_GAP, ticks, tileAt, timeline, TITLE_MIN,
 } from './viewer.mjs';
 
@@ -94,7 +94,7 @@ test('refresh is called only by the first await and the timers it arms', () => {
 // attach the engine, the offer and the mode, and the lists use the builders.
 test('the page gives each offer to attach and draws the buttons and states the builders give', () => {
   const page = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
-  assert.match(page, /attach\(engine, choice, what\.mode, \{ Hls: window\.Hls, dashjs: window\.dashjs, video, log, status, refused \}\)/);
+  assert.match(page, /attach\(engine, choice, what\.mode, \{ Hls: window\.Hls, dashjs: window\.dashjs, video, log, status, refused, count \}\)/);
   assert.match(page, /return play\(\{ url: documentURL\(r\.channel, engineSelect\.value, '', mpd\) \}, \{ mode: 'live' \}\);/);
   assert.match(page, /const what = \{ mode: mode\(row\), row \};\n\s*play\(offer, what\);/);
   assert.match(page, /const buttons = rowButtons\(ch, engineSelect\.value, row, mpd\);\n\s*for \(const b of buttons\) \{[\s\S]*?button\.onclick = \(\) => go\(b\.hash\);/);
@@ -109,7 +109,7 @@ function stubs() {
   const handlers = {};
   class Hls {
     static isSupported() { return true; }
-    static Events = { ERROR: 'e', MANIFEST_PARSED: 'm', LEVEL_SWITCHED: 'l', LEVEL_LOADED: 'll' };
+    static Events = { ERROR: 'e', MANIFEST_PARSED: 'm', LEVEL_SWITCHED: 'l', LEVEL_LOADED: 'll', FRAG_LOADING: 'fl' };
     constructor(config) { calls.push(['hls.new', config]); this.levels = []; }
     on(name, fn) { handlers[`hls.${name}`] = fn; }
     loadSource(url) { calls.push(['hls.loadSource', url]); }
@@ -122,6 +122,7 @@ function stubs() {
     initialize: (v, url, autoplay, start) => calls.push(['dash.initialize', v === video, url, autoplay, start]),
     reset: () => calls.push(['dash.reset']),
     play: () => calls.push(['dash.play']),
+    isDynamic: () => true,
   };
   const dashjs = {
     MediaPlayer: Object.assign(() => ({ create: () => dashPlayer }), { events: new Proxy({}, { get: (_t, k) => k }) }),
@@ -332,8 +333,9 @@ async function runRefresh(answer, render) {
   const page = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
   const src = page.match(/async function loadProgrammes[\s\S]*?\n\}\n[\s\S]*?async function refresh\(\) \{[\s\S]*?\n\}/)[0];
   const armed = [];
+  const get = async (url) => answer(url);
   const env = {
-    fetch: async (url) => answer(url), RETRY_MS, render, status() {},
+    fetch: get, listChannels: () => listChannels(get), RETRY_MS, render, status() {},
     due: (c, l, n) => dueIn(Object.values(l).flat(), n),
     setTimeout: (f, ms) => { armed.push(ms); }, clearTimeout() {}, channelSheets: async () => [],
   };
@@ -343,9 +345,24 @@ async function runRefresh(answer, render) {
 }
 const json = (body) => ({ ok: true, json: async () => body });
 
+// #2394: the page lists channels from the public listener's GET /channels, a
+// bare list (OUT-13), and asks the control listener nothing, so a node with a
+// control token lists its channels to it.
+test('the channel list is the public /channels, a bare list', async () => {
+  const asked = [];
+  const listed = [{ id: 'svt1', state: 'LIVE', programme: { now: { title: 'News' } } }, { id: 'svt2', state: 'STOPPED' }];
+  const get = async (url) => { asked.push(url); return json(listed); };
+  assert.deepEqual(await listChannels(get), listed);
+  assert.deepEqual(asked, ['/channels']);
+  await assert.rejects(listChannels(async () => ({ ok: false, status: 404 })), /\/channels: 404/);
+  const page = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.match(page, /const got = await listChannels\(\);/);
+  assert.doesNotMatch(page + readFileSync(new URL('./viewer.mjs', import.meta.url), 'utf8'), /\/api\//);
+});
+
 test('a list that answers 502 asks again in RETRY_MS, then lists the programme after a 200', async () => {
   let up = false;
-  const answer = (url) => (url === '/api/streams' ? json({ channels: [{ id: 'svt1' }] })
+  const answer = (url) => (url === '/channels' ? json([{ id: 'svt1' }])
     : up ? json(guide) : { ok: false, status: 502 });
   const down = await runRefresh(answer, () => {});
   assert.deepEqual(down.armed, [RETRY_MS]);
@@ -357,13 +374,13 @@ test('a list that answers 502 asks again in RETRY_MS, then lists the programme a
 });
 
 test('a refresh whose render throws still arms the next', async () => {
-  const answer = () => json({ channels: [] });
+  const answer = () => json([]);
   const t = await runRefresh(answer, () => { throw new Error('boom'); });
   assert.deepEqual(t.armed, [RETRY_MS]);
 });
 
 // The node writes a programme's row at the first segment it completes after the
-// programme starts; /api/streams names it on now at once (user, 2026-11-02).
+// programme starts; /channels names it on now at once (user, 2026-11-02).
 const turned = { id: 'svt1', programme: { now: { title: 'Quiz', start: '2026-11-02T10:30:00Z', duration_ms: 1800000 } } };
 const beforeRow = [{ ...guide[0] }, { ...guide[1], state: 'recorded' }, { ...guide[2], from: '2026-11-02T11:00:00Z', to: '2026-11-02T11:30:00Z' }];
 
@@ -761,4 +778,68 @@ test('a level filter hides lines, never the newest ones behind old ones', () => 
   const stale = paneStub();
   logEvent([{ n: 0, level: 'warn' }], { n: 1, level: 'info' }, stale, shown, line, 1);
   assert.equal(stale.children.length, 0, 'a pane the toggle has not rebuilt yet may be empty: no throw');
+});
+
+// #2395: the harness drive.mjs --page viewer polls, in hack/player's snapshot shape.
+test('attach counts a load\'s fatal errors, fragment requests and whether its first document was live', () => {
+  let s = stubs(), count = counters();
+  attach('hlsjs', live, 'live', { ...s.lib, count });
+  s.handlers['hls.fl']();
+  s.handlers['hls.fl']();
+  s.handlers['hls.e'](null, { fatal: false, type: 't', details: 'd' });
+  s.handlers['hls.e'](null, { fatal: true, type: 't', details: 'd' });
+  s.handlers['hls.ll'](null, { details: { live: true, fragments: [] } });
+  s.handlers['hls.ll'](null, { details: { live: false, fragments: [] } });
+  assert.equal(count.fragmentRequests, 2);
+  assert.ok(count.lastFragmentRequestAt > 0);
+  assert.equal(count.fatalErrors, 1, 'only a fatal error');
+  assert.equal(count.startedLive, true, 'the first document\'s');
+  s = stubs();
+  count = counters();
+  attach('dash', dashLive, 'live', { ...s.lib, count });
+  s.handlers['dash.FRAGMENT_LOADING_STARTED']();
+  s.handlers['dash.PLAYBACK_ERROR']();
+  s.handlers['dash.STREAM_INITIALIZED']();
+  assert.deepEqual([count.fragmentRequests, count.fatalErrors, count.startedLive], [1, 1, true]);
+});
+
+test('the harness snapshot is the chosen engine\'s under hack/player\'s name, the other unsupported', () => {
+  const ranges = (a, b) => ({ length: 1, start: () => a, end: () => b });
+  const video = { videoWidth: 1280, videoHeight: 720, currentTime: 10, playbackRate: 1, buffered: ranges(0, 14), readyState: 4,
+    networkState: 2, seekable: ranges(2, 14), ended: false, duration: Infinity };
+  const count = { ...counters(), waiting: 1 };
+  const hls = { levels: [{ height: 360, bitrate: 1e6 }, { height: 720, bitrate: 3e6 }], currentLevel: 1, autoLevelEnabled: true };
+  const h = harnessSnapshot('hlsjs', hls, video, count, { slate: false });
+  assert.deepEqual(h.dash, { unsupported: true });
+  assert.deepEqual([h.hls.level, h.hls.levelHeight, h.hls.auto, h.hls.levels.length], [1, 720, true, 2]);
+  assert.deepEqual([h.hls.currentTime, h.hls.bufferAhead, h.hls.readyState, h.hls.waiting, h.hls.slate], [10, 4, 4, 1, false]);
+  assert.deepEqual([h.hls.seekable, h.hls.duration], [{ start: 2, end: 14 }, null], 'Infinity is no JSON');
+  const reps = [{ id: 'a', height: 360, bandwidth: 1e6 }, { id: 'b', height: 720, bandwidth: 3e6 }];
+  const dash = { getRepresentationsByType: () => reps, getCurrentRepresentationForType: () => reps[0],
+    getSettings: () => ({ streaming: { abr: { autoSwitchBitrate: { video: true } } } }), getCurrentLiveLatency: () => 6, getTargetLiveDelay: () => 5 };
+  const d = harnessSnapshot('dash', dash, video, count);
+  assert.deepEqual(d.hls, { unsupported: true });
+  assert.deepEqual([d.dash.quality, d.dash.qualityHeight, d.dash.auto, d.dash.liveLatency, d.dash.qualities[1]], [0, 360, true, 6, { height: 720, bitrate: 3e6 }]);
+  // Before the engine is attached the chosen one is not ready, never unsupported:
+  // drive.mjs would take unsupported for a player that did not load.
+  for (const engine of ['hlsjs', 'dash']) {
+    const none = harnessSnapshot(engine, null, { ...video, readyState: 0, currentTime: 0 }, counters());
+    const mine = none[engine === 'hlsjs' ? 'hls' : 'dash'];
+    assert.equal(mine.unsupported, undefined, engine);
+    assert.equal(mine.readyState, 0, engine);
+  }
+  assert.deepEqual(harnessSnapshot('native', null, video, count), { hls: { unsupported: true }, dash: { unsupported: true } });
+});
+
+test('the page always defines the harness, starts its probes only on ?harness and counts each load afresh', () => {
+  const page = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.match(page, /\nconst probe = new URLSearchParams\(location\.search\)\.has\('harness'\) \? startProbe\(video\) : \(\) => \(\{\}\);\nwindow\.openOriginHarness = \{\n\s*snapshot: \(\) => \(\{ \.\.\.harnessSnapshot\(engineSelect\.value, engineLib, video, count, probe\(\)\)/);
+  // The probe and the first-playing rule are hack/player's probe.mjs (#2420), tested there.
+  assert.match(page, /\nimport \{ notePlaying, startProbe \} from '\.\/probe\.mjs';\n/);
+  assert.equal((page.match(/startProbe\(/g) || []).length, 1, 'one call, no copy');
+  assert.match(page, /\n {4}if \(name === 'playing'\) notePlaying\(count, video\);\n/);
+  const play = page.match(/function play\(choice, what\) \{[\s\S]*?\n\}/)[0];
+  assert.match(play, /count = counters\(\);\n\s*engineLib = null;/);
+  assert.match(play, /engineLib = attached\.lib;/);
+  assert.match(page, /if \(name === 'waiting' \|\| name === 'stalled' \|\| name === 'error'\) count\[name\]\+\+;/);
 });

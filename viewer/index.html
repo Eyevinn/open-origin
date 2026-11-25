@@ -265,9 +265,10 @@
 <script src="/vendor/hls.js/dist/hls.min.js"></script>
 <script src="/vendor/dashjs/dist/modern/umd/dash.all.min.js"></script>
 <script type="module">
-import { attach, block, bufferAhead, clock, documentURL, due, duration, GROUPS, hashFor, hhmm, hhmmss, imageStream, logEvent, mode,
+import { attach, block, bufferAhead, clock, counters, documentURL, due, duration, GROUPS, hashFor, hhmm, hhmmss, imageStream, listChannels, logEvent, mode,
   nowBar, poster, POSTER_MIN, POSTER_MS, posterStyle, programme, recordings, RETRY_MS, route, rowButtons, scrollTo, scrub,
-  sheets, stateNote, tileAt, ticks, timeline, TITLE_MIN } from './viewer.mjs';
+  harnessSnapshot, sheets, stateNote, tileAt, ticks, timeline, TITLE_MIN } from './viewer.mjs';
+import { notePlaying, startProbe } from './probe.mjs';
 
 const $ = (id) => document.getElementById(id);
 const video = $('video');
@@ -275,7 +276,7 @@ const engineSelect = $('engine');
 const mpd = new URLSearchParams(location.search).get('mpd') === 'manifest' ? 'manifest' : 'timeline';
 const phone = matchMedia('(max-width: 700px)');
 const NAME = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--name'));
-let channels = []; // /api/streams channels[]
+let channels = []; // the /channels list
 let lists = {}; // each channel's programme list, by id
 let playing = null; // {mode, row} the watch page plays, row absent for live
 let playingAt = ''; // the address playing started from
@@ -290,6 +291,8 @@ let pressed = false; // a primary-button press began on the bar
 let thumbs = { channel: '', list: [] }; // the channel's image track, read at each hover
 let posters = {}; // each channel's image track, by id, for its programmes' posters
 let stop = () => {};
+let count = counters(); // the playing load's harness counters
+let engineLib = null; // the playing load's hls.js or dash.js object, for the harness
 const events = [];
 const LEVELS = ['info', 'warn', 'error'];
 
@@ -326,6 +329,8 @@ for (const name of ['loadstart', 'loadedmetadata', 'canplay', 'play', 'playing',
       : name === 'volumechange' ? (video.muted ? 'muted' : `volume ${video.volume}`)
       : name === 'ratechange' ? `rate ${video.playbackRate}` : '';
     log('video', level, name, detail);
+    if (name === 'waiting' || name === 'stalled' || name === 'error') count[name]++;
+    if (name === 'playing') notePlaying(count, video);
   });
 }
 
@@ -356,12 +361,15 @@ function play(choice, what) {
   playing = what;
   engineStats = () => ({});
   engineOrigin = () => NaN;
+  count = counters();
+  engineLib = null;
   loads++;
   if (pageMuted) video.muted = false;
   const engine = engineSelect.value;
   log('page', 'info', 'load', `${engine} ${choice.url}${choice.start === undefined ? '' : ` from ${choice.start}`}`);
-  const attached = attach(engine, choice, what.mode, { Hls: window.Hls, dashjs: window.dashjs, video, log, status, refused });
+  const attached = attach(engine, choice, what.mode, { Hls: window.Hls, dashjs: window.dashjs, video, log, status, refused, count });
   if (!attached) return;
+  engineLib = attached.lib;
   engineStats = attached.stats;
   engineOrigin = attached.origin;
   stop = attached.stop;
@@ -853,9 +861,7 @@ async function refresh() {
   clearTimeout(reload);
   let wait = RETRY_MS;
   try {
-    const r = await fetch('/api/streams', { cache: 'no-store' });
-    if (!r.ok) throw new Error(`/api/streams: ${r.status}`);
-    const got = (await r.json()).channels || [];
+    const got = await listChannels();
     const [rows, found] = await Promise.all([Promise.all(got.map((c) => loadProgrammes(c.id))),
       Promise.all(got.map((c) => channelSheets(c.id)))]);
     channels = got;
@@ -892,6 +898,17 @@ $('back').onclick = () => { location.hash = ''; };
 video.addEventListener('volumechange', () => { if (!video.muted) pageMuted = false; });
 // A change of player on a watch page plays what it plays again, in the new one.
 engineSelect.onchange = () => { if (route(location.hash)) { playingAt = ''; render(); } };
+
+// The harness (#2395): hack/player's harness object over this page's one
+// player, which drive.mjs --page viewer drives. Always defined; its probes, a
+// 64x36 canvas readback and an audio tap each second, start only on ?harness,
+// which drive.mjs sets (user, 2026-11-25), so a viewer's device pays for neither.
+// The probe is hack/player's probe.mjs, which serve.py serves from there (#2420).
+const probe = new URLSearchParams(location.search).has('harness') ? startProbe(video) : () => ({});
+window.openOriginHarness = {
+  snapshot: () => ({ ...harnessSnapshot(engineSelect.value, engineLib, video, count, probe()), at: performance.now(),
+    visibilityState: document.visibilityState }),
+};
 
 await refresh();
 </script>

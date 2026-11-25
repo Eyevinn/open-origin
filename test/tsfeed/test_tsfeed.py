@@ -577,8 +577,8 @@ class SampleTest(unittest.TestCase):
     def test_the_lsof_header_row_is_not_a_descriptor(self):
         self.assertEqual(2, sample.parse_lsof(
             "COMMAND PID USER   FD   TYPE\n"
-            "open-origin 1 kun cwd DIR\n"
-            "open-origin 1 kun txt REG\n"))
+            "open-origin 1 user cwd DIR\n"
+            "open-origin 1 user txt REG\n"))
 
     def test_an_lsof_that_declined_to_answer_is_not_a_process_with_no_descriptors(self):
         self.assertEqual(-1, sample.parse_lsof(""))

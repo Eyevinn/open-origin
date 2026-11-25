@@ -213,6 +213,10 @@ type OriginOptions struct {
 	// answer, lists none.
 	Next func(api.ChannelID, time.Time) *api.ProgrammeEntry
 
+	// Channels lists the node's channels as of an instant, which GET /channels
+	// answers (OUT-13). Nil, or a nil answer, lists none.
+	Channels func(time.Time) []ChannelListing
+
 	// Slate resolves a channel's filler source: the generator a past filler
 	// span is regenerated with, and the chunk cadence it was packaged at
 	// (filler.go). Nil, or a nil generator, means this node regenerates
@@ -251,6 +255,7 @@ type Origin struct {
 	hls      func(api.ChannelID) time.Duration
 	delay    func(api.ChannelID) time.Duration
 	next     func(api.ChannelID, time.Time) *api.ProgrammeEntry
+	channels func(time.Time) []ChannelListing
 	slate    func(api.ChannelID) SlateSource
 	logger   *slog.Logger
 	metrics  *monitor.Metrics
@@ -313,6 +318,7 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 		hls:        o.HLSWindow,
 		delay:      o.PresentationDelay,
 		next:       o.Next,
+		channels:   o.Channels,
 		slate:      o.Slate,
 		logger:     logger,
 		metrics:    o.Metrics,
@@ -397,6 +403,11 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 			both(list, "/programmes", origin.serveProgrammes)
 		})
 	})
+
+	// The channel list is the sibling of a channel's programme list (OUT-13),
+	// and like it is served with no guard: the public listener has none.
+	// Nothing counts it in the delivery metrics yet (#2393).
+	both(router, "/channels", origin.serveChannels)
 
 	// An unmatched path and a wrong method are origin errors like any other, so
 	// they go out through writeText and carry its no-store (#571). Every route

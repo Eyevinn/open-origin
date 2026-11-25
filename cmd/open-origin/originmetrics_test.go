@@ -42,7 +42,7 @@ func TestTheConsolesPlaybackIsCountedAsAnyViewersIs(t *testing.T) {
 	metrics := monitor.NewMetrics()
 
 	origin, err := newOrigin(store.NewMemory(store.Options{}), fillerSpanOn(t), clock,
-		configs, channel.NewSlates(nil), nil, nil, metrics, logger)
+		configs, channel.NewSlates(nil), nil, nil, nil, nil, metrics, logger)
 	if err != nil {
 		t.Fatalf("newOrigin: %v", err)
 	}

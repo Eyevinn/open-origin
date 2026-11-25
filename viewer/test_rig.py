@@ -84,6 +84,13 @@ class Cue(unittest.TestCase):
         self.assertIn('svt1: {', full)
         self.assertIn('prometheus: url: "http://127.0.0.1:18593"', full)
 
+    def test_the_viewer_is_given_the_public_listener_and_no_control_listener(self):
+        # #2394: the page reads /channels off the public listener, never control (MON-10).
+        argv = rig.viewer()
+        self.assertEqual(argv[argv.index("--delivery") + 1], "http://127.0.0.1:18590")
+        self.assertNotIn("--control", argv)
+        self.assertFalse(any(str(rig.PORTS["control"]) in a for a in argv), argv)
+
     def test_svt1_all_takes_every_rendition_and_stays_on_loopback(self):
         laptop = rig.cue("/run")
         demo = rig.cue("/run", svt1_all=True)

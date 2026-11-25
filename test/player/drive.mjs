@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// hack/player/drive.mjs — drive real Chrome through hack/player's page and
-// judge the result with assertions.mjs's pure state machine.
+// hack/player/drive.mjs — drive real Chrome through hack/player's page, or
+// hack/viewer's with --page viewer, and judge the result with assertions.mjs's
+// pure state machine.
 //
 // Every decision about what counts as passed/failed lives in assertions.mjs
 // and is unit-tested there without a browser (see assertions.test.mjs and
@@ -14,7 +15,7 @@
 //   node hack/player/drive.mjs --base-url http://127.0.0.1:8000 \
 //     --channel ladder --scenario abr-settle [--repeat 3] \
 //     [--player hls|dash|both] [--dash-mpd timeline|manifest] [--control URL] \
-//     [--expect-verdict measured-not-passed] [--soak-seconds N]
+//     [--expect-verdict measured-not-passed] [--soak-seconds N] [--page player|viewer]
 //
 // Scenarios: abr-settle, forced-switch, kill-rendition, encoder-restart,
 // reconfiguration, dvr-seek, thumbnails, pdt-step, play-programme, start-over,
@@ -49,10 +50,9 @@
 // there isn't one installed here, and falling back to it would fail
 // confusingly deep inside Playwright rather than with a clear message here.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { chromium } from "./node_modules/playwright/index.mjs";
 import {
   SCENARIOS,
   validateExpectedVerdict,
@@ -127,10 +127,44 @@ function originDownHint() {
 // and any other channel as $Number$.
 const DASH_MPDS = ["timeline", "manifest"];
 
+// The pages this driver drives: hack/player's, which plays hls.js and dash.js
+// side by side, and hack/viewer's (#2395), which plays one engine at a time, the
+// one its <select> names, so --player both is one load per player there. The
+// viewer's harness probes start only on ?harness; its addresses are hashes.
+const PAGES = ["player", "viewer"];
+// The scenarios hack/viewer's page can run (hack/player/README.md, "--page
+// viewer"): the ones that read only snapshot(). abr-settle is its "live".
+const VIEWER_SCENARIOS = ["abr-settle", "start-over", "play-programme"];
+
+// pageScenarioRefusal names why --page cannot run the scenario, or null.
+function pageScenarioRefusal(page, scenario) {
+  if (page !== "viewer" || VIEWER_SCENARIOS.includes(scenario)) return null;
+  return `--page viewer runs only ${VIEWER_SCENARIOS.join(", ")}; "${scenario}" needs hack/player's page`;
+}
+const VIEWER_ENGINES = { hls: "hlsjs", dash: "dash" };
+
+// mpdQuery is the page's `mpd` parameter, which both pages read the same way.
+function mpdQuery(dashMpd) {
+  return dashMpd === "timeline" ? "" : `&mpd=${encodeURIComponent(dashMpd)}`;
+}
+
+function viewerPageUrl(baseUrl, dashMpd = "timeline") {
+  return `${baseUrl.replace(/\/$/, "")}/?harness${mpdQuery(dashMpd)}`;
+}
+
+// viewerHash is hack/viewer's address for the channel live or one programme,
+// its `from` as the list spells it (hack/viewer/viewer.mjs hashFor).
+function viewerHash(channel, programme = null) {
+  return programme ? `#${channel}/${programme.from}` : `#${channel}`;
+}
+
+function pageUrl(args, programme = null) {
+  return args.page === "viewer" ? viewerPageUrl(args.baseUrl, args.dashMpd) : playerPageUrl(args.baseUrl, args.channel, args.dashMpd, programme);
+}
+
 function playerPageUrl(baseUrl, channel, dashMpd = "timeline", programme = null) {
-  const mpd = dashMpd === "timeline" ? "" : `&mpd=${encodeURIComponent(dashMpd)}`;
   const from = programme ? `&programme=${encodeURIComponent(programme.from)}` : "";
-  return `${baseUrl.replace(/\/$/, "")}/?channel=${encodeURIComponent(channel)}${mpd}${from}`;
+  return `${baseUrl.replace(/\/$/, "")}/?channel=${encodeURIComponent(channel)}${mpdQuery(dashMpd)}${from}`;
 }
 
 // chooseProgramme asks the origin's programme list, through the proxy, for the
@@ -164,7 +198,7 @@ async function chooseProgramme(args, kind, timeoutMs = 60000) {
 // Names why the player page cannot be loaded, or returns null if it can.
 // Run before Chrome is launched: a dead --base-url is an ordinary way to run
 // this driver, and it deserves a named answer, not a Playwright stack trace.
-async function preflightReason(url, timeoutMs = 5000) {
+async function preflightReason(url, page = "player", timeoutMs = 5000) {
   let response;
   try {
     response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
@@ -184,8 +218,8 @@ async function preflightReason(url, timeoutMs = 5000) {
   if (!(await response.text()).includes(HARNESS_SURFACE)) {
     return (
       `${url} answered, but the page it returned does not define ${HARNESS_SURFACE} ` +
-      "-- that is not hack/player/index.html. Check that --base-url points at " +
-      "hack/player/serve.py"
+      `-- that is not hack/${page}/index.html. Check that --base-url points at ` +
+      `hack/${page}/serve.py`
     );
   }
   return null;
@@ -195,7 +229,8 @@ function usage() {
   return `node hack/player/drive.mjs --base-url URL --channel NAME --scenario NAME [options]
 
 Required:
-  --base-url URL        hack/player's serve.py origin, e.g. http://127.0.0.1:8000
+  --base-url URL        hack/player's serve.py origin, e.g. http://127.0.0.1:8000,
+                        or hack/viewer's with --page viewer
   --channel NAME         channel name in the URL, e.g. ladder
   --scenario NAME        one of: ${SCENARIOS.join(", ")}
 
@@ -203,6 +238,8 @@ Options:
   --repeat N              repeat count for race-shaped evidence (default 3)
   --soak-seconds N        keep starting fresh attempts for at least N seconds
   --player hls|dash|both  restrict to one player (default both)
+  --page player|viewer    the page driven (default player); the viewer plays
+                          one engine at a time, so both is one load per player
   --dash-mpd timeline|manifest
                           the DASH document dash.js loads (default timeline)
   --control URL           origin-mutation control endpoint (required for
@@ -224,6 +261,7 @@ function parseArgs(argv) {
     dashMpd: "timeline",
     control: null,
     expectVerdict: null,
+    page: "player",
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -260,6 +298,9 @@ function parseArgs(argv) {
       case "--expect-verdict":
         args.expectVerdict = next();
         break;
+      case "--page":
+        args.page = next();
+        break;
       default:
         throw new Error(`unknown flag ${a}\n\n${usage()}`);
     }
@@ -270,6 +311,7 @@ function parseArgs(argv) {
 function validateArgs(args) {
   if (!Number.isInteger(args.repeat) || args.repeat < 1) throw new Error("--repeat must be a positive integer");
   if (!Number.isFinite(args.soakSeconds) || args.soakSeconds < 0) throw new Error("--soak-seconds must be a non-negative number");
+  if (!PAGES.includes(args.page)) throw new Error(`--page must be one of ${PAGES.join(", ")}, got ${args.page}`);
   if (!DASH_MPDS.includes(args.dashMpd)) throw new Error(`--dash-mpd must be one of ${DASH_MPDS.join(", ")}, got ${args.dashMpd}`);
   if (args.expectVerdict != null) args.expectVerdict = validateExpectedVerdict(args.expectVerdict);
   return args;
@@ -534,6 +576,16 @@ async function unpinToAuto(page, player) {
     if (player === "hls") window.openOriginHarness.hls.auto();
     else window.openOriginHarness.dash.auto(true);
   }, player);
+}
+
+// viewerCapBps is abr-settle's cap on hack/viewer: deriveCapBps over the
+// ladder the engine read, aimed at its bottom rung, so the cap sits between
+// the bottom two rungs as DEFAULT_CAP_BPS does on the ladder it was tuned to.
+// null when the ladder has one rung or none.
+function viewerCapBps(baseline, player) {
+  const levels = levelsOf(perPlayer(baseline, player), player);
+  if (levels.length === 0) return null;
+  return deriveCapBps(levels, Math.min(...levels.map((l) => l.height)));
 }
 
 async function applyBandwidthCap(page, capBps) {
@@ -1197,7 +1249,7 @@ async function measureWithheldPeriod(page, control, ctx, loaded) {
   const times = tileMidpoints(from, to, geometry.cadenceSeconds);
   const withheld = await judgeThumbnailsAt(page, times, geometry);
   await page.reload({ waitUntil: "domcontentloaded" });
-  await page.waitForFunction(() => Boolean(window.openOriginHarness), { timeout: 15000 });
+  await page.waitForFunction(() => Boolean(window.openOriginHarness), undefined, { timeout: 30000 });
   if (!(await dashPlaying(page, 20000))) {
     return inconclusiveHarnessVerdict("dash.js did not play again within 20s of the reload", { withheld: thumbnailFraction(withheld) });
   }
@@ -1311,7 +1363,18 @@ async function captureBaseline(page, pageErrors) {
   return snap;
 }
 
+// runOneAttempt is one load of hack/player's page with every player, or on
+// hack/viewer's one load per player, each choosing its own programme, since a
+// start-over is over once the load before it has played it to its end.
 async function runOneAttempt(browser, args, attempt) {
+  const players = playersToRun(args.player);
+  if (args.page === "player") return { attempt, ...(await runOneLoad(browser, args, attempt, players)) };
+  const loads = {};
+  for (const player of players) loads[player] = await runOneLoad(browser, args, attempt, [player]);
+  return { attempt, loads, outcome: Object.fromEntries(players.map((p) => [p, loads[p].outcome[p]])) };
+}
+
+async function runOneLoad(browser, args, attempt, players) {
   const context = await browser.newContext();
   try {
     const page = await context.newPage();
@@ -1331,28 +1394,44 @@ async function runOneAttempt(browser, args, attempt) {
     // that actually targets it -- see runKillRendition/deriveCapBps), and
     // encoder-restart/reconfiguration mutate the whole feed and use no cap at
     // all.
-    const preNavCapBps = args.scenario === "abr-settle" ? DEFAULT_CAP_BPS : null;
+    // On hack/viewer the one engine has the page's cap to itself, so a fixed
+    // figure can sit above the whole ladder (2.2 Mbit/s over a 2041k top rung):
+    // there the cap comes from the ladder once the baseline has read it
+    // (viewerCapBps; user, 2026-11-25).
+    const preNavCapBps = args.scenario === "abr-settle" && args.page === "player" ? DEFAULT_CAP_BPS : null;
     if (preNavCapBps) await applyBandwidthCap(page, preNavCapBps);
 
     let programme = null;
     const kind = PROGRAMME_SCENARIOS[args.scenario];
     if (kind) {
       const chosen = await chooseProgramme(args, kind);
-      if (!chosen.programme) return { attempt, preNavCapBps, baseline: null, outcome: bothBlocked(playersToRun(args.player), chosen.reason) };
+      if (!chosen.programme) return { preNavCapBps, baseline: null, outcome: bothBlocked(players, chosen.reason) };
       programme = chosen.programme;
     }
 
-    await page.goto(playerPageUrl(args.baseUrl, args.channel, args.dashMpd, programme), {
-      waitUntil: "domcontentloaded",
-    });
-    await page.waitForFunction(() => Boolean(window.openOriginHarness), { timeout: 15000 });
+    await page.goto(pageUrl(args, programme), { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => Boolean(window.openOriginHarness), undefined, { timeout: 30000 });
+    if (args.page === "viewer") {
+      // The viewer's own controls: its engine <select>, then its address.
+      await page.selectOption("#engine", VIEWER_ENGINES[players[0]]);
+      await page.evaluate((hash) => { location.hash = hash; }, viewerHash(args.channel, programme));
+    }
 
     const baseline = await captureBaseline(page, pageErrors);
-    const players = playersToRun(args.player);
+    // A player that never started has no ladder; the runner reports its own
+    // startup reason and evidence, so it gets no cap.
+    const capped = args.scenario === "abr-settle" && args.page === "viewer" &&
+      partitionStartupPlayers(baseline, players).active.length > 0;
+    const viewerCap = capped ? { capBps: viewerCapBps(baseline, players[0]) } : {};
+    if (viewerCap.capBps === null) {
+      return { preNavCapBps, ...viewerCap, baseline, programme,
+        outcome: bothBlocked(players, "could not derive a bandwidth cap from the served ladder (one rung, or no manifest parsed yet)") };
+    }
+    if (viewerCap.capBps) await applyBandwidthCap(page, viewerCap.capBps);
     const runner = SCENARIO_RUNNERS[args.scenario];
     const ctx = { players, baseline, control: args.control, baseUrl: args.baseUrl, channel: args.channel, attempt, programme };
     const outcome = await runner(page, args.control, ctx);
-    return { attempt, preNavCapBps, baseline, programme, outcome };
+    return { preNavCapBps, ...viewerCap, baseline, programme, outcome };
   } finally {
     await context.close();
   }
@@ -1385,6 +1464,12 @@ async function main() {
     process.exitCode = 2;
     return;
   }
+  const refusal = pageScenarioRefusal(args.page, args.scenario);
+  if (refusal) {
+    process.stderr.write(`${refusal}\n`);
+    process.exitCode = 2;
+    return;
+  }
   if (needsControl(args.scenario) && !args.control) {
     process.stderr.write(
       `warning: scenario "${args.scenario}" needs --control; running without it will report blocked-not-failed\n`,
@@ -1398,14 +1483,16 @@ async function main() {
   // stack trace pointing into runOneAttempt for a condition that is not about
   // this file at all. `make conformance`'s curl guard and drive-safari.py's
   // preflight_reason are the same check for the same posture.
-  const pageUrl = playerPageUrl(args.baseUrl, args.channel, args.dashMpd);
-  const preflight = await preflightReason(pageUrl);
+  const preflight = await preflightReason(pageUrl(args), args.page);
   if (preflight !== null) {
     process.stderr.write(`the player page is not loadable: ${preflight}\n${originDownHint()}`);
     process.exitCode = 1;
     return;
   }
 
+  // Loaded here so a test can import this file without the npm tree; outside
+  // the try below so a missing tree reports its path, not a Chrome failure.
+  const { chromium } = await import("./node_modules/playwright/index.mjs");
   let browser;
   try {
     browser = await chromium.launch({
@@ -1467,6 +1554,7 @@ async function main() {
   });
   const report = {
     scenario: args.scenario,
+    page: args.page,
     baseUrl: args.baseUrl,
     channel: args.channel,
     control: args.control || null,
@@ -1501,7 +1589,12 @@ async function main() {
   process.exitCode = expectation.ok ? 0 : 1;
 }
 
-main().catch((err) => {
-  process.stderr.write(`${err.stack || err}\n`);
-  process.exitCode = 1;
-});
+export { VIEWER_SCENARIOS, pageScenarioRefusal, pageUrl, viewerHash, viewerCapBps };
+
+// Run as a CLI only when started as one, so a test can import the helpers.
+if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) {
+  main().catch((err) => {
+    process.stderr.write(`${err.stack || err}\n`);
+    process.exitCode = 1;
+  });
+}

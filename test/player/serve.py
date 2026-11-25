@@ -52,6 +52,9 @@ SKIP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer",
 class Handler(SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "open-origin-player-proxy"
+    # The page's probe.mjs is a module script, which a browser runs only when it is
+    # served as JavaScript, whatever this Python's mimetypes says.
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".mjs": "text/javascript"}
 
     def do_GET(self):
         if self.path.startswith("/channels/"):

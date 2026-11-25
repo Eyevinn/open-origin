@@ -741,6 +741,11 @@ func port(t *testing.T, addr string) int {
 // route set — a top-level public path would be a URL no channel owns.
 const deliveryPrefix = "/channels/"
 
+// channelList is the one public route not beneath deliveryPrefix: the list of
+// the channels that own it (OUT-13, #2393). It is named exactly, so the
+// property above still refuses any other top-level path.
+const channelList = "/channels"
+
 // deliveryDocuments are the extensions OUT-1's four document classes are
 // addressed by. A control route ending in one of them is media delivery on the
 // control listener however it got there, which is the half of SEC-1 that is
@@ -758,7 +763,7 @@ func TestEveryRouteOnThePublicListenerIsADeliveryRoute(t *testing.T) {
 	listeners := start(t, realControlRoutes(t), mediaRoutes(t))
 
 	for _, route := range routesOn(t, listeners.public.server.Handler) {
-		if !strings.HasPrefix(route.Pattern, deliveryPrefix) {
+		if !strings.HasPrefix(route.Pattern, deliveryPrefix) && route.Pattern != channelList {
 			t.Errorf("the public listener registers %s, which is not under %s: "+
 				"a non-delivery route is on the delivery port (SEC-1)", route, deliveryPrefix)
 		}

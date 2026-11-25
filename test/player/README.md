@@ -178,8 +178,8 @@ await page.evaluate(() => window.openOriginHarness.snapshot());
 //   at, visibilityState }
 ```
 
-The last five per-player fields are the player pass's probe (#275, #348), moved into the page so
-every `drive.mjs` sample records them. They see what the players' own counters cannot: in the pass,
+The last five per-player fields are the player pass's probe (#275, #348), now `probe.mjs`, which
+the page loads so every `drive.mjs` sample records them. They see what the players' own counters cannot: in the pass,
 every encoder-restart verdict said `passed` while a 2–4 s NO INPUT slate was on screen. They are
 measurements only; nothing in `assertions.mjs` judges them.
 
@@ -264,7 +264,7 @@ Two things that decide whether such a run measures anything:
 node hack/player/drive.mjs --base-url http://127.0.0.1:8000 --channel ladder \
   --scenario abr-settle [--repeat 3] [--player hls|dash|both] \
   [--dash-mpd timeline|manifest] [--control http://127.0.0.1:9100] \
-  [--expect-verdict measured-not-passed] [--soak-seconds 7200]
+  [--expect-verdict measured-not-passed] [--soak-seconds 7200] [--page player|viewer]
 
 # kill-rendition: resolves the lo leg's encoded height from the control
 # endpoint's GET /leg-map, then derives the cap that puts it in play.
@@ -283,6 +283,20 @@ than a stack trace.
 
 dash.js loads `dash/timeline.mpd` unless `--dash-mpd manifest` (the page's `mpd=manifest`) hands it
 `dash/manifest.mpd`, which an `hls-program-date-time` channel serves as its SegmentTimeline (#1343).
+
+`--page viewer` (#2395) drives `hack/viewer`'s page instead, with `--base-url` at its `serve.py`:
+the scenarios that only read `snapshot()` (`abr-settle`, the viewer's "live" scenario; `start-over`;
+`play-programme`) run there with the same verdicts, so "no viewer stall" is measured on the page a
+viewer uses (epic #2391). That page plays one engine at a time, the one its `<select>` names, so
+`--player both` is one load per player, each picking its own programme: an attempt reports each
+load under `loads.hls` and `loads.dash`, and the combined `outcome` as here. The driver opens
+`/?harness`, which starts the page's probes, chooses the engine in the `<select>`, then sets the
+page's address, `#{channel}` or `#{channel}/{from}` (`hack/viewer/README.md`, "The harness").
+There `abr-settle` takes no `DEFAULT_CAP_BPS`: the one engine would have the page's whole cap, above
+the test channel's top rung, where hack/player splits it between two. Once the baseline has read the
+ladder, the driver caps the page with `deriveCapBps` aimed at the bottom rung, between the bottom two
+rungs (user, 2026-11-25), and reports it as the load's `capBps`.
+Any other scenario with `--page viewer` is refused by name, exit 2, before a browser starts.
 
 `play-programme` and `start-over` (#1505) play one programme from its start through the page's
 `programme=<from>`, which loads `/channels/{channel}/programmes/{from}/…` instead of the live
@@ -579,9 +593,10 @@ python3 -m unittest discover -s hack/player -p 'test_*.py'
 `assertions.mjs` holds every pass/fail decision `drive.mjs` makes, as pure functions over
 `window.openOriginHarness.snapshot()` shapes — no import from `playwright`, so
 `assertions.test.mjs` proves the state machine with `node --test` and no browser launched at all.
-`index.test.mjs` takes the slate signature's declarations out of the committed `index.html` and
-checks them against the calibration measured in #331.
-`make viewer-check`, in `make check`, runs these two Node files, which need no npm;
+`probe.mjs` is the probe, which this page and `hack/viewer`'s both import (#2420);
+`probe.test.mjs` checks its slate signature against the calibration measured in #331, its frame
+hash, its band and its first-playing rule, and `index.test.mjs` the page's wiring of it.
+`make viewer-check`, in `make check`, runs these Node files, which need no npm;
 `make player-driver-check` runs them and the Python tests below.
 The Node glob stays quoted so `node` expands it: `node --test <dir>`
 treats its argument as a module to run, not a directory to search.

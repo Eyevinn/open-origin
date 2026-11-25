@@ -6,7 +6,7 @@ Safari's own HLS engine or dash.js (#1504, epic #1500). A `hack/` tool: the node
 
 ```sh
 npm ci --prefix hack/player          # once: the pinned hls.js and dash.js
-./hack/viewer/serve.py --delivery http://127.0.0.1:8081 --control http://127.0.0.1:8080
+./hack/viewer/serve.py --delivery http://127.0.0.1:8081
 open http://127.0.0.1:8001/
 ```
 
@@ -64,7 +64,7 @@ header's mark and the favicon, in the open-origin logo's slate, sky and amber.
   no derivation is claimed: the pane is hidden on the other tabs and while the section is closed, and
   sizes to its content); Copy JSON copies the shown lines of that list, and each new event adds one
   line. Stats: position, buffer ahead, behind the live edge, rendition, bitrate, dropped frames.
-  Node: the channel's state and now/next from `/api/streams`, and its raw programme list.
+  Node: the channel's state and now/next from `/channels`, and its raw programme list.
 - **A phone** (700 px and below) has no guide: the watch page with channel tabs under the player,
   each with its now title, and the debug tab at its foot. It opens on the first channel live.
 
@@ -86,7 +86,7 @@ of `dash/timeline.mpd`, as `hack/player`'s page does.
 The guide and the tabs reload when the earliest airing programme of any channel ends, or with none
 airing when the next starts, by the viewer's clock: the schedule sets the pace, not a timer. If the
 node still lists the programme airing then, the page asks again each second until it turns. It
-also asks each second while `/api/streams` names a programme on now that the channel's list does not
+also asks each second while `/channels` names a programme on now that the channel's list does not
 yet list airing, and only while the channel is `LIVE` whatever its list records (user, 2026-11-03),
 or the list's last recorded programme ends at that one's start: the node writes a programme's row at
 the first segment it completes after the start (user, 2026-11-02). It stops when the row appears. A
@@ -132,7 +132,7 @@ open http://127.0.0.1:18592/     # the viewer page; the console is http://127.0.
 
 | Page | From | Route |
 |---|---|---|
-| the channel list | control listener | `GET /api/streams` (MON-5), `channels[].id` |
+| the channel list | delivery listener | `GET /channels` (OUT-13): `id`, `state`, `programme` |
 | a channel's programmes | delivery listener | `GET /channels/{ch}/programmes` (OUT-12) |
 | live | delivery listener | `/channels/{ch}/hls/index.m3u8`, `/channels/{ch}/dash/timeline.mpd` |
 | a programme | delivery listener | `/channels/{ch}/programmes/{from}/hls/index.m3u8`, `…/dash/timeline.mpd` |
@@ -161,18 +161,30 @@ playlist), Safari a seek to the start of `seekable`, dash.js a start of 0 (the p
 `availabilityStartTime` is the programme's start and its first Period starts at 0; a `posix:` start
 would add the client's clock error).
 
+## The harness
+
+The page defines `window.openOriginHarness`, `hack/player`'s surface (`hack/player/README.md`) over
+its one player, so `hack/player/drive.mjs --page viewer` judges this page as it judges that one
+(#2395): `snapshot()` answers the chosen engine's fields under `hls` (hls.js) or `dash` (dash.js),
+the other `{unsupported: true}`, and both for Safari's own engine. The counters are each load's.
+Its probes, a 64x36 canvas readback and an audio tap each second (`framesPresented`, `frameHash`,
+`hashUnchangedFor`, `slate`, `audioLevel`), start only when the address carries `?harness`, which
+the driver sets: a viewer's device pays for neither (user, 2026-11-25). The switch and seek calls
+of `hack/player`'s harness are not here: no scenario run on this page uses them.
+
 ## The proxy
 
-`serve.py` serves the page and proxies the two listeners from one origin, for the reason
+`serve.py` serves the page and proxies the delivery listener from one origin, for the reason
 `hack/player/README.md` gives ("Why a proxy"): the delivery listener sends no `Access-Control-*`
 headers, so the JS players can only reach it from the page's own origin. It reuses
 `hack/player/serve.py`'s proxy, as the field-trial portal does. It holds no credential and forwards
-none: only `range`, `accept`, `accept-encoding` and `user-agent` reach a listener. A node with a
-bearer token configured therefore refuses its `/api/streams`, and the page says so; point
-`--control` at a node without one.
+none: only `range`, `accept`, `accept-encoding` and `user-agent` reach the listener. It knows no
+control listener: the page reads the public listener only (MON-10, #2394), so a node with a control
+bearer token lists its channels to it as one without does.
 
-It serves the page, `viewer.mjs`, the two player bundles from `hack/player/node_modules`, `/channels/*`
-and `/api/streams`. Every other path is 404 and reaches no listener.
+It serves the page, `viewer.mjs`, the two player bundles from `hack/player/node_modules`,
+`hack/player`'s `/probe.mjs` (#2420), `/channels` and `/channels/*`. Every other path, `/api/streams` among them, is 404 and reaches no
+listener.
 
 ## Tests
 
@@ -181,8 +193,9 @@ and `/api/streams`. Every other path is 404 and reaches no listener.
   port refusal; and `viewer.test.mjs` (also run by `make player-driver-check`): the URL each button plays, where it
   starts, which rows are greyed out, the guide's scale, ticks and targets, the addresses, when the
   guide is due again (a list behind its schedule included), the dash.js settings per mode, what
-  the bar under the player says, and the tile a scrub shows, read from `internal/hls`'s image
-  playlist goldens.
+  the bar under the player says, the tile a scrub shows, read from `internal/hls`'s image
+  playlist goldens, and the harness's snapshot and counters.
 - No lane plays this page in a browser: `viewer.test.mjs` calls stubs of hls.js, dash.js and the
   video element, so it is the page logic's only coverage (#1630). The live-player lane (#1505)
-  plays `hack/player`'s page, not this one; playing each kind here is a human sitting's.
+  plays `hack/player`'s page, not this one. `drive.mjs --page viewer` ("The harness") plays it in
+  Chrome by hand, against a node you started; Safari's engine here is a human sitting's.

@@ -1208,9 +1208,12 @@ sized. Raise `maxUnits` if CPU and RSS have headroom, or move a heavy channel (A
 
 **The control listener is separate by type (SEC-1).** No configuration gives the public and control
 listeners one port; `/metrics`, `/healthz`, `/readyz` and `/api/*` exist only on control, and a
-negative test holds it. The public listener serves players only. The control listener also serves
+negative test holds it. The public listener serves players and viewer pages: the media, the
+programme lists and `/channels`, each channel's id, state and now/next (OUT-13), with no credential
+and nothing else from the control plane. The control listener also serves
 the delivery origin under `/origin/*`, for the console's player and its programme list, behind the
-same guard as the rest of it; those requests count in the delivery metrics like any viewer's.
+same guard as the rest of it; those requests count in the delivery metrics like any viewer's,
+except `/channels`, which is not counted yet on either listener (OUT-13).
 
 **Every port a node may open.** No two share a port on one interface: the loader refuses the second.
 An empty host, `0.0.0.0` and `::` collide with every host on their port, and `localhost` is
@@ -1221,7 +1224,7 @@ port (80 unless `challengePort` is set) is checked too.
 
 | Socket | Field | Default | Protocol | What guards it |
 |---|---|---|---|---|
-| Delivery origin | `listeners.public` | every interface, `8081` | TCP; TLS if `tls` is set | nothing; it serves players only. The control listener serves the same origin under `/origin/*`, behind the control listener's guard |
+| Delivery origin | `listeners.public` | every interface, `8081` | TCP; TLS if `tls` is set | nothing; it serves players and viewer pages (media, programme lists, `/channels`). The control listener serves the same origin under `/origin/*`, behind the control listener's guard |
 | Control | `listeners.control` | `127.0.0.1:8080` | TCP; TLS if `tls` is set | a bearer token (`auth.tokenRef`), required off loopback (MON-10) |
 | SRT door | `listeners.srt` | absent | UDP | a passphrase, the door's or each listener input's; required off loopback |
 | Enhanced RTMP door | `listeners.rtmp` | absent | TCP; RTMPS if `tls` is set | a stream key, each input's `streamKeyRef` or the door's |

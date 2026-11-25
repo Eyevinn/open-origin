@@ -19,5 +19,5 @@ Always run checks before committing:
 
 ## GitHub
 
-`origin` is the fork; `upstream` is `Eyevinn/open-origin`.
-`gh` is pinned to the fork via `gh repo set-default` — keep issue/PR operations there.
+`origin` is the clone you push to; `upstream` is `Eyevinn/open-origin`.
+Point `gh` with `gh repo set-default` at the repository whose issues and PRs you work in.

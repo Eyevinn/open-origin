@@ -559,6 +559,24 @@ func renderProgramme(
 	}
 }
 
+// NowNext is a channel's now/next and nothing else: the public listener's
+// channel list serves it (OUT-13), where the schedule's age is not shown
+// (#2393), so it is programmeBlock without ObservedAt and Stale.
+type NowNext struct {
+	Now  *programmeEntry `json:"now,omitempty"`
+	Next *programmeEntry `json:"next,omitempty"`
+}
+
+// ProgrammeNowNext is renderProgramme's now/next for channel id as of at, or
+// nil where renderProgramme has no block.
+func ProgrammeNowNext(schedules *schedule.Schedules, cfg *config.Config, id api.ChannelID, at time.Time) *NowNext {
+	block := renderProgramme(schedules, cfg, id, at)
+	if block == nil {
+		return nil
+	}
+	return &NowNext{Now: block.Now, Next: block.Next}
+}
+
 // observedSchedule is channel id's planned schedule as cfg declares it, the
 // source cfg names for it, and when it was last read good as of at. read is
 // false for a channel cfg does not declare or whose XMLTV file has not been read
@@ -607,6 +625,12 @@ func contentOf(content map[api.ChannelID]ContentHealth, id api.ChannelID) Conten
 		reading.State = ChannelStopped
 	}
 	return reading
+}
+
+// ContentStateOf is one channel's content state as /api/streams reports it, for
+// the public channel list (OUT-13), so the default has one home: contentOf.
+func ContentStateOf(content map[api.ChannelID]ContentHealth, id api.ChannelID) api.ChannelState {
+	return contentOf(content, id).State
 }
 
 // notReady reports what is holding readiness down, or an empty string when this

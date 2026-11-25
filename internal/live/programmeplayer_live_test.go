@@ -39,10 +39,18 @@ const programmeLength = 4 * matrixSegment
 //
 //   - 2 × programmeLength + 2 × d: the newest recorded programme closed two
 //     segments (pickProgramme) began at most that long ago;
-//   - 15 s and 20 s: the page's harness surface and both players' startup
-//     (drive.mjs's waitForFunction and waitForPlaybackStarted);
+//   - harnessWait and playerStartup, 30 s and 20 s: the page's harness surface
+//     and both players' startup (drive.mjs's waitForFunction and
+//     waitForPlaybackStarted);
 //   - programmeLength + 4 × d: evaluateProgrammeEnded's timeout.
-const programmeLaneWindow = 3*programmeLength + 6*matrixSegment + 35*time.Second
+const programmeLaneWindow = 3*programmeLength + 6*matrixSegment + harnessWait + playerStartup
+
+// harnessWait is the page's harness-surface wait, drive.mjs's waitForFunction
+// ({ timeout: 30000 }); playerStartup is both players' startup wait.
+const (
+	harnessWait   = 30 * time.Second
+	playerStartup = 20 * time.Second
+)
 
 // dashBufferAtTopQuality is dash.js's streaming.buffer.bufferTimeAtTopQuality
 // default, 30 s in 4.7.4 and 5.2.1: the most media it asks for ahead of its
@@ -62,7 +70,7 @@ const behindProgrammeLength = dashBufferAtTopQuality + 10*matrixSegment
 // behindLaneWindow is programmeLaneWindow's sum for that lane: its programme
 // began at most behindProgrammeLength − 2·d before the attempt, plus the
 // startup waits and evaluateProgrammeEnded's timeout.
-const behindLaneWindow = 2*behindProgrammeLength + 2*matrixSegment + 35*time.Second
+const behindLaneWindow = 2*behindProgrammeLength + 2*matrixSegment + harnessWait + playerStartup
 
 // offGridOffset is how far past the grid the off-grid lane's programmes start
 // and end (#1577): half a segment, whole seconds as XMLTV spells them.
@@ -216,7 +224,7 @@ func TestPlayersStartOverAProgrammeBehindTheLiveEdge(t *testing.T) {
 
 	// Three attempts, each waiting up to a programme for its pick and then
 	// playing one, plus the startup waits.
-	timeout := 3 * (2*behindProgrammeLength + 35*time.Second + 4*matrixSegment)
+	timeout := 3 * (2*behindProgrammeLength + harnessWait + playerStartup + 4*matrixSegment)
 	failed := false
 	for _, mpd := range []string{"manifest", "timeline"} {
 		scenario := "start-over-behind-" + mpd

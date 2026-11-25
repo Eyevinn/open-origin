@@ -220,6 +220,12 @@ def feed(title_path, ports=PORTS):
     return argv
 
 
+def viewer(ports=PORTS):
+    """hack/viewer/serve.py on the node's public listener alone: the page reads no control route (#2394)."""
+    return [sys.executable, os.path.join(HERE, "serve.py"), "--port", str(ports["viewer"]),
+            "--delivery", f"http://127.0.0.1:{ports['public']}"]
+
+
 def write(path, text):
     """By rename, so the node and drawtext never read half a file; 0644, as mkstemp's 0600 travels
     with `docker cp` and Prometheus, another user in its container, could not read its config."""
@@ -329,9 +335,7 @@ def main():
         else:
             raise SystemExit(f"the node did not answer {api} in 30 s; see {out}/node.log")
         spawn("feed", feed(title))
-        spawn("viewer", [sys.executable, os.path.join(HERE, "serve.py"), "--port", str(PORTS["viewer"]),
-                         "--delivery", f"http://127.0.0.1:{PORTS['public']}",
-                         "--control", f"http://127.0.0.1:{PORTS['control']}"])
+        spawn("viewer", viewer())
         print(f"viewer  http://127.0.0.1:{PORTS['viewer']}/\nconsole http://127.0.0.1:{PORTS['control']}/\n"
               f"logs    {out}\nCtrl-C stops it all, or kill $(cat {pidfile})", flush=True)
         while True:

@@ -437,7 +437,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 
 	// Built before the control plane, which serves it to the console's player
 	// beside the public listener (#1511).
-	origin, err := newOrigin(segments, events, clock, configs, slates, frontiers, schedules, metrics, logger)
+	origin, err := newOrigin(segments, events, clock, configs, slates, frontiers, schedules, channels, health, metrics, logger)
 	if err != nil {
 		return err
 	}
@@ -3245,6 +3245,7 @@ func announceUnserved(door output.IngestDoor, transport string, logger *slog.Log
 
 func newOrigin(segments api.SegmentStore, events output.ChannelTimeline, clock timing.Scheduler,
 	configs *config.Store, slates *channel.Slates, frontiers *channel.Frontiers, schedules *schedule.Schedules,
+	channels monitor.ChannelStates, health *monitor.Health,
 	metrics *monitor.Metrics, logger *slog.Logger) (*output.Origin, error) {
 
 	return output.NewOrigin(output.OriginOptions{
@@ -3255,6 +3256,7 @@ func newOrigin(segments api.SegmentStore, events output.ChannelTimeline, clock t
 		HLSWindow:         channelHLSWindow(configs),
 		PresentationDelay: channelPresentationDelay(configs, frontiers),
 		Next:              channelNext(configs, schedules),
+		Channels:          channelList(configs, schedules, channels, health),
 		Slate:             channelSlate(configs, slates),
 		Metrics:           metrics,
 		Logger:            logger,
@@ -3274,6 +3276,29 @@ func channelNext(configs *config.Store, schedules *schedule.Schedules) func(api.
 		}
 		_, next := schedules.Lookup(id, declared.Schedule).NowNext(at)
 		return next
+	}
+}
+
+// channelList is the public listener's channel list (OUT-13): every channel
+// the hub holds, in its order, rejected ones too, with the state and now/next
+// /api/streams gives it at the same instant, and nothing else (#2393). A
+// channel no stage has reported on is STOPPED, as internal/monitor's contentOf
+// says.
+func channelList(configs *config.Store, schedules *schedule.Schedules, channels monitor.ChannelStates,
+	health *monitor.Health) func(time.Time) []output.ChannelListing {
+	return func(at time.Time) []output.ChannelListing {
+		cfg, _ := configs.Current()
+		content := health.ContentAsOf(at)
+		states := channels.Snapshot()
+		list := make([]output.ChannelListing, 0, len(states))
+		for _, s := range states {
+			list = append(list, output.ChannelListing{
+				ID:        string(s.ID),
+				State:     string(monitor.ContentStateOf(content, s.ID)),
+				Programme: monitor.ProgrammeNowNext(schedules, cfg, s.ID, at),
+			})
+		}
+		return list
 	}
 }
 

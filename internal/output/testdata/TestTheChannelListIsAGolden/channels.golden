@@ -1,0 +1,1 @@
+[{"id":"ch-a","state":"LIVE","programme":{"now":{"title":"ch-a 11:00","start":"2026-08-14T11:00:00Z","duration_ms":3600000},"next":{"title":"ch-a 12:00","start":"2026-08-14T12:00:00Z","duration_ms":3600000}}},{"id":"ch-gone","state":"STOPPED"}]

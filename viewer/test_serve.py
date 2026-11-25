@@ -1,5 +1,6 @@
 """hack/viewer/serve.py: what it serves, what it proxies where, and what it refuses (#1504)."""
 import http.client
+import inspect
 import os
 import re
 import tempfile
@@ -39,10 +40,9 @@ def _upstream(name):
 
 class ViewerServer(unittest.TestCase):
     def setUp(self):
-        self.delivery, self.control = _upstream("delivery"), _upstream("control")
-        url = lambda s: f"http://127.0.0.1:{s.server_address[1]}"  # noqa: E731
-        self.viewer = _start(serve.make_server("127.0.0.1", 0, url(self.delivery), url(self.control)))
-        for s in (self.delivery, self.control, self.viewer):
+        self.delivery = _upstream("delivery")
+        self.viewer = _start(serve.make_server("127.0.0.1", 0, f"http://127.0.0.1:{self.delivery.server_address[1]}"))
+        for s in (self.delivery, self.viewer):
             self.addCleanup(s.server_close)
             self.addCleanup(s.shutdown)
 
@@ -62,20 +62,27 @@ class ViewerServer(unittest.TestCase):
         self.assertEqual((status, ctype), (200, "text/javascript"))
         self.assertIn(b"export function documentURL", body)
 
+    def test_the_probe_is_hack_players_module_served_as_javascript(self):
+        # #2420: one probe for both pages; a module served as anything else does not run.
+        status, ctype, body = self.get("/probe.mjs")
+        self.assertEqual((status, ctype), (200, "text/javascript"))
+        with open(os.path.join(serve.PLAYER_DIR, "probe.mjs"), "rb") as f:
+            self.assertEqual(body, f.read())
+        self.assertEqual(serve.player.Handler.extensions_map[".mjs"], "text/javascript")
+
     def test_the_delivery_routes_go_to_the_delivery_listener_verbatim(self):
-        for path in ("/channels/svt1/programmes",
+        for path in ("/channels", "/channels?nowMS=1", "/channels/svt1/programmes",
                      "/channels/svt1/hls/index.m3u8",
                      "/channels/svt1/programmes/2026-11-02T10:00:00Z/hls/index.m3u8",
                      "/channels/svt1/programmes/2026-11-02T10:00:00Z/dash/timeline.mpd",
                      "/channels/svt1/1/v720/893352601.m4s"):
             status, _, body = self.get(path)
             self.assertEqual((status, body), (200, f"delivery {path}".encode()), path)
-        self.assertEqual(self.control.seen, [])
 
     def test_an_empty_listener_is_not_replaced_by_the_player_servers_own_origin(self):
         # hack/player/serve.py's proxy falls back to server.origin only for no
         # origin at all: an empty one is the viewer's to be wrong about (#1566).
-        viewer = _start(serve.make_server("127.0.0.1", 0, "", ""))
+        viewer = _start(serve.make_server("127.0.0.1", 0, ""))
         viewer.origin = f"http://127.0.0.1:{self.delivery.server_address[1]}"
         viewer.handle_error = lambda *args: None  # the refusal's traceback is not the test's output
         self.addCleanup(viewer.server_close)
@@ -87,24 +94,32 @@ class ViewerServer(unittest.TestCase):
             conn.getresponse()
         self.assertEqual(self.delivery.seen, [])
 
-    def test_the_channel_list_comes_from_the_control_listener_with_no_credential(self):
-        status, _, body = self.get("/api/streams", headers={"Authorization": "Bearer t", "Cookie": "c=1"})
-        self.assertEqual((status, body), (200, b"control /api/streams"))
-        sent = {k.lower() for k in self.control.seen[0][1]}
+    def test_the_channel_list_comes_from_the_delivery_listener_with_no_credential(self):
+        status, _, body = self.get("/channels", headers={"Authorization": "Bearer t", "Cookie": "c=1"})
+        self.assertEqual((status, body), (200, b"delivery /channels"))
+        sent = {k.lower() for k in self.delivery.seen[0][1]}
         self.assertNotIn("authorization", sent)
         self.assertNotIn("cookie", sent)
+
+    def test_there_is_no_control_listener_to_reach(self):
+        # #2394: the page reads the public listener only (MON-10), so a node
+        # with a control token lists its channels to it.
+        self.assertEqual(list(inspect.signature(serve.make_server).parameters), ["bind", "port", "delivery"])
+        self.assertFalse(hasattr(self.viewer, "control"))
+        status, _, _ = self.get("/api/streams")
+        self.assertEqual(status, 404)
         self.assertEqual(self.delivery.seen, [])
 
     def test_other_paths_are_refused_and_reach_no_listener(self):
         for path in ("/serve.py", "/test_serve.py", "/README.md", "/viewer.test.mjs",
-                     "/api/config", "/api/streams/x", "/metrics", "/preview.jpg", "/healthz",
+                     "/api/config", "/api/streams", "/api/streams/x", "/metrics", "/preview.jpg", "/healthz",
                      "/vendor/hls.js/package.json", "/vendor/../serve.py", "/vendor/hls.js/dist/../../../serve.py",
-                     "/index.html/../serve.py", "/channels", "/node_modules/hls.js/dist/hls.min.js"):
+                     "/index.html/../serve.py", "/channelsx", "/node_modules/hls.js/dist/hls.min.js"):
             status, _, _ = self.get(path)
             self.assertEqual(status, 404, path)
         status, _, _ = self.get("/serve.py", method="HEAD")
         self.assertEqual(status, 405)
-        self.assertEqual((self.delivery.seen, self.control.seen), ([], []))
+        self.assertEqual(self.delivery.seen, [])
 
     def test_the_players_are_hack_players_pinned_copies(self):
         with tempfile.TemporaryDirectory() as root:

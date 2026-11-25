@@ -556,9 +556,9 @@ func TestThumbnailTilesOverAFillerSpanAreTheSlate(t *testing.T) {
 	}
 	// And the pictures are the slate's, not the last live picture held over:
 	// the default slate's SMPTE bars put a saturated colour in the tile's top
-	// band that the feed's testsrc2 does not, which preview's own index.html
-	// probe reads the same way (SLATE_BARS). Checked on the decoded tile and not
-	// assumed from the segment being filled.
+	// band that the feed's testsrc2 does not, which the player pages' probe
+	// (hack/player/probe.mjs) reads the same way (SLATE_BARS). Checked on the
+	// decoded tile and not assumed from the segment being filled.
 	if !looksLikeBars(tiles[0].tile) {
 		t.Errorf("the first tile of the filled sheet %d does not carry the slate's bars", sheet.Number)
 	}
@@ -567,7 +567,7 @@ func TestThumbnailTilesOverAFillerSpanAreTheSlate(t *testing.T) {
 }
 
 // looksLikeBars says whether a tile's top band is SMPTE 75% bars: seven
-// columns, each within tolerance of its bar's colour, as hack/player/index.html
+// columns, each within tolerance of its bar's colour, as hack/player/probe.mjs
 // reads a presented frame (SLATE_BARS, SLATE).
 func looksLikeBars(tile *image.NRGBA) bool {
 	if tile == nil {

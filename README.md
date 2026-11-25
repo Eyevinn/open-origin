@@ -361,9 +361,12 @@ What changed, release by release, is in [`CHANGELOG.md`](CHANGELOG.md).
 question it answers, the question it **refuses**, and its audience — and the rule for placing a new
 paragraph, which is the same map read backwards.
 
+An issue or pull-request number written `#NNNN` in the documents, code and commit messages is one
+on the development fork's tracker, not on this repository's.
+
 ## Contributing
 
-See [CONTRIBUTING](CONTRIBUTING.md).
+See [CONTRIBUTING](CONTRIBUTING.md). To report a vulnerability, see [SECURITY](SECURITY.md).
 
 ## License
 
