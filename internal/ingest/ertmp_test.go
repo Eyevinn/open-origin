@@ -1247,15 +1247,16 @@ func TestASecondPublisherReplacesTheFirstAndTheBranchReAnchors(t *testing.T) {
 	// precondition it asserts about, which is why the assertion below is
 	// unchanged: nothing was ever observed out of order.
 	incumbent := make(chan struct{})
+	waitForERTMPRoute(t, rig.branch) // the same race as the disconnect test's (#2433)
 	go publishERTMPUntil(t, rig.listener.Addr(), "live", "the-key", incumbent)
-	kinds := collectERTMPEvents(t, rig.branch, api.SourceConnected)
+	kinds := collectERTMPEvents(t, rig, nil, api.SourceConnected)
 
 	// The replacement arrives while the incumbent is still publishing, which is
 	// the only state under which "replace" means anything.
 	go func() {
 		_ = publishERTMP(t, rig.listener.Addr(), "live", "the-key", ertmpFeed{frames: 400, stepMS: 40})
 	}()
-	kinds = append(kinds, collectERTMPEvents(t, rig.branch, api.SourceReconnected)...)
+	kinds = append(kinds, collectERTMPEvents(t, rig, nil, api.SourceReconnected)...)
 	close(incumbent)
 
 	// The incumbent went away first, the replacement was announced as a
@@ -1327,18 +1328,21 @@ func TestADisconnectIsAnImmediateSourceLostAndTheNextPublishIsAReconnect(t *test
 		}
 	}()
 
+	// The branch registers its route on its own goroutine after Start returns,
+	// and a publish that arrives first is refused as RefusedRoute, correctly:
+	// no input is waiting yet (#2433).
+	waitForERTMPRoute(t, rig.branch)
+
 	// The heartbeat is an hour away, so a SourceLost that arrived on one would
 	// never arrive at all inside this test.
-	go func() {
-		_ = publishERTMP(t, rig.listener.Addr(), "live", "the-key", ertmpFeed{frames: 60, stepMS: 40})
-	}()
-	if events := collectERTMPEvents(t, rig.branch, api.SourceConnected); len(events) == 0 {
+	first := publishERTMPInBackground(t, rig, ertmpFeed{frames: 60, stepMS: 40})
+	if events := collectERTMPEvents(t, rig, first, api.SourceConnected); len(events) == 0 {
 		t.Fatal("the first publish was never connected")
 	}
 
 	// The publisher above finishes its sixty frames and closes, which is the
 	// disconnect.
-	lost := collectERTMPEvents(t, rig.branch, api.SourceLost)
+	lost := collectERTMPEvents(t, rig, first, api.SourceLost)
 	if len(lost) == 0 {
 		t.Fatal("a disconnect produced no SourceLost")
 	}
@@ -1346,10 +1350,8 @@ func TestADisconnectIsAnImmediateSourceLostAndTheNextPublishIsAReconnect(t *test
 		t.Error("the SourceLost carries no cause; an operator cannot act on a bare loss")
 	}
 
-	go func() {
-		_ = publishERTMP(t, rig.listener.Addr(), "live", "the-key", ertmpFeed{frames: 60, stepMS: 40})
-	}()
-	if events := collectERTMPEvents(t, rig.branch, api.SourceReconnected); len(events) == 0 {
+	next := publishERTMPInBackground(t, rig, ertmpFeed{frames: 60, stepMS: 40})
+	if events := collectERTMPEvents(t, rig, next, api.SourceReconnected); len(events) == 0 {
 		t.Fatal("the next publish of the same key was not a reconnect")
 	}
 
@@ -1359,15 +1361,20 @@ func TestADisconnectIsAnImmediateSourceLostAndTheNextPublishIsAReconnect(t *test
 	<-drained
 }
 
-// collectERTMPEvents reads the branch's events until it sees want, and returns
-// everything it read including it.
-func collectERTMPEvents(t *testing.T, b *branch, want api.SourceEventKind) []api.SourceEvent {
+// collectERTMPEvents reads the rig's branch's events until it sees want, and
+// returns everything it read including it. published is the result of the
+// publish the wait is on, or nil: a publish that failed delivers nothing more,
+// so the wait ends there and names the failure and the door's refusals, rather
+// than sitting out the run's whole cap on a dropped error (#2433).
+func collectERTMPEvents(
+	t *testing.T, rig *ertmpRig, published <-chan error, want api.SourceEventKind,
+) []api.SourceEvent {
 	t.Helper()
 	var seen []api.SourceEvent
 	deadline := time.After(testsupport.WaitCap(t))
 	for {
 		select {
-		case event, open := <-b.Events():
+		case event, open := <-rig.branch.Events():
 			if !open {
 				t.Fatalf("the branch's events closed before %s; saw %v", want, ertmpKindsOf(seen))
 			}
@@ -1375,10 +1382,49 @@ func collectERTMPEvents(t *testing.T, b *branch, want api.SourceEventKind) []api
 			if event.Kind == want {
 				return seen
 			}
+		case err := <-published:
+			if err != nil {
+				t.Fatalf("the publish failed before %s: %v; saw %v; the door refused %v",
+					want, err, ertmpKindsOf(seen), rig.refusals.counted())
+			}
+			published = nil
 		case <-deadline:
-			t.Fatalf("no %s inside the deadline; saw %v", want, ertmpKindsOf(seen))
+			t.Fatalf("no %s inside the deadline; saw %v; the door refused %v",
+				want, ertmpKindsOf(seen), rig.refusals.counted())
 		}
 	}
+}
+
+// publishERTMPInBackground publishes feed to the rig on its own goroutine and
+// delivers the publish's result, once.
+func publishERTMPInBackground(t *testing.T, rig *ertmpRig, feed ertmpFeed) <-chan error {
+	t.Helper()
+	published := make(chan error, 1)
+	go func() { published <- publishERTMPOver(t, rig, feed) }()
+	return published
+}
+
+// waitForERTMPRoute polls until b's route is in the package-level table with a
+// live owner. A route an earlier run of the same test left behind is owned by a
+// context that has ended, and a publish handed to it waits on a branch that no
+// longer reads.
+func waitForERTMPRoute(t *testing.T, b *branch) {
+	t.Helper()
+	id := ertmpRouteID{channel: b.options.Channel, input: b.input.Name}
+	registered := func() bool {
+		ertmpRoutes.mu.Lock()
+		defer ertmpRoutes.mu.Unlock()
+		route, held := ertmpRoutes.routes[id]
+		return held && route.owner.Err() == nil
+	}
+	deadline := time.Now().Add(testsupport.WaitCap(t))
+	for time.Now().Before(deadline) {
+		if registered() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("the branch never registered its route %s", id)
 }
 
 func ertmpKindsOf(events []api.SourceEvent) []api.SourceEventKind {

@@ -65,12 +65,14 @@ import "time"
 	// Editing it is a new Configuration: a new grid, a new storage namespace, and a
 	// restart through the existing reconcile path.
 	//
-	// On the hls-program-date-time anchor it has no default (ADR-0015, ING-15):
-	// the source sets the segment length, so unset it is the source's, read at
-	// the first playlist read and written into the resolved configuration as one
-	// more layer before the config digest is taken. Until then each load-time
-	// check that reads it is skipped, and the layer runs them all. A written
-	// value is checked at load as on any other anchor.
+	// On the hls-program-date-time anchor, and on arrival-time with an hls-pull
+	// input, it has no default (ADR-0015, ING-15, #2362): unset it is the
+	// source's EXTINF, read at the first playlist read and written into the
+	// resolved configuration as one more layer before the config digest is
+	// taken. Until then each load-time check that reads it is skipped, and the
+	// layer runs them all. A source whose selected video renditions list unequal
+	// EXTINFs is refused (extinf-unequal) and needs it written. A written value
+	// wins, and is checked at load as on any other anchor.
 	//
 	// The default is a comprehension. The order CUE renders fields in depends on
 	// the source files' names, and this one moves a channel's field order in the effective
@@ -78,7 +80,8 @@ import "time"
 	// the name config.cue in this directory is parsed under (schemaPackage). Under
 	// any other name the rendering is byte-identical to what it was without it.
 	segmentDuration?: #Duration
-	if anchorSource != "hls-program-date-time" {
+	let pulled = [for _, input in inputs if (input.address & {transport: "hls-pull", ...}) != _|_ {input}]
+	if anchorSource != "hls-program-date-time" && (anchorSource != "arrival-time" || len(pulled) == 0) {
 		segmentDuration: *"2s" | #Duration
 	}
 

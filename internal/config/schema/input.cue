@@ -257,9 +257,11 @@ package schema
 	// allowHosts are the hosts besides the master playlist's own that a
 	// playlist may send a request to, each matched on the master's scheme at any
 	// port. A request or a redirect hop to any other host is refused. Each entry
-	// is a bare host name, or an IPv6 literal in brackets ("[::1]") matched
-	// against the URL's host without them: the loader refuses one with a scheme,
-	// a port, a path or a wildcard, and an unbracketed IPv6 literal (checkPull).
+	// is a bare host name, a domain with one leading dot (".example.com"), which
+	// admits its subdomains and not example.com itself, or an IPv6 literal in
+	// brackets ("[::1]") matched against the URL's host without them: the loader
+	// refuses one with a scheme, a port, a path or a wildcard, and an
+	// unbracketed IPv6 literal (checkPull).
 	allowHosts?: [...string]
 }
 

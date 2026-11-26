@@ -1007,6 +1007,18 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 				r.expectsDiscards("timing-reanchor", "a chunked CMAF-Ingest re-anchor has measured past one position: "+
 					"147 to 149 units at one re-anchor, against 144 for a position of both tracks (#889)")
 			}
+			if arm.name == "cmaf-ingest-per-fragment" {
+				// The restarted audio arrives ahead of its video and takes a map
+				// of its own on the Interval's offset (#233), so its media 0 lands
+				// as far after the first run's as its first fragment arrived
+				// after the first run's. Inside d, with the first run past its
+				// first boundary, its head is for the position before the one the
+				// track holds open, and the packager refuses it (#869): 2 of about
+				// 190 archived runs, both under contention, returning 1.97 s after
+				// (#2432; the user's decision of 2026-11-25).
+				r.expectsWarning(settledRefusalWarning, "a restarted per-fragment encoder whose audio returns "+
+					"less than d after the first run's lands its head in a settled position (#2432)")
+			}
 			r.expectsReanchorDiscards(boundedByEvents, "the restart is re-anchored, and the units of the new session that no Interval can place, "+
 				"ahead of its first IDR or below its boundary, are discarded: 1 to 5 units an arm, 18 on "+
 				"chunked CMAF-Ingest, in the run that first counted it (#645)")

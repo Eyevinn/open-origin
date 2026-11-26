@@ -896,6 +896,7 @@ func (r *recordingStates) Reanchored(uint64, timing.ReanchorCause)        {}
 func (r *recordingStates) IngestClockSkew(api.TrackID, time.Duration)     {}
 func (r *recordingStates) FormatAdopted(api.TrackID, monitor.Adoption)    {}
 func (r *recordingStates) AVDrift(time.Duration)                          {}
+func (r *recordingStates) TrackOffset(api.TrackID, time.Duration)         {}
 func (r *recordingStates) PTSResidual(api.TrackID, time.Duration)         {}
 func (r *recordingStates) FrameNoise(api.TrackID, time.Duration)          {}
 func (r *recordingStates) JumpWithinNoise(api.TrackID)                    {}

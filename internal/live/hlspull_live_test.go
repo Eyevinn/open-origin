@@ -143,13 +143,14 @@ func TestAMissingSegmentCostsOnlyItsPosition(t *testing.T) {
 	// else: another object, another reason or another segment is a finding
 	// (B4 of #1284's review). The packager declares nothing: a missing
 	// segment's position is filled or concealed whole.
-	base := strings.TrimSuffix(master, "master.m3u8")
+	// A request is named by its URI relative to the master, then the configured
+	// master (#2405).
 	renditions := map[string]string{"v2000": "video1", "v1000": "video2", "a0": "audio0", "a1": "audio1"}
 	for track, rendition := range renditions {
-		object := fmt.Sprintf("%s%s/%d.m4s", base, rendition, missing)
-		h.expectsWarning(fmt.Sprintf(`object=segment reason=http-4xx detail="GET %s answered 404"`, object),
-			"the origin answers the faulted segment 404 on every attempt (-fault-404)")
-		h.expectsWarning(fmt.Sprintf("track=%s object=%s ", track, object),
+		object := fmt.Sprintf("%s/%d.m4s", rendition, missing)
+		h.expectsWarning(fmt.Sprintf(`object=segment reason=http-4xx detail="GET %s (master %s) answered 404"`,
+			object, master), "the origin answers the faulted segment 404 on every attempt (-fault-404)")
+		h.expectsWarning(fmt.Sprintf("track=%s object=%s master=%s", track, object, master),
 			"the faulted segment is never served, so each track gives it up at its deadline")
 	}
 

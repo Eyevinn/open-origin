@@ -616,6 +616,18 @@ drifting clock, the re-mapped audio sits the drift since the anchor off its pict
 channel re-anchor (150 ms after fifty minutes at 50 ppm; developer guide §8.15). **What to do:** play
 the channel. If it is in sync, change this number.
 
+Beside it, with no alert, `open_origin_track_offset_seconds{channel,track}` reads where the node put
+each track against the channel's timing reference track, later positive, with no arrival noise: on
+`arrival-time`, how far the track's map places a timestamp from the reference's; on
+`hls-program-date-time`, how far the node moved the track off its own PDT (a video onto a whole
+segment, an audio by its session's latest video move, unmoved when its input declares no video)
+less how far it moved the reference off its. The reference reads 0.
+It reports every move the node made off the source's own timing, corrections included: a track
+whose timestamps stepped alone, or an audio that follows its video across a step, reads the
+correction, and a track the node put out of lip sync reads that too (#2355). Play the channel to
+tell a correction from a fault. A source whose tracks are apart before the node is not in it. On
+`cmaf-ingest-tfdt` the gauge is absent: the node does not move its tracks.
+
 ### A18 re-anchor churn
 
 ```promql
@@ -998,8 +1010,8 @@ is fetched again before each next segment, and its track carries no media while 
 | `rendition-unknown`, `rendition-ambiguous` | a `rendition` substring matching none, or several | a longer substring |
 | `extinf-unequal` | selected renditions with more than one `EXTINF` | the origin's segmenter |
 | `segment-duration-off-grid` | a written `segmentDuration` that does not divide the source's | leave it unset on `hls-program-date-time` |
-| `pdt-missing` | a segment with no `EXT-X-PROGRAM-DATE-TIME` | the origin must print every PDT |
-| `pdt-off-grid` | a PDT off its track's ticks, or a video PDT more than R (print resolution plus a tick) off the grid; judged per segment (ADR-0015 behaviour 2). A PDT drifting against `tfdt` is a long video outage: refused once the drift passes R, back only when it adds up to a whole segment | the origin's clock; a node restart does not help |
+| `pdt-missing` | a segment with no `EXT-X-PROGRAM-DATE-TIME` and no stamped segment before it in the same playlist read | the origin must print a PDT on the first segment it lists |
+| `pdt-off-grid` | a PDT off its track's ticks, or a video PDT more than R (print resolution plus a tick, and for a derived PDT its EXTINF slack, the whole R capped at d/2) off the grid; or a video rendition moved onto the grid otherwise than another at the same position, the detail naming the other rendition and both moves (the audio follows one move; ADR-0015, 2026-11-25 amendment); judged per segment (ADR-0015 behaviour 2). A PDT drifting against `tfdt` is a long video outage: refused once the drift passes R, back only when it adds up to a whole segment | the origin's clock; a node restart does not help |
 | `idle` | nothing served for three target durations | the origin or the path; all tracks idle reports the input lost |
 
 First-read refusals hold the channel at `awaiting_first_read` and retry, so a fixed origin needs no
@@ -1007,7 +1019,12 @@ restart. While a read fails, the channel's `reason` in `/api/streams` and the co
 `awaiting_first_read: ` and the last failure's sentence, cut at 64 characters: a refusal's reason and
 the start of its detail, or which fetch failed and how (`connect`, `timeout`, `http-4xx`, `http-5xx`),
 the URL itself usually cut off. The whole sentence, with the failed request, is in the WARN `the
-first read of an hls-pull channel failed`. What the origin failed to serve is `open_origin_pull_fetch_failures_total{object,reason}`
+first read of an hls-pull channel failed`. A request is named by its URI relative to the URL the
+master was read from after redirects, then the configured master: `GET video1/30.m4s (master
+<url>) answered 404`, or `url=`/`object=` with a `master=` key. A token a CDN carries in the
+redirected master's path (the URL it was read from after its redirects) is never logged; one in the
+path of another host a playlist names is (user guide). What the origin failed to serve is
+`open_origin_pull_fetch_failures_total{object,reason}`
 (`http-4xx`, `http-5xx`, `timeout`, `connect`), with the WARN `an hls-pull request was not served by
 the origin`. A segment is retried until its position's deadline, then given up (logged); one that
 arrives late is dropped on `open_origin_dropped_units_total{edge="hls-pull"}`. A request with no
@@ -1431,7 +1448,15 @@ maintenance window: both disturb HLS clients (user guide section 5).
 three segment durations in; a channels phase that overruns skips `sealOpenPacks`, and the last
 partition comes back as gaps. Any overrun, in the delivery or the channels phase, abandons the
 position each channel was building: it is a gap on the next start, and the log has no
-`interval.closed` or STOPPED row for that stop (#2318). The 30 s default has room. The control listener drains last, so a
+`interval.closed` or STOPPED row for that stop (#2318). The 30 s default has room. The seal, once the
+channels have stopped, has a bound of its own, not what is left of the deadline: the slowest of
+each track's latest pack commit times the packs to seal (open, and rolls still committing), never below
+`drainTimeout`, so a drain can run that much past the deadline: size a supervisor's stop timeout above
+it. Its line names `bound`, `commit_cost`, `packs_to_seal` and `drain_timeout` (#2359);
+`commit_cost` is replaced by that track's next pack commit that the fence
+does not refuse, a roll's or a seal's, so a stall is forgotten then (#2409). A seal cut short loses
+no whole segment: the next start recovers the packs it left (#2261). The control listener drains
+last, so a
 draining node can be polled. The deadline starts at the signal and covers any reconcile in flight. A
 draining node refuses every configuration change with 503 (`reload refused: this node is draining`
 for a SIGHUP); the dry run still answers. A signal during startup is held until it can act.

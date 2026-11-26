@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,7 +42,8 @@ import (
 //     segment duration, before the channel is admitted (#1248, the lead's
 //     decisions 1 and 2, and O2). A session therefore pulls every track it is
 //     given and binds it again only to find its playlist.
-//   - The join is the newest listed segment, and reloads follow the bridge's
+//   - The join is the newest listed segment (an audio track's first in a
+//     session is at its video's first position, withVideo), and reloads follow the bridge's
 //     pacing: the newest segment's PDT plus twice its EXTINF after a load that
 //     found one, half the target duration after one that did not, clamped to
 //     [0, T] (ADR-0015, "Pulling"; hack/cmafposter/bridge.go).
@@ -74,18 +76,23 @@ import (
 //     the track already offered, a backward step's overlap, given up at its
 //     deadline is expected: its units would be dropped as overlap anyway, so
 //     the attempt that gives it up is not counted and nothing is said (#1361).
-//   - On the PDT anchor, every segment is placed by itself, with nothing carried
-//     from the segments before it (the user's decision of 2026-10-23 on #1314,
-//     ADR-0015 behaviour 2). A video segment's position is PDT / d: within R,
-//     the PDT text's printed resolution plus one tick, of a whole d it is placed
-//     on that d, and otherwise refused pdt-off-grid. An audio segment is placed
-//     at its own offset, PDT − tfdt. A PDT off the track's own ticks is refused
+//   - On the PDT anchor, every video segment is placed by itself, with nothing
+//     carried from the segments before it (the user's decision of 2026-10-23 on
+//     #1314, ADR-0015 behaviour 2). A video segment's position is PDT / d: within
+//     R, the PDT text's printed resolution plus one tick, of a whole d it is
+//     placed on that d, and otherwise refused pdt-off-grid. An audio segment is
+//     placed at its own offset, PDT − tfdt, moved by what its session's latest
+//     placed video was moved, the one thing carried (ADR-0015's 2026-11-25
+//     amendment, #2354). A PDT off the track's own ticks is refused
 //     pdt-off-grid on either (the user's (b) on #1249). The units after a
 //     segment's first keep their tfdt spacing. A step is told to the timeline
-//     when a segment's offset differs by more than R from the one placed before
-//     it in media-sequence order, which moves nothing; a segment fetched after a
-//     later one (#1286's late ones) tells nothing. A segment listed with no PDT
-//     is refused pdt-missing unfetched.
+//     when a segment's offset differs by more than the larger R of the two from
+//     the one placed before it in media-sequence order, which moves nothing; a
+//     segment fetched after a later one (#1286's late ones) tells nothing. A
+//     segment listed with no PDT takes the nearest stamped one's before it in
+//     the same read plus the EXTINFs between, its R grown by half each EXTINF's
+//     printed resolution and capped at d/2 (#2360); with no stamp before it in
+//     the read it is refused pdt-missing unfetched.
 //   - Media follows PDT and nothing re-anchors: a forward step leaves its
 //     positions to the filler, which the channel fills on the step told
 //     (internal/channel's fillStep), and a backward one's units for media the
@@ -108,7 +115,11 @@ import (
 //
 // Every request and every redirect hop goes to the master's scheme and host, at
 // any port, or to an allowHosts entry on the master's scheme; anything else is
-// refused host-not-allowed (ADR-0015, "The outbound-request policy"). The
+// refused host-not-allowed (ADR-0015, "The outbound-request policy"). An entry
+// with a leading dot (".example.com") admits that domain's subdomains, not the
+// domain itself, as NO_PROXY does (#2357). The master's renditions resolve
+// against the URL its final response came from, after every redirect hop (RFC
+// 3986 section 5.1.3, #2357). The
 // environment's proxy is never read (decision 8), so the rule judges the host
 // the node actually connects to.
 //
@@ -138,7 +149,8 @@ const (
 	RefusedHostNotAllowed = "host-not-allowed"
 
 	// RefusedPlaylistTooLarge is a playlist over the object budget, or a media
-	// playlist listing more segments than the input's PlaylistEntries.
+	// playlist listing more segments than the input's PlaylistEntries, which
+	// names the window that would admit them (#2362).
 	RefusedPlaylistTooLarge = "playlist-too-large"
 
 	// RefusedPlaylistMalformed is a playlist the parser refused, or one of the
@@ -163,14 +175,16 @@ const (
 	// divide the source's (PRD F6a).
 	RefusedSegmentDurationOffGrid = "segment-duration-off-grid"
 
-	// RefusedPDTMissing is a segment listed with no EXT-X-PROGRAM-DATE-TIME on
-	// the hls-program-date-time anchor (PRD F8), refused unfetched.
+	// RefusedPDTMissing is a segment listed with no EXT-X-PROGRAM-DATE-TIME,
+	// and no stamped segment before it in the same read to derive one from
+	// (#2360), on the hls-program-date-time anchor (PRD F8), refused unfetched.
 	RefusedPDTMissing = "pdt-missing"
 
 	// RefusedPDTOffGrid is a segment whose PDT is not a whole number of the
 	// track's ticks within the PDT text's printed resolution, or, on a video
 	// track, not within R of a whole number of d, R that resolution plus one
-	// tick (PRD F7; the user's (b) on #1249, and #1314).
+	// tick (PRD F7; the user's (b) on #1249, and #1314); or a video rendition
+	// moved onto the grid otherwise than another at the same position (#2354).
 	RefusedPDTOffGrid = "pdt-off-grid"
 )
 
@@ -227,6 +241,12 @@ type PDTFacts struct {
 	// a hot standby's facts are discarded as its units are (Composite).
 	to       *PDTFacts
 	carrying func() bool
+}
+
+// carries reports whether this view's input carries the channel: a nil
+// PDTFacts carries nothing, and the channel's own facts are carried.
+func (p *PDTFacts) carries() bool {
+	return p != nil && (p.to == nil || p.carrying())
 }
 
 // Add tells one fact; a nil PDTFacts tells nothing.
@@ -329,13 +349,53 @@ func shownURL(raw string) string {
 // carry a signed token (the lead's N4 on #1248).
 func shownURI(u *url.URL) string { return u.Scheme + "://" + u.Host + u.EscapedPath() }
 
-// shownReference is a playlist's reference shown as shownURI shows it, once
-// resolved against the playlist that names it; one that does not parse is
-// shown up to its query or fragment.
-func shownReference(base *url.URL, reference string) string {
-	if at, err := base.Parse(reference); err == nil {
-		return shownURI(at)
+// shown is a URI this input fetches as a fetch detail or a refusal prints it
+// (the user's decisions on #2405): its relative form, then the configured
+// master in parentheses. The master's own request is the master alone.
+func (p *puller) shown(u *url.URL) string {
+	if u.String() == p.master.String() {
+		return shownURI(p.master)
 	}
+	return p.relative(u) + " (master " + shownURI(p.master) + ")"
+}
+
+// relative is a URI this input fetches as a log line's url or object prints it,
+// beside a master key (the user's decisions on #2405): its path relative to the
+// URL the master was read from, after its redirect hops, so that a token a CDN
+// carries in its path is never printed. One on another host is printed whole,
+// as shownURI shows it, as the playlist printed it, a token in its path
+// included: a known limit (docs/user-guide.md).
+func (p *puller) relative(u *url.URL) string {
+	base := p.base
+	if base == nil {
+		base = p.master
+	}
+	if u.Scheme != base.Scheme || u.Host != base.Host {
+		return shownURI(u)
+	}
+	from := strings.Split(base.EscapedPath(), "/")
+	from = from[:len(from)-1] // the master's directory
+	to := strings.Split(u.EscapedPath(), "/")
+	common := 0
+	for common < len(from) && common < len(to)-1 && from[common] == to[common] {
+		common++
+	}
+	return strings.Repeat("../", len(from)-common) + strings.Join(to[common:], "/")
+}
+
+// shownAt is a playlist's reference as shown shows it once resolved against
+// the playlist that names it, or as shownReference shows it when it does not
+// parse.
+func (p *puller) shownAt(playlist *url.URL, reference string) string {
+	if u, err := playlist.Parse(reference); err == nil {
+		return p.shown(u)
+	}
+	return shownReference(reference)
+}
+
+// shownReference is a playlist's reference as the playlist printed it, up to
+// its query or fragment.
+func shownReference(reference string) string {
 	shown, _, _ := strings.Cut(reference, "?")
 	shown, _, _ = strings.Cut(shown, "#")
 	return shown
@@ -349,16 +409,21 @@ func refusePull(reason, format string, args ...any) error {
 
 // hostRule is ADR-0015's request rule for one input.
 type hostRule struct {
-	scheme string
-	hosts  map[string]bool
+	scheme  string
+	hosts   map[string]bool
+	domains []string // a leading-dot entry, ".example.com": its subdomains (#2357)
 }
 
 func newHostRule(master *url.URL, allow []string) hostRule {
-	hosts := map[string]bool{hostKey(master.Hostname()): true}
+	rule := hostRule{scheme: master.Scheme, hosts: map[string]bool{hostKey(master.Hostname()): true}}
 	for _, entry := range allow {
-		hosts[hostKey(strings.TrimSuffix(strings.TrimPrefix(entry, "["), "]"))] = true
+		if key := hostKey(entry); strings.HasPrefix(key, ".") && len(key) > 1 {
+			rule.domains = append(rule.domains, key)
+			continue
+		}
+		rule.hosts[hostKey(strings.TrimSuffix(strings.TrimPrefix(entry, "["), "]"))] = true
 	}
-	return hostRule{scheme: master.Scheme, hosts: hosts}
+	return rule
 }
 
 // hostKey is a host name as the rule compares it: case folded, as a host is
@@ -367,7 +432,10 @@ func newHostRule(master *url.URL, allow []string) hostRule {
 func hostKey(host string) string { return strings.TrimSuffix(strings.ToLower(host), ".") }
 
 func (r hostRule) check(u *url.URL) error {
-	if u.Scheme != r.scheme || !r.hosts[hostKey(u.Hostname())] {
+	host := hostKey(u.Hostname())
+	if u.Scheme != r.scheme || !(r.hosts[host] || slices.ContainsFunc(r.domains, func(domain string) bool {
+		return strings.HasSuffix(host, domain)
+	})) {
 		return refusePull(RefusedHostNotAllowed,
 			"%s://%s is neither the master playlist's host on its scheme nor an allowHosts entry",
 			u.Scheme, u.Host)
@@ -376,9 +444,11 @@ func (r hostRule) check(u *url.URL) error {
 }
 
 // puller is one input's HTTP side: the client, its rule and its master. fresh
-// is the client a hedge is sent on: a new connection for every request.
+// is the client a hedge is sent on: a new connection for every request. base is
+// the URL the master was read from, set by readMaster before any other request.
 type puller struct {
 	master    *url.URL
+	base      *url.URL
 	rule      hostRule
 	transport *http.Transport
 	client    *http.Client
@@ -452,7 +522,7 @@ func (p *puller) hedged(ctx context.Context, ask request, after time.Duration, c
 	[]byte, hedge, error) {
 
 	if after <= 0 || ask.headers > 0 {
-		body, err := p.send(ctx, p.client, ask, nil)
+		body, _, err := p.send(ctx, p.client, ask, nil)
 		return body, hedge{}, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -466,7 +536,7 @@ func (p *puller) hedged(ctx context.Context, ask request, after time.Duration, c
 	answered := make(chan struct{})
 	var once sync.Once
 	go func() {
-		body, err := p.send(ctx, p.client, ask, func() { once.Do(func() { close(answered) }) })
+		body, _, err := p.send(ctx, p.client, ask, func() { once.Do(func() { close(answered) }) })
 		results <- result{body: body, err: err}
 	}()
 	ticker := clock.NewTicker(after)
@@ -481,7 +551,7 @@ func (p *puller) hedged(ctx context.Context, ask request, after time.Duration, c
 	}
 	sent := clock.Now()
 	go func() {
-		body, err := p.send(ctx, p.fresh, ask, nil)
+		body, _, err := p.send(ctx, p.fresh, ask, nil)
 		results <- result{body: body, err: err, fresh: true}
 	}()
 	var shared error
@@ -509,7 +579,7 @@ func resolve(base *url.URL, reference string) (*url.URL, error) {
 	at, err := base.Parse(reference)
 	if err != nil {
 		return nil, refusePull(RefusedPlaylistMalformed, "a playlist names %q, which is not a URI",
-			shownReference(base, reference))
+			shownReference(reference))
 	}
 	return at, nil
 }
@@ -520,17 +590,20 @@ func resolve(base *url.URL, reference string) (*url.URL, error) {
 func (p *puller) get(ctx context.Context, target *url.URL, object string, headers time.Duration,
 	deadline time.Time, tooLarge string) ([]byte, error) {
 
-	return p.send(ctx, p.client, request{target: target, object: object, headers: headers, deadline: deadline,
-		tooLarge: tooLarge}, nil)
+	body, _, err := p.send(ctx, p.client, request{target: target, object: object, headers: headers,
+		deadline: deadline, tooLarge: tooLarge}, nil)
+	return body, err
 }
 
 // send is the request on client, calling answered, when it is not nil, once the
-// final response's headers have come.
-func (p *puller) send(ctx context.Context, client *http.Client, ask request, answered func()) ([]byte, error) {
+// final response's headers have come. It returns the body and the URL the final
+// response came from, after any redirect hops.
+func (p *puller) send(ctx context.Context, client *http.Client, ask request, answered func()) (
+	[]byte, *url.URL, error) {
 	target, object, headers, deadline, tooLarge := ask.target, ask.object, ask.headers, ask.deadline, ask.tooLarge
 
 	if err := p.rule.check(target); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	bounded, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
@@ -544,10 +617,10 @@ func (p *puller) send(ctx context.Context, client *http.Client, ask request, ans
 
 	request, err := http.NewRequestWithContext(bounded, http.MethodGet, target.String(), nil)
 	if err != nil {
-		return nil, refusePull(RefusedPlaylistMalformed, "a playlist names an unusable URI: %v", err)
+		return nil, nil, refusePull(RefusedPlaylistMalformed, "a playlist names an unusable URI: %v", err)
 	}
 	request.Header.Set("User-Agent", pullUserAgent)
-	shown := shownURI(target)
+	shown := p.shown(target)
 	var path atomic.Pointer[string]
 	var headersAt atomic.Bool
 	request = request.WithContext(httptrace.WithClientTrace(bounded, &httptrace.ClientTrace{
@@ -579,57 +652,72 @@ func (p *puller) send(ctx context.Context, client *http.Client, ask request, ans
 	response, err := client.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		}
 		var hop *errIngestRefused
 		if errors.As(err, &hop) && hop.reason == RefusedHostNotAllowed {
 			// A redirect hop the rule refused (CheckRedirect).
-			return nil, hop
+			return nil, nil, hop
 		}
-		return nil, failed(err)
+		return nil, nil, failed(err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	if answered != nil {
 		answered() // the final response's, not a redirect hop's
 	}
 	if !stop() && late.Load() {
-		return nil, failed(context.DeadlineExceeded)
+		return nil, nil, failed(context.DeadlineExceeded)
 	}
 	if response.StatusCode/100 != 2 {
 		reason := FetchHTTP4xx
 		if response.StatusCode >= 500 {
 			reason = FetchHTTP5xx
 		}
-		return nil, &errFetchFailed{object: object, reason: reason,
+		return nil, nil, &errFetchFailed{object: object, reason: reason,
 			detail: "GET " + shown + " answered " + strconv.Itoa(response.StatusCode)}
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, defaultFragmentBudget+1))
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		}
-		return nil, failed(err)
+		return nil, nil, failed(err)
 	}
 	if len(body) > defaultFragmentBudget {
-		return nil, refusePull(tooLarge, "%s is over the %d-byte budget every fetched object is held to", shown,
+		return nil, nil, refusePull(tooLarge, "%s is over the %d-byte budget every fetched object is held to", shown,
 			defaultFragmentBudget)
 	}
-	return body, nil
+	return body, response.Request.URL, nil
 }
 
 // listed is one segment's EXTINF and PDT as its playlist writes them: the text,
-// because its resolution is what decision 7's tolerance is.
-type listed struct{ extinf, pdt string }
+// because its resolution is what decision 7's tolerance is. A PDT derived from
+// an earlier stamp (derivePDTs) carries that stamp's text, and slack, half the
+// printed resolution of each EXTINF summed into it, which its R grows by.
+type listed struct {
+	extinf, pdt string
+	slack       time.Duration
+}
 
 // scanPlaylist counts a media playlist's segments against limit before the
 // parser reads it, and keeps each segment URI's EXTINF and PDT text. Zero
-// limits nothing.
-func scanPlaylist(body []byte, limit int) (map[string]listed, error) {
+// limits nothing. Past limit it only counts, holding nothing more, so a
+// refusal names every segment listed and the window that admits them, the
+// inverse of limit's window/d + 3, at the channel's d, or while that is unread
+// (zero) at the longest EXTINF kept, the source's d the read will take (#2362).
+func scanPlaylist(body []byte, limit int, d time.Duration) (map[string]listed, error) {
 	out := map[string]listed{}
 	var pending listed
 	segments := 0
 	for line := range bytes.Lines(body) {
-		text := strings.TrimSpace(string(line))
+		raw := bytes.TrimSpace(line)
+		if limit > 0 && segments >= limit {
+			if len(raw) > 0 && raw[0] != '#' {
+				segments++
+			}
+			continue
+		}
+		text := string(raw)
 		switch {
 		case strings.HasPrefix(text, "#EXTINF:"):
 			value, _, _ := strings.Cut(strings.TrimPrefix(text, "#EXTINF:"), ",")
@@ -639,13 +727,25 @@ func scanPlaylist(body []byte, limit int) (map[string]listed, error) {
 		case text == "" || strings.HasPrefix(text, "#"):
 		default:
 			segments++
-			if limit > 0 && segments > limit {
-				return nil, refusePull(RefusedPlaylistTooLarge,
-					"a media playlist lists more than the %d segments this channel's window over its d, "+
-						"plus three, allows", limit)
-			}
 			out[text], pending = pending, listed{}
 		}
+	}
+	if limit > 0 && segments > limit {
+		if d > 0 {
+			return nil, refusePull(RefusedPlaylistTooLarge,
+				"a media playlist lists %d segments, more than the %d this channel's window over its d %s, "+
+					"plus three, allows: a window of %s admits them", segments, limit, d, time.Duration(segments-3)*d)
+		}
+		source := time.Second
+		for _, kept := range out {
+			if extinf, _, ok := seconds(kept.extinf); ok {
+				source = max(source, extinf)
+			}
+		}
+		return nil, refusePull(RefusedPlaylistTooLarge,
+			"a media playlist lists %d segments, more than the %d this channel's window over 1s, the d an "+
+				"unread one counts as, plus three, allows: at the source's %s segments, a window of %s admits them",
+			segments, limit, source, time.Duration(segments-3)*source)
 	}
 	return out, nil
 }
@@ -670,8 +770,8 @@ func decodePlaylist(body []byte, want m3u8.ListType) (playlist m3u8.Playlist, er
 }
 
 // parseMedia is a media playlist, bounded, then parsed.
-func parseMedia(body []byte, limit int) (*m3u8.MediaPlaylist, map[string]listed, error) {
-	texts, err := scanPlaylist(body, limit)
+func parseMedia(body []byte, limit int, d time.Duration) (*m3u8.MediaPlaylist, map[string]listed, error) {
+	texts, err := scanPlaylist(body, limit, d)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -680,6 +780,34 @@ func parseMedia(body []byte, limit int) (*m3u8.MediaPlaylist, map[string]listed,
 		return nil, nil, err
 	}
 	return playlist.(*m3u8.MediaPlaylist), texts, nil
+}
+
+// derivePDTs gives each segment listed with no PDT the PDT of the nearest
+// stamped segment before it in this read plus the EXTINFs between them (RFC
+// 8216's extrapolation; the user's decision of 2026-11-25 on #2360). Its R is
+// the stamp's plus half the printed resolution of each EXTINF summed (the
+// user's option (a) on #2360), so rounded audio EXTINFs tell no step; place
+// caps it at d/2. The derivation stops at an EXTINF that does not read
+// exactly (seconds), and the segments after it keep no PDT until the next
+// stamp (the user's decision on #2360, N4). Nothing is carried from another
+// read, so every node reading the same playlist derives alike, and a segment
+// with no stamp before it in the read keeps none.
+func derivePDTs(segments []*m3u8.MediaSegment, texts map[string]listed) {
+	for i := 1; i < len(segments); i++ {
+		previous, segment := segments[i-1], segments[i]
+		if !segment.ProgramDateTime.IsZero() || previous.ProgramDateTime.IsZero() {
+			continue
+		}
+		before := texts[previous.URI]
+		extinf, digits, ok := seconds(before.extinf)
+		if !ok {
+			continue
+		}
+		segment.ProgramDateTime = previous.ProgramDateTime.Add(extinf)
+		text := texts[segment.URI]
+		text.pdt, text.slack = before.pdt, before.slack+time.Duration(math.Pow10(9-digits))/2
+		texts[segment.URI] = text
+	}
 }
 
 // seconds is a decimal number of seconds as written, exactly to the
@@ -740,8 +868,8 @@ func ladderOf(master *m3u8.MasterPlaylist) []rendition {
 }
 
 // bind matches every declared track to the one rendition of its kind whose URI
-// holds its rendition substring.
-func bind(master *url.URL, ladder []rendition, tracks []demux.TrackBinding, renditions map[api.TrackID]string) (
+// holds its rendition substring. shown is how a refusal prints a rendition's URI.
+func bind(shown func(reference string) string, ladder []rendition, tracks []demux.TrackBinding, renditions map[api.TrackID]string) (
 	map[api.TrackID]rendition, error) {
 
 	bound := make(map[api.TrackID]rendition, len(tracks))
@@ -762,7 +890,7 @@ func bind(master *url.URL, ladder []rendition, tracks []demux.TrackBinding, rend
 		default:
 			return nil, refusePull(RefusedRenditionAmbiguous,
 				"track %s's rendition %q matches %s and %s", track.ID, match,
-				shownReference(master, found[0].uri), shownReference(master, found[1].uri))
+				shown(found[0].uri), shown(found[1].uri))
 		}
 	}
 	return bound, nil
@@ -803,22 +931,25 @@ func selectUnderCap(ladder []rendition, tracks []demux.TrackBinding, bound map[a
 	return selected, nil
 }
 
-// readMaster fetches, parses and binds one input's master playlist.
+// readMaster fetches, parses and binds one input's master playlist, and
+// returns the base its renditions resolve against: the URL its final response
+// came from, after any redirect hops (RFC 3986 section 5.1.3, #2357).
 func (p *puller) readMaster(ctx context.Context, input InputSpec, now time.Time) (
-	[]rendition, map[api.TrackID]rendition, error) {
+	*url.URL, []rendition, map[api.TrackID]rendition, error) {
 
-	body, err := p.get(ctx, p.master, FetchedPlaylist, requestBound(), now.Add(requestBound()),
-		RefusedPlaylistTooLarge)
+	body, base, err := p.send(ctx, p.client, request{target: p.master, object: FetchedPlaylist,
+		headers: requestBound(), deadline: now.Add(requestBound()), tooLarge: RefusedPlaylistTooLarge}, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
+	p.base = base
 	playlist, err := decodePlaylist(body, m3u8.MASTER)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	ladder := ladderOf(playlist.(*m3u8.MasterPlaylist))
-	bound, err := bind(p.master, ladder, input.Tracks, input.Renditions)
-	return ladder, bound, err
+	bound, err := bind(func(reference string) string { return p.shownAt(base, reference) }, ladder, input.Tracks, input.Renditions)
+	return base, ladder, bound, err
 }
 
 // FirstRead is what the first read of a channel's hls-pull inputs found
@@ -865,8 +996,11 @@ var errNothingListed = errors.New("ingest: no selected video rendition of the hl
 // renditions' EXTINFs, which must all be one value (extinf-unequal) and, when
 // the channel wrote its own d, a multiple of it (segment-duration-off-grid).
 // Both refusals are the inherited timeline's, where the source sets the segment
-// length (ADR-0015): on arrival-time d is the channel's own, so neither applies
-// there (the lead's B6 on #1248). Inputs of other transports are skipped.
+// length (ADR-0015): on arrival-time a written d is the channel's own, so
+// neither applies there (the lead's B6 on #1248). An arrival-time channel that
+// wrote none (declared zero) takes the source's, so unequal EXTINFs are refused
+// there too, asking for segmentDuration (the user's decision on #2362). Inputs
+// of other transports are skipped.
 //
 // Each request is bounded as decision 9 bounds one made before T is known.
 // The error is a refusal (RefusedReason), a failed fetch, or errNothingListed;
@@ -886,7 +1020,7 @@ func ReadFirst(ctx context.Context, inputs []InputSpec, declared time.Duration, 
 			return read, err
 		}
 		defer p.close()
-		ladder, bound, err := p.readMaster(ctx, input, clock.Now())
+		base, ladder, bound, err := p.readMaster(ctx, input, clock.Now())
 		if err != nil {
 			return read, err
 		}
@@ -900,7 +1034,7 @@ func ReadFirst(ctx context.Context, inputs []InputSpec, declared time.Duration, 
 			if bound[id].audio {
 				continue
 			}
-			at, err := resolve(p.master, bound[id].uri)
+			at, err := resolve(base, bound[id].uri)
 			if err != nil {
 				return read, err
 			}
@@ -909,7 +1043,7 @@ func ReadFirst(ctx context.Context, inputs []InputSpec, declared time.Duration, 
 			if err != nil {
 				return read, err
 			}
-			media, texts, err := parseMedia(body, input.PlaylistEntries)
+			media, texts, err := parseMedia(body, input.PlaylistEntries, input.PlaylistD)
 			if err != nil {
 				return read, err
 			}
@@ -921,7 +1055,7 @@ func ReadFirst(ctx context.Context, inputs []InputSpec, declared time.Duration, 
 				d, _, ok := seconds(texts[segment.URI].extinf)
 				if !ok || d <= 0 {
 					return read, refusePull(RefusedPlaylistMalformed, "segment %s's EXTINF %q is not a duration",
-						shownReference(at, segment.URI), texts[segment.URI].extinf)
+						p.shownAt(at, segment.URI), texts[segment.URI].extinf)
 				}
 				read.LongestSegment = max(read.LongestSegment, d)
 				switch {
@@ -930,6 +1064,10 @@ func ReadFirst(ctx context.Context, inputs []InputSpec, declared time.Duration, 
 				case d != source && input.InheritedTimeline:
 					return read, refusePull(RefusedExtinfUnequal,
 						"the selected video renditions list segments of %s and of %s", source, d)
+				case d != source && declared == 0:
+					return read, refusePull(RefusedExtinfUnequal,
+						"the selected video renditions list segments of %s and of %s, so the source "+
+							"states no one segment duration: write the channel's segmentDuration", source, d)
 				}
 			}
 		}
@@ -969,6 +1107,15 @@ type hlsSession struct {
 	quiet  map[api.TrackID]bool
 	gone   bool
 
+	// videoAt is the first video move placed at each grid position within
+	// the input's PlaylistEntries of the newest, moved the move of the
+	// newest position placed, which the session's audio is moved by (#2354),
+	// nil before the first video placement, and first the position of that
+	// placement, where the audio joins. Under writing.
+	videoAt map[int64]videoMove
+	moved   *videoMove
+	first   int64
+
 	units     chan api.MediaUnit
 	lost      chan error
 	closed    chan struct{}
@@ -999,7 +1146,7 @@ func dialHLSPull(ctx context.Context, b *branch) (session, error) {
 		closed: make(chan struct{}),
 		said:   newRefusalLog(b.options.Clock),
 	}
-	_, bound, err := p.readMaster(ctx, b.input, b.options.Clock.Now())
+	base, _, bound, err := p.readMaster(ctx, b.input, b.options.Clock.Now())
 	if err != nil {
 		s.failed("", err)
 		p.close()
@@ -1015,7 +1162,7 @@ func dialHLSPull(ctx context.Context, b *branch) (session, error) {
 		s.tracks[track.ID] = &cmafTrack{id: track.ID}
 	}
 	for _, track := range b.input.Tracks {
-		playlist, err := resolve(p.master, bound[track.ID].uri)
+		playlist, err := resolve(base, bound[track.ID].uri)
 		if err != nil {
 			_ = s.Close()
 			return nil, err
@@ -1149,6 +1296,7 @@ type follower struct {
 
 	target time.Duration // EXT-X-TARGETDURATION, zero before the first load
 	joined bool
+	rejoin bool   // joined once in this session: a later join, after idle, is at the newest
 	next   uint64 // the next media sequence to fetch
 	mapURI string // the EXT-X-MAP the track's header came from
 
@@ -1157,17 +1305,22 @@ type follower struct {
 	// against to name a step. They tell and never place: a segment's offset is
 	// its own (place, the user's decision of 2026-10-23 on #1314).
 	last   int64
+	lastR  int64 // the R the last segment was placed within, in its ticks
 	judged uint64
 	told   bool
 
 	// through is the end, in delivered ticks, of the media the track has
-	// offered: a unit before it is one a backward step repeats.
+	// offered: a unit before it is one a backward step repeats. offered is
+	// the highest media sequence a unit was offered from (#2410).
 	through int64
+	offered uint64
 
 	// missing is a pdt.missing told and no PDT listed since; idled is the
-	// silence last counted idle.
+	// silence last counted idle; waiting is an audio track whose last load
+	// waited for its session's first video placement (#2354).
 	missing bool
 	idled   time.Time
+	waiting bool
 
 	// segmentOffset is the offset deliver places the current segment's
 	// fragments by, judged on its first (placed).
@@ -1209,7 +1362,7 @@ func (f *follower) hedgeSaid(h hedge, target *url.URL, object string) {
 	b.report.Hedged(b.input.Name, object, h.won)
 	b.log.Info("an hls-pull request had no headers after T/2 and was sent again on a new connection",
 		"channel", string(b.options.Channel), "input", b.input.Name, "track", string(f.track), "object", object,
-		"url", shownURI(target), "answered", h.won, "after", h.took.Round(time.Millisecond))
+		"url", f.s.puller.relative(target), "master", shownURI(f.s.puller.master), "answered", h.won, "after", h.took.Round(time.Millisecond))
 }
 
 // bounds is a request's past its deadline: its headers within T/2 and the whole
@@ -1227,6 +1380,7 @@ func (f *follower) bounds() (headers, whole time.Duration) {
 func (f *follower) step(ctx context.Context) time.Duration {
 	s := f.s
 	f.idle()
+	f.waiting = false // set again only by a load that waits: a failed one was not served
 	began := s.branch.options.Clock.Now()
 	_, whole := f.bounds()
 	body, h, err := s.puller.hedged(ctx, request{target: f.playlist, object: FetchedPlaylist,
@@ -1238,7 +1392,7 @@ func (f *follower) step(ctx context.Context) time.Duration {
 		}
 		return f.retry()
 	}
-	playlist, texts, err := parseMedia(body, s.branch.input.PlaylistEntries)
+	playlist, texts, err := parseMedia(body, s.branch.input.PlaylistEntries, s.branch.input.PlaylistD)
 	if err != nil {
 		s.failed(f.track, err)
 		return f.retry()
@@ -1250,12 +1404,18 @@ func (f *follower) step(ctx context.Context) time.Duration {
 			segments = append(segments, segment)
 		}
 	}
+	if s.grid > 0 {
+		derivePDTs(segments, texts)
+	}
 	if newest := len(segments) - 1; s.grid > 0 && newest >= 0 && !segments[newest].ProgramDateTime.IsZero() {
 		// The origin's live edge, for the channel's clock (Frontier, #1342):
 		// before this load's deadlines are taken, so a backward step's repeats
 		// are judged on the edge that announced them.
 		edge := segments[newest].ProgramDateTime.Add(extinfOf(segments[newest], texts[segments[newest].URI]))
 		s.branch.options.Frontier.Listed(f.track, edge, f.target, s.branch.options.Clock.Now())
+	}
+	if f.waiting = !f.joined && f.waits(segments); f.waiting {
+		return f.retry()
 	}
 	if !f.joined {
 		// At the newest listed, but never back onto what the track fetched
@@ -1266,9 +1426,12 @@ func (f *follower) step(ctx context.Context) time.Duration {
 		if playlist.SeqNo+uint64(len(segments)) >= f.next {
 			newest = max(listed, f.next)
 		}
-		f.next, f.joined = newest, true
-		s.branch.log.Info("joining an hls-pull media playlist at its newest listed segment",
-			"track", string(f.track), "sequence", listed)
+		if at, ok := f.withVideo(playlist.SeqNo, segments, texts, began); ok {
+			newest = at
+		}
+		f.next, f.joined, f.rejoin = newest, true, true
+		s.branch.log.Info("joining an hls-pull media playlist", "track", string(f.track),
+			"newest", listed, "sequence", newest)
 	}
 	if f.next < playlist.SeqNo {
 		s.said.warn(s.branch.log, "left", s.branch.input.Name+"/"+string(f.track),
@@ -1370,7 +1533,8 @@ func (f *follower) deadline(pdt time.Time, extinf time.Duration, listedAt time.T
 
 // repeats says whether a segment listed on the PDT anchor lies wholly on media
 // the track already offered, as a backward step's overlap does. Its units are
-// dropped as repeats whatever its deadline (deliver), and that deadline is
+// dropped as repeats whatever its deadline (deliver; a late segment behind a
+// later sequence already offered is told as late instead, #2410), and that deadline is
 // where the step moved it back to, in time or not by however far the channel's
 // Frontier has yet moved (#1361), so giving it up there is expected (fetch).
 func (f *follower) repeats(pdt time.Time, extinf time.Duration) bool {
@@ -1424,7 +1588,7 @@ func (f *follower) segment(ctx context.Context, segment *m3u8.MediaSegment, text
 	}
 	_, digits, _ := seconds(text.extinf)
 	f.deliver(body, pulled{sequence: sequence, pdt: segment.ProgramDateTime, pdtDigits: pdtDigits(text.pdt),
-		extinf: extinf, digits: digits}, deadline)
+		pdtSlack: text.slack, extinf: extinf, digits: digits}, deadline)
 }
 
 // pdtMissing refuses a segment listed with no PDT on the PDT anchor, and tells
@@ -1460,7 +1624,9 @@ func (f *follower) served(now time.Time) {
 // counted refusals{reason="idle"} once per silence and joins its playlist
 // again at the newest segment. A segment refused, pdt-off-grid
 // included, was served, so only real silence is idle (the user's decision of
-// 2026-10-23 on #1314, superseding #1249's B3). When every track is idle the
+// 2026-10-23 on #1314, superseding #1249's B3). An audio track waiting for its session's
+// first video placement (#2354) goes quiet the same way but is not counted or
+// warned of: its playlist was served. When every track is quiet the
 // input is told lost, once, until a track delivers.
 func (f *follower) idle() {
 	s := f.s
@@ -1484,20 +1650,22 @@ func (f *follower) idle() {
 	if now.Sub(last) < bound || f.idled.Equal(last) {
 		return
 	}
-	f.idled = last
 	f.joined = false
 	if s.quiet == nil {
 		s.quiet = map[api.TrackID]bool{}
 	}
 	s.quiet[f.track] = true
-	if b.options.Refusals != nil {
-		b.options.Refusals.DoorRefused(TransportHLSPull, RefusedIdle)
+	if !f.waiting { // a waiting audio was served its playlist: quiet, but not idle (#2354)
+		f.idled = last // only a counted silence is handled: a wait that then fails is still owed its count (#2452)
+		if b.options.Refusals != nil {
+			b.options.Refusals.DoorRefused(TransportHLSPull, RefusedIdle)
+		}
+		s.said.warn(b.log, RefusedIdle, b.input.Name+"/"+string(f.track),
+			"an hls-pull track was served nothing for its idle timeout; it joins its playlist again at the "+
+				"newest segment, and the input is reported gone only when every track is",
+			"channel", string(b.options.Channel), "input", b.input.Name, "track", string(f.track),
+			"silence", now.Sub(last), "idleTimeout", bound)
 	}
-	s.said.warn(b.log, RefusedIdle, b.input.Name+"/"+string(f.track),
-		"an hls-pull track was served nothing for its idle timeout; it joins its playlist again at the "+
-			"newest segment, and the input is reported gone only when every track is",
-		"channel", string(b.options.Channel), "input", b.input.Name, "track", string(f.track),
-		"silence", now.Sub(last), "idleTimeout", bound)
 	for id := range s.tracks {
 		if !s.quiet[id] {
 			return
@@ -1518,7 +1686,8 @@ func (f *follower) idle() {
 type pulled struct {
 	sequence  uint64
 	pdt       time.Time
-	pdtDigits int // the PDT text's fractional digits: its printed resolution
+	pdtDigits int           // the PDT text's fractional digits: its printed resolution
+	pdtSlack  time.Duration // a derived PDT's slack (listed), added to its R
 	extinf    time.Duration
 	digits    int // EXTINF's fractional digits
 }
@@ -1565,7 +1734,8 @@ func (f *follower) fetch(ctx context.Context, target *url.URL, deadline time.Tim
 		if givenUp {
 			s.said.warn(s.branch.log, "given-up", s.branch.input.Name+"/"+string(f.track),
 				"an hls-pull segment was given up at its position's deadline; the position is the "+
-					"channel's to conceal or fill", "track", string(f.track), "object", shownURI(target))
+					"channel's to conceal or fill", "track", string(f.track), "object", s.puller.relative(target),
+				"master", shownURI(s.puller.master))
 			return nil, false
 		}
 		if !s.branch.wait(ctx, f.retry()) {
@@ -1583,6 +1753,7 @@ func (f *follower) deliver(body []byte, seg pulled, deadline time.Time) bool {
 	s := f.s
 	arrival := s.branch.options.Clock.Now()
 	late := arrival.After(deadline)
+	behind := late && seg.sequence < f.offered
 	var span, tardy int64
 	var repeated []api.MediaUnit
 	f.placed = false
@@ -1611,8 +1782,10 @@ func (f *follower) deliver(body []byte, seg pulled, deadline time.Time) bool {
 			for i, unit := range units {
 				// A repeat before a late one: a backward step's overlap is
 				// media the track already offered whatever its deadline, and
-				// is told as such (#1342).
-				if s.grid > 0 && unit.DTS < f.through {
+				// is told as such (#1342). A late segment behind a later
+				// sequence already offered lies behind it only for being
+				// fetched after it (#1286), and is told as late (#2410).
+				if s.grid > 0 && unit.DTS < f.through && !behind {
 					repeated = append(repeated, unit)
 					continue
 				}
@@ -1626,6 +1799,7 @@ func (f *follower) deliver(body []byte, seg pulled, deadline time.Time) bool {
 					return errIngestSessionClosed
 				}
 				f.through = max(f.through, unit.DTS+unit.Duration)
+				f.offered = max(f.offered, seg.sequence)
 				f.recovered(arrival)
 			}
 			return nil
@@ -1701,8 +1875,9 @@ func (f *follower) shift(fragment *mp4.Fragment, seg pulled) error {
 // place is the offset a segment whose first fragment is at tfdt is placed by,
 // in the track's ticks of scale, decided by the segment alone (the user's
 // decision of 2026-10-23 on #1314, ADR-0015 behaviour 2): nothing carried from
-// another segment moves it, so every node computes it alike from the same
-// playlist.
+// another segment moves a video one, so every node computes it alike from the
+// same playlist. An audio one is moved by its session's latest video move
+// (#2354), below.
 //
 //   - The PDT must be a whole number of the track's ticks within R, the PDT
 //     text's printed resolution (#1244's tolerance; the user's (b) on #1249),
@@ -1710,29 +1885,43 @@ func (f *follower) shift(fragment *mp4.Fragment, seg pulled) error {
 //   - A video segment's position is PDT / d. Within R plus one tick of a whole
 //     d, its first unit is placed on that d; otherwise it is refused
 //     pdt-off-grid, a gap the channel fills.
-//   - An audio segment is placed at its own offset, PDT − tfdt, and judged
-//     against no d.
+//   - An audio segment is placed at its own offset, PDT − tfdt, moved by
+//     what the session's latest placed video was moved (#2354, the one thing
+//     carried, so the channel keeps the source's own A/V relation), and
+//     judged against no d.
 func (f *follower) place(tfdt, scale int64, video bool, seg pulled) (int64, error) {
 	b := f.s.branch
 	// The PDT's fraction of a second in ticks, in units of 10⁻⁹ of a tick,
 	// and the text's resolution in the same units, as the bridge judges it
-	// (hack/cmafposter/bridge.go, shiftToPDT).
+	// (hack/cmafposter/bridge.go, shiftToPDT), plus a derived PDT's slack
+	// (derivePDTs), which every use of R below takes.
 	const nano = int64(time.Second)
 	product := int64(seg.pdt.Nanosecond()) * scale
 	whole, residue := product/nano, product%nano
 	if 2*residue >= nano {
 		whole++
 	}
-	resolution := scale * int64(math.Pow10(9-seg.pdtDigits)) // in 10⁻⁹ of a tick
+	resolution := scale * (int64(math.Pow10(9-seg.pdtDigits)) + int64(seg.pdtSlack)) // in 10⁻⁹ of a tick
+	tolerance := "the PDT text's printed resolution"
+	if seg.pdtSlack > 0 {
+		tolerance += " plus the slack of the EXTINFs it was derived across"
+	}
 	if distance := min(residue, nano-residue); distance > resolution {
 		return 0, refusePull(RefusedPDTOffGrid,
-			"media sequence %d's PDT is %.3g of a tick from a whole one of the track's 1/%d s, beyond the "+
-				"PDT text's printed resolution", seg.sequence, float64(distance)/float64(nano), scale)
+			"media sequence %d's PDT is %.3g of a tick from a whole one of the track's 1/%d s, beyond %s",
+			seg.sequence, float64(distance)/float64(nano), scale, tolerance)
 	}
 	// R in whole ticks: the printed resolution plus the tick the PDT was
 	// rounded to. A whole number of ticks is within it when no more than this.
 	r := (resolution + nano) / nano
+	if half := int64(b.options.SegmentDuration) * scale / 2 / nano; seg.pdtSlack > 0 && half > 0 {
+		// A derived R is capped at d/2, half the channel's grid segment
+		// (options.SegmentDuration, the user's decision on #2360): past it a
+		// forward step of one d, on whole-second EXTINFs, would not be told.
+		r = min(r, half)
+	}
 	at := seg.pdt.Unix()*scale + whole
+	onPDT := at
 	d, err := b.options.gridTicks(scale)
 	if video {
 		switch {
@@ -1744,30 +1933,197 @@ func (f *follower) place(tfdt, scale int64, video bool, seg pulled) (int64, erro
 			n := nearest(at, d)
 			if gap := at - n*d; max(gap, -gap) > r {
 				return 0, refusePull(RefusedPDTOffGrid,
-					"media sequence %d's PDT is %s from the channel's %s grid, beyond the PDT text's printed "+
-						"resolution", seg.sequence, ticksDuration(gap, scale), b.options.SegmentDuration)
+					"media sequence %d's PDT is %s from the channel's %s grid, beyond %s", seg.sequence,
+					ticksDuration(gap, scale), b.options.SegmentDuration, tolerance)
 			}
 			at = n * d
+			if err := f.placedVideo(videoMove{track: f.track, position: n, ticks: at - onPDT, scale: scale}, seg.sequence); err != nil {
+				return 0, err
+			}
 		}
+	} else if moved := f.s.moved; moved != nil {
+		at += moved.in(scale)
 	}
 	offset := at - tfdt
 	f.tell(offset, at, scale, r, seg.sequence)
+	f.s.movedOffPDT(f.track, ticksDuration(at-onPDT, scale))
 	return offset, nil
 }
 
-// tell names a step: a segment whose offset differs by more than r ticks from
-// the one placed before it in media-sequence order (ADR-0015 behaviour 1, the
-// user's (c) on #1249). It tells only and moves nothing. A step within r of a
-// whole number of d is told as that many d, so audio's text rounding does not
-// make the forward step the channel fills look fractional. A segment fetched
-// after a later one (#1286) judges nothing, so the order a load was fetched in
-// tells no step.
+// videoMove is a video segment's move off its PDT onto the grid: the track
+// that placed it, its grid position, and the move in ticks of scale.
+type videoMove struct {
+	track                  api.TrackID
+	position, ticks, scale int64
+}
+
+// in is the move in ticks of another scale, to the nearest.
+func (m videoMove) in(scale int64) int64 {
+	return int64(math.Round(float64(m.ticks) * float64(scale) / float64(m.scale)))
+}
+
+// placedVideo holds a video segment's move as the session's when its position
+// is the latest placed (#2354). A rendition moved otherwise than the one that
+// first placed the same position is refused, whichever of them is ahead: the
+// audio follows one move. A position is held while it is within the input's
+// PlaylistEntries (the channel's window over d, plus three) of the newest
+// placed, at most that many plus one: a rendition behind places what its
+// playlist lists, and one further behind is past what the channel can still
+// publish. Called under writing.
+func (f *follower) placedVideo(m videoMove, sequence uint64) error {
+	s := f.s
+	if other, ok := s.videoAt[m.position]; ok && other.track != f.track && other.ticks*m.scale != m.ticks*other.scale {
+		return refusePull(RefusedPDTOffGrid,
+			"media sequence %d's PDT moves the video %s onto the grid, and the rendition %s's at the same "+
+				"position moved %s; renditions must agree, since the audio follows one move", sequence,
+			ticksDuration(m.ticks, m.scale), other.track, ticksDuration(other.ticks, other.scale))
+	} else if !ok {
+		if s.videoAt == nil {
+			s.videoAt = map[int64]videoMove{}
+		}
+		s.videoAt[m.position] = m
+	}
+	if s.moved == nil {
+		s.first = m.position
+	}
+	if s.moved == nil || m.position >= s.moved.position {
+		s.moved = &m
+	}
+	for position := range s.videoAt {
+		if position < s.moved.position-int64(s.branch.input.PlaylistEntries) {
+			delete(s.videoAt, position)
+		}
+	}
+	return nil
+}
+
+// waits is whether an audio track on the inherited anchor holds off joining
+// its playlist until the session's first video placement, so the audio is
+// moved by it from its first segment (#2354). A session with no video track,
+// or a playlist that lists no PDT, has nothing to wait for.
+func (f *follower) waits(segments []*m3u8.MediaSegment) bool {
+	if !f.followsVideo(segments) {
+		return false
+	}
+	f.s.writing.Lock()
+	defer f.s.writing.Unlock()
+	return f.s.moved == nil
+}
+
+// followsVideo is an audio track on the inherited anchor, whose playlist lists
+// a PDT, in a session that declares a video track.
+func (f *follower) followsVideo(segments []*m3u8.MediaSegment) bool {
+	s := f.s
+	if s.grid == 0 || len(segments) == 0 || segments[len(segments)-1].ProgramDateTime.IsZero() {
+		return false
+	}
+	audio, video := false, false
+	for _, track := range s.branch.input.Tracks {
+		audio = audio || (track.ID == f.track && track.Kind == demux.KindAudio)
+		video = video || track.Kind == demux.KindVideo
+	}
+	return audio && video
+}
+
+// withVideo is the media sequence an audio track joins its playlist at on its
+// first join in a session, its video placed: the earliest listed segment that,
+// moved as its video was, ends after the start of the session's first placed
+// position and whose deadline has not passed, so audio and video start at the
+// same position on every start, restart and redial (the user's option 2 on
+// #2428, 2026-11-25), and nothing is fetched only to be dropped (review r4's
+// B4). Not ok for a later join, after idle, or when no listed segment is both:
+// the track joins at its newest as before.
+func (f *follower) withVideo(seqNo uint64, segments []*m3u8.MediaSegment, texts map[string]listed,
+	began time.Time) (uint64, bool) {
+	s := f.s
+	if f.rejoin || !f.followsVideo(segments) {
+		return 0, false
+	}
+	s.writing.Lock()
+	moved, first := s.moved, s.first
+	s.writing.Unlock()
+	if moved == nil {
+		return 0, false
+	}
+	start := time.Unix(0, 0).Add(time.Duration(first) * s.branch.options.SegmentDuration)
+	move := ticksDuration(moved.ticks, moved.scale)
+	now := s.branch.options.Clock.Now()
+	for i, segment := range segments {
+		extinf := extinfOf(segment, texts[segment.URI])
+		if !segment.ProgramDateTime.IsZero() && segment.ProgramDateTime.Add(move+extinf).After(start) &&
+			now.Before(f.deadline(segment.ProgramDateTime, extinf, began)) {
+			return seqNo + uint64(i), true
+		}
+	}
+	return 0, false
+}
+
+// trackMoves is each track's latest move off its own PDT on one channel, beside
+// the session that placed it (#2356). Every branch of one Composite start shares
+// it, so a track reads against the reference whichever input carries each.
+// Lock order: mu, then the arbiter's (carries), then the reporter's (Health.mu).
+type trackMoves struct {
+	mu    sync.Mutex
+	moves map[api.TrackID]trackMove
+}
+
+type trackMove struct {
+	move time.Duration
+	by   *hlsSession
+}
+
+// movedOffPDT records how far place moved a track off its own PDT, a video onto
+// a whole d and an audio by its session's video (#2354), and reports it less the timing reference
+// track's latest move as the track's offset (#2356): 0 on any source whose
+// tracks place on their PDTs. A move of the reference reports every track again.
+// A standby's moves, for media the channel never carried, report nothing, and
+// an input that stops carrying the channel drops the moves it recorded.
+func (s *hlsSession) movedOffPDT(track api.TrackID, move time.Duration) {
+	b := s.branch
+	channel, reference := b.options.moves, b.options.ReferenceVideo
+	if channel == nil || reference == "" {
+		return
+	}
+	channel.mu.Lock()
+	defer channel.mu.Unlock()
+	if !b.options.PDT.carries() {
+		for id, moved := range channel.moves {
+			if moved.by == s {
+				delete(channel.moves, id)
+			}
+		}
+		return
+	}
+	if channel.moves == nil {
+		channel.moves = map[api.TrackID]trackMove{}
+	}
+	channel.moves[track] = trackMove{move: move, by: s}
+	ref, placed := channel.moves[reference]
+	switch {
+	case !placed:
+	case track == reference:
+		for id, moved := range channel.moves {
+			b.report.TrackOffset(id, moved.move-ref.move)
+		}
+	default:
+		b.report.TrackOffset(track, move-ref.move)
+	}
+}
+
+// tell names a step: a segment whose offset differs by more than r ticks, the
+// larger R of the two (#2360), from the one placed before it in media-sequence
+// order (ADR-0015 behaviour 1, the user's (c) on #1249). It tells only and
+// moves nothing. A step within r of a whole number of d is told as that many
+// d, so audio's text rounding does not make the forward step the channel
+// fills look fractional. A segment fetched after a later one (#1286) judges
+// nothing, so the order a load was fetched in tells no step.
 func (f *follower) tell(offset, at, scale, r int64, sequence uint64) {
 	b := f.s.branch
 	if f.told && sequence < f.judged {
 		return
 	}
 	previous, first := f.last, !f.told
+	r, f.lastR = max(r, f.lastR), r
 	f.last, f.judged, f.told = offset, sequence, true
 	if first {
 		b.log.Info("an hls-pull track is placed on its playlist's PDT", "track", string(f.track),

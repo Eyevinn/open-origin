@@ -36,7 +36,7 @@ import (
 // visual spec §8.
 const everySeries = "name=freshness&name=produced&name=missed&name=filled&name=refused&name=missing" +
 	"&name=bitrate&name=datagrams&name=jitter&name=muxdelayp95&name=reordered&name=srtlatency&name=srtrtt&name=oneway&name=pullfailures&name=pullhedges&name=active" +
-	"&name=reanchors&name=avdrift&name=unanchorable&name=implausible&name=clockskew" +
+	"&name=reanchors&name=avdrift&name=trackoffset&name=unanchorable&name=implausible&name=clockskew" +
 	"&name=dropped&name=queue" +
 	"&name=resident&name=evictions&name=spillpacks&name=spillrefused&name=spillreadfailures&name=spillbytes&name=timeshift"
 
@@ -244,6 +244,7 @@ func TestTheSeriesRouteSendsEachNameItsTemplate(t *testing.T) {
 
 		`60 * max by (cause) (rate(open_origin_reanchors_total{channel="ch-a"}[60s]))`,
 		`max(open_origin_av_drift_seconds{channel="ch-a"})`,
+		`max by (track) (open_origin_track_offset_seconds{channel="ch-a"})`,
 		`max by (track) (sum without (reason) (rate(open_origin_units_unanchorable_total{channel="ch-a"}[60s])))`,
 		`max by (track) (rate(open_origin_pts_implausible_total{channel="ch-a"}[60s]))`,
 		`max by (track) (open_origin_ingest_clock_skew_seconds{channel="ch-a"})`,

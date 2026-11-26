@@ -84,13 +84,15 @@ func TestTheSinksSilenceIsSizedByThePulledSourcesSegment(t *testing.T) {
 
 // TestTheArbitersSilenceIsSizedByThePulledSourcesSegment is the same number on
 // its second consumer, from the field the first read writes: an hls-pull
-// channel on arrival-time, d left at 2 s, whose source lists 6 s segments.
+// channel on arrival-time, d written as 2 s (unwritten it would be the
+// source's, #2362), whose source lists 6 s segments.
 func TestTheArbitersSilenceIsSizedByThePulledSourcesSegment(t *testing.T) {
 	t.Parallel()
 	cfg, err := config.Load(config.FromBytes("config.cue", []byte(`
 channels: news: {
-	anchorSource: "arrival-time"
-	frameRate:    "25"
+	anchorSource:    "arrival-time"
+	frameRate:       "25"
+	segmentDuration: "2s"
 	inputs: contribution: {
 		address: {transport: "hls-pull", url: "https://origin.example/master.m3u8"}
 		tracks: [{name: "v720", kind: "video", bandwidth: 3_000_000, resolution: "1280x720", rendition: "720"}]
@@ -102,7 +104,7 @@ channels: news: {
 	}
 	ch := cfg.Channels["news"]
 	if ch.SegmentDuration.Duration() != 2*time.Second {
-		t.Fatalf("the channel's d is %s, want arrival-time's 2s: the case under test is not the one declared",
+		t.Fatalf("the channel's d is %s, want the written 2s: the case under test is not the one declared",
 			ch.SegmentDuration)
 	}
 	ch.SourceSegmentDuration = config.Duration(6 * time.Second)
@@ -114,14 +116,15 @@ channels: news: {
 // TestAStagedPulledChannelIsSizedByItsSourcesSegment is the same run through
 // the Stages a node builds, so the value the composition root hands the sink
 // is what is asserted, not only that it hands one: an hls-pull channel on
-// arrival-time, d left at 2 s, whose first read found 6 s segments (k = 3).
+// arrival-time, d written as 2 s, whose first read found 6 s segments (k = 3).
 // Only the sink runs; no source is started, so no origin is needed.
 func TestAStagedPulledChannelIsSizedByItsSourcesSegment(t *testing.T) {
 	t.Parallel()
 	cfg, err := config.Load(config.FromBytes("config.cue", []byte(`
 channels: news: {
-	anchorSource: "arrival-time"
-	frameRate:    "25"
+	anchorSource:    "arrival-time"
+	frameRate:       "25"
+	segmentDuration: "2s"
 	// Past the reshaped fixture's first delivery, which lands a whole source
 	// segment (6 s) after the run starts: a real pulled channel's first unit
 	// comes with its first read. At 4 s the cold start slates the channel first.

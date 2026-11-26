@@ -71,6 +71,7 @@ var seriesTemplates = map[string]seriesTemplate{
 
 	"reanchors":    {"open_origin_reanchors_total", false, `60 * max by (cause) (%s)`},
 	"avdrift":      {"open_origin_av_drift_seconds", true, `max(%s)`},
+	"trackoffset":  {"open_origin_track_offset_seconds", true, `max by (track) (%s)`},
 	"unanchorable": {"open_origin_units_unanchorable_total", false, `max by (track) (sum without (reason) (%s))`},
 	"implausible":  {"open_origin_pts_implausible_total", false, `max by (track) (%s)`},
 	"clockskew":    {"open_origin_ingest_clock_skew_seconds", true, `max by (track) (%s)`},

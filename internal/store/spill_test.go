@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -784,5 +785,218 @@ func TestCancelledSealNeverAnswersNil(t *testing.T) {
 	sealed, err := spill.CommitOpenPacks(deadContext{t.Context()})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("CommitOpenPacks stopped by the deadline sealed %d, err=%v; want DeadlineExceeded", sealed, err)
+	}
+}
+
+// trialShape opens one pack on each track of the #2359 trial's node, five
+// channels of three tracks, each partway into its first partition, and answers
+// the fifteen tracks.
+func trialShape(t *testing.T, spill *Spill) []api.TrackRef {
+	t.Helper()
+	var refs []api.TrackRef
+	for c := range 5 {
+		for _, track := range []api.TrackID{"v720", "v360", "a"} {
+			refs = append(refs, api.TrackRef{Channel: api.ChannelID("ch" + strconv.Itoa(c)), ConfigID: 1, Track: track})
+		}
+	}
+	for _, ref := range refs {
+		for seg := range int64(3) {
+			if err := spill.Put(ref, seg, bytesFor(seg)); err != nil {
+				t.Fatalf("Put(%v, %d): %v", ref, seg, err)
+			}
+		}
+	}
+	return refs
+}
+
+// seq answers the positions from to to, to excluded.
+func seq(from, to int64) []int64 {
+	var out []int64
+	for seg := from; seg < to; seg++ {
+		out = append(out, seg)
+	}
+	return out
+}
+
+// rollTrialShape rolls each of trialShape's tracks once, so the run has timed
+// fifteen pack commits, and leaves the next partition's pack open on each
+// track holding segment testPartition.
+func rollTrialShape(t *testing.T, spill *Spill, refs []api.TrackRef) {
+	t.Helper()
+	for _, ref := range refs {
+		for seg := int64(3); seg <= testPartition; seg++ {
+			if err := spill.Put(ref, seg, bytesFor(seg)); err != nil {
+				t.Fatalf("Put(%v, %d): %v", ref, seg, err)
+			}
+		}
+	}
+	spill.Settle()
+}
+
+// TestSealBoundIsTheSlowestCommitTimesThePacksNeverBelowTheFloor is the user's
+// decision of 2026-11-25 (#2359): the seal's bound is the cost per pack this
+// run measured times the packs a seal waits for, never below drainTimeout.
+func TestSealBoundIsTheSlowestCommitTimesThePacksNeverBelowTheFloor(t *testing.T) {
+	spill := newSpillIn(t, t.TempDir())
+	refs := trialShape(t, spill)
+	const floor = 30 * time.Second // the schema's drainTimeout
+
+	bound, perPack, packs := spill.SealBound(floor)
+	if bound != floor || perPack != 0 || packs != len(refs) {
+		t.Fatalf("before any commit SealBound = %v, %v, %d; want the floor %v, no cost and %d packs",
+			bound, perPack, packs, floor, len(refs))
+	}
+
+	rollTrialShape(t, spill, refs)
+	bound, perPack, packs = spill.SealBound(0)
+	if perPack <= 0 || packs != len(refs) || bound != perPack*time.Duration(packs) {
+		t.Fatalf("after %d commits SealBound(0) = %v, %v, %d; want the slowest commit timed, %d packs, "+
+			"and their product", len(refs), bound, perPack, packs, len(refs))
+	}
+	if bound, _, _ = spill.SealBound(floor); bound != max(floor, perPack*time.Duration(packs)) {
+		t.Fatalf("SealBound(%v) = %v; never below the floor", floor, bound)
+	}
+}
+
+// TestTheSealBoundForgetsAStallAtTheTracksNextCommit is the user's decision of
+// 2026-11-25 (#2409): each track remembers only its latest commit's cost, so a
+// stall is gone once that track rolls again; a commit the fence refused writes
+// nothing and leaves the cost alone; a released track takes its cost with it.
+func TestTheSealBoundForgetsAStallAtTheTracksNextCommit(t *testing.T) {
+	const stall = 300 * time.Millisecond // per sync; a commit is two
+	terms := newSharedTerms()
+	spill := newSpillWith(t, t.TempDir(), 40*time.Second, 0, nil)
+	spill.FenceWith(terms)
+	var slow atomic.Bool
+	spill.syncPack = func(file *os.File, data []byte) error {
+		if slow.Load() {
+			time.Sleep(stall)
+		}
+		return writeAndSync(file, data)
+	}
+	var next int64
+	rollTo := func(to int64) time.Duration {
+		t.Helper()
+		put(t, spill, next, to)
+		next = to
+		spill.Settle()
+		_, perPack, _ := spill.SealBound(0)
+		return perPack
+	}
+
+	slow.Store(true)
+	if cost := rollTo(testPartition + 1); cost < 2*stall {
+		t.Fatalf("a stalled commit cost %v; want at least %v", cost, 2*stall)
+	}
+	slow.Store(false)
+	if cost := rollTo(2*testPartition + 1); cost >= stall {
+		t.Fatalf("after the track's next, quick commit the cost is %v; want the stall (%v) forgotten", cost, 2*stall)
+	}
+
+	slow.Store(true)
+	stalled := rollTo(3*testPartition + 1)
+	taker := newSpillWith(t, t.TempDir(), 40*time.Second, 0, nil)
+	taker.FenceWith(terms)
+	if err := taker.TakeTerm(channelA); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := spill.CommitOpenPacks(t.Context()); n != 0 {
+		t.Fatalf("CommitOpenPacks committed %d packs under a stale term", n)
+	}
+	if _, cost, _ := spill.SealBound(0); cost != stalled {
+		t.Fatalf("a fenced-off commit moved the cost from %v to %v; it writes nothing", stalled, cost)
+	}
+
+	spill.release(refA)
+	if bound, cost, _ := spill.SealBound(time.Second); cost != 0 || bound != time.Second {
+		t.Fatalf("after release SealBound = %v, %v; want the floor and no cost", bound, cost)
+	}
+
+	// A commit still in flight when its track is released lands after the
+	// release, and must not put the entry back: the track never commits again,
+	// so its cost would stay in every later bound.
+	inFlight := newSpillWith(t, t.TempDir(), 40*time.Second, 0, nil)
+	letGo := rollHeld(t, inFlight, refA)
+	inFlight.release(refA)
+	letGo()
+	inFlight.Settle()
+	if _, cost, _ := inFlight.SealBound(0); cost != 0 {
+		t.Fatalf("a commit that landed after its track's release left a cost of %v; want none", cost)
+	}
+}
+
+// TestTheSealBoundTakesTheSlowestTrackAndCountsARollStillCommitting pins the
+// two halves of #2359's bound that a self-consistent product cannot see: the
+// cost is the slowest track's commit, not whichever the map yields last, and a
+// roll still committing is a pack the seal waits for (#2442).
+func TestTheSealBoundTakesTheSlowestTrackAndCountsARollStillCommitting(t *testing.T) {
+	const stall = 300 * time.Millisecond // per sync; a commit is two
+	spill := newSpillIn(t, t.TempDir())
+	refB := api.TrackRef{Channel: "ch-b", ConfigID: 1, Track: trackV0}
+	putTo := func(ref api.TrackRef, from, to int64) {
+		t.Helper()
+		for seg := from; seg < to; seg++ {
+			if err := spill.Put(ref, seg, bytesFor(seg)); err != nil {
+				t.Fatalf("Put(%v, %d): %v", ref, seg, err)
+			}
+		}
+	}
+
+	putTo(refB, 0, testPartition+1)
+	spill.Settle()
+	if _, quick, _ := spill.SealBound(0); quick <= 0 || quick >= 2*stall {
+		t.Fatalf("track b's quick commit cost %v; the test needs one under %v", quick, 2*stall)
+	}
+	spill.syncPack = func(file *os.File, data []byte) error {
+		time.Sleep(stall)
+		return writeAndSync(file, data)
+	}
+	putTo(refA, 0, testPartition+1)
+	spill.Settle()
+
+	// b's second roll is held in its sync: b's cost stays the quick one, and
+	// the seal waits for that roll beside a's and b's open packs.
+	entered, release := holdSync(t, spill, spill.packPath(refB, 1))
+	t.Cleanup(spill.Settle)
+	putTo(refB, testPartition+1, 2*testPartition+1)
+	<-entered
+	defer release()
+
+	bound, perPack, packs := spill.SealBound(0)
+	if packs != 3 {
+		t.Errorf("SealBound counts %d packs; want 3: a's and b's open packs and b's roll still committing", packs)
+	}
+	if bound != perPack*time.Duration(packs) {
+		t.Errorf("SealBound(0) = %v; want %v × %d", bound, perPack, packs)
+	}
+	// Map order is random, so the slowest-of is asked many times over.
+	for range 64 {
+		if _, perPack, _ := spill.SealBound(0); perPack < 2*stall {
+			t.Fatalf("SealBound's cost is %v with track a's commit stalled %v: not the slowest track's", perPack, 2*stall)
+		}
+	}
+}
+
+// TestADrainSealsEveryOpenPackOfAFiveChannelNodeWithinItsBound is #2359's
+// shape: fifteen open packs, sealed on the bound derived from the commits the
+// run timed alone (no floor), all commit and read back through the next process.
+func TestADrainSealsEveryOpenPackOfAFiveChannelNodeWithinItsBound(t *testing.T) {
+	dir := t.TempDir()
+	spill := newSpillIn(t, dir)
+	refs := trialShape(t, spill)
+	rollTrialShape(t, spill, refs)
+
+	bound, _, _ := spill.SealBound(0)
+	ctx, cancel := context.WithTimeout(t.Context(), bound)
+	defer cancel()
+	sealed, err := spill.CommitOpenPacks(ctx)
+	if err != nil || sealed != len(refs) {
+		t.Fatalf("CommitOpenPacks within %v sealed %d of %d, err=%v", bound, sealed, len(refs), err)
+	}
+	next := newSpillIn(t, dir)
+	for _, ref := range refs {
+		if got, err := next.CommittedPositions(ref); err != nil || !slices.Equal(got, seq(0, testPartition+1)) {
+			t.Errorf("the next process reads %v of %v, err=%v; want 0..%d committed", got, ref, err, testPartition)
+		}
 	}
 }

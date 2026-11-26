@@ -3,6 +3,7 @@
 package store
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -19,14 +20,6 @@ func committed(t *testing.T, spill *Spill) []int64 {
 		t.Fatalf("CommittedPositions: %v", err)
 	}
 	return positions
-}
-
-func seq(from, to int64) []int64 {
-	var out []int64
-	for seg := from; seg < to; seg++ {
-		out = append(out, seg)
-	}
-	return out
 }
 
 // TestATakersHeldPacksAreWrittenPastWhatTheSealCommitted is the hold end to
@@ -107,5 +100,26 @@ func TestADroppedTierWritesNothingAndReleasesNothing(t *testing.T) {
 	}
 	if got := committed(t, spill); len(got) != 0 {
 		t.Fatalf("a dropped tier wrote %v", got)
+	}
+}
+
+// TestATakeoverSealCommitsEveryOpenPackOfAFiveChannelNode is #2359's shape on
+// the takeover's seal: the same loop on the bound derived from the commits the
+// run timed alone (no floor) commits all fifteen packs, so a taker is told 'S'.
+func TestATakeoverSealCommitsEveryOpenPackOfAFiveChannelNode(t *testing.T) {
+	spill := newSpillIn(t, t.TempDir())
+	refs := trialShape(t, spill)
+	rollTrialShape(t, spill, refs)
+
+	bound, _, _ := spill.SealBound(0)
+	ctx, cancel := context.WithTimeout(t.Context(), bound)
+	defer cancel()
+	if err := spill.Seal(ctx); err != nil {
+		t.Fatalf("Seal within %v: %v", bound, err)
+	}
+	for _, ref := range refs {
+		if got, err := spill.CommittedPositions(ref); err != nil || !slices.Equal(got, seq(0, testPartition+1)) {
+			t.Errorf("after the seal %v holds %v, err=%v; want 0..%d committed", ref, got, err, testPartition)
+		}
 	}
 }

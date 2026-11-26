@@ -579,16 +579,30 @@ const CarriageInband = "inband"
 var SupportedAnchorSources = []string{AnchorArrivalTime, AnchorCMAFIngestTfdt, AnchorHLSProgramDateTime}
 
 // SegmentDurationUnresolved reports whether this channel's d is still the
-// source's to state: the hls-program-date-time anchor with no segmentDuration
-// written, before the first playlist read (ADR-0015). The schema gives d no
-// default there, so it decodes as zero; a written zero is refused at load.
+// source's to state: the hls-program-date-time anchor, or arrival-time with an
+// hls-pull input (#2362), with no segmentDuration written, before the first
+// playlist read (ADR-0015). The schema gives d no default there, so it decodes
+// as zero; a written zero is refused at load.
 //
 // The first read resolves it by loading the document again with one more layer,
 // channels.<id>.segmentDuration, which every load-time check reading d then runs
 // on. Until then those checks are skipped and Hash refuses the channel: its
 // digest would change at the read.
 func (c ChannelConfig) SegmentDurationUnresolved() bool {
-	return c.AnchorSource == AnchorHLSProgramDateTime && c.SegmentDuration == 0
+	if c.SegmentDuration != 0 {
+		return false
+	}
+	return c.AnchorSource == AnchorHLSProgramDateTime || c.AnchorSource == AnchorArrivalTime && c.pulled()
+}
+
+// pulled reports whether the channel has an hls-pull input.
+func (c ChannelConfig) pulled() bool {
+	for _, input := range c.Inputs {
+		if input.Address.Transport == ingest.TransportHLSPull {
+			return true
+		}
+	}
+	return false
 }
 
 // AwaitingFirstRead reports whether this channel has an hls-pull input whose
@@ -597,15 +611,7 @@ func (c ChannelConfig) SegmentDurationUnresolved() bool {
 // admission holds it out before taking its digest (#1248, decision 1 and 2 of
 // the lead on that issue).
 func (c ChannelConfig) AwaitingFirstRead() bool {
-	if c.FirstRead {
-		return false
-	}
-	for _, input := range c.Inputs {
-		if input.Address.Transport == ingest.TransportHLSPull {
-			return true
-		}
-	}
-	return false
+	return !c.FirstRead && c.pulled()
 }
 
 // CheckSelection is the loader's track-name rule run on a channel whose first
@@ -752,8 +758,8 @@ func (c ChannelConfig) hash(includeLive bool) string {
 		// ADR-0015: the source's d is written into the resolved configuration
 		// before the digest is taken. A digest of the unresolved channel would
 		// change at the first read, so taking one is a caller's defect.
-		panic("config: the digest of an hls-program-date-time channel was taken before its first " +
-			"playlist read resolved segmentDuration")
+		panic("config: the digest of a channel whose segmentDuration is its source's was taken before " +
+			"its first playlist read resolved it")
 	}
 	digest := sha256.New()
 	// A hash.Hash never fails a write; the results are discarded explicitly

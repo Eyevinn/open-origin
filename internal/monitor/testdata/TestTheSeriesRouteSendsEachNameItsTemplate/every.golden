@@ -139,6 +139,11 @@
       "lines": []
     },
     {
+      "name": "trackoffset",
+      "query": "max by (track) (open_origin_track_offset_seconds{channel=\"ch-a\"})",
+      "lines": []
+    },
+    {
       "name": "unanchorable",
       "query": "max by (track) (sum without (reason) (rate(open_origin_units_unanchorable_total{channel=\"ch-a\"}[60s])))",
       "lines": []

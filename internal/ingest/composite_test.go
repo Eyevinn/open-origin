@@ -518,6 +518,9 @@ type recordingReporter struct {
 
 	// fetchFailures is FetchFailed per "input object reason" (#1248).
 	fetchFailures map[string]int
+
+	// offsets is the last TrackOffset per track (#2356).
+	offsets map[api.TrackID]time.Duration
 	// hedges is Hedged per "input object outcome".
 	hedges map[string]int
 
@@ -711,6 +714,15 @@ func (r *recordingReporter) UDPReceiveBuffer(input string, granted int) {
 		r.receiveBuffer = map[string]int{}
 	}
 	r.receiveBuffer[input] = granted
+}
+
+func (r *recordingReporter) TrackOffset(track api.TrackID, offset time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.offsets == nil {
+		r.offsets = map[api.TrackID]time.Duration{}
+	}
+	r.offsets[track] = offset
 }
 
 func (r *recordingReporter) FormatChanged(track api.TrackID, n int) {

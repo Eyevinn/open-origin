@@ -2615,9 +2615,11 @@ func acceleratingUnits() []timing.GridUnit {
 // What is wrong with it is only visible against what this fragmenter has already
 // done, which is what push now checks.
 //
-// The refusal is a log line and not a counted surface, deliberately (#121):
-// Reporter has no method for a dropped unit, and the path is unreachable except
-// through a defect upstream of here.
+// The refusal is a WARN once per position and each unit is counted on the
+// packager edge (DroppedOn, #869). It was a log line only when #121 wrote this,
+// before Reporter had a method for a dropped unit. internal/channel's
+// TestARestartedAudioReturningInsideDIsCountedAndSaidOnce holds the count and
+// the once (#2443).
 func TestAUnitForASettledPositionIsRefused(t *testing.T) {
 	units := fixtureUnits()
 	var video []timing.GridUnit

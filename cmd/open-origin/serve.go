@@ -1296,7 +1296,7 @@ func (s supervision) drain(signals <-chan os.Signal) error {
 		stop()
 	}
 	if stopped == nil {
-		s.sealOpenPacks(ctx)
+		s.sealOpenPacks(deadline)
 	}
 	// Carried as delivery's, which is where it was before the doors outlived
 	// the channel phase: it spends none of the deadline either way.
@@ -1430,6 +1430,7 @@ func (d *shutdownDeadline) bound(parent context.Context, timeout time.Duration) 
 // and needs no field of its own.
 type openPackSealer interface {
 	CommitOpenPacks(ctx context.Context) (int, error)
+	SealBound(floor time.Duration) (bound, perPack time.Duration, packs int)
 }
 
 // sealOpenPacks finishes the spill packs the channels left open, so the next
@@ -1443,7 +1444,7 @@ type openPackSealer interface {
 // overran its deadline has not established that nobody is writing. The sealed
 // pack itself is not truncated: measured for #573, a write after the seal left
 // it byte for byte as sealed. In that case the packs stay footerless
-// and the next start reclaims them, which is the behaviour this whole change is
+// and the next start recovers them, which is the behaviour this whole change is
 // narrowing — narrowing it to the case where the process really did finish
 // stopping is the point, not a gap in it.
 //
@@ -1453,26 +1454,43 @@ type openPackSealer interface {
 // and returns, and the phase and error the drain reports are the listeners' and
 // the channels' alone. A drain that exited non-zero over a pack footer would
 // make a full disk look like a crash to a supervisor.
-func (s supervision) sealOpenPacks(ctx context.Context) {
+//
+// **Its bound is its own, not what the phases before it left** (#2359). The
+// channels phase may spend up to one segment duration finishing each channel's
+// position (NFR-13), so a seal on the drain's leftover had 77 ms of a 5 s
+// deadline on a node whose d was 6 s, and sealed 5 of its 15 packs. The bound is
+// the tier's SealBound: the slowest of each track's latest commit times the
+// packs to commit, never below drainTimeout (the user, 2026-11-25, #2359,
+// #2409), and both lines say what it was derived from.
+func (s supervision) sealOpenPacks(drainTimeout time.Duration) {
 	sealer, local := s.spill.(openPackSealer)
 	if !local {
 		return
 	}
 
+	bound, perPack, packs := sealer.SealBound(drainTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), bound)
+	defer cancel()
+	derived := []any{"bound", bound.String(), "commit_cost", perPack.String(), "packs_to_seal", packs,
+		"drain_timeout", drainTimeout.String()}
 	sealed, err := sealer.CommitOpenPacks(ctx)
 	switch {
 	case err != nil:
-		s.logger.Warn("the drain could not finish sealing this run's open spill packs: the next start "+
-			"will read what is left unsealed as a crash and reclaim it, and that partition's depth "+
-			"goes with it",
-			"packs_sealed", sealed, "error", err)
+		// The next start's sweep recovers a footerless pack to its whole segments
+		// (store.recoverPack, #2261), and a seal runs only once the channels have
+		// stopped, so no segment was still being written: what is left unsealed
+		// costs the next start its recovery and its WARN, not media.
+		s.logger.Warn("the drain could not finish sealing this run's open spill packs within its bound: "+
+			"the next start recovers what is left unsealed, keeping every whole segment in it, and "+
+			"warns that this run did not finish draining",
+			append([]any{"packs_sealed", sealed, "error", err}, derived...)...)
 	case sealed > 0:
 		// Info and not Warn: this is the ordinary outcome of every clean stop.
 		// It is logged at all because it is the sentence that explains the *other*
 		// line an operator reads across a restart — the next start's kept-packs
 		// count is this number higher than a reader of the old behaviour expects.
 		s.logger.Info("sealed this run's open spill packs, so the next start keeps their media "+
-			"instead of reclaiming it", "packs", sealed)
+			"instead of reclaiming it", append([]any{"packs", sealed}, derived...)...)
 	}
 }
 
@@ -3544,6 +3562,7 @@ type takeoverTier interface {
 	Hold()
 	Observe(fn func(track api.TrackRef, seg int64, data []byte))
 	Seal(ctx context.Context) error
+	SealBound(floor time.Duration) (bound, perPack time.Duration, packs int)
 	Release() error
 	Drop()
 	TakeTerm(channel api.ChannelID) error
@@ -3806,19 +3825,26 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 		}
 
 		events.Hold()
-		ctx, cancel := context.WithTimeout(context.Background(), current.Listeners.DrainTimeout.Duration())
+		// The drain's seal bound (sealOpenPacks, #2359): derived from each
+		// track's latest commit (#2409), never below the drain timeout.
+		drainTimeout := current.Listeners.DrainTimeout.Duration()
+		bound, perPack, packs := tier.SealBound(drainTimeout)
+		derived := []any{"bound", bound.String(), "commit_cost", perPack.String(), "packs_to_seal", packs,
+			"drain_timeout", drainTimeout.String()}
+		ctx, cancel := context.WithTimeout(context.Background(), bound)
 		err := tier.Seal(ctx)
 		cancel()
 		if err != nil {
 			logger.Error("the takeover is refused: this node could not commit every pack it had open, so it "+
 				"runs on and writes again; a pack it was committing may not be recovered, the next "+
-				"start's reclaim sweeps it", "error", errors.Join(err, tier.Release(), events.Release()))
+				"start's reclaim sweeps it",
+				append([]any{"error", errors.Join(err, tier.Release(), events.Release())}, derived...)...)
 			h.Refuse(err)
 			return
 		}
 		// Logged before 'S' is sent, so the line is on the log before the taker
 		// can act on the seal.
-		logger.Info("sealed for the process taking this node over; running on until it answers")
+		logger.Info("sealed for the process taking this node over; running on until it answers", derived...)
 		// A taker that cannot be told is gone, which Answered says; one that
 		// stopped reading was never told, so this node takes the takeover back
 		// and writes what it held (#2314).

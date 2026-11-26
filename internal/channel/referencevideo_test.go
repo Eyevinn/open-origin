@@ -181,3 +181,26 @@ func runSinkOn(t *testing.T, sink *Sink, base time.Time) trunkRun {
 	}
 	return trunkRun{sink: sink}
 }
+
+// TestTheHLSPullReferenceIsTheTrackTheStageIsHanded is #2356's reference on the
+// PDT anchor: the hls-pull door measures each track's move against the track
+// the sink hands the timing stage, the declared reference, else the first video
+// declared, not the first by name.
+func TestTheHLSPullReferenceIsTheTrackTheStageIsHanded(t *testing.T) {
+	t.Parallel()
+	for name, cfg := range map[string]config.ChannelConfig{
+		"one input, v720 then v1080": {Inputs: map[string]config.Input{
+			"a": {Tracks: []config.Track{{Name: "v720", Kind: "video"}, {Name: "v1080", Kind: "video"}, {Name: "aud", Kind: "audio"}}},
+		}},
+		"two inputs, a: video_b, b: video_a": {Inputs: map[string]config.Input{
+			"a": {Tracks: []config.Track{{Name: "video_b", Kind: "video"}}},
+			"b": {Tracks: []config.Track{{Name: "video_a", Kind: "video"}}},
+		}},
+	} {
+		sink := NewSink(SinkOptions{Channel: "ch-a", Tracks: declaredTracks(cfg),
+			ReferenceVideo: api.TrackID(cfg.ReferenceVideo())})
+		if want, _ := sink.referenceTracks(); timingReference(cfg) != want {
+			t.Errorf("%s: the hls-pull reference is %q, the stage's %q", name, timingReference(cfg), want)
+		}
+	}
+}

@@ -126,10 +126,12 @@ amendment below). A refusal is never a quiet fallback to arrival time.
 - **Where a segment is placed.** A video segment's position is PDT / d. Within R of a whole d, its
   first unit is placed on that d, so text rounding never takes video off the grid the door judges.
   The units after it in the segment keep their `tfdt` spacing. An audio segment is placed at its
-  own offset, PDT − `tfdt`, and is judged against no d. A video track whose d is not a whole number
+  own offset, PDT − `tfdt`, moved by what its session's video was moved (the 2026-11-25 amendment,
+  #2354), and is judged against no d. A video track whose d is not a whole number
   of its ticks can place no segment on the grid, so every one is refused.
 - **No state decides a position.** There is no track offset, no last accepted offset and no rejoin:
-  every node places every segment the same way from the same playlist, wherever it joined. A step
+  every node places every video segment the same way from the same playlist, wherever it joined.
+  Audio carries one thing, its session's latest video move (the 2026-11-25 amendment, #2354). A step
   is told when a segment's offset differs by more than R from the one placed before it in
   media-sequence order. Telling moves nothing. A step within R of a whole number of d is told as
   that many d, and a segment fetched after a later one (#1286) tells nothing.
@@ -145,13 +147,16 @@ amendment below). A refusal is never a quiet fallback to arrival time.
   (d − 1 ms) / rate if the origin truncates: about 2.8 h at d = 2 s and about 4.4 h at SVT's
   3.2 s either way. Then it plays for about 15 s while the drift is
   within R of that whole d, and goes out again for the next d / rate. Its return is told as a
-  `pdt.offset-changed` of +d. Audio is placed at its own PDT and plays throughout. Each refused
+  `pdt.offset-changed` of +d. Audio plays throughout, at its own PDT moved by the last video move
+  placed before the outage (the 2026-11-25 amendment, #2354). Each refused
   video position is the packager's gap, filled as any missing position is. The operator's signal is
   `open_origin_ingest_refusals_total{transport="hls-pull",reason="pdt-off-grid"}`, absent until the
   first refusal. Deadlines come from the drifted PDT.
 
 **Behaviour 3: a playlist without PDT is refused** (PRD F8): at config load where that can be known,
-and at runtime, with `pdt-missing` and the event `pdt.missing`, when PDT goes missing.
+and at runtime, with `pdt-missing` and the event `pdt.missing`, when PDT goes missing. A segment
+listed with no PDT after a stamped one in the same read takes that stamp plus the `EXTINF`s between
+(the 2026-11-25 amendment, #2360).
 
 ### The segment duration is the source's
 
@@ -161,14 +166,17 @@ SVT's fragments open every 3.2 s: a node at 3.2, 1.6 or 0.8 s takes every one, a
 refuse nearly all of them.
 
 - **The default is the source's** (user, 2026-10-21, on #1246). On `hls-program-date-time` the schema
-  gives `segmentDuration` no default; elsewhere it stays `"2s"` (`internal/config/schema/channel.cue`).
+  gives `segmentDuration` no default. Amended 2026-11-25 (user, on #2362): nor on `arrival-time` with
+  an `hls-pull` input, which takes the source's `EXTINF` at its first read the same way; a written
+  value wins on either. Elsewhere it stays `"2s"` (`internal/config/schema/channel.cue`).
 - **When it is read.** The channel stays unbuilt until the first playlist read. The read value is
   written into the resolved configuration **before the config digest is taken**, because
   `segmentDuration` is part of the digest (`internal/config/channel.go`). A restart that reads the same
   source gets the same digest. A source whose duration changed is a new Configuration, as an edit of
   `segmentDuration` is today (ADR-0004).
 - **Refused at the first read** (lead, auto-accepted on #1246), each a reason on the refusals series:
-  - `extinf-unequal`: the video `EXTINF`s are not all equal (PRD F6a);
+  - `extinf-unequal`: the video `EXTINF`s are not all equal (PRD F6a); on `arrival-time` only when
+    `segmentDuration` is left to the source, and the refusal asks for it (user, 2026-11-25, on #2362);
   - `segment-duration-off-grid`: a declared `segmentDuration` does not divide the source's (PRD F6a).
     One refusal at the first read replaces an `off-grid` refusal on nearly every fragment;
   - `rendition-unknown`: a declared track's `rendition:` substring matches no rendition;
@@ -354,15 +362,16 @@ whole", decided per segment).
 3. **Edge cases are documented, not solved.**
 
 **The rule** is behaviour 2's: a video segment at PDT / d within R of a whole d, else `pdt-off-grid`;
-the units inside a segment by `tfdt` from its first; audio at its own offset; nothing carried between
-segments decides a position. What does not depend on a node's history stays: both refusals and both
+the units inside a segment by `tfdt` from its first; audio at its own offset moved by its session's
+latest video move (the 2026-11-25 amendment, #2354); nothing else carried between segments decides
+a position, beyond a derived PDT's stamp in the same read (the 2026-11-25 amendment, #2360). What does not depend on a node's history stays: both refusals and both
 events (`api.PDTOffsetChanged`, `api.PDTMissing`, unchanged), a forward step filled and a backward
 step's overlap dropped (behaviour 1), per-track idle at 3·T for real silence, SourceLost and
 SourceReconnected, and the audio straddle concealed.
 
 **Edge cases, documented and not solved.**
-- **A drift** is a long video outage, with the numbers behaviour 2 gives. Audio plays at its PDT, and
-  nothing is moved.
+- **A drift** is a long video outage, with the numbers behaviour 2 gives. Audio plays at its PDT moved
+  by the last video segment placed, and nothing else is moved.
 - **An off-d fault** is refused for exactly as long as it lasts. The first corrected segment plays.
 - **A `tfdt` reset under a continuous PDT** plays at once, since the PDT still lands on the grid. Its
   offset change is told at its size, and the channel fills nothing for it, since it is not a whole
@@ -577,3 +586,109 @@ at p90 and 3.3 s at p99, with a tail of episodes up to 16.5 s.
   `@timeShiftBufferDepth` is the window cut down to whole segments and is never raised to the delay
   (#39). `api.ManifestInput.PresentationDelay` now carries it, less
   2·d, to the `$Number$` document too, so a push channel's delay is no longer 2·d unconditionally.
+
+## Amendment (2026-11-25, #2357): a redirected master is a base, and an entry may name a domain
+
+The 2026-11-24 feeds trial met a master that answers 307 to a token path on a CDN host that changes
+per request (`cdn03`, `cdn19`, `cdn30` in four tries on one domain). The node followed the hop and
+then resolved the master's relative rendition URIs against the configured URL, where they do not
+exist.
+
+- **The base is the URL the master was read from** (RFC 3986 §5.1.3). A master's rendition URIs
+  resolve against the URL its final response came from, after every redirect hop, at the first read
+  and in the session. A media playlist's segments still resolve against the URL the follower asked
+  for; a media playlist that redirects on its own is not handled yet.
+- **An `allowHosts` entry may name a domain** (the user, 2026-11-25). "A bare host name" under
+  "Its reach" above now has a second form: an entry with one leading dot, `.example.com`, admits
+  every subdomain of `example.com` and not `example.com` itself, as `NO_PROXY` reads it. It is
+  matched, like a host, on the master's scheme at any port. A wildcard, a lone `.` and a second
+  leading dot stay refused. Every request and every redirect hop is still judged by the rule.
+
+## Amendment (2026-11-25, #2360): a segment with no PDT takes the stamp before it in the same read
+
+The 2026-11-24 feeds trial met origins that print `EXT-X-PROGRAM-DATE-TIME` once per playlist, or
+once in many segments (S4C prints 120 over 1,875). RFC 8216 lets a client extrapolate the rest by
+`EXTINF`. Behaviour 3 refused every unstamped segment `pdt-missing`, so six of sixteen PDT feeds sat
+on filler.
+
+- **A derived PDT** (the user, 2026-11-25, on #2360): a segment listed with no PDT takes the PDT of
+  the nearest stamped segment before it in the same playlist read, plus the `EXTINF`s between them.
+  It is then placed by behaviour 2's rule like any other. A segment with no stamped segment before
+  it in that read is still refused `pdt-missing`, and `pdt.missing` is told as before. Extrapolating
+  backwards from a later stamp is not done.
+- **Still stateless.** Nothing is carried between reads, so every node that reads the same playlist
+  derives the same PDT. Two nodes that read at different moments agree as far as the origin's own
+  stamps and `EXTINF`s do. The 2026-10-23 amendment's "nothing carried between segments decides a
+  position" now reads: nothing outside the segment's own playlist read decides it.
+- **Its R** (the user's option (a), 2026-11-25): the stamp's R plus half the printed resolution of
+  each `EXTINF` summed into the PDT. A step is told when an offset differs by more than the larger R
+  of the two segments compared. Printed audio `EXTINF`s are rounded (1024-sample AAC is no whole
+  number of ms), so a run of derived audio PDTs drifts from the media by up to that sum, and the
+  whole of it comes back at the next stamp. With R from the stamp alone, a 48 kHz feed stamped once
+  in eight 2 s segments told a step of 1.7 ms at every stamp. Video stays exact, since its d is the
+  printed `EXTINF`. No constant is added: the slack is read from the `EXTINF` text.
+- **R is capped at d/2** (the user, 2026-11-25, on #2360): a derived segment's R is at most half the
+  channel's grid segment, d being the channel's `segmentDuration`. `EXTINF`s printed to the whole
+  second (`#EXTINF:4,`) add half a second each, so without the cap a few derived segments would hide
+  a forward step of one d, and its position would be a gap, not filler. NPO 1 prints 73 such segments
+  under one stamp; the cap binds there, and its reads agree to 0 ms, so it tells no step. Two side
+  effects follow, both accepted by the user (2026-11-25, on #2360). Where the cap binds, a step of
+  more than d/2 is told as a whole number of d, so one between d/2 and 1.5·d fills one position,
+  and a step of d/2 or less is not told. A derived segment whose `EXTINF`s are printed to the ms or
+  coarser is never refused `pdt-off-grid` for being off the track's ticks: its slack is at least
+  half a tick, which is as far as a PDT can be from them. On video, where the cap binds, it is not
+  refused off the grid either: R = d/2 places any PDT on the nearest d. A known limit, the same as
+  base (the user, 2026-11-25, on #2355): a genuine step of X whose return arrives more than X − d/2
+  late is read as loss. The limit is X − DriftTolerance (d/2 in production): below it `keptPace` in
+  `internal/timing/reanchor.go` alone holds the step as a step; above it the misplaced read in
+  `anomalous` (`internal/timing/evidence.go`) decides, with `keptPace` a second guard behind it.
+- **An `EXTINF` that does not read exactly ends the derivation** (the user, 2026-11-25, on #2360):
+  the segments after it in the read keep no PDT, and are refused `pdt-missing`, until the next
+  stamp. Its value is not taken from the parser's float.
+
+## Amendment (2026-11-25, #2354): audio is moved by what its video was moved
+
+The 2026-11-24 feeds trial met an origin (`skynewsarabia`) that prints its video PDT in whole
+seconds, one second before each 4 s grid line, and its audio PDT to the millisecond. Behaviour 2
+put the video on the grid line, R being a whole second, and the audio at its own PDT, so the
+channel played its picture 1.0000 s behind its sound for six hours.
+
+- **The audio follows the video's move** (the user's option 2, 2026-11-25, on #2354). The session
+  holds the move of the latest placed video position, how far behaviour 2 put that segment off its
+  PDT. An audio segment is placed at its own PDT − `tfdt` moved by it, so the channel keeps the
+  source's own A/V relation. A source whose video PDT sits on the grid moves nothing, as before.
+  This is the one thing carried between segments, and it is carried for audio only; video stays
+  stateless.
+- **Renditions must agree** (the user, 2026-11-25, on #2354). A video rendition moved otherwise than
+  another at the same position is refused `pdt-off-grid`, its detail naming the other rendition,
+  since the audio follows one move. The session keeps the first move placed at each position, so a
+  rendition behind is judged against the position it places, whichever is ahead (#2428's review). A
+  position is kept while it lies within the input's playlist bound (the channel's window over d,
+  plus three) of the newest placed, so a session keeps at most that many plus one, however long a
+  rendition disagrees (#2428's second review). Which of two disagreeing renditions is
+  refused still depends on order: the one that places the position second.
+- **Audio waits for the first video placement** (the user, 2026-11-25, on #2354). An audio track on
+  this anchor loads its playlist but joins it only once its session has placed a video segment, so
+  its first segment is already moved. Its first join in the session, whether it waited or its
+  first loads failed until the video placed, is at its earliest listed segment that, moved as the
+  video was, ends after the start of the session's first placed video position and whose deadline
+  has not passed, not at its newest, so audio and video start at the same position on every start,
+  restart and redial (the user, 2026-11-25, option 2 on #2428: a restart scheduled from the
+  operator page has no impact on viewers). A position whose deadline has passed cannot take audio,
+  so an audio playlist that fails past it starts at the earliest position still in time, and none
+  is fetched only to be dropped (#2428's fourth review). A later join, after idle, or a playlist
+  that lists no such segment, joins at its newest as before. A session that declares no video track
+  waits for nothing and is placed unmoved; an audio playlist
+  that lists no PDT waits for nothing either, joins, and is refused `pdt-missing` (behaviour 3). A
+  waiting audio track is served its
+  playlist, so after 3·T it goes quiet without being counted `idle` or warned of. The input is
+  still reported gone only when every track is quiet, so an origin that never serves the video
+  is reported gone as before.
+- **A change of move is told as a step** (the user, 2026-11-25, on #2354). It changes the audio's
+  offset, so behaviour 1 tells it on the audio track like any other step. An audio segment placed
+  before its position's video takes the move in force then, the latest placed.
+- **What it costs.** Two nodes that joined at different segments can place the same audio segment
+  differently while the video is refused, under a drift for instance: each holds the last video
+  move it placed. They agree again at the next video segment both place.
+- **`open_origin_track_offset_seconds`** reads the audio's move off its PDT less the reference video's,
+  so a channel whose audio follows its video reads 0 on both.

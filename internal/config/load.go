@@ -918,8 +918,9 @@ func checkDurations(cfg *Config, document cue.Value) error {
 			return document.LookupPath(cue.MakePath(selectors...)).Exists()
 		}
 		bounds = append(bounds, bound{prefix + "heartbeatInterval", channel.HeartbeatInterval})
-		// An hls-program-date-time channel may leave segmentDuration to its
-		// source (ADR-0015): absent, it is resolved at the first playlist read,
+		// An hls-program-date-time channel, or an arrival-time one with an
+		// hls-pull input, may leave segmentDuration to its source (ADR-0015,
+		// #2362): absent, it is resolved at the first playlist read,
 		// and the layer that writes it is bounded here then.
 		unresolved := channel.SegmentDurationUnresolved() && !written("segmentDuration")
 		if !unresolved {
@@ -3062,6 +3063,11 @@ func pulledInputs(channel ChannelConfig) int {
 // scheme at any port, so a scheme, a port, a path or a wildcard in it is a rule
 // the operator believes in and the puller would not apply.
 //
+// An allowHosts entry with one leading dot, ".example.com", is a domain: the
+// puller admits its subdomains and not the domain itself, as NO_PROXY reads it
+// (user, 2026-11-25, #2357). A lone "." or a second leading dot names no
+// domain and is refused; a wildcard stays refused.
+//
 // A URL carrying userinfo is refused too (#1247, lead, auto-accepted): the URL
 // is folded into the config hash and may reach a log line as written, so a
 // credential in it would leave the process. No refusal of the URL repeats one,
@@ -3110,7 +3116,9 @@ func checkPull(channel ChannelConfig, prefix string) []FieldError {
 		}
 		for i, entry := range address.AllowHosts {
 			u, err := url.Parse("//" + entry)
-			bare := err == nil && entry != "" && u.Host == entry && !strings.Contains(entry, "*")
+			domain, _ := strings.CutPrefix(entry, ".")
+			bare := err == nil && domain != "" && !strings.HasPrefix(domain, ".") && u.Host == entry &&
+				!strings.Contains(entry, "*")
 			if bare && u.Hostname() != entry {
 				// Only a bracketed IPv6 literal, with nothing after the bracket.
 				addr, parseErr := netip.ParseAddr(u.Hostname())
@@ -3119,9 +3127,9 @@ func checkPull(channel ChannelConfig, prefix string) []FieldError {
 			if !bare {
 				out = append(out, FieldError{
 					Path: fmt.Sprintf("%sallowHosts[%d]", at, i),
-					Msg: fmt.Sprintf("must be a bare host name or a bracketed IPv6 literal, got %q: an entry is "+
-						"matched on the master playlist's scheme at any port, so it carries no scheme, port, "+
-						"path or wildcard", entry),
+					Msg: fmt.Sprintf("must be a bare host name, a domain with one leading dot (\".example.com\", "+
+						"its subdomains) or a bracketed IPv6 literal, got %q: an entry is matched on the master "+
+						"playlist's scheme at any port, so it carries no scheme, port, path or wildcard", entry),
 				})
 			}
 		}

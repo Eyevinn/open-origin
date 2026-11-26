@@ -2290,8 +2290,13 @@ func (s *Sink) stageTracks() map[api.TrackID]timing.Track {
 // s.options.Tracks preserves declaredTracks' deterministic input-name/track-list
 // order, so the channel-scoped gauge has one stable meaning across runs and nodes.
 func (s *Sink) referenceTracks() (video, audio api.TrackID) {
-	video = s.options.ReferenceVideo
-	for _, track := range s.options.Tracks {
+	return referenceTracks(s.options.ReferenceVideo, s.options.Tracks)
+}
+
+// referenceTracks is Sink.referenceTracks over a declaration.
+func referenceTracks(declared api.TrackID, tracks []trackSpec) (video, audio api.TrackID) {
+	video = declared
+	for _, track := range tracks {
 		if video == "" && track.kind == paramsets.KindVideo {
 			video = track.id
 		}

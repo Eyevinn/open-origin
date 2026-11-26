@@ -24,6 +24,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/ingest"
 	"github.com/Eyevinn/open-origin/internal/monitor"
 	"github.com/Eyevinn/open-origin/internal/output"
+	"github.com/Eyevinn/open-origin/internal/store"
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/Eyevinn/open-origin/pkg/api"
@@ -51,34 +52,8 @@ import (
 // that survives the process: it runs only after the channels have stopped, and
 // only if they stopped.
 func TestEveryDrainPhaseRunsEvenWhenTheOneBeforeItOverran(t *testing.T) {
-	held, release := make(chan struct{}), make(chan struct{})
-	finish := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(finish)
-
-	var once sync.Once
-	public := http.NewServeMux()
-	public.HandleFunc("/segment", func(http.ResponseWriter, *http.Request) {
-		once.Do(func() { close(held) })
-		<-release
-	})
-
 	cfg := drainOnly(t, 50*time.Millisecond)
-	listeners, err := output.Bind(output.BindOptions{Listeners: cfg.Listeners, Control: http.NewServeMux(), Public: public})
-	if err != nil {
-		t.Fatalf("Bind: %v", err)
-	}
-	served := make(chan error, 1)
-	go func() { served <- listeners.Serve() }()
-
-	// In flight when the signal lands, and never finishing: the delivery phase
-	// will spend the whole deadline on it.
-	go func() {
-		response, err := http.Get("http://" + listeners.PublicAddr() + "/segment")
-		if err == nil {
-			_ = response.Body.Close()
-		}
-	}()
-	<-held
+	listeners, served := overrunDelivery(t, cfg)
 
 	spill := &sealCounter{}
 	var log bytes.Buffer
@@ -116,6 +91,146 @@ func TestEveryDrainPhaseRunsEvenWhenTheOneBeforeItOverran(t *testing.T) {
 	}
 }
 
+// TestADrainSealsEveryOpenPackAfterTheOtherPhasesSpentTheDeadline is #2359: a
+// five-channel node of three tracks each stopped with a 5 s drainTimeout, its
+// channels spent 4.92 s finishing their positions, and the seal, on what was
+// left, sealed 5 of its 15 packs. The seal has a bound of its own, derived from
+// the commits this run timed and never below drainTimeout, so a delivery phase
+// that spends the whole deadline leaves it every pack still to seal.
+func TestADrainSealsEveryOpenPackAfterTheOtherPhasesSpentTheDeadline(t *testing.T) {
+	cfg := drainOnly(t, 50*time.Millisecond)
+	listeners, served := overrunDelivery(t, cfg)
+
+	spill, err := store.NewSpill(store.SpillOptions{Dir: t.TempDir(), Retention: func(api.ChannelID) store.Retention {
+		return store.Retention{Window: time.Hour, SegmentDuration: 2 * time.Second}
+	}})
+	if err != nil {
+		t.Fatalf("NewSpill: %v", err)
+	}
+	// Five channels of three tracks, each a rolled partition (the commit this
+	// run times) and an open pack behind it.
+	var tracks int
+	for c := range 5 {
+		for _, track := range []api.TrackID{"v720", "v360", "a"} {
+			ref := api.TrackRef{Channel: api.ChannelID(fmt.Sprintf("ch%d", c)), ConfigID: 1, Track: track}
+			for seg := range int64(8) {
+				if err := spill.Put(ref, seg, []byte{byte(seg)}); err != nil {
+					t.Fatalf("Put(%v, %d): %v", ref, seg, err)
+				}
+			}
+			tracks++
+		}
+	}
+	spill.Settle()
+
+	var log bytes.Buffer
+	drain := supervision{
+		logger:    slog.New(slog.NewTextHandler(&log, nil)),
+		clock:     timing.SystemClock{},
+		configs:   config.NewStore(cfg),
+		readiness: &monitor.Readiness{},
+		channels:  hub.New(hub.Options{Config: cfg, Clock: timing.SystemClock{}, Logger: slog.New(slog.DiscardHandler), Stages: noStages}),
+		listeners: listeners,
+		spill:     spill,
+		served:    served,
+	}
+	if err := drain.drain(nil); err != nil {
+		t.Errorf("drain: %v", err)
+	}
+
+	logged := log.String()
+	if want := fmt.Sprintf("packs=%d", tracks); !strings.Contains(logged, "sealed this run's open spill packs") ||
+		!strings.Contains(logged, want) {
+		t.Fatalf("the drain did not seal all %d open packs after the delivery phase spent its deadline: the "+
+			"seal ran on what the phases before it left, which was nothing\n%s", tracks, logged)
+	}
+	if want := fmt.Sprintf("packs_to_seal=%d drain_timeout=50ms", tracks); !strings.Contains(logged, want) {
+		t.Errorf("the seal's line does not say where its bound came from (%q)\n%s", want, logged)
+	}
+}
+
+// TestADrainSealCutShortSaysTheNextStartRecoversThePacks is #2359's warning,
+// read against the recovery path: since #2261 the next start keeps every whole
+// segment of a footerless pack (store.recoverPack), so the line says that, and
+// says what the seal's bound was derived from.
+func TestADrainSealCutShortSaysTheNextStartRecoversThePacks(t *testing.T) {
+	var log bytes.Buffer
+	sealer := &cutSealer{}
+	s := supervision{logger: slog.New(slog.NewTextHandler(&log, nil)), spill: sealer}
+	s.sealOpenPacks(5 * time.Second)
+	if sealer.given <= 5*time.Second {
+		t.Errorf("the seal was given %v, want its own bound 7.5s, above drainTimeout 5s", sealer.given)
+	}
+
+	logged := log.String()
+	for _, want := range []string{
+		"the next start recovers what is left unsealed, keeping every whole segment in it",
+		"packs_sealed=5",
+		"bound=7.5s commit_cost=500ms packs_to_seal=15 drain_timeout=5s",
+	} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("the seal's WARN lacks %q\n%s", want, logged)
+		}
+	}
+	if strings.Contains(logged, "depth goes with it") {
+		t.Errorf("the seal's WARN still says the next start loses the partition's depth, which #2261 "+
+			"recovers\n%s", logged)
+	}
+}
+
+// cutSealer is a disk tier whose seal the bound cut after 5 of 15 packs, with
+// a measured commit cost of 500 ms a pack. It records how long the seal's
+// context gave it.
+type cutSealer struct {
+	sealCounter
+	given time.Duration
+}
+
+func (*cutSealer) SealBound(floor time.Duration) (time.Duration, time.Duration, int) {
+	return max(floor, 15*500*time.Millisecond), 500 * time.Millisecond, 15
+}
+
+func (c *cutSealer) CommitOpenPacks(ctx context.Context) (int, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		c.given = time.Until(deadline)
+	}
+	return 5, context.DeadlineExceeded
+}
+
+// overrunDelivery binds cfg's listeners with one public request in flight that
+// never finishes, so the drain's delivery phase spends the whole deadline.
+func overrunDelivery(t *testing.T, cfg *config.Config) (*output.Listeners, chan error) {
+	t.Helper()
+	held, release := make(chan struct{}), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(finish)
+
+	var once sync.Once
+	public := http.NewServeMux()
+	public.HandleFunc("/segment", func(http.ResponseWriter, *http.Request) {
+		once.Do(func() { close(held) })
+		<-release
+	})
+
+	listeners, err := output.Bind(output.BindOptions{Listeners: cfg.Listeners, Control: http.NewServeMux(), Public: public})
+	if err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- listeners.Serve() }()
+
+	// In flight when the signal lands, and never finishing: the delivery phase
+	// will spend the whole deadline on it.
+	go func() {
+		response, err := http.Get("http://" + listeners.PublicAddr() + "/segment")
+		if err == nil {
+			_ = response.Body.Close()
+		}
+	}()
+	<-held
+	return listeners, served
+}
+
 // noStages is a topology that is never built: this file's hub has no channels,
 // because what is under test is that the stop is reached and not what it stops.
 func noStages(hub.StageOptions) (hub.Source, hub.Sink) { return nil, nil }
@@ -125,6 +240,10 @@ func noStages(hub.StageOptions) (hub.Source, hub.Sink) { return nil, nil }
 type sealCounter struct{ calls atomic.Int64 }
 
 func (s *sealCounter) Put(api.TrackRef, int64, []byte) error { return nil }
+
+func (s *sealCounter) SealBound(floor time.Duration) (time.Duration, time.Duration, int) {
+	return floor, 0, 0
+}
 
 func (s *sealCounter) CommitOpenPacks(context.Context) (int, error) {
 	s.calls.Add(1)

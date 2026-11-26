@@ -27,10 +27,10 @@ const line = (label, points, instance) => ({ ...(instance ? { instance } : {}), 
 const node = JSON.parse(readFileSync(new URL(
   '../../testdata/TestTheNodeSeriesRouteKeepsEachInstance/node.golden', import.meta.url), 'utf8'));
 
-test('the series named are the ones the routes answer, in their order: 31 channel series in five groups, 16 node series in eight and the sparkline\'s p95', () => {
+test('the series named are the ones the routes answer, in their order: 32 channel series in five groups, 16 node series in eight and the sparkline\'s p95', () => {
   assert.deepEqual(SERIES.map((s) => s.name), every.series.map((s) => s.name));
   assert.deepEqual([...NODE_SERIES.map((s) => s.name), 'deliveryp95all'].sort(), node.series.map((s) => s.name).sort());
-  assert.equal(SERIES.length, 31);
+  assert.equal(SERIES.length, 32);
   assert.deepEqual([...new Set(SERIES.map((s) => s.group))], ['Output', 'Input', 'Timing', 'Pipeline', 'Storage and retention']);
   assert.equal(NODE_SERIES.length, 16);
   assert.deepEqual([...new Set(NODE_SERIES.map((s) => s.group))],
@@ -44,7 +44,7 @@ test('each channel series is drawn under the group MON-16 names it in', () => {
   const mon16 = {
     Output: ['freshness', 'produced', 'missed', 'filled', 'refused', 'missing'],
     Input: ['bitrate', 'datagrams', 'jitter', 'muxdelayp95', 'reordered', 'srtlatency', 'srtrtt', 'oneway', 'pullfailures', 'pullhedges', 'active'],
-    Timing: ['reanchors', 'avdrift', 'unanchorable', 'implausible', 'clockskew'],
+    Timing: ['reanchors', 'avdrift', 'trackoffset', 'unanchorable', 'implausible', 'clockskew'],
     Pipeline: ['dropped', 'queue'],
     'Storage and retention': ['resident', 'evictions', 'spillpacks', 'spillrefused', 'spillreadfailures', 'spillbytes', 'timeshift'],
   };
@@ -178,7 +178,7 @@ test('all trends leave out a series with no sample on this channel and name it, 
   body.series.find((s) => s.name === 'queue').error = 'series: Prometheus timed out';
   const html = groups('All trends · last 15m', SERIES, byName(body, SERIES), true);
   assert.match(html, /^<div class="panel-head"><h2>All trends · last 15m<\/h2><a href="#" data-more>hide<\/a><\/div><h3 class="grp">Output<\/h3>/);
-  assert.equal(html.match(/<svg/g).length, 27);
+  assert.equal(html.match(/<svg/g).length, 28);
   assert.match(html, /<figcaption>queue depth by edge<\/figcaption><p class="explain">series: Prometheus timed out<\/p>/);
   assert.match(html, /<p class="muted absent">Not on this channel: SRT latency, pull fetch failures, pull hedges\.<\/p>$/);
 });

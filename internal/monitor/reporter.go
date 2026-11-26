@@ -344,6 +344,12 @@ type Reporter interface {
 	// read on its PTS and the video's on its DTS.
 	AVDrift(drift time.Duration)
 
+	// TrackOffset reports how far the node placed a track off the channel's
+	// timing reference track, later positive (#2356): from the timing stage's
+	// maps on an arrival-time anchor, from the hls-pull door's move off each
+	// track's PDT on the hls-program-date-time anchor. The reference reads 0.
+	TrackOffset(track api.TrackID, offset time.Duration)
+
 	// PTSResidual, FrameNoise and JumpWithinNoise are the input's shape on a
 	// video track, reported by the timing stage and never acted on (#1259,
 	// epic #1254 decision 15): a placed frame's signed distance from its
@@ -655,6 +661,7 @@ type channelHealth struct {
 
 	avDrift      time.Duration
 	hasAVDrift   bool
+	trackOffset  map[api.TrackID]time.Duration
 	ingestJitter map[string]time.Duration
 	inputActive  map[string]bool
 	reordered    map[string]int64
@@ -809,6 +816,7 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 			gopOffGrid:   map[api.TrackID]int64{},
 			missed:       map[api.TrackID]int64{},
 			clockSkew:    map[api.TrackID]time.Duration{},
+			trackOffset:  map[api.TrackID]time.Duration{},
 			reanchors:    zeroCauses(),
 
 			residuals:          map[api.TrackID]*residualHistogram{},
@@ -875,7 +883,8 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 // thumbnails drops it, and one with them keeps its counts (#1140); and the A/V
 // drift gauge, which is the latest reading of a stage now replaced and which an
 // inherited-timeline stage never makes again, so it is dropped until the new
-// stage places both reference tracks (#1672).
+// stage places both reference tracks (#1672); and the track offset gauge, for
+// the same reason, dropped until the new stage places each track (#2356).
 func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string, thumbnails bool) Reporter {
 	reporter := h.Channel(id)
 	h.edit(id, func(c *channelHealth) {
@@ -937,6 +946,7 @@ func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string, t
 			clear(c.thumbnailFailures)
 		}
 		c.avDrift, c.hasAVDrift = 0, false
+		clear(c.trackOffset)
 	})
 	return reporter
 }
@@ -1118,6 +1128,10 @@ func (r channelReporter) IngestClockSkew(track api.TrackID, skew time.Duration) 
 
 func (r channelReporter) AVDrift(drift time.Duration) {
 	r.edit(func(c *channelHealth) { c.avDrift, c.hasAVDrift = drift, true })
+}
+
+func (r channelReporter) TrackOffset(track api.TrackID, offset time.Duration) {
+	r.edit(func(c *channelHealth) { c.trackOffset[track] = offset })
 }
 
 func (r channelReporter) PTSResidual(track api.TrackID, residual time.Duration) {

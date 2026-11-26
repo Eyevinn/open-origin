@@ -67,3 +67,63 @@ func TestALateReturnThatMovesTheMapSaysSoOnce(t *testing.T) {
 		})
 	}
 }
+
+// behindItsAudioLine is the fixed text of breakAnchor's line for a late return
+// placed on the anchor in force behind audio that went on on time (#2355).
+const behindItsAudioLine = "a track returned later than the drift tolerance behind audio that went on on time"
+
+// TestALateReturnPlacedBehindItsAudioSaysSoOnce is #2355's note (user
+// 2026-11-25). A video return late by more than the tolerance, behind audio
+// fetched apart that went on on time, is placed on the anchor in force and
+// opens no Interval, so the node says so in one INFO line, as a return that
+// moves the map does (#1432): an operator sees the lateness the map did not
+// take. A feed that came back late on both tracks moves the map and says that
+// line instead, and a pulled feed with nothing lost says nothing.
+func TestALateReturnPlacedBehindItsAudioSaysSoOnce(t *testing.T) {
+	t.Parallel()
+	late := map[int]time.Duration{20: 11567 * time.Millisecond}
+	for _, tc := range []struct {
+		name            string
+		lost, audioLost map[int]time.Duration
+		behind, moved   int
+	}{
+		{"nothing lost", nil, nil, 0, 0},
+		{"the video back 11.567 s late behind its audio", late, nil, 1, 0},
+		{"both tracks back 11.567 s late", late, late, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var logged bytes.Buffer
+			const frame, perSeg = 3003, 180
+			d := time.Duration(perSeg*frame) * time.Second / 90000
+			options := twoTracks()
+			options.SegmentDuration = perSeg * frame * VideoTimescale / 90000
+			options.PaceToArrival = true
+			options.NoTSFraming = true
+			options.Classification = api.ClassificationPolicy{DriftTolerance: d / 2, Debounce: 8, JudgeFrames: 1}
+			options.Logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelInfo}))
+			runStage(t, pulledFeed(60, perSeg, frame, tc.lost, tc.audioLost), options)
+
+			var behind, moved []string
+			for _, line := range strings.Split(logged.String(), "\n") {
+				switch {
+				case strings.Contains(line, behindItsAudioLine):
+					behind = append(behind, line)
+				case strings.Contains(line, lateReturnLine):
+					moved = append(moved, line)
+				}
+			}
+			if len(behind) != tc.behind || len(moved) != tc.moved {
+				t.Fatalf("%d placed-behind-its-audio lines and %d late-return lines, want %d and %d:\n%s",
+					len(behind), len(moved), tc.behind, tc.moved, logged.String())
+			}
+			for _, line := range behind {
+				for _, field := range []string{"level=INFO", "track=v720", "late=", "tolerance=" + options.driftTolerance().String()} {
+					if !strings.Contains(line, field) {
+						t.Errorf("the line carries no %s: %s", field, line)
+					}
+				}
+			}
+		})
+	}
+}

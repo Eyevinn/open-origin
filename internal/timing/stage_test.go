@@ -862,6 +862,8 @@ type recordingReporter struct {
 	}
 	clockSkew map[api.TrackID]time.Duration
 	avDrift   time.Duration
+	// offsets is each track's latest TrackOffset (#2356).
+	offsets map[api.TrackID]time.Duration
 
 	// dropped is every count Dropped was handed, per edge (#645), and
 	// droppedTracks the same per track (#768).
@@ -919,6 +921,13 @@ func (r *recordingReporter) IngestClockSkew(track api.TrackID, skew time.Duratio
 }
 
 func (r *recordingReporter) AVDrift(drift time.Duration) { r.avDrift = drift }
+
+func (r *recordingReporter) TrackOffset(track api.TrackID, offset time.Duration) {
+	if r.offsets == nil {
+		r.offsets = map[api.TrackID]time.Duration{}
+	}
+	r.offsets[track] = offset
+}
 
 func (r *recordingReporter) TimingInvariantViolated(invariant string, n int) {
 	if r.invariants == nil {

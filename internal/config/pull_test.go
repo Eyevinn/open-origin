@@ -135,6 +135,48 @@ func TestAPulledInputIsRefusedUnderTheTfdtAnchorAndAdmittedUnderArrivalTime(t *t
 	requireLoads(t, FromBytes("config.cue", []byte(arrival)))
 }
 
+// TestAnArrivalTimePulledChannelLeavesItsSegmentDurationToTheSource: #2362,
+// the user's decision. With no segmentDuration written, an arrival-time
+// channel with an hls-pull input takes the source's at its first read, as the
+// PDT anchor does, so the schema gives it no default; a written value wins, and
+// a channel with no pulled input keeps the schema's 2 s.
+func TestAnArrivalTimePulledChannelLeavesItsSegmentDurationToTheSource(t *testing.T) {
+	declared := strings.Replace(pullChannel, `anchorSource: "hls-program-date-time"`, `anchorSource: "arrival-time"`, 1)
+	defaulted := strings.Replace(pullChannel, `anchorSource: "hls-program-date-time"`, ``, 1)
+	mixed := strings.Replace(declared, "	inputs: svt: {", `	inputs: udp: {
+		address: {transport: "udp", host: "239.0.0.1", port: 5000}
+		tracks: [{name: "v1080", kind: "video", bandwidth: 5_000_000, resolution: "1920x1080", pid: 256}]
+	}
+	inputs: svt: {`, 1)
+	for name, document := range map[string]string{"arrival-time written": declared,
+		"arrival-time by default": defaulted, "a pushed input beside the pulled one": mixed} {
+		t.Run(name, func(t *testing.T) {
+			cfg := requireLoads(t, FromBytes("config.cue", []byte(document)))
+			if channel := cfg.Channels["news"]; channel.SegmentDuration != 0 || !channel.SegmentDurationUnresolved() {
+				t.Errorf("loaded d %s (unresolved %t), want it left to the source",
+					channel.SegmentDuration, channel.SegmentDurationUnresolved())
+			}
+			written := strings.Replace(document, `frameRate:    "25"`, `frameRate:    "25"
+	segmentDuration: "4s"`, 1)
+			channel := requireLoads(t, FromBytes("config.cue", []byte(written))).Channels["news"]
+			if time.Duration(channel.SegmentDuration) != 4*time.Second || channel.SegmentDurationUnresolved() {
+				t.Errorf("a written 4s loaded as %s (unresolved %t), want it to win",
+					channel.SegmentDuration, channel.SegmentDurationUnresolved())
+			}
+		})
+	}
+
+	pushed := `channels: news: inputs: udp: {
+	address: {transport: "udp", host: "239.0.0.1", port: 5000}
+	tracks: [{name: "v1080", kind: "video", bandwidth: 5_000_000, pid: 256}]
+}`
+	channel := requireLoads(t, FromBytes("config.cue", []byte(pushed))).Channels["news"]
+	if time.Duration(channel.SegmentDuration) != 2*time.Second || channel.SegmentDurationUnresolved() {
+		t.Errorf("an arrival-time channel with no pulled input loaded d %s (unresolved %t), want the schema's 2s",
+			channel.SegmentDuration, channel.SegmentDurationUnresolved())
+	}
+}
+
 // TestTheProgramDateTimeAnchorNeedsADeclaredFormat: inherited from #1246, the
 // same refusal as cmaf-ingest-tfdt's.
 func TestTheProgramDateTimeAnchorNeedsADeclaredFormat(t *testing.T) {
@@ -325,12 +367,12 @@ func TestTheDigestRefusesAnUnresolvedSegmentDuration(t *testing.T) {
 
 // TestAPulledAddressTheFetcherCouldNotUseIsRefusedByField: criterion 1's
 // refusals. A url that is not absolute http or https, an allowHosts entry that
-// is not a bare host, a track with no rendition, and a rendition on a track of
+// is not a bare host or a leading-dot domain, a track with no rendition, and a rendition on a track of
 // another transport.
 func TestAPulledAddressTheFetcherCouldNotUseIsRefusedByField(t *testing.T) {
 	broken := strings.NewReplacer(
 		`"https://origin.example/live/master.m3u8"`, `"origin.example/live/master.m3u8"`,
-		`["cdn.example"]`, `["https://cdn.example", "cdn.example:8443", "cdn.example/live", "*.example", "cdn.example:", "::1", "[::1]:", "[10.0.0.1]", "cdn.example", "[::1]"]`,
+		`["cdn.example"]`, `["https://cdn.example", "cdn.example:8443", "cdn.example/live", "*.example", "cdn.example:", "::1", "[::1]:", "[10.0.0.1]", "cdn.example", "[::1]", "*", ".", "..example", ".example"]`,
 		`, rendition: "360"`, "",
 	).Replace(pullChannel)
 	got := refusals(t, FromBytes("config.cue", []byte(broken)))
@@ -347,15 +389,21 @@ func TestAPulledAddressTheFetcherCouldNotUseIsRefusedByField(t *testing.T) {
 		// today ("invalid IP-literal"); checkPull's Is6 test is the floor
 		// under it should that ever loosen.
 		"channels.news.inputs.svt.address.allowHosts[7]",
+		// A bare wildcard stays refused, and a leading dot names a domain
+		// only when one follows it (user, 2026-11-25, #2357).
+		"channels.news.inputs.svt.address.allowHosts[10]",
+		"channels.news.inputs.svt.address.allowHosts[11]",
+		"channels.news.inputs.svt.address.allowHosts[12]",
 		"channels.news.inputs.svt.tracks[1].rendition",
 	} {
 		if _, ok := got[path]; !ok {
 			t.Errorf("%s was not refused: got %v", path, got)
 		}
 	}
-	// A host name, and an IPv6 literal in brackets (#1247, lead, auto-accepted):
-	// the bracketed form is matched against the URL's host without them.
-	for _, admitted := range []string{"allowHosts[8]", "allowHosts[9]"} {
+	// A host name, an IPv6 literal in brackets (#1247, lead, auto-accepted):
+	// the bracketed form is matched against the URL's host without them, and a
+	// domain with one leading dot, its subdomains (user, 2026-11-25, #2357).
+	for _, admitted := range []string{"allowHosts[8]", "allowHosts[9]", "allowHosts[13]"} {
 		if msg, ok := got["channels.news.inputs.svt.address."+admitted]; ok {
 			t.Errorf("%s was refused: %s", admitted, msg)
 		}

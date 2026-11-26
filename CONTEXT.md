@@ -97,12 +97,15 @@ _Avoid_: "sync point", "start offset"
 
 **PDT anchor**:
 The `hls-program-date-time` anchor source, open only to a channel of **pull ingest**: each segment
-is placed by its own `EXT-X-PROGRAM-DATE-TIME`. A video segment lands at position PDT / d when its
+is placed by its own `EXT-X-PROGRAM-DATE-TIME` (a segment listed with none takes the nearest
+stamped one's before it in the same read plus the `EXTINF`s between, #2360). A video segment lands
+at position PDT / d when its
 PDT is within the PDT text's printed resolution of a whole d and is refused as off the grid
-otherwise; an audio segment lands at its own PDT (ADR-0015, the #1314 amendment). No state decides
-a position: no offset, no last accepted position and no rejoin places a segment (the previous
-offset is kept only to tell a step), so every node places every segment the same way from the same
-playlist wherever it joined. A step in the PDT against the media's own decode times is told as an
+otherwise; an audio segment lands at its own PDT moved by its session's latest video move, and
+unmoved in a session whose input declares no video (ADR-0015, the #1314 and #2354 amendments). No
+state decides a video position: no offset, no last accepted position and no rejoin places a segment
+(the previous offset is kept only to tell a step), so every node places every video segment the same
+way from the same playlist wherever it joined; audio carries only that one video move. A step in the PDT against the media's own decode times is told as an
 event and moves nothing, and a drift is outside its contract, never corrected.
 _Avoid_: "PDT offset" for what places a segment (the offset is only what a step is told by), "rejoin",
 "re-anchor" (the anchor never re-anchors)
@@ -292,7 +295,8 @@ an HLS master playlist and pulls its declared tracks' media playlists and CMAF s
 master's own host or from hosts its `allowHosts` names, and from nowhere else. Its segments share the
 CMAF-Ingest door's decode path, yet it has no door: nothing connects to the node. A channel takes at
 most one `hls-pull` input (user, 2026-10-26, #1379). The channel is held unbuilt until its first
-playlist read, which decides the declared tracks it builds and, unless one is written, its segment duration.
+playlist read, which decides the declared tracks it builds and, unless one is written, its segment
+duration, on `arrival-time` as on the PDT anchor (#2362).
 _Avoid_: "relay" or "bridge" (the external rigs it replaced), "HLS ingest" unqualified (the node
 takes no HLS pushed to it), "poller"
 

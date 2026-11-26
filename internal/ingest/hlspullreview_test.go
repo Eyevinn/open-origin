@@ -221,7 +221,7 @@ func TestAnOriginsURIIsShownWithoutItsQuery(t *testing.T) {
 	_, err := resolve(master, "%zz/media.m3u8?"+token)
 	shown = append(shown, fmt.Sprint(err))
 	ladder := []rendition{{uri: "v1/media.m3u8?" + token}, {uri: "v1/other.m3u8?" + token}}
-	_, err = bind(master, ladder, []demux.TrackBinding{{ID: "v", Kind: demux.KindVideo}},
+	_, err = bind(shownReference, ladder, []demux.TrackBinding{{ID: "v", Kind: demux.KindVideo}},
 		map[api.TrackID]string{"v": "v1"})
 	shown = append(shown, fmt.Sprint(err))
 	p, err := newPuller(Address{Transport: TransportHLSPull, URL: master.String()}, 1)
@@ -239,6 +239,89 @@ func TestAnOriginsURIIsShownWithoutItsQuery(t *testing.T) {
 	}
 	if want := "GET " + server.URL + "/master.m3u8 answered 404"; !strings.Contains(shown[2], want) {
 		t.Errorf("a failed fetch reads %q, want %q", shown[2], want)
+	}
+}
+
+// TestARedirectedMastersCDNPathIsNeverPrinted is the user's decision on #2405
+// (2026-11-25, format of 2026-11-26): a master redirected to a CDN that carries
+// its token in the path (NPO's /bpk-token/<token>/) still resolves its
+// renditions there (#2357), but a fetch detail and a log line print the URI
+// relative to the URL it was read from and the configured master, never the
+// CDN's path. The refusals that name a
+// rendition or a segment do too, the master's absolute URIs on its own host
+// included.
+func TestARedirectedMastersCDNPathIsNeverPrinted(t *testing.T) {
+	const token = "PATH-TOKEN"
+	cdn := "/bpk-token/" + token + "/live/"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/master.m3u8":
+			http.Redirect(w, r, cdn+"master.m3u8", http.StatusTemporaryRedirect)
+		case cdn + "master.m3u8":
+			absolute := "http://" + r.Host + cdn
+			_, _ = io.WriteString(w, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nv/media.m3u8\n"+
+				"#EXT-X-STREAM-INF:BANDWIDTH=1000\n"+absolute+"w/a.m3u8\n"+
+				"#EXT-X-STREAM-INF:BANDWIDTH=1000\n"+absolute+"w/b.m3u8\n"+
+				"#EXT-X-STREAM-INF:BANDWIDTH=1000\nx/media.m3u8\n")
+		case cdn + "x/media.m3u8": // an EXTINF that is no duration
+			_, _ = io.WriteString(w, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:1\n#EXTINF:0,\nseg.m4s\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	var logged bytes.Buffer
+	s := testPullSession(t, server.URL, &logged, &recordingReporter{})
+	input := InputSpec{Name: "origin", Tracks: []demux.TrackBinding{{ID: "v", Kind: demux.KindVideo}},
+		Renditions: map[api.TrackID]string{"v": "v/"}}
+	base, _, bound, err := s.puller.readMaster(t.Context(), input, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	playlist, err := resolve(base, bound["v"].uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(playlist.Path, token) {
+		t.Fatalf("the rendition resolves to %s, not under the redirected path (#2357)", playlist)
+	}
+	segment, _ := resolve(playlist, "seg1.m4s")
+
+	_, err = s.puller.get(t.Context(), playlist, FetchedPlaylist, time.Second,
+		time.Now().Add(testsupport.WaitCap(t)), RefusedPlaylistTooLarge)
+	f := &follower{s: s, track: "v", playlist: playlist, target: time.Second}
+	f.hedgeSaid(hedge{sent: true, won: HedgeFresh, took: time.Millisecond}, segment, FetchedSegment)
+	f.fetch(t.Context(), segment, time.Now(), false) // given up at once: a fetch WARN and a given-up WARN
+
+	master := server.URL + "/master.m3u8"
+	lines := append([]string{fmt.Sprint(err)}, strings.Split(strings.TrimSpace(logged.String()), "\n")...)
+	if len(lines) != 4 {
+		t.Fatalf("want a detail, a hedge line and two WARN lines, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	input.Renditions = map[api.TrackID]string{"v": "w/"}
+	_, _, _, err = s.puller.readMaster(t.Context(), input, time.Now())
+	if reason, _ := RefusedReason(err); reason != RefusedRenditionAmbiguous {
+		t.Fatalf("a rendition matching w/a and w/b: got %v, want %s", err, RefusedRenditionAmbiguous)
+	}
+	lines = append(lines, fmt.Sprint(err))
+	input.Address = Address{Transport: TransportHLSPull, URL: master}
+	input.Renditions = map[api.TrackID]string{"v": "x/"}
+	_, err = ReadFirst(t.Context(), []InputSpec{input}, 0, timing.SystemClock{})
+	if reason, _ := RefusedReason(err); reason != RefusedPlaylistMalformed {
+		t.Fatalf("a segment whose EXTINF is 0: got %v, want %s", err, RefusedPlaylistMalformed)
+	}
+	lines = append(lines, fmt.Sprint(err))
+	for i, want := range []string{
+		"GET v/media.m3u8 (master " + master + ") answered 404",
+		" url=v/seg1.m4s master=" + master + " ",
+		`detail="GET v/seg1.m4s (master ` + master + `) answered 404"`,
+		" object=v/seg1.m4s master=" + master,
+		"w/b.m3u8 (master " + master + ")",
+		"segment x/seg.m4s (master " + master + ")'s EXTINF",
+	} {
+		if strings.Contains(lines[i], token) || !strings.Contains(lines[i], want) {
+			t.Errorf("%q prints the CDN's path, or not %q", lines[i], want)
+		}
 	}
 }
 

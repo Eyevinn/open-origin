@@ -228,6 +228,14 @@ type Spill struct {
 	// what Get waits on rather than read a rolled position as absent. It is a
 	// sync.Map, written under mu, so that Get can ask it without mu.
 	committing sync.Map // path -> *committingPack
+	// commitCost is each namespace's latest pack commit as finishCommit timed it
+	// (fence, two syncs and close), under mu: the measured cost per pack a seal's
+	// bound is derived from (SealBound, #2359). Each commit replaces its track's
+	// entry, so a stall is forgotten at that track's next commit, a roll's or
+	// a seal's (K·d on, while media arrives), and a stall that recurs is kept (the user, 2026-11-25,
+	// #2409). A commit the fence refused writes nothing and leaves the entry
+	// alone; release drops it, and a commit landing after it does not restore it.
+	commitCost map[trackKey]time.Duration
 	// syncPack is how finishCommit puts a pack's tail on the volume:
 	// writeAndSync, which a test swaps to hold a commit inside its sync.
 	syncPack func(file *os.File, data []byte) error
@@ -395,6 +403,7 @@ func NewSpill(o SpillOptions) (*Spill, error) {
 		open:       make(map[trackKey]*pack),
 		resident:   make(map[trackKey]int64),
 		contiguous: make(map[trackKey]int64),
+		commitCost: make(map[trackKey]time.Duration),
 		kept:       make(map[string][]keptPack),
 		keptGone:   make(map[keptKey]int64),
 		keptOwner:  make(map[string]api.ChannelID),
@@ -768,9 +777,9 @@ func (s *Spill) EvictPartition(track api.TrackRef, partition int64) error {
 // still committing as well as for its own, so the only thing a drain can bound
 // is how long it *waits*. The work therefore runs on its own goroutine and this
 // returns when the deadline says so, leaving the volume to finish or not — a
-// pack whose footer never lands is a pack the next sweep reclaims, which is
-// where this started and is a cost paid in depth, never in a drain that will not
-// end (Decision 14).
+// pack whose footer never lands is a pack the next sweep recovers to its whole
+// segments (#2261), never a drain that will not end (Decision 14). The caller
+// sizes the deadline with SealBound.
 //
 // **It must not be called while a channel is still writing.** A sealed pack is
 // closed and out of the open map, so the next Put for that partition opens a
@@ -783,6 +792,33 @@ func (s *Spill) EvictPartition(track api.TrackRef, partition int64) error {
 func (s *Spill) CommitOpenPacks(ctx context.Context) (int, error) {
 	sealed, _, err := s.commitOpenPacks(ctx)
 	return sealed, err
+}
+
+// SealBound is how long a seal of the packs this tier holds now may take: the
+// slowest of each track's latest pack commit, times the packs a seal would wait for
+// (each open one and each roll still committing), and never below floor (the
+// user, 2026-11-25, #2359). It answers the two numbers it came from as well, so
+// the caller's log can say where the bound came from. A rolled pack's commit is
+// the work an open pack's is, over a whole partition rather than part of one, so
+// its cost bounds an open pack's from above; and the commits overlap, so the
+// product is a ceiling rather than an estimate. Before any commit has landed the
+// cost is zero and the bound is floor.
+func (s *Spill) SealBound(floor time.Duration) (bound, perPack time.Duration, packs int) {
+	s.mu.Lock()
+	for _, cost := range s.commitCost {
+		perPack = max(perPack, cost)
+	}
+	for _, open := range s.open {
+		if !open.refused {
+			packs++
+		}
+	}
+	s.committing.Range(func(_, _ any) bool {
+		packs++
+		return true
+	})
+	s.mu.Unlock()
+	return max(floor, perPack*time.Duration(packs)), perPack, packs
 }
 
 // commitOpenPacks is CommitOpenPacks, also answering how many open packs it
@@ -935,6 +971,7 @@ func (s *Spill) release(track api.TrackRef) {
 	key := keyOf(track)
 	delete(s.resident, key)
 	delete(s.contiguous, key)
+	delete(s.commitCost, key)
 	s.committing.Range(func(_, value any) bool {
 		if c := value.(*committingPack); c.key == key {
 			c.released = true
@@ -1288,8 +1325,10 @@ func (s *Spill) finishCommit(track api.TrackRef, c *committingPack, index, commi
 		s.committing.Delete(p.path)
 		close(c.done)
 	}()
+	began := time.Now()
 	// A commit under a term another process has taken writes nothing (#2262).
 	err := s.fence(track.Channel, false)
+	fenced := err != nil
 	if err == nil {
 		err = s.syncPack(p.file, index)
 	}
@@ -1306,7 +1345,11 @@ func (s *Spill) finishCommit(track api.TrackRef, c *committingPack, index, commi
 		_ = os.Remove(p.path)
 	}
 
+	took := time.Since(began)
 	s.mu.Lock()
+	if !fenced && !c.released {
+		s.commitCost[c.key] = took
+	}
 	c.settled = true
 	s.tails -= packTail(len(p.index), p.syncs)
 	p.file = nil

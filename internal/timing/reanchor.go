@@ -600,7 +600,8 @@ func (s *stage) breakAnchor(
 			return false
 		}
 	}
-	if suspect := s.suspect[track]; suspect.judged || suspect.misplaced && s.arrivedLate(run[idr]) {
+	behind := !s.suspect[track].judged && !s.suspect[track].misplaced && s.behindItsAudio(track, run[idr]) && s.arrivedLate(run[idr])
+	if suspect := s.suspect[track]; suspect.judged || suspect.misplaced && s.arrivedLate(run[idr]) || behind {
 		// A judged jump moves the lattice by at most a frame and keeps the
 		// position the cut rule placed its IDR in (decisions 13 and 16).
 		// Snapped from its arrival instead, an IDR that came a millisecond
@@ -619,6 +620,9 @@ func (s *stage) breakAnchor(
 		// position's start, the map moved back by the IDR's offset in it, up
 		// to a segment, and the media sat that much further behind its
 		// arrival (-2.60 s against the lattice rows' -0.60 s at d = 2 s).
+		// So does a return behind audio that went on on time past it
+		// (behindItsAudio): snapped from its arrival, its audio took a map of
+		// its own by the lateness and sat that far off its video (#2355).
 		trackGrid, anchorInForce := s.tracks[track], s.anchorFor(track)
 		position := s.cellOf(run[idr], trackGrid, anchorInForce)
 		if t := anchorInForce.GridTime(s.grid, s.placedBy(run[idr]), trackGrid.Timescale); !suspect.judged &&
@@ -659,6 +663,14 @@ func (s *stage) breakAnchor(
 		// abandonedSkew stays: the map is the same, so the skew the first
 		// break measured still holds on it, until the next break drops it.
 		s.carriedDrift = s.carryDrift(track, s.anchor, anchor, grid, s.tracks)
+		// Placed on the map in force behind audio that went on on time, a late
+		// return opens no Interval, so it is said here instead, once, as the
+		// one that re-anchors is below (user 2026-11-25 on #2355).
+		if late := s.suspect[track].late; behind && late > 0 {
+			s.note("timing: a track returned later than the drift tolerance behind audio that went on "+
+				"on time, so it is placed on the anchor in force and no Interval opens",
+				"track", track, "late", late.String(), "tolerance", s.options.driftTolerance().String())
+		}
 		s.followFrom(track, run[0], anchor)
 		s.trackAnchors, s.intervalDrift, s.intervalDriftAt = nil, nil, nil
 		s.remeasure.anchor, s.remeasure.from = s.anchor, run[idr].PTS
@@ -925,6 +937,7 @@ func (s *stage) followBy(track api.TrackID, step, by int64, stepped time.Time, a
 	if !placed {
 		return
 	}
+	lost := step > 0 && s.keptPace(track, prev+step+s.unitStep[track], stepped)
 	lasts, ats := maps.Clone(s.lastPlaced), map[api.TrackID]time.Time{}
 	for id, recent := range s.placed {
 		if len(recent) > 0 {
@@ -946,7 +959,22 @@ func (s *stage) followBy(track api.TrackID, step, by int64, stepped time.Time, a
 		if kept || !f.decided {
 			was = f.carry
 		}
-		lag, from := was+step, prev
+		// A track that already placed past the end of the video's skip did not
+		// step with it: the skip is media the video lost while its timeline went
+		// on, as a segment given up at its deadline is, and followed as a step
+		// it put the track the lost stretch off its video (#2355). A track
+		// fetched a segment at a time is placed that far past a genuine forward
+		// step shorter than a segment too: the video's return tells them apart,
+		// kept pace after a lost stretch, early by the step after a step
+		// (keptPace; review of #2407). A genuine step of X whose return arrives
+		// more than X − DriftTolerance (d/2) late is read as loss, as base reads
+		// it too. Below that limit keptPace alone holds the step; above it the
+		// misplaced read in anomalous (evidence.go) decides, keptPace a second guard.
+		skip := step
+		if step > 0 && last >= prev+step && lost {
+			skip = 0
+		}
+		lag, from := was+skip, prev
 		carry := lag
 		if owed.lag != 0 && (owed.continued[id] || s.continuedSince(id, owed.from, owed.lag, time.Time{})) {
 			lag, from = lag+owed.lag, prev-owed.lag // its timeline is the step behind
@@ -957,9 +985,9 @@ func (s *stage) followBy(track api.TrackID, step, by int64, stepped time.Time, a
 		// first, and a track that has not placed up to its video yet is still
 		// before from, not stepped (#2142). The follow ends on its first unit that
 		// does not continue (followItsVideo).
-		_, own := s.trackAnchors[id]
+		_, mapped := s.trackAnchors[id]
 		if id == track || s.options.Tracks[id].Video || lag == 0 ||
-			!kept && (own || step != 0 && !s.continuedSince(id, from, step, stepped)) {
+			!kept && (mapped || skip != 0 && !s.continuedSince(id, from, step, stepped)) {
 			continue
 		}
 		if s.follow == nil {
@@ -973,6 +1001,34 @@ func (s *stage) followBy(track api.TrackID, step, by int64, stepped time.Time, a
 		}
 		s.follow[id] = following{last: last, at: ats[id], lag: lag, carry: carry, by: tell, anchor: on, sure: step == 0}
 	}
+}
+
+// keptPace reports whether a track's unit at decode time dts, which arrived at
+// at, came no earlier against its decode time than the track's units placed
+// before it, within the drift tolerance: the timeline went on while the feed
+// lost what lies between. A unit after a forward step arrives early against
+// the units before it by the step. The pace is the earliest one in the window:
+// units caught up after an earlier late return arrived late against their
+// decode time, and against them a later loss's return reads early, as a step
+// (review of #2407). It is read off the first unit of each arrival, not every
+// unit: a pulled segment stamps one arrival on all its units, so its first one
+// arrives a segment late against its last, as the return's own first unit
+// does. The window's oldest unit may be part of an arrival and is not read.
+func (s *stage) keptPace(track api.TrackID, dts int64, at time.Time) bool {
+	if at.IsZero() {
+		return false
+	}
+	placed := s.placed[track]
+	var pace int64
+	paced := false
+	for i := 1; i < len(placed); i++ {
+		if p := placed[i]; !p.at.IsZero() && !p.at.Equal(placed[i-1].at) {
+			if late := TicksIn(p.at.Sub(at), s.options.SourceTimescale) - p.dts; !paced || late < pace {
+				pace, paced = late, true
+			}
+		}
+	}
+	return !paced || -dts-pace >= -TicksIn(s.options.driftTolerance(), s.options.SourceTimescale)
 }
 
 // owedStep is a step a reference video's timeline took on the map in force
@@ -1362,6 +1418,40 @@ func (s *stage) steppedOffLattice(track api.TrackID, run []api.MediaUnit, idr in
 		return continued, lattice, true, false
 	}
 	return continued, anchor, false, true
+}
+
+// behindItsAudio reports whether idr, the first random-access unit of a
+// track's return past its last placed unit, comes after audio that already
+// placed past it, and whose unit at its decode time arrived more than the
+// drift tolerance before it: the skip before it is media the track lost while
+// its timeline went on, and only its delivery was late. An hls-pull feed
+// fetches video and audio apart, and gives up a segment at its deadline: the
+// next video segment came back 11.567 s late on a 3.003 s tolerance while its
+// audio did not (#2355). The audio unit read is the first placed at or after
+// the IDR's decode time, not the newest: a pulled segment stamps one arrival
+// on all its units, so the newest of a segment that returned late with the
+// video sits up to a segment past the IDR at the same arrival, and read
+// against the IDR it was a segment early. When the window has moved past the
+// IDR, the oldest unit still in it is read: it arrived no earlier than the
+// one at the IDR, so the check fires only on a narrower margin.
+func (s *stage) behindItsAudio(track api.TrackID, idr api.MediaUnit) bool {
+	if own, placed := s.lastPlaced[track]; !placed || idr.DTS <= own {
+		return false
+	}
+	tolerance := TicksIn(s.options.driftTolerance(), s.options.SourceTimescale)
+	for id, recent := range s.placed {
+		if s.options.Tracks[id].Video {
+			continue
+		}
+		at := slices.IndexFunc(recent, func(p placedUnit) bool { return p.dts >= idr.DTS })
+		if at < 0 || recent[at].at.IsZero() {
+			continue
+		}
+		if p := recent[at]; TicksIn(idr.ArrivalTS.Sub(p.at), s.options.SourceTimescale)-(idr.DTS-p.dts) > tolerance {
+			return true
+		}
+	}
+	return false
 }
 
 // nextOf is a track's next unit to place: the head of its held run, else its

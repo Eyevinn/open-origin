@@ -52,6 +52,7 @@ export const SERIES = [
   ['Input', 'active', 'active input', ''],
   ['Timing', 'reanchors', 're-anchors by cause', '/min'],
   ['Timing', 'avdrift', 'A/V drift', 's'],
+  ['Timing', 'trackoffset', 'track offset by track', 's'],
   ['Timing', 'unanchorable', 'unanchorable units by track', '/s'],
   ['Timing', 'implausible', 'implausible PTS by track', '/s'],
   ['Timing', 'clockskew', 'clock skew by track', 's'],

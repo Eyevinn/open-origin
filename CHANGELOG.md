@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking:** the project is renamed from fluxpackr to open-origin: module `github.com/Eyevinn/open-origin`,
   binary `open-origin`, metrics `open_origin_*`, alerts `OpenOrigin*`, variables `OPEN_ORIGIN_*`
+- An `arrival-time` channel with an `hls-pull` input and no `segmentDuration` takes the source's
+  `EXTINF` at its first read, where it took 2 s; differing video `EXTINF`s are refused
+  `extinf-unequal`, and `playlist-too-large` names the `window` that admits the playlist.
+  Upgrading: a channel that relied on the 2 s default writes `segmentDuration: "2s"` (and its
+  `window`) to keep its grid and window across the upgrade
 
 ## [0.2.0] - 2026-11-19
 

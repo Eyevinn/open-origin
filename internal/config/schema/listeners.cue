@@ -48,6 +48,8 @@ package schema
 	// drainTimeout bounds graceful shutdown (NFR-13): on SIGTERM readiness fails
 	// first, then the process has this long to finish in-flight responses. An
 	// overrun is logged as its own outcome rather than as a silent exit.
+	// The final seal of the open packs has a bound of its own (runbook section 13)
+	// and can run past it.
 	//
 	// Non-positive would hand context.WithTimeout a deadline that has already
 	// passed, so every shutdown would report the overrun NFR-13 exists to make

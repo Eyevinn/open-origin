@@ -64,9 +64,11 @@ func handoffConfig(t *testing.T, ids ...api.ChannelID) *config.Config {
 
 // heldTier is a spill tier as a takeover uses it: it records what it was
 // asked, seals with sealErr once sealing has run, and tells its observer each
-// pack packaged.
+// pack packaged. Its SealBound answers bound when that is above the floor, and
+// Seal records how long its context gave it.
 type heldTier struct {
 	sealErr  error
+	bound    time.Duration
 	sealing  func()              // what happens while the node seals; nil is nothing
 	terms    *timeline.InProcess // where its terms are taken, the database both processes share; nil takes none
 	observed chan struct{}       // closed at the first observer installed
@@ -74,6 +76,7 @@ type heldTier struct {
 	mu      sync.Mutex
 	asked   []string
 	observe func(api.TrackRef, int64, []byte)
+	given   time.Duration // what the seal's context left when Seal began
 }
 
 func newHeldTier() *heldTier { return &heldTier{observed: make(chan struct{})} }
@@ -99,12 +102,21 @@ func (h *heldTier) Observe(fn func(api.TrackRef, int64, []byte)) {
 	h.observe = fn
 }
 
-func (h *heldTier) Seal(context.Context) error {
+func (h *heldTier) Seal(ctx context.Context) error {
+	if deadline, ok := ctx.Deadline(); ok {
+		h.mu.Lock()
+		h.given = time.Until(deadline)
+		h.mu.Unlock()
+	}
 	h.ask("seal")
 	if h.sealing != nil {
 		h.sealing()
 	}
 	return h.sealErr
+}
+
+func (h *heldTier) SealBound(floor time.Duration) (time.Duration, time.Duration, int) {
+	return max(floor, h.bound), 0, 0
 }
 
 func (h *heldTier) Release() error { h.ask("release"); return nil }
@@ -973,6 +985,10 @@ func TestARunningNodeRefusesATakeoverItCannotSealAlike(t *testing.T) {
 			cfg := handoffConfig(t, "news")
 			tier := newHeldTier()
 			tier.sealErr = c.sealErr
+			// WaitCap is MaxInt64 under -timeout 0, and 2*MaxInt64 overflows.
+			cfg.Listeners.DrainTimeout = config.Duration(min(cfg.Listeners.DrainTimeout.Duration(), time.Hour))
+			drainTimeout := cfg.Listeners.DrainTimeout.Duration()
+			tier.bound = 2 * drainTimeout // the work's bound, above the floor (#2359)
 			running, done := runningNode(t, cfg, tier)
 			addr := running.PublicAddr()
 			logger, logged := captureLog(t)
@@ -1010,6 +1026,13 @@ func TestARunningNodeRefusesATakeoverItCannotSealAlike(t *testing.T) {
 			}
 			if got := tier.askedFor(); !slices.Equal(got, c.runningAsked) {
 				t.Errorf("the running node asked its tier %v, want %v", got, c.runningAsked)
+			}
+			tier.mu.Lock()
+			given := tier.given
+			tier.mu.Unlock()
+			if c.sealErr != nil && given <= drainTimeout {
+				t.Errorf("the takeover's seal was given %v, want its own bound %v, above drainTimeout %v",
+					given, tier.bound, drainTimeout)
 			}
 			stillRuns(t, done)
 			if got := whoAnswers(t, addr); got != "running" {

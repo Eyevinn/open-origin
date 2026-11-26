@@ -517,3 +517,96 @@ func TestTheFaultListingDelayListsEverySegmentThatMuchLater(t *testing.T) {
 		}
 	}
 }
+
+// -master-redirect: the master answers 307 to its path, and every object,
+// the master included, is the clean origin's there and only there (#2446).
+func TestTheMasterRedirectServesEveryObjectOnlyUnderItsPath(t *testing.T) {
+	clean, _ := testOrigin(t, noFaults)
+	f := noFaults
+	f.redirect = "token"
+	o, _ := testOrigin(t, f)
+	recorder := httptest.NewRecorder()
+	o.handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/master.m3u8", nil))
+	if recorder.Code != http.StatusTemporaryRedirect || recorder.Header().Get("Location") != "/token/master.m3u8" {
+		t.Fatalf("the master answered %d to %q, want 307 to /token/master.m3u8", recorder.Code,
+			recorder.Header().Get("Location"))
+	}
+	for _, path := range []string{"/master.m3u8", "/video0/media.m3u8", "/video0/init.mp4", "/audio1/20.m4s"} {
+		if !bytes.Equal(mustGet(t, o, "/token"+path), mustGet(t, clean, path)) {
+			t.Errorf("/token%s is not the clean origin's %s", path, path)
+		}
+		if path == "/master.m3u8" {
+			continue
+		}
+		if code, _ := get(t, o, path); code != http.StatusNotFound {
+			t.Errorf("%s, outside the redirect's path, answered %d, want 404", path, code)
+		}
+	}
+}
+
+// -pdt-every N: a segment carries its clean PDT when its media sequence is a
+// multiple of N and none otherwise, its URI and EXTINF unchanged (#2446).
+func TestPDTEveryStampsOnlyTheMultiplesOfN(t *testing.T) {
+	clean, _ := testOrigin(t, noFaults)
+	f := noFaults
+	f.pdtEvery = 3
+	o, _ := testOrigin(t, f)
+	for _, r := range o.renditions {
+		want := segmentsOf(decodeMedia(t, mustGet(t, clean, "/"+r.name+"/media.m3u8")))
+		got := segmentsOf(decodeMedia(t, mustGet(t, o, "/"+r.name+"/media.m3u8")))
+		if len(got) != len(want) {
+			t.Fatalf("%s lists %d segments, the clean origin %d", r.name, len(got), len(want))
+		}
+		stamped := 0
+		for i, segment := range got {
+			sequence := sequenceOf(t, segment)
+			pdt := time.Time{}
+			if sequence%3 == 0 {
+				pdt, stamped = want[i].ProgramDateTime, stamped+1
+			}
+			if segment.URI != want[i].URI || segment.Duration != want[i].Duration || !segment.ProgramDateTime.Equal(pdt) {
+				t.Errorf("%s segment %d is %s %v %v, want %s %v %v", r.name, sequence, segment.URI, segment.Duration,
+					segment.ProgramDateTime, want[i].URI, want[i].Duration, pdt)
+			}
+		}
+		if stamped == 0 || stamped == len(got) {
+			t.Errorf("%s stamps %d of its %d segments, want some and not all", r.name, stamped, len(got))
+		}
+	}
+}
+
+// -segment-fragments K: segment N is the clean origin's K·N to K·N+K−1, its
+// bytes in a row, its EXTINF their sum and its PDT the first's (#2446).
+func TestSegmentFragmentsJoinsTheFixturesFragmentsIntoOneSegment(t *testing.T) {
+	clean, _ := testOrigin(t, noFaults)
+	f := noFaults
+	f.perSegment = 2
+	o, _ := testOrigin(t, f)
+	if want := 2 * clean.segment; o.segment != want {
+		t.Errorf("the grid is %v, want two of the fixture's %v", o.segment, clean.segment)
+	}
+	for _, r := range o.renditions {
+		cleanR, _ := clean.rendition(r.name)
+		listed := segmentsOf(decodeMedia(t, mustGet(t, o, "/"+r.name+"/media.m3u8")))
+		if len(listed) == 0 {
+			t.Fatalf("%s lists no segment", r.name)
+		}
+		for _, segment := range listed[len(listed)-3:] {
+			n := sequenceOf(t, segment)
+			first, second := strconv.FormatInt(2*n, 10), strconv.FormatInt(2*n+1, 10)
+			joined := append(mustGet(t, clean, "/"+r.name+"/"+first+".m4s"),
+				mustGet(t, clean, "/"+r.name+"/"+second+".m4s")...)
+			if !bytes.Equal(mustGet(t, o, "/"+r.name+"/"+strconv.FormatInt(n, 10)+".m4s"), joined) {
+				t.Errorf("%s segment %d is not the clean origin's %s and %s in a row", r.name, n, first, second)
+			}
+			span := ticks(cleanR.spans[0]+cleanR.spans[1], r.track.Timescale)
+			if got := time.Duration(math.Round(segment.Duration * float64(time.Second))); got-span > time.Microsecond ||
+				span-got > time.Microsecond {
+				t.Errorf("%s segment %d's EXTINF is %v, want the two fragments' %v", r.name, n, got, span)
+			}
+			if pdt := clean.programDateTime(cleanR, 2*n); !segment.ProgramDateTime.Equal(pdt) {
+				t.Errorf("%s segment %d's PDT is %v, want the first fragment's %v", r.name, n, segment.ProgramDateTime, pdt)
+			}
+		}
+	}
+}

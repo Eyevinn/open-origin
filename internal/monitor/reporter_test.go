@@ -543,6 +543,31 @@ func TestAStageBuildDropsTheLastAVDriftReading(t *testing.T) {
 	}
 }
 
+// TestAStageBuildDropsTheLastTrackOffsetReading is #2356's Configuration
+// replace, as av_drift's above: a channel reconfigured onto
+// cmaf-ingest-tfdt reports no track offset, so a reading kept across Open would
+// be exported, frozen at its last value, on a channel whose runbook entry says
+// the gauge is absent.
+func TestAStageBuildDropsTheLastTrackOffsetReading(t *testing.T) {
+	const series = `open_origin_track_offset_seconds{channel="ch-a",track="a-main"}`
+	tracks, inputs := []api.TrackID{"v720", "a-main"}, []string{"primary"}
+	health := NewHealth(timing.NewScriptedClock(healthEpoch))
+
+	health.Open("ch-a", tracks, inputs, false).TrackOffset("a-main", 390*time.Millisecond)
+	if exported := scrape(t, health); !strings.Contains(exported, series+" 0.39") {
+		t.Fatalf("the first stage's reading is not exported:\n%s", exported)
+	}
+
+	reopened := health.Open("ch-a", tracks, inputs, false)
+	if exported := scrape(t, health); strings.Contains(exported, series) {
+		t.Errorf("a stage build kept the replaced stage's track offset reading:\n%s", exported)
+	}
+	reopened.TrackOffset("a-main", -time.Second)
+	if exported := scrape(t, health); !strings.Contains(exported, series+" -1") {
+		t.Errorf("the new stage's reading is not exported:\n%s", exported)
+	}
+}
+
 // TestAnSRTCallersRejectedDialsAndNegotiatedLatencyAreExportedPerInput is
 // #272's two series at the collector: rejected dials counted per input and
 // reason, and the negotiated latency held per input.

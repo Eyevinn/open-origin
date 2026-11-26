@@ -190,6 +190,10 @@ type heldSealer struct {
 
 func (s *heldSealer) Put(api.TrackRef, int64, []byte) error { return nil }
 
+func (s *heldSealer) SealBound(floor time.Duration) (time.Duration, time.Duration, int) {
+	return floor, 0, 0
+}
+
 func (s *heldSealer) CommitOpenPacks(ctx context.Context) (int, error) {
 	s.once.Do(func() { close(s.entered) })
 	select {

@@ -321,22 +321,29 @@ func TestADryRunDuringATransactionVoidsNotItsCommit(t *testing.T) {
 }
 
 // TestAnArrivalTimeChannelOnAnOffGridOriginStarts is B6 of #1284's review: an
-// arrival-time channel, d left at the schema's 2 s, on an origin of 3.2 s
-// segments (SVT's shape) is resolved and re-applied, since d is its own there.
+// arrival-time channel with d written as 2 s, on an origin of 3.2 s segments
+// (SVT's shape), is resolved and re-applied, since a written d is its own
+// there. With none written it takes the source's 3.2 s at the read, as the PDT
+// anchor does (the user's decision on #2362).
 func TestAnArrivalTimeChannelOnAnOffGridOriginStarts(t *testing.T) {
-	origin, _ := firstReadOrigin(t, 4, "3.200")
-	reads := newFirstReads()
-	loadApplied(t, reads, pulledChannel(origin.URL, "arrival-time", 0, ""))
-	if !awaitReapply(t, startReads(t, reads, nil)) {
-		t.Fatal("the re-apply was refused")
-	}
-	cfg, err := reads.load(reads.held()...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if news := cfg.Channels["news"]; news.AwaitingFirstRead() || news.SegmentDuration.Duration() != 2*time.Second {
-		t.Errorf("after its read: awaiting %t, d %s; want applied on its own 2s", news.AwaitingFirstRead(),
-			news.SegmentDuration)
+	for written, want := range map[string]time.Duration{`segmentDuration: "2s"`: 2 * time.Second,
+		"": 3200 * time.Millisecond} {
+		t.Run(fmt.Sprintf("written %q", written), func(t *testing.T) {
+			origin, _ := firstReadOrigin(t, 4, "3.200")
+			reads := newFirstReads()
+			loadApplied(t, reads, pulledChannel(origin.URL, "arrival-time", 0, written))
+			if !awaitReapply(t, startReads(t, reads, nil)) {
+				t.Fatal("the re-apply was refused")
+			}
+			cfg, err := reads.load(reads.held()...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if news := cfg.Channels["news"]; news.AwaitingFirstRead() || news.SegmentDuration.Duration() != want {
+				t.Errorf("after its read: awaiting %t, d %s; want applied on %s", news.AwaitingFirstRead(),
+					news.SegmentDuration, want)
+			}
+		})
 	}
 }
 
@@ -576,6 +583,49 @@ func TestAHeldOutChannelHoldsItsReadsLastFailureUntilAReadIsKept(t *testing.T) {
 			t.Errorf("an edited pulled half holds the old key's failure %q, want none", got)
 		}
 	})
+}
+
+// TestAFailedFirstReadOfARedirectedMasterNamesTheFetchWithoutTheCDNsPath is
+// #2444 (the coverage audit's gap 10) on the user's format B of #2405: a master
+// redirected to a CDN that carries a token in its path, whose media playlist
+// answers 404, leaves its channel awaiting_first_read holding a failure, and
+// logging a WARN, that name the fetch relative to the URL the master was read
+// from, beside the configured master, and never the CDN's path.
+func TestAFailedFirstReadOfARedirectedMasterNamesTheFetchWithoutTheCDNsPath(t *testing.T) {
+	const token = "PATH-TOKEN"
+	cdn := "/bpk-token/" + token + "/live/"
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/master.m3u8":
+			http.Redirect(w, r, cdn+"master.m3u8", http.StatusTemporaryRedirect)
+		case cdn + "master.m3u8":
+			_, _ = io.WriteString(w, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4000000\nv4000/media.m3u8\n"+
+				"#EXT-X-STREAM-INF:BANDWIDTH=1000000\nv1000/media.m3u8\n")
+		case cdn + "v1000/media.m3u8":
+			_, _ = io.WriteString(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:9\n"+
+				"#EXTINF:4.000,\n9.m4s\n#EXTINF:4.000,\n10.m4s\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(origin.Close)
+	reads := newFirstReads()
+	loadApplied(t, reads, pulledChannel(origin.URL, "arrival-time", 0, ""))
+	warned := make(logLines, 16)
+	startReadsLogging(t, reads, slog.NewTextHandler(warned, &slog.HandlerOptions{Level: slog.LevelWarn}), nil)
+
+	want := "GET v4000/media.m3u8 (master " + origin.URL + "/master.m3u8) answered 404"
+	if got := heldFailure(t, reads); strings.Contains(got, token) || !strings.Contains(got, want) {
+		t.Errorf("held failure %q prints the CDN's path, or not %q", got, want)
+	}
+	select {
+	case line := <-warned:
+		if strings.Contains(line, token) || !strings.Contains(line, want) {
+			t.Errorf("the WARN %q prints the CDN's path, or not %q", line, want)
+		}
+	case <-time.After(testsupport.WaitCap(t)):
+		t.Fatal("no WARN by the test's deadline")
+	}
 }
 
 // heldFailure is the first failure reads holds for news, by the test's deadline.

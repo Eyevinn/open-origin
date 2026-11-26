@@ -15,7 +15,8 @@ import (
 // v4000 lists 5.973 s, which alone would make k = 3 at d = 2 s; v1000 lists
 // 6.016 s then 5.973, so k = 4: not the first sample, nor the last, nor the
 // first rendition's. (A channel takes one hls-pull input,
-// #1379, so the renditions are what differ.)
+// #1379, so the renditions are what differ.) d is written: left to the
+// source, unequal EXTINFs are refused extinf-unequal (#2362).
 func TestTheFirstReadCarriesTheLongestSegmentOfEveryRendition(t *testing.T) {
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/master.m3u8" {
@@ -31,7 +32,7 @@ func TestTheFirstReadCarriesTheLongestSegmentOfEveryRendition(t *testing.T) {
 			"#EXTINF:"+first+",\n9.m4s\n#EXTINF:"+second+",\n10.m4s\n")
 	}))
 	t.Cleanup(origin.Close)
-	document := pulledChannel(origin.URL, "arrival-time", 0, "")
+	document := pulledChannel(origin.URL, "arrival-time", 0, `segmentDuration: "2s"`)
 
 	reads := newFirstReads()
 	loadApplied(t, reads, document)
@@ -53,14 +54,14 @@ func TestTheFirstReadCarriesTheLongestSegmentOfEveryRendition(t *testing.T) {
 }
 
 // TestTheFirstReadCarriesTheSourcesSegmentToTheChannel is #1285's carrier: an
-// arrival-time channel, d left at the schema's 2 s, on an origin of 6 s
-// segments keeps its own d and carries the source's 6 s, which is what its
+// arrival-time channel, d written as 2 s (unwritten it is the source's since
+// #2362), on an origin of 6 s segments keeps its own d and carries the source's 6 s, which is what its
 // silence threshold is sized by (k = 3). With d its own the read wrote nothing
 // before, so the threshold was one segment's.
 func TestTheFirstReadCarriesTheSourcesSegmentToTheChannel(t *testing.T) {
 	origin, _ := firstReadOrigin(t, 6, "6.000")
 	reads := newFirstReads()
-	loadApplied(t, reads, pulledChannel(origin.URL, "arrival-time", 0, ""))
+	loadApplied(t, reads, pulledChannel(origin.URL, "arrival-time", 0, `segmentDuration: "2s"`))
 	if !awaitReapply(t, startReads(t, reads, nil)) {
 		t.Fatal("the re-apply was refused")
 	}

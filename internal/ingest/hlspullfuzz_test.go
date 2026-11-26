@@ -26,7 +26,7 @@ func FuzzHLSPlaylist(f *testing.F) {
 	f.Add([]byte("#EXTM3U\n#EXTINF:,\n\n#EXT-X-PROGRAM-DATE-TIME:\nx\n"))
 	f.Fuzz(func(t *testing.T, body []byte) {
 		const limit = 8
-		_, texts, err := parseMedia(body, limit)
+		_, texts, err := parseMedia(body, limit, time.Second)
 		if err != nil {
 			if _, refused := RefusedReason(err); !refused {
 				t.Fatalf("a media playlist came back neither parsed nor refused: %v", err)

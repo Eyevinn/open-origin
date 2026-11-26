@@ -126,6 +126,11 @@ type InputSpec struct {
 	// live-edge rule (the user's bound, #1248), with d the loader's 1 s floor
 	// while the source's is unread. Zero bounds nothing.
 	PlaylistEntries int
+
+	// PlaylistD is the channel's d, or zero while the first read has not read
+	// it, so a refusal can name the window that would admit what a playlist
+	// lists (#2362).
+	PlaylistD time.Duration
 }
 
 // CompositeOptions are what a channel's source is built from.
@@ -219,6 +224,15 @@ type CompositeOptions struct {
 	// hls-program-date-time anchor, for the channel's timeline (#1249). Nil
 	// tells nothing.
 	PDT *PDTFacts
+
+	// ReferenceVideo is the channel's timing reference track, the timing
+	// stage's: the declared reference, else the first video track declared. An
+	// hls-pull input on the hls-program-date-time anchor reports each track's
+	// move off its own PDT against this one's (#2356). Empty reports none.
+	ReferenceVideo api.TrackID
+	// moves is the channel's track moves those inputs record, one per start
+	// (Composite). Nil reports none.
+	moves *trackMoves
 
 	// Frontier is the clock an hls-program-date-time channel judges its
 	// positions on, read from its inputs' playlists (#1342): their followers
@@ -323,14 +337,15 @@ func Composite(o CompositeOptions) func(context.Context) (<-chan api.MediaUnit, 
 
 		// The arbiter, once built, for the inputs' PDT views (withPDTOf).
 		var arbitrating atomic.Pointer[arbiter]
+		branches := o.branches(&arbitrating)
 		legs := make([]leg, 0, len(o.Inputs))
-		for _, input := range o.Inputs {
+		for i, input := range o.Inputs {
 			// One api.IngestSource per input, from the transport's own
 			// constructor. Composite consumes each one through exactly the
 			// channels the interface hands out, which is what keeps the merge
 			// honest: there is no privileged path a branch this package
 			// happens to have written could take.
-			source, err := newSource(o.withPDTOf(input, &arbitrating), input, log)
+			source, err := newSource(branches[i], input, log)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -392,6 +407,19 @@ func Composite(o CompositeOptions) func(context.Context) (<-chan api.MediaUnit, 
 
 		return units, events, nil
 	}
+}
+
+// branches is o as each input's branch is built with on one start: its own
+// PDT view (withPDTOf), and one track moves the start's branches all share, so a
+// track reads against the reference whichever input carries each (#2356).
+func (o CompositeOptions) branches(arbitrating *atomic.Pointer[arbiter]) []CompositeOptions {
+	moves := &trackMoves{}
+	branches := make([]CompositeOptions, len(o.Inputs))
+	for i, input := range o.Inputs {
+		branches[i] = o.withPDTOf(input, arbitrating)
+		branches[i].moves = moves
+	}
+	return branches
 }
 
 // withPDTOf is o as one input's branch is built with: its PDT is the input's

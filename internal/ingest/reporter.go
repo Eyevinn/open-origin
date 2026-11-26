@@ -141,6 +141,12 @@ type Reporter interface {
 	// the primitives here are what keep this package from having an opinion
 	// about a screen.
 	ServiceObserved(id uint16, name, provider string, at time.Time)
+
+	// TrackOffset reports, on the hls-program-date-time anchor, how far the
+	// node moved a track off its own PDT less how far it moved the timing
+	// reference track off its, later positive, so the reference reads 0
+	// (#2356). An hls-pull input that carries the channel reports it.
+	TrackOffset(track api.TrackID, offset time.Duration)
 }
 
 // report is a Reporter that may be absent, so no call site needs a nil check.
@@ -263,5 +269,11 @@ func (r report) FormatChanged(track api.TrackID, n int) {
 func (r report) ServiceObserved(id uint16, name, provider string, at time.Time) {
 	if r.to != nil {
 		r.to.ServiceObserved(id, name, provider, at)
+	}
+}
+
+func (r report) TrackOffset(track api.TrackID, offset time.Duration) {
+	if r.to != nil {
+		r.to.TrackOffset(track, offset)
 	}
 }

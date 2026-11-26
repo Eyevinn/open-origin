@@ -2256,3 +2256,238 @@ func TestATrackOnItsOwnMapIsCarriedOnItAcrossAJudgedJump(t *testing.T) {
 		}
 	}
 }
+
+// pulledFeed is an hls-pull feed: segments of perSeg frames, frame ticks
+// apart. Every unit of a segment carries the one arrival its fetch had. Video
+// and audio are fetched apart, and the audio arrives 200 ms before its video.
+// A segment in a track's lost map is given up at its deadline and never
+// delivered. That track's segments after it come late by its lateness, then
+// catch up one fetch a second. The lateness and the catch-up are parameters
+// of the fixture, not read from hlspull.go. By hlspull.go's deadline rule
+// (listed + 2·EXTINF), one given-up segment releases the next fetch about a
+// segment late, so about d. The trial's nhk read 11.567 s, near 2·d.
+func pulledFeed(segments, perSeg int, frame int64, lost, audioLost map[int]time.Duration) []api.MediaUnit {
+	const aac = 1920
+	segLen := int64(perSeg) * frame
+	d := time.Duration(segLen) * time.Second / 90000
+	arrivals := func(lead time.Duration, lost map[int]time.Duration) map[int]time.Time {
+		out := map[int]time.Time{}
+		var behind time.Time // where the catch-up after the last loss stands
+		for n := range segments {
+			at := stageEpoch.Add(time.Duration(n+1)*d + lead)
+			if late, given := lost[n]; given {
+				behind = stageEpoch.Add(time.Duration(n+2)*d + lead + late - time.Second)
+				continue
+			}
+			if behind = behind.Add(time.Second); behind.After(at) {
+				at = behind
+			}
+			out[n] = at
+		}
+		return out
+	}
+	video, audio := arrivals(400*time.Millisecond, lost), arrivals(200*time.Millisecond, audioLost)
+	var units []api.MediaUnit
+	for n := range segments {
+		at, delivered := video[n]
+		for f := 0; delivered && f < perSeg; f++ {
+			pts := int64(n*perSeg+f) * frame
+			units = append(units, api.MediaUnit{TrackID: "v720", PTS: pts, DTS: pts, RandomAccess: f == 0, ArrivalTS: at})
+		}
+	}
+	for pts := int64(0); pts < int64(segments)*segLen; pts += aac {
+		if at, delivered := audio[int(pts/segLen)]; delivered {
+			units = append(units, api.MediaUnit{TrackID: "a-main", PTS: pts, DTS: pts, RandomAccess: true, ArrivalTS: at})
+		}
+	}
+	sortByArrival(units)
+	return units
+}
+
+// TestAVideoSegmentGivenUpAndAReturnLateLeavesItsAudioOnItsVideo covers #2355,
+// the two pulled channels of the 2026-11-24 feeds trial.
+//
+// A video segment timed out and was given up at its deadline. The next one
+// came back later than the drift tolerance, while the audio, fetched apart,
+// kept arriving on time. The video's skip in timestamps is the lost segment,
+// not a step: its timeline went on, and its audio had already been placed
+// past the IDR the video returned on. Before the fix, the new anchor was
+// snapped from the late arrival, so the map took on the stall. The audio then
+// either took a map of its own, shifted by the lateness, or followed the lost
+// segment as a step. Either way video and audio stayed apart, by the lateness
+// or by a segment, for as long as the feed ran.
+//
+// When the audio loses the same segment and comes back late with its video,
+// the whole feed returned late, and the channel still re-anchors (#253). The
+// check reads the audio unit at the IDR's decode time, not the newest audio
+// unit. A pulled segment stamps one arrival on all its units, so the newest
+// audio unit can sit up to a segment past the IDR with the same arrival, and
+// read against the IDR it looked a segment early, as on time (review of #2407).
+//
+// A video whose timeline steps forward on its own, with nothing lost, is still
+// followed by its audio (PKG-6), across a step between the tolerance and a
+// segment too: there its audio, fetched a segment at a time, is also placed
+// past the step's end, and only the video's arrival tells the two apart. A lost
+// segment's return keeps pace with the video before it; a step's arrives early
+// by the step (review of #2407).
+func TestAVideoSegmentGivenUpAndAReturnLateLeavesItsAudioOnItsVideo(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name            string
+		frame           int64
+		perSeg          int
+		lost, audioLost map[int]time.Duration
+		reanchors       bool
+		step            int64 // the video's own forward step from segment 21 on, nothing lost
+	}{
+		// nhk: 29.97 fps, d 6.006 s, tolerance 3.003 s, back 11.567 s late.
+		{"nhk, one segment given up, back 11.567 s late", 3003, 180, map[int]time.Duration{20: 11567 * time.Millisecond}, nil, false, 0},
+		// The same feed, back later than the tolerance but by less than a segment.
+		{"nhk, one segment given up, back 5.6 s late", 3003, 180, map[int]time.Duration{20: 5600 * time.Millisecond}, nil, false, 0},
+		// npo1: 25 fps, d 4 s, tolerance 2 s, three timeouts. A video and an
+		// audio segment are given up together, and a second video segment
+		// 28 s later. Each video return is 3.7075 s late.
+		{"npo1, two breaks 28 s apart", 3600, 100,
+			map[int]time.Duration{20: 3707500 * time.Microsecond, 27: 3707500 * time.Microsecond}, map[int]time.Duration{20: 0}, false, 0},
+		// Both tracks lose the segment and come back late together.
+		{"nhk, both tracks back 11.567 s late", 3003, 180,
+			map[int]time.Duration{20: 11567 * time.Millisecond}, map[int]time.Duration{20: 11567 * time.Millisecond}, true, 0},
+		{"nhk, both tracks back 20 s late", 3003, 180,
+			map[int]time.Duration{20: 20 * time.Second}, map[int]time.Duration{20: 20 * time.Second}, true, 0},
+		// nhk with nothing lost: the video steps 4.004 s and 5.005 s, between
+		// the tolerance and a segment, and 8.008 s, past a segment.
+		{"nhk, the video steps 4.004 s", 3003, 180, nil, nil, false, 120 * 3003},
+		{"nhk, the video steps 5.005 s", 3003, 180, nil, nil, false, 150 * 3003},
+		{"nhk, the video steps 8.008 s", 3003, 180, nil, nil, false, 240 * 3003},
+		// Two segments given up in one window: the second return comes while
+		// the first one's catch-up is still in the window, and those units
+		// arrived late against their decode time (review of #2407).
+		{"nhk, two segments given up, back 11.567 s then 2 s late", 3003, 180,
+			map[int]time.Duration{18: 11567 * time.Millisecond, 22: 2 * time.Second}, nil, false, 0},
+		{"nhk, two segments given up, back 11.567 s then 5.6 s late", 3003, 180,
+			map[int]time.Duration{18: 11567 * time.Millisecond, 21: 5600 * time.Millisecond}, nil, false, 0},
+		{"nhk, two segments given up, each back 5.6 s late", 3003, 180,
+			map[int]time.Duration{17: 5600 * time.Millisecond, 19: 5600 * time.Millisecond}, nil, false, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d := time.Duration(int64(row.perSeg)*row.frame) * time.Second / 90000
+			options := twoTracks()
+			options.SegmentDuration = int64(row.perSeg) * row.frame * VideoTimescale / 90000
+			options.PaceToArrival = true
+			options.NoTSFraming = true
+			options.Classification = api.ClassificationPolicy{DriftTolerance: d / 2, Debounce: 8, JudgeFrames: 1}
+
+			units := pulledFeed(60, row.perSeg, row.frame, row.lost, row.audioLost)
+			for i := range units {
+				if units[i].TrackID == "v720" && units[i].DTS >= 21*int64(row.perSeg)*row.frame {
+					units[i].PTS += row.step
+					units[i].DTS += row.step
+				}
+			}
+			placed := runStage(t, units, options)
+
+			// Where each track's last unit sits on the grid against its own PTS.
+			// This is what a sample match of source against output reads.
+			offset := map[api.TrackID]time.Duration{}
+			boundaries := 0
+			for _, unit := range placed {
+				timescale := int64(VideoTimescale)
+				if unit.Unit.TrackID == "a-main" {
+					timescale = AudioTimescale
+				} else if unit.Boundary {
+					boundaries++
+				}
+				grid, err := unit.Grid.Track(timescale)
+				if err != nil {
+					t.Fatalf("Track: %v", err)
+				}
+				offset[unit.Unit.TrackID] = ticksDuration(unit.Anchor.GridTime(unit.Grid, unit.Unit.PTS, grid.Timescale), grid.Timescale) -
+					time.Duration(unit.Unit.PTS)*time.Second/90000
+			}
+			// A step the audio followed leaves the video's content the step behind
+			// its own timestamps against its audio.
+			if off := offset["v720"] - offset["a-main"] + time.Duration(row.step)*time.Second/90000; off > lipSyncBound || -off > lipSyncBound {
+				t.Errorf("the video ends %v off its audio, want within %v", off, lipSyncBound)
+			}
+			if row.reanchors && boundaries == 0 {
+				t.Errorf("the feed came back late on both tracks and the video opened no boundary: the map kept the stall")
+			}
+		})
+	}
+}
+
+// TestAStepWhoseReturnIsLateByMoreThanTheStepLessHalfASegmentReadsAsLoss pins
+// ADR-0015's known limit (#2355, review of #2407): a genuine forward video
+// step of X, shorter than a segment, whose return arrives late by L arrives
+// early against the video before it by X − L. Early by more than the drift
+// tolerance (d/2) it is a step and the audio follows it (keptPace tells it
+// from a lost stretch); early by less it reads as loss, as base reads it, and
+// the audio, already placed past the step's end, stays the step off its video.
+// That side is decided first by the evidence buffer's misplaced read
+// (evidence.go), with keptPace behind it. The limit is X − d/2, so a frame
+// either side of it decides it.
+func TestAStepWhoseReturnIsLateByMoreThanTheStepLessHalfASegmentReadsAsLoss(t *testing.T) {
+	t.Parallel()
+	const (
+		frame  = 3003 // nhk: 29.97 fps
+		perSeg = 180  // d 6.006 s
+		step   = 120 * frame
+	)
+	d := time.Duration(perSeg*frame) * time.Second / 90000
+	x := time.Duration(step) * time.Second / 90000
+	f := time.Duration(frame) * time.Second / 90000
+	for _, row := range []struct {
+		name   string
+		late   time.Duration
+		asLoss bool
+	}{
+		{"back a frame inside X − d/2 late, a step", x - d/2 - f, false},
+		{"back a frame past X − d/2 late, read as loss", x - d/2 + f, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			options := twoTracks()
+			options.SegmentDuration = perSeg * frame * VideoTimescale / 90000
+			options.PaceToArrival = true
+			options.NoTSFraming = true
+			options.Classification = api.ClassificationPolicy{DriftTolerance: d / 2, Debounce: 8, JudgeFrames: 1}
+
+			units := pulledFeed(60, perSeg, frame, nil, nil)
+			for i := range units {
+				if u := &units[i]; u.TrackID == "v720" && u.DTS >= 21*perSeg*frame {
+					u.PTS += step
+					u.DTS += step
+					u.ArrivalTS = u.ArrivalTS.Add(row.late)
+				}
+			}
+			sortByArrival(units)
+			placed := runStage(t, units, options)
+
+			offset := map[api.TrackID]time.Duration{}
+			for _, unit := range placed {
+				timescale := int64(VideoTimescale)
+				if unit.Unit.TrackID == "a-main" {
+					timescale = AudioTimescale
+				}
+				grid, err := unit.Grid.Track(timescale)
+				if err != nil {
+					t.Fatalf("Track: %v", err)
+				}
+				offset[unit.Unit.TrackID] = ticksDuration(unit.Anchor.GridTime(unit.Grid, unit.Unit.PTS, grid.Timescale), grid.Timescale) -
+					time.Duration(unit.Unit.PTS)*time.Second/90000
+			}
+			// Followed, the video's content ends the step behind its own
+			// timestamps against its audio; read as loss, it ends on them.
+			off := offset["v720"] - offset["a-main"] + x
+			t.Logf("late %v: the video ends %v off its audio, step-corrected", row.late, off)
+			want := time.Duration(0)
+			if row.asLoss {
+				want = x
+			}
+			if (off - want).Abs() > lipSyncBound {
+				t.Errorf("the video ends %v off its audio (step-corrected), want %v within %v", off, want, lipSyncBound)
+			}
+		})
+	}
+}

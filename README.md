@@ -60,7 +60,8 @@ curl -i localhost:8081/metrics      # 404 — /metrics is never on the public po
 `SIGHUP` re-reads the file, validates the whole document, and reconciles the running channels per
 channel — an invalid edit changes nothing and a valid edit to one channel does not touch the others.
 `SIGTERM` fails readiness first, then drains within `listeners.drainTimeout` — open responses
-finish, and each channel completes the segment it was writing before it stops.
+finish, and each channel completes the segment it was writing before it stops. The final seal of
+the open packs has a bound of its own and can run past it (runbook section 13).
 
 Every configuration in [`examples/`](examples/) is a working document with its own commentary, and all
 of them are loaded by the test suite so a schema change that breaks one breaks the build:

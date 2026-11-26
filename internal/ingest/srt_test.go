@@ -308,6 +308,7 @@ func (r *countingReport) MuxDelay(string, time.Duration)                    {}
 func (r *countingReport) InputActive(string, bool)                          {}
 func (r *countingReport) IngestRate(string, float64, float64, time.Time)    { r.rates++ }
 func (r *countingReport) FormatChanged(api.TrackID, int)                    {}
+func (r *countingReport) TrackOffset(api.TrackID, time.Duration)            {}
 func (r *countingReport) DialRejected(string, string)                       {}
 func (r *countingReport) FetchFailed(string, string, string)                {}
 func (r *countingReport) Hedged(string, string, string)                     {}

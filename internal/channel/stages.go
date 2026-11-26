@@ -412,6 +412,7 @@ func Stages(o Options) hub.Stages {
 			PDT:             pdt,
 			Frontier:        frontier,
 			Arrivals:        arrivals,
+			ReferenceVideo:  timingReference(stage.Config),
 		})
 
 		// The anchor source the channel pins its grid with, as the document's own
@@ -750,6 +751,7 @@ func inputs(cfg config.ChannelConfig) []ingest.InputSpec {
 			// An hls-pull input's binding and its playlist bound (ING-15).
 			Renditions:      renditions(input),
 			PlaylistEntries: playlistEntries(input, cfg),
+			PlaylistD:       cfg.SegmentDuration.Duration(),
 		})
 	}
 	return specs
@@ -863,6 +865,14 @@ func bindings(input config.Input) []demux.TrackBinding {
 		})
 	}
 	return out
+}
+
+// timingReference is the track the channel's sink hands its timing stage as the
+// reference video, from the same declaration (Stages builds the sink with
+// both), for the hls-pull door to measure each track's move against (#2356).
+func timingReference(cfg config.ChannelConfig) api.TrackID {
+	video, _ := referenceTracks(api.TrackID(cfg.ReferenceVideo()), declaredTracks(cfg))
+	return video
 }
 
 // declaredTracks flattens the ChannelConfig's inputs into the one track set a

@@ -88,6 +88,13 @@ type Reporter interface {
 	// synced feed reads none whatever its picture reorder (#2116).
 	AVDrift(drift time.Duration)
 
+	// TrackOffset reports how far the track's map places a timestamp from where
+	// the reference track's places it, later positive (#2356): a map of its own
+	// or a follow puts the track that far off its reference, and the reference,
+	// on the channel anchor, reads 0. Arrival-time anchors only; on the PDT
+	// anchor the hls-pull door reports it (ingest.Reporter.TrackOffset).
+	TrackOffset(track api.TrackID, offset time.Duration)
+
 	// PTSResidual reports a placed video frame's distance from its slot on the
 	// grid's frame lattice: signed, early negative (task #1259, residual.go).
 	PTSResidual(track api.TrackID, residual time.Duration)
@@ -2621,6 +2628,10 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 		// (#2116). The drift compares the two on their decode times.
 		drift := s.latestReferenceVideoSkew - s.latestReferenceVideoReorder - s.latestReferenceAudioSkew
 		s.options.Report.AVDrift(drift.Abs())
+	}
+	if s.options.Report != nil && !s.options.InheritedTimeline && !inFlight {
+		at := func(track api.TrackID) int64 { return s.anchorFor(track).GridTime(s.grid, 0, trackGrid.Timescale) }
+		s.options.Report.TrackOffset(unit.TrackID, ticksDuration(at(unit.TrackID)-at(s.reference), trackGrid.Timescale))
 	}
 	if !inFlight {
 		// The input's shape, reported and never acted on (residual.go). A unit

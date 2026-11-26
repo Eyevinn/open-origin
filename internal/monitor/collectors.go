@@ -230,6 +230,7 @@ type healthCollector struct {
 	stateTime     *prometheus.Desc
 	clockSkew     *prometheus.Desc
 	avDrift       *prometheus.Desc
+	trackOffset   *prometheus.Desc
 	ingestJitter  *prometheus.Desc
 	muxDelay      *prometheus.Desc
 	inputActive   *prometheus.Desc
@@ -379,6 +380,11 @@ func newHealthCollector(health *Health) *healthCollector {
 			"open_origin_av_drift_seconds",
 			"Absolute difference between the latest signed grid-minus-arrival skew of the reference audio and video tracks, the audio's read on its PTS and the video's on its DTS so picture reorder is not drift; arrival-time anchors only.",
 			[]string{"channel"}, nil,
+		),
+		trackOffset: prometheus.NewDesc(
+			"open_origin_track_offset_seconds",
+			"Signed distance the node placed the track off the channel's timing reference track, later positive; the reference reads 0. On an arrival-time anchor, how far the track's map (a map of its own, or its video's it follows) places a timestamp from the reference's; on the hls-program-date-time anchor, how far the node moved the track off its own PDT (a video onto a whole segment, an audio by its session's latest video move, and unmoved when its input declares no video) less how far it moved the reference off its. The node's own placement: a source whose tracks are apart before the node is not in it, and every move off the source reads, a correction included (a map the node gave a track whose timestamps stepped alone, or a follow of a video whose timestamps stepped). Absent on cmaf-ingest-tfdt, where the node does not move its tracks. Absent until the track places a unit on a stage that reports it, and dropped on a Configuration replace until the new stage places it.",
+			[]string{"channel", "track"}, nil,
 		),
 		residual: prometheus.NewDesc(
 			"open_origin_ingest_pts_residual_seconds",
@@ -693,6 +699,9 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 		}
 		if channel.hasAVDrift {
 			out <- prometheus.MustNewConstMetric(c.avDrift, prometheus.GaugeValue, channel.avDrift.Seconds(), name)
+		}
+		for track, offset := range channel.trackOffset {
+			out <- prometheus.MustNewConstMetric(c.trackOffset, prometheus.GaugeValue, offset.Seconds(), name, string(track))
 		}
 		for track, histogram := range channel.residuals {
 			for side, label := range residualSides {

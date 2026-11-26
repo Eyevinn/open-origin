@@ -55,6 +55,19 @@
 // The segment duration a step or an off-grid PDT counts in is the video
 // track's own first fragment, which is the grid a channel fed from this origin
 // runs on.
+//
+// # Shapes
+//
+// Three flags serve a lawful shape a real origin has and the default does not
+// (#2446):
+//
+//   - -master-redirect P: the master answers 307 to /P/master.m3u8, and every
+//     object is served under /P/ only, so a puller that resolves the master's
+//     relative rendition URIs against the URL it asked for is answered 404;
+//   - -pdt-every N: only a segment whose media sequence is a multiple of N
+//     carries EXT-X-PROGRAM-DATE-TIME, as TV5Monde, NPO and S4C stamp (#2360);
+//   - -segment-fragments K: each segment is K of the fixture's fragments in a
+//     row, its EXTINF their sum; K divides the fixture's fragment count.
 package main
 
 import (
@@ -93,6 +106,11 @@ var (
 	faultForeign  = flag.String("fault-foreign-host", "", "with -serve, a host every map and segment URI names")
 	faultPlaylist = flag.Int("fault-playlist-bytes", 0, "with -serve, the size each media playlist is padded past")
 	faultListing  = flag.Duration("fault-listing-delay", 0, "with -serve, how long after its end a segment is listed")
+
+	masterRedirect = flag.String("master-redirect", "",
+		"with -serve, the path the master answers 307 to, under which every object is served; empty is none")
+	pdtEvery   = flag.Int64("pdt-every", 1, "with -serve, carry PDT only on a media sequence that is a multiple of this")
+	perSegment = flag.Int("segment-fragments", 1, "with -serve, how many of the fixture's fragments one segment is")
 )
 
 // faults are the -fault-* flags. A sequence of -1 is a fault that is off.
@@ -107,6 +125,11 @@ type faults struct {
 	foreignHost   string
 	playlistBytes int
 	listingDelay  time.Duration
+
+	// The shapes (# Shapes); zero is the default shape.
+	redirect   string // -master-redirect, without slashes
+	pdtEvery   int64  // -pdt-every; 0 or 1 stamps every segment
+	perSegment int    // -segment-fragments; 0 or 1 is one fragment a segment
 }
 
 // noFaults is an origin that serves the fixture as it is.
@@ -118,8 +141,9 @@ type rendition struct {
 	audio     bool
 	bandwidth uint32
 	track     fixtureTrack
-	starts    []uint64 // each fragment's own tfdt
-	spans     []uint64 // each fragment's own duration
+	starts    []uint64   // each segment's own tfdt: its first fragment's
+	spans     []uint64   // each segment's own duration: its fragments' summed
+	parts     [][][]byte // each segment's fragments, in order
 }
 
 // origin is the served state: everything a response is computed from.
@@ -153,6 +177,7 @@ func serveHLS(fixture string) error {
 		missing: *fault404, stepBy: *faultStep, stepAt: *faultStepAt, stepUntil: *faultStepTo, offGrid: *faultOffGrid,
 		offGridBy: *faultOffBy,
 		noPDT:     *faultNoPDT, foreignHost: *faultForeign, playlistBytes: *faultPlaylist, listingDelay: *faultListing,
+		redirect: strings.Trim(*masterRedirect, "/"), pdtEvery: *pdtEvery, perSegment: *perSegment,
 	})
 	if err != nil {
 		return err
@@ -194,10 +219,17 @@ func newOrigin(tracks []fixtureTrack, labels []uint32, window int, f faults) (*o
 	if video == nil || audio == nil || len(tracks) != 2 {
 		return nil, errors.New("-serve hls needs a fixture of one video track and one audio track")
 	}
+	if f.pdtEvery < 0 {
+		return nil, errors.New("-pdt-every must be positive")
+	}
+	per := max(f.perSegment, 1)
+	if len(video.Fragments)%per != 0 || len(audio.Fragments)%per != 0 {
+		return nil, fmt.Errorf("-segment-fragments %d does not divide the fixture's fragment count", per)
+	}
 	o := &origin{window: window, faults: f, now: time.Now}
 	add := func(name string, isAudio bool, bandwidth uint32, track fixtureTrack) error {
 		r := rendition{name: name, audio: isAudio, bandwidth: bandwidth, track: track}
-		for _, body := range track.Fragments {
+		for i, body := range track.Fragments {
 			start, err := decodeTime(body)
 			if err != nil {
 				return err
@@ -206,7 +238,13 @@ func newOrigin(tracks []fixtureTrack, labels []uint32, window int, f faults) (*o
 			if err != nil {
 				return err
 			}
-			r.starts, r.spans = append(r.starts, start), append(r.spans, span)
+			if i%per != 0 {
+				last := len(r.spans) - 1
+				r.spans[last] += span
+				r.parts[last] = append(r.parts[last], body)
+				continue
+			}
+			r.starts, r.spans, r.parts = append(r.starts, start), append(r.spans, span), append(r.parts, [][]byte{body})
 		}
 		o.renditions = append(o.renditions, r)
 		return nil
@@ -276,13 +314,27 @@ func (o *origin) programDateTime(r rendition, sequence int64) time.Time {
 	return pdt.UTC()
 }
 
+// root is the path every object is served under: /, or -master-redirect's.
+func (o *origin) root() string {
+	if o.faults.redirect == "" {
+		return "/"
+	}
+	return "/" + o.faults.redirect + "/"
+}
+
 func (o *origin) handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /master.m3u8", func(w http.ResponseWriter, _ *http.Request) {
+	root := o.root()
+	if root != "/" {
+		mux.HandleFunc("GET /master.m3u8", func(w http.ResponseWriter, req *http.Request) {
+			http.Redirect(w, req, root+"master.m3u8", http.StatusTemporaryRedirect)
+		})
+	}
+	mux.HandleFunc("GET "+root+"master.m3u8", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		_, _ = w.Write(o.master())
 	})
-	mux.HandleFunc("GET /{rendition}/{object}", func(w http.ResponseWriter, req *http.Request) {
+	mux.HandleFunc("GET "+root+"{rendition}/{object}", func(w http.ResponseWriter, req *http.Request) {
 		r, ok := o.rendition(req.PathValue("rendition"))
 		if !ok {
 			http.NotFound(w, req)
@@ -368,7 +420,7 @@ func (o *origin) media(r rendition) []byte {
 	playlist.SetWritePrecision(-1) // every EXTINF exact, the audio's 2.005333… included
 	prefix := ""
 	if o.faults.foreignHost != "" {
-		prefix = "http://" + o.faults.foreignHost + "/" + r.name + "/"
+		prefix = "http://" + o.faults.foreignHost + o.root() + r.name + "/"
 	}
 	playlist.SetDefaultMap(prefix+"init.mp4", 0, 0)
 	// RFC 8216 §7: EXT-X-MAP outside an I-frames-only playlist needs version 6;
@@ -382,7 +434,7 @@ func (o *origin) media(r rendition) []byte {
 		if err := playlist.Append(uri, ticks(r.spans[sequence%count], r.track.Timescale).Seconds(), ""); err != nil {
 			panic(err) // the window holds exactly window segments
 		}
-		if withPDT {
+		if withPDT && sequence%max(o.faults.pdtEvery, 1) == 0 {
 			_ = playlist.SetProgramDateTime(o.programDateTime(r, sequence))
 		}
 	}
@@ -397,7 +449,15 @@ func (o *origin) media(r rendition) []byte {
 // and its sidx's earliest_presentation_time carried forward.
 func (o *origin) segmentOf(r rendition, sequence int64) ([]byte, error) {
 	_, shift := o.decodeTimeOf(r, sequence)
-	return shiftSegment(r.track.Fragments[sequence%int64(len(r.track.Fragments))], shift)
+	var out []byte
+	for _, part := range r.parts[sequence%int64(len(r.parts))] {
+		body, err := shiftSegment(part, shift)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, body...)
+	}
+	return out, nil
 }
 
 // shiftSegment is shiftDecodeTime for a served segment: the same tfdt shift,
