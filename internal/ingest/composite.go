@@ -669,9 +669,10 @@ func (b *branch) Events() <-chan api.SourceEvent { return b.events }
 
 // Describe is what this input says about itself, for /api/streams and for logs.
 //
-// Endpoint is Address.String(), which renders per transport and never renders a
-// credential: a passphrase and a stream key are #SecretRefs the document points
-// at and this struct never sees (OPS-5).
+// Endpoint is Address.endpoint(), which renders per transport and never renders
+// a credential: a passphrase and a stream key are #SecretRefs the document points
+// at and this struct never sees, and an hls-pull master is its host alone
+// (OPS-5).
 func (b *branch) Describe() api.SourceInfo {
 	tracks := make([]api.TrackID, 0, len(b.input.Tracks))
 	for _, track := range b.input.Tracks {
@@ -679,7 +680,7 @@ func (b *branch) Describe() api.SourceInfo {
 	}
 	return api.SourceInfo{
 		Transport: b.input.Address.Transport,
-		Endpoint:  b.input.Address.String(),
+		Endpoint:  b.input.Address.endpoint(),
 		Tracks:    tracks,
 		// Whether this node reads the grid or estimates it is decided by the
 		// channel's anchor, not by the door the media arrives through

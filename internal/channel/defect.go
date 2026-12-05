@@ -129,11 +129,28 @@ func misalignedTracks(cause error) error { return permanentDefect{cause.Error()}
 // segmentDuration instead. The sentence names no refusal, since ErrSegmentMisfit
 // does not say which one it was and a d refused for one is often whole in the
 // others; the cause after it names the one and the duration to type.
-func unanchorableStream(cause error) error {
-	if errors.Is(cause, timing.ErrSegmentMisfit) {
+//
+// "No video" is said only when no video unit was held (timing.ErrHeldBeforeVideo);
+// a hold with video in it is video that states no grid (#2528, D-2528-3). And on a
+// pulled input no video held is not a defect but the one case here that trying
+// again helps: its followers deliver each track a segment at a time in the order
+// their fetches complete, so its audio can fill the hold before its first video
+// arrives, and a new join is a new order. That cause is returned as a plain error
+// for the hub's restart path to retry (D-2528-2).
+func unanchorableStream(cause error, pulled bool) error {
+	switch {
+	case errors.Is(cause, timing.ErrSegmentMisfit):
 		return permanentDefect{fmt.Sprintf(
 			"the channel's segmentDuration does not fit the stream, so no grid is built "+
 				"and nothing can be packaged: %s", cause.Error())}
+	case !errors.Is(cause, timing.ErrHeldBeforeVideo):
+		return permanentDefect{fmt.Sprintf(
+			"the feed's video states no grid, so no interval can be anchored and nothing further "+
+				"can be packaged: %s", cause.Error())}
+	case pulled:
+		return fmt.Errorf("the pulled feed's audio filled the anchoring stage's hold before its first video "+
+			"arrived, which is the order its fetches completed in and not the feed's, so the channel joins its "+
+			"origin again: %w", cause)
 	}
 	return permanentDefect{fmt.Sprintf(
 		"the feed carries no video, so no interval can be anchored and nothing further "+

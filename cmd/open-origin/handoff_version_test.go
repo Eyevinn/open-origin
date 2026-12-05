@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -43,8 +44,8 @@ func TestARunningNodeRefusesATakerOfAnotherProtocolVersionBeforeTheSeal(t *testi
 	// A node that sealed instead would end the takeover at this bound, not the wait cap.
 	cfg.Listeners.DrainTimeout = config.Duration(time.Second)
 	tier := newHeldTier()
-	logger, logged := captureLog(t)
-	running, done := runningNodeWith(t, cfg, tier, nil, nil, logger)
+	logged := &lockedLog{} // the node writes while the test reads
+	running, done := runningNodeWith(t, cfg, tier, nil, nil, slog.New(slog.NewTextHandler(logged, nil)))
 	addr := running.PublicAddr()
 
 	conn, err := net.Dial("unix", store.HandoffSocket(cfg.Node.SegDir))
@@ -82,17 +83,17 @@ func TestARunningNodeRefusesATakerOfAnotherProtocolVersionBeforeTheSeal(t *testi
 // TestARunningNodeRefusesASilentTakerItForwardsNothingTo is review-2352-r1
 // B1 (#2348, the user 2026-11-24): a taker that sends nothing, on a node with
 // no track to cut, never sent a version, which is version 0 and differs. At
-// the drain timeout it is refused before the seal with one ERROR naming both
+// the same cut's bound it is refused before the seal with one ERROR naming both
 // versions, and the node serves on, its tier never asked to seal.
 func TestARunningNodeRefusesASilentTakerItForwardsNothingTo(t *testing.T) {
 	cfg := handoffConfig(t, "news")
-	cfg.Listeners.DrainTimeout = config.Duration(time.Second) // what the run waits out
+	sameCutIn(cfg, time.Second) // what the run waits out
 	// The configured input is not the one carrying, so the gate has no track to compare.
 	health := monitor.NewHealth(timing.SystemClock{})
 	health.Open("news", []api.TrackID{newsTrack.Track}, []string{"in", "backup"}, false).InputActive("in", false)
 	tier := newHeldTier()
-	logger, logged := captureLog(t)
-	running, done := runningNodeWith(t, cfg, tier, nil, health, logger)
+	logged := &lockedLog{} // the node writes while the test reads
+	running, done := runningNodeWith(t, cfg, tier, nil, health, slog.New(slog.NewTextHandler(logged, nil)))
 	addr := running.PublicAddr()
 
 	conn, err := net.Dial("unix", store.HandoffSocket(cfg.Node.SegDir))

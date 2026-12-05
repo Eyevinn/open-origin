@@ -169,9 +169,10 @@ If `filler.maxDuration` is set and elapses, the channel is declared dead (A3,
 
 1. The process receives SIGTERM (`cmd/open-origin/serve.go:779` `supervise`). Signals are caught at
    the top of `serve` and acted on once the loop runs (#772). The operator console's Restart,
-   `POST /api/node/restart` on the control listener, starts the same drain from the same loop
-   (`internal/monitor/handler.go:428`, `internal/monitor/restart.go`,
-   `cmd/open-origin/serve.go:824-832`; MON-3).
+   `POST /api/node/restart` on the control listener, does not drain: it starts `serve --takeover`
+   with the node's own arguments, which takes the node over (ADR-0017), and the old process exits 0
+   once the taker answers; a node that cannot be taken over answers 409 and runs on
+   (`internal/monitor/restart.go`, `cmd/open-origin/takeover.go` `restarter`; MON-3, OUT-8, #2397).
 2. Readiness fails immediately so a load balancer stops routing.
 3. The drain runs in **four** phases in a fixed order, and the order is a guarantee rather than an
    accident (`internal/output/listeners.go:588-647`): as readiness fails, the contribution doors
@@ -193,11 +194,9 @@ If `filler.maxDuration` is set and elapses, the channel is declared dead (A3,
    that waited for its sessions would spend the node's whole deadline; a channel's stop ends its
    sessions instead, the close spends none of the deadline, and a door therefore never returns
    `ErrDrainDeadline` (`internal/output/listeners.go:627-639`).
-5. The process exits: 0 after a signal, and 75 (`EX_TEMPFAIL`) after a Restart, for whatever
-   supervises it to start the binary on disk again; with nothing supervising it, the node stays
-   stopped (`cmd/open-origin/main.go:28-32` `exitRestart`, `cmd/open-origin/serve.go:90-104`
-   `exitFor`; MON-3). On restart it recomputes the grid position from the wall clock and continues
-   the numbering (`docs/user-guide.md` §8).
+5. The process exits 0 once the drain has ended, past its deadline too, and 1 when a phase failed
+   for another reason (`cmd/open-origin/serve.go` `exitFor`). On restart it recomputes the grid
+   position from the wall clock and continues the numbering (`docs/user-guide.md` §8).
 6. With `node.segdir` configured, the disk tier is reclaimed at startup and the DVR window resumes;
    without it, the window refills from the live edge (`cmd/open-origin/serve.go:1713` `reclaimSegDir`,
    `internal/store/reclaim.go`). An `hls-pull` channel still awaiting its first read keeps its
@@ -271,10 +270,11 @@ browser from the control listener's JSON routes, and it saves through the same `
 routes with `If-Match` (`internal/monitor/ui/ui.go:30`, `internal/monitor/handler.go:360-365`,
 `internal/monitor/doc.go`; MON-3, #1512). Its one other mutation is Restart, the Control API's
 `POST /api/node/restart`: a request without `Content-Type: application/json` is a 415, a node
-started with no way to restart answers 501, and otherwise the answer is 202 and the node drains as
-in S3 (`internal/monitor/restart.go:19-30`). Its trends are the one place the node looks outward on
-a viewer's behalf: a series route asks the Prometheus server `prometheus.url` names for a fixed
-query, and answers 200 with the reason when it cannot be had (`internal/monitor/series.go:222`,
+started with no way to restart answers 501, a node that cannot be taken over 409 with its reason, a
+successor that could not be started 500, and otherwise the answer is 202 and `serve --takeover`
+takes the node over, as in S3 step 1 (`internal/monitor/restart.go`). Its trends are the one
+place the node looks outward on a viewer's behalf: a series route asks the Prometheus server
+`prometheus.url` names for a fixed query, and answers 200 with the reason when it cannot be had (`internal/monitor/series.go:222`,
 MON-16).
 
 ### S5. A channel's pipeline keeps failing (failure: pipeline)
@@ -433,7 +433,7 @@ flowchart LR
 | Schedule | which Programme is on now and next, from an XMLTV file re-read when its modification time changes or the generated hourly default; the poll loop and its follower; the `ProgrammeID` derivation | Programme, schedule, ProgrammeID | Configuration plane, Timing (`internal/schedule/doc.go`) |
 | Supervision | admission and its cost model, the hold-out of a pull channel awaiting its first read, restart policy, reconcile to a new generation | ChannelConfig, lifecycle, generation | Generation (`internal/hub/doc.go`) |
 | Configuration plane | schema, precedence chain, validation, effective rendering, secret-reference resolution, the one writable document, the declared-versus-evaluated read of a member (`internal/config/expressions.go`) | document, generation, ChannelConfig, secret reference | none (`internal/config/doc.go`, `internal/config/secret.go`) |
-| Node self-report | health, readiness, metrics, preview picture, read and mutating control surface, the operator console (plain ES modules embedded in the binary, a client of the control routes), the events, schedule, catch-up and trend routes, and the delivery origin mounted on the control listener for the console's player, and the console's Restart, which hands the node to the signal loop's drain (`internal/monitor/restart.go`; MON-3, MON-16) | readiness policy, SLI | Supervision, Configuration plane, Schedule; outward, only the Prometheus server `prometheus.url` names (`internal/monitor/doc.go`) |
+| Node self-report | health, readiness, metrics, preview picture, read and mutating control surface, the operator console (plain ES modules embedded in the binary, a client of the control routes), the events, schedule, catch-up and trend routes, and the delivery origin mounted on the control listener for the console's player, and the console's Restart, which starts the process that takes the node over (`internal/monitor/restart.go`; MON-3, MON-16) | readiness policy, SLI | Supervision, Configuration plane, Schedule; outward, only the Prometheus server `prometheus.url` names (`internal/monitor/doc.go`) |
 
 Two axes are kept apart by name: a channel's **lifecycle** (admitted, rejected, running, restarting,
 stopping, stopped, failed) belongs to Supervision, its **health** (LIVE, DEGRADED, FILLER) belongs
@@ -482,12 +482,14 @@ flowchart TB
   paramsets["internal/paramsets"]
   iframe["internal/iframe"]
   pathelem["internal/pathelem"]
+  held["internal/held"]
   api["pkg/api (frozen, stdlib only)"]
   cmd --> channel & hub & ingest & output & monitor & store & timeline & config & preview & schedule
   cmd -.blank import.-> dash & hls
   channel --> config & demux & hub & ingest & loss & monitor & output & packager & preview & schedule & slate
   config --> ingest & pathelem
   store --> pathelem
+  store & timeline --> held
   ingest --> demux & loss
   monitor --> hub & config & preview & ingest & packager & schedule
   output --> monitor & packager & config & store
@@ -502,7 +504,7 @@ flowchart TB
 
 | Build unit | Implements (business area) | Depends on (internal) | Path |
 |---|---|---|---|
-| `cmd/open-origin` | composition root: constructs the clock, stores, listeners, doors, hub; signal loop | channel, config, hub, ingest, monitor, output, preview, schedule, store, timeline, timing, api; dash and hls by blank import | `cmd/open-origin/main.go`, `serve.go`, `firstread.go` |
+| `cmd/open-origin` | composition root: constructs the clock, stores, listeners, doors, hub; signal loop | channel, config, hub, ingest, monitor, output, preview, schedule, store, timeline, timing, api; dash and hls by blank import | `cmd/open-origin/main.go`, `serve.go`, `takeover.go`, `firstread.go` |
 | `pkg/api` | the contract set: 52 frozen types, the only surface an external adapter compiles against | none | `pkg/api/doc.go`, `pkg/api/freeze_test.go`, `docs/internal/interface-freeze.md` |
 | `internal/channel` | Generation | config, demux, hub, iframe, ingest, loss, monitor, output, packager, paramsets, preview, schedule, slate, timing, api | `internal/channel/` |
 | `internal/hub` | Supervision | config, ingest, timing, api | `internal/hub/` |
@@ -510,12 +512,13 @@ flowchart TB
 | `internal/loss` | Loss verdict | api | `internal/loss/detector.go` |
 | `internal/demux` | Demux | api, and its own `es`, `pes`, `psi` subpackages | `internal/demux/session.go`, `serviceinfo.go`, `es/`, `pes/`, `psi/` |
 | `internal/paramsets` | codec facts derived from parameter sets | api | `internal/paramsets/paramsets.go` |
+| `internal/held` | the one state machine a takeover's hold runs (off, held, dropped) and the items it keeps, shared by the store's and the timeline's holds | none | `internal/held/held.go` |
 | `internal/pathelem` | the one fold from a channel id or track name to a path element, asked by the store and by the loader's refusal of two ids that fold together | none | `internal/pathelem/pathelem.go` |
 | `internal/timing` | Timing, plus the shared manifest projection | api | `internal/timing/anchor.go`, `grid.go`, `stage.go`, `reanchor.go`, `projection.go`, `classify.go`, `residual.go`, `invariants.go` |
 | `internal/packager` | Packaging | paramsets, timing, api | `internal/packager/` |
 | `internal/slate` | Slate (AVC, HEVC video; AAC, AC-3, E-AC-3 silence) | paramsets, timing, api | `internal/slate/` |
-| `internal/store` | Archive (RAM ring, disk spill, partition janitor, reclaim, the filler refusal) | pathelem, api | `internal/store/memory.go`, `spill.go`, `mfra.go`, `packread.go`, `partition.go`, `reclaim.go`, `filler.go`, `resumption.go`, `programmes.go` |
-| `internal/timeline` | Timeline (in-process sink) | api | `internal/timeline/inproc.go` |
+| `internal/store` | Archive (RAM ring, disk spill, partition janitor, reclaim, the filler refusal) | held, pathelem, api | `internal/store/memory.go`, `spill.go`, `mfra.go`, `packread.go`, `partition.go`, `reclaim.go`, `filler.go`, `resumption.go`, `programmes.go` |
+| `internal/timeline` | Timeline (in-process sink) | held, api | `internal/timeline/inproc.go` |
 | `internal/schedule` | a channel's planned schedule: XMLTV or the hourly default, now/next (epic #1291); the XMLTV poll loop and its follower | config, timing, api | `internal/schedule/schedule.go`, `xmltv.go` |
 | `internal/dash`, `internal/hls`, `internal/iframe` | Rendering | iframe, paramsets, preview (the tile and sheet size, `internal/dash/thumbnail.go:88-89`, `internal/hls/image.go:66`), timing, api | `internal/dash/`, `internal/hls/`, `internal/iframe/iframe.go` |
 | `internal/output` | Delivery edge: the public and control pair, the contribution doors, TLS, drain, origin routes | config, iframe, monitor, packager, paramsets, store, timing, api | `internal/output/listeners.go`, `origin.go`, `programmes.go`, `filler.go`, `acme.go`, `writer.go` |
@@ -570,7 +573,7 @@ One OS process. Every unit below is a goroutine or goroutine group inside it; ev
 
 | Runtime unit | Runs | Invoked by | Concurrency | Talks to | Sync/async | Timeout | On failure |
 |---|---|---|---|---|---|---|---|
-| signal loop | `supervise` in `cmd/open-origin/serve.go:779` | SIGHUP, SIGTERM, SIGINT, and a Restart from the control server (`serve.go:824-832`) | main goroutine; a reload holds the control plane's transaction lock, so it never runs beside a control transaction (`serve.go:859-865`, #451) | config loader, hub reconcile, listeners drain | sync | drain 30s (`defaults.cue:54`) | SIGHUP with an invalid document leaves the running generation untouched (`serve.go:854`); a changed `listeners`, `logging` or `node` field that only a restart applies is left out, the rest is applied, and one WARN names it as taking effect on restart (`internal/config/restart.go:89`, `internal/monitor/transaction.go:593`, #494, #532) |
+| signal loop | `supervise` in `cmd/open-origin/serve.go:779` | SIGHUP, SIGTERM, SIGINT | main goroutine; a reload holds the control plane's transaction lock, so it never runs beside a control transaction (`serve.go:859-865`, #451) | config loader, hub reconcile, listeners drain | sync | drain 30s (`defaults.cue:54`) | SIGHUP with an invalid document leaves the running generation untouched (`serve.go:854`); a changed `listeners`, `logging` or `node` field that only a restart applies is left out, the rest is applied, and one WARN names it as taking effect on restart (`internal/config/restart.go:89`, `internal/monitor/transaction.go:593`, #494, #532) |
 | public delivery server | `internal/output/listeners.go`, routes in `origin.go:384` | HTTP from players and CDN on `:8081` (`defaults.cue:15-16`) | one goroutine per connection | store, timeline, renderers, slate regeneration | sync request/response, chunked body while a segment grows | readHeader 10s, read 30s, write 0s (unbounded, streaming), idle 120s (`defaults.cue:18-23`) | drained first on shutdown; 404 for unknown channel; 503 counted by A20 |
 | control server | `internal/output/listeners.go`, routes in `internal/monitor/handler.go:382-428` | HTTP from operators and Prometheus on `:8080` (`defaults.cue:44-45`) | one goroutine per connection | config store, hub, health, preview, timeline, schedules; the delivery origin's own handler under `/origin/*` for the console's player; Prometheus, for the series routes | sync | readHeader 10s, read 30s, write 30s, idle 120s (`defaults.cue:49-52`) | serves the operator console at `/` and its embedded files (`internal/monitor/handler.go:360-366`); bearer required off loopback, else startup refusal (`internal/monitor/auth.go`); `/healthz` and `/readyz`'s status answer without it, `/readyz`'s reason only with it (`internal/monitor/handler.go:331-338`, #798); drained last, outliving delivery and the channels |
 | SRT contribution door | `internal/ingest/srt.go:1185`, bound before the pair (`cmd/open-origin/serve.go:350-357`) | an SRT caller connecting, routed by `streamid`, which on a listener input must be the input's own `<channel>/<input>` (`input.cue:148-160`, #505) | one goroutine per connection | the per-input demux session | async | peer-idle 5s (`listeners.cue:434`), 30s without a payload (`:425`), TSBPD latency 120ms (`:417`) | refuses a new caller as `draining` from the drain's start and is closed after the channel phase, never drained (`internal/ingest/srt.go:147-153`); a door that dies is logged and left dead, delivery is untouched (`cmd/open-origin/serve.go:370-374`); a second caller for a route already held is refused and the incumbent keeps it (`internal/ingest/srt.go:139-145`, #347) |
@@ -666,18 +669,14 @@ sequenceDiagram
   participant Door as contribution doors
   participant Pub as public server
   participant Ctl as control server
-  alt a signal
-    OS->>Sup: SIGTERM
-  else the console's Restart
-    Ctl->>Sup: POST /api/node/restart
-  end
+  OS->>Sup: SIGTERM
   Sup->>Rd: fail /readyz
   Sup->>Door: refuse new sessions as draining, keep the live ones
   Sup->>Pub: DrainDelivery
   Sup->>Hub: graceful stop, finish the in-flight position on the kept feeds
   Sup->>Door: CloseIngest, close, do not drain
   Sup->>Ctl: DrainControl (last)
-  Sup-->>OS: exit 0, or 75 after a Restart; an overrun logs ErrDrainDeadline and its phase
+  Sup-->>OS: exit 0; an overrun logs ErrDrainDeadline and its phase
 ```
 
 ## Deployment view
@@ -733,7 +732,7 @@ flowchart TB
 
 | Node | Hosts (runtime units) | Count | Environment | Exposed on | Backup / recovery |
 |---|---|---|---|---|---|
-| open-origin process | all runtime units above | 1 per node; role `all-in-one` default, `packager`, `view`, `worker` accepted (`node.cue:14`, `defaults.cue:64`) | none defined in repo | `:8081` public (host `""`), `:8080` control (host `127.0.0.1`) (`defaults.cue:15-16`, `:44-45`) | grid recomputed from wall clock on restart; the process is otherwise stateless. After the console's Restart it exits 75 for whatever supervises it to start it again; no deployment supervisor is shipped, and only the laptop rig does (`cmd/open-origin/main.go:28-32`, `hack/viewer/rig.py:109-114`) |
+| open-origin process | all runtime units above | 1 per node; role `all-in-one` default, `packager`, `view`, `worker` accepted (`node.cue:14`, `defaults.cue:64`) | none defined in repo | `:8081` public (host `""`), `:8080` control (host `127.0.0.1`) (`defaults.cue:15-16`, `:44-45`) | grid recomputed from wall clock on restart; the process is otherwise stateless. The console's Restart starts `serve --takeover` beside it, in a session of its own, which takes it over; under a systemd service unit's default `KillMode=control-group` the old process's exit stops that successor too (`cmd/open-origin/takeover.go` `restarter`, ADR-0017) |
 | contribution doors | the SRT, eRTMP and CMAF-Ingest accept paths | 0 to 3 per node, each optional (`listeners.cue:44-46`) | | an operator-declared host and port — **there is no default port**; `#Listener` constrains only the range (`listeners.cue:108`), and the loader refuses two listeners on one port and interface, the SRT door's UDP port excepted against TCP ones (`internal/config/load.go:1090`, #506). `examples/contribution-doors.cue:76-107` uses 5010, 5011 and 5012 | none; a door holds no state |
 | per-input UDP/RTP sockets | one ingest branch each | one per udp or rtp input | | the input's own `host` and `port` (`input.cue:62-107`); a multicast input binds wildcard and joins the group; the loader refuses either on the SRT door's UDP port and interface (`internal/config/load.go:1138-1150`, #524); with `allowSources` set, a datagram from any other address is dropped at the read and counted (`internal/ingest/udp.go:386` `sourceAllowlist`), and on Linux a multicast socket receives only the group it joined (`internal/ingest/multicastall_linux.go:11`; #826) | none |
 | in-memory ring | segment hot tier | 1 per process | | not exposed | lost on restart; refills at one segment per `d` |
@@ -774,9 +773,9 @@ lanes need Docker (`.github/workflows/nightly.yml`).
 | S2.4 | Generation, Slate | `internal/channel/fill.go`, `internal/slate` | sink → slate generator → packager | open-origin process |
 | S2.5 | Delivery edge, Archive | `internal/output/filler.go`, `internal/store/filler.go` | public server → regenerate from the timeline | `:8081` |
 | S2.6 | Loss, Timing | `internal/loss`, `internal/ingest/seam.go`, `internal/timing/anchor.go`, `internal/timing/stage.go` | sustained run → `LIVE`, re-anchored only if the anchor no longer places it; a rebound session's first unit → judged on the anchor | open-origin process |
-| S3.1-2 | Node self-report | `internal/monitor`, `internal/monitor/restart.go` | signal or Restart → signal loop → readiness | open-origin process; the CDN sees `/readyz` fail |
+| S3.1-2 | Node self-report | `internal/monitor`, `internal/monitor/restart.go` | signal → signal loop → readiness; Restart → `serve --takeover` | open-origin process; the CDN sees `/readyz` fail |
 | S3.3-4 | Ingest, Delivery edge, Supervision, Node self-report | `internal/ingest` (`RefusedDraining`), `internal/output/listeners.go`, `internal/hub`, `internal/monitor/transaction.go` | doors refuse new sessions → DrainDelivery → channels stop under the transaction lock → CloseIngest → DrainControl | open-origin process; doors close after the channel phase |
-| S3.5-6 | Archive | `internal/store/reclaim.go`, `internal/store/programmes.go` | exit 0 or 75 → startup → reclaim `segdir`, replay the programme journal | `segdir` volume |
+| S3.5-6 | Archive | `internal/store/reclaim.go`, `internal/store/programmes.go` | exit 0 → startup → reclaim `segdir`, replay the programme journal | `segdir` volume |
 | S4.1-2 | Node self-report | `internal/monitor/handler.go` | operator → control server | `:8080` |
 | S4.3-4 | Configuration plane, Supervision | `internal/config`, `internal/hub/reconcile.go` | transaction → document write → reconcile | open-origin process, config file on local disk |
 | S4.5 | Configuration plane | `cmd/open-origin/serve.go:863` `reapply`, `internal/monitor/transaction.go` | SIGHUP → signal loop → reload under the transaction lock | open-origin process |

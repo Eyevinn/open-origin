@@ -884,7 +884,10 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 // drift gauge, which is the latest reading of a stage now replaced and which an
 // inherited-timeline stage never makes again, so it is dropped until the new
 // stage places both reference tracks (#1672); and the track offset gauge, for
-// the same reason, dropped until the new stage places each track (#2356).
+// the same reason, dropped until the new stage places each track (#2356); and
+// which leg of a redundant group carries, dropped until the new stage's
+// arbiter reports its legs, and never reported by a stage with no standby
+// (#2471).
 func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string, thumbnails bool) Reporter {
 	reporter := h.Channel(id)
 	h.edit(id, func(c *channelHealth) {
@@ -928,7 +931,11 @@ func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string, t
 		retain(c.reordered, inputs)
 		retain(c.ingestJitter, inputs)
 		retain(c.muxDelays, inputs)
-		retain(c.inputActive, inputs)
+		// Cleared, not retained: the redundancy arbiter a stage builds after
+		// this reports every leg again, and a stage with no standby builds
+		// none, so a retained leg would say a group no longer declared still
+		// chooses (#2471).
+		clear(c.inputActive)
 		retain(c.ingestRate, inputs)
 		retain(c.dialRejections, inputs)
 		retain(c.fetchFailures, inputs)

@@ -29,16 +29,22 @@ func pullCounts(t *testing.T, h *Harness, channel string, tracks []string) map[s
 }
 
 // assertDeliveredAcross holds every track of the channel to having produced
-// positions and lost none across span after LIVE, with nothing refused.
-func assertDeliveredAcross(t *testing.T, h *Harness, channel string, tracks []string, span time.Duration) {
+// positions and lost none across 5·d after LIVE, with nothing refused. As
+// TestASlowButInTimeOriginIsDelivered's, the span's positions bar the one in
+// flight at each end.
+func assertDeliveredAcross(t *testing.T, h *Harness, channel string, tracks []string, d time.Duration) {
 	t.Helper()
+	span := 5 * d
+	want := float64(span/d) - 2
 	before := pullCounts(t, h, channel, tracks)
 	time.Sleep(span)
 	for track, now := range pullCounts(t, h, channel, tracks) {
-		if produced := now[0] - before[track][0]; produced < 2 {
-			t.Errorf("track %s produced %v positions across %v, want at least two", track, produced, span)
+		produced, lost := now[0]-before[track][0], now[1]-before[track][1]
+		t.Logf("%s across %v: %v produced, %v filled or missed", track, span, produced, lost)
+		if produced < want {
+			t.Errorf("track %s produced %v positions across %v, want at least %v", track, produced, span, want)
 		}
-		if lost := now[1] - before[track][1]; lost != 0 {
+		if lost != 0 {
 			t.Errorf("track %s lost %v positions, filled or missed, across %v", track, lost, span)
 		}
 	}
@@ -60,7 +66,7 @@ func TestARedirectedMasterIsReadFromWhereItLanded(t *testing.T) {
 	h := pullHarness(t, pullDocument(master, map[string]int{"capped": 2_500_000}))
 	tracks := []string{"v2000", "v1000", "a0", "a1"}
 	waitForLiveChannel(t, h, "capped", tracks...)
-	assertDeliveredAcross(t, h, "capped", tracks, 10*time.Second)
+	assertDeliveredAcross(t, h, "capped", tracks, 2*time.Second) // d: the source's EXTINF
 	h.Close()
 }
 
@@ -76,7 +82,7 @@ func TestASparselyStampedPlaylistIsPlacedOnItsStamps(t *testing.T) {
 	h := pullHarness(t, pullDocument(master, map[string]int{"capped": 2_500_000}))
 	tracks := []string{"v2000", "v1000", "a0", "a1"}
 	waitForLiveChannel(t, h, "capped", tracks...)
-	assertDeliveredAcross(t, h, "capped", tracks, 10*time.Second)
+	assertDeliveredAcross(t, h, "capped", tracks, 2*time.Second) // d: the source's EXTINF
 	if steps := pdtSteps(t, h, "capped"); len(steps) != 0 {
 		t.Errorf("a PDT step was told on an origin whose derived PDTs run on with its stamps: %v", steps)
 	}

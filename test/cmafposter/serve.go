@@ -58,8 +58,8 @@
 //
 // # Shapes
 //
-// Three flags serve a lawful shape a real origin has and the default does not
-// (#2446):
+// Four flags serve a lawful shape a real origin has and the default does not
+// (#2446, #2510):
 //
 //   - -master-redirect P: the master answers 307 to /P/master.m3u8, and every
 //     object is served under /P/ only, so a puller that resolves the master's
@@ -67,7 +67,16 @@
 //   - -pdt-every N: only a segment whose media sequence is a multiple of N
 //     carries EXT-X-PROGRAM-DATE-TIME, as TV5Monde, NPO and S4C stamp (#2360);
 //   - -segment-fragments K: each segment is K of the fixture's fragments in a
-//     row, its EXTINF their sum; K divides the fixture's fragment count.
+//     row, its EXTINF their sum; K divides the fixture's fragment count;
+//   - -lead-rendition R: video rendition R lists each segment one segment
+//     duration before its video siblings, which list it that much later, as a
+//     live origin lists one rendition's next segment before the others'
+//     (#2501). One segment is the skew at which a puller joining at the newest
+//     listed joins R one segment ahead at any instant, not only near a
+//     boundary. The audio renditions are listed as without it: with audio
+//     skewed too, a PDT-anchored node dropped an a0 and an a1 segment as
+//     completed after their position's deadline (lateMs=9) and the channel
+//     never went LIVE (#2510; observed once, cause not read).
 package main
 
 import (
@@ -111,6 +120,9 @@ var (
 		"with -serve, the path the master answers 307 to, under which every object is served; empty is none")
 	pdtEvery   = flag.Int64("pdt-every", 1, "with -serve, carry PDT only on a media sequence that is a multiple of this")
 	perSegment = flag.Int("segment-fragments", 1, "with -serve, how many of the fixture's fragments one segment is")
+	leadName   = flag.String("lead-rendition", "",
+		"with -serve, the video rendition listed one segment before its video siblings, which list it that much later; "+
+			"empty is none")
 )
 
 // faults are the -fault-* flags. A sequence of -1 is a fault that is off.
@@ -130,6 +142,7 @@ type faults struct {
 	redirect   string // -master-redirect, without slashes
 	pdtEvery   int64  // -pdt-every; 0 or 1 stamps every segment
 	perSegment int    // -segment-fragments; 0 or 1 is one fragment a segment
+	lead       string // -lead-rendition; empty lists every rendition alike
 }
 
 // noFaults is an origin that serves the fixture as it is.
@@ -178,6 +191,7 @@ func serveHLS(fixture string) error {
 		offGridBy: *faultOffBy,
 		noPDT:     *faultNoPDT, foreignHost: *faultForeign, playlistBytes: *faultPlaylist, listingDelay: *faultListing,
 		redirect: strings.Trim(*masterRedirect, "/"), pdtEvery: *pdtEvery, perSegment: *perSegment,
+		lead: *leadName,
 	})
 	if err != nil {
 		return err
@@ -260,6 +274,9 @@ func newOrigin(tracks []fixtureTrack, labels []uint32, window int, f faults) (*o
 		}
 	}
 	o.segment = ticks(o.renditions[0].spans[0], video.Timescale)
+	if r, ok := o.rendition(f.lead); f.lead != "" && (!ok || r.audio) {
+		return nil, fmt.Errorf("-lead-rendition %q names no video rendition", f.lead)
+	}
 	return o, nil
 }
 
@@ -411,7 +428,11 @@ func (o *origin) master() []byte {
 
 // media is a rendition's playlist at now: the window up to the live edge.
 func (o *origin) media(r rendition) []byte {
-	edge := o.edge(r, o.now().Add(-o.faults.listingDelay))
+	delay := o.faults.listingDelay
+	if o.faults.lead != "" && r.name != o.faults.lead && !r.audio {
+		delay += o.segment
+	}
+	edge := o.edge(r, o.now().Add(-delay))
 	first := max(edge-int64(o.window)+1, 0)
 	playlist, err := m3u8.NewMediaPlaylist(uint(o.window), uint(o.window))
 	if err != nil {

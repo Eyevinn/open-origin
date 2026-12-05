@@ -118,3 +118,43 @@ func TestTheCatchUpRouteRefusesWhatItCannotAnswer(t *testing.T) {
 		t.Errorf("an empty timeline answers %+v, want an empty list", body.Programmes)
 	}
 }
+
+// TestTheRoutesLeaveOutARowATakeoverWithdrew is #2491's review F1: a taker's
+// held segment.concealed row for a position it serves as the volume holds it
+// (timeline.InProcess.Release, #2489) is in neither the events route's
+// rows nor Sportnytt's segments_concealed; the row it kept is in both.
+func TestTheRoutesLeaveOutARowATakeoverWithdrew(t *testing.T) {
+	handler, deps, events := eventsFixture(t, "")
+	now := deps.Clock.Now()
+	appendEvents(t, events, "ch-a", windowEvents(now)...)
+	events.Hold()
+	concealed := func(position int64, seconds int) api.TimelineEvent {
+		return api.SegmentConcealed{ConfigID: 1, Track: "v720", Position: position, Policy: api.ConcealShort,
+			Shortfall: 400 * time.Millisecond, Concealed: at(now, seconds)}
+	}
+	appendEvents(t, events, "ch-a", concealed(7, -25), concealed(8, -24))
+	if err := events.Release(func(ref api.TrackRef, seg int64) bool {
+		return ref == api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: "v720"} && seg == 7
+	}); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	programmes := getCatchUp(t, handler, "/api/channels/ch-a/catchup").Programmes
+	if len(programmes) != 2 || programmes[1].SegmentsConcealed != 1 {
+		t.Errorf("catch-up = %+v, want Sportnytt's segments_concealed 1: position 8's row, not 7's", programmes)
+	}
+	var positions []int64
+	for _, record := range getEvents(t, handler, "").Events {
+		if record.Type != api.EventSegmentConcealed {
+			continue
+		}
+		var row api.SegmentConcealed
+		if err := json.Unmarshal(record.Event, &row); err != nil {
+			t.Fatalf("decoding a segment.concealed row: %v", err)
+		}
+		positions = append(positions, row.Position)
+	}
+	if want := []int64{8}; !slices.Equal(positions, want) {
+		t.Errorf("the events route's segment.concealed rows are for positions %v, want %v", positions, want)
+	}
+}

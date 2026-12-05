@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Eyevinn/open-origin/internal/testsupport"
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
@@ -19,11 +20,7 @@ import (
 // timeline's database (user, 2026-11-21), and a start keeps it without counting
 // it foreign. Under a short /tmp directory, which sun_path holds.
 func TestTheSweepLeavesTheHandoffSocketAlone(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "fxsw")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testsupport.ShortTempDir(t)
 	seedCommittedPack(t, dir, "ladder", "1", "v720", 0, 2)
 	path := HandoffSocket(dir)
 	if path != filepath.Join(dir, ".state", "handoff.sock") {

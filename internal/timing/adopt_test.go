@@ -3,6 +3,7 @@ package timing
 import (
 	"bytes"
 	"log/slog"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -302,5 +303,178 @@ func TestOnlyATakeoverSparesTheKeptMapsFirstUnitTheDriftJudgment(t *testing.T) {
 	s.takeover = true
 	if !s.takenOver(idr) {
 		t.Fatal("a takeover's first unit on the kept map is judged on drift")
+	}
+}
+
+// shortGOPFeed is resumedFeed from frame on with an IDR every gop frames, its
+// PTS moved by pts ticks.
+func shortGOPFeed(frame, gop int, pts int64) []api.MediaUnit {
+	units := resumedFeed(frame, pts, 0)
+	for i := range units {
+		units[i].RandomAccess = (frame+i)%gop == 0
+	}
+	return units
+}
+
+// takenOverWithGOPShorterThanD is the map a run with GOP 1 s at d = 2 s left,
+// offered to a takeover whose running node still runs.
+func takenOverWithGOPShorterThanD(t *testing.T) Adoptable {
+	t.Helper()
+	run := runStage(t, shortGOPFeed(0, 25, 0), adoptOptions(Adoptable{}))
+	if len(run) == 0 || run[0].Drift == nil {
+		t.Fatalf("the first run placed %d units and recorded no drift", len(run))
+	}
+	return Adoptable{Grid: run[0].Grid.Config(), Anchor: run[0].Anchor.Published(run[0].Grid), Drift: run[0].Drift,
+		Takeover: func() bool { return true }}
+}
+
+// TestATakeoverOfAFeedWhoseGOPIsShorterThanDKeepsTheMap is #2476: with GOP 1 s
+// at d = 2 s every other IDR sits mid-position, and a taker that joined on one
+// derived its anchor afresh, so the running node refused its cuts. It keeps
+// the running node's map from the next IDR, on the boundary at 12 s, and drops
+// the GOP before it.
+func TestATakeoverOfAFeedWhoseGOPIsShorterThanDKeepsTheMap(t *testing.T) {
+	t.Parallel()
+	left := takenOverWithGOPShorterThanD(t)
+	placed := runStage(t, shortGOPFeed(275, 25, 0), adoptOptions(left))
+	if len(placed) == 0 {
+		t.Fatal("the takeover placed nothing")
+	}
+	for _, unit := range placed {
+		if !SameMap(left.Anchor, unit.Anchor.Published(unit.Grid), left.Grid.Timescale) {
+			t.Fatalf("the takeover joined on an IDR mid-position and placed pts %d off the running node's map",
+				unit.Unit.PTS)
+		}
+	}
+	if first := placed[0].Unit; first.PTS != 300*videoStep || !first.RandomAccess {
+		t.Errorf("the takeover's first unit is pts %d, want the IDR on the boundary at frame 300 (pts %d)",
+			first.PTS, 300*videoStep)
+	}
+}
+
+// shortGOPLadder is shortGOPFeed on two legs, lo and hi, each frame lo's unit
+// first; hi joins at frame hiFrom.
+func shortGOPLadder(frame, gop, hiFrom int) []api.MediaUnit {
+	var units []api.MediaUnit
+	for _, unit := range shortGOPFeed(frame, gop, 0) {
+		for _, leg := range []api.TrackID{legLo, legHi} {
+			if leg == legLo || unit.PTS >= int64(hiFrom)*videoStep {
+				unit.TrackID = leg
+				units = append(units, unit)
+			}
+		}
+	}
+	return units
+}
+
+// TestATakeoverAnchoredOffTheReferenceLegKeepsTheMap is #2479: #2476's taker,
+// on a ladder whose first IDR is not the reference leg's. Either it fell back
+// on lo because hi, the reference, was late (chooseAnchor), or no
+// ReferenceVideo names one and hi, the lowest id, is the reference behind lo.
+// Each keeps the running node's map from lo's IDR on the boundary at 12 s, and
+// hi's IDR mid-position at 11 s, which strays would re-anchor on, is dropped.
+func TestATakeoverAnchoredOffTheReferenceLegKeepsTheMap(t *testing.T) {
+	t.Parallel()
+	ladder := func(reference api.TrackID, left Adoptable) StageOptions {
+		options := adoptOptions(left)
+		options.Tracks = map[api.TrackID]Track{
+			legLo: {Timescale: VideoTimescale, Video: true}, legHi: {Timescale: VideoTimescale, Video: true}}
+		options.ReferenceVideo = reference
+		return options
+	}
+	run := runStage(t, shortGOPLadder(0, 25, 0), ladder(legHi, Adoptable{}))
+	if len(run) == 0 || run[0].Drift == nil {
+		t.Fatalf("the first run placed %d units and recorded no drift", len(run))
+	}
+	left := Adoptable{Grid: run[0].Grid.Config(), Anchor: run[0].Anchor.Published(run[0].Grid), Drift: run[0].Drift,
+		Takeover: func() bool { return true }}
+	for name, arm := range map[string]struct {
+		reference api.TrackID
+		hiFrom    int
+	}{
+		"a fallback, the reference late": {legHi, 340},
+		"no ReferenceVideo":              {"", 275},
+	} {
+		placed := runStage(t, shortGOPLadder(275, 25, arm.hiFrom), ladder(arm.reference, left))
+		if len(placed) == 0 {
+			t.Errorf("%s: the takeover placed nothing", name)
+			continue
+		}
+		for _, unit := range placed {
+			if !SameMap(left.Anchor, unit.Anchor.Published(unit.Grid), left.Grid.Timescale) {
+				t.Errorf("%s: placed %s pts %d off the running node's map", name, unit.Unit.TrackID, unit.Unit.PTS)
+				break
+			}
+		}
+		if first := placed[0].Unit; first.TrackID != legLo || first.PTS != 300*videoStep {
+			t.Errorf("%s: the takeover's first unit is %s pts %d, want %s's IDR on the boundary at frame 300",
+				name, first.TrackID, first.PTS, legLo)
+		}
+	}
+}
+
+// TestATakeoverThatFindsNoIDROnTheKeptMapDerivesItsAnchorAsBefore pins the
+// wait's two bounds (#2476): MaxHeld reached before the IDR that opens a
+// position, and a feed whose IDRs open none on the kept map (a 100 ms step)
+// held d past its first. Either way the anchor is derived afresh on the first
+// IDR, as before.
+func TestATakeoverThatFindsNoIDROnTheKeptMapDerivesItsAnchorAsBefore(t *testing.T) {
+	t.Parallel()
+	left := takenOverWithGOPShorterThanD(t)
+	short := adoptOptions(left)
+	short.MaxHeld = 20 // the IDR on the boundary is the 26th unit
+	for name, arm := range map[string]struct {
+		feed    []api.MediaUnit
+		options StageOptions
+	}{
+		"MaxHeld came first":              {shortGOPFeed(275, 25, 0), short},
+		"no IDR opens a position, d held": {shortGOPFeed(275, 25, 9000), adoptOptions(left)},
+	} {
+		placed := runStage(t, arm.feed, arm.options)
+		if len(placed) == 0 {
+			t.Errorf("%s: the takeover placed nothing", name)
+			continue
+		}
+		if SameMap(left.Anchor, placed[0].Anchor.Published(placed[0].Grid), left.Grid.Timescale) {
+			t.Errorf("%s: kept the running node's map, want one derived afresh", name)
+		}
+		if first := placed[0].Unit; first.PTS != arm.feed[0].PTS {
+			t.Errorf("%s: the first unit placed is pts %d, want the first IDR's, %d", name, first.PTS, arm.feed[0].PTS)
+		}
+	}
+}
+
+// TestATakeoverCountsTheGOPsItPassesOverOnEveryTrack is #2476's drop: a taker
+// whose anchor moves on to the IDR that opens a position on the kept map drops
+// every track's units held ahead of it, the anchoring leg's GOP and the other
+// leg's, whose IDR sits mid-position, and counts each on StageEdge, on the
+// track it belonged to. Every unit that went missing is counted.
+func TestATakeoverCountsTheGOPsItPassesOverOnEveryTrack(t *testing.T) {
+	t.Parallel()
+	options := adoptOptions(takenOverWithGOPShorterThanD(t))
+	options.Tracks = map[api.TrackID]Track{
+		legLo: {Timescale: VideoTimescale, Video: true}, legHi: {Timescale: VideoTimescale, Video: true}}
+	report := &recordingReporter{}
+	options.Report = report
+	feed := shortGOPLadder(275, 25, 275)
+	placed := runStage(t, feed, options)
+	if len(placed) == 0 || placed[0].Unit.PTS != 300*videoStep {
+		t.Fatalf("the takeover placed %d units, want its first on the boundary at frame 300", len(placed))
+	}
+	missing := map[api.TrackID]int{}
+	for _, unit := range feed {
+		missing[unit.TrackID]++
+	}
+	for _, unit := range placed {
+		missing[unit.Unit.TrackID]--
+	}
+	if missing[legLo] == 0 || missing[legHi] == 0 {
+		t.Fatalf("only %v went missing, so this asserts nothing about every track", missing)
+	}
+	if got := report.droppedTracks[StageEdge]; !maps.Equal(got, missing) {
+		t.Errorf("the GOPs passed over were counted on %q as %v, want %v", StageEdge, got, missing)
+	}
+	if got := report.dropped[ReanchorEdge]; got != 0 {
+		t.Errorf("a takeover keeping the map counted %d on %q", got, ReanchorEdge)
 	}
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/Eyevinn/open-origin/internal/config"
 	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/ingest"
 	"github.com/Eyevinn/open-origin/internal/schedule"
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
@@ -55,6 +56,20 @@ type nodeFacts struct {
 	// the page MON-3 renders) that each read a clock of their own would be two
 	// snapshots that disagree about when they were taken.
 	At string `json:"at"`
+
+	// PID and StartedAt are the serving process's, and Restart the last
+	// press's outcome, absent before the first (#2397).
+	PID       int           `json:"pid"`
+	StartedAt string        `json:"started_at"`
+	Restart   *restartFacts `json:"restart,omitempty"`
+}
+
+// restartFacts is node.restart: RestartTakingOver or RestartRefused, the
+// instant it took that value, and a refusal's reason.
+type restartFacts struct {
+	State  string `json:"state"`
+	At     string `json:"at"`
+	Reason string `json:"reason,omitempty"`
 }
 
 type channelState struct {
@@ -201,9 +216,11 @@ type inputState struct {
 
 	// Endpoint is where this input is read from: the routing key on the three
 	// transports whose listener is node-level (an SRT streamid, an eRTMP app, a
-	// CMAF-Ingest path), and the address on the two that bind a socket of their
-	// own. It never carries a credential — an SRT passphrase and an eRTMP stream
-	// key are #SecretRefs that never reach the Address this renders (OPS-5).
+	// CMAF-Ingest path), the address on the two that bind a socket of their
+	// own, and the master's host on hls-pull. It never carries a credential — an
+	// SRT passphrase and an eRTMP stream key are #SecretRefs that never reach the
+	// Address this renders, and an hls-pull master's path and query, where an
+	// origin's token rides, are not rendered (OPS-5, #2538).
 	Endpoint string `json:"endpoint,omitempty"`
 
 	// TimelineInherited says this node reads the input's grid position from the
@@ -215,6 +232,16 @@ type inputState struct {
 	// omitted when false, because false is that default and an absent field
 	// would read as "not known".
 	TimelineInherited bool `json:"timeline_inherited"`
+
+	// Carrying is whether this input carries the channel now: of a redundant
+	// group, the leg InputActive last reported live (Health.Carrying, ING-13);
+	// of a channel with no group, every input, since each carries the tracks it
+	// declares. The group's arbiter reports its legs when it is built, before a
+	// first unit, and moves them only on a switch, so in FILLER it is still the
+	// leg the channel last took media from. The console's Restart confirm names
+	// a channel only for an SRT, eRTMP or CMAF-Ingest input that carries it
+	// (#2471). Always stated, as timeline_inherited is: false is a fact.
+	Carrying bool `json:"carrying"`
 
 	// SRTLatencyMS is the TSBPD delay, in milliseconds, that this SRT input's
 	// most recent connection negotiated in either mode (#272). SRT uses the
@@ -361,12 +388,24 @@ func (h *controlHandler) snapshot() streamsResponse {
 			HAProfile:  cfg.Node.HAProfile(),
 			Generation: generation,
 			At:         at.UTC().Format(time.RFC3339),
+			PID:        h.pid,
+			StartedAt:  h.startedAt.UTC().Format(time.RFC3339),
 		},
 		Channels: make([]channelState, 0, len(states)),
 	}
+	if h.restartNode != nil {
+		if last := h.restartNode.Last(); last != nil {
+			response.Node.Restart = &restartFacts{State: last.State, At: last.At.UTC().Format(time.RFC3339),
+				Reason: last.Reason}
+		}
+	}
 	for _, state := range states {
 		channel := renderChannel(state, contentOf(content, state.ID), cfg.Readiness)
-		channel.Reason = h.reason(state)
+		carrying := h.health.Carrying(state.ID)
+		for i, input := range channel.Inputs {
+			channel.Inputs[i].Carrying = carrying == nil || carrying[input.Name]
+		}
+		channel.Reason = h.reason(state, cfg.Channels[state.ID])
 		channel.Programme = renderProgramme(h.schedules, cfg, state.ID, at)
 		response.Channels = append(response.Channels, channel)
 	}
@@ -377,12 +416,20 @@ func (h *controlHandler) snapshot() streamsResponse {
 // read while a failure of that read is held, the token and the failure's
 // sentence after it, through sanitise like the other free text here (#1639).
 // The hub's State.Reason stays the token: only this body carries the sentence.
-func (h *controlHandler) reason(state hub.State) string {
+// Either shows the channel's hls-pull masters as their hosts alone, as the
+// endpoint does (the user's D-2538-1 on #2538); the logs keep the path.
+func (h *controlHandler) reason(state hub.State, channel config.ChannelConfig) string {
+	var masters []string
+	for _, input := range channel.Inputs {
+		if input.Address.Transport == ingest.TransportHLSPull {
+			masters = append(masters, input.Address.URL)
+		}
+	}
 	if state.Reason != hub.ReasonAwaitingFirstRead || h.firstReadFailure == nil {
-		return state.Reason
+		return ingest.MastersAsHosts(state.Reason, masters...)
 	}
 	if failure := h.firstReadFailure(state.ID); failure != "" {
-		return state.Reason + ": " + sanitise(failure)
+		return state.Reason + ": " + sanitise(ingest.MastersAsHosts(failure, masters...))
 	}
 	return state.Reason
 }

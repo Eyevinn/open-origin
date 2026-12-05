@@ -14,7 +14,6 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -85,28 +84,20 @@ func runServe(stdout, stderr io.Writer, args []string) int {
 	}
 
 	err := serve(stdout, stderr, flags)
-	if err != nil && !errors.Is(err, errRestart) && !errors.Is(err, errTakeoverInterrupted) &&
+	if err != nil && !errors.Is(err, errTakeoverInterrupted) &&
 		!errors.Is(err, errTakeoverEnded) && !errors.Is(err, store.ErrSegDirHeld) {
 		_, _ = fmt.Fprintf(stderr, "open-origin: %v\n", err)
 	}
 	return exitFor(err)
 }
 
-// errRestart ends serve after a restart asked for on the control listener has
-// drained the node: not a failure, and not a plain stop either.
-var errRestart = errors.New("drained for a restart")
-
-// exitFor is serve's exit status: exitRestart after a restart's drain, the
-// failure status after any other error, and exitOK after a stop.
+// exitFor is serve's exit status: exitOK after a stop or a takeover, the
+// failure status after any error.
 func exitFor(err error) int {
-	switch {
-	case err == nil:
+	if err == nil {
 		return exitOK
-	case errors.Is(err, errRestart):
-		return exitRestart
-	default:
-		return exitFailure
 	}
+	return exitFailure
 }
 
 func serve(stdout, stderr io.Writer, flags *serveFlags) error {
@@ -442,16 +433,13 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		return err
 	}
 
-	// The console's Restart arrives here and is drained on by the signal loop;
-	// a second one asked for while the first is pending is the same restart.
-	restarts := make(chan struct{}, 1)
+	// The console's Restart starts serve --takeover (#2397); serveHandoff
+	// tells it whether this node can be taken over.
+	restart := newRestarter(cfg, logger, clock, stdout, stderr)
 	control := monitor.NewControlHandler(monitor.Options{
-		Restart: func() {
-			select {
-			case restarts <- struct{}{}:
-			default:
-			}
-		},
+		Restart:         restart,
+		PID:             os.Getpid(),
+		StartedAt:       started,
 		Store:           configs,
 		Document:        document,
 		DocumentRefusal: documentRefusal,
@@ -562,23 +550,8 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		channels.Start(channelCtx)
 		running = true
 	}
-	// A taker accepts once the node it took over has sealed, been answered and
-	// stopped accepting (#2264).
-	if taking != nil {
-		if err := takeOverWrites(start, taking, cfg, logger, fenced, events, predecessor, srt); err != nil {
-			return err
-		}
-	}
-	// After the bind, so a start that found the ports taken never replaces a
-	// running node's hand-off socket, and after the node this one took over
-	// has let go of its own.
-	handovers := make(chan handing)
-	defer serveHandoff(cfg, logger, listeners, events, configs, clock, health, fenced, handovers)()
-
+	answers := make(chan answeredTakeover)
 	served := make(chan error, 1)
-	go func() { served <- listeners.Serve() }()
-
-	reloadOwed, interrupted := start.end()
 	supervisor := supervision{
 		logger:     logger,
 		clock:      clock,
@@ -597,17 +570,46 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		resolve:    resolve,
 		shutdown:   shutdown,
 		firstReads: reads,
-
-		reloadOwed:  reloadOwed,
-		interrupted: interrupted,
-		restarts:    restarts,
-		handovers:   handovers,
+		answers:    answers,
 	}
-	if running {
-		// A read that resolves a channel re-applies the generation the node
-		// runs, read again from memory and never from disk, under the lock a
-		// transaction holds (the user's B7 on #1248).
-		reads.start(channelCtx, logger, health, func() { control.Reload(supervisor.reapplyHeld) })
+	// A read that resolves a channel re-applies the generation the node runs,
+	// read again from memory and never from disk, under the lock a transaction
+	// holds (the user's B7 on #1248). The method value holds the supervisor as
+	// it is built here, which is all a re-apply reads (apply), so the two fields
+	// the start's end sets below race with no read.
+	reapplyHeld := supervisor.reapplyHeld
+	beginReads := func() {
+		if running {
+			reads.start(channelCtx, logger, health, func() { control.Reload(reapplyHeld) })
+		}
+	}
+	// A taker accepts once the node it took over has sealed, been answered and
+	// stopped accepting (#2264). It begins its first reads before it waits for
+	// the seal, which the same-cut gate gives only once the taker's pull has cut
+	// what the running node's did (#2402, the user 2026-11-27): a read begun
+	// after the seal would wait on a seal that waits on it. The re-apply a read
+	// triggers starts the pulled channel with the taker's writes held, as every
+	// channel of a taker is until the seal; a read that resolves another d or
+	// another rendition cuts nothing alike, so the gate refuses the takeover and
+	// the running node runs on.
+	if taking != nil {
+		beginReads()
+		if err := takeOverWrites(start, taking, cfg, logger, fenced, segments, events, predecessor, srt); err != nil {
+			return err
+		}
+	}
+	// After the bind, so a start that found the ports taken never replaces a
+	// running node's hand-off socket, and after the node this one took over
+	// has let go of its own.
+	defer serveHandoff(cfg, logger, listeners, events, configs, clock, health, channels.Snapshot, fenced, answers,
+		restart)()
+
+	go func() { served <- listeners.Serve() }()
+
+	supervisor.reloadOwed, supervisor.interrupted = start.end()
+	// Any other start begins them here, once it serves, as it always has.
+	if taking == nil {
+		beginReads()
 	}
 	return supervise(signals, supervisor)
 }
@@ -852,15 +854,10 @@ type supervision struct {
 	reloadOwed  bool
 	interrupted os.Signal
 
-	// restarts is where the control listener's restart (monitor.Options.Restart)
-	// arrives: the loop drains on it as on SIGTERM and returns errRestart. Nil,
-	// as in the fixtures, is a node nobody can restart that way.
-	restarts <-chan struct{}
-
-	// handovers is where a takeover this node sealed for, and was answered on,
+	// answers is where a takeover this node sealed for, and was answered on,
 	// asks it to stop and exit (serveHandoff, #2264). Nil, as in the fixtures,
 	// is a node nobody takes over.
-	handovers <-chan handing
+	answers <-chan answeredTakeover
 }
 
 // supervise is the signal loop: SIGHUP reapplies, SIGTERM and SIGINT drain.
@@ -919,18 +916,8 @@ func (s supervision) loop(signals <-chan os.Signal) error {
 				again, reapplying = false, reapply()
 			}
 
-		case h := <-s.handovers:
-			return s.handOver(h)
-
-		case <-s.restarts:
-			// The console's Restart: the drain a SIGTERM runs, then the status
-			// that tells the supervisor to start the binary on disk again.
-			s.logger.Info("restarting: draining, then exiting for the supervisor to start this binary again",
-				"exit", exitRestart)
-			if err := s.drain(signals); err != nil {
-				return err
-			}
-			return errRestart
+		case h := <-s.answers:
+			return s.takenOver(h)
 
 		case sig := <-signals:
 			if sig == syscall.SIGHUP {
@@ -3514,514 +3501,3 @@ var _ ingest.DoorReporter = (*monitor.Health)(nil)
 // the exact failure the sweep exists to remove, arriving through the assertion
 // meant to trigger it. A failed compile is cheaper than a full volume.
 var _ segDirReclaimer = (*store.Spill)(nil)
-
-// takeOver is serve --takeover's half of the hand-off (ADR-0017, #2263, #2264):
-// the listening sockets and anchors of the node running on this segdir, taken
-// over its hand-off socket before anything here binds, and installed for the
-// binds to take, with the queues its readers read what that node forwards
-// from, ahead of the sockets. The running node goes on reading, packaging and
-// writing until it seals (takeOverWrites). A node with no hand-off socket to
-// reach is refused.
-func takeOver(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ingest.Taking, error) {
-	if !cfg.Node.Spills() {
-		return nil, errors.New("--takeover needs node.segdir and node.segdir_quota: the running node's " +
-			"hand-off socket is under the segdir")
-	}
-	received, err := ingest.Takeover(ctx, store.HandoffSocket(cfg.Node.SegDir))
-	if errors.Is(err, ingest.ErrHandoffVersion) {
-		// The running node reads this process's version and refuses too (#2348).
-		logger.Error("the takeover is refused before the seal; the running node runs on and this process exits",
-			"error", err)
-		return nil, fmt.Errorf("%w: %w", errTakeoverEnded, err)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("--takeover: %w", err)
-	}
-	ingest.Inherit(received.Sockets)
-	received.Queue()
-	asked, granted := received.Buffer()
-	logger.Info("took the running node's listening sockets and anchors over its hand-off socket",
-		"sockets", len(received.Sockets), "anchors", len(received.Anchors),
-		"receive_buffer_requested_bytes", asked, "receive_buffer_granted_bytes", granted)
-	return received, nil
-}
-
-// errTakeoverEnded ends a serve --takeover the running node refused, or that
-// ended before this process answered: it wrote nothing past what it committed,
-// and the running node runs on. Its one ERROR line is logged where it happens, so runServe does
-// not print it again.
-var errTakeoverEnded = errors.New("serve --takeover ended before it answered the running node")
-
-// errTakerUnanswered is a sealed takeover whose taker, alive or not, did not
-// answer within the drain timeout: the running node ends it as a gone one's (#2331).
-var errTakerUnanswered = errors.New("the taker did not answer")
-
-// takeoverTier is what a takeover asks of a node's spill tier (*store.Spill),
-// on either side of it.
-type takeoverTier interface {
-	Hold()
-	Observe(fn func(track api.TrackRef, seg int64, data []byte))
-	Seal(ctx context.Context) error
-	SealBound(floor time.Duration) (bound, perPack time.Duration, packs int)
-	Release() error
-	Drop()
-	TakeTerm(channel api.ChannelID) error
-	TakeTermFrom(channel api.ChannelID, from api.Term) error
-}
-
-// takeOverWrites is the taker's half of the seal (ADR-0017, #2264): it waits for
-// the running node to seal, then sweeps the segdir, takes each channel's writer
-// term, writes what its channels packaged meanwhile past what that node
-// committed, and answers. A refusal, a running node gone before it sealed, or a
-// SIGTERM or SIGINT first ends the run with errTakeoverEnded, having written
-// nothing; one after the seal and before the answer ends it the same way, with
-// what it wrote committed. Once answered it waits for the running node to stop reading, which
-// binds the SRT door, and to package what it read and exit, so the two never
-// accept at once.
-func takeOverWrites(start *startWatch, taking *ingest.Taking, cfg *config.Config, logger *slog.Logger,
-	tier takeoverTier, events *timeline.InProcess, predecessor *atomic.Bool, srt *ingest.SRTDoor) error {
-	var ended error
-	select {
-	case <-taking.Sealed():
-		ended = taking.Outcome()
-	case <-start.stopped:
-		ended = fmt.Errorf("stopped by %s", start.signal)
-	}
-	if ended == nil {
-		if swept, ok := tier.(store.WriteThrough); ok {
-			reclaimSegDir(logger, swept, cfg)
-		}
-		// Each term only from the one the running node sealed under: one it
-		// took back since ends the takeover here, with nothing written (#2331).
-		for _, id := range cfg.ChannelIDs() {
-			ended = errors.Join(ended, tier.TakeTermFrom(id, taking.SealedTerm(id)))
-		}
-		if ended != nil {
-			// The running node's refusal, when it has arrived, says why.
-			ended = errors.Join(ended, taking.Refused())
-		}
-	}
-	if ended == nil {
-		ended = tier.Release()
-	}
-	// A signal after the seal still ends the takeover before the answer (R2-B1
-	// of PR #2311): answering would hand the running node over to a taker that
-	// then drains. What Release wrote is committed first, so the running node
-	// takes its terms back over committed packs only, and the log's held rows
-	// are never written.
-	select {
-	case <-start.stopped:
-		if ended == nil {
-			ctx, cancel := context.WithTimeout(context.Background(), cfg.Listeners.DrainTimeout.Duration())
-			ended = errors.Join(fmt.Errorf("stopped by %s", start.signal), tier.Seal(ctx))
-			cancel()
-		}
-	default:
-		if ended == nil {
-			ended = events.Release()
-		}
-	}
-	if ended != nil {
-		logger.Error("the takeover ended before this node answered; it exits, and the running node runs on",
-			"error", ended)
-		return errTakeoverEnded
-	}
-	predecessor.Store(false)
-	taking.Answer()
-
-	// The running node drains within its drain timeout of the answer (handOver).
-	expiry := time.NewTimer(cfg.Listeners.DrainTimeout.Duration())
-	defer expiry.Stop()
-	expired := false
-	wait := func(c <-chan struct{}) {
-		if !expired {
-			select {
-			case <-c:
-			case <-expiry.C:
-				expired = true
-			}
-		}
-	}
-	wait(taking.Ended())
-	// A running node that gave up on the answer refuses, then takes its terms
-	// back before it closes, and one that handed over does neither: a refusal,
-	// or a term past the one this node took, is a takeover ended before the
-	// answer reached it, so this node exits having read and accepted nothing
-	// more (#2347).
-	moved := taking.Refused()
-	for _, id := range cfg.ChannelIDs() {
-		if term, _ := events.WriterTerm(id); term > taking.SealedTerm(id)+1 {
-			moved = errors.Join(moved, fmt.Errorf("channel %s is at writer term %d, past the %d this node took",
-				id, term, taking.SealedTerm(id)+1))
-		}
-	}
-	if moved != nil {
-		logger.Error("the running node took the takeover back before this node's answer reached it; it exits, "+
-			"and the running node runs on", "error", moved)
-		return errTakeoverEnded
-	}
-	// Said only once no take-back is found, so a fenced taker logs its ERROR alone (the user, on #2347).
-	logger.Info("the running node sealed and this node answered: it writes from here on")
-	taking.Hand()
-	if srt != nil {
-		if err := srt.Bind(); err != nil {
-			logger.Error("the srt door could not take the running node's port", "error", err)
-		}
-	}
-	wait(taking.CaughtUp())
-	wait(taking.Gone())
-	if expired {
-		logger.Warn("the running node had not stopped reading, been caught up with and exited within the "+
-			"drain timeout of the answer; serving on", "drain_timeout", cfg.Listeners.DrainTimeout.Duration().String())
-	}
-	return nil
-}
-
-// holdSegDir holds the segdir for the run (store.HoldSegDir), and returns what
-// lets it go. A plain start on a segdir a running node holds is refused with one
-// ERROR and a failed exit (user, #2262): starting would take the running node's
-// writer term and stop its channels. The ERROR is logged here, so runServe does
-// not print the error again.
-func holdSegDir(cfg *config.Config, takeover bool, logger *slog.Logger) (release func(), err error) {
-	if !cfg.Node.Spills() {
-		return func() {}, nil
-	}
-	release, err = store.HoldSegDir(cfg.Node.SegDir, takeover)
-	switch {
-	case !errors.Is(err, store.ErrSegDirHeld):
-	case takeover:
-		logger.Error("another start is taking this segdir, so this takeover is refused; retry once that start "+
-			"has finished", "segdir", cfg.Node.SegDir)
-	default:
-		logger.Error("a running node holds this segdir, so this start is refused; serve --takeover takes "+
-			"a running node over", "segdir", cfg.Node.SegDir)
-	}
-	return release, err
-}
-
-// errTakeoverInterrupted ends a serve --takeover that a SIGTERM or SIGINT
-// stopped while it waited for the running node. Its one ERROR line is logged
-// where it happens, so runServe does not print it again.
-var errTakeoverInterrupted = errors.New("serve --takeover was stopped before the running node handed over")
-
-// takeOver runs serve --takeover's half of the hand-off until the running node
-// has handed over or the first SIGTERM or SIGINT arrives, which ends the wait with one ERROR and a failed exit
-// (user, #2263): the start's watch holds those signals, so without this only a
-// SIGKILL ended a takeover whose running node never answered. How long it may
-// wait with no signal is #2264's.
-func (w *startWatch) takeOver(cfg *config.Config, logger *slog.Logger) (*ingest.Taking, error) {
-	ctx, cancel := context.WithCancelCause(context.Background())
-	defer cancel(nil)
-	go func() {
-		select {
-		case <-w.stopped:
-			cancel(errTakeoverInterrupted)
-		case <-ctx.Done():
-		}
-	}()
-	taking, err := takeOver(ctx, cfg, logger)
-	if errors.Is(err, errTakeoverInterrupted) {
-		logger.Error("serve --takeover was stopped before the running node handed its sockets over; "+
-			"nothing was taken, exiting", "signal", w.signal.String(), "path", store.HandoffSocket(cfg.Node.SegDir))
-	}
-	return taking, err
-}
-
-// serveHandoff opens the hand-off socket a later serve --takeover takes this
-// node's listening sockets and anchors from (ADR-0017, #2263), and returns what
-// closes it. A node that cannot open it starts without it, says so once, and
-// cannot be taken over (user, 2026-11-22).
-//
-// Once a taker has the sockets this node runs on as before, reading,
-// packaging and writing, and forwards what it reads (rule b, user 2026-11-24).
-// Each pack it cuts is the same-cut gate's: once both processes cut a position
-// alike on every track it forwards (forwardedTracks), it seals; a position cut differently, or no
-// agreement within the drain timeout, refuses the takeover before the seal. The seal holds its log and spill writes and
-// commits every pack it has open; a pack it cannot commit refuses the takeover
-// and the node writes again (user, 2026-11-24). Once the taker answers,
-// the held writes are dropped and the loop stops the node (handOver). A taker
-// gone before it answers, or silent for the drain timeout after the seal
-// (#2331), leaves the node to take its writer terms back and write what it
-// held: it never stopped serving. Forwarding never waits on the
-// taker: one that stops reading before it is told the seal has the takeover
-// taken back; once it was told, this node stops reading its sockets until the
-// taker answers or goes, so what arrives waits in the sockets' buffers; and
-// after it answered, an end it cannot take at once closes the connection
-// (#2314, the user 2026-11-24). The send buffer a kernel grants short of the
-// ask is said once (as #2266's udp line).
-func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Listeners,
-	events *timeline.InProcess, configs *config.Store, clock timing.Clock, health *monitor.Health,
-	tier takeoverTier, handovers chan<- handing) (stop func()) {
-	if !cfg.Node.Spills() {
-		return func() {}
-	}
-	path := store.HandoffSocket(cfg.Node.SegDir)
-	err := os.MkdirAll(filepath.Dir(path), 0o750)
-	var listener *net.UnixListener
-	if err == nil {
-		listener, err = ingest.ListenHandoff(path)
-	}
-	if err != nil {
-		logger.Warn("this node starts without its hand-off socket, so serve --takeover cannot take it over",
-			"path", path, "error", err)
-		return func() {}
-	}
-	offer := func() ingest.Offer {
-		sockets := ingest.DatagramSockets()
-		maps.Copy(sockets, listeners.Sockets())
-		return ingest.Offer{Sockets: sockets, Anchors: anchors(events, configs, clock)}
-	}
-	quit := make(chan struct{})
-	stop = sync.OnceFunc(func() {
-		close(quit)
-		_ = listener.Close()
-	})
-	var shortBuffer sync.Once
-	hand := func(h *ingest.Handover) {
-		asked, granted := h.Buffer()
-		logger.Info("passed this node's listening sockets and anchors to the process taking it over; "+
-			"forwarding what it reads until both have cut a position alike on every track",
-			"send_buffer_requested_bytes", asked, "send_buffer_granted_bytes", granted)
-		if h.ShortBuffer() {
-			shortBuffer.Do(func() {
-				logger.Warn("hand-off send buffer smaller than requested", "requested_bytes", asked,
-					"granted_bytes", granted, "sysctl", "net.core.wmem_max")
-			})
-		}
-		current, _ := configs.Current()
-		h.GateOn(forwardedTracks(current, health))
-		tier.Observe(h.Record)
-		defer tier.Observe(nil)
-		// The gate, the taker's cuts and its hand-off protocol version (#2348),
-		// is waited for at most the drain timeout, the seal's bound, counted
-		// from its start; undecided then, the takeover is refused and this node
-		// runs on (#2313, the user 2026-11-24).
-		wait := current.Listeners.DrainTimeout.Duration()
-		expiry := time.NewTimer(wait)
-		defer expiry.Stop()
-		select {
-		case <-h.Agreed():
-		case <-expiry.C:
-			h.GiveUp(wait)
-		case <-quit:
-			h.StopForwarding()
-			return
-		}
-		if err := h.GateErr(); errors.Is(err, ingest.ErrTakerGone) {
-			h.StopForwarding()
-			logger.Warn("the process taking this node over went away before it sealed; this node runs on",
-				"error", err)
-			return
-		} else if errors.Is(err, ingest.ErrTakerStalled) {
-			// The connection closes as hand returns: the taker reads its end
-			// before a seal and exits (#2314).
-			logger.Warn("the process taking this node over stopped reading what this node forwards before it "+
-				"sealed; this node takes the takeover back and runs on", "error", err)
-			return
-		} else if err != nil {
-			logger.Error("the takeover is refused before the seal; this node runs on", "error", err)
-			h.Refuse(err)
-			return
-		}
-
-		events.Hold()
-		// The drain's seal bound (sealOpenPacks, #2359): derived from each
-		// track's latest commit (#2409), never below the drain timeout.
-		drainTimeout := current.Listeners.DrainTimeout.Duration()
-		bound, perPack, packs := tier.SealBound(drainTimeout)
-		derived := []any{"bound", bound.String(), "commit_cost", perPack.String(), "packs_to_seal", packs,
-			"drain_timeout", drainTimeout.String()}
-		ctx, cancel := context.WithTimeout(context.Background(), bound)
-		err := tier.Seal(ctx)
-		cancel()
-		if err != nil {
-			logger.Error("the takeover is refused: this node could not commit every pack it had open, so it "+
-				"runs on and writes again; a pack it was committing may not be recovered, the next "+
-				"start's reclaim sweeps it",
-				append([]any{"error", errors.Join(err, tier.Release(), events.Release())}, derived...)...)
-			h.Refuse(err)
-			return
-		}
-		// Logged before 'S' is sent, so the line is on the log before the taker
-		// can act on the seal.
-		logger.Info("sealed for the process taking this node over; running on until it answers", derived...)
-		// A taker that cannot be told is gone, which Answered says; one that
-		// stopped reading was never told, so this node takes the takeover back
-		// and writes what it held (#2314).
-		// The seal carries each channel's writer term as it stands, so the taker
-		// takes a term only while it is still that one: once this node takes its
-		// terms back, a taker that resumes takes nothing (#2331, the user
-		// 2026-11-24). WriterTerm never fails: a database that does falls back to
-		// the term this process holds.
-		terms := map[api.ChannelID]api.Term{}
-		for _, id := range current.ChannelIDs() {
-			terms[id], _ = events.WriterTerm(id)
-		}
-		if err := h.Seal(terms); errors.Is(err, ingest.ErrTakerStalled) {
-			if released := errors.Join(tier.Release(), events.Release()); released != nil {
-				logger.Error("the process taking this node over stopped reading what this node forwards before "+
-					"it was told the seal, and this node could not write what it held; it runs on",
-					"error", errors.Join(err, released))
-				return
-			}
-			logger.Warn("the process taking this node over stopped reading what this node forwards before it "+
-				"was told the seal; this node takes the takeover back, writes what it held and runs on",
-				"error", err)
-			return
-		}
-		// The answer is waited for at most the drain timeout from the seal: a
-		// taker alive but wedged is ended as a gone one is, with an ERROR (#2331,
-		// the user 2026-11-24).
-		answer := time.NewTimer(wait)
-		defer answer.Stop()
-		select {
-		case <-h.Answered():
-			err = h.Err()
-		case <-answer.C:
-			err = fmt.Errorf("%w within the drain timeout of %v after the seal", errTakerUnanswered, wait)
-			h.Refuse(err) // for a taker that resumes to log; the terms are the guard
-		case <-quit:
-			return
-		}
-		if err != nil {
-			h.StopForwarding()
-			var taken error
-			for _, id := range current.ChannelIDs() {
-				taken = errors.Join(taken, tier.TakeTerm(id))
-			}
-			// A failed take-back has a line of its own, so it never reads as
-			// the one that succeeded.
-			if taken = errors.Join(taken, tier.Release(), events.Release()); taken != nil {
-				logger.Error("the process taking this node over went away or did not answer, and this node "+
-					"could not take its writer terms back; it runs on", "error", errors.Join(err, taken))
-				return
-			}
-			if errors.Is(err, errTakerUnanswered) {
-				logger.Error("the process taking this node over did not answer within the drain timeout after "+
-					"the seal; this node ends the takeover, takes its writer terms back and runs on", "error", err)
-				return
-			}
-			logger.Warn("the process taking this node over went away before it answered; this node takes "+
-				"its writer terms back and runs on", "error", err)
-			return
-		}
-		tier.Drop()
-		events.Drop()
-		done := make(chan struct{})
-		select {
-		case handovers <- handing{Handover: h, done: done, stopHandoff: stop}:
-			<-done
-		case <-quit:
-		}
-	}
-	go func() {
-		if err := ingest.ServeHandoff(listener, offer, hand); err != nil {
-			logger.Error("the hand-off socket stopped accepting", "path", path, "error", err)
-		}
-	}()
-	return stop
-}
-
-// forwardedTracks is each channel's tracks fed by a udp or rtp input that
-// carries it now: the ones the running node forwards to a taker, so the only
-// ones both cut before the seal (the same-cut gate, #2264). Of a redundant
-// group only the input health reports carrying counts: a udp active failed over
-// to an srt standby forwards the taker nothing of the tracks it declares
-// (#2313, the user 2026-11-24).
-func forwardedTracks(cfg *config.Config, health *monitor.Health) map[api.ChannelID][]api.TrackID {
-	out := map[api.ChannelID][]api.TrackID{}
-	for id, channel := range cfg.Channels {
-		carrying := health.Carrying(id)
-		for name, input := range channel.Inputs {
-			if input.Address.Transport != ingest.TransportUDP && input.Address.Transport != ingest.TransportRTP {
-				continue
-			}
-			if active, grouped := carrying[name]; grouped && !active {
-				continue
-			}
-			for _, track := range input.Tracks {
-				out[id] = append(out[id], api.TrackID(track.Name))
-			}
-		}
-	}
-	return out
-}
-
-// handing is a takeover the taker answered: its Handover, what the loop closes
-// once it is done with it, and what closes this node's hand-off socket.
-type handing struct {
-	*ingest.Handover
-	done        chan struct{}
-	stopHandoff func()
-}
-
-// handOver is the running node's end of a takeover the taker answered (ADR-0017,
-// #2264): the taker writes, and this node's writes are dropped. The doors stop
-// admitting and close, the node stops reading its sockets and tells the taker
-// the newest position it packaged per track it forwards (Newest), so the taker
-// reads them from there on; then its channels stop at once, finishing no
-// position, since the taker's doors bind only once this node has exited, and
-// delivery and control drain, all within the drain timeout counted from the
-// answer, and the node exits.
-func (s supervision) handOver(h handing) error {
-	defer close(h.done)
-	h.stopHandoff()
-	cfg, _ := s.configs.Current()
-	begun := s.clock.Now()
-	ctx, cancel := s.shutdown.begin(cfg.Listeners.DrainTimeout.Duration())
-	defer cancel()
-
-	if s.cmafIngest != nil {
-		s.cmafIngest.Drain()
-	}
-	if s.srt != nil {
-		s.srt.Drain()
-	}
-	if s.rtmpKeys != nil {
-		s.rtmpKeys.draining.Store(true)
-	}
-	closed := s.listeners.CloseIngest()
-	if s.srt != nil {
-		closed = errors.Join(closed, s.srt.Close())
-	}
-	ended := h.End(h.Newest())
-	if errors.Is(ended, ingest.ErrTakerStalled) {
-		// End stopped the reads before it closed the connection, so the taker,
-		// reading its end after the seal, reads the sockets from there (#2314).
-		s.logger.Error("the process taking this node over answered but had not read what this node "+
-			"forwarded; this node stopped reading its sockets and closed the hand-off connection, so what it "+
-			"read and could not send, and the newest position it packaged, never reached that process; it "+
-			"exits", "error", ended)
-	}
-	stop := func() { _ = s.channels.StopAtOnce(ctx) }
-	if s.control != nil {
-		s.control.Quiesce(ctx, stop)
-	} else {
-		stop()
-	}
-	err := errors.Join(s.listeners.DrainDelivery(ctx), s.listeners.DrainControl(ctx), <-s.served)
-	s.logger.Info("handed over to the process taking this node over; exiting",
-		"elapsed", s.clock.Since(begun).String(), "error", errors.Join(closed, ended))
-	if errors.Is(err, output.ErrDrainDeadline) || errors.Is(err, context.DeadlineExceeded) {
-		return nil
-	}
-	return err
-}
-
-// anchors is each configured channel's anchor now: that of its open Interval,
-// projected from the timeline, and none for a channel with no Interval open.
-func anchors(events *timeline.InProcess, configs *config.Store, clock timing.Clock) map[api.ChannelID]api.TimingAnchor {
-	cfg, _ := configs.Current()
-	now := clock.Now()
-	out := map[api.ChannelID]api.TimingAnchor{}
-	for id := range cfg.Channels {
-		recorded, err := events.QueryChannel(id, time.Time{}, time.Time{})
-		if err != nil {
-			continue
-		}
-		if lock, err := api.TimingLockAt(recorded, now); err == nil && lock.HasInterval() {
-			out[id] = lock.Anchor
-		}
-	}
-	return out
-}

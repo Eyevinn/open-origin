@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Eyevinn/open-origin/internal/held"
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
@@ -111,9 +112,20 @@ type InProcess struct {
 	file     *database
 	replayed int
 
-	// held is a takeover's hold on the file (takeover.go), nil when rows go
-	// straight to it.
-	held *heldRows
+	// held is a takeover's hold on the file (takeover.go), Off when rows go
+	// straight to it. It keeps each held row's index in records, not a copy, so
+	// Release names the very row it withdraws.
+	held held.Kept[int]
+
+	// withdrawn is the indices in records of the rows a takeover's Release
+	// withdrew (takeover.go): they keep their place, since records is never
+	// trimmed, but QueryChannel no longer reads them.
+	withdrawn map[int]bool
+	// withdrawnSpans is each segments.missing span Release withdrew, with the
+	// indices of its rows, and fromVolume the release's answer, which judges a
+	// later row of one of them (closeWithdrawnSpan, #2501).
+	withdrawnSpans map[missingSpan][]int
+	fromVolume     func(api.TrackRef, int64) bool
 }
 
 // New builds an empty timeline.
@@ -181,8 +193,8 @@ func (t *InProcess) QueryChannel(channel api.ChannelID, from, to time.Time) ([]a
 	defer t.mu.Unlock()
 
 	matched := make([]api.TimelineEvent, 0, len(t.records))
-	for _, record := range t.records {
-		if record.Scope.Channel != channel {
+	for i, record := range t.records {
+		if record.Scope.Channel != channel || t.withdrawn[i] {
 			continue
 		}
 		at := record.Event.At()
@@ -286,12 +298,17 @@ func (t *InProcess) append(scope api.WriteScope, event api.TimelineEvent) error 
 
 	event = t.floored(scope.Channel, event)
 	record := Record{Scope: scope, Event: event}
-	if t.held != nil {
-		t.held.keep(record)
-	} else if t.file != nil {
-		if err := t.file.insert(record); err != nil {
-			t.file.failed(err)
-			t.file = nil
+	switch t.held.State() {
+	case held.Dropped:
+		// The file is another process's now, and so are the rows: one this
+		// node writes for its last position, as it stops, would only be
+		// printed here (#2389).
+		return nil
+	case held.On:
+		t.held.Keep(len(t.records))
+	case held.Off:
+		if !t.closeWithdrawnSpan(len(t.records), record) {
+			t.insert(record)
 		}
 	}
 	t.records = append(t.records, record)

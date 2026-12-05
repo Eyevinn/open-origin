@@ -448,6 +448,7 @@ func Stages(o Options) hub.Stages {
 			SegmentDuration:   stage.Config.SegmentDuration.Duration(),
 			ChunkDuration:     stage.Config.ChunkDuration.Duration(),
 			SegmentGranular:   segmentGranular(specs),
+			Pulled:            pulled(specs),
 			SourceSegment:     stage.Config.SourceSegmentDuration.Duration(),
 			SourceTimescale:   sourceTimescale(specs),
 			NoTSFraming:       noTSFraming(specs),
@@ -475,6 +476,20 @@ func Stages(o Options) hub.Stages {
 			Arrivals:          arrivals,
 			Schedule:          plan,
 		})
+		// A resume over a volume catches up before it goes live (#2520,
+		// D-2520-2), from where the sink decides here, at the build, before any
+		// follower joins. The clock held for it is the Frontier on the PDT
+		// anchor and Arrivals on the arrival-time one (D-2520-10), where only an
+		// hls-pull follower joins a catch-up.
+		if frontier != nil || stage.Config.AnchorSource == config.AnchorArrivalTime {
+			if from, ok := sink.catchUpFrom(); ok {
+				// It ends on the configured tracks, waiting at most the
+				// channel's lossTimeout for one that has not joined (D-2520-14).
+				tracks, loss := trackNames(sink.options.Tracks), sink.options.Filler.LossTimeout
+				frontier.Resume(from, tracks, loss) // nil on arrival-time
+				arrivals.Resume(from, tracks, loss) // joined by an arrival-time follower only
+			}
+		}
 		if report != nil {
 			// What the pipeline discards from the sink's input once the sink
 			// has returned is the sink's edge: handed to it, never taken
@@ -511,11 +526,11 @@ func Stages(o Options) hub.Stages {
 // rendered half-answered. The loader refuses such a document before a channel is
 // installed, so this is the unreachable branch stated rather than assumed.
 //
-// Nothing here can carry a credential. The description's Endpoint is
-// ingest.Address.String(), and ingestAddress copies no #SecretRef into that
-// struct — an SRT passphrase and an eRTMP stream key are resolved by the
-// composition root for the door that needs one and never reach an Address at
-// all (OPS-5).
+// Nothing here can carry a credential. The description's Endpoint is the
+// ingest.Address rendered (an hls-pull master as its host alone), and
+// ingestAddress copies no #SecretRef into that struct — an SRT passphrase and an
+// eRTMP stream key are resolved by the composition root for the door that needs
+// one and never reach an Address at all (OPS-5).
 func DescribeInputs(cfg config.ChannelConfig) []hub.InputDescription {
 	specs := inputs(cfg)
 	if len(specs) == 0 {
@@ -832,6 +847,21 @@ func segmentGranular(specs []ingest.InputSpec) bool {
 		}
 	}
 	return false
+}
+
+// pulled is whether every input that will feed the stage is hls-pull
+// (SinkOptions.Pulled). Not segmentGranular's any-input rule, which sizes a
+// tolerance whose safe direction is the coarser input: this one chooses a retry
+// and a sentence naming the cause, and the held units carry no input, so a pushed
+// leg of a mixed pair keeps "the feed carries no video" and fails at once
+// (D-2528-2; review r1 of #2531, B1).
+func pulled(specs []ingest.InputSpec) bool {
+	for _, spec := range specs {
+		if spec.Address.Transport != ingest.TransportHLSPull {
+			return false
+		}
+	}
+	return len(specs) > 0
 }
 
 // noTSFraming is whether none of the inputs that will feed the stage is an

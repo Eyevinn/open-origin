@@ -18,10 +18,14 @@ setsid is stopped with `kill $(cat <out>/rig.pid)`.
   window, about 8 GB, or 18 GB with --svt1-all). The viewer page (hack/viewer/serve.py) and the
   console (the control port) on 127.0.0.1, and a Prometheus in Docker for the console's trends when Docker has the pinned image.
 
-A port already held is refused before anything starts.
+A port already held is refused before anything starts. The console's Restart hands the node over to
+a serve --takeover it starts (#2397); the rig follows that successor by the pid /api/streams names,
+and stops it with the rest.
 """
 import argparse
+import contextlib
 import datetime as dt
+import json
 import os
 import signal
 import socket
@@ -104,14 +108,70 @@ def refuse_held_ports(ports=PORTS):
         raise SystemExit("ports held, nothing started: " + ", ".join(held))
 
 
-# The node's exit status after the console's Restart (cmd/open-origin's exitRestart): it drained, and
-# the rig starts ./open-origin again, the binary on disk, leaving the feed, the page and Prometheus up.
-NODE_RESTART = 75
+def serving_pid(api):
+    """node.pid from /api/streams (#2397): the pid of the process serving now, or None when none answers."""
+    try:
+        with urllib.request.urlopen(api, timeout=1) as r:
+            return json.load(r)["node"]["pid"] or None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
-def restarts(name, returncode):
-    """Whether a process the rig started exited to be started again: the node, after a Restart."""
-    return name == "node" and returncode == NODE_RESTART
+class Successor:
+    """A node a press on the console's Restart started (#2399): serve --takeover, the old node's child
+    and not the rig's, so known by the pid /api/streams names. Popen's poll, terminate, wait and kill,
+    for the rig's checks and its teardown; a signal goes only to the pid /api/streams names."""
+
+    def __init__(self, pid, api):
+        self.pid, self.api, self.returncode, self.stopping, self.left = pid, api, None, False, False
+
+    def poll(self):
+        if self.returncode is None:
+            try:
+                os.kill(self.pid, 0)
+            except (ProcessLookupError, PermissionError):  # gone, or the pid is another user's now
+                self.returncode = "not the rig's child, status unknown"
+        return self.returncode
+
+    def terminate(self):
+        named = serving_pid(self.api)
+        if named is None:
+            print(f"node pid {self.pid}: /api/streams does not answer, so it is not stopped", flush=True)
+            self.left = True
+            return
+        self.pid, self.stopping = named, True
+        with contextlib.suppress(ProcessLookupError, PermissionError):  # gone already: Popen's terminate, too
+            os.kill(named, signal.SIGTERM)
+
+    def wait(self, timeout):
+        deadline = time.time() + timeout
+        while self.stopping and self.poll() is None:
+            if time.time() > deadline:
+                raise subprocess.TimeoutExpired(f"pid {self.pid}", timeout)
+            time.sleep(0.1)
+
+    def kill(self):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(self.pid, signal.SIGKILL)
+
+
+def follow(procs, api, out, wait=5.0):
+    """Raise SystemExit naming the first of the rig's processes that exited, but for svt-eit.py, which
+    exits when its first fetch fails (offline; SVT1 then has no guide, and the test channel runs on).
+    A node that exited while /api/streams names another pid was taken over by a press (#2397): that
+    successor takes its place in procs, and the rig runs on beside it."""
+    for i, (name, p) in enumerate(procs):
+        if p.poll() is None or name == "svt-eit":
+            continue
+        pid, deadline = None, time.time() + wait  # read again for `wait` s, should the successor be slow to answer
+        while name == "node" and pid in (None, p.pid) and time.time() < deadline:
+            pid = serving_pid(api)
+            time.sleep(0.2)
+        if pid in (None, p.pid):
+            raise SystemExit(f"{name} exited ({p.returncode}); see {out}/{name}.log")
+        procs[i] = ("node", Successor(pid, api))
+        print(f"node taken over by a press on the console: pid {p.pid} to pid {pid}, beside the same feed, "
+              "page and Prometheus", flush=True)
 
 
 def schedule(now, hours=26, length=PROGRAMME_SECONDS):
@@ -303,6 +363,7 @@ def main():
         signal.signal(sig, lambda *_: sys.exit(0))
     pidfile = os.path.join(out, "rig.pid")  # so a rig under setsid can be stopped (#1599)
     write(pidfile, f"{os.getpid()}\n")
+    api = f"http://127.0.0.1:{PORTS['control']}/api/streams"
     try:
         if prometheus:
             subprocess.run(["docker", "rm", "-f", PROMETHEUS_NAME], capture_output=True)
@@ -321,9 +382,7 @@ def main():
                 time.sleep(0.5)
             else:
                 print(f"no SVT1 schedule yet; see {out}/svt-eit.log")
-        serve = [node, "serve", "-config", os.path.join(out, "rig.cue")]
-        spawn("node", serve)
-        api = f"http://127.0.0.1:{PORTS['control']}/api/streams"
+        spawn("node", [node, "serve", "-config", os.path.join(out, "rig.cue")])
         for _ in range(60):
             try:
                 urllib.request.urlopen(api, timeout=1).close()
@@ -344,23 +403,15 @@ def main():
             end = next((p["end"] for p in progs if p["start"] <= now < p["end"]), now + 1)
             time.sleep(max(0.0, min(1.0, end - now)))
             write(title, airing(progs, time.time()))
-            # svt-eit.py exits when its first fetch fails (offline); SVT1 then has no guide, and
-            # the test channel runs on.
-            for i, (name, p) in enumerate(procs):
-                if p.poll() is None or name == "svt-eit":
-                    continue
-                if not restarts(name, p.returncode):
-                    raise SystemExit(f"{name} exited ({p.returncode}); see {out}/{name}.log")
-                # The console's Restart: the same ./open-origin path, so a make build since is what starts.
-                procs.pop(i)
-                spawn("node", serve, mode="a")
-                print("node restarted from the console: ./open-origin as it is on disk now", flush=True)
-                break
+            follow(procs, api, out)
     except KeyboardInterrupt:
         pass
     finally:
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):  # a second Ctrl-C skips no step
             signal.signal(sig, signal.SIG_IGN)
+        # A press since the last check: the node is the successor /api/streams names (Successor).
+        named = serving_pid(api)
+        procs[:] = [(n, Successor(named, api) if n == "node" and named not in (None, p.pid) else p) for n, p in procs]
         # The node first: it drains while its feed still runs, so no filler ends the window.
         for _, p in sorted(procs, key=lambda np: np[0] != "node"):
             p.terminate()
@@ -371,7 +422,8 @@ def main():
         if prometheus:
             subprocess.run(["docker", "rm", "-f", PROMETHEUS_NAME], capture_output=True)
         os.remove(pidfile)
-        print("stopped: every process and container the rig started")
+        left = [p.pid for _, p in procs if getattr(p, "left", False)]
+        print("stopped: every process and container the rig started" + "".join(f", but for node pid {n}" for n in left))
 
 if __name__ == "__main__":
     main()

@@ -111,9 +111,10 @@ ffplay 'http://127.0.0.1:8081/channels/demo/hls/index.m3u8'
 `listeners.drainTimeout`, so a stop takes up to one segment duration; the seal of the open packs that
 follows has a bound of its own and can run past `listeners.drainTimeout` (runbook section 13). Meanwhile every door refuses
 a new session as `draining` and keeps the live ones until their channel stops. The console's
-**Restart** (`POST /api/node/restart`, with a JSON body) drains the same way and exits with status
-75, for whatever supervises the node (systemd's `Restart=`, a container's restart policy, the laptop
-rig) to start the binary on disk again; with nothing supervising it, the node stays stopped.
+**Restart** (`POST /api/node/restart`, with a JSON body) does not drain: it starts `serve
+--takeover` with the node's own arguments, which takes the node over as in section 8, and the old
+process then exits with status 0. A node that cannot be taken over refuses the press with its reason
+and runs on (section 8, "Restart from the console").
 
 ### Trying the awkward moments by hand
 
@@ -326,14 +327,16 @@ read selects its tracks (and, with no `segmentDuration` written, takes the sourc
 edit of `window`, `anchorSource`, `segmentDuration` or the pulled input reads again. While the read
 fails, `/api/streams`' `reason`, which the console's card and header show, is
 `awaiting_first_read: ` and the last failure's sentence, cut at 64 characters, which can cut off a
-failed fetch's URL: the node's WARN log has the whole sentence. Each playlist is
-joined at its newest segment, and a segment never served costs only its position. A master that
-redirects has its renditions read under the URL it was redirected to, so configure the stable URL
-and list the redirect's host, or its domain with a leading dot (`.cdn.example`) when the host
-changes per request, in `allowHosts`. Logs and fetch details name a request by its URI relative to
-the redirected master, then the configured master, so a token in the redirected path is not logged.
-Known limit: a URI a playlist prints as absolute on another host is logged whole, as printed, so a
-token in that host's path is logged (its query never is).
+failed fetch's URL: the node's WARN log has the whole sentence. In any `reason`, as in `endpoint`,
+the master is its host alone (`https://origin.example`, `hls-pull://origin.example`); the logs keep
+its path. Each playlist is joined at its newest segment, and a segment never served costs only its
+position. A master that redirects has its renditions read under the URL it was redirected to, so
+configure the stable URL and list the redirect's host, or its domain with a leading dot
+(`.cdn.example`) when the host changes per request, in `allowHosts`. Logs and fetch details name a
+request by its URI relative to the redirected master, then the configured master, so a token in the
+redirected path is not logged. Known limit: a URI a playlist prints as absolute on another host is
+logged whole, as printed, and shown whole in a first-read `reason` (cut at 64 characters), so a
+token in that host's path is logged and can be shown there (its query never is).
 
 | Field or rule | Default | What it decides |
 |---|---|---|
@@ -503,7 +506,13 @@ stage are `docs/internal/timing-replay-2026-10-26.md`.
   `open_origin_dropped_units_total{edge="packager"}` and logs one `packager: refusing a unit for a
   position already settled` WARN. That audio repeats time the first run already covered. A WARN of
   this kind is expected, not a fault (#2432). It was seen in 2 of about 190 archived runs, both under
-  contention: first runs of about 2.2 s whose audio came back 1.97 s after.
+  contention: first runs of about 2.2 s whose audio came back 1.97 s after. When the audio instead
+  returns past d, two frames or more past the first run's last frame in the position that run left
+  open, that is a hole inside a position: the packager ends the position's media at the hole (GEN-8;
+  ADR-0008's correction of 2026-10-19, #1156), so the restarted audio loses up to the rest of that
+  one position. Every unit is counted on `open_origin_dropped_units_total{edge="packager"}` and the
+  hole is logged once as a `packager: a hole inside a position; its media ends at the hole` WARN
+  (#2461).
 - A 90 kHz channel with no declared `frameRate` whose tracks hold 512 units (the held-unit bound)
   before the stage names the rate never starts, for example three renditions and three AAC tracks,
   or one rendition and four AAC tracks, at 23.976 fps. It covers every 90 kHz transport, CMAF-Ingest
@@ -674,7 +683,7 @@ Every decision is per track.
 | `open_origin_channel_state` | Means |
 |---|---|
 | `LIVE` | every declared track is producing from its own ingest |
-| `DEGRADED` | at least one track is missing (silent, behind, past its deadline or filled), and not all |
+| `DEGRADED` | at least one track is missing (silent, behind its siblings except on `hls-program-date-time`, past its deadline or filled), and not all |
 | `FILLER` | every declared track is fed by the generator |
 
 A filled track counts as missing; `open_origin_segments_filled_total` tells a filled track from an
@@ -811,7 +820,7 @@ delivered for one `lossTimeout`.
 
 | Port | Purpose | Endpoints |
 |---|---|---|
-| `:8080` (control) | operators only; `/healthz` and `/readyz`'s status to anyone (the `/readyz` reason needs the token) | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/channels/{id}/events?from=&to=&exclude=&limit=` (one channel's timeline events in `[from, to)`, RFC 3339, and what was in force at `from`; by default the channel's `window` ending now; a span over 12 h is a 400; the span bounds the time, not the count: a channel concealing every position of a track writes one `concealed` event per position; `exclude` leaves out the event kinds it names, comma-separated or repeated (`configuration`, `interval`, `filler`, `programme`, `state`, `missing`, `concealed`, `pdt`; another name is a 400), and `limit`, given once, keeps the newest that many and adds `"truncated": true` when it left older ones out; with neither, every event of the span; the console's timeline asks with `exclude=concealed`, its recent-events list with `limit=40`), `/api/channels/{id}/series?name=&name=…&from=&to=` (the console's trends, any of 32 series in five groups: `freshness`, `produced`, `missed`, `filled`, `refused`, `missing`; `bitrate`, `datagrams`, `jitter`, `muxdelayp95`, `reordered`, `srtlatency`, `srtrtt`, `oneway`, `pullfailures`, `pullhedges`, `active`; `reanchors`, `avdrift`, `trackoffset`, `unanchorable`, `implausible`, `clockskew`; `dropped`, `queue`; `resident`, `evictions`, `spillpacks`, `spillrefused`, `spillreadfailures`, `spillbytes`, `timeshift`; queried from `prometheus.url` across every node it scrapes that runs the channel, each line the highest node's; by default the hour ending now, at 240 points and no finer than the scrape interval; another name, or a span over 24 h, is a 400; with no `prometheus.url` it is a 404; a Prometheus that is unreachable, slower than 5 s or holding fewer than two samples of the channel in the last 5 m is a 200 whose `error` says why, with no series and no `step`, never a 5xx, so an open console raises no [A21](runbook.md#a21-control-listener-errors)), `/api/channels/{id}/schedule?from=&to=` (every entry of the channel's planned schedule that overlaps `[from, to)`, as the feed plans them, of two with the same start the first in the file, one that overlaps another listed beside it, each whole, with its title, from and to; by default the 12 h from now; a span over 12 h is a 400; a schedule file not read yet answers no entries), `/api/channels/{id}/catchup` (each programme `/channels/{id}/programmes` lists as recorded or airing, with the timeline's counts over its span, the airing one's to now: `filler_seconds`, `segments_missing`, `segments_concealed` and `reanchors`; the console's health column), `/api/node/series?name=&name=…&from=&to=` (the overview's node trends, any of `units`, `delivery`, `deliveryp95`, `deliveryp95all`, `holds`, `control`, `controlp95`, `refusals`, `previews`, `previewfailures`, `previewp95`, `tlsexpiry`, `tlsrenewals`, `slew`, `cpu`, `rss` and `goroutines`, from `prometheus.url` with one line per scraped instance, since the node cannot tell which target is itself; otherwise on the channel series route's terms), `/api/config`, `POST /api/config/validate`, `PUT /api/config`, `PUT\|DELETE /api/config/channels/{id}`, `PUT\|DELETE /api/config/templates/{id}`, `POST /api/node/restart` (drain and exit 75 for the supervisor to start the binary again), `GET /api/config/channels/{id}` and `/templates/{id}` (one member's own CUE text and the `ETag` to save it against), `GET /api/config/channels/{id}/evaluated` and `/templates/{id}/evaluated` (each field of the member declared as an expression, the value the node runs for it, and the text declared, under the member read's `ETag`), `/` (the operator console) and `/app/*` (its modules), `/origin/*` (GET and HEAD: the delivery origin's routes, for the console's player; counted in the delivery metrics like any viewer (`/origin/channels` not yet, OUT-13), and also in `open_origin_control_requests_total`, so an origin 5xx served there counts toward [A20](runbook.md#a20-delivery-server-errors) and also fires [A21](runbook.md#a21-control-listener-errors)), `/preview.jpg` |
+| `:8080` (control) | operators only; `/healthz` and `/readyz`'s status to anyone (the `/readyz` reason needs the token) | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/channels/{id}/events?from=&to=&exclude=&limit=` (one channel's timeline events in `[from, to)`, RFC 3339, and what was in force at `from`; by default the channel's `window` ending now; a span over 12 h is a 400; the span bounds the time, not the count: a channel concealing every position of a track writes one `concealed` event per position; `exclude` leaves out the event kinds it names, comma-separated or repeated (`configuration`, `interval`, `filler`, `programme`, `state`, `missing`, `concealed`, `pdt`; another name is a 400), and `limit`, given once, keeps the newest that many and adds `"truncated": true` when it left older ones out; with neither, every event of the span; the console's timeline asks with `exclude=concealed`, its recent-events list with `limit=40`), `/api/channels/{id}/series?name=&name=…&from=&to=` (the console's trends, any of 32 series in five groups: `freshness`, `produced`, `missed`, `filled`, `refused`, `missing`; `bitrate`, `datagrams`, `jitter`, `muxdelayp95`, `reordered`, `srtlatency`, `srtrtt`, `oneway`, `pullfailures`, `pullhedges`, `active`; `reanchors`, `avdrift`, `trackoffset`, `unanchorable`, `implausible`, `clockskew`; `dropped`, `queue`; `resident`, `evictions`, `spillpacks`, `spillrefused`, `spillreadfailures`, `spillbytes`, `timeshift`; queried from `prometheus.url` across every node it scrapes that runs the channel, each line the highest node's; by default the hour ending now, at 240 points and no finer than the scrape interval; another name, or a span over 24 h, is a 400; with no `prometheus.url` it is a 404; a Prometheus that is unreachable, slower than 5 s or holding fewer than two samples of the channel in the last 5 m is a 200 whose `error` says why, with no series and no `step`, never a 5xx, so an open console raises no [A21](runbook.md#a21-control-listener-errors)), `/api/channels/{id}/schedule?from=&to=` (every entry of the channel's planned schedule that overlaps `[from, to)`, as the feed plans them, of two with the same start the first in the file, one that overlaps another listed beside it, each whole, with its title, from and to; by default the 12 h from now; a span over 12 h is a 400; a schedule file not read yet answers no entries), `/api/channels/{id}/catchup` (each programme `/channels/{id}/programmes` lists as recorded or airing, with the timeline's counts over its span, the airing one's to now: `filler_seconds`, `segments_missing`, `segments_concealed` and `reanchors`; the console's health column), `/api/node/series?name=&name=…&from=&to=` (the overview's node trends, any of `units`, `delivery`, `deliveryp95`, `deliveryp95all`, `holds`, `control`, `controlp95`, `refusals`, `previews`, `previewfailures`, `previewp95`, `tlsexpiry`, `tlsrenewals`, `slew`, `cpu`, `rss` and `goroutines`, from `prometheus.url` with one line per scraped instance, since the node cannot tell which target is itself; otherwise on the channel series route's terms), `/api/config`, `POST /api/config/validate`, `PUT /api/config`, `PUT\|DELETE /api/config/channels/{id}`, `PUT\|DELETE /api/config/templates/{id}`, `POST /api/node/restart` (start `serve --takeover`, which takes this node over; section 8), `GET /api/config/channels/{id}` and `/templates/{id}` (one member's own CUE text and the `ETag` to save it against), `GET /api/config/channels/{id}/evaluated` and `/templates/{id}/evaluated` (each field of the member declared as an expression, the value the node runs for it, and the text declared, under the member read's `ETag`), `/` (the operator console) and `/app/*` (its modules), `/origin/*` (GET and HEAD: the delivery origin's routes, for the console's player; counted in the delivery metrics like any viewer (`/origin/channels` not yet, OUT-13), and also in `open_origin_control_requests_total`, so an origin 5xx served there counts toward [A20](runbook.md#a20-delivery-server-errors) and also fires [A21](runbook.md#a21-control-listener-errors)), `/preview.jpg` |
 | `:8081` (public) | players, CDNs and viewer pages; no credential | `/channels` (every channel's `id`, `state` and `programme` now/next, OUT-13), `/channels/{ch}/hls/index.m3u8`, `/channels/{ch}/hls/{track}.m3u8`, `/channels/{ch}/dash/manifest.mpd`, `/channels/{ch}/dash/timeline.mpd`, `/channels/{ch}/{configID}/{track}/init-{v}.mp4`, `…/{number}.m4s`, `…/time/{time}.m4s`, `…/{number}.jpg`, `/channels/{ch}/programmes`, `/channels/{ch}/programmes/{from}/…` (one programme's documents) |
 
 - **Gzip is negotiated for the four documents only** (`Vary: Accept-Encoding`); segments are never
@@ -978,12 +987,16 @@ Every channel lists every **declared** input, before its first byte and after it
 
 ```json
 { "name": "main", "transport": "srt", "endpoint": "srt://srt-in/main", "timeline_inherited": false,
-  "srt_latency_ms": 120, "bits_per_second": 3090947.6, "datagrams_per_second": 310.9,
+  "carrying": true, "srt_latency_ms": 120, "bits_per_second": 3090947.6, "datagrams_per_second": 310.9,
   "observed_at": "2026-09-17T14:39:29Z", "stale": false }
 ```
 
-- `endpoint`: the routing key on a door, the socket on UDP/RTP; never a credential.
+- `endpoint`: the routing key on a door, the socket on UDP/RTP, the master's host on HLS pull
+  (`hls-pull://origin.example`, so a token in its path or query is not shown); never a credential.
 - `timeline_inherited`: true exactly when the channel declares `anchorSource: "cmaf-ingest-tfdt"`.
+- `carrying`: whether this input carries the channel now. Every input of a channel with no standby
+  is `true`; of an active/standby group, the leg the redundancy arbiter last chose, from before the
+  first unit, and in filler still the leg it last took media from.
 - `srt_latency_ms`: the negotiated TSBPD delay, kept across a disconnect.
 - The arrival fields are absent on eRTMP and CMAF-Ingest; on a metered input a silent one is `stale`.
 
@@ -1071,7 +1084,8 @@ The metrics to alert on, in order:
 
 - **Without `segdir`** the manifests restart at the live edge and refill over a window; old URLs 404.
 - **With `segdir` and the same stream back** the channel resumes its namespace: the same URLs serve
-  the same bytes, and the downtime is a gap behind the live edge. "The same stream" is what the node
+  the same bytes, and the downtime is a gap behind the live edge: all of it on a pushed channel, and
+  on a pulled one only what the catch-up below does not reach. "The same stream" is what the node
   compares against the last Configuration it recorded: the grid (segment duration, timescale,
   **frame rate**, availability start), the declared reference video, the set of tracks, and each
   track's init as its parameter sets describe it (codec, profile and level, resolution, sampling) and
@@ -1084,8 +1098,13 @@ The metrics to alert on, in order:
 - **With `segdir`, the timeline survives too**: Configurations, Intervals with their anchor, filler
   spans and programmes are kept in `segdir/.state/timeline.db` (below), and the restarted node
   projects the log it left. It keeps the anchor of the Interval it stopped on when the feed's
-  timestamps continue across the restart, so a position keeps its time, and it lists the seconds it
-  was down as a gap. An encoder that began its timeline again, or came back later than the drift
+  timestamps continue across the restart, so a position keeps its time. A pushed channel lists the
+  seconds it was down as a gap. A pulled (`hls-pull`) channel first catches up: it fetches from the
+  first position the volume lacks, its clock held back until it reaches the origin's listed edge or
+  falls a window behind it, and both manifests list the catch-up as it is written. What the catch-up does not reach is the gap: what
+  the origin no longer lists, its oldest 2·d, and anything more than the channel's window behind its
+  edge (#2520). A `$Number$` DASH player is refused the edge it asks for until the catch-up reaches
+  it, as over any gap. An encoder that began its timeline again, or came back later than the drift
   tolerance, gets a new anchor, as a break with no restart would give it (OUT-8).
 - **An edit to the segment duration, the reference video or the track set, or an encoder back at
   another frame rate, resolution or codec, or coding its slices differently,** mints a new namespace
@@ -1117,26 +1136,48 @@ open-origin serve --config node.cue --takeover   # the same config and segdir as
 The config needs `node.segdir` and `node.segdirQuota`, since the hand-off socket is under the segdir;
 without them the takeover is refused. Give the new process the running node's config: one that cuts
 a position differently is refused (below). On `udp` and `rtp` input no position is a gap and no `EXT-X-DISCONTINUITY`
-or new Period opens. A sender on a connection (SRT, RTMP, CMAF ingest) is not carried over: the
+or new Period opens. On `hls-pull` input the new process pulls the origin itself from the playlist's live edge, forwarded nothing: it makes its first playlist read, and starts the channel with its writes held, while it waits for the seal. The gate below judges the channel's tracks once the running node's first playlist read is applied, so a takeover it passes leaves no gap. Outside steady state (the origin stalled or reconfigured, or the new pull resolving another segment duration or rendition) the two pulls do not cut a position alike: the takeover is refused naming the track or the same-cut bound, the new process exits, and the running node runs on, so press again once the origin is steady (#2402). A sender on a connection (SRT, RTMP, CMAF ingest) is not carried over: the
 running node closes its doors when the new process answers, and the sender reconnects through its
 own retry, which is a restart for that encoder.
+
+At or below the running node's last committed position the new process serves the running node's
+bytes, not its own cut: before it answers it drops each such position it cut differently from
+memory, and once the running node has acknowledged its answer it withdraws the `concealed` event it
+held for each position it then serves as the running node cut it, so such a position is listed as the running node listed it (#2489). It withdraws too
+the `missing` events it held over spans the volume holds whole: a position the running node had
+not begun when the new process started, and completed after, is not listed as a gap (#2501). A
+span the volume holds only in part stays listed as a gap whole, and so does one the new process
+withdrew and then found, on a later row, to reach past what the volume holds. Its log
+printed each such event as a `timeline event` line when it was cut, so the new process then logs one
+INFO line naming them, a `concealed` event as channel/configID/track/position under `withdrawn` and
+a `missing` span as channel/configID/track/from-to under `missing_withdrawn`, and none when it
+withdrew none:
+`msg="withdrew the segment.concealed and segments.missing events for positions this node serves as the running node cut them" withdrawn=[news/1/a-main/4] missing_withdrawn=[news/1/v720/5-6]`.
+Such a position is mostly the new process's first position per track, which it opened inside, or,
+on a PDT-anchored `hls-pull`, the one just below it; its audio may be concealed there. A position
+the running node never committed keeps the new process's own cut and event. A known limit: the
+new process reads the timeline once, when it starts, so a `concealed` event the running node writes
+after that is not in its
+`/api/channels/{id}/events` or catch-up counts, and a position the running node concealed then, which
+the new process cut differently, is served as the running node cut it and listed as whole.
 
 A plain `serve` on a segdir a running node holds still refuses (one ERROR, `a running node holds
 this segdir, so this start is refused; serve --takeover takes a running node over`, exit status 1),
 because starting would take the running node's writer role and stop its channels.
 
 **What the logs say.** Every refusal leaves the running node running, and the new process exits
-with status 1. Before the seal it has written nothing; one that ends after the seal has committed
-what it wrote.
+with status 1. It has written nothing, whether it ends before the seal or after: it writes only
+once the running node has acknowledged its answer (#2516).
 
 | Where | Line | What it means, and what to do |
 |---|---|---|
 | running node, INFO | `passed this node's listening sockets and anchors to the process taking it over` | the takeover has begun; it is forwarding what it reads until both cut a position alike on every track |
 | running node, WARN | `hand-off send buffer smaller than requested` | the host capped the hand-off connection's send buffer; raise `net.core.wmem_max` ([runbook](runbook.md)) |
 | running node, ERROR | `the takeover is refused before the seal; this node runs on`, with `the taker cut <track> position N differently from this node` | the two processes cut one position differently (a different binary or config); nothing was written |
-| the same line | `the taker cut no position alike on every forwarded track within the drain timeout of …` | no agreement within `listeners.drainTimeout`; a forwarded input that is silent, or a channel on filler from it, never agrees |
+| the same line | `the taker cut no position alike on every forwarded track within the same-cut bound of … (5 positions of d …, the largest segment duration among the channels it forwards)` | no agreement within five positions of the largest `segmentDuration` among the forwarded channels (#2469), not `listeners.drainTimeout`; a resolved `hls-pull` channel counts among them though it is forwarded nothing (its tracks are judged and its d enters the bound, #2402), and only channels the node runs do: one refused admission or failed is not judged. A forwarded input that is silent, or a channel on filler from it, never agrees. A node that forwards nothing names `among all its channels` and waits only for the taker's version; a node with no channel, or whose channels have no `segmentDuration` yet (hls-pull before its first read), waits for the version within `listeners.drainTimeout` and names it: `within the drain timeout of … (this node has no channel, …)` or `(no channel has a segment duration yet, …)`; one whose forwarded channels have none yet (an arrival-time channel with an hls-pull and a udp input) waits as long for the taker's cuts on them and its version, and names `(no channel it forwards has a segment duration yet, …)` |
 | the same line | `the running node speaks version 1, the taker version …` | the two builds speak different hand-off protocol versions; a taker built before versions counts as version 0. The new process logs `the takeover is refused before the seal; the running node runs on and this process exits` |
 | running node, ERROR | `the takeover is refused: this node could not commit every pack it had open` | the seal failed; the node writes again, and a pack it was committing may be swept by the next start |
+| running node, INFO | `the same-cut gate passed on this track: the taker cut a position as this node did`, with `channel`, `track`, `position`, `sha256` and `taker_sha256` | one line per track the gate judged, before the seal line: the position both processes cut alike and the sha256 of each one's bytes (#2402). A takeover whose gate judged no track (every channel fed over a connection) logs none |
 | running node, INFO | `sealed for the process taking this node over; running on until it answers` | the writer is about to switch; the node still reads, packages and serves |
 | running node, WARN | `the process taking this node over went away before it sealed`, or `stopped reading what this node forwards before it sealed; this node takes the takeover back and runs on` | the new process died or stalled before the seal; nothing was written, and the node runs on |
 | running node, WARN or ERROR | `… stopped reading what this node forwards before it was told the seal; …` | the new process stalled at the seal. The WARN says the node took the takeover back, wrote what it held and runs on; the ERROR (`and this node could not write what it held; it runs on`) says the held writes were not released |
@@ -1147,14 +1188,52 @@ what it wrote.
 | running node, INFO | `handed over to the process taking this node over; exiting` | done; the old process exits with status 0 |
 | running node, ERROR | `the hand-off socket stopped accepting` | the socket failed while the node ran; no takeover can reach it until the node restarts |
 | new process, INFO | `took the running node's listening sockets and anchors over its hand-off socket` | the sockets arrived. `anchors` counts what was passed; the new process keeps each anchor from the timeline database |
-| new process, ERROR | `the takeover ended before this node answered; it exits, and the running node runs on` | the takeover ended before the new process answered, and its `error` says why: the running node refused (its own line says which), went away before the seal, or a SIGTERM or SIGINT arrived; after the seal, a writer term the running node had taken back, or what this process held could not be committed or released. The running node runs on |
+| new process, ERROR | `the takeover ended before this node answered; it exits, and the running node runs on` | the takeover ended before the new process answered, and its `error` says why: the running node refused (its own line says which), went away before the seal, or a SIGTERM or SIGINT arrived; after the seal, a writer term the running node had taken back, or a failed read of the volume while it dropped the positions it cut differently from the running node. The running node runs on |
+| new process, WARN | `the running node has not confirmed the takeover within the drain timeout of this node's answer; this node writes and serves nothing until it does. Ending the running node's process (SIGKILL if a SIGTERM does not end it) lets this node write what it holds and serve; stopping this node loses the channels' media since the seal` | the new process answered and waits, with no time limit, for the old one's end ('E') or for its connection to end, and writes nothing until then; logged once, when the wait passes the drain timeout. A frozen or wedged old process is the usual cause: end it as the line says |
+| new process, ERROR | `serve --takeover was stopped, and the running node did not confirm the takeover within the drain timeout of the stop; this node exits having written nothing, so if the running node read its answer, every channel's media since the seal is on no volume and nothing serves until a node is started`, with `signal` | a SIGTERM or SIGINT arrived during that wait, and neither an 'E' nor the end of the old process's connection came within the drain timeout of it. The old process still holds the segdir, so a plain start is refused: end it first, as the WARN above says, then start a node. A pushed channel's media since the seal is lost, and a pulled channel's restart catches up what its origin still lists (§8) |
 | new process, ERROR | `the running node took the takeover back before this node's answer reached it; it exits, and the running node runs on` | the running node gave up on the answer first (it wrote again under a higher term); the new process exits |
+| new process, ERROR | `this node could not write every pack it held since the seal; it serves on, and the positions it could not write are listed but stop being fetchable once memory lets them go` | after the old process's end, writing the media held since the seal failed, and its `error` says why. The new process serves on; those positions are listed with no gap mark (#2523) |
+| new process, ERROR | `this node could not write the events it held since the seal; it serves on` | after the old process's end, writing the timeline rows held since the seal failed, and its `error` says why. The new process serves on |
 | new process, INFO | `the running node sealed and this node answered: it writes from here on` | the switch is done; the old process now drains and exits |
 | new process, ERROR | `the srt door could not take the running node's port` | the SRT door did not bind after the old node's closed; SRT senders cannot connect until it does |
-| new process, WARN | `the running node had not stopped reading, been caught up with and exited within the drain timeout of the answer; serving on` | the old process was slow to exit; the new one serves on regardless |
+| new process, WARN | `the running node stopped reading, but had not been caught up with and exited within the drain timeout after that; serving on` | the old process sent its end ('E'), but the new one had not packaged up to the newest position the old one said it had, or the old one had not exited, within the drain timeout from the end of the new one's write of what it held; the new one serves on regardless |
 | new process, ERROR | `serve --takeover was stopped before the running node handed its sockets over; nothing was taken, exiting` | a SIGTERM or SIGINT ended it while it waited |
 | new process, ERROR | `another start is taking this segdir, so this takeover is refused; retry once that start has finished` | two takeovers at once; the first one finishes |
 | stderr | `open-origin: --takeover: ingest: no running node answers on the hand-off socket …` | nothing runs on this segdir, or its node has no hand-off socket (it logged `starts without its hand-off socket` when it started); start the node as usual |
+| running node, INFO | `a restart was asked for on the control listener; serve --takeover is started and takes this node over`, with `successor_pid` | the console's Restart started the new process (below); `successor_pid` is its pid |
+| running node, ERROR | `the serve --takeover this node started exited before it took this node over: <status>; this node runs on` | the process a Restart started exited before it reached the hand-off socket; its own lines on the node's stderr say why. The node runs on |
+
+### Restart from the console
+
+The console's **Restart** (`POST /api/node/restart`, with a JSON body) is the takeover above,
+started by the node itself: it starts the binary at the path it was started from as `serve
+--takeover` with its own arguments, in a session of its own and writing to the node's stdout and
+stderr, and answers 202. Nothing drains; the old process exits with status 0 once the new one
+answers. A node that cannot be taken over refuses with 409 and its reason as text, logs it as an
+ERROR (`a restart was asked for on the control listener and is refused; this node runs on`), and
+runs on: one with no `node.segdir` and `node.segdirQuota`, one that started without its hand-off
+socket, one a takeover is already under way on, and one that is PID 1, whose exit would end the
+container and the successor with it. A binary that cannot be started is a 500 with the error.
+The console asks first, and names the channels whose carrying input (`carrying` in `/api/streams`)
+is SRT, eRTMP or CMAF-Ingest, since those senders reconnect; a udp channel on its SRT standby is
+named, and the same channel on its udp active is not. A channel no input reads as carrying, which
+a body read mid-switchover can show, is named as if every input carried it.
+
+`/api/streams` says which process serves and what the last press did: `node.pid`,
+`node.started_at`, and, after the first press, `node.restart` with `state` (`taking-over`, or
+`refused`), `at` and, for a refusal, `reason`. A press whose takeover then ends with the old node
+running on is `refused`, its reason the line the node logged in the table above, or the new
+process's exit status when it exited before reaching the hand-off socket. A new process that
+neither exits nor reaches the hand-off socket leaves the press `taking-over`, and every further
+press answers 409 as under way, until that process ends: how long `serve --takeover` waits for
+the socket has no bound of its own (#2264), so stop it with a SIGTERM to its `successor_pid`.
+No alert fires on a press's outcome, and no metric counts it: a press that ends refused shows only
+in `node.restart` and in the line the node logged.
+
+Under a systemd service unit the default `KillMode=control-group` stops every process of the unit,
+the successor included, once the old process exits: a session of its own does not leave the unit's
+cgroup. Run the node in a scope (`systemd-run --scope open-origin serve …`) to use Restart there, or
+replace a service's node from outside it.
 
 ### What `<segdir>/.state/` holds
 

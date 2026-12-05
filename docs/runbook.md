@@ -1450,7 +1450,7 @@ partition comes back as gaps. Any overrun, in the delivery or the channels phase
 position each channel was building: it is a gap on the next start, and the log has no
 `interval.closed` or STOPPED row for that stop (#2318). The 30 s default has room. The seal, once the
 channels have stopped, has a bound of its own, not what is left of the deadline: the slowest of
-each track's latest pack commit times the packs to seal (open, and rolls still committing), never below
+each track's latest pack commit times the packs to seal (open ones not refused, and rolls still committing; a refused pack has nothing to commit), never below
 `drainTimeout`, so a drain can run that much past the deadline: size a supervisor's stop timeout above
 it. Its line names `bound`, `commit_cost`, `packs_to_seal` and `drain_timeout` (#2359);
 `commit_cost` is replaced by that track's next pack commit that the fence

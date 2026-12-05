@@ -447,6 +447,8 @@ func controlWith(
 		Clock:     deps.Clock,
 		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Auth:      auth,
+		PID:       4242,
+		StartedAt: time.Date(2026, 8, 14, 10, 0, 0, 0, time.UTC),
 
 		// Document is left nil, and that is this fixture's contribution to a
 		// property rather than an omission. auth_test.go's route walk issues a

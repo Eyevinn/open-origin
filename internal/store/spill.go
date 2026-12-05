@@ -332,6 +332,10 @@ type Spill struct {
 	// packs (#661).
 	keptOwner map[string]api.ChannelID
 	keptIdle  map[string]time.Time
+	// swept is a taker's sweep's positions per track directory, read off the
+	// indexes after the seal, so Yield and Release read none again (#2514).
+	// Kept only by a sweep of a held tier; Release drops it.
+	swept map[string][]int64
 
 	// termMu guards terms and held, the writer fence (fence.go, #2262). It is
 	// not mu because a fence check waits on the database, and mu is every
@@ -679,20 +683,16 @@ func (s *Spill) EvictPartition(track api.TrackRef, partition int64) error {
 	// served rather than about what was deleted.
 	s.raiseContiguousLocked(key, partition+1)
 
-	// The previous run's packs age out here and nowhere else, which is the half
-	// that keeps startup's keep-what-is-committed rule from being a slow leak.
-	// The janitor's cursors start at the first partition *this* process wrote
-	// (partition.go's unlinkedTo), so it never names an older one, and a kept
-	// pack would otherwise sit below every EvictPartition this tier is ever
-	// asked for and hold its bytes against the quota until the process died.
-	// The first ordinary eviction is the correct moment for them: it arrives
-	// when diskKeepFrom passes the partition this namespace opened at, and
-	// every kept pack of the same Configuration is at or below that, so a pack
-	// going here is a pack a whole window older than the oldest one the policy
-	// is still keeping. Across Configurations the partition numbers say nothing
-	// about each other, and dropKeptLocked places another Configuration's packs
-	// by instant instead.
-	s.dropKeptLocked(track, partition)
+	// The previous run's packs also age out on every roll before this one
+	// (ageKept), which is the half that keeps startup's keep-what-is-committed
+	// rule from being a slow leak. The janitor's cursors start at the first
+	// partition *this* process wrote (partition.go's unlinkedTo), so no
+	// EvictPartition names an older one before this run is a window old. Here
+	// they go by the same edge, and so does a Configuration this run recorded
+	// no grid for, which ageKept leaves to this first eviction. Across
+	// Configurations the partition numbers say nothing about each other, and
+	// dropKeptLocked places another Configuration's packs by instant instead.
+	s.dropKeptLocked(track, partition, true)
 
 	// The janitor never evicts the partition being written — it sweeps well
 	// below the current one — but if it ever did, closing the handle before
@@ -796,7 +796,8 @@ func (s *Spill) CommitOpenPacks(ctx context.Context) (int, error) {
 
 // SealBound is how long a seal of the packs this tier holds now may take: the
 // slowest of each track's latest pack commit, times the packs a seal would wait for
-// (each open one and each roll still committing), and never below floor (the
+// (each open one not refused, and each roll still committing; a refused
+// pack has nothing to commit), and never below floor (the
 // user, 2026-11-25, #2359). It answers the two numbers it came from as well, so
 // the caller's log can say where the bound came from. A rolled pack's commit is
 // the work an open pack's is, over a whole partition rather than part of one, so
@@ -1008,14 +1009,15 @@ func (s *Spill) raiseContiguousLocked(key trackKey, partition int64) {
 // instant the pack's own partition does, on each one's own grid. A
 // Configuration this run recorded no grid for cannot be resumed now (see the
 // kept field), so nothing this run advertises lists it, and every pack of it
-// goes: it is older than this run, and no eviction arrives sooner than a whole
-// window after this run opened.
+// goes when unrecorded says so: it is older than this run, and an eviction
+// (EvictPartition) arrives no sooner than a whole window after this run
+// opened, which a roll (ageKept) does not wait for.
 //
 // Only s.total moves. These bytes were never in s.resident — reclaim.go's
 // adoptLocked says why the sweep has no trackKey to put them under — so
 // subtracting them from a namespace's gauge would drive an honest number
 // negative over bytes it never held.
-func (s *Spill) dropKeptLocked(track api.TrackRef, through int64) {
+func (s *Spill) dropKeptLocked(track api.TrackRef, through int64, unrecorded bool) {
 	name := pathComponent(string(track.Channel))
 	if len(s.kept[name]) == 0 {
 		return
@@ -1032,18 +1034,35 @@ func (s *Spill) dropKeptLocked(track api.TrackRef, through int64) {
 	s.unlinkKeptLocked(name, func(p keptPack) bool {
 		if p.configID != track.ConfigID {
 			end, known := s.partitionEnd(track.Channel, p.configID, p.partition)
-			return !known || (timed && !end.After(evicted))
+			if !known {
+				return unrecorded
+			}
+			return timed && !end.After(evicted)
 		}
 		return p.partition <= through
 	})
+}
+
+// ageKept unlinks the previous run's kept packs that one roll of a live
+// namespace has put past the window: every pack below keepFrom, the first
+// partition the disk still keeps, by dropKeptLocked's rules (#2500). It runs on
+// every roll, not only once this run is a window old, because a node replaced
+// more often than once per window never is, and the volume would hold
+// everything written since the segdir began until the quota refused every
+// pack. Only a Configuration this run recorded no grid for waits, as before,
+// for the first eviction.
+func (s *Spill) ageKept(track api.TrackRef, keepFrom int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dropKeptLocked(track, keepFrom-1, false)
 }
 
 // dropIdleKept unlinks the kept packs of every channel that holds no namespace
 // in this run once one of its windows has passed on the node clock, counted
 // from the first call that found it idle (#661).
 //
-// EvictPartition is the only other way out of the kept books, and only a
-// namespace this run opened ever evicts. A configured channel whose encoder
+// A roll (ageKept) and EvictPartition are the other ways out of the kept
+// books, and only a namespace this run opened ever rolls. A configured channel whose encoder
 // never came back, that the hub refused, or that a reapply removed before its
 // input arrived never opens one, so its previous run's packs stayed against
 // the quota until the next restart, refusing other channels' packs meanwhile.
@@ -1054,7 +1073,7 @@ func (s *Spill) dropKeptLocked(track api.TrackRef, through int64) {
 // such a channel's packs go at once: nothing this run lists them.
 //
 // holds says whether a channel has a namespace in this run. A channel that has
-// one is left to its own evictions, which dropKeptLocked already rides on.
+// one is left to its own rolls and evictions (ageKept, EvictPartition).
 func (s *Spill) dropIdleKept(now time.Time, holds func(api.ChannelID) bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1142,7 +1161,7 @@ func (s *Spill) occupiedLocked(channel api.ChannelID, path string) bool {
 		s.keptAtLocked(channel, path) {
 		return true
 	}
-	committed, err := packCommitted(path)
+	_, committed, err := packCommitted(path)
 	return err == nil && committed
 }
 

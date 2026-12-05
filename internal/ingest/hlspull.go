@@ -344,6 +344,35 @@ func shownURL(raw string) string {
 	return u.Host + u.EscapedPath()
 }
 
+// endpoint is the address as /api/streams shows it: String(), except an
+// hls-pull master, which is its host alone, since an origin's token can ride in
+// its path (the user's D-2538-1). The logs keep String()'s host and path.
+func (a Address) endpoint() string {
+	if a.Transport != TransportHLSPull {
+		return a.String()
+	}
+	return MastersAsHosts(a.String(), a.URL)
+}
+
+// MastersAsHosts is text as /api/streams shows it: each of these hls-pull
+// masters, wherever text names it with its path, as an address or as a URI, is
+// its host alone, as endpoint shows it (the user's D-2538-1 on #2538). A
+// channel's reason passes through it; the logs keep the path.
+func MastersAsHosts(text string, masters ...string) string {
+	shown := make([]string, 0, len(masters))
+	for _, master := range masters {
+		shown = append(shown, shownURL(master))
+	}
+	// The longest first, so that a master whose path extends another's is not
+	// left with its tail.
+	slices.SortFunc(shown, func(a, b string) int { return len(b) - len(a) })
+	for _, master := range shown {
+		host, _, _ := strings.Cut(master, "/")
+		text = strings.ReplaceAll(text, master, host)
+	}
+	return text
+}
+
 // shownURI is an origin's URI as a refusal detail or a log line prints it:
 // scheme://host/path, with no userinfo, query or fragment, since a query can
 // carry a signed token (the lead's N4 on #1248).
@@ -615,12 +644,12 @@ func (p *puller) send(ctx context.Context, client *http.Client, ask request, ans
 		stop = timer.Stop
 	}
 
+	shown := p.shown(target)
 	request, err := http.NewRequestWithContext(bounded, http.MethodGet, target.String(), nil)
-	if err != nil {
-		return nil, nil, refusePull(RefusedPlaylistMalformed, "a playlist names an unusable URI: %v", err)
+	if err != nil { // the target's String() does not parse again; err would quote its query
+		return nil, nil, refusePull(RefusedPlaylistMalformed, "a playlist names an unusable URI: %s", shown)
 	}
 	request.Header.Set("User-Agent", pullUserAgent)
-	shown := p.shown(target)
 	var path atomic.Pointer[string]
 	var headersAt atomic.Bool
 	request = request.WithContext(httptrace.WithClientTrace(bounded, &httptrace.ClientTrace{
@@ -1116,6 +1145,15 @@ type hlsSession struct {
 	moved   *videoMove
 	first   int64
 
+	// video is whether the session has offered a video unit, which an audio
+	// track on the arrival-time anchor waits for before it joins (#2528).
+	// Under writing.
+	video bool
+
+	// videoed is closed once video is set, for an audio track that waits for
+	// it to wake on (wake), made by the first that asks. Under writing.
+	videoed chan struct{}
+
 	units     chan api.MediaUnit
 	lost      chan error
 	closed    chan struct{}
@@ -1317,7 +1355,7 @@ type follower struct {
 
 	// missing is a pdt.missing told and no PDT listed since; idled is the
 	// silence last counted idle; waiting is an audio track whose last load
-	// waited for its session's first video placement (#2354).
+	// waited for its session's first video (#2354, #2528).
 	missing bool
 	idled   time.Time
 	waiting bool
@@ -1331,10 +1369,49 @@ type follower struct {
 func (s *hlsSession) follow(ctx context.Context, f *follower) {
 	for ctx.Err() == nil {
 		wait := f.step(ctx)
-		if wait > 0 && !s.branch.wait(ctx, wait) {
+		if wait > 0 && !f.sleep(ctx, wait) {
 			return
 		}
 	}
+}
+
+// sleep is the branch's wait, cut short for an audio track waiting for its
+// session's first video unit on the arrival-time anchor when that is offered
+// (wake), so it joins its newest then rather than at its next load, a T/2 on,
+// by when its newest may be a segment the video's first does not start with
+// (#2528, D-2528-4; review r1 of #2531, B2).
+func (f *follower) sleep(ctx context.Context, d time.Duration) bool {
+	wake := f.wake()
+	if wake == nil {
+		return f.s.branch.wait(ctx, d)
+	}
+	ticker := f.s.branch.options.Clock.NewTicker(d)
+	defer ticker.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-ticker.Ticks():
+	case <-wake:
+	}
+	return true
+}
+
+// wake is closed once the session offers a video unit, for an audio track on
+// the arrival-time anchor whose last load waited for it, and nil otherwise.
+func (f *follower) wake() <-chan struct{} {
+	s := f.s
+	if !f.waiting || s.grid != 0 {
+		return nil
+	}
+	s.writing.Lock()
+	defer s.writing.Unlock()
+	if s.videoed == nil {
+		s.videoed = make(chan struct{})
+		if s.video {
+			close(s.videoed)
+		}
+	}
+	return s.videoed
 }
 
 // half is T/2, zero before T is known: a failed request's wait, a late
@@ -1426,8 +1503,17 @@ func (f *follower) step(ctx context.Context) time.Duration {
 		if playlist.SeqNo+uint64(len(segments)) >= f.next {
 			newest = max(listed, f.next)
 		}
+		if !f.rejoin {
+			newest = f.catchUp(playlist.SeqNo, segments, texts, began, newest)
+		}
 		if at, ok := f.withVideo(playlist.SeqNo, segments, texts, began); ok {
 			newest = at
+		}
+		if newest < f.offered {
+			// A sequence restarted below what the track offered: no sequence it
+			// offered is a later one fetched first (#2410), so a repeat of its
+			// media is told as one (#1342). through, in media time, stays.
+			f.offered = 0
 		}
 		f.next, f.joined, f.rejoin = newest, true, true
 		s.branch.log.Info("joining an hls-pull media playlist", "track", string(f.track),
@@ -1453,6 +1539,10 @@ func (f *follower) step(ctx context.Context) time.Duration {
 	fetched := false
 	var late []*m3u8.MediaSegment
 	sequences := map[*m3u8.MediaSegment]uint64{}
+	past := make([]time.Duration, len(segments)) // what is listed after each (fetched)
+	for i := len(segments) - 2; i >= 0; i-- {
+		past[i] = past[i+1] + extinfOf(segments[i+1], texts[segments[i+1].URI])
+	}
 	for i, segment := range segments {
 		sequence := playlist.SeqNo + uint64(i)
 		if sequence < f.next {
@@ -1468,9 +1558,11 @@ func (f *follower) step(ctx context.Context) time.Duration {
 		if ctx.Err() != nil {
 			return 0
 		}
+		f.fetched(segment, extinf, past[i], began)
 	}
 	for _, segment := range late {
 		f.segment(ctx, segment, texts[segment.URI], mapOf(playlist, segment), began, sequences[segment])
+		f.fetched(segment, extinfOf(segment, texts[segment.URI]), past[sequences[segment]-playlist.SeqNo], began)
 		if ctx.Err() != nil {
 			return 0
 		}
@@ -1485,6 +1577,52 @@ func (f *follower) step(ctx context.Context) time.Duration {
 	extinf := extinfOf(newest, texts[newest.URI])
 	due := newest.ProgramDateTime.Add(2 * extinf).Sub(s.branch.options.Clock.Now())
 	return min(max(due, 0), f.target)
+}
+
+// catchUp is a session's first join on a resumed channel (#2520, D-2520-2): the
+// newest listed segment whose PDT is at or before where the channel's catch-up
+// starts (Frontier.CatchUp), so the track fetches what the volume lacks and the
+// origin still lists, back to back as any load does (D-2520-4). Anything else,
+// and a start past the newest listed, joins at newest. On the arrival-time
+// anchor the listing has no PDT to start by: Arrivals.CatchUp reads its
+// segments' instants back from the load (D-2520-10).
+func (f *follower) catchUp(seqNo uint64, segments []*m3u8.MediaSegment, texts map[string]listed, began time.Time,
+	newest uint64) uint64 {
+	if f.s.grid == 0 {
+		extinfs := make([]time.Duration, len(segments))
+		for i, segment := range segments {
+			extinfs[i] = extinfOf(segment, texts[segment.URI])
+		}
+		if i, ok := f.s.branch.options.Arrivals.CatchUp(f.track, extinfs, began); ok {
+			return min(newest, seqNo+uint64(i))
+		}
+		return newest
+	}
+	if len(segments) == 0 || segments[0].ProgramDateTime.IsZero() {
+		return newest
+	}
+	last := segments[len(segments)-1]
+	edge := last.ProgramDateTime.Add(extinfOf(last, texts[last.URI]))
+	start, ok := f.s.branch.options.Frontier.CatchUp(f.track, segments[0].ProgramDateTime, edge, began)
+	for i := len(segments) - 1; ok && i >= 0; i-- {
+		if pdt := segments[i].ProgramDateTime; !pdt.IsZero() && !pdt.After(start) {
+			return min(newest, seqNo+uint64(i))
+		}
+	}
+	return newest
+}
+
+// fetched reports a segment's end to the channel's clock once its fetch is
+// over, delivered or given up: a catch-up follows it (#2520). past is what the
+// load of began lists after it, which the arrival-time anchor's clock reads.
+func (f *follower) fetched(segment *m3u8.MediaSegment, extinf, past time.Duration, began time.Time) {
+	options := f.s.branch.options
+	if f.s.grid == 0 {
+		options.Arrivals.Fetched(f.track, past, began, options.Clock.Now())
+	}
+	if !segment.ProgramDateTime.IsZero() {
+		options.Frontier.Fetched(f.track, segment.ProgramDateTime.Add(extinf), options.Clock.Now())
+	}
 }
 
 // mapOf is the EXT-X-MAP a segment's header comes from: its own, else the
@@ -1528,7 +1666,8 @@ func (f *follower) deadline(pdt time.Time, extinf time.Duration, listedAt time.T
 		return time.Unix(end/deliveredTimescale, (end%deliveredTimescale)*int64(time.Second)/deliveredTimescale).
 			Add(lag)
 	}
-	return listedAt.Add(time.Duration(timing.DeadlineGraceSegments) * extinf)
+	// Held, as the channel's clock is, while a resumed channel catches up (#2520).
+	return listedAt.Add(time.Duration(timing.DeadlineGraceSegments)*extinf + f.s.branch.options.Arrivals.Lag())
 }
 
 // repeats says whether a segment listed on the PDT anchor lies wholly on media
@@ -1625,7 +1764,7 @@ func (f *follower) served(now time.Time) {
 // again at the newest segment. A segment refused, pdt-off-grid
 // included, was served, so only real silence is idle (the user's decision of
 // 2026-10-23 on #1314, superseding #1249's B3). An audio track waiting for its session's
-// first video placement (#2354) goes quiet the same way but is not counted or
+// first video (#2354, #2528) goes quiet the same way but is not counted or
 // warned of: its playlist was served. When every track is quiet the
 // input is told lost, once, until a track delivers.
 func (f *follower) idle() {
@@ -1800,6 +1939,12 @@ func (f *follower) deliver(body []byte, seg pulled, deadline time.Time) bool {
 				}
 				f.through = max(f.through, unit.DTS+unit.Duration)
 				f.offered = max(f.offered, seg.sequence)
+				if track := s.tracks[f.track]; track != nil && track.video && !s.video {
+					s.video = true
+					if s.videoed != nil {
+						close(s.videoed)
+					}
+				}
 				f.recovered(arrival)
 			}
 			return nil
@@ -1997,24 +2142,30 @@ func (f *follower) placedVideo(m videoMove, sequence uint64) error {
 	return nil
 }
 
-// waits is whether an audio track on the inherited anchor holds off joining
-// its playlist until the session's first video placement, so the audio is
-// moved by it from its first segment (#2354). A session with no video track,
-// or a playlist that lists no PDT, has nothing to wait for.
+// waits is whether an audio track holds off joining its playlist until its
+// session's first video: on the inherited anchor its first video placement, so
+// the audio is moved by it from its first segment (#2354); on the arrival-time
+// anchor its first video unit offered, so audio fetched a whole segment at a
+// time cannot fill the anchoring stage's hold before any video reaches it
+// (#2528). A session with no video track, or an inherited-anchor playlist that
+// lists no PDT, has nothing to wait for.
 func (f *follower) waits(segments []*m3u8.MediaSegment) bool {
 	if !f.followsVideo(segments) {
 		return false
 	}
 	f.s.writing.Lock()
 	defer f.s.writing.Unlock()
+	if f.s.grid == 0 {
+		return !f.s.video
+	}
 	return f.s.moved == nil
 }
 
-// followsVideo is an audio track on the inherited anchor, whose playlist lists
-// a PDT, in a session that declares a video track.
+// followsVideo is an audio track, whose playlist lists a PDT on the inherited
+// anchor, in a session that declares a video track.
 func (f *follower) followsVideo(segments []*m3u8.MediaSegment) bool {
 	s := f.s
-	if s.grid == 0 || len(segments) == 0 || segments[len(segments)-1].ProgramDateTime.IsZero() {
+	if len(segments) == 0 || s.grid > 0 && segments[len(segments)-1].ProgramDateTime.IsZero() {
 		return false
 	}
 	audio, video := false, false

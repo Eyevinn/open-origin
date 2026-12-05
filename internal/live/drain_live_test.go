@@ -6,15 +6,12 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -1033,178 +1030,6 @@ func TestAControlTransactionDuringTheDrainIsRefusedAndRestartsNothing(t *testing
 	if !strings.Contains(next, keptOnStart) {
 		t.Errorf("the next start never logged %q, so nothing proves its sweep ran:\n%s", keptOnStart, tail(next))
 	}
-}
-
-// restartExitStatus is cmd/open-origin's exitRestart, sysexits' EX_TEMPFAIL.
-const restartExitStatus = 75
-
-// TestAControlRestartDrainsAsASIGTERMDoesAndExitsForItsSupervisor is the
-// console's Restart on a real node (MON-3, #2204). POST /api/node/restart asked
-// for as a form is refused 415, since a page on another site can send a form
-// without a preflight. Asked for as JSON, it drains as a SIGTERM drains
-// (NFR-13): readiness fails while a delivery response is still under way, that
-// response finishes whole, and the node exits with status 75 for its supervisor
-// to start the binary again. The harness is that supervisor here: it retires the
-// exited node and starts the next, and the quiet sweep at teardown reads both
-// nodes' logs, and the second node's counters. The node runs over a segdir and
-// a schedule of short programmes, so a Programme that ended before the restart
-// is listed by the next node only from the programme journal (DEMUX-12, #2221).
-func TestAControlRestartDrainsAsASIGTERMDoesAndExitsForItsSupervisor(t *testing.T) {
-	t.Parallel()
-	h := newRestartLaneHarness(t)
-	waitForLive(t, h, "v1080", "a-main")
-	requireConfiguredDrainDeadline(t, h)
-	aired := waitForAnEndedProgramme(t, h)
-
-	if status, body := controlRestart(t, h, "application/x-www-form-urlencoded"); status != http.StatusUnsupportedMediaType {
-		t.Fatalf("a restart asked for as a form = %d, want 415: a page on another site sends a form with no "+
-			"preflight, so only JSON may restart the node\n%s", status, body)
-	}
-
-	segment := settledSegment(t, h, "v1080")
-	reference := referenceBytes(t, h, segment)
-	baseline, _, err := mediaRequestsServed(h)
-	if err != nil {
-		t.Fatalf("reading the delivery counter: %v", err)
-	}
-	held := holdSegmentFetch(t, h, segment, reference)
-	defer held.Close()
-	opening := held.readSome(t, 1)
-	requireTheOriginIsBlocked(t, h, baseline)
-
-	asked := time.Now()
-	if status, body := controlRestart(t, h, "application/json"); status != http.StatusAccepted {
-		t.Fatalf("POST /api/node/restart = %d, want 202\n%s", status, body)
-	}
-	requireDrainingReadiness(t, h, asked)
-	held.finish(t, opening, reference)
-	elapsed := requireExit(t, h, asked, drainDeadline+5*time.Second)
-	if elapsed > drainDeadline {
-		t.Errorf("the restart took %s to exit, past its configured drainTimeout of %s", elapsed, drainDeadline)
-	}
-	var exit *exec.ExitError
-	if err := h.node.exitStatus(); !errors.As(err, &exit) || exit.ExitCode() != restartExitStatus {
-		t.Errorf("the restart exited %v, want status %d (EX_TEMPFAIL), which tells the supervisor to start "+
-			"the binary again", err, restartExitStatus)
-	}
-	log := processText(h.node)
-	for _, line := range []string{`msg="restarting: draining`, drainBegunLine, "msg=drained"} {
-		if !strings.Contains(log, line) {
-			t.Errorf("the restarting node never logged %s\n%s", line, tail(log))
-		}
-	}
-
-	// The node has exited; stopNode only retires it, so the restart can take
-	// its ports.
-	h.stopNode(syscall.SIGTERM)
-	h.restartNode()
-	waitForLive(t, h, "v1080", "a-main")
-
-	// aired ended before the restart was asked for, so the next node never had
-	// it on air: only the journal it replays at open can list it.
-	h.WaitFor(matrixSegment, "the Programme that aired before the restart in the next node's list",
-		func() (bool, string, error) {
-			list, body, err := listedProgrammes(h)
-			if err != nil {
-				return false, body, err
-			}
-			for _, p := range list {
-				if p.From == aired.From {
-					return p.To == aired.To, body, nil
-				}
-			}
-			return false, fmt.Sprintf("no programme from %s: %s", aired.From, body), nil
-		})
-}
-
-// restartProgrammeLength is the restart lane's programme length: two
-// positions, so a programme the first node aired has ended within a few
-// seconds of LIVE.
-const restartProgrammeLength = 2 * matrixSegment
-
-// restartLaneWindow covers the longest the lane can take from the end of the
-// programme it waits for to its first read after the restart, every wait at its
-// bound: that programme (one length), settledSegment's 30 s, the blocked
-// origin's 20 s, the exit's drainDeadline plus 5 s, restartNode's 10 s and
-// waitForLive. Both the journal's floor and the list's are the window behind
-// now, so the programme is still in both.
-const restartLaneWindow = restartProgrammeLength + 30*time.Second + 20*time.Second +
-	drainDeadline + 5*time.Second + 10*time.Second + waitForLiveBound
-
-// newRestartLaneHarness is the drain scenario with a segdir, which keeps the
-// programme journal across the restart, a window of restartLaneWindow and a
-// schedule of restartProgrammeLength programmes.
-func newRestartLaneHarness(t *testing.T) *Harness {
-	t.Helper()
-	body, err := os.ReadFile(filepath.Join("..", "..", "hack", "live", "drain.cue.tmpl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	templateWindow := []byte(`window: "20s"`)
-	if n := bytes.Count(body, templateWindow); n != 1 {
-		t.Fatalf("the drain template declares %s %d times, want once", templateWindow, n)
-	}
-	body = bytes.Replace(body, templateWindow, fmt.Appendf(nil, "window: %q", restartLaneWindow), 1)
-	body = fmt.Appendf(body, "\nnode: {segdir: @SEGDIR@, segdirQuota: \"1GiB\"}\nchannels: ladder: %s\n",
-		scheduleField(writeShortProgrammes(t, restartProgrammeLength, 0)))
-	return newHarnessFromBody(t, "drain", body, feedChoice{})
-}
-
-// listedProgrammes reads GET /channels/ladder/programmes.
-func listedProgrammes(h *Harness) ([]listedProgramme, string, error) {
-	body, status, err := h.get(h.public, h.publicBase+"/channels/ladder/programmes")
-	if err != nil || status != http.StatusOK {
-		return nil, string(body), err
-	}
-	var list []listedProgramme
-	if err := json.Unmarshal(body, &list); err != nil {
-		return nil, string(body), err
-	}
-	return list, string(body), nil
-}
-
-// waitForAnEndedProgramme waits for the node to list a programme whose To has
-// passed and returns the latest such. The one on air at LIVE ends within one
-// programme length, and its row is appended when the channel opens.
-func waitForAnEndedProgramme(t *testing.T, h *Harness) listedProgramme {
-	t.Helper()
-	var aired listedProgramme
-	h.WaitFor(restartProgrammeLength+2*matrixSegment, "a listed programme that has ended",
-		func() (bool, string, error) {
-			list, body, err := listedProgrammes(h)
-			if err != nil {
-				return false, body, err
-			}
-			for _, p := range list {
-				if to, err := time.Parse(time.RFC3339, p.To); err == nil && !to.After(time.Now()) {
-					aired = p
-				}
-			}
-			return aired.From != "", body, nil
-		})
-	return aired
-}
-
-// controlRestart asks the control listener for a restart, with an empty body
-// of the given Content-Type.
-func controlRestart(t *testing.T, h *Harness, contentType string) (int, []byte) {
-	t.Helper()
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
-		h.controlBase+"/api/node/restart", strings.NewReader("{}"))
-	if err != nil {
-		t.Fatalf("building the restart request: %v", err)
-	}
-	request.Header.Set("Content-Type", contentType)
-	response, err := h.control.Do(request)
-	if err != nil {
-		t.Fatalf("POST /api/node/restart: %v", err)
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatalf("reading the restart's answer: %v", err)
-	}
-	return response.StatusCode, body
 }
 
 // TestASIGTERMDuringASIGHUPReapplyFailsReadinessBeforeTheReapplyEnds is #577 on

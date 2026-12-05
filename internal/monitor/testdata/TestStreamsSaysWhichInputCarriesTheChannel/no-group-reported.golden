@@ -1,0 +1,38 @@
+{
+  "node": {
+    "role": "all-in-one",
+    "ha_profile": "standalone",
+    "generation": 1,
+    "at": "2026-08-14T11:00:00Z",
+    "pid": 4242,
+    "started_at": "2026-08-14T10:00:00Z"
+  },
+  "channels": [
+    {
+      "id": "ch-r",
+      "lifecycle": "running",
+      "state": "STOPPED",
+      "healthy": false,
+      "restarts": 0,
+      "inputs": [
+        {
+          "name": "backup",
+          "transport": "srt",
+          "endpoint": "srt://ch-r/backup",
+          "timeline_inherited": false,
+          "carrying": true
+        },
+        {
+          "name": "main",
+          "transport": "udp",
+          "endpoint": "udp://239.0.0.1:5000",
+          "timeline_inherited": false,
+          "carrying": true
+        }
+      ],
+      "config_hash": "a12f9c04",
+      "since": "2026-08-14T11:02:03Z",
+      "state_since": "2026-08-14T11:00:00Z"
+    }
+  ]
+}

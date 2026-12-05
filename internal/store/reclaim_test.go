@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -473,6 +474,144 @@ func TestAKeptPartitionLeavesOnTheOrdinaryWindowPolicy(t *testing.T) {
 	if got, want := spill.quotaTotal(), onTheVolume(t, dir); got != want {
 		t.Errorf("the tier counts %d bytes over a volume holding %d — the kept bytes were not credited back",
 			got, want)
+	}
+}
+
+// TestAKeptPackPastTheWindowLeavesOnARollBeforeTheRunIsAWindowOld is #2500: a
+// node replaced more often than once per window never lives to its own first
+// eviction, so kept packs that left only there stayed on the volume, a run's
+// worth more at every replacement, until the quota refused every pack. They
+// leave on each roll by the same edge as the run's own packs, and only below
+// it: a kept pack still inside the window stays, and so does the floor the
+// manifests list from.
+//
+// window = 3 partitions, so resident = 4 and diskKeepFrom = current - 3. The
+// run opens at partition 2; its own first eviction is at partition 6.
+func TestAKeptPackPastTheWindowLeavesOnARollBeforeTheRunIsAWindowOld(t *testing.T) {
+	dir := t.TempDir()
+	seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 0, 4)
+	seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 1, 4)
+	track := filepath.Join(dir, string(channelA), "1", string(trackV0))
+	first, second := filepath.Join(track, "0"+packSuffix), filepath.Join(track, "1"+packSuffix)
+
+	const window = 3 * testPartition * testD
+	spill := newSpillWith(t, dir, window, 0, nil)
+	if _, err := spill.ReclaimPreviousRuns([]api.ChannelID{channelA}); err != nil {
+		t.Fatalf("ReclaimPreviousRuns: %v", err)
+	}
+	session := openSession(t, memoryOver(spill, window), 0)
+
+	// Partition 4: diskKeepFrom 1, so partition 0 is past the window and 1 is not.
+	writeSegmentsFrom(t, session, 2*testPartition, 5*testPartition)
+	spill.Settle()
+	if exists(t, first) {
+		t.Error("the kept pack at partition 0 is still on the volume at partition 4, past a " +
+			"3-partition window (diskKeepFrom 1): it waited for this run's first eviction")
+	}
+	if !exists(t, second) {
+		t.Error("the kept pack at partition 1, still inside the window, was unlinked")
+	}
+	if got := spill.ContiguousFrom(refFor(trackV0, 1)); got > 1 {
+		t.Errorf("the floor is %d over a window that still holds the kept partition 1", got)
+	}
+
+	// Partition 5: diskKeepFrom 2, and still before this run's first eviction.
+	writeSegmentsFrom(t, session, 5*testPartition, 6*testPartition)
+	spill.Settle()
+	if exists(t, second) {
+		t.Error("the kept pack at partition 1 is still on the volume at partition 5 (diskKeepFrom 2)")
+	}
+	if got, want := spill.quotaTotal(), onTheVolume(t, dir); got != want {
+		t.Errorf("the tier counts %d bytes over a volume holding %d", got, want)
+	}
+}
+
+// TestTwoRunsEachYoungerThanTheWindowHoldOneWindow is #2500 across two
+// replacements: after the second, the volume and the quota hold one window
+// (partitions 6 to 9), not everything written since partition 0.
+func TestTwoRunsEachYoungerThanTheWindowHoldOneWindow(t *testing.T) {
+	dir := t.TempDir()
+	seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 0, 4)
+
+	const window = 3 * testPartition * testD
+	first := newSpillWith(t, dir, window, 0, nil)
+	if _, err := first.ReclaimPreviousRuns([]api.ChannelID{channelA}); err != nil {
+		t.Fatalf("the first run's ReclaimPreviousRuns: %v", err)
+	}
+	writeSegmentsFrom(t, openSession(t, memoryOver(first, window), 0), 2*testPartition, 6*testPartition)
+	sealedSpill(t, first)
+
+	second := newSpillWith(t, dir, window, 0, nil)
+	if _, err := second.ReclaimPreviousRuns([]api.ChannelID{channelA}); err != nil {
+		t.Fatalf("the second run's ReclaimPreviousRuns: %v", err)
+	}
+	writeSegmentsFrom(t, openSession(t, memoryOver(second, window), 0), 6*testPartition, 10*testPartition)
+	second.Settle()
+
+	// current = 9, diskKeepFrom = 6: every pack below partition 6 is past the window.
+	const keepFrom = 6
+	var stale []string
+	var inWindow int64
+	track := filepath.Join(dir, string(channelA), "1", string(trackV0))
+	entries, err := os.ReadDir(track)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		name, isPack := strings.CutSuffix(entry.Name(), packSuffix)
+		if !isPack {
+			continue
+		}
+		partition, parseErr := strconv.ParseInt(strings.SplitN(name, ".", 2)[0], 10, 64)
+		if parseErr != nil {
+			t.Fatal(parseErr)
+		}
+		if partition < keepFrom {
+			stale = append(stale, entry.Name())
+			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			t.Fatal(infoErr)
+		}
+		inWindow += info.Size()
+	}
+	if len(stale) > 0 {
+		t.Errorf("packs past the window are still on the volume after two runs each younger than "+
+			"the window: %v", stale)
+	}
+	if total := second.quotaTotal(); total != inWindow {
+		t.Errorf("the quota total is %d, want one window's %d", total, inWindow)
+	}
+}
+
+// TestAKeptPackOfAConfigurationWithNoRecordedGridWaitsForTheFirstEviction is
+// #2500's exception: such a pack has no instant to place it by, so a roll leaves
+// it, and it goes at this run's first eviction as before, one window after the
+// run opened.
+func TestAKeptPackOfAConfigurationWithNoRecordedGridWaitsForTheFirstEviction(t *testing.T) {
+	dir := t.TempDir()
+	seedCommittedPack(t, dir, string(channelA), "2", string(trackV0), 0, 4)
+	pack := filepath.Join(dir, string(channelA), "2", string(trackV0), "0"+packSuffix)
+
+	const window = 3 * testPartition * testD
+	spill := newSpillWith(t, dir, window, 0, nil)
+	if _, err := spill.ReclaimPreviousRuns([]api.ChannelID{channelA}); err != nil {
+		t.Fatalf("ReclaimPreviousRuns: %v", err)
+	}
+	session := openSession(t, memoryOver(spill, window), 0)
+
+	writeSegmentsFrom(t, session, 2*testPartition, 6*testPartition)
+	spill.Settle()
+	if !exists(t, pack) {
+		t.Error("a kept pack of a Configuration with no recorded grid left on a roll, before " +
+			"this run's first eviction")
+	}
+
+	writeSegmentsFrom(t, session, 6*testPartition, 7*testPartition)
+	spill.Settle()
+	if exists(t, pack) {
+		t.Error("a kept pack of a Configuration with no recorded grid outlived this run's first eviction")
 	}
 }
 

@@ -212,6 +212,13 @@ type SinkOptions struct {
 	// number SegmentGranular does, by k = ceil(EXTINF / d) deliveries' worth.
 	SourceSegment time.Duration
 
+	// Pulled says every input of this channel is hls-pull, whose followers deliver
+	// each track a whole segment at a time in the order their fetches complete,
+	// so audio that fills the anchoring stage's hold before any video is that
+	// order's and not the feed's, and a new join is retried (#2528, D-2528-2).
+	// stages.go reads it off the inputs (pulled).
+	Pulled bool
+
 	// SourceTimescale is the timescale inbound timestamps are counted in — the
 	// transport's, not the Configuration's. Zero means timing's own default of
 	// 90 kHz, which is every transport-stream input and so every channel this
@@ -413,6 +420,10 @@ type Sink struct {
 	// track set is what it compares against.
 	presence *presence
 
+	// stampHold is the catch-up's hold the stamps presence and the loss detector
+	// keep were last taken under (letGo).
+	stampHold time.Duration
+
 	// published is the state the timeline last recorded, so a transition appends
 	// one row rather than one per unit.
 	published api.ChannelState
@@ -545,9 +556,31 @@ func (s *Sink) frontierAt(wall time.Time) time.Time {
 // sibling that holds the shared reading back must not age this track's media:
 // after a forward step it did, by the sibling's hold, and the fill wrote this
 // track's next position over media on its way (#1342). Verdicts stay on
-// frontierAt; on every other channel both are wall.
+// frontierAt; on every other channel both are wall, held by a catch-up's lag as
+// frontierAt is (ingest.Arrivals.Lag, #2520).
 func (s *Sink) stampAt(track api.TrackID, wall time.Time) time.Time {
-	return s.frontier.AtFor(track, wall)
+	s.letGo()
+	return s.frontier.AtFor(track, wall.Add(-s.stampHold))
+}
+
+// letGo moves the stamps presence and the loss detector keep forward by as
+// much of the catch-up's hold as was let go since they were taken (#2520,
+// D-2520-16). Taken Lag behind the wall, they would read that much as
+// silence: a catch-up ending at once let 2·d go and filled the next position
+// on every track over its own media.
+func (s *Sink) letGo() {
+	lag := s.options.Arrivals.Lag()
+	if drop := s.stampHold - lag; drop > 0 {
+		if s.presence != nil {
+			for track, at := range s.presence.lastSeen {
+				s.presence.lastSeen[track] = at.Add(drop)
+			}
+		}
+		if s.detector != nil {
+			s.detector.core.Shift(drop)
+		}
+	}
+	s.stampHold = lag
 }
 
 // ConfigID reports the Configuration the sink is writing under, or last wrote
@@ -666,7 +699,7 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit, events <-chan
 	// has to say so whether or not it was being drained by the time it was
 	// asked. consume read the same close as a finished source and returned nil.
 	if gaveUp != nil && consumed == nil {
-		consumed = unanchorableStream(gaveUp)
+		consumed = unanchorableStream(gaveUp, s.options.Pulled)
 	}
 	if ctx.Err() != nil && consumed == nil {
 		return nil
@@ -741,6 +774,7 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit, events <-
 				// whether this ran or not.
 				return nil
 			}
+			s.letGo()
 			// A stalled track's deadline is checked on this cadence rather than
 			// on unit arrival, because a track that stalls has stopped
 			// producing anything to arrive on — the very case the backstop
@@ -1279,6 +1313,11 @@ func (s *Sink) openWithHeld(ctx context.Context) error {
 	}
 	s.current, s.configID = generation, generation.configID
 	s.adoptFills()
+	// A catch-up starts before the channel opens on anything else, or never: a
+	// session that joins later, a failover's or a first dial that failed, would
+	// fetch from a seed the volume has moved past (#2520).
+	s.options.Frontier.Disarm()
+	s.options.Arrivals.Disarm()
 
 	held := s.held
 	s.held = nil

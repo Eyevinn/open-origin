@@ -306,3 +306,38 @@ over its own JSON routes, where the operator reads stream and channel state, pla
 delivery origin the listener mounts under `/origin/`, and edits Channel configs and templates through the
 Control API. It has no route of its own that changes anything.
 _Avoid_: "portal" (the field-trial rig's page already uses the word), "dashboard" (a Grafana dashboard is a separate thing the node does not ship)
+
+**Takeover**:
+Replacing a running node with a new process on the same config and segdir without stopping it
+(`serve --takeover`, ADR-0017, OUT-8): the running node passes its sockets over the **hand-off**,
+goes on reading and forwards what it reads to the **taker**, which packages beside it with its writes
+held until both have cut a position alike on every track forwarded; then the running node **seals**,
+the taker takes each channel's **writer term** and answers, and the running node stops reading and
+exits. Beside a restart's resume and mint: the taker writes on the same Interval, so no position is
+a gap. Refused before the seal, the running node runs on.
+_Avoid_: "handover" (a grid position), "failover" (there is no second machine), "restart"
+unqualified (a restart stops the node first)
+
+**Taker**:
+The process a **takeover** starts, the one that replaces the running node. Before the seal it writes
+nothing; a taker gone before it answers leaves the running node to take its writer terms back.
+_Avoid_: "new node", "follower", "standby" (an input's redundancy role, ING-13)
+
+**Hand-off**:
+The connection a running node serves on `<segdir>/.state/handoff.sock` for one **takeover**, and what
+crosses it: the sockets as descriptors and each channel's anchor first, then the forwarded reads, both
+sides' cuts, the seal and the answer, under one protocol version both ends must share.
+_Avoid_: "handover" (a grid position), "migration"
+
+**Seal**:
+The running node's word to the **taker** that it writes no more: sent only once every pack it had
+open is committed, and carrying each channel's **writer term**, which the taker takes over only from
+that one. A takeover is refused only before the seal; after it, one the taker does not answer is
+taken back, not refused, and until the answer the running node only reads, forwards and packages.
+_Avoid_: "freeze", "fence" (the term check is the fence; the seal is the message)
+
+**Writer term**:
+A channel's count of who may write it, held in the timeline's database where both processes of a
+**takeover** read it. A process takes a term to write; a write or commit under a term another process
+has since raised is refused before a byte reaches the file. A term, not a lease: it has no expiry.
+_Avoid_: "lease", "epoch", "generation" (a Configuration's), "term" alone where another term is meant

@@ -104,9 +104,11 @@ func TestTheStartDeadlineDefectNamesAnAddressTheDocumentContains(t *testing.T) {
 func TestEveryDeclaredInputDescribesItselfAndNamesNoCredential(t *testing.T) {
 	t.Parallel()
 	const passphrase, streamKey = "a-passphrase-of-at-least-ten-characters", "a-stream-key"
+	const pathToken = "a-path-token"
 
 	cfg := config.ChannelConfig{Inputs: map[string]config.Input{
 		"a-multicast": {Address: config.Address{Transport: "udp", Host: "239.1.2.3", Port: 5000}},
+		"a-rtp":       {Address: config.Address{Transport: "rtp", Host: "239.1.2.4", Port: 5004}},
 		"b-srt": {Address: config.Address{
 			Transport: "srt", Mode: "listener", StreamID: "ladder/hi",
 			PassphraseRef: &config.SecretRef{File: "/run/secrets/" + passphrase},
@@ -116,16 +118,20 @@ func TestEveryDeclaredInputDescribesItselfAndNamesNoCredential(t *testing.T) {
 			StreamKeyRef: &config.SecretRef{Env: "RTMP_" + streamKey},
 		}},
 		"d-cmaf": {Address: config.Address{Transport: "cmaf-ingest", Path: "/live/ch-a"}},
-		// An origin's token rides in the query, so the master is rendered
-		// without it (#1248).
+		// An origin's token rides in the query or the path, so the master is
+		// rendered as its host alone (#1248, the user's D-2538-1 on #2538), its
+		// port kept.
 		"e-pull": {Address: config.Address{
-			Transport: "hls-pull", URL: "https://origin.example/live/master.m3u8?token=" + streamKey,
+			Transport: "hls-pull", URL: "https://origin.example/live/" + pathToken + "/master.m3u8?token=" + streamKey,
+		}},
+		"f-pull": {Address: config.Address{
+			Transport: "hls-pull", URL: "http://origin.example:8080/" + pathToken + "/master.m3u8",
 		}},
 	}}
 
 	described := DescribeInputs(cfg)
-	if len(described) != 5 {
-		t.Fatalf("five declared inputs described %d of themselves: %+v", len(described), described)
+	if len(described) != 7 {
+		t.Fatalf("seven declared inputs described %d of themselves: %+v", len(described), described)
 	}
 
 	want := map[string]struct {
@@ -133,6 +139,7 @@ func TestEveryDeclaredInputDescribesItselfAndNamesNoCredential(t *testing.T) {
 		inherited           bool
 	}{
 		"a-multicast": {"udp", "udp://239.1.2.3:5000", false},
+		"a-rtp":       {"rtp", "rtp://239.1.2.4:5004", false},
 		"b-srt":       {"srt", "srt://ladder/hi", false},
 		"c-rtmp":      {"ertmp", "ertmp://live", false},
 		// False on the CMAF-Ingest input too, and that is the assertion rather
@@ -143,7 +150,8 @@ func TestEveryDeclaredInputDescribesItselfAndNamesNoCredential(t *testing.T) {
 		// document declares none (#248). The channel that declares one is
 		// TestAnInputSaysWhetherItsChannelReadsTheGridOrEstimatesIt's subject.
 		"d-cmaf": {"cmaf-ingest", "cmaf-ingest:///live/ch-a", false},
-		"e-pull": {"hls-pull", "hls-pull://origin.example/live/master.m3u8", false},
+		"e-pull": {"hls-pull", "hls-pull://origin.example", false},
+		"f-pull": {"hls-pull", "hls-pull://origin.example:8080", false},
 	}
 	for _, input := range described {
 		expected, declared := want[input.Name]
@@ -159,7 +167,7 @@ func TestEveryDeclaredInputDescribesItselfAndNamesNoCredential(t *testing.T) {
 			t.Errorf("%s reports timelineInherited=%t on %s, want %t",
 				input.Name, input.TimelineInherited, input.Transport, expected.inherited)
 		}
-		for _, secret := range []string{passphrase, streamKey} {
+		for _, secret := range []string{passphrase, streamKey, pathToken} {
 			if strings.Contains(input.Endpoint, secret) {
 				t.Errorf("%s renders %q, which carries a credential (OPS-5)", input.Name, input.Endpoint)
 			}

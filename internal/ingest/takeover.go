@@ -148,9 +148,9 @@ func readBody(in io.Reader, into any) error {
 	return json.Unmarshal(body, into)
 }
 
-// Handover is the running node's half of one takeover, from its sockets
+// Handoff is the running node's half of one takeover, from its sockets
 // passed to the taker's answer, its refusal or its going away.
-type Handover struct {
+type Handoff struct {
 	conn    *net.UnixConn
 	write   sync.Mutex
 	stalled bool   // under write: a frame the connection could not take at once, before the seal
@@ -163,6 +163,7 @@ type Handover struct {
 	ours     map[cutKey]string
 	theirs   map[cutKey]string
 	agreed   map[api.TrackRef]bool
+	alike    []Alike                         // the first position per track both cut alike, in the order they agreed
 	gated    map[api.ChannelID][]api.TrackID // nil gates every track (GateOn)
 	newest   map[api.TrackRef]int64
 	version  bool // the taker's version arrived, and is this node's
@@ -173,30 +174,39 @@ type Handover struct {
 	err      error
 }
 
-// handingOver is the Handover the node's readers forward to, or nil.
-var handingOver atomic.Pointer[Handover]
+// forwardingTo is the Handoff the node's readers forward to, or nil.
+var forwardingTo atomic.Pointer[Handoff]
 
 // cutJudged, when set, is told each taker's cut once the gate has judged it: a
 // test's sync point on the running node's half.
 var cutJudged atomic.Pointer[func(Cut)]
 
+// stalls counts the hand-off connections that stalled in this process, before
+// the seal or after it (send): a test's sync point, read through Stalls.
+var stalls atomic.Int64
+
+// Stalls is how many hand-off connections have stalled in this process (send),
+// so that a test waits on the stall rather than infers it from a timed silence
+// (#2386). The node itself reads it nowhere.
+func Stalls() int64 { return stalls.Load() }
+
 // reading is held for reading by each socket read with what it forwards, so
 // End sends 'E' only once no read is under way.
 var reading sync.RWMutex
 
-func newHandover(conn *net.UnixConn, asked, granted int) *Handover {
-	h := &Handover{
+func newHandoff(conn *net.UnixConn, asked, granted int) *Handoff {
+	h := &Handoff{
 		conn: conn, asked: asked, granted: granted, ours: map[cutKey]string{}, theirs: map[cutKey]string{},
 		agreed: map[api.TrackRef]bool{}, newest: map[api.TrackRef]int64{},
 		decided: make(chan struct{}), answered: make(chan struct{}),
 	}
-	handingOver.Store(h)
+	forwardingTo.Store(h)
 	go h.await()
 	return h
 }
 
 // await reads the taker's cuts and its answer, or its end.
-func (h *Handover) await() {
+func (h *Handoff) await() {
 	defer close(h.answered)
 	in := bufio.NewReader(h.conn)
 	for {
@@ -242,7 +252,7 @@ func (h *Handover) await() {
 // Record is a position this node packaged while the takeover runs: the half of
 // the same-cut gate that is its own, and, on a track it forwards (GateOn), the
 // newest position End reports.
-func (h *Handover) Record(track api.TrackRef, seg int64, data []byte) {
+func (h *Handoff) Record(track api.TrackRef, seg int64, data []byte) {
 	cut := cutOf(track, seg, data)
 	h.gate.Lock()
 	defer h.gate.Unlock()
@@ -255,7 +265,7 @@ func (h *Handover) Record(track api.TrackRef, seg int64, data []byte) {
 	h.compare(key)
 }
 
-func (h *Handover) theirCut(cut Cut) {
+func (h *Handoff) theirCut(cut Cut) {
 	h.gate.Lock()
 	defer h.gate.Unlock()
 	if h.isDecided() {
@@ -267,9 +277,9 @@ func (h *Handover) theirCut(cut Cut) {
 }
 
 // compare judges one position once both processes cut it: the gate is passed
-// once every track this node packaged has a position both cut alike, and fails
-// at the first one cut differently.
-func (h *Handover) compare(key cutKey) {
+// once every track it judges has a position both cut alike (agreedOnAll), and
+// fails at the first one cut differently.
+func (h *Handoff) compare(key cutKey) {
 	ours, cut := h.ours[key]
 	theirs, cutThere := h.theirs[key]
 	if !cut || !cutThere {
@@ -282,17 +292,43 @@ func (h *Handover) compare(key cutKey) {
 		return
 	}
 	h.agreed[key.track] = true
-	for track := range h.newest {
-		if h.gates(track) && !h.agreed[track] {
-			return
+	if !slices.ContainsFunc(h.alike, func(a Alike) bool { return a.Track == key.track }) {
+		h.alike = append(h.alike, Alike{Track: key.track, Seg: key.seg, Ours: ours, Theirs: theirs})
+	}
+	if h.agreedOnAll() {
+		h.agreeLocked()
+	}
+}
+
+// agreedOnAll is whether every track the gate judges has a position both cut
+// alike: each one GateOn names, packaged here yet or not, so a gate never
+// passes on the tracks that happened to close first at a boundary (the audio
+// of #2402's PDT lane, sealed on its video alone); with no GateOn, every track
+// this node packaged.
+func (h *Handoff) agreedOnAll() bool {
+	if h.gated == nil {
+		for track := range h.newest {
+			if !h.agreed[track] {
+				return false
+			}
+		}
+		return true
+	}
+	for channel, tracks := range h.gated {
+		for _, id := range tracks {
+			if !slices.ContainsFunc(h.alike, func(a Alike) bool {
+				return a.Track.Channel == channel && a.Track.Track == id
+			}) {
+				return false
+			}
 		}
 	}
-	h.agreeLocked()
+	return true
 }
 
 // agreeLocked passes the gate once the taker's version is this node's too, or
 // leaves it to theirVersion.
-func (h *Handover) agreeLocked() {
+func (h *Handoff) agreeLocked() {
 	h.cutsOK = true
 	if h.version {
 		h.decideLocked(nil)
@@ -301,7 +337,7 @@ func (h *Handover) agreeLocked() {
 
 // theirVersion is the taker's hand-off protocol version: one that differs
 // decides the gate against the takeover, before any seal (#2348).
-func (h *Handover) theirVersion(version int) {
+func (h *Handoff) theirVersion(version int) {
 	h.gate.Lock()
 	defer h.gate.Unlock()
 	if version != HandoffVersion {
@@ -314,7 +350,7 @@ func (h *Handover) theirVersion(version int) {
 	}
 }
 
-func (h *Handover) versioned() bool {
+func (h *Handoff) versioned() bool {
 	h.gate.Lock()
 	defer h.gate.Unlock()
 	return h.version || h.isDecided()
@@ -326,7 +362,7 @@ func (h *Handover) versioned() bool {
 // eRTMP, CMAF-Ingest) reaches the taker only once its sender reconnects there,
 // after the answer, so the taker cuts nothing of it to compare. With no track
 // left, the gate is passed at once. It is called before the first Record.
-func (h *Handover) GateOn(tracks map[api.ChannelID][]api.TrackID) {
+func (h *Handoff) GateOn(tracks map[api.ChannelID][]api.TrackID) {
 	h.gate.Lock()
 	defer h.gate.Unlock()
 	h.gated = tracks
@@ -335,11 +371,11 @@ func (h *Handover) GateOn(tracks map[api.ChannelID][]api.TrackID) {
 	}
 }
 
-func (h *Handover) gates(track api.TrackRef) bool {
+func (h *Handoff) gates(track api.TrackRef) bool {
 	return h.gated == nil || slices.Contains(h.gated[track.Channel], track.Track)
 }
 
-func (h *Handover) isDecided() bool {
+func (h *Handoff) isDecided() bool {
 	select {
 	case <-h.decided:
 		return true
@@ -348,64 +384,80 @@ func (h *Handover) isDecided() bool {
 	}
 }
 
-func (h *Handover) decide(err error) {
+func (h *Handoff) decide(err error) {
 	h.gate.Lock()
 	defer h.gate.Unlock()
 	h.decideLocked(err)
 }
 
-func (h *Handover) decideLocked(err error) {
+func (h *Handoff) decideLocked(err error) {
 	if !h.isDecided() {
 		h.gateErr = err
 		close(h.decided)
 	}
 }
 
-// GiveUp decides the same-cut gate against the takeover with reason, unless it
-// is decided already: what a running node does once it has waited for the
-// taker's agreement as long as it waits, wait (#2313). A taker whose version
-// never arrived sent none, version 0, which differs (#2348, the user
-// 2026-11-24): with no track to cut, a taker from before versions is refused
-// only here.
-func (h *Handover) GiveUp(wait time.Duration) {
+// GiveUp decides the same-cut gate against the takeover, unless it is decided
+// already: what a running node does once it has waited for the taker's
+// agreement as long as it waits, within, which names that bound and what it
+// was derived from (#2313, #2469). A taker whose version never arrived sent
+// none, version 0, which differs (#2348, the user 2026-11-24): with no track to
+// cut, a taker from before versions is refused only here.
+func (h *Handoff) GiveUp(within string) {
 	h.gate.Lock()
 	defer h.gate.Unlock()
 	if !h.version {
-		h.decideLocked(fmt.Errorf("%w, within the drain timeout of %v", versionDiffers(HandoffVersion, 0), wait))
+		h.decideLocked(fmt.Errorf("%w, within %s", versionDiffers(HandoffVersion, 0), within))
 		return
 	}
-	h.decideLocked(fmt.Errorf("the taker cut no position alike on every forwarded track within the drain "+
-		"timeout of %v", wait))
+	h.decideLocked(fmt.Errorf("the taker cut no position alike on every forwarded track within %s", within))
 }
 
 // Agreed is closed once the same-cut gate is decided; GateErr says how.
-func (h *Handover) Agreed() <-chan struct{} { return h.decided }
+func (h *Handoff) Agreed() <-chan struct{} { return h.decided }
+
+// Alike is one position the same-cut gate compared alike: its track and
+// number, and the sha256 of this node's bytes and of the taker's (#2402).
+type Alike struct {
+	Track        api.TrackRef
+	Seg          int64
+	Ours, Theirs string
+}
+
+// Alike is, per track the gate judged, the first position both processes cut
+// alike, in the order they agreed: what a passed gate rests on, which the
+// running node logs before it seals. It is read after Agreed is closed.
+func (h *Handoff) Alike() []Alike {
+	h.gate.Lock()
+	defer h.gate.Unlock()
+	return slices.Clone(h.alike)
+}
 
 // GateErr is nil once both processes cut a position alike on every track, and
 // why the takeover cannot seal otherwise: a divergent cut or a taker gone. It
 // is read after Agreed is closed.
-func (h *Handover) GateErr() error {
+func (h *Handoff) GateErr() error {
 	h.gate.Lock()
 	defer h.gate.Unlock()
 	return h.gateErr
 }
 
 // Answered is closed once the taker has answered or gone away; Err says which.
-func (h *Handover) Answered() <-chan struct{} { return h.answered }
+func (h *Handoff) Answered() <-chan struct{} { return h.answered }
 
 // Err is nil once the taker has answered, and why it did not otherwise. It is
 // read after Answered is closed.
-func (h *Handover) Err() error { return h.err }
+func (h *Handoff) Err() error { return h.err }
 
 // Buffer is the send buffer this node asked for on the hand-off connection,
 // socketBuffer per forwarded socket, and what the kernel reports it took, read
 // back as the udp sockets read theirs; zero asked keeps the kernel's default.
-func (h *Handover) Buffer() (asked, granted int) { return h.asked, h.granted }
+func (h *Handoff) Buffer() (asked, granted int) { return h.asked, h.granted }
 
 // ShortBuffer is whether the kernel took less send buffer than this node asked
 // for, compared as a udp socket's receive buffer is (reportReceiveBuffer):
 // Linux's read-back halved, and none read back never short (#2314).
-func (h *Handover) ShortBuffer() bool {
+func (h *Handoff) ShortBuffer() bool {
 	return h.granted != 0 && took(h.granted) < h.asked
 }
 
@@ -417,7 +469,7 @@ func (h *Handover) ShortBuffer() bool {
 // the connection did not take is kept, with every frame a read under way sends
 // after it, for End. A taker that cannot be written to at all ends the
 // forwarding.
-func (h *Handover) send(frame []byte) error {
+func (h *Handoff) send(frame []byte) error {
 	if h.kept != nil {
 		h.kept = append(h.kept, frame...)
 		return nil
@@ -430,24 +482,26 @@ func (h *Handover) send(frame []byte) error {
 		return nil
 	}
 	if err != nil && !errors.Is(err, errWouldBlock) {
-		handingOver.CompareAndSwap(h, nil)
+		forwardingTo.CompareAndSwap(h, nil)
 		return err
 	}
 	if h.sealed {
 		h.kept = append([]byte{}, frame[n:]...)
 		pauseReading()
+		stalls.Add(1)
 		return nil
 	}
-	handingOver.CompareAndSwap(h, nil)
+	forwardingTo.CompareAndSwap(h, nil)
 	h.stalled = true
 	h.decide(ErrTakerStalled)
+	stalls.Add(1)
 	return ErrTakerStalled
 }
 
 // forward sends one datagram read under key to the taker, never waiting on it
 // (send).
 func forward(key string, stamp time.Time, payload []byte) {
-	h := handingOver.Load()
+	h := forwardingTo.Load()
 	if h == nil {
 		return
 	}
@@ -457,7 +511,7 @@ func forward(key string, stamp time.Time, payload []byte) {
 	frame = binary.BigEndian.AppendUint32(frame, uint32(len(payload)))     //nolint:gosec // a datagram
 	h.write.Lock()
 	defer h.write.Unlock()
-	if handingOver.Load() != h {
+	if forwardingTo.Load() != h {
 		return
 	}
 	_ = h.send(append(frame, payload...))
@@ -466,7 +520,7 @@ func forward(key string, stamp time.Time, payload []byte) {
 // Seal tells the taker this node has sealed: every pack it opened is
 // committed, and the taker writes from here on, taking each channel's writer
 // term only while it is still the one in terms, which this node held (#2331).
-func (h *Handover) Seal(terms map[api.ChannelID]api.Term) error {
+func (h *Handoff) Seal(terms map[api.ChannelID]api.Term) error {
 	h.write.Lock()
 	defer h.write.Unlock()
 	frame, err := encodeFrame(frameSealed, terms)
@@ -484,7 +538,7 @@ func (h *Handover) Seal(terms map[api.ChannelID]api.Term) error {
 // forwards nothing more. Before the seal it is the takeover's outcome; after
 // it, a taker that resumes reads it only if it arrives, so the guard is the
 // writer term the seal carries, and this is for the taker's log (#2331).
-func (h *Handover) Refuse(reason error) {
+func (h *Handoff) Refuse(reason error) {
 	h.StopForwarding()
 	h.write.Lock()
 	defer h.write.Unlock()
@@ -494,10 +548,10 @@ func (h *Handover) Refuse(reason error) {
 }
 
 // StopForwarding ends the forwarding: this node runs on alone.
-func (h *Handover) StopForwarding() {
+func (h *Handoff) StopForwarding() {
 	h.write.Lock()
 	defer h.write.Unlock()
-	handingOver.CompareAndSwap(h, nil)
+	forwardingTo.CompareAndSwap(h, nil)
 }
 
 // Newest is the newest position this node packaged since the takeover began
@@ -505,7 +559,7 @@ func (h *Handover) StopForwarding() {
 // fed over a connection reaches the taker only through its doors, which serve
 // once it has caught up, so it has nothing there to catch up on (#2337, the
 // user 2026-11-24).
-func (h *Handover) Newest() []Cut {
+func (h *Handoff) Newest() []Cut {
 	h.gate.Lock()
 	defer h.gate.Unlock()
 	newest := make([]Cut, 0, len(h.newest))
@@ -524,14 +578,14 @@ func (h *Handover) Newest() []Cut {
 // What a stall after the seal kept is sent ahead of 'E'. A taker that cannot
 // take it at once is not waited for (#2314): the connection is closed instead,
 // once the reads have stopped, which the taker reads as the end after a seal.
-func (h *Handover) End(newest []Cut) error {
+func (h *Handoff) End(newest []Cut) error {
 	ceasedReading.Store(true)
 	wakeReads()
 	reading.Lock()
 	defer reading.Unlock()
 	h.write.Lock()
 	defer h.write.Unlock()
-	handingOver.CompareAndSwap(h, nil)
+	forwardingTo.CompareAndSwap(h, nil)
 	frame, err := encodeFrame(frameEnded, newest)
 	if err == nil && h.stalled {
 		err = ErrTakerStalled
@@ -622,8 +676,8 @@ var ceasedReading atomic.Bool
 
 // Close ends the forwarding and the connection, and resumes the reads a stall
 // after the seal paused: the taker went away, or this node stops.
-func (h *Handover) Close() {
-	handingOver.CompareAndSwap(h, nil)
+func (h *Handoff) Close() {
+	forwardingTo.CompareAndSwap(h, nil)
 	_ = h.conn.Close()
 	resumeReading()
 }
@@ -816,6 +870,14 @@ func (t *Taking) Refused() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.refused
+}
+
+// SentEnd says whether the running node sent its end ('E'); read once Ended is
+// closed. With none its connection ended, and it never said what it had (D-2516-9).
+func (t *Taking) SentEnd() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.theirs != nil
 }
 
 // Sealed is closed once the running node has sealed, refused or gone away;

@@ -3,7 +3,9 @@
     "role": "all-in-one",
     "ha_profile": "standalone",
     "generation": 1,
-    "at": "2026-08-14T11:01:35Z"
+    "at": "2026-08-14T11:01:35Z",
+    "pid": 4242,
+    "started_at": "2026-08-14T10:00:00Z"
   },
   "channels": [
     {
@@ -38,6 +40,7 @@
           "transport": "udp",
           "endpoint": "udp://239.0.0.7:5000",
           "timeline_inherited": true,
+          "carrying": true,
           "bits_per_second": 0,
           "datagrams_per_second": 0,
           "observed_at": "2026-08-14T11:00:57Z",
@@ -47,13 +50,15 @@
           "name": "contribution",
           "transport": "cmaf-ingest",
           "endpoint": "cmaf-ingest:///live/ch-a",
-          "timeline_inherited": true
+          "timeline_inherited": true,
+          "carrying": true
         },
         {
           "name": "primary",
           "transport": "srt",
           "endpoint": "srt://ch-a/primary",
           "timeline_inherited": true,
+          "carrying": true,
           "bits_per_second": 4812400,
           "datagrams_per_second": 1478,
           "observed_at": "2026-08-14T11:01:34Z",

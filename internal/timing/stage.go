@@ -480,6 +480,12 @@ type Adoptable struct {
 	// the same-cut gate as the backstop, refusing a taker whose cuts differ from
 	// the running node's (user, 2026-11-24 on #2333). Nil is never a takeover.
 	Takeover func() bool
+	// CatchUp reports whether a resumed arrival-time channel still fetches what
+	// its origin listed while the node was down (#2520, D-2520-10): that media
+	// arrives a downtime late, so its arrival says nothing of the map. Read when
+	// the first IDR is adopted and while the kept map is in force. Nil is never
+	// a catch-up.
+	CatchUp func() bool
 }
 
 // driftTolerance is the evidence buffer's entry trigger: how far a unit's
@@ -541,6 +547,18 @@ const defaultPlausibilityTolerance = 60 * time.Second
 // wants to reach it — a test standing in for a feed that carries no video — can
 // only do that by knowing the number.
 const DefaultMaxHeld = 512
+
+// ErrHeldBeforeVideo is what a stage's fault matches when its hold reached
+// MaxHeld with no video unit in it: every unit held was audio. It is how a reader
+// that only holds the wrapped cause tells a feed whose audio merely arrived first
+// apart from one whose video states no grid (#2528).
+var ErrHeldBeforeVideo = errors.New("timing: the hold filled before any video unit arrived")
+
+// heldBeforeVideo marks a fault as ErrHeldBeforeVideo without changing its words.
+type heldBeforeVideo struct{ error }
+
+func (heldBeforeVideo) Is(target error) bool { return target == ErrHeldBeforeVideo }
+func (h heldBeforeVideo) Unwrap() error      { return h.error }
 
 // defaultMaxSuspect bounds one track's evidence buffer. What has to fit is the
 // video side's decision — Debounce units plus at most one GOP's wait for the
@@ -1051,6 +1069,9 @@ type stage struct {
 	// takeover is Adopt.Takeover as adopt read it (#2333).
 	takeover bool
 
+	// catchUp is Adopt.CatchUp as adopt read it (#2520).
+	catchUp bool
+
 	// anchorDrift is the drift the log records for anchor `on`: that of the IDR
 	// it was set on, from `track` (recordDrift), the drift an adopted map opened
 	// with (kept), or the reading a same-map release took again (remeasured).
@@ -1481,10 +1502,24 @@ func (s *stage) forward(ctx context.Context, unit api.MediaUnit, out chan<- Grid
 				s.options.MaxHeld, s.gridRefusal))
 			return false
 		}
+		// Which tracks filled it is the difference between a feed with no
+		// video and one whose video states no grid (#2528).
+		video := 0
+		for _, held := range s.held {
+			if s.options.Tracks[held.TrackID].Video {
+				video++
+			}
+		}
+		if video == 0 {
+			s.fault(heldBeforeVideo{fmt.Errorf(
+				"timing: held %d units, all %d of them audio, before any video unit arrived, so no interval "+
+					"can be anchored (ADR-0002)", s.options.MaxHeld, len(s.held))})
+			return false
+		}
 		s.fault(fmt.Errorf(
-			"timing: held %d units without the stream stating a grid — no GOP-start IDR "+
-				"and inter-frame step arrived, so no interval can be anchored (ADR-0002)",
-			s.options.MaxHeld))
+			"timing: held %d units, %d of them audio, without the stream stating a grid — %d video units "+
+				"arrived and no GOP-start IDR and inter-frame step among them, so no interval can be anchored "+
+				"(ADR-0002)", s.options.MaxHeld, len(s.held)-video, video))
 		return false
 	}
 	if s.heldImplausible(unit) {
@@ -1640,12 +1675,19 @@ func (s *stage) replay(ctx context.Context, out chan<- GridUnit) bool {
 	held := s.held
 	s.held = nil
 
+	// A takeover that kept the map on a leg other than the reference passes over
+	// the reference's GOPs off it too, since strays would re-anchor on the
+	// first (#2479).
+	passedOver := s.takeover && s.anchorDrift.kept && s.anchorTrack != s.reference
 	opened := map[api.TrackID]bool{}
 	for i, unit := range held {
 		track := s.options.Tracks[unit.TrackID]
-		opened[unit.TrackID] = opened[unit.TrackID] || unit.RandomAccess
+		offMap := passedOver && unit.TrackID == s.reference && !s.onItsBoundary(unit, s.tracks[unit.TrackID])
+		opened[unit.TrackID] = opened[unit.TrackID] || unit.RandomAccess && !offMap
 		ownIDR := s.estimating() && opened[unit.TrackID]
-		if track.Video && i < s.anchorIndex && !ownIDR {
+		// The anchoring track's own IDRs ahead of its anchor are the GOPs a
+		// takeover passed over to keep the running node's map (#2476).
+		if track.Video && i < s.anchorIndex && (!ownIDR || unit.TrackID == s.anchorTrack) {
 			// A channel starting: counted on StageEdge (#658).
 			s.discardOn(StageEdge, unit)
 			continue
@@ -2495,7 +2537,11 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 	// judged on the boundary first it was dropped as if it were the leading
 	// edge of a channel starting — on no series — or, on a channel that had
 	// once re-anchored, counted as a re-anchor's discard with no re-anchor.
-	if drift, judgeable := s.drift(unit, trackGrid); judgeable &&
+	//
+	// Not while a resumed channel catches up on the map its log left (#2520,
+	// D-2520-15): its media arrives a downtime late, so its arrival says
+	// nothing of its timestamp, and the PTS continuity check judges it alone.
+	if drift, judgeable := s.drift(unit, trackGrid); judgeable && !s.catchingUp() &&
 		magnitude(drift) > TicksIn(defaultPlausibilityTolerance, trackGrid.Timescale) {
 		s.refusePaced(unit, segment)
 		return false, true

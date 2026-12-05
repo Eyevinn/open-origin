@@ -324,9 +324,10 @@ func (d *lossDetector) coldStart() {
 }
 
 // evaluate is the tick. starved is presence's per-track verdict — the merged
-// relative, absolute and missed-deadline clauses — and gates every clock-driven
-// decision the machine makes: this package never concludes a track is in
-// trouble that presence has not already said so about.
+// relative (except on hls-program-date-time), absolute and missed-deadline
+// clauses — and gates every clock-driven decision the machine makes: this
+// package never concludes a track is in trouble that presence has not already
+// said so about.
 func (d *lossDetector) evaluate(now time.Time, starved map[api.TrackID]bool) fill {
 	d.core.Advance(now)
 

@@ -19,8 +19,14 @@
 //
 // Scenarios: abr-settle, forced-switch, kill-rendition, encoder-restart,
 // reconfiguration, dvr-seek, thumbnails, pdt-step, play-programme, start-over,
-// start-over-behind.
+// start-over-behind, node-restart.
 // An unknown --scenario fails immediately with this list.
+//
+// node-restart (#2400) presses POST <node-control>/api/node/restart, the
+// node's own control listener and not --control's rig, mid-playback, or with
+// --observe watches a press something else makes, and judges the player across
+// it; --programme start-over|play-programme plays that programme instead of the
+// live edge.
 //
 // --control protocol (only used by kill-rendition, encoder-restart,
 // reconfiguration, thumbnails, pdt-step; see README.md "Driving an origin mutation" for the full
@@ -88,6 +94,15 @@ import {
   SEGMENT_DURATION_SECONDS,
   pickProgramme,
   evaluateProgrammeEnded,
+  evaluateNodeRestart,
+  parseGoDuration,
+  segmentSecondsOf,
+  firstVariantOf,
+  pressOutcomeBoundSeconds,
+  runVerdict,
+  loadNotStarted,
+  attemptOfLoads,
+  NOT_STARTED_WINDOW_OVER,
 } from "./assertions.mjs";
 
 // README.md's originally-recorded figure (~2.2 Mbit/s) is tuned to one
@@ -134,7 +149,7 @@ const DASH_MPDS = ["timeline", "manifest"];
 const PAGES = ["player", "viewer"];
 // The scenarios hack/viewer's page can run (hack/player/README.md, "--page
 // viewer"): the ones that read only snapshot(). abr-settle is its "live".
-const VIEWER_SCENARIOS = ["abr-settle", "start-over", "play-programme"];
+const VIEWER_SCENARIOS = ["abr-settle", "start-over", "play-programme", "node-restart"];
 
 // pageScenarioRefusal names why --page cannot run the scenario, or null.
 function pageScenarioRefusal(page, scenario) {
@@ -172,7 +187,7 @@ function playerPageUrl(baseUrl, channel, dashMpd = "timeline", programme = null)
 // waits as it says until one is due. Asked once per attempt, so each attempt
 // plays a programme inside the window at the time it starts. A list that names
 // none within timeoutMs is a reason, not a throw: the attempt is then blocked.
-async function chooseProgramme(args, kind, timeoutMs = 60000) {
+async function chooseProgramme(args, kind, timeoutMs = 60000, segmentSeconds = SEGMENT_DURATION_SECONDS) {
   const url = `${args.baseUrl.replace(/\/$/, "")}/channels/${encodeURIComponent(args.channel)}/programmes`;
   const deadline = Date.now() + timeoutMs;
   let reason = "the programme list was never read";
@@ -181,7 +196,7 @@ async function chooseProgramme(args, kind, timeoutMs = 60000) {
       const res = await fetch(url);
       if (!res.ok) reason = `GET ${url} answered ${res.status}`;
       else {
-        const pick = pickProgramme(await res.json(), kind, Date.now());
+        const pick = pickProgramme(await res.json(), kind, Date.now(), segmentSeconds);
         if (pick.programme) return { programme: pick.programme };
         reason = pick.reason;
         await sleep(Math.min(pick.waitMs, deadline - Date.now()));
@@ -249,6 +264,17 @@ Options:
                           the GET /leg-map it serves)
   --expect-verdict V      makes V (not "passed") the success condition --
                           exits 0 only when the combined verdict equals V
+  --node-control URL      node-restart: the node's control listener, which it
+                          presses POST /api/node/restart on and reads
+                          GET /api/streams and /api/config from (required)
+  --observe               node-restart: press nothing, watch a press something
+                          else makes; live needs --soak-seconds, the window it
+                          waits for one in
+  --programme start-over|play-programme
+                          node-restart: play that scenario's programme across
+                          the press instead of the live edge
+  --cap-bps N             node-restart: cap the page's throughput at N bit/s
+                          before it loads (CDP network emulation)
   --help                  print this message
 `;
 }
@@ -262,6 +288,10 @@ function parseArgs(argv) {
     control: null,
     expectVerdict: null,
     page: "player",
+    nodeControl: null,
+    observe: false,
+    programme: null,
+    capBps: null,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -301,6 +331,18 @@ function parseArgs(argv) {
       case "--page":
         args.page = next();
         break;
+      case "--node-control":
+        args.nodeControl = next();
+        break;
+      case "--observe":
+        args.observe = true;
+        break;
+      case "--programme":
+        args.programme = next();
+        break;
+      case "--cap-bps":
+        args.capBps = Number(next());
+        break;
       default:
         throw new Error(`unknown flag ${a}\n\n${usage()}`);
     }
@@ -314,7 +356,31 @@ function validateArgs(args) {
   if (!PAGES.includes(args.page)) throw new Error(`--page must be one of ${PAGES.join(", ")}, got ${args.page}`);
   if (!DASH_MPDS.includes(args.dashMpd)) throw new Error(`--dash-mpd must be one of ${DASH_MPDS.join(", ")}, got ${args.dashMpd}`);
   if (args.expectVerdict != null) args.expectVerdict = validateExpectedVerdict(args.expectVerdict);
+  const refusal = nodeRestartRefusal(args);
+  if (refusal) throw new Error(refusal);
   return args;
+}
+
+// nodeRestartRefusal names why node-restart's flags do not fit, or null: they
+// are node-restart's alone, it needs the node's control listener, its programme
+// is one of the two programme pickers, its --cap-bps is a positive bit rate,
+// and a live --observe needs a window to wait for a press in.
+function nodeRestartRefusal(args) {
+  if (args.scenario !== "node-restart") {
+    if (args.nodeControl || args.observe || args.programme || args.capBps != null) {
+      return "--node-control, --observe, --programme and --cap-bps are node-restart's";
+    }
+    return null;
+  }
+  if (!args.nodeControl) return "node-restart needs --node-control, the node's control listener it presses and reads";
+  if (args.capBps != null && !(args.capBps > 0 && Number.isFinite(args.capBps))) return "--cap-bps must be a positive number of bit/s";
+  if (args.programme && !["start-over", "play-programme"].includes(args.programme)) {
+    return `--programme must be start-over or play-programme, got ${args.programme}`;
+  }
+  if (args.observe && !args.programme && !(args.soakSeconds > 0)) {
+    return "node-restart --observe on the live edge needs --soak-seconds, the window it waits for a press in";
+  }
+  return null;
 }
 
 function playersToRun(filter) {
@@ -1333,6 +1399,164 @@ async function runProgramme(page, control, ctx) {
   return results;
 }
 
+// --- node-restart (#2400) ------------------------------------------------
+
+// readNodeStreams reads the node half of GET <node>/api/streams: the serving
+// pid and the last press's outcome (MON-3). Never throws.
+async function readNodeStreams(node, timeoutMs = 2000) {
+  const url = `${node.replace(/\/$/, "")}/api/streams`;
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) return { ok: false, reason: `GET ${url} answered ${res.status}` };
+    const body = await res.json();
+    return { ok: true, pid: body?.node?.pid, restart: body?.node?.restart ?? null };
+  } catch (err) {
+    return { ok: false, reason: `GET ${url} failed: ${err.cause?.message ?? err.message}` };
+  }
+}
+
+// readSegmentSeconds is --channel's d, read through --base-url's proxy off the
+// channel's first variant playlist (segmentSecondsOf): a channel that takes the
+// source's d, as an hls-pull one does (svt1's 3.2 s), has it in no document but
+// its playlists. Never throws.
+async function readSegmentSeconds(args) {
+  const master = `${args.baseUrl.replace(/\/$/, "")}/channels/${encodeURIComponent(args.channel)}/hls/index.m3u8`;
+  try {
+    const res = await fetch(master, { signal: AbortSignal.timeout(5000) });
+    if (!res.ok) return { reason: `GET ${master} answered ${res.status}, so the channel's d is unknown` };
+    const variant = firstVariantOf(await res.text());
+    if (!variant) return { reason: `${master} lists no variant, so the channel's d is unknown` };
+    const media = new URL(variant, master).href;
+    const listed = await fetch(media, { signal: AbortSignal.timeout(5000) });
+    const seconds = listed.ok ? segmentSecondsOf(await listed.text()) : null;
+    return seconds ? { seconds } : { reason: `${media} answered ${listed.status} with no EXTINF, so the channel's d is unknown` };
+  } catch (err) {
+    return { reason: `reading ${master} failed: ${err.cause?.message ?? err.message}` };
+  }
+}
+
+// readDrainTimeout is the node's effective listeners.drainTimeout in seconds,
+// from GET <node>/api/config, or null.
+async function readDrainTimeout(node) {
+  try {
+    const res = await fetch(`${node.replace(/\/$/, "")}/api/config`, { signal: AbortSignal.timeout(2000) });
+    if (!res.ok) return null;
+    return parseGoDuration((await res.json())?.effective?.listeners?.drainTimeout);
+  } catch {
+    return null;
+  }
+}
+
+// pressNode presses the console's Restart: POST /api/node/restart with
+// Content-Type: application/json, which a local node answers 202 with no token
+// (user, 2026-11-25). Anything else is the press refused, with its answer.
+async function pressNode(node) {
+  const url = `${node.replace(/\/$/, "")}/api/node/restart`;
+  try {
+    const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+      signal: AbortSignal.timeout(5000) });
+    const text = (await res.text()).trim();
+    return res.status === 202 ? { ok: true } : { ok: false, reason: `POST ${url} answered ${res.status}: ${text}` };
+  } catch (err) {
+    return { ok: false, reason: `POST ${url} failed: ${err.cause?.message ?? err.message}` };
+  }
+}
+
+// runNodeRestart plays the live edge, or ctx.programme, on every active player
+// at once across one press, judged by evaluateNodeRestart. Active: once each
+// player has played a segment past the baseline, so the press lands on a player
+// out of its start-up, it presses. --observe presses nothing and waits for a
+// press node.restart or the pid shows, until the soak window ends on the live
+// edge, or the programme ends. The press's outcome is read off /api/streams each
+// sample: the pid changing is handed over, node.restart refused with a newer
+// `at` is refused. It is waited for as long as the node's own bounds allow
+// (pressOutcomeBoundSeconds, on the channel's d and the node's drainTimeout from
+// /api/config); past that it is undecided. d is the channel's own, read off its
+// playlist (ctx.segmentSeconds), for the press's bound, the play-through and a
+// programme's grid alike.
+async function runNodeRestart(page, control, ctx) {
+  const { results, active } = partitionStartupPlayers(ctx.baseline, ctx.players);
+  if (active.length === 0) return results;
+  const node = ctx.nodeControl;
+  const first = await readNodeStreams(node);
+  if (!first.ok) return { ...results, ...bothBlocked(active, first.reason) };
+  const drainSeconds = await readDrainTimeout(node);
+  const d = ctx.segmentSeconds;
+  const outcomeBoundMs = pressOutcomeBoundSeconds(d, drainSeconds ?? 30) * 1000;
+  const press = { state: ctx.observe ? "waiting" : "settling", oldPid: first.pid, restartAt: first.restart?.at ?? null,
+    drainTimeoutSeconds: drainSeconds, streamsFailures: [] };
+  const baselineTime = Math.min(...active.map((p) => ctx.baseline[p].currentTime));
+  const settleBy = Date.now() + 20000;
+  let pressedAtMs = null;
+  const waitUntil = ctx.programme ? null : ctx.soakDeadline;
+  const guardMs = 20000 + outcomeBoundMs + (ctx.programme ? (ctx.programme.lengthSeconds + 4 * d) * 1000 : 0) +
+    (ctx.observe && waitUntil ? Math.max(0, waitUntil - Date.now()) : 0) + 60000;
+  const started = Date.now();
+  const combined = [];
+  const decided = {};
+  for (;;) {
+    const snap = await snapshotOf(page);
+    combined.push(snap);
+    const index = combined.length - 1;
+    if (press.state === "settling") {
+      const played = Math.min(...active.map((p) => snap[p].currentTime)) - baselineTime;
+      if (played >= d) {
+        const pressed = await pressNode(node);
+        if (!pressed.ok) {
+          press.state = "refused";
+          press.reason = pressed.reason;
+          press.decidedAt = index;
+        } else {
+          press.state = "pressed";
+          press.pressedAt = index;
+          pressedAtMs = Date.now();
+        }
+      } else if (Date.now() > settleBy) {
+        return { ...results, ...bothBlocked(active, `playback did not advance a segment past the baseline within 20s; nothing was pressed`) };
+      }
+    } else if (press.state === "waiting" || press.state === "pressed") {
+      const now = await readNodeStreams(node);
+      if (!now.ok) {
+        if (press.streamsFailures.length < 10) press.streamsFailures.push({ sample: index, reason: now.reason });
+      } else if (now.pid !== press.oldPid) {
+        Object.assign(press, { state: "handed-over", newPid: now.pid, decidedAt: index });
+      } else if (now.restart && now.restart.at !== press.restartAt) {
+        if (now.restart.state === "refused") {
+          Object.assign(press, { state: "refused", reason: now.restart.reason, decidedAt: index });
+        } else if (press.state === "waiting") {
+          Object.assign(press, { state: "pressed", pressedAt: index });
+          pressedAtMs = Date.now();
+        }
+      }
+      if (press.state === "pressed" && Date.now() - pressedAtMs > outcomeBoundMs) {
+        Object.assign(press, { state: "undecided", decidedAt: index,
+          reason: `no new pid and no refusal on /api/streams within ${outcomeBoundMs / 1000}s of the press` });
+      } else if (press.state === "waiting" && waitUntil && Date.now() > waitUntil) {
+        Object.assign(press, { state: "none", decidedAt: index });
+      }
+    }
+    for (const player of active) {
+      if (decided[player]) continue;
+      const samples = combined.map((s) => perPlayer(s, player));
+      const outcome = evaluateNodeRestart({ baseline: perPlayer(ctx.baseline, player), samples, press: { ...press }, programme: ctx.programme, segmentSeconds: d });
+      if (outcome.verdict) decided[player] = { ...outcome, samples };
+    }
+    if (active.every((p) => decided[p])) break;
+    if (Date.now() - started > guardMs) {
+      for (const player of active) {
+        if (!decided[player]) {
+          decided[player] = { verdict: "measured-not-passed", status: "failed",
+            reason: `driver timed out after ${guardMs}ms with no evaluator decision (press ${press.state})`,
+            evidence: { press }, samples: combined.map((s) => perPlayer(s, player)) };
+        }
+      }
+      break;
+    }
+    await sleep(500);
+  }
+  return { ...results, ...decided };
+}
+
 const SCENARIO_RUNNERS = {
   "abr-settle": runAbrSettle,
   "forced-switch": runForcedSwitch,
@@ -1345,6 +1569,7 @@ const SCENARIO_RUNNERS = {
   "play-programme": runProgramme,
   "start-over": runProgramme,
   "start-over-behind": runProgramme,
+  "node-restart": runNodeRestart,
 };
 
 // captureBaseline folds waitForPlaybackStarted's per-player blocked verdict
@@ -1363,15 +1588,30 @@ async function captureBaseline(page, pageErrors) {
   return snap;
 }
 
+// nextLoad is the players whose load starts next in an attempt that has run
+// loads, or null once none does: hack/player's page plays every player in one
+// load, hack/viewer's one load per player in turn, and none starts once
+// loadNotStarted refuses it at nowMs (#2486). It reads no clock.
+function nextLoad(args, players, loads, nowMs) {
+  const left = players.filter((p) => !(p in loads));
+  if (left.length === 0 || loadNotStarted(args, nowMs)) return null;
+  return args.page === "player" ? left : [left[0]];
+}
+
 // runOneAttempt is one load of hack/player's page with every player, or on
 // hack/viewer's one load per player, each choosing its own programme, since a
-// start-over is over once the load before it has played it to its end.
-async function runOneAttempt(browser, args, attempt) {
+// start-over is over once the load before it has played it to its end. A load
+// nextLoad does not start is listed as not started (#2486). load and now are
+// runOneLoad and the wall clock; a test passes a stub of each.
+async function runOneAttempt(browser, args, attempt, load = runOneLoad, now = Date.now) {
   const players = playersToRun(args.player);
-  if (args.page === "player") return { attempt, ...(await runOneLoad(browser, args, attempt, players)) };
   const loads = {};
-  for (const player of players) loads[player] = await runOneLoad(browser, args, attempt, [player]);
-  return { attempt, loads, outcome: Object.fromEntries(players.map((p) => [p, loads[p].outcome[p]])) };
+  for (let next; (next = nextLoad(args, players, loads, now())); ) {
+    const ran = await load(browser, args, attempt, next);
+    for (const p of next) loads[p] = ran;
+  }
+  if (args.page === "player" && loads[players[0]]) return { attempt, ...loads[players[0]] };
+  return attemptOfLoads(attempt, players, loads);
 }
 
 async function runOneLoad(browser, args, attempt, players) {
@@ -1398,13 +1638,24 @@ async function runOneLoad(browser, args, attempt, players) {
     // figure can sit above the whole ladder (2.2 Mbit/s over a 2041k top rung):
     // there the cap comes from the ladder once the baseline has read it
     // (viewerCapBps; user, 2026-11-25).
-    const preNavCapBps = args.scenario === "abr-settle" && args.page === "player" ? DEFAULT_CAP_BPS : null;
+    // node-restart takes its cap from --cap-bps: the field trial's viewers
+    // share one measured link (hack/fieldtrial/viewers.py, #2506).
+    const preNavCapBps = args.capBps ??
+      (args.scenario === "abr-settle" && args.page === "player" ? DEFAULT_CAP_BPS : null);
     if (preNavCapBps) await applyBandwidthCap(page, preNavCapBps);
 
+    // node-restart judges on the channel's own grid, read off its playlist
+    // (readSegmentSeconds); the other scenarios keep hack/live's 2 s.
+    let segmentSeconds = SEGMENT_DURATION_SECONDS;
+    if (args.scenario === "node-restart") {
+      const read = await readSegmentSeconds(args);
+      if (!read.seconds) return { preNavCapBps, baseline: null, outcome: bothBlocked(players, read.reason) };
+      segmentSeconds = read.seconds;
+    }
     let programme = null;
-    const kind = PROGRAMME_SCENARIOS[args.scenario];
+    const kind = PROGRAMME_SCENARIOS[args.scenario] ?? (args.programme ? PROGRAMME_SCENARIOS[args.programme] : undefined);
     if (kind) {
-      const chosen = await chooseProgramme(args, kind);
+      const chosen = await chooseProgramme(args, kind, 60000, segmentSeconds);
       if (!chosen.programme) return { preNavCapBps, baseline: null, outcome: bothBlocked(players, chosen.reason) };
       programme = chosen.programme;
     }
@@ -1429,7 +1680,9 @@ async function runOneLoad(browser, args, attempt, players) {
     }
     if (viewerCap.capBps) await applyBandwidthCap(page, viewerCap.capBps);
     const runner = SCENARIO_RUNNERS[args.scenario];
-    const ctx = { players, baseline, control: args.control, baseUrl: args.baseUrl, channel: args.channel, attempt, programme };
+    const ctx = { players, baseline, control: args.control, baseUrl: args.baseUrl, channel: args.channel, attempt, programme,
+      nodeControl: args.nodeControl, observe: args.observe, segmentSeconds,
+      soakDeadline: args.soakDeadline ?? null };
     const outcome = await runner(page, args.control, ctx);
     return { preNavCapBps, ...viewerCap, baseline, programme, outcome };
   } finally {
@@ -1445,7 +1698,30 @@ function inconclusiveAttempt(args, attempt, err) {
   return { attempt, preNavCapBps: null, baseline: null, outcome, harnessError: reason };
 }
 
-async function main() {
+// How long browser.close() may take before the report is written without it
+// (#2400). Installed Chrome starts GoogleUpdater about 19 s after launch, and
+// the updater's children inherit Chrome's stdio; with two Chromes side by side
+// they lived for minutes, and Playwright's close waits for that stdio to end,
+// so it never settled. Nothing in the report depends on the close. 30 s is
+// Playwright's own bound for the same wait: gracefullyProcessExitDoNotHang in
+// playwright-core 1.61.0 gives closing every browser 30 s, then exits anyway.
+// A close that settles took 0.05-0.1 s on the rig that found the hang.
+const CLOSE_BOUND_MS = 30_000;
+
+async function closeBounded(browser, boundMs) {
+  let timer;
+  const bound = new Promise((resolve) => { timer = setTimeout(resolve, boundMs, false); });
+  try {
+    if (!(await Promise.race([browser.close().then(() => true), bound]))) {
+      process.stderr.write(`browser.close() did not settle within ${boundMs / 1000}s; writing the report without it\n`);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// chromium and closeBoundMs are seams for drive.test.mjs; the CLI passes neither.
+async function main(chromium, closeBoundMs = CLOSE_BOUND_MS) {
   const args = validateArgs(parseArgs(process.argv.slice(2)));
   if (args.help) {
     process.stdout.write(usage());
@@ -1492,7 +1768,7 @@ async function main() {
 
   // Loaded here so a test can import this file without the npm tree; outside
   // the try below so a missing tree reports its path, not a Chrome failure.
-  const { chromium } = await import("./node_modules/playwright/index.mjs");
+  chromium ??= (await import("./node_modules/playwright/index.mjs")).chromium;
   let browser;
   try {
     browser = await chromium.launch({
@@ -1514,6 +1790,7 @@ async function main() {
   const attempts = [];
   const startedAt = new Date();
   const soakDeadline = Date.now() + args.soakSeconds * 1000;
+  args.soakDeadline = soakDeadline;
   let harnessError = null;
   try {
     for (let attempt = 1; attempt <= args.repeat || Date.now() < soakDeadline; attempt++) {
@@ -1535,15 +1812,11 @@ async function main() {
       }
     }
   } finally {
-    await browser.close();
+    await closeBounded(browser, closeBoundMs);
   }
 
   const players = playersToRun(args.player);
-  const perPlayerVerdicts = {};
-  for (const player of players) {
-    perPlayerVerdicts[player] = attempts.map((a) => a.outcome[player]?.verdict).filter(Boolean);
-  }
-  const overall = combineVerdicts(players.flatMap((p) => perPlayerVerdicts[p]));
+  const { overall, observed } = runVerdict(attempts, players, args.observe);
 
   const finishedAt = new Date();
   const soak = soakCompletion({
@@ -1568,9 +1841,10 @@ async function main() {
     soak,
     at: finishedAt.toISOString(),
     attempts,
+    ...(observed ? { observed } : {}),
     overall,
   };
-  // process.exitCode (not process.exit()) below is deliberate: process.exit()
+  // process.exitCode (not process.exit()) here is deliberate: process.exit()
   // terminates the process immediately, and Node's own docs are explicit that
   // this can truncate output still queued for a non-TTY stdout -- writes to a
   // pipe are asynchronous, unlike a regular file or a TTY. Measured directly:
@@ -1578,23 +1852,36 @@ async function main() {
   // and internal/live/player_live_test.go captures this process's stdout
   // through exactly such a pipe (os/exec with a non-*os.File Writer). A
   // process.exit(0) here reproduced "unexpected end of JSON input" with the
-  // tail of the report cut off at exactly 65536 bytes; setting exitCode and
-  // letting main() return lets the event loop drain the write before the
-  // process exits on its own (nothing else -- Chrome is already closed --
-  // keeps it alive).
+  // tail of the report cut off at exactly 65536 bytes. run() exits only once
+  // stdout and stderr have drained: it cannot wait for the event loop to
+  // empty, since a close cut off by closeBounded leaves Chrome's stdio
+  // sockets open and the loop never empties (#2400).
   process.stdout.write(JSON.stringify(report, null, 2) + "\n");
 
   const expectation = outcomeForRun(overall, args.expectVerdict, soak);
+  if (observed?.reason) process.stderr.write(`${observed.reason}\n`);
+  const notStarted = attempts.flatMap((a) => Object.keys(a.notStarted ?? {}).map((p) => `attempt ${a.attempt} ${p}`));
+  if (notStarted.length) process.stderr.write(`${NOT_STARTED_WINDOW_OVER}: ${notStarted.join(", ")}\n`);
   process.stderr.write(expectation.message + "\n");
   process.exitCode = expectation.ok ? 0 : 1;
 }
 
-export { VIEWER_SCENARIOS, pageScenarioRefusal, pageUrl, viewerHash, viewerCapBps };
+// The CLI: main, then exit once stdout and stderr have drained (see the
+// comment above the report's write in main).
+async function run(chromium, closeBoundMs) {
+  try {
+    await main(chromium, closeBoundMs);
+  } catch (err) {
+    process.stderr.write(`${err.stack || err}\n`);
+    process.exitCode = 1;
+  }
+  await Promise.all([process.stdout, process.stderr].map((s) => new Promise((resolve) => s.write("", resolve))));
+  process.exit();
+}
+
+export { run, VIEWER_SCENARIOS, pageScenarioRefusal, pageUrl, viewerHash, viewerCapBps, nextLoad, runOneAttempt };
 
 // Run as a CLI only when started as one, so a test can import the helpers.
 if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) {
-  main().catch((err) => {
-    process.stderr.write(`${err.stack || err}\n`);
-    process.exitCode = 1;
-  });
+  run();
 }

@@ -22,6 +22,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
 // This file is the reusable harness every `//go:build live` scenario builds
@@ -119,6 +121,16 @@ type Harness struct {
 	// on (silentInvariantChannels).
 	timingInvariants    bool
 	timingInvariantsErr error
+
+	// successor is the serve --takeover a press on the console's Restart
+	// started (pressRestart), a process this suite did not start, and pressed
+	// the node it takes over, which stays h.node: the successor shares its
+	// output, so the sweep reads both logs there. handedOver is set once the
+	// pressed node exited after its successor answered; Close then stops the
+	// successor and holds the pressed node to exit 0 (stopSuccessor, #2400).
+	successor  *successorSession
+	pressed    *Process
+	handedOver bool
 
 	// sender is the transport matrix's sender and its version (#273), and is
 	// written into every report so that no verdict exists without it.
@@ -301,6 +313,10 @@ type feedChoice struct {
 	// ahead of the active's (negative: behind). See startOneEncoderPair.
 	oneEncoder  bool
 	standbyLead time.Duration
+
+	// gop replaces the encoder's keyframe interval of 50 frames, two seconds
+	// at the feed's 25 fps (withGOP). Zero keeps it.
+	gop int
 }
 
 // portReservation is one scenario's claim on the eight ports it may use, and it
@@ -618,23 +634,13 @@ func newHarnessWith(t *testing.T, template string, choice feedChoice) *Harness {
 	return newHarnessFromBody(t, template, body, choice)
 }
 
-// shortTempDir is a test's temporary directory under /tmp rather than under
-// t.TempDir's $TMPDIR. The node keeps its hand-off socket at
-// <segdir>/.state/handoff.sock, and on macOS t.TempDir's path makes that longer
-// than a Unix socket address holds (103 bytes), so every node with a segdir
-// would start without the socket and log the WARN that says so.
+// shortTempDir is a node's segdir. The node keeps its hand-off socket at
+// <segdir>/.state/handoff.sock, which under t.TempDir's path on macOS is longer
+// than a Unix socket address holds, so every node with a segdir would start
+// without the socket and log the WARN that says so (testsupport.ShortTempDir).
 func shortTempDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "fxlive")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(dir); err != nil {
-			t.Errorf("removing the test's directory %s: %v", dir, err)
-		}
-	})
-	return dir
+	return testsupport.ShortTempDir(t)
 }
 
 // newHarnessFromBody is newHarnessWith for a document this process generated
@@ -981,11 +987,7 @@ func (h *Harness) restartNode() {
 // (ADR-0017, #2264). The taker inherits every socket, so no port is yielded.
 func (h *Harness) takeOverNode() {
 	h.t.Helper()
-	h.expectsDiscards("timing", "a takeover ends every channel's pipeline in the running node at a "+
-		"boundary, and the taker starts each channel again, dropping what its first anchor leaves behind")
-	h.expectsDiscards("sink", "the taker packages beside the running node from the first datagram it is "+
-		"forwarded, so it packages positions the running node seals, and a position a committed pack holds "+
-		"is not written twice (OUT-8, rule c)")
+	h.expectsTakeoverDiscards()
 	running := h.node
 	h.stopWatchingChannelStarts()
 	h.readTimingInvariants()
@@ -1011,6 +1013,25 @@ func (h *Harness) takeOverNode() {
 		}
 		h.t.Fatalf("the running node did not exit once the taker served\n%s", processText(running))
 	}
+	// The taker logs its answer only once the running node's 'E' acknowledged it
+	// and it has written what it held since the seal (#2516), which can be after
+	// the running node exited. That write is the seal's held packs, which the
+	// running node's own seal commits within its drain timeout, and no lane's is
+	// longer than the schema's.
+	h.WaitFor(schemaDrainDefault, "the taker's answer to the seal on its log", func() (bool, string, error) {
+		log := processText(h.node)
+		return strings.Contains(log, "the running node sealed and this node answered"), tail(log), nil
+	})
+}
+
+// expectsTakeoverDiscards declares what a takeover drops, whoever starts the
+// taker: the harness (takeOverNode) or a press (pressRestart).
+func (h *Harness) expectsTakeoverDiscards() {
+	h.expectsDiscards("timing", "a takeover ends every channel's pipeline in the running node at a "+
+		"boundary, and the taker starts each channel again, dropping what its first anchor leaves behind")
+	h.expectsDiscards("sink", "the taker packages beside the running node from the first datagram it is "+
+		"forwarded, so it packages positions the running node seals, and a position a committed pack holds "+
+		"is not written twice (OUT-8, rule c)")
 }
 
 func (h *Harness) waitForNodeStartup(timeout time.Duration) bool {
@@ -1293,6 +1314,9 @@ func (h *Harness) videoEncoder() []string {
 		}
 		h.t.Logf("feed video encoder: %s", chosen)
 		h.encoder = videoEncoderArgs(chosen)
+		if h.choice.gop != 0 {
+			h.encoder = withGOP(h.encoder, h.choice.gop)
+		}
 	})
 	return h.encoder
 }
@@ -2229,7 +2253,9 @@ func (h *Harness) Close() {
 	h.stopWatchingChannelStarts()
 	// Before the node is stopped, because the sweep scrapes /metrics.
 	h.assertQuiet()
-	stopProcess(h.node)
+	if h.stopSuccessor() {
+		stopProcess(h.node)
+	}
 	stopProcess(h.feed)
 	stopProcess(h.standbyFeed)
 	h.stopTaps()

@@ -293,6 +293,35 @@ func TestAnOversizedOrMalformedPlaylistIsRefusedAndGrowsNoMemory(t *testing.T) {
 	}
 }
 
+// TestAnUnusableURIIsRefusedWithoutItsQueryOrCredentials is #2462's item 2: a
+// target whose String() does not parse again is refused playlist-malformed,
+// printed as every fetch detail prints a URI (the user's decisions on #2405),
+// never with its query. The loader admits such a master: url.Parse takes an
+// IPv6 zone that is not ASCII, and String() escapes it into a form that does
+// not parse, so every fetch on that host, the master's and each playlist's it
+// names, reaches the refusal, which once quoted the master's query token.
+func TestAnUnusableURIIsRefusedWithoutItsQueryOrCredentials(t *testing.T) {
+	p, err := newPuller(Address{Transport: TransportHLSPull,
+		URL: "http://[fe80::1%25é]/live/master.m3u8?token=secret-token"}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	media, err := resolve(p.master, "v/media.m3u8?token=secret-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []*url.URL{p.master, media} {
+		_, err = p.get(t.Context(), target, FetchedPlaylist, 0, time.Now().Add(time.Second), RefusedPlaylistTooLarge)
+		if !hasReason(err, RefusedPlaylistMalformed) {
+			t.Fatalf("%s: got %v, want %s", p.shown(target), err, RefusedPlaylistMalformed)
+		}
+		if detail := err.Error(); strings.Contains(detail, "secret") || !strings.Contains(detail, p.shown(target)) {
+			t.Errorf("an unusable URI was refused as %q, want it shown as %q, with no query", detail,
+				p.shown(target))
+		}
+	}
+}
+
 // TestAFetchedSegmentOverTheDoorsBudgetIsRefusedWithTheDoorsReason is
 // criterion 5, through the follower's own segment request, so the reason is
 // the one that request names (#1336's probe C4), counted once and not retried.
@@ -2021,6 +2050,88 @@ func TestAnHLSPullInputsLossAndRecoveryAreNamedByTheirEvents(t *testing.T) {
 	}
 }
 
+// TestAnHLSPullBranchShowsItsMasterWithNoQueryOrUserPart is #2538 through the
+// real composite: a master whose URL carries a token in its query and a user
+// part reaches neither the branch's log lines, whose "address" every line of the
+// branch carries, nor the SourceConnected's Detail (OPS-5, the user's #2405
+// decisions on how a URI is shown), and its description is its host alone.
+func TestAnHLSPullBranchShowsItsMasterWithNoQueryOrUserPart(t *testing.T) {
+	const token, password = "secret-token", "secret-password"
+	server := httptest.NewServer(newPullOrigin(t))
+	defer server.Close()
+	input := pulledInput(strings.Replace(server.URL, "://", "://operator:"+password+"@", 1))
+	input.Address.URL += "?token=" + token
+	shown := "hls-pull://" + strings.TrimPrefix(server.URL, "http://") + "/master.m3u8"
+
+	logged := &safeBuffer{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	units, events, err := Composite(CompositeOptions{Channel: "pulled", Clock: timing.SystemClock{}, Heartbeat: time.Hour,
+		Report: &recordingReporter{}, Logger: slog.New(slog.NewTextHandler(logged, nil)),
+		Inputs: []InputSpec{input}})(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-units:
+	case <-time.After(testsupport.WaitCap(t)):
+		t.Fatalf("no unit came from the origin; log:\n%s", logged)
+	}
+	var connected *api.SourceEvent
+	for connected == nil {
+		select {
+		case event := <-events:
+			if event.Kind == api.SourceConnected {
+				connected = &event
+			}
+		case <-time.After(testsupport.WaitCap(t)):
+			t.Fatal("the branch never said SourceConnected")
+		}
+	}
+	cancel()
+	for range units {
+	}
+
+	if connected.Detail != shown {
+		t.Errorf("SourceConnected carries %q, want %q", connected.Detail, shown)
+	}
+	bound := ""
+	for line := range strings.Lines(logged.String()) {
+		if strings.Contains(line, `msg="bound the input"`) {
+			bound = line
+		}
+		if strings.Contains(line, token) || strings.Contains(line, password) {
+			t.Errorf("a branch line carries the master's token or password: %s", line)
+		}
+	}
+	if !strings.Contains(bound, " address="+shown+"\n") {
+		t.Fatalf("the bound line is %q, want its address %s", bound, shown)
+	}
+	t.Logf("bound: %s", bound[strings.Index(bound, "level="):])
+	t.Logf("SourceConnected Detail: %s", connected.Detail)
+
+	// /api/streams' endpoint is the master's host alone (the user's D-2538-1).
+	info, err := Describe(CompositeOptions{}, input)
+	if want := "hls-pull://" + strings.TrimPrefix(server.URL, "http://"); err != nil || info.Endpoint != want {
+		t.Errorf("the input describes its endpoint as %q (%v), want %q", info.Endpoint, err, want)
+	}
+}
+
+// TestAReasonShowsEachPulledMasterAsItsHost is the user's D-2538-1 on #2538 for
+// /api/streams' reason: each master, as an address or as a URI, is its host
+// alone, one whose path extends another's included, and the rest of the text is
+// kept.
+func TestAReasonShowsEachPulledMasterAsItsHost(t *testing.T) {
+	text := "no input at hls-pull://origin.example:8080/a/master.m3u8.v2 after 10s; " +
+		"GET https://origin.example:8080/a/master.m3u8 answered 404; udp://239.1.2.3:5000 kept"
+	got := MastersAsHosts(text, "https://origin.example:8080/a/master.m3u8?token=q",
+		"https://origin.example:8080/a/master.m3u8.v2")
+	if want := "no input at hls-pull://origin.example:8080 after 10s; " +
+		"GET https://origin.example:8080 answered 404; udp://239.1.2.3:5000 kept"; got != want {
+		t.Errorf("MastersAsHosts = %q, want %q", got, want)
+	}
+}
+
 // TestABackwardStepsRepeatGivenUpAtItsDeadlineIsExpected is #1361 below the
 // live lane: on the PDT anchor at d = 1 s, a track offered media up to its edge
 // E, and its next segment's PDT steps 2·d back, to E − 2 s, so all of it
@@ -2121,6 +2232,32 @@ func TestABackwardStepsRepeatsEarlierFailedAttemptsAreCounted(t *testing.T) {
 	}
 }
 
+// TestARepeatAfterAnIdleRejoinOnARestartedSequenceIsToldAsARepeat is #2462's
+// item 3: a track that offered up to sequence 10 goes idle, and its origin
+// restarts its sequence at 7, listing one segment stepped back 4·d from what
+// was offered, at T = 4 s, so it is fetched and delivered past its deadline.
+// The rejoin lands below what the track offered, so nothing it offered is a
+// later sequence fetched first (#2410): the segment is a repeat, told as one
+// whatever its deadline (#1342), not as late. Its 25 units are counted on the
+// edge either way.
+func TestARepeatAfterAnIdleRejoinOnARestartedSequenceIsToldAsARepeat(t *testing.T) {
+	s, reporter, logged := backwardStepRepeat(t, 4*time.Second, 4, answerAfter(0), func(f *follower) {
+		f.joined, f.rejoin, f.next, f.offered = false, true, 11, 10
+	})
+	reporter.mu.Lock()
+	defer reporter.mu.Unlock()
+	if got := reporter.drops[HLSPullEdge]; got != 25 || len(s.units) != 0 {
+		t.Errorf("the restarted sequence's repeat counted %d on the hls-pull edge and offered %d, want its 25 "+
+			"and none", got, len(s.units))
+	}
+	if !strings.Contains(logged, "joining an hls-pull media playlist") {
+		t.Fatalf("the idle track did not join the restarted sequence again:\n%s", logged)
+	}
+	if !strings.Contains(logged, "repeats media") || strings.Contains(logged, "completed after its position's deadline") {
+		t.Errorf("a repeat after a rejoin on a restarted sequence was not told as a repeat alone:\n%s", logged)
+	}
+}
+
 // answerAfter is a backwardStepRepeat origin that serves the segment after
 // delay.
 func answerAfter(delay time.Duration) func(http.ResponseWriter, *http.Request) bool {
@@ -2136,8 +2273,9 @@ func answerAfter(delay time.Duration) func(http.ResponseWriter, *http.Request) b
 // stepped back from E by step, on a playlist of target duration target
 // seconds, whose origin answers each request for it with answer, and then
 // serves the segment unless answer reports it answered the request itself.
+// shape, if given, changes the follower before its load.
 func backwardStepRepeat(t *testing.T, step time.Duration, target int,
-	answer func(http.ResponseWriter, *http.Request) bool) (*hlsSession, *recordingReporter, string) {
+	answer func(http.ResponseWriter, *http.Request) bool, shape ...func(*follower)) (*hlsSession, *recordingReporter, string) {
 	t.Helper()
 	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(1100 * time.Millisecond)))
 	edge := time.Now().Truncate(time.Second)
@@ -2169,6 +2307,9 @@ func backwardStepRepeat(t *testing.T, step time.Duration, target int,
 	playlist, _ := url.Parse(server.URL + "/media.m3u8")
 	f := &follower{s: s, track: "v", playlist: playlist, joined: true, next: 7,
 		through: edge.Unix() * deliveredTimescale}
+	for _, change := range shape {
+		change(f)
+	}
 	f.step(t.Context())
 	return s, reporter, logged.String()
 }

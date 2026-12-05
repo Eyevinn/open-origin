@@ -735,6 +735,12 @@ func TestSealingIsIdempotentAndSaysNothingAboutARefusedPartition(t *testing.T) {
 		t.Fatalf("%s is still on the volume; a refused partition is unlinked at the refusal",
 			packPathIn(dir, 1))
 	}
+	// Nor does the seal's bound count it (#2462 item 6): it has nothing to
+	// commit, so the seal does not wait for it. Partition 0's roll has landed.
+	spill.Settle()
+	if bound, _, packs := spill.SealBound(time.Second); packs != 0 || bound != time.Second {
+		t.Fatalf("SealBound over a refused open partition = %v, %d packs; want the floor and 0 packs", bound, packs)
+	}
 
 	sealed, err := spill.CommitOpenPacks(t.Context())
 	if err != nil || sealed != 0 {

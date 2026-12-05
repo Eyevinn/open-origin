@@ -53,6 +53,78 @@ func restartedFragmentFeed(base time.Time, again, videoLag time.Duration) []api.
 	return all
 }
 
+// drainRestartedFragmentFeed runs restartedFragmentFeed through a live Sink
+// and returns the audio track's count on the packager edge and the WARN lines.
+func drainRestartedFragmentFeed(t *testing.T, again, videoLag time.Duration) (audioDropped int, warnings string) {
+	t.Helper()
+	report := newRefusalRecorder()
+	logged := &restartMintLog{}
+	events := timeline.New()
+	t.Cleanup(func() { _ = events.Close() })
+
+	options := sinkOptions(store.NewMemory(store.Options{}), events, sinkEpoch)
+	options.Report = report
+	options.Live = true
+	options.Logger = slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	sink := NewSink(options)
+
+	in := make(chan api.MediaUnit)
+	go func() {
+		defer close(in)
+		for _, unit := range restartedFragmentFeed(sinkEpoch, again, videoLag) {
+			in <- unit
+		}
+	}()
+	if err := sink.Drain(t.Context(), in, nil); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+	return report.droppedOnTracks(packager.StageEdge)["a-main"], logged.String()
+}
+
+// TestARestartedAudioReturningPastDCutsTheRestOfItsPosition is #2461's shape,
+// the past-d half of #2432: the restarted audio returns 2.3 s after the first
+// run's, so its media 0 lands 0.1 s after the first run's last frame, inside
+// the position that frame left open. A forward step of two frames or more is a
+// hole inside a position (GEN-8; ADR-0008 correction 2026-10-19, #1156): the
+// packager ends the position's media at the hole and drops every later unit of
+// the track for it. The user's decision of 2026-11-26 on #2461 keeps that
+// behaviour; this test holds that each unit is counted on the packager edge and
+// the hole is said once.
+//
+// The count is worked out from the feed, not asked of the packager: the
+// whole first fragment of restarted audio arrives at once, and the stage's
+// pacer releases it on the clock: when the restarted video opens the stage's
+// next Interval, videoLag later, the pacer has released the units whose media
+// time is before videoLag, and the re-anchor discards the rest it still holds
+// (timing-reanchor). While again + videoLag stays under 2d every released unit
+// lands in the open position, so each one is cut: ceil(videoLag / frame) units,
+// worked in nanoseconds since a frame is not a whole number of them, 71 here.
+func TestARestartedAudioReturningPastDCutsTheRestOfItsPosition(t *testing.T) {
+	t.Parallel()
+	const (
+		warning  = "packager: a hole inside a position; its media ends at the hole"
+		d        = 2 * time.Second
+		again    = 2300 * time.Millisecond
+		videoLag = 1500 * time.Millisecond
+	)
+	if again+videoLag >= 2*d {
+		t.Fatalf("again %s + videoLag %s reaches past the open position's end at 2d", again, videoLag)
+	}
+	lag, frame := int64(videoLag)*90000, int64(reconfAudioStep)*int64(time.Second)
+	cut := int((lag + frame - 1) / frame)
+
+	dropped, logged := drainRestartedFragmentFeed(t, again, videoLag)
+	if dropped != cut {
+		t.Errorf("audio restarted %s after the first run's counted %d units on %q, want %d: the hole cuts "+
+			"every restarted unit the open position would have held (GEN-8, #2461)",
+			again, dropped, packager.StageEdge, cut)
+	}
+	if got := strings.Count(logged, warning); got != 1 {
+		t.Errorf("audio restarted %s after the first run's logged %d %q lines, want one: the hole is said once",
+			again, got, warning)
+	}
+}
+
 // TestARestartedAudioReturningInsideDIsCountedAndSaidOnce is the whole of
 // #2432's decision, end to end through the Sink: the restarted encoder's audio,
 // back less than d after the first run's, lands behind the position its track
@@ -79,28 +151,8 @@ func TestARestartedAudioReturningInsideDIsCountedAndSaidOnce(t *testing.T) {
 	)
 
 	run := func(again time.Duration) (audioDropped, warnings int) {
-		report := newRefusalRecorder()
-		logged := &restartMintLog{}
-		events := timeline.New()
-		t.Cleanup(func() { _ = events.Close() })
-
-		options := sinkOptions(store.NewMemory(store.Options{}), events, sinkEpoch)
-		options.Report = report
-		options.Live = true
-		options.Logger = slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
-		sink := NewSink(options)
-
-		in := make(chan api.MediaUnit)
-		go func() {
-			defer close(in)
-			for _, unit := range restartedFragmentFeed(sinkEpoch, again, 1500*time.Millisecond) {
-				in <- unit
-			}
-		}()
-		if err := sink.Drain(t.Context(), in, nil); err != nil {
-			t.Fatalf("Drain: %v", err)
-		}
-		return report.droppedOnTracks(packager.StageEdge)["a-main"], strings.Count(logged.String(), warning)
+		dropped, logged := drainRestartedFragmentFeed(t, again, 1500*time.Millisecond)
+		return dropped, strings.Count(logged, warning)
 	}
 
 	// behind is how many of the restarted audio's units land below the boundary

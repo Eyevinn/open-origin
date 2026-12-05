@@ -518,6 +518,48 @@ func TestTheFaultListingDelayListsEverySegmentThatMuchLater(t *testing.T) {
 	}
 }
 
+// -lead-rendition: the named rendition and the audio list what a clean origin
+// lists now, and every video sibling what it listed one segment duration
+// earlier, so the leader's newest listed segment is one past each sibling's
+// (#2510).
+func TestTheLeadRenditionListsEachSegmentOneSegmentBeforeItsSiblings(t *testing.T) {
+	const lead = "video1"
+	f := noFaults
+	f.lead = lead
+	skewed, now := testOrigin(t, f)
+	clean, _ := testOrigin(t, noFaults)
+	earlier, clock := testOrigin(t, noFaults)
+	*clock = now.Add(-skewed.segment)
+	sameMaster(t, clean, skewed)
+	for _, r := range skewed.renditions {
+		path := "/" + r.name + "/media.m3u8"
+		want := earlier
+		if r.name == lead || r.audio {
+			want = clean
+		}
+		if !bytes.Equal(mustGet(t, want, path), mustGet(t, skewed, path)) {
+			t.Errorf("%s: the playlist is not the one a clean origin listed then", r.name)
+		}
+		if r.name == lead || r.audio {
+			continue
+		}
+		listed := edgeOf(t, earlier, r.name)
+		if code, _ := get(t, skewed, "/"+r.name+"/"+strconv.FormatInt(listed+1, 10)+".m4s"); code != http.StatusOK {
+			t.Errorf("%s: segment %d, ended but not yet listed, answered %d", r.name, listed+1, code)
+		}
+	}
+	tracks, err := readFixture("testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"video9", "audio0"} {
+		f.lead = name
+		if _, err := newOrigin(tracks, []uint32{4_000_000}, 10, f); err == nil {
+			t.Errorf("-lead-rendition %s, no video rendition, was taken", name)
+		}
+	}
+}
+
 // -master-redirect: the master answers 307 to its path, and every object,
 // the master included, is the clean origin's there and only there (#2446).
 func TestTheMasterRedirectServesEveryObjectOnlyUnderItsPath(t *testing.T) {

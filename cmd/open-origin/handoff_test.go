@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -43,11 +44,7 @@ import (
 // sun_path holds (user, 2026-11-22), with the pair on loopback.
 func handoffConfig(t *testing.T, ids ...api.ChannelID) *config.Config {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "fxsv")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testsupport.ShortTempDir(t)
 	cfg := configWithChannels(ids...)
 	for _, id := range ids {
 		cfg.Channels[id] = config.ChannelConfig{Inputs: map[string]config.Input{"in": {
@@ -59,7 +56,31 @@ func handoffConfig(t *testing.T, ids ...api.ChannelID) *config.Config {
 	cfg.Listeners.Public = config.ListenerConfig{Host: "127.0.0.1"}
 	cfg.Listeners.Control = config.ListenerConfig{Host: "127.0.0.1"}
 	cfg.Listeners.DrainTimeout = config.Duration(testsupport.WaitCap(t))
+	sameCutIn(cfg, testsupport.WaitCap(t))
 	return cfg
+}
+
+// sameCutIn gives every channel of cfg the d whose same-cut bound is bound
+// (sameCutBound).
+func sameCutIn(cfg *config.Config, bound time.Duration) {
+	for id, channel := range cfg.Channels {
+		channel.SegmentDuration = config.Duration(bound / sameCutPositions)
+		cfg.Channels[id] = channel
+	}
+}
+
+// pulled feeds the news channel's input over transport; an hls-pull one pulls
+// an origin and has its first read applied.
+func pulled(cfg *config.Config, transport string) {
+	channel := cfg.Channels["news"]
+	in := channel.Inputs["in"]
+	in.Address.Transport = transport
+	if transport == ingest.TransportHLSPull || strings.HasPrefix(transport, ingest.TransportHLSPull+" ") {
+		in.Address = config.Address{Transport: ingest.TransportHLSPull, URL: "http://127.0.0.1/master.m3u8"}
+		channel.FirstRead = true
+	}
+	channel.Inputs["in"] = in
+	cfg.Channels["news"] = channel
 }
 
 // heldTier is a spill tier as a takeover uses it: it records what it was
@@ -217,7 +238,7 @@ func TestServeTakeoverTakesTheRunningNodesListenersAndAnchors(t *testing.T) {
 	logger, logged := captureLog(t)
 
 	stop := serveHandoff(cfg, slog.New(slog.DiscardHandler), listeners, events, config.NewStore(cfg),
-		timing.SystemClock{}, nil, newHeldTier(), make(chan handing))
+		timing.SystemClock{}, nil, nil, newHeldTier(), make(chan answeredTakeover), nil)
 	defer stop()
 	if info, err := os.Stat(store.HandoffSocket(cfg.Node.SegDir)); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("no 0600 hand-off socket at %s: %v", store.HandoffSocket(cfg.Node.SegDir), err)
@@ -250,7 +271,7 @@ func TestANodeWhoseHandoffPathIsTooLongStartsWithoutItAndRefusesTakeover(t *test
 	path := store.HandoffSocket(cfg.Node.SegDir)
 	logger, logged := captureLog(t)
 
-	serveHandoff(cfg, logger, nil, timeline.New(), config.NewStore(cfg), timing.SystemClock{}, nil, nil, nil)()
+	serveHandoff(cfg, logger, nil, timeline.New(), config.NewStore(cfg), timing.SystemClock{}, nil, nil, nil, nil, nil)()
 	if got := strings.Count(logged.String(), "level=WARN"); got != 1 || !strings.Contains(logged.String(), path) {
 		t.Errorf("want one WARN naming %s, got %d:\n%s", path, got, logged)
 	}
@@ -351,26 +372,30 @@ func runningNodeOn(t *testing.T, cfg *config.Config, tier *heldTier, stages hub.
 }
 
 // runningNodeWith is runningNodeOn with the health its hand-off reads which
-// input carries each channel, and the logger it logs on.
+// input carries each channel, and the logger it logs on. A node whose channels
+// start on stages gates only those its hub runs, as serve's does; one with
+// none started gates every configured channel.
 func runningNodeWith(t *testing.T, cfg *config.Config, tier *heldTier, stages hub.Stages, health *monitor.Health,
 	logger *slog.Logger) (*output.Listeners, <-chan error) {
 	t.Helper()
 	listeners, served := bindAnswering(t, cfg, "running")
-	handovers := make(chan handing)
+	answers := make(chan answeredTakeover)
 	events := tier.terms // the database the seal reads the terms from
 	if events == nil {
 		events = timeline.New()
 	}
-	t.Cleanup(serveHandoff(cfg, logger, listeners, events, config.NewStore(cfg), timing.SystemClock{},
-		health, tier, handovers))
 	channels := hub.New(hub.Options{Config: cfg, Clock: timing.SystemClock{}, Logger: logger, Stages: noStages})
+	var runs func() []hub.State
 	if stages != nil {
 		channels = hub.New(hub.Options{Config: cfg, Clock: timing.SystemClock{}, Logger: logger, Stages: stages})
 		channels.Start(t.Context())
+		runs = channels.Snapshot
 	}
+	t.Cleanup(serveHandoff(cfg, logger, listeners, events, config.NewStore(cfg), timing.SystemClock{},
+		health, runs, tier, answers, nil))
 	node := supervision{
 		logger: logger, clock: timing.SystemClock{}, configs: config.NewStore(cfg),
-		readiness: &monitor.Readiness{}, listeners: listeners, served: served, handovers: handovers,
+		readiness: &monitor.Readiness{}, listeners: listeners, served: served, answers: answers,
 		channels: channels,
 	}
 	signals := make(chan os.Signal, 1)
@@ -455,7 +480,7 @@ func TestATakeoverHandsHTTPToTheTakerOnlyOnceItAnswers(t *testing.T) {
 	defer start.end()
 	wrote := make(chan error, 1)
 	go func() {
-		wrote <- takeOverWrites(start, taking, cfg, logger, taker, events, &atomic.Bool{}, nil)
+		wrote <- takeOverWrites(start, taking, cfg, logger, taker, ringless(), events, &atomic.Bool{}, nil)
 	}()
 	cutAlike(t, tier, taking, "pack", "pack")
 	if err := sealOutcome(t, taking); err != nil {
@@ -490,6 +515,150 @@ func TestATakeoverHandsHTTPToTheTakerOnlyOnceItAnswers(t *testing.T) {
 	}
 }
 
+// TestATakerAnswersWithTheVolumesBytesWhereItCutUnlikeTheRunningNode is
+// #2489's wiring: before it answers, takeOverWrites has its ring give up a
+// position at or below the volume's newest committed one that it cut otherwise
+// than the running node, so it serves the volume's bytes there, and its log
+// write no concealment row for it; a position past the seal stays its own. Its
+// journal says which concealment rows it withdrew, in one INFO line, since it
+// logged them at append (the user, on #2491).
+func TestATakerAnswersWithTheVolumesBytesWhereItCutUnlikeTheRunningNode(t *testing.T) {
+	cfg := handoffConfig(t, "news")
+	tier := newHeldTier()
+	_, done := runningNode(t, cfg, tier)
+	logs := &lockedLog{}
+	logger := slog.New(slog.NewTextHandler(logs, nil))
+	taking, err := takeOver(t.Context(), cfg, logger)
+	if err != nil {
+		t.Fatalf("takeOver: %v", err)
+	}
+	defer taking.Close()
+
+	// The volume: the running node committed 0..2 of newsTrack.
+	dir := t.TempDir()
+	retention := func(api.ChannelID) store.Retention {
+		return store.Retention{Window: time.Minute, SegmentDuration: 2 * time.Second}
+	}
+	volume, err := store.NewSpill(store.SpillOptions{Dir: dir, Retention: retention})
+	if err != nil {
+		t.Fatalf("NewSpill: %v", err)
+	}
+	ref := api.TrackRef{Channel: newsTrack.Channel, ConfigID: 1, Track: newsTrack.Track}
+	theirs := func(seg int64) []byte { return []byte{byte(seg), 0xAA} }
+	ours := func(seg int64) []byte { return []byte{byte(seg), 0xBB} }
+	for seg := range int64(3) {
+		if err := volume.Put(ref, seg, theirs(seg)); err != nil {
+			t.Fatalf("Put(%d): %v", seg, err)
+		}
+	}
+	if err := volume.Seal(t.Context()); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	// The taker's ring: its own cut of 2, below the seal, and of 3, past it,
+	// each concealed.
+	spill, err := store.NewSpill(store.SpillOptions{Dir: dir, Retention: retention})
+	if err != nil {
+		t.Fatalf("NewSpill: %v", err)
+	}
+	spill.Hold()
+	segments := store.NewMemory(store.Options{WriteThrough: spill, Retention: retention})
+	session, err := segments.OpenWrite(t.Context(), api.WriteScope{Channel: ref.Channel, ConfigID: ref.ConfigID})
+	if err != nil {
+		t.Fatalf("OpenWrite: %v", err)
+	}
+	defer func() { _ = session.Close() }()
+	events := timeline.New()
+	events.Hold()
+	appender, err := events.OpenAppend(t.Context(), api.WriteScope{Channel: ref.Channel, ConfigID: ref.ConfigID})
+	if err != nil {
+		t.Fatalf("OpenAppend: %v", err)
+	}
+	defer func() { _ = appender.Close() }()
+	// Its two rows ruling 0 missing, which the volume holds, and 3, which it
+	// does not (#2501).
+	for _, from := range []int64{0, 0, 3, 3} {
+		if err := appender.Append(api.SegmentsMissing{ConfigID: ref.ConfigID, Track: ref.Track, From: from,
+			To: from + 1}); err != nil {
+			t.Fatalf("Append: %v", err)
+		}
+	}
+	// And a concealment row for 1, which the taker never held in its ring (one
+	// below its first position, as on a PDT-anchored pull).
+	if err := appender.Append(api.SegmentConcealed{ConfigID: ref.ConfigID, Track: ref.Track, Position: 1,
+		Policy: api.ConcealShort, Shortfall: 20 * time.Millisecond}); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	for _, seg := range []int64{2, 3} {
+		if err := errors.Join(session.AppendChunk(ref.Track, seg, ours(seg)),
+			session.CompleteSegment(ref.Track, seg)); err != nil {
+			t.Fatalf("writing %d: %v", seg, err)
+		}
+		if err := appender.Append(api.SegmentConcealed{ConfigID: ref.ConfigID, Track: ref.Track, Position: seg,
+			Policy: api.ConcealShort, Shortfall: 20 * time.Millisecond}); err != nil {
+			t.Fatalf("Append: %v", err)
+		}
+	}
+
+	start := watchStart(make(chan os.Signal), &monitor.Readiness{})
+	defer start.end()
+	wrote := make(chan error, 1)
+	go func() {
+		wrote <- takeOverWrites(start, taking, cfg, logger, newHeldTier(), segments, events, &atomic.Bool{}, nil)
+	}()
+	cutAlike(t, tier, taking, "pack", "pack")
+	if err := sealOutcome(t, taking); err != nil {
+		t.Fatalf("the running node ended the takeover rather than sealing: %v", err)
+	}
+	if err := loopResult(t, done); err != nil {
+		t.Fatalf("the running node's loop returned %v after the taker answered, want nil", err)
+	}
+	select {
+	case err := <-wrote:
+		if err != nil {
+			t.Fatalf("takeOverWrites: %v", err)
+		}
+	case <-time.After(testsupport.WaitCap(t)):
+		t.Fatal("the taker still waits after the running node exited")
+	}
+
+	for seg, want := range map[int64][]byte{2: theirs(2), 3: ours(3)} {
+		reader, size, err := segments.Read(ref, seg)
+		if err != nil {
+			t.Fatalf("Read(%d): %v", seg, err)
+		}
+		got, _ := io.ReadAll(io.NewSectionReader(reader, 0, size))
+		if !slices.Equal(got, want) {
+			t.Errorf("the answered taker serves %x at %d, want %x", got, seg, want)
+		}
+	}
+	rows, err := events.QueryChannel(ref.Channel, time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatalf("QueryChannel: %v", err)
+	}
+	var concealed, missing []int64
+	for _, row := range rows {
+		switch row := row.(type) {
+		case api.SegmentConcealed:
+			concealed = append(concealed, row.Position)
+		case api.SegmentsMissing:
+			missing = append(missing, row.From)
+		}
+	}
+	if !slices.Equal(missing, []int64{3, 3}) {
+		t.Errorf("the answered taker's log holds missing rows from %v, want 3's two: 0 is the volume's", missing)
+	}
+	if !slices.Equal(concealed, []int64{3}) {
+		t.Errorf("the answered taker's log holds concealment rows for %v, want 3 alone: 1's and 2's bytes are "+
+			"the volume's", concealed)
+	}
+	const withdrew = `level=INFO msg="withdrew the segment.concealed and segments.missing events for positions this node ` +
+		`serves as the running node cut them" withdrawn="[news/1/v720/1 news/1/v720/2]" missing_withdrawn=[news/1/v720/0-1]`
+	if got := strings.Count(logs.String(), withdrew); got != 1 {
+		t.Errorf("the answered taker logged %d lines naming the rows it withdrew, want one: %s\n%s", got, withdrew,
+			logs)
+	}
+}
+
 // TestATakerThatGoesAwayAfterTheSealLeavesTheRunningNodeWriting is #2264's
 // criterion 3 (rule f, B1): a taker that ends after the running node sealed
 // and before it answered leaves the running node serving, never having
@@ -520,6 +689,41 @@ func TestATakerThatGoesAwayAfterTheSealLeavesTheRunningNodeWriting(t *testing.T)
 	stillRuns(t, done)
 	if got := whoAnswers(t, addr); got != "running" {
 		t.Errorf("after the taker went away %q answered, want the running node", got)
+	}
+}
+
+// TestTheRunningNodeLogsWhatItsGatePassedOnBeforeItSeals is what #2402's lane
+// reads (the lead, 2026-11-27): a takeover that seals has passed the same-cut
+// gate on digests, so the running node logs, before its seal line, each track
+// the gate judged with the position both cut alike and both sha256s. The seal
+// line alone is no proof: a gate with no track to judge passes at once.
+func TestTheRunningNodeLogsWhatItsGatePassedOnBeforeItSeals(t *testing.T) {
+	for _, transport := range []string{ingest.TransportUDP, ingest.TransportHLSPull} {
+		t.Run(transport, func(t *testing.T) {
+			cfg := handoffConfig(t, "news")
+			pulled(cfg, transport)
+			tier := newHeldTier()
+			logs := &lockedLog{}
+			runningNodeWith(t, cfg, tier, nil, nil, slog.New(slog.NewTextHandler(logs, nil)))
+			taking, err := takeOver(t.Context(), cfg, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatalf("takeOver: %v", err)
+			}
+			defer taking.Close()
+			takerSockets()
+			cutAlike(t, tier, taking, "pack", "pack")
+			if err := sealOutcome(t, taking); err != nil {
+				t.Fatalf("the running node ended the takeover rather than sealing: %v", err)
+			}
+			sum := sha256.Sum256([]byte("pack"))
+			line := fmt.Sprintf("msg=%q channel=news track=%s position=1 sha256=%x taker_sha256=%[3]x",
+				"the same-cut gate passed on this track: the taker cut a position as this node did", newsTrack.Track, sum)
+			text := logs.String()
+			gate, sealed := strings.Index(text, line), strings.Index(text, "sealed for the process taking this node over")
+			if gate < 0 || sealed < 0 || gate > sealed || strings.Count(text, "the same-cut gate passed") != 1 {
+				t.Errorf("want the one line\n%s\nlogged before the seal line:\n%s", line, text)
+			}
+		})
 	}
 }
 
@@ -607,7 +811,7 @@ func TestATakerThatResumesAfterTheDrainTimeoutTakesNothing(t *testing.T) {
 	takerLogs := &lockedLog{}
 	start := watchStart(make(chan os.Signal), &monitor.Readiness{})
 	defer start.end()
-	wrote := takeOverWrites(start, taking, cfg, slog.New(slog.NewTextHandler(takerLogs, nil)), taker, timeline.New(),
+	wrote := takeOverWrites(start, taking, cfg, slog.New(slog.NewTextHandler(takerLogs, nil)), taker, ringless(), timeline.New(),
 		&atomic.Bool{}, nil)
 	if !errors.Is(wrote, errTakeoverEnded) {
 		t.Errorf("the resumed taker's takeOverWrites returned %v, want errTakeoverEnded", wrote)
@@ -652,7 +856,9 @@ func TestATakeoverOfANodeFedOverAConnectionSealsWithNoCutToCompare(t *testing.T)
 	defer start.end()
 	events := timeline.New()
 	events.Hold()
-	go func() { _ = takeOverWrites(start, taking, cfg, logger, newHeldTier(), events, &atomic.Bool{}, nil) }()
+	go func() {
+		_ = takeOverWrites(start, taking, cfg, logger, newHeldTier(), ringless(), events, &atomic.Bool{}, nil)
+	}()
 	<-tier.observed
 	tier.packaged(newsTrack, 1, []byte("pack")) // the running node packages; the taker cuts nothing
 	if err := sealOutcome(t, taking); err != nil {
@@ -670,14 +876,21 @@ func TestATakeoverOfANodeFedOverAConnectionSealsWithNoCutToCompare(t *testing.T)
 // failed the channel. The taker catches up on forwarded tracks only (the user,
 // 2026-11-24): with none, it has caught up once the node ends; a udp- or
 // rtp-fed track still holds it until it has packaged the node's newest
-// position (#2364: an rtp input is forwarded as a udp one is).
+// position (#2364: an rtp input is forwarded as a udp one is), and so does an
+// hls-pull-fed one once its first read is applied: the taker pulls it itself,
+// and the gate judges it (#2402); before that read it is not gated.
 func TestATakerCatchesUpOnlyOnTheTracksTheRunningNodeForwards(t *testing.T) {
-	for _, transport := range []string{ingest.TransportERTMP, ingest.TransportUDP, ingest.TransportRTP} {
+	const awaiting = ingest.TransportHLSPull + " awaiting its first read"
+	for _, transport := range []string{ingest.TransportERTMP, ingest.TransportUDP, ingest.TransportRTP,
+		ingest.TransportHLSPull, awaiting} {
 		t.Run(transport, func(t *testing.T) {
 			cfg := handoffConfig(t, "news")
-			in := cfg.Channels["news"].Inputs["in"]
-			in.Address.Transport = transport
-			cfg.Channels["news"].Inputs["in"] = in
+			pulled(cfg, transport)
+			if transport == awaiting {
+				channel := cfg.Channels["news"]
+				channel.FirstRead = false
+				cfg.Channels["news"] = channel
+			}
 			tier := newHeldTier()
 			_, done := runningNode(t, cfg, tier)
 			logger := slog.New(slog.DiscardHandler)
@@ -687,7 +900,7 @@ func TestATakerCatchesUpOnlyOnTheTracksTheRunningNodeForwards(t *testing.T) {
 				t.Fatalf("takeOver: %v", err)
 			}
 			defer taking.Close()
-			forwarded := transport != ingest.TransportERTMP
+			forwarded := transport != ingest.TransportERTMP && transport != awaiting
 			if forwarded {
 				cutAlike(t, tier, taking, "pack", "pack")
 			} else {
@@ -699,7 +912,9 @@ func TestATakerCatchesUpOnlyOnTheTracksTheRunningNodeForwards(t *testing.T) {
 			defer start.end()
 			events := timeline.New()
 			events.Hold()
-			go func() { _ = takeOverWrites(start, taking, cfg, logger, newHeldTier(), events, &atomic.Bool{}, nil) }()
+			go func() {
+				_ = takeOverWrites(start, taking, cfg, logger, newHeldTier(), ringless(), events, &atomic.Bool{}, nil)
+			}()
 			if err := loopResult(t, done); err != nil {
 				t.Fatalf("the running node's loop returned %v after the taker answered, want nil", err)
 			}
@@ -760,7 +975,9 @@ func TestATakeoverOfAUDPActiveFailedOverToAnSRTStandbySeals(t *testing.T) {
 	defer start.end()
 	events := timeline.New()
 	events.Hold()
-	go func() { _ = takeOverWrites(start, taking, cfg, logger, newHeldTier(), events, &atomic.Bool{}, nil) }()
+	go func() {
+		_ = takeOverWrites(start, taking, cfg, logger, newHeldTier(), ringless(), events, &atomic.Bool{}, nil)
+	}()
 	<-tier.observed
 	tier.packaged(newsTrack, 1, []byte("srt-fed")) // the running node packages; the taker cuts nothing
 	if err := sealOutcome(t, taking); err != nil {
@@ -772,19 +989,33 @@ func TestATakeoverOfAUDPActiveFailedOverToAnSRTStandbySeals(t *testing.T) {
 }
 
 // TestARunningNodeRefusesATakeoverItsGateNeverAgreesOn is the bound of #2313
-// (the user, 2026-11-24): a gate not agreed when the drain timeout passes
-// refuses the takeover with an ERROR, and the running node serves on. Here the
-// taker cuts nothing of a udp-fed track, as of a udp input silent at the
-// takeover; with no bound the running node waited with no line, and the taker
-// with it.
+// (the user, 2026-11-24): a gate not agreed when its bound passes refuses the
+// takeover with an ERROR, and the running node serves on. Here the taker cuts
+// nothing of a udp-fed track, as of a udp input silent at the takeover; with no
+// bound the running node waited with no line, and the taker with it. The bound
+// is the same cut's own, from d, and not the drain timeout, which is shorter
+// here (#2469): the refusal comes no sooner and names the bound and its d. An
+// hls-pull-fed track is judged as well, though forwarded nothing (#2402, the
+// user 2026-11-27): a taker that cuts none of what the node pulls is refused,
+// where sealing would leave the positions between the two pulls a hole.
 func TestARunningNodeRefusesATakeoverItsGateNeverAgreesOn(t *testing.T) {
+	for _, transport := range []string{ingest.TransportUDP, ingest.TransportHLSPull} {
+		t.Run(transport, func(t *testing.T) { refusedNeverAgreeing(t, transport) })
+	}
+}
+
+func refusedNeverAgreeing(t *testing.T, transport string) {
 	cfg := handoffConfig(t, "news")
-	cfg.Listeners.DrainTimeout = config.Duration(100 * time.Millisecond)
+	pulled(cfg, transport)
+	cfg.Listeners.DrainTimeout = config.Duration(10 * time.Millisecond)
+	const bound = 500 * time.Millisecond
+	sameCutIn(cfg, bound)
 	tier := newHeldTier()
-	logger, logged := captureLog(t)
-	running, done := runningNodeWith(t, cfg, tier, nil, nil, logger)
+	logged := &lockedLog{} // the node writes while the test reads
+	running, done := runningNodeWith(t, cfg, tier, nil, nil, slog.New(slog.NewTextHandler(logged, nil)))
 	addr := running.PublicAddr()
 
+	began := time.Now()
 	taking, err := takeOver(t.Context(), cfg, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("takeOver: %v", err)
@@ -795,13 +1026,20 @@ func TestARunningNodeRefusesATakeoverItsGateNeverAgreesOn(t *testing.T) {
 	defer start.end()
 	wrote := make(chan error, 1)
 	go func() {
-		wrote <- takeOverWrites(start, taking, cfg, slog.New(slog.DiscardHandler), newHeldTier(), timeline.New(),
+		wrote <- takeOverWrites(start, taking, cfg, slog.New(slog.DiscardHandler), newHeldTier(), ringless(), timeline.New(),
 			&atomic.Bool{}, nil)
 	}()
 	<-tier.observed
 	tier.packaged(newsTrack, 1, []byte("pack")) // the taker cuts nothing
-	if err := sealOutcome(t, taking); err == nil || !strings.Contains(err.Error(), "drain timeout") {
-		t.Fatalf("the taker's outcome is %v, want a refusal at the drain timeout", err)
+	err = sealOutcome(t, taking)
+	if waited := time.Since(began); waited < bound {
+		t.Errorf("the running node refused after %v, before the same-cut bound of %v: it waited the drain "+
+			"timeout of %v instead", waited, bound, cfg.Listeners.DrainTimeout.Duration())
+	}
+	const names = "within the same-cut bound of 500ms (5 positions of d 100ms, the largest segment duration " +
+		"among the channels it forwards)"
+	if err == nil || !strings.Contains(err.Error(), names) {
+		t.Fatalf("the taker's outcome is %v, want a refusal naming %q", err, names)
 	}
 	select {
 	case err := <-wrote:
@@ -812,8 +1050,10 @@ func TestARunningNodeRefusesATakeoverItsGateNeverAgreesOn(t *testing.T) {
 		t.Fatal("the refused taker still waits")
 	}
 	if got := strings.Count(logged.String(), "level=ERROR"); got != 1 ||
-		!strings.Contains(logged.String(), "the takeover is refused before the seal") {
-		t.Errorf("want the running node's one ERROR refusing the takeover, got %d:\n%s", got, logged)
+		!strings.Contains(logged.String(), "the takeover is refused before the seal") ||
+		!strings.Contains(logged.String(), names) {
+		t.Errorf("want the running node's one ERROR refusing the takeover, naming %q, got %d:\n%s", names, got,
+			logged)
 	}
 	if got := tier.askedFor(); len(got) != 0 {
 		t.Errorf("the running node asked its tier %v, want nothing: it never sealed", got)
@@ -821,6 +1061,184 @@ func TestARunningNodeRefusesATakeoverItsGateNeverAgreesOn(t *testing.T) {
 	stillRuns(t, done)
 	if got := whoAnswers(t, addr); got != "running" {
 		t.Errorf("after the refusal %q answered, want the running node", got)
+	}
+}
+
+// TestASameCutBoundIsFivePositionsOfTheLargestForwardedD is #2469's
+// derivation: five positions of the largest d among the channels whose tracks
+// the node forwards, or among all its channels when it forwards none; the
+// drain timeout is not read. With no d, no channel or none whose d is read yet
+// (an hls-pull channel before its first read), the drain timeout bounds the
+// wait for the taker's version alone (the user on PR #2472). The refusal names
+// where its bound came from (review r1 of PR #2472).
+func TestASameCutBoundIsFivePositionsOfTheLargestForwardedD(t *testing.T) {
+	withD := func(ds map[api.ChannelID]time.Duration) *config.Config {
+		var ids []api.ChannelID
+		for id := range ds {
+			ids = append(ids, id)
+		}
+		cfg := handoffConfig(t, ids...)
+		for id, d := range ds {
+			channel := cfg.Channels[id]
+			channel.SegmentDuration = config.Duration(d)
+			cfg.Channels[id] = channel
+		}
+		cfg.Listeners.DrainTimeout = config.Duration(time.Second)
+		return cfg
+	}
+	three := withD(map[api.ChannelID]time.Duration{"news": 2 * time.Second, "trial": 3200 * time.Millisecond,
+		"film": 6 * time.Second})
+	for _, c := range []struct {
+		cfg       *config.Config
+		forwarded map[api.ChannelID][]api.TrackID
+		bound     time.Duration
+		within    string
+	}{
+		{three, map[api.ChannelID][]api.TrackID{"news": {newsTrack.Track}}, 10 * time.Second,
+			"the same-cut bound of 10s (5 positions of d 2s, the largest segment duration among the channels it forwards)"},
+		{three, map[api.ChannelID][]api.TrackID{"news": {newsTrack.Track}, "trial": {newsTrack.Track}}, 16 * time.Second,
+			"the same-cut bound of 16s (5 positions of d 3.2s, the largest segment duration among the channels it forwards)"},
+		{three, map[api.ChannelID][]api.TrackID{}, 30 * time.Second,
+			"the same-cut bound of 30s (5 positions of d 6s, the largest segment duration among all its channels, " +
+				"as it forwards none: only the taker's version is waited for)"},
+		{withD(map[api.ChannelID]time.Duration{"pull": 0}), map[api.ChannelID][]api.TrackID{}, time.Second,
+			"the drain timeout of 1s (no channel has a segment duration yet, as an hls-pull channel has none " +
+				"before its first read: only the taker's version is waited for)"},
+		// #2475: a forwarded channel with no d yet (hls-pull and udp, before
+		// the first read) beside a relay with one.
+		{withD(map[api.ChannelID]time.Duration{"news": 0, "trial": 3200 * time.Millisecond}),
+			map[api.ChannelID][]api.TrackID{"news": {newsTrack.Track}}, time.Second,
+			"the drain timeout of 1s (no channel it forwards has a segment duration yet, as an hls-pull channel " +
+				"has none before its first read: the taker's cuts on them and its version are waited for)"},
+		{withD(nil), map[api.ChannelID][]api.TrackID{}, time.Second,
+			"the drain timeout of 1s (this node has no channel, so no cut to share: only the taker's version is waited for)"},
+	} {
+		if bound, within := sameCutBound(c.cfg, c.forwarded); bound != c.bound || within != c.within {
+			t.Errorf("sameCutBound forwarding %v = %v, %q, want %v, %q", c.forwarded, bound, within, c.bound, c.within)
+		}
+	}
+}
+
+// TestAnEmptyNodeIsTakenOverWithNoCutButNotByAnotherVersion is the user's
+// answer on PR #2472 (#2469): a node with no channel has no cut to share, so
+// a taker of its version whose frame comes a few milliseconds after the
+// hand-off is not refused: the node seals. The version is still checked: a
+// silent taker, version 0, is refused at the drain timeout, as before #2469.
+func TestAnEmptyNodeIsTakenOverWithNoCutButNotByAnotherVersion(t *testing.T) {
+	takeOverEmpty := func(t *testing.T, cfg *config.Config, send []byte) (*heldTier, *lockedLog) {
+		t.Helper()
+		tier := newHeldTier()
+		logged := &lockedLog{} // the node writes while the test reads
+		runningNodeWith(t, cfg, tier, nil, nil, slog.New(slog.NewTextHandler(logged, nil)))
+		conn, err := net.Dial("unix", store.HandoffSocket(cfg.Node.SegDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		time.Sleep(20 * time.Millisecond) // the taker's version comes a little after the hand-off
+		if _, err := conn.Write(send); err != nil {
+			t.Fatalf("the running node ended the hand-off before its taker's version came (%v):\n%s", err, logged)
+		}
+		return tier, logged
+	}
+	t.Run("this version", func(t *testing.T) {
+		tier, logged := takeOverEmpty(t, handoffConfig(t), versionFrame(ingest.HandoffVersion))
+		for deadline := time.Now().Add(testsupport.WaitCap(t)); !slices.Contains(tier.askedFor(), "seal"); time.Sleep(time.Millisecond) {
+			if strings.Contains(logged.String(), "refused") || time.Now().After(deadline) {
+				t.Fatalf("an empty node did not seal for a taker of its version; its tier was asked %v:\n%s",
+					tier.askedFor(), logged)
+			}
+		}
+	})
+	t.Run("no version", func(t *testing.T) {
+		cfg := handoffConfig(t)
+		cfg.Listeners.DrainTimeout = config.Duration(100 * time.Millisecond)
+		tier, logged := takeOverEmpty(t, cfg, nil)
+		const names = "the taker version 0 (none sent: a build from before versions), within the drain timeout " +
+			"of 100ms (this node has no channel, so no cut to share: only the taker's version is waited for)"
+		for deadline := time.Now().Add(testsupport.WaitCap(t)); !strings.Contains(logged.String(), names); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("an empty node did not refuse a taker that sent no version with %q:\n%s", names, logged)
+			}
+		}
+		if got := tier.askedFor(); slices.Contains(got, "seal") {
+			t.Errorf("an empty node sealed for a taker that sent no version: its tier was asked %v", got)
+		}
+	})
+}
+
+// TestTheGateJudgesOnlyTheChannelsTheNodeRuns is review r4's B5 on PR #2482:
+// the gate is built from the configuration, and must every track it names be
+// cut alike (#2402), a configured channel the hub refused admission packages
+// nothing on either process and would hold every press until the same-cut
+// bound refused it, where base sealed. The node here really refuses one: its
+// maxChannels is 1, so of news and other, other is refused at_capacity. Its
+// tracks are not gated, and the press seals once news is cut alike. The other
+// way round still refuses the press at the bound (#2402's B4): a declared track
+// of a channel it runs that the taker never cuts, and a whole channel it runs
+// (maxChannels 2 here) that a taker refusing it at its own capacity never cuts
+// a position of, this node having packaged none of it yet either.
+func TestTheGateJudgesOnlyTheChannelsTheNodeRuns(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		maxChannels int
+		uncut       bool // news declares a second track the taker never cuts
+		refused     bool // the press is refused at the bound
+	}{
+		{name: "a refused channel is not gated", maxChannels: 1},
+		{name: "a running channel's uncut track still is", maxChannels: 1, uncut: true, refused: true},
+		{name: "a running channel the taker does not run still is", maxChannels: 2, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := handoffConfig(t, "news", "other")
+			cfg.Node.Role, cfg.Node.MaxChannels, cfg.Node.MaxUnits = "all-in-one", tc.maxChannels, 1000
+			const bound = 2 * time.Second // what the red run waits out
+			sameCutIn(cfg, bound)
+			if tc.uncut {
+				in := cfg.Channels["news"].Inputs["in"]
+				in.Tracks = append(slices.Clone(in.Tracks), config.Track{Name: "audio"})
+				cfg.Channels["news"].Inputs["in"] = in
+			}
+			idle := func(hub.StageOptions) (hub.Source, hub.Sink) {
+				source := func(ctx context.Context) (<-chan api.MediaUnit, <-chan api.SourceEvent, error) {
+					media, events := make(chan api.MediaUnit), make(chan api.SourceEvent)
+					go func() { <-ctx.Done(); close(media); close(events) }()
+					return media, events, nil
+				}
+				sink := func(ctx context.Context, _ <-chan api.MediaUnit, _ <-chan api.SourceEvent) error {
+					<-ctx.Done()
+					return nil
+				}
+				return source, sink
+			}
+			tier := newHeldTier()
+			logs := &lockedLog{}
+			runningNodeWith(t, cfg, tier, idle, nil, slog.New(slog.NewTextHandler(logs, nil)))
+			const notAdmitted = `msg="channel not admitted" channel=other reason=at_capacity`
+			if runsOther := !strings.Contains(logs.String(), notAdmitted); runsOther != (tc.maxChannels > 1) {
+				t.Fatalf("the running node runs other: %v, want %v, so the test judges nothing:\n%s", runsOther,
+					tc.maxChannels > 1, logs)
+			}
+			taking, err := takeOver(t.Context(), cfg, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatalf("takeOver: %v", err)
+			}
+			defer taking.Close()
+			takerSockets()
+			cutAlike(t, tier, taking, "pack", "pack")
+			err = sealOutcome(t, taking)
+			if tc.refused {
+				if err == nil || !strings.Contains(err.Error(), "within the same-cut bound of 2s") {
+					t.Errorf("the taker's outcome is %v, want a refusal at the same-cut bound: a track this node "+
+						"runs was never cut", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Errorf("the running node refused (%v) although every channel it runs was cut alike: it "+
+					"gated other, which it refused at capacity", err)
+			}
+		})
 	}
 }
 
@@ -877,7 +1295,9 @@ func TestARunningNodeHandsOverWithoutFinishingAPositionItsClosedInputCannotEnd(t
 	defer start.end()
 	events := timeline.New()
 	events.Hold()
-	go func() { _ = takeOverWrites(start, taking, cfg, logger, newHeldTier(), events, &atomic.Bool{}, nil) }()
+	go func() {
+		_ = takeOverWrites(start, taking, cfg, logger, newHeldTier(), ringless(), events, &atomic.Bool{}, nil)
+	}()
 	if err := sealOutcome(t, taking); err != nil {
 		t.Fatalf("the running node ended the takeover rather than sealing: %v", err)
 	}
@@ -908,9 +1328,9 @@ func (s slowTerm) TakeTermFrom(id api.ChannelID, from api.Term) error {
 // TestASignalToTheTakerAfterTheSealLeavesTheRunningNodeWriting is R2-B1 of
 // PR #2311's review: a SIGTERM to the taker after the running node sealed and
 // before the taker answered ends the takeover (#2277), so the taker never
-// answers, commits what it wrote and exits, and the running node takes its
-// writer terms back and serves on. Answering would have taken both down: the
-// running node hands over on the answer and the taker drains on the signal.
+// answers and exits having written nothing (#2516), and the running node takes
+// its writer terms back and serves on. Answering would have taken both down:
+// the running node hands over on the answer and the taker drains on the signal.
 func TestASignalToTheTakerAfterTheSealLeavesTheRunningNodeWriting(t *testing.T) {
 	cfg := handoffConfig(t, "news")
 	tier := newHeldTier()
@@ -930,7 +1350,9 @@ func TestASignalToTheTakerAfterTheSealLeavesTheRunningNodeWriting(t *testing.T) 
 	start := watchStart(signals, &monitor.Readiness{})
 	defer start.end()
 	wrote := make(chan error, 1)
-	go func() { wrote <- takeOverWrites(start, taking, cfg, logger, taker, events, &atomic.Bool{}, nil) }()
+	go func() {
+		wrote <- takeOverWrites(start, taking, cfg, logger, taker, ringless(), events, &atomic.Bool{}, nil)
+	}()
 	cutAlike(t, tier, taking, "pack", "pack")
 	if err := sealOutcome(t, taking); err != nil {
 		t.Fatalf("the running node ended the takeover rather than sealing: %v", err)
@@ -946,8 +1368,9 @@ func TestASignalToTheTakerAfterTheSealLeavesTheRunningNodeWriting(t *testing.T) 
 	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the signalled taker still waits")
 	}
-	if got, want := taker.askedFor(), []string{"term", "release", "seal"}; !slices.Equal(got, want) {
-		t.Errorf("the signalled taker asked its tier %v, want %v: what it wrote committed", got, want)
+	if got, want := taker.askedFor(), []string{"term"}; !slices.Equal(got, want) {
+		t.Errorf("the signalled taker asked its tier %v, want %v: it writes nothing before the running node "+
+			"acknowledged its answer", got, want)
 	}
 	taking.Close() // the taker exits
 	want := []string{"seal", "term", "release"}
@@ -1004,7 +1427,7 @@ func TestARunningNodeRefusesATakeoverItCannotSealAlike(t *testing.T) {
 			defer start.end()
 			wrote := make(chan error, 1)
 			go func() {
-				wrote <- takeOverWrites(start, taking, cfg, logger, taker, timeline.New(), &atomic.Bool{}, nil)
+				wrote <- takeOverWrites(start, taking, cfg, logger, taker, ringless(), timeline.New(), &atomic.Bool{}, nil)
 			}()
 			cutAlike(t, tier, taking, "pack", c.theirs)
 			if err := sealOutcome(t, taking); err == nil || !strings.Contains(err.Error(), "refused") {
@@ -1205,6 +1628,30 @@ func queuedOn(t *testing.T, conn *net.UnixConn, buffer []byte) int {
 	return max(queued, 0)
 }
 
+// sendUntilStalled sends a datagram on sender, one at a time, until the
+// running node's hand-off connection to taker stalls. Each wait is on the
+// datagram queued on taker or on the stall (ingest.Stalls), never on a timed
+// silence, and gives up at WaitCap (#2386).
+func sendUntilStalled(t *testing.T, sender *net.UDPConn, taker *net.UnixConn, buffer []byte) error {
+	t.Helper()
+	payload, before, last := nullPackets(), ingest.Stalls(), queuedOn(t, taker, buffer)
+	for sent := 0; sent < 1<<16; sent++ {
+		_, _ = sender.Write(payload)
+		deadline := time.Now().Add(testsupport.WaitCap(t))
+		for ingest.Stalls() == before && queuedOn(t, taker, buffer) == last {
+			if time.Now().After(deadline) {
+				return fmt.Errorf("the running node neither forwarded datagram %d nor stalled", sent)
+			}
+			time.Sleep(50 * time.Microsecond)
+		}
+		if ingest.Stalls() != before {
+			return nil
+		}
+		last = queuedOn(t, taker, buffer)
+	}
+	return fmt.Errorf("the hand-off connection took %d datagrams and never stalled", 1<<16)
+}
+
 // TestATakerThatStopsReadingWhileTheNodeSealsIsTakenBackFrom is #2314's
 // other take-back at the node (N3 of PR #2335's review): the gate agreed, the
 // taker stops reading while the running node seals, so the hand-off connection
@@ -1223,7 +1670,6 @@ func TestATakerThatStopsReadingWhileTheNodeSealsIsTakenBackFrom(t *testing.T) {
 	// Sealing, the node's udp reader forwards each datagram sent, one at a
 	// time, until the connection takes none: it stalled.
 	tier, connected := newHeldTier(), make(chan *net.UnixConn, 1)
-	payload := nullPackets()
 	tier.sealing = func() {
 		taker, buffer := <-connected, make([]byte, 64<<20)
 		// The hand-off's header carries the sockets, which a peek stops at:
@@ -1243,18 +1689,8 @@ func TestATakerThatStopsReadingWhileTheNodeSealsIsTakenBackFrom(t *testing.T) {
 				}
 			}
 		}
-		last := 0
-		for sent := 0; sent < 1<<16; sent++ {
-			_, _ = senders[0].Write(payload)
-			deadline := time.Now().Add(time.Second)
-			for queuedOn(t, taker, buffer) == last && time.Now().Before(deadline) {
-				time.Sleep(50 * time.Microsecond)
-			}
-			now := queuedOn(t, taker, buffer)
-			if now == last {
-				return
-			}
-			last = now
+		if err := sendUntilStalled(t, senders[0], taker, buffer); err != nil {
+			t.Error(err) // on the node's goroutine: Fatal would not stop the test
 		}
 	}
 	logs := &lockedLog{}
@@ -1333,24 +1769,9 @@ func TestATakerThatStopsReadingAfterItAnswersIsSaidOnceAndTheNodeExits(t *testin
 			t.Fatalf("the running node never told the seal:\n%s", logs)
 		}
 	}
-	// The node forwards each datagram sent, one at a time, until the
-	// connection takes none: it stalled after the seal, and the node's reads
-	// paused.
-	payload, last := nullPackets(), queuedOn(t, taker, buffer)
-	for sent := 0; ; sent++ {
-		if sent == 1<<16 {
-			t.Fatalf("the hand-off connection took %d datagrams and never stalled", sent)
-		}
-		_, _ = senders[0].Write(payload)
-		deadline := time.Now().Add(time.Second)
-		for queuedOn(t, taker, buffer) == last && time.Now().Before(deadline) {
-			time.Sleep(50 * time.Microsecond)
-		}
-		now := queuedOn(t, taker, buffer)
-		if now == last {
-			break
-		}
-		last = now
+	// The connection stalls after the seal, and the node's reads pause.
+	if err := sendUntilStalled(t, senders[0], taker, buffer); err != nil {
+		t.Fatalf("%v:\n%s", err, logs)
 	}
 	if _, err := taker.Write([]byte{'A'}); err != nil { // the answer, as Taking.Answer writes it
 		t.Fatal(err)
@@ -1403,29 +1824,40 @@ func TestAShortHandoffSendBufferIsSaidOnce(t *testing.T) {
 	stillRuns(t, done)
 }
 
-// releasing is a taker's tier that wedges once it has released what it held,
-// until gate closes: a taker frozen between its Release and its answer.
-type releasing struct {
+// wedgedAfterTerm is a taker's tier that wedges once it has taken its term,
+// until the running node has taken the takeover back.
+type wedgedAfterTerm struct {
 	*heldTier
-	released, gate chan struct{}
+	took  chan struct{}
+	until <-chan struct{}
 }
 
-func (r releasing) Release() error {
-	err := r.heldTier.Release()
-	close(r.released)
-	<-r.gate
+func (w wedgedAfterTerm) TakeTermFrom(channel api.ChannelID, from api.Term) error {
+	err := w.heldTier.TakeTermFrom(channel, from)
+	close(w.took)
+	<-w.until
 	return err
 }
 
-// TestATakerFencedAfterItsReleaseExits is #2347 (R2-2 of the #2343 review): a
-// taker that took its term and released, then wedged past the drain timeout
-// before its answer, resumes after the running node took its term back. It
-// answered into the closed connection and served on, accepting on the shared
-// listeners. Whether the running node's refusal reached it or was kept behind a
-// full connection, it exits with one ERROR.
-func TestATakerFencedAfterItsReleaseExits(t *testing.T) {
-	for _, arrived := range []bool{false, true} {
-		t.Run(fmt.Sprintf("refusal arrived %v", arrived), func(t *testing.T) {
+// TestATakerWhoseAnswerCameLateWritesNothingAndExits is #2347 (R2-2 of the
+// #2343 review) under D-2516-1 (the user, 2026-12-03): a taker whose answer
+// reaches the running node after its drain timeout finds the takeover taken
+// back. Whether the running node's refusal reached it or was kept behind a full
+// connection, or the taker wedged after taking its term so that the take-back
+// came before its answer was sent, it exits with one ERROR, and it wrote
+// nothing: it writes only once the running node has acknowledged its answer
+// (#2516).
+func TestATakerWhoseAnswerCameLateWritesNothingAndExits(t *testing.T) {
+	for _, row := range []struct {
+		name            string
+		arrived, wedged bool
+	}{
+		{"refusal arrived false", false, false},
+		{"refusal arrived true", true, false},
+		{"taken back before the answer was sent", true, true},
+	} {
+		arrived := row.arrived
+		t.Run(row.name, func(t *testing.T) {
 			cfg := handoffConfig(t, "news")
 			cfg.Listeners.DrainTimeout = config.Duration(time.Second) // what a red run waits out
 			path := filepath.Join(cfg.Node.SegDir, "timeline.db")
@@ -1444,9 +1876,9 @@ func TestATakerFencedAfterItsReleaseExits(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// The running node's half as serveHandoff's runs once the answer did
-			// not come: it refuses, or its refusal is kept behind a full
-			// connection, then takes its term back, and only then closes.
+			// The running node's half as serveHandoff's runs once the answer
+			// came after its timer: it refuses, or its refusal is kept behind a
+			// full connection, then takes its term back, and only then closes.
 			socket := store.HandoffSocket(cfg.Node.SegDir)
 			if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
 				t.Fatal(err)
@@ -1455,29 +1887,29 @@ func TestATakerFencedAfterItsReleaseExits(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			released, gate, exited := make(chan struct{}), make(chan struct{}), make(chan struct{})
-			tookBack := make(chan struct{})
+			exited, tookBack, took := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			served := make(chan error, 1)
 			go func() {
 				served <- ingest.ServeHandoff(listener, func() ingest.Offer { return ingest.Offer{} },
-					func(h *ingest.Handover) {
+					func(h *ingest.Handoff) {
+						defer close(tookBack)
 						if err := h.Seal(map[api.ChannelID]api.Term{"news": held}); err != nil {
 							t.Error(err)
-							close(gate)
 							return
 						}
-						<-released
+						if row.wedged { // the taker took its term and wedged: the timer falls first
+							<-took
+						} else {
+							<-h.Answered() // late: the drain timeout fell first
+						}
 						if arrived { // the taker reads the refusal before the take-back
 							h.Refuse(errors.New("the taker did not answer"))
-							close(gate)
-							<-exited
+							if !row.wedged {
+								<-exited
+							}
 						}
 						if _, err := running.TakeTerm("news"); err != nil {
 							t.Error(err)
-						}
-						close(tookBack)
-						if !arrived {
-							close(gate)
 						}
 					})
 			}()
@@ -1489,23 +1921,30 @@ func TestATakerFencedAfterItsReleaseExits(t *testing.T) {
 			}
 			defer taking.Close()
 			mine.Hold()
-			tier := releasing{heldTier: newHeldTier(), released: released, gate: gate}
+			tier := newHeldTier()
 			tier.terms = mine
+			var asTier takeoverTier = tier
+			if row.wedged {
+				asTier = wedgedAfterTerm{heldTier: tier, took: took, until: tookBack}
+			}
 			logs := &lockedLog{}
 			start := watchStart(make(chan os.Signal), &monitor.Readiness{})
 			defer start.end()
-			wrote := takeOverWrites(start, taking, cfg, slog.New(slog.NewTextHandler(logs, nil)), tier, mine,
-				&atomic.Bool{}, nil)
+			wrote := takeOverWrites(start, taking, cfg, slog.New(slog.NewTextHandler(logs, nil)), asTier, ringless(),
+				mine, &atomic.Bool{}, nil)
 			close(exited)
 			if !errors.Is(wrote, errTakeoverEnded) {
-				t.Errorf("the fenced taker's takeOverWrites returned %v, want errTakeoverEnded", wrote)
+				t.Errorf("the late taker's takeOverWrites returned %v, want errTakeoverEnded", wrote)
+			}
+			if got := tier.askedFor(); !slices.Equal(got, []string{"term"}) {
+				t.Errorf("the late taker asked its tier %v, want its term alone: it wrote what it held", got)
 			}
 			if got := strings.Count(logs.String(), "level=ERROR"); got != 1 ||
 				!strings.Contains(logs.String(), "took the takeover back before this node's answer reached it") {
-				t.Errorf("want the fenced taker's one ERROR saying it exits, got %d:\n%s", got, logs)
+				t.Errorf("want the late taker's one ERROR saying it exits, got %d:\n%s", got, logs)
 			}
 			if strings.Contains(logs.String(), "it writes from here on") {
-				t.Errorf("the fenced taker said it writes from here on, want its ERROR alone:\n%s", logs)
+				t.Errorf("the late taker said it writes from here on, want its ERROR alone:\n%s", logs)
 			}
 			<-tookBack
 			if got, _ := running.WriterTerm("news"); got != held+2 {
@@ -1556,7 +1995,7 @@ func TestATakerWhoseRunningNodeEndsWithoutAnEndReadsItsSockets(t *testing.T) {
 		Timescale: ingest.SourceTimescale(ingest.TransportUDP),
 	}
 
-	// The running node's half as handOver's runs when its End finds the
+	// The running node's half as takenOver's runs when its End finds the
 	// connection full: sealed, answered, then closed with no 'E' and its
 	// terms left to the taker.
 	socket := store.HandoffSocket(cfg.Node.SegDir)
@@ -1571,7 +2010,7 @@ func TestATakerWhoseRunningNodeEndsWithoutAnEndReadsItsSockets(t *testing.T) {
 	go func() {
 		served <- ingest.ServeHandoff(listener,
 			func() ingest.Offer { return ingest.Offer{Sockets: map[string]*os.File{input.Address.String(): file}} },
-			func(h *ingest.Handover) {
+			func(h *ingest.Handoff) {
 				if err := h.Seal(map[api.ChannelID]api.Term{"news": 0}); err != nil {
 					t.Error(err)
 					return
@@ -1591,7 +2030,7 @@ func TestATakerWhoseRunningNodeEndsWithoutAnEndReadsItsSockets(t *testing.T) {
 	logs := &lockedLog{}
 	start := watchStart(make(chan os.Signal), &monitor.Readiness{})
 	defer start.end()
-	if err := takeOverWrites(start, taking, cfg, slog.New(slog.NewTextHandler(logs, nil)), newHeldTier(), events,
+	if err := takeOverWrites(start, taking, cfg, slog.New(slog.NewTextHandler(logs, nil)), newHeldTier(), ringless(), events,
 		&atomic.Bool{}, nil); err != nil {
 		t.Fatalf("takeOverWrites returned %v after the running node handed over, want nil:\n%s", err, logs)
 	}
@@ -1599,6 +2038,10 @@ func TestATakerWhoseRunningNodeEndsWithoutAnEndReadsItsSockets(t *testing.T) {
 		!strings.Contains(logs.String(), "this node answered: it writes from here on") {
 		t.Errorf("want a taker the running node handed over to to say it writes from here on, and no ERROR:\n%s",
 			logs)
+	}
+	// A press that withdrew no concealment row has nothing to explain (#2491).
+	if strings.Contains(logs.String(), "withdrew the segment.concealed and segments.missing events") {
+		t.Errorf("a taker that withdrew no row logged that it did:\n%s", logs)
 	}
 
 	report := &rateSeen{
@@ -1634,3 +2077,104 @@ func TestATakerWhoseRunningNodeEndsWithoutAnEndReadsItsSockets(t *testing.T) {
 		_, _ = sender.Write(payload)
 	}
 }
+
+// TestATakerResolvesItsPulledChannelBeforeTheSeal is #2402's ordering (the user,
+// 2026-11-27, T=1): the same-cut gate judges a pulled channel's tracks once the
+// running node's first read is applied, and seals only once the taker has cut
+// them too, so a taker must make its own first read, and the re-apply that
+// starts the channel, while it waits for the seal. Begun after the seal, as
+// serve did when the gate judged no pulled track, the read waited on a seal
+// that waited on it, and every press on an hls-pull channel was refused. This
+// serve --takeover is the real one, and its channel is resolved by its own read
+// of the origin, never set by hand; the running node's gate waits for a cut it
+// never gets here, so it has not sealed while the taker reads. Its d is the
+// one a first read of this origin resolves, its target duration, so it gives
+// up on the taker within the same-cut bound a node pulling this origin has
+// (sameCutBound): a taker that waits for the seal before it reads is refused
+// within it, having read nothing, which is the red this test shows.
+func TestATakerResolvesItsPulledChannelBeforeTheSeal(t *testing.T) {
+	const target = 2 // the origin's EXT-X-TARGETDURATION, in seconds
+	origin, masters := firstReadOrigin(t, target, "2.000")
+	cfg := handoffConfig(t, "news")
+	pulled(cfg, ingest.TransportHLSPull) // the running node's read is applied
+	sameCutIn(cfg, sameCutPositions*target*time.Second)
+	tier := newHeldTier()
+	_, done := runningNode(t, cfg, tier)
+	t.Cleanup(takerSockets)
+
+	log := &lockedLog{}
+	flags := &serveFlags{
+		configPath: writeConfig(t, fmt.Sprintf(`
+channels: news: {
+	anchorSource: "arrival-time"
+	frameRate:    "25"
+	inputs: origin: {
+		address: {transport: "hls-pull", url: "%s/master.m3u8"}
+		tracks: [{name: "v1000", kind: "video", bandwidth: 1_000_000, resolution: "640x360", rendition: "v1000"}]
+	}
+}
+node: {segdir: %q, segdirQuota: "1GiB"}
+`, origin.URL, cfg.Node.SegDir)),
+		controlAddr: fmt.Sprintf("127.0.0.1:%d", freePort(t)),
+		publicAddr:  fmt.Sprintf("127.0.0.1:%d", freePort(t)),
+		takeover:    true,
+	}
+	served := make(chan error, 1)
+	go func() { served <- serve(io.Discard, log, flags) }()
+	returned := false
+	t.Cleanup(func() {
+		// A serve that returned has no signal loop left to take the SIGTERM,
+		// which would then end the test binary.
+		select {
+		case <-served:
+			returned = true
+		default:
+		}
+		if returned {
+			return
+		}
+		// The taker's own signal ends its wait for a seal this test never gives.
+		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+			t.Error(err)
+			return
+		}
+		select {
+		case err := <-served:
+			if !errors.Is(err, errTakeoverEnded) {
+				t.Errorf("serve --takeover = %v, want errTakeoverEnded", err)
+			}
+		case <-time.After(testsupport.WaitCap(t)):
+			t.Error("serve --takeover still waits for the seal after a SIGTERM")
+		}
+	})
+
+	const resolved, applied = "the first read of an hls-pull channel resolved it", "configuration applied"
+	deadline := time.After(testsupport.WaitCap(t))
+	for !strings.Contains(log.String(), applied) {
+		select {
+		case err := <-served:
+			returned = true
+			t.Fatalf("serve --takeover returned %v before re-applying its pulled channel's first read "+
+				"(%d reads of the origin's master)\n%s", err, masters.Load(), log)
+		case <-deadline:
+			t.Fatalf("serve --takeover made no first read and re-apply while the running node waited for its "+
+				"cut (%d reads of the origin's master; the running node asked its tier %v)\n%s",
+				masters.Load(), tier.askedFor(), log)
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	if asked := tier.askedFor(); slices.Contains(asked, "seal") {
+		t.Fatalf("the running node asked its tier %v: it sealed before the taker's first read, so the "+
+			"test judges nothing", asked)
+	}
+	stillRuns(t, done)
+	text := log.String()
+	if read, reapplied := strings.Index(text, resolved), strings.Index(text, applied); read < 0 || read > reapplied {
+		t.Errorf("want the taker's first read logged before its re-apply, both before the seal:\n%s", text)
+	}
+}
+
+// ringless is a hot tier with no spill under it: one whose ring gives up nothing
+// at a takeover's release.
+func ringless() *store.Memory { return store.NewMemory(store.Options{}) }

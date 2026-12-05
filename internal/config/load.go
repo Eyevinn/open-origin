@@ -3099,7 +3099,9 @@ func checkPull(channel ChannelConfig, prefix string) []FieldError {
 		case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "":
 			shown := ""
 			if err == nil && u.Opaque == "" {
-				u.User = nil
+				// No user part, query or fragment, where a credential or an
+				// origin's token would ride (#2538).
+				u.User, u.RawQuery, u.Fragment = nil, "", ""
 				shown = fmt.Sprintf(", got %q", u.String())
 			}
 			out = append(out, FieldError{
@@ -3107,7 +3109,7 @@ func checkPull(channel ChannelConfig, prefix string) []FieldError {
 				Msg:  "must be an absolute http or https URL naming the master playlist" + shown,
 			})
 		case u.User != nil:
-			u.User = nil
+			u.User, u.RawQuery, u.Fragment = nil, "", ""
 			out = append(out, FieldError{
 				Path: at + "url",
 				Msg: fmt.Sprintf("must not carry credentials, got %q with a user part: the URL is part of the "+

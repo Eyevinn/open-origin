@@ -392,10 +392,16 @@ type Reporter interface {
 // that stopped never rolled that pack and it has no footer to read back through;
 // and once the window has passed the last segment, released reports that
 // nothing of the namespace is left, so the caller can forget it.
+//
+// keepFrom is the disk's edge on a roll, the first partition the window still
+// holds, and zero otherwise: a previous run's kept packs below it are past the
+// window, and they leave by it on every roll rather than at this run's first
+// eviction, which a run replaced more often than once per window never reaches
+// (#2500). The caller hands it to the durable tier with no lock held.
 func (m *Memory) sweepLocked(ref api.TrackRef, state *trackState, ret Retention, opened int64,
-	stale bool) (evicted []*segment, unlink []int64, released bool) {
+	stale bool) (evicted []*segment, unlink []int64, keepFrom int64, released bool) {
 	if !ret.evictable() {
-		return nil, nil, false
+		return nil, nil, 0, false
 	}
 
 	k := partitionSize(ret.SegmentDuration)
@@ -412,7 +418,7 @@ func (m *Memory) sweepLocked(ref api.TrackRef, state *trackState, ret Retention,
 		// still within the partition the last check saw. Recomputing K and
 		// resident here would cost nothing wrong, but there is nothing for
 		// them to say that the last sweep did not already say.
-		return nil, nil, false
+		return nil, nil, 0, false
 	}
 	state.observedPartition = current
 
@@ -457,6 +463,7 @@ func (m *Memory) sweepLocked(ref api.TrackRef, state *trackState, ret Retention,
 		if diskKeepFrom > state.unlinkedTo {
 			state.unlinkedTo = diskKeepFrom
 		}
+		keepFrom = diskKeepFrom
 	}
 
 	released = stale && state.sweptTo > last && (m.durable == nil || state.unlinkedTo > last)
@@ -472,7 +479,7 @@ func (m *Memory) sweepLocked(ref api.TrackRef, state *trackState, ret Retention,
 			m.reporter.TimeShiftDepth(ref.Channel, time.Duration(resident)*effectivePartition)
 		}
 	}
-	return evicted, unlink, released
+	return evicted, unlink, keepFrom, released
 }
 
 // sweepStaleLocked sweeps every namespace of a channel that a newer
@@ -513,7 +520,7 @@ func (m *Memory) sweepStaleLocked(live api.TrackRef, opened int64) []sweepResult
 		}
 		ref := api.TrackRef{Channel: key.channel, ConfigID: key.configID, Track: key.track}
 		ret := m.grids.resolve(m.retention, key.channel, key.configID)
-		evicted, unlink, released := m.sweepLocked(ref, state, ret, position, true)
+		evicted, unlink, _, released := m.sweepLocked(ref, state, ret, position, true)
 		if released {
 			delete(m.tracks, key)
 		}
@@ -600,7 +607,7 @@ func (m *Memory) SweepRemoved(now time.Time) {
 			continue
 		}
 		ref := api.TrackRef{Channel: key.channel, ConfigID: key.configID, Track: key.track}
-		evicted, unlink, released := m.sweepLocked(ref, state, state.retention, position, true)
+		evicted, unlink, _, released := m.sweepLocked(ref, state, state.retention, position, true)
 		if released {
 			delete(m.tracks, key)
 			for init := range m.inits {

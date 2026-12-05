@@ -49,6 +49,16 @@ import {
   evaluateThumbnailPoints,
   thumbnailFraction,
   PROGRAMME_SCENARIOS,
+  evaluateNodeRestart,
+  playbackFaultAcrossPress,
+  parseGoDuration,
+  segmentSecondsOf,
+  firstVariantOf,
+  pressOutcomeBoundSeconds,
+  observedRunVerdict,
+  runVerdict,
+  loadNotStarted,
+  attemptOfLoads,
   pickProgramme,
   evaluateProgrammeEnded,
 } from "./assertions.mjs";
@@ -79,7 +89,7 @@ function snap(overrides = {}) {
   };
 }
 
-test("SCENARIOS lists exactly the eleven committed scenarios", () => {
+test("SCENARIOS lists exactly the twelve committed scenarios", () => {
   assert.deepEqual(
     [...SCENARIOS].sort(),
     [
@@ -94,6 +104,7 @@ test("SCENARIOS lists exactly the eleven committed scenarios", () => {
       "start-over",
       "start-over-behind",
       "thumbnails",
+      "node-restart",
     ].sort(),
   );
 });
@@ -1485,6 +1496,21 @@ test("a programme that jumps away from its start once playing fails (#1532)", ()
   assert.match(out.reason, /was at 38.1s once playing/);
 });
 
+test("a programme whose start the channel does not hold is blocked, not failed (#2400)", () => {
+  // Step 4b's dash.js: the channel joined the airing programme 210 s late, so
+  // its document lists from 210 s and the player rightly started there.
+  const programme = { from: iso(T0), to: iso(T0 + 300000), state: "airing", lengthSeconds: 300 };
+  const late = { firstPlayingTime: 210.338, currentTime: 210.418, startedLive: true };
+  const samples = [programmeSnap({ ...late, seekable: { start: 210, end: 216.5 }, at: 1000 })];
+  const held = evaluateProgrammeEnded({ baseline: programmeSnap({ ...late, seekable: { start: 210, end: 216.5 } }), samples, programme });
+  assert.equal(held.verdict, "blocked-not-failed");
+  assert.match(held.reason, /holds the programme from 210s, not its start/);
+  // A document that lists the start within a segment judges the late first play as before.
+  const listed = evaluateProgrammeEnded({ baseline: programmeSnap({ ...late, seekable: { start: 2, end: 216.5 } }), samples, programme });
+  assert.equal(listed.verdict, "measured-not-passed");
+  assert.match(listed.reason, /first played at 210.338s/);
+});
+
 test("a fatal error fails a programme that then ended", () => {
   const baseline = programmeSnap();
   const samples = [programmeSnap({ fatalErrors: 1, at: 1000 }), programmeSnap({ currentTime: 8, ended: true, fatalErrors: 1, at: 7800 })];
@@ -1500,4 +1526,256 @@ test("which document the player found open decides who owns the result", () => {
   assert.match(openRecorded.reason, /still open/);
   const unknown = evaluateProgrammeEnded({ baseline: programmeSnap({ startedLive: null }), samples, programme: recorded });
   assert.equal(unknown.verdict, "inconclusive-harness");
+});
+
+// --- node-restart (#2400) ----------------------------------------------
+
+// pressSnap is one player's sample across a press: a second of play per second
+// of wall time, 25 frames presented a second.
+function pressSnap(second, extra = {}) {
+  return { currentTime: 10 + second, at: second * 1000, framesPresented: 100 + 25 * second, bufferAhead: 4,
+    waiting: 1, stalled: 0, error: 0, fatalErrors: 0, slate: false, ended: false, ...extra };
+}
+const pressBaseline = pressSnap(0);
+const pressSamples = (n, extra = () => ({})) => Array.from({ length: n }, (_, i) => pressSnap(i + 1, extra(i + 1)));
+
+test("node-restart passes once the player has played past the hand-over's buffer and two positions", () => {
+  // Handed over at sample 2 (currentTime 13, 4 s buffered): the target is 13 + 4 + 2*2 = 21.
+  const press = { state: "handed-over", decidedAt: 2 };
+  const pending = evaluateNodeRestart({ baseline: pressBaseline, samples: pressSamples(10), press });
+  assert.equal(pending.verdict, null);
+  const passed = evaluateNodeRestart({ baseline: pressBaseline, samples: pressSamples(11), press });
+  assert.equal(passed.verdict, "passed", passed.reason);
+  assert.equal(passed.evidence.playThrough.target, 21);
+});
+
+test("node-restart fails a playhead that does not reach the hand-over's play-through at 1x and two positions more", () => {
+  const press = { state: "handed-over", decidedAt: 2 };
+  // From sample 4 on the playhead holds at 14 while frames still rise.
+  const held = pressSamples(16, (i) => (i >= 4 ? { currentTime: 14 } : {}));
+  const r = evaluateNodeRestart({ baseline: pressBaseline, samples: held, press });
+  assert.equal(r.verdict, "measured-not-passed");
+  assert.match(r.reason, /did not reach 21s/);
+});
+
+test("node-restart counts the start-up waiting in the baseline, and every later waiting, stalled or error event", () => {
+  const press = { state: "pressed", pressedAt: 1 };
+  assert.equal(evaluateNodeRestart({ baseline: pressBaseline, samples: pressSamples(3), press }).verdict, null);
+  for (const counter of ["waiting", "stalled", "error"]) {
+    const samples = pressSamples(3, (i) => (i === 3 ? { [counter]: pressBaseline[counter] + 1 } : {}));
+    const r = evaluateNodeRestart({ baseline: pressBaseline, samples, press });
+    assert.equal(r.verdict, "measured-not-passed", counter);
+    assert.match(r.reason, new RegExp(`1 ${counter} event`), counter);
+  }
+  const fatal = evaluateNodeRestart({ baseline: pressBaseline, samples: pressSamples(2, () => ({ fatalErrors: 1 })), press });
+  assert.match(fatal.reason, /fatal error/);
+});
+
+test("node-restart fails on a slate and on framesPresented that does not rise, and cannot judge a page with no frame count", () => {
+  const press = { state: "pressed", pressedAt: 1 };
+  const slate = evaluateNodeRestart({ baseline: pressBaseline, samples: pressSamples(3, (i) => ({ slate: i === 2 })), press });
+  assert.equal(slate.verdict, "measured-not-passed");
+  assert.match(slate.reason, /slate/);
+  const flat = evaluateNodeRestart({ baseline: pressBaseline, samples: pressSamples(3, (i) => (i === 3 ? { framesPresented: 150 } : {})), press });
+  assert.equal(flat.verdict, "measured-not-passed");
+  assert.match(flat.reason, /framesPresented did not rise/);
+  const none = evaluateNodeRestart({ baseline: { ...pressBaseline, framesPresented: undefined }, samples: pressSamples(2), press });
+  assert.equal(none.verdict, "inconclusive-harness");
+});
+
+test("node-restart reads a refused press as blocked, an undecided one as failed, and no press under --observe as watched", () => {
+  const samples = pressSamples(3);
+  const refused = evaluateNodeRestart({ baseline: pressBaseline, samples, press: { state: "refused", reason: "R", decidedAt: 2 } });
+  assert.equal(refused.verdict, "blocked-not-failed");
+  assert.match(refused.reason, /refused.*: R$/);
+  const undecided = evaluateNodeRestart({ baseline: pressBaseline, samples, press: { state: "undecided", reason: "U", decidedAt: 2 } });
+  assert.equal(undecided.verdict, "measured-not-passed");
+  const none = evaluateNodeRestart({ baseline: pressBaseline, samples, press: { state: "none", decidedAt: 2 } });
+  assert.equal(none.verdict, "passed");
+  assert.match(none.reason, /no press fell within this attempt/);
+  // A fault fails the attempt whatever the press did.
+  const faulted = evaluateNodeRestart({ baseline: pressBaseline, samples: pressSamples(3, () => ({ stalled: 1 })), press: { state: "refused", reason: "R" } });
+  assert.equal(faulted.verdict, "measured-not-passed");
+});
+
+test("node-restart with a programme holds it to its end across the press", () => {
+  const programme = { state: "recorded", lengthSeconds: 10 };
+  const base = { ...pressBaseline, currentTime: 0.5, firstPlayingTime: 0.2, startedLive: false, duration: 10 };
+  const play = (n, endAt = null) => Array.from({ length: n }, (_, i) => {
+    const t = Math.min(0.5 + (i + 1), 10);
+    return { ...pressSnap(i + 1), currentTime: t, duration: 10, ended: endAt !== null && i + 1 >= endAt };
+  });
+  const handed = { state: "handed-over", decidedAt: 1 };
+  assert.equal(evaluateNodeRestart({ baseline: base, samples: play(5), press: handed, programme }).verdict, null);
+  const ended = evaluateNodeRestart({ baseline: base, samples: play(10, 10), press: handed, programme });
+  assert.equal(ended.verdict, "passed", ended.reason);
+  // The programme over before the press was decided measured nothing across a press.
+  const early = evaluateNodeRestart({ baseline: base, samples: play(10, 10), press: { state: "pressed", pressedAt: 9 }, programme });
+  assert.equal(early.verdict, "blocked-not-failed");
+  // Under --observe, a programme played to its end with no press is a watch with no fault.
+  const watched = evaluateNodeRestart({ baseline: base, samples: play(10, 10), press: { state: "waiting" }, programme });
+  assert.equal(watched.verdict, "passed");
+  assert.match(watched.reason, /no press fell/);
+});
+
+// The first live node-restart run (#2486, 2486-observe): the driver samples
+// at once after the start-up baseline, within one frame, so the first sample's
+// frame count equals the baseline's. That is not a stall; frames must rise
+// between the driver's own samples from the first on.
+test("playbackFaultAcrossPress does not judge the first sample's frames against the start-up baseline, and still fails a stall after it", () => {
+  const atStartUp = pressSnap(0, { at: 4, currentTime: 10.004 });
+  assert.equal(playbackFaultAcrossPress(pressBaseline, [atStartUp, pressSnap(1), pressSnap(2)]), null);
+  const stall = playbackFaultAcrossPress(pressBaseline, [atStartUp, pressSnap(1), pressSnap(2, { framesPresented: 125 })]);
+  assert.match(stall.reason, /framesPresented did not rise between two samples \(125 then 125\)/);
+  const stuckFromStart = playbackFaultAcrossPress(pressBaseline, [atStartUp, pressSnap(1, { framesPresented: 100 })]);
+  assert.match(stuckFromStart.reason, /framesPresented did not rise between two samples \(100 then 100\)/);
+});
+
+// A load with fewer than two samples has no frames judged, so it does not pass
+// (user, 2026-12-01, #2486 r5 N15): --observe reads a load started after its
+// window as press "none" on its first sample (2486-observe3: five of six loads).
+test("a node-restart load decided on fewer than two samples is blocked-not-failed, frames not judged; from two on, frames decide", () => {
+  const none = { state: "none", decidedAt: 0 };
+  const atStartUp = pressSnap(0, { at: 4, currentTime: 10.004 });
+  const one = evaluateNodeRestart({ baseline: pressBaseline, samples: [pressSnap(1)], press: none });
+  assert.equal(one.verdict, "blocked-not-failed");
+  assert.equal(one.reason, "fewer than two samples, frames not judged");
+  // Frozen at the baseline on its one sample: neither failed (the start-up race) nor passed.
+  const frozen = evaluateNodeRestart({ baseline: pressBaseline, samples: [atStartUp], press: none });
+  assert.equal(frozen.verdict, "blocked-not-failed");
+  // Nor does a run pass with it beside a press handed over (the r5 reviewer's reproduction).
+  const handed = evaluateNodeRestart({ baseline: pressBaseline, samples: pressSamples(11), press: { state: "handed-over", decidedAt: 2 } });
+  assert.equal(handed.verdict, "passed");
+  const run = observedRunVerdict([handed, frozen]);
+  assert.equal(run.verdict, "blocked-not-failed");
+  assert.equal(run.decidedPresses, 1);
+  // A fault is judged against the baseline and still fails on one sample; a load still waiting is not decided.
+  assert.equal(evaluateNodeRestart({ baseline: pressBaseline, samples: [pressSnap(1, { stalled: 1 })], press: none }).verdict, "measured-not-passed");
+  assert.equal(evaluateNodeRestart({ baseline: pressBaseline, samples: [pressSnap(1)], press: { state: "waiting" } }).verdict, null);
+  // From two samples on, frames decide: frozen fails, rising passes.
+  const twoFrozen = evaluateNodeRestart({ baseline: pressBaseline, samples: [atStartUp, pressSnap(1, { framesPresented: 100 })], press: { state: "none", decidedAt: 1 } });
+  assert.equal(twoFrozen.verdict, "measured-not-passed");
+  assert.match(twoFrozen.reason, /framesPresented did not rise between two samples \(100 then 100\)/);
+  assert.equal(evaluateNodeRestart({ baseline: pressBaseline, samples: [atStartUp, pressSnap(1)], press: { state: "none", decidedAt: 1 } }).verdict, "passed");
+});
+
+test("playbackFaultAcrossPress stops judging frames once the player has ended", () => {
+  const samples = [pressSnap(1), pressSnap(2, { ended: true }), pressSnap(3, { ended: true, framesPresented: 150 })];
+  assert.equal(playbackFaultAcrossPress(pressBaseline, samples), null);
+});
+
+// Option 1 (user, 2026-12-01, #2486 r6 N18): --observe on the live edge starts
+// no load once its --soak-seconds window is over. A load not started is listed,
+// never a pass and never counted; the run is the loads that ran (2486-observe3's
+// shape: attempt 1's hls ran, its dash and attempts 2 and 3 were not started).
+test("node-restart --observe on the live edge starts no load once its window is over, and the run is the loads that ran", () => {
+  const observe = { observe: true, programme: null, soakDeadline: 1000 };
+  assert.equal(loadNotStarted(observe, 999), null);
+  assert.equal(loadNotStarted(observe, 1000), "not started, window over");
+  // A pressing run and a --programme one have no window to close.
+  assert.equal(loadNotStarted({ ...observe, observe: false }, 5000), null);
+  assert.equal(loadNotStarted({ ...observe, programme: "start-over" }, 5000), null);
+  const players = ["hls", "dash"];
+  const load = (player, state, samples = pressSamples(11)) => ({ outcome: { [player]: evaluateNodeRestart({ baseline: pressBaseline, samples,
+    press: { state, decidedAt: state === "none" ? samples.length - 1 : 2, reason: "R" } }) } });
+  const run = (hls) => [attemptOfLoads(1, players, { hls }), attemptOfLoads(2, players, {}), attemptOfLoads(3, players, {})];
+  const handed = run(load("hls", "handed-over"));
+  assert.equal(handed.length, 3);
+  assert.deepEqual(Object.keys(handed[0].outcome), ["hls"]);
+  assert.deepEqual(handed[0].notStarted, { dash: "not started, window over" });
+  assert.deepEqual(handed[2].outcome, {});
+  assert.deepEqual(handed[2].notStarted, { hls: "not started, window over", dash: "not started, window over" });
+  const soak = soakCompletion({ soakSeconds: 120, startedAtMs: 0, finishedAtMs: 125000 });
+  const exit = (r) => (outcomeForRun(r.overall, null, soak).ok ? 0 : 1);
+  const passed = runVerdict(handed, players, true);
+  assert.equal(passed.overall, "passed");
+  assert.equal(exit(passed), 0);
+  const unseen = runVerdict(run(load("hls", "none")), players, true);
+  assert.equal(unseen.overall, "blocked-not-failed");
+  assert.match(unseen.observed.reason, /^no press seen/);
+  assert.equal(exit(unseen), 1);
+  const refused = runVerdict(run(load("hls", "refused")), players, true);
+  assert.equal(refused.overall, "blocked-not-failed");
+  assert.equal(exit(refused), 1);
+  const mixed = runVerdict([attemptOfLoads(1, players, { hls: load("hls", "handed-over"), dash: load("dash", "refused") }), attemptOfLoads(2, players, {})], players, true);
+  assert.equal(mixed.overall, "blocked-not-failed");
+  // A load that did start and was decided on one sample (a start-up straddling the deadline) stays blocked (option c).
+  const straddled = runVerdict([attemptOfLoads(1, players, { hls: load("hls", "handed-over"), dash: load("dash", "none", [pressSnap(1)]) })], players, true);
+  assert.equal(straddled.overall, "blocked-not-failed");
+  assert.equal(exit(straddled), 1);
+});
+
+test("parseGoDuration reads /api/config's durations in seconds", () => {
+  assert.equal(parseGoDuration("30s"), 30);
+  assert.equal(parseGoDuration("1m30s"), 90);
+  assert.equal(parseGoDuration("500ms"), 0.5);
+  assert.equal(parseGoDuration("1h0m0s"), 3600);
+  assert.equal(parseGoDuration("thirty"), null);
+  assert.equal(parseGoDuration(undefined), null);
+});
+
+test("node-restart's play-through is on the channel's own d", () => {
+  // svt1 takes the source's 3.2 s: handed over at currentTime 13 with 4 s buffered, the target is 13 + 4 + 2*3.2.
+  const press = { state: "handed-over", decidedAt: 2 };
+  const r = evaluateNodeRestart({ baseline: pressBaseline, samples: pressSamples(11), press, segmentSeconds: 3.2 });
+  assert.equal(r.verdict, null);
+  assert.equal(r.evidence.playThrough.target, 13 + 4 + 6.4);
+  assert.equal(evaluateNodeRestart({ baseline: pressBaseline, samples: pressSamples(14), press, segmentSeconds: 3.2 }).verdict, "passed");
+});
+
+test("segmentSecondsOf reads d off a media playlist, whatever its newest or a short position", () => {
+  const playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:3.200,\na.m4s\n#EXTINF:3.2,\nb.m4s\n#EXTINF:1.12,\nc.m4s\n#EXTINF:3.200,\nd.m4s\n";
+  assert.equal(segmentSecondsOf(playlist), 3.2);
+  assert.equal(segmentSecondsOf("#EXTM3U\n#EXTINF:2.000,\na.m4s\n"), 2);
+  assert.equal(segmentSecondsOf("#EXTM3U\n"), null);
+});
+
+test("firstVariantOf is a master playlist's first variant", () => {
+  const master = '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,URI="a0.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv1.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2\nv2.m3u8\n';
+  assert.equal(firstVariantOf(master), "v1.m3u8");
+  assert.equal(firstVariantOf("#EXTM3U\n"), null);
+});
+
+test("pressOutcomeBoundSeconds is the node's own bounds: five positions, the seal and the answer at the drain timeout, 10 s of start", () => {
+  assert.equal(pressOutcomeBoundSeconds(3.2, 30), 16 + 60 + 10);
+  assert.equal(pressOutcomeBoundSeconds(2, 30), 80);
+});
+
+// B2 (user, 2026-11-27, #2486 option 1): an --observe run is graded on whether
+// it saw a press decided, not attempt by attempt alone.
+test("an --observe run that saw no press decided is blocked, no press seen; a run passes only with a press handed over and nothing stalled", () => {
+  const watched = (state, extra = {}) => evaluateNodeRestart({ baseline: pressBaseline, samples: pressSamples(11, () => extra),
+    press: { state, decidedAt: 2, reason: "R" } });
+  const none = [watched("none"), watched("none"), watched("none")];
+  for (const o of none) assert.equal(o.verdict, "passed");
+  const unseen = observedRunVerdict(none);
+  assert.equal(unseen.verdict, "blocked-not-failed");
+  assert.match(unseen.reason, /^no press seen/);
+  assert.equal(unseen.decidedPresses, 0);
+  const seen = observedRunVerdict([watched("none"), watched("handed-over"), watched("none")]);
+  assert.equal(seen.verdict, "passed");
+  assert.equal(seen.decidedPresses, 1);
+  assert.equal(seen.reason, null);
+  // A refused press is a decided one; its attempt's own verdict stands.
+  assert.equal(observedRunVerdict([watched("refused")]).decidedPresses, 1);
+  assert.equal(observedRunVerdict([watched("refused")]).verdict, "blocked-not-failed");
+  // One press handed over and another refused is not a pass (user, 2026-11-30).
+  assert.equal(observedRunVerdict([watched("handed-over"), watched("refused")]).verdict, "blocked-not-failed");
+  // A stall is the stall, press or none.
+  const stalled = observedRunVerdict([watched("none", { stalled: 1 })]);
+  assert.equal(stalled.verdict, "measured-not-passed");
+  assert.equal(observedRunVerdict([watched("handed-over", { stalled: 1 })]).verdict, "measured-not-passed");
+});
+
+// N9 (#2486 review r3): the run's verdict, as drive.mjs main reports and exits on it.
+test("an --observe run's verdict is observedRunVerdict's, and without --observe the attempts' combined verdict", () => {
+  const watched = (state) => evaluateNodeRestart({ baseline: pressBaseline, samples: pressSamples(11, () => ({})),
+    press: { state, decidedAt: 2, reason: "R" } });
+  const attempts = [{ outcome: { hls: watched("none") } }, { outcome: { hls: watched("none"), dash: undefined } }];
+  const observedRun = runVerdict(attempts, ["hls", "dash"], true);
+  assert.equal(observedRun.overall, "blocked-not-failed");
+  assert.match(observedRun.observed.reason, /^no press seen/);
+  const plain = runVerdict(attempts, ["hls", "dash"], false);
+  assert.equal(plain.overall, "passed");
+  assert.equal(plain.observed, null);
 });

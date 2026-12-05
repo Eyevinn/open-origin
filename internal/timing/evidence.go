@@ -401,6 +401,13 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	if !judgeable || s.takenOver(unit) {
 		return false
 	}
+	// A catch-up's units arrive a downtime late on the map the log left (#2520,
+	// D-2520-10), so neither a track's first unit nor a step is judged on its
+	// arrival: only a timeline that broke, by a step past the tolerance, a
+	// replay or the encoder's own signal, is a break.
+	if s.catchingUp() {
+		return comparable && (replayed || signalled || step > s.stepTolerance())
+	}
 	// A ladder leg other than the reference with nothing placed goes on the
 	// map in force behind the margin below, and band judges it there by its
 	// keyframes as any leg (#1459, user 2026-11-10; #1262). Held, its run was

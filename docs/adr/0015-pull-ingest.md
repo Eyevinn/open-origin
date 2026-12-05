@@ -448,7 +448,9 @@ stay PDT / d (the 2026-10-23 amendment).
     above the shared reading, by at most a sibling's hold, and that only delays a verdict, with one
     exception. The loss detector's edge advances to the stamp, so its timeout clause can run up to
     the hold early for a sibling still on the held clock. A loss also needs presence's starvation,
-    which is judged on the shared reading. So the ruling comes earlier only where LossTimeout is
+    which is judged on the shared reading. On this anchor that starvation is the track's own: its
+    silence, a missed deadline or its fill, never its position against its siblings' (decided by
+    the user, 2026-12-03 (#2515)). So the ruling comes earlier only where LossTimeout is
     above the starvation threshold (not at the 2·d default). Even then it is never ahead of the wall
     clock, and never more than the cap ahead of the shared reading.
   - The redundancy arbiter judges its legs' silence on it.
@@ -681,9 +683,17 @@ channel played its picture 1.0000 s behind its sound for six hours.
   waits for nothing and is placed unmoved; an audio playlist
   that lists no PDT waits for nothing either, joins, and is refused `pdt-missing` (behaviour 3). A
   waiting audio track is served its
-  playlist, so after 3·T it goes quiet without being counted `idle` or warned of. The input is
+  playlist, so after 3·T it goes quiet without being counted `idle` or warned of. A wait whose
+  playlist then fails is warned of and counted `idle` once, as any track is: only a counted silence
+  is handled, so the wait's uncounted one is still owed its count (#2452). The input is
   still reported gone only when every track is quiet, so an origin that never serves the video
-  is reported gone as before.
+  is reported gone as before. On the arrival-time anchor an audio track likewise joins only once
+  its session has offered a video unit (the user, 2026-12-03, B on #2528), since audio fetched a
+  segment at a time could otherwise fill the anchoring stage's one hold for the channel before any
+  video reached it. The video's first unit wakes it, and it joins its newest then, not at its next
+  load T/2 on, so audio and video start at the same position, and stay there, on every start,
+  restart and redial, as they did before it waited (the user, 2026-12-03, D-2528-4, as #2428's
+  option 2 on this anchor); a resumed channel's catch-up keeps its own start (#2520).
 - **A change of move is told as a step** (the user, 2026-11-25, on #2354). It changes the audio's
   offset, so behaviour 1 tells it on the audio track like any other step. An audio segment placed
   before its position's video takes the move in force then, the latest placed.
@@ -692,3 +702,52 @@ channel played its picture 1.0000 s behind its sound for six hours.
   move it placed. They agree again at the next video segment both place.
 - **`open_origin_track_offset_seconds`** reads the audio's move off its PDT less the reference video's,
   so a channel whose audio follows its video reads 0 on both.
+
+## Amendment (2026-12-03, #2520): a resumed channel catches up before it goes live
+
+A node restarted over its volume rejoined the origin at its newest listed segment, so the downtime
+was a closed missing span even while the origin still listed every segment it missed. A resumed
+channel now fetches what the origin still lists from where its volume stops, then goes live (the
+user's shape B1, D-2520-2).
+
+- **Where it starts.** The stage build reads the lowest track's newest position on the volume, plus
+  one. There is no catch-up for a taker (its predecessor still runs), a fresh channel, a track that
+  holds nothing, or a run whose d, reference video or track set differ from the log's. A track's
+  first join of the session starts at the latest of that position, the origin's oldest listed
+  segment plus 2·d (D-2520-5), and the origin's edge at the rejoin less the window (D-2520-6). What
+  the volume lacks below it stays a closed missing span. On the PDT anchor a segment's instant is
+  its PDT. On the arrival-time anchor it is read off the load: the newest segment ends where it was
+  loaded, each one `EXTINF` before the next, and the start is the segment that reaches the volume's
+  newest position, which the sink drops as held.
+- **It fetches at today's rate** (D-2520-4): one load, its segments back to back.
+- **The clock is held while it runs.** On the PDT anchor the Frontier follows the lowest track's
+  fetched end and the 2026-10-24 amendment's cap yields (D-2520-7). On the arrival-time anchor the
+  channel's input clock is held back by the most any track's fetched media stands behind its
+  listed edge, with no limit (D-2520-10). The deadline backstop, the fill, the arrival stamps and
+  the follower's deadlines move with it, so a segment the origin still lists falls due as it is
+  fetched and is never counted late. As the hold drops, the arrival stamps presence and the loss
+  detector already keep move forward by as much as was let go (D-2520-16). Left where they were
+  taken, a catch-up ending at once read its last hold as silence: every track missing and the next
+  position filled. A track that stops is still caught a loss timeout after its last media.
+- **The arrival-time map is kept** (D-2520-10). The map the log left is adopted without its
+  half-segment drift test, and the catch-up's units are judged on it by PTS continuity alone,
+  because they arrive a downtime late. Nor does the 60 s plausibility clamp judge them (D-2520-15),
+  so a downtime longer than a minute keeps the map too; a corrupt timestamp is still refused by the
+  offset and continuity checks. A real step, a replay or an encoder signal is still a break, and
+  once a re-anchor leaves the kept map its units are judged as any unit is. No Frontier is built
+  on this anchor, so its renderers, its presentation delay and its own silence clauses are as
+  before.
+- **Where it ends** (D-2520-8, D-2520-12, D-2520-14). Once every configured track has fetched its
+  listed edge, or one track's fetched media stands more than the window behind the origin's newest
+  listed segment. Both are measured against the listing, not the wall clock. A start the window
+  bound places is therefore not ended at once. A configured track that has not joined holds the end
+  for at most the channel's lossTimeout from when every joined track reached its edge, and the
+  clock waits for it as if it had joined at the first join's start. Once over, the catch-up does not
+  start again in that build, and the cap applies again. What left the playlist by then is closed by
+  the follower's existing "left the playlist" skip. A track first listed after the end joins at its
+  newest, as before. A catch-up no track joined before the channel opened on its first media or its
+  cold start never starts.
+- **What a viewer sees** (D-2520-9). The downtime stalls, then the edge moves faster than real time
+  until it reaches live. HLS and DASH `SegmentTimeline` documents list the catch-up as it is written.
+  A DASH `$Number$` client asks for the wall-clock edge and is refused until the catch-up reaches
+  it, as over a gap today. No renderer changes.

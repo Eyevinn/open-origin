@@ -110,10 +110,11 @@ open http://127.0.0.1:18592/     # the viewer page; the console is http://127.0.
 - `svt1`: SVT1 pulled by the node, its 360p and 720p renditions and Swedish audio, on SVT's own
   schedule through `hack/fieldtrial/svt-eit.py`. `--no-svt1` leaves it out.
 - `--window N` keeps N hours on each channel instead of 2, and sizes `segdirQuota` for them.
-- **Restart** in the console's header starts a new build without stopping the rig: the node drains
-  and exits with status 75, and the rig starts `./open-origin` again as it is on disk, so `make build`
-  then Restart runs the new node beside the same feed, page and Prometheus. Any other exit of the
-  node stops the rig as before.
+- **Restart** in the console's header starts a new build without stopping the rig: the node starts
+  `./open-origin serve --takeover` as it is on disk, which takes it over, and the old node exits. The
+  rig follows the taker by the pid `/api/streams` names, says so, and runs it beside the same
+  feed, page and Prometheus, so `make build` then Restart runs the new build. Ctrl-C stops the
+  taker too. A refused Restart leaves the old node running. Any other exit of the node stops the rig.
 - Both keep a 2 h window on disk, 8,482 MiB at most (`segdirQuota`, the declared bandwidths times
   the window; 18,031 MiB with `--svt1-all`), under `--out` (default `$TMPDIR/open-origin-laptop-rig`).
 - With Docker and the console lane's pinned Prometheus image pulled, a Prometheus scrapes the

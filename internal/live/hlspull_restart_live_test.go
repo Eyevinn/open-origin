@@ -109,6 +109,16 @@ func TestAnHLSPullChannelKeepsItsWindowThroughAGracefulRestart(t *testing.T) {
 		t.Fatalf("the stopped node never logged %q, so the volume holds no sealed run to keep:\n%s",
 			sealedOnDrain, log)
 	}
+	// Down for downtime·d before the start, so the origin moves past what the
+	// volume holds: a restart within one d rejoins inside the newest position
+	// it holds, and a run with no catch-up then lists no gap either (the
+	// lead's probe on #2526). The origin lists 10 segments, and the catch-up
+	// reaches back to its oldest + 2·d (D-2520-5), so 4·d stays inside it.
+	const downtime = 4
+	time.Sleep(downtime * claim.Duration)
+	// The wall clock's position as the node comes back: the downtime lies
+	// below it, and the origin still lists it (#2520).
+	back := time.Since(time.Unix(0, 0)) / claim.Duration
 	h.restartNode()
 	waitForLiveChannel(t, h, "uncapped", tracks...)
 
@@ -124,6 +134,42 @@ func TestAnHLSPullChannelKeepsItsWindowThroughAGracefulRestart(t *testing.T) {
 	if err != nil || status != 200 || !bytes.Equal(served, want) {
 		t.Errorf("position %d, listed again after the restart, served status=%d bytes=%d (want the %d "+
 			"bytes served before the stop) err=%v", claim.Number, status, len(served), len(want), err)
+	}
+
+	// #2520: the restarted run catches up through what the origin listed while
+	// the node was down, so every track lists the previous run's claim through
+	// the position the node came back at with media, no gap and none skipped.
+	h.WaitFor(40*time.Second, fmt.Sprintf("every track listing position %d, where the node came back", back),
+		func() (bool, string, error) {
+			for _, track := range tracks {
+				positions, text, err := trackPlaylist(track)
+				if err != nil || len(positions) == 0 || positions[len(positions)-1].Number < int64(back) {
+					return false, track + ":\n" + text, err
+				}
+			}
+			return true, "", nil
+		})
+	for _, track := range tracks {
+		positions, text, err := trackPlaylist(track)
+		if err != nil {
+			t.Fatalf("%s's playlist after the catch-up: %v", track, err)
+		}
+		from := slices.IndexFunc(positions, func(p Position) bool { return p.Number == claim.Number })
+		if from < 0 {
+			t.Errorf("%s no longer lists position %d, the previous run's:\n%s", track, claim.Number, text)
+			continue
+		}
+		for i, p := range positions[from:] {
+			if p.Number > int64(back) {
+				break
+			}
+			if p.Gap || p.Number != claim.Number+int64(i) {
+				t.Errorf("%s lists position %d (gap %v) at %d after the claim %d: the downtime, which the "+
+					"origin still listed, is not caught up (#2520)\n%s", track, p.Number, p.Gap, i,
+					claim.Number, text)
+				break
+			}
+		}
 	}
 
 	// DASH's half: @timeShiftBufferDepth reaches back to the claim. Positions

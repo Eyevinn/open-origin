@@ -32,7 +32,7 @@
 // declares a transport no constructor has registered is refused at load rather
 // than accepted and silently unserved ("declared, not built").
 //
-// It also hosts the takeover hand-off (ADR-0017; handoff.go, handover.go), the
+// It also hosts the takeover hand-off (ADR-0017; handoff.go, takeover.go), the
 // running node's half of replacing it without a stop: over a Unix socket under
 // segdir it passes its listening sockets, as descriptors, and each channel's
 // anchor; forwards the datagrams it reads, which the taker packages in step;

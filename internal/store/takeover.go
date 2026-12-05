@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/Eyevinn/open-origin/internal/held"
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
@@ -20,16 +21,17 @@ import (
 // A held write is kept in RAM, in order, and written by Release; a dropped tier
 // keeps nothing. Every write path goes through unlessHeld: a pack Put and a
 // configuration's or a programme's record. EvictPartition unlinks nothing while
-// held, since the process the tier is held for may still serve the pack.
+// held, since the process the tier is held for may still serve the pack. The
+// states are internal/held's; the gate and Release are this tier's.
 type hold struct {
 	// gate is read-held by every write for the whole write, so Hold returns
 	// only once no write is running and Release writes before any later one.
-	gate    sync.RWMutex
-	on      bool
-	dropped bool
+	// The hold's state changes only under it, written.
+	gate sync.RWMutex
 
+	// mu guards the writes kept, which writes add under the gate read-held.
 	mu      sync.Mutex
-	writes  []heldWrite
+	writes  held.Kept[heldWrite]
 	observe func(track api.TrackRef, seg int64, data []byte)
 }
 
@@ -46,17 +48,17 @@ type heldWrite struct {
 func (s *Spill) unlessHeld(w heldWrite, write func() error) error {
 	s.hold.gate.RLock()
 	defer s.hold.gate.RUnlock()
-	if !s.hold.on {
+	switch s.hold.writes.State() {
+	case held.Off:
 		return write()
-	}
-	if s.hold.dropped {
+	case held.Dropped:
 		return nil
 	}
 	if w.write == nil {
 		w.data = slices.Clone(w.data)
 	}
 	s.hold.mu.Lock()
-	s.hold.writes = append(s.hold.writes, w)
+	s.hold.writes.Keep(w)
 	s.hold.mu.Unlock()
 	return nil
 }
@@ -65,7 +67,7 @@ func (s *Spill) unlessHeld(w heldWrite, write func() error) error {
 func (s *Spill) holds() bool {
 	s.hold.gate.RLock()
 	defer s.hold.gate.RUnlock()
-	return s.hold.on
+	return s.hold.writes.State() != held.Off
 }
 
 // observed hands a Put to the observer, held or not.
@@ -91,7 +93,7 @@ func (s *Spill) Observe(fn func(track api.TrackRef, seg int64, data []byte)) {
 // no write is running.
 func (s *Spill) Hold() {
 	s.hold.gate.Lock()
-	s.hold.on = true
+	s.hold.writes.Hold()
 	s.hold.gate.Unlock()
 }
 
@@ -99,9 +101,8 @@ func (s *Spill) Hold() {
 // tier belongs to has handed the volume to another.
 func (s *Spill) Drop() {
 	s.hold.gate.Lock()
-	s.hold.on, s.hold.dropped = true, true
 	s.hold.mu.Lock()
-	s.hold.writes = nil
+	s.hold.writes.Drop()
 	s.hold.mu.Unlock()
 	s.hold.gate.Unlock()
 }
@@ -114,12 +115,8 @@ func (s *Spill) Drop() {
 func (s *Spill) Release() error {
 	s.hold.gate.Lock()
 	defer s.hold.gate.Unlock()
-	if s.hold.dropped {
-		return nil
-	}
 	s.hold.mu.Lock()
-	writes := s.hold.writes
-	s.hold.writes = nil
+	writes := s.hold.writes.Release()
 	s.hold.mu.Unlock()
 
 	newest := map[api.TrackRef]int64{}
@@ -132,7 +129,7 @@ func (s *Spill) Release() error {
 		top, known := newest[w.track]
 		if !known {
 			top = math.MinInt64
-			positions, err := s.CommittedPositions(w.track)
+			positions, err := s.committedSwept(w.track)
 			errs = append(errs, err)
 			if len(positions) > 0 {
 				top = positions[len(positions)-1]
@@ -144,7 +141,9 @@ func (s *Spill) Release() error {
 		}
 		errs = append(errs, s.put(w.track, w.seg, w.data))
 	}
-	s.hold.on = false
+	s.mu.Lock()
+	s.swept = nil
+	s.mu.Unlock()
 	return errors.Join(errs...)
 }
 

@@ -425,6 +425,8 @@ func TestAPulledAddressTheFetcherCouldNotUseIsRefusedByField(t *testing.T) {
 //
 // A URL that is malformed besides is refused by the scheme, host or parse rule
 // instead, and that refusal must not repeat them either (review round 2, B2).
+// Neither repeats a query or a fragment, where an origin's token would ride
+// (the user's D-2538-1 on #2538).
 func TestAPulledURLWithCredentialsIsRefusedWithoutRepeatingThem(t *testing.T) {
 	for _, raw := range []string{
 		"https://operator:s3cret@origin.example/live/master.m3u8",
@@ -433,16 +435,21 @@ func TestAPulledURLWithCredentialsIsRefusedWithoutRepeatingThem(t *testing.T) {
 		"https://operator:s3cret@/live/master.m3u8",
 		"https://operator:s3cret@origin.example:bad/live/master.m3u8",
 		"//operator:s3cret@origin.example/live/master.m3u8",
+		"ftp://origin.example/live/master.m3u8",
 	} {
+		raw += "?token=a-query-token#a-fragment-token"
 		withUser := strings.Replace(pullChannel, `"https://origin.example/live/master.m3u8"`, `"`+raw+`"`, 1)
 		msg, refused := refusals(t, FromBytes("config.cue", []byte(withUser)))["channels.news.inputs.svt.address.url"]
 		if !refused {
 			t.Errorf("%s was not refused", raw)
 			continue
 		}
-		if strings.Contains(msg, "operator") || strings.Contains(msg, "s3cret") {
-			t.Errorf("the refusal of %s repeats the credentials: %q", raw, msg)
+		for _, secret := range []string{"operator", "s3cret", "a-query-token", "a-fragment-token"} {
+			if strings.Contains(msg, secret) {
+				t.Errorf("the refusal of %s repeats %q: %q", raw, secret, msg)
+			}
 		}
+		t.Logf("%s: %s", raw, msg)
 	}
 }
 

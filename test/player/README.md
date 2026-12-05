@@ -180,8 +180,9 @@ await page.evaluate(() => window.openOriginHarness.snapshot());
 
 The last five per-player fields are the player pass's probe (#275, #348), now `probe.mjs`, which
 the page loads so every `drive.mjs` sample records them. They see what the players' own counters cannot: in the pass,
-every encoder-restart verdict said `passed` while a 2–4 s NO INPUT slate was on screen. They are
-measurements only; nothing in `assertions.mjs` judges them.
+every encoder-restart verdict said `passed` while a 2–4 s NO INPUT slate was on screen. Only
+`node-restart` judges them (`framesPresented` rising, no `slate`); everywhere else they are
+measurements only.
 
 - `framesPresented` is `requestVideoFrameCallback`'s `metadata.presentedFrames`, the browser's own
   count of frames put on screen. A count of callbacks would undercount, because Chrome coalesces
@@ -258,7 +259,7 @@ Two things that decide whether such a run measures anything:
   top) rather than silently. `kill-rendition` never uses that constant: it derives a cap from the
   ladder actually being served (`deriveCapBps` in `assertions.mjs`).
 
-## `drive.mjs` — a pinned Chrome driver with ten committed scenarios
+## `drive.mjs` — a pinned Chrome driver with twelve committed scenarios
 
 ```bash
 node hack/player/drive.mjs --base-url http://127.0.0.1:8000 --channel ladder \
@@ -276,9 +277,10 @@ node hack/player/drive.mjs --help
 
 Launches `{channel: 'chrome'}` — the system-installed Google Chrome, never Playwright's bundled
 Chromium (see "Pinned dependencies" above) — with `--autoplay-policy=no-user-gesture-required
---mute-audio`, navigates to the page, and drives one of ten scenarios:
+--mute-audio`, navigates to the page, and drives one of twelve scenarios:
 `abr-settle`, `forced-switch`, `kill-rendition`, `encoder-restart`, `reconfiguration`, `dvr-seek`,
-`thumbnails`, `pdt-step`, `play-programme`, `start-over`. An unknown `--scenario` fails immediately, printing that exact list rather
+`thumbnails`, `pdt-step`, `play-programme`, `start-over`, `start-over-behind`, `node-restart`. An
+unknown `--scenario` fails immediately, printing that exact list rather
 than a stack trace.
 
 dash.js loads `dash/timeline.mpd` unless `--dash-mpd manifest` (the page's `mpd=manifest`) hands it
@@ -286,7 +288,7 @@ dash.js loads `dash/timeline.mpd` unless `--dash-mpd manifest` (the page's `mpd=
 
 `--page viewer` (#2395) drives `hack/viewer`'s page instead, with `--base-url` at its `serve.py`:
 the scenarios that only read `snapshot()` (`abr-settle`, the viewer's "live" scenario; `start-over`;
-`play-programme`) run there with the same verdicts, so "no viewer stall" is measured on the page a
+`play-programme`; `node-restart`) run there with the same verdicts, so "no viewer stall" is measured on the page a
 viewer uses (epic #2391). That page plays one engine at a time, the one its `<select>` names, so
 `--player both` is one load per player, each picking its own programme: an attempt reports each
 load under `loads.hls` and `loads.dash`, and the combined `outcome` as here. The driver opens
@@ -308,7 +310,72 @@ of its segments are packaged and at least one is left. Both hold each player to 
 no less wall-clock time than that takes (`evaluateProgrammeEnded`). The page's `startedLive` says
 whether the first document a player loaded was open: a start-over that found it closed is
 `blocked-not-failed`, a recorded programme still open is `measured-not-passed`
-(`TestPlayersPlayAProgramme`, `TestPlayersStartOverAProgramme`).
+(`TestPlayersPlayAProgramme`, `TestPlayersStartOverAProgramme`). A player whose `seekable` range
+starts more than a segment past 0 loaded a programme the channel joined late, whose start it does
+not hold: `blocked-not-failed` (#2400). `pickProgramme` cannot avoid one: the programme list does
+not say which positions the channel holds. hls.js counts 0 from its first listed segment, so its
+start check passes on such a programme too.
+
+`node-restart` (#2400) presses the console's Restart mid-playback: `POST /api/node/restart` with
+`Content-Type: application/json` on `--node-control`, the node's own control listener, which a
+local node answers with no token (user, 2026-11-25); `--control` is a rig's `/actions/*` and is not
+used. It presses once each player has played a segment past the start-up baseline, then reads
+`GET /api/streams` at every sample: a new `node.pid` is the press handed over, `node.restart`
+`refused` with a newer `at` is the press refused. The outcome is waited for as long as the node's
+own bounds allow, 5·d + 2·`drainTimeout` + 10 s (the same-cut gate's five positions, the seal at
+its floor and the successor's answer at the drain timeout each, and the successor's start;
+`pressOutcomeBoundSeconds`, with `drainTimeout` from `GET /api/config`), as `internal/live`'s press
+lanes wait; past that the press is undecided. d is the channel's own, read off its first variant
+playlist through `--base-url` (the median `EXTINF`, `segmentSecondsOf`): an hls-pull channel takes
+the source's (svt1's 3.2 s) and states it in no other document. The play-through, the press's bound
+and `--programme`'s pick and end are all on that d; a node whose largest d is another channel's
+longer one decides within a bound this d does not cover. Each player is held to #2400's rule, with no threshold: from the
+baseline on, no new `waiting`, `stalled` or `error` event and no fatal error, `framesPresented`
+rising from each of the driver's samples to the next, judged from the second sample on and never
+against the baseline, which the first sample follows within a frame (so a load decided on its
+first sample has no frames judged, and is `blocked-not-failed`, "fewer than two samples, frames not
+judged", where it would have passed: user, 2026-12-01), and no `slate`; a handed-over press passes once the player has played past
+everything it had buffered when the hand-over was read and two positions more, so the successor's
+own media is on screen (`evaluateNodeRestart`). A refused press is `blocked-not-failed`, an
+undecided one `measured-not-passed`. `--programme start-over|play-programme` plays that
+scenario's programme across the press instead of the live edge, and holds it to its end as those
+scenarios do. `--observe` presses nothing and watches a press something else makes (`rig.py
+press`, #2401), seen on `/api/streams` the same way; an attempt that saw no press, the programme
+played to its end or, on the live edge, the `--soak-seconds` window over, passes on the same rule
+and says no press fell within it; a load whose first sample falls after the window reads that on
+it, so it is `blocked-not-failed`, fewer than two samples. The run passes only if at least one attempt saw a press handed
+over and every load that ran passed, so no press was refused and nothing stalled: a run whose decided
+presses were all refused is `blocked-not-failed`, as each refused attempt is, and one in which no
+attempt saw a press decided is `blocked-not-failed`, "no press seen"; both exit non-zero
+(`runVerdict`, `observedRunVerdict`; user, 2026-11-27, #2486). A run with one press handed over and
+another refused is `blocked-not-failed` too: a refused press keeps its attempt blocked-not-failed; a
+run passes only when every decided press was handed over and nothing stalled (user, 2026-11-30). On
+the live edge `--observe` needs `--soak-seconds`, and starts no load once that window is over
+(user, 2026-12-01, #2486): an attempt `--repeat` still owes, or `--page viewer`'s dash load, lists
+its player under the attempt's `notStarted`, "not started, window over", and on stderr; it is never
+a pass and never counted, and the run is graded on the loads that ran (`loadNotStarted`,
+`attemptOfLoads`). A pressing run and a `--programme` one have no window and start every load. So
+a `--page viewer` `--observe` run does not watch dash across a press it saw on hls: dash's load
+starts once hls's has finished, after the window when no press fell or once hls has played
+through a hand-over. A run that must watch both players across one press drives them in one load,
+`--page player` (the default, `--base-url` at hack/player's `serve.py`), with `--soak-seconds`
+covering the press. A load that started inside the window but whose start-up straddles the
+deadline reads its first sample after it, and is still `blocked-not-failed`, fewer than two
+samples. `--cap-bps N` caps the page's throughput at N bit/s before it loads, by the same
+`Network.emulateNetworkConditions` as `abr-settle`'s cap, and each load reports it as
+`preNavCapBps`: the field trial's viewers pass the cap they derive from the link they share
+(`hack/fieldtrial/viewers.py`, #2506). They take the highest rung where players × BANDWIDTH fits
+that link and cap midway to the next rung up, `deriveCapBps`'s convention, since a player capped
+exactly at a rung settles one rung lower (the user's D-2508-2); on the top rung they pass no cap.
+Every viewers run is capped, the default six-viewer one too (the user's D-2508-1), so a default run
+on a slow link may start nothing. The flags
+are `node-restart`'s alone, and every other combination is refused before a browser starts:
+
+```bash
+node hack/player/drive.mjs --base-url http://127.0.0.1:18592 --page viewer --channel svt1 \
+  --scenario node-restart --node-control http://127.0.0.1:18591 [--programme start-over] \
+  [--observe --soak-seconds 86400] [--cap-bps 4628000]
+```
 
 `pdt-step` (#1356) plays an hls-pull channel whose origin was started to step its PDT back: once the
 player plays stably it calls `await-pdt-step`, then holds the player to the recovery evaluator and

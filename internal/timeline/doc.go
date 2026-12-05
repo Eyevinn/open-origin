@@ -14,7 +14,10 @@
 // nothing here has a key or a chunk. It does not own the decision that a
 // boundary happened either: internal/output's writer knows a period broke and
 // appends the event; this package stores what it is told, bar the one stamp the
-// floor below raises, and never infers a span. And it never holds delivery keys, only KIDs and ranges (DRM-13).
+// floor below raises, and never infers a span. The one exception is a takeover:
+// a taker's Release (takeover.go) withdraws held rows for positions it serves as
+// the running node cut them, and groups held segments.missing rows into spans to
+// judge each span whole (#2489, #2505). And it never holds delivery keys, only KIDs and ranges (DRM-13).
 //
 // Three properties are load-bearing and easy to lose:
 //

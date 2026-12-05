@@ -354,6 +354,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	// track that produces nothing here has no arrival to start it from.
 	presence := newPresence(s.options.Report, s.options.Tracks, s.absent, s.detector.filled(),
 		s.frontierAt(opened), s.options.SegmentGranular, s.segmentDuration(), s.options.SourceSegment)
+	presence.ownClauses = s.options.Frontier != nil
 
 	programmes, err := s.recordedProgrammes()
 	if err != nil {
@@ -1657,6 +1658,49 @@ func (s *Sink) settledThrough(configID api.ConfigID) int64 {
 	return settled
 }
 
+// catchUpFrom is where a resumed channel catches up from (#2520, D-2520-2): one
+// position for the whole channel, the lowest track's newest position held plus
+// one, so no track opens the generation above another's watermark and leaves it
+// a span (unsettled). Asked at the stage build, ahead of the first unit
+// nextConfigID decides on, so it checks only what the declaration states of a
+// resumption: the grid's d, the reference video and the track set. None for a
+// taker, whose predecessor runs at the build (it joins at its live edge,
+// ADR-0017), for a channel the log and the volume know nothing of, and where a
+// track holds nothing.
+func (s *Sink) catchUpFrom() (int64, bool) {
+	if s.options.Timeline == nil || s.predecessorRuns() {
+		return 0, false
+	}
+	now := s.options.Clock.Now()
+	events, err := s.options.Timeline.QueryChannel(s.options.Channel, time.Time{}, time.Time{})
+	if err != nil {
+		return 0, false
+	}
+	prior, err := api.TimingLockAt(events, now)
+	if record, found := s.resumptionRecord(); errors.Is(err, api.ErrNoTimingLock) && found {
+		prior, err = api.TimingLockAt([]api.TimelineEvent{record}, now)
+	}
+	tracks := trackNames(s.options.Tracks)
+	if err != nil || prior.ReferenceVideo != s.options.ReferenceVideo ||
+		time.Duration(prior.Grid.SegmentDuration)*time.Second !=
+			s.options.SegmentDuration*time.Duration(prior.Grid.Timescale) ||
+		!slices.Equal(slices.Sorted(slices.Values(prior.Tracks)), slices.Sorted(slices.Values(tracks))) {
+		return 0, false
+	}
+	watermarks := s.packagedThrough(prior.ConfigID, tracks)
+	from, ok := int64(0), false
+	for _, track := range tracks {
+		through, held := watermarks[track]
+		if !held {
+			return 0, false
+		}
+		if !ok || through+1 < from {
+			from, ok = through+1, true
+		}
+	}
+	return from, ok
+}
+
 // packagedThrough is one Configuration's per-track watermarks, read off the
 // log's checkpoint, or, where this process has published none for it, off the
 // volume: the newest position each of tracks holds in a committed pack.
@@ -1985,6 +2029,9 @@ func (s *Sink) leftAnchor() timing.Adoptable {
 	}
 	// Read when the first IDR is adopted: a takeover only while the running node still runs (#2333).
 	left.Takeover = s.predecessorRuns
+	// And a catch-up while a resumed arrival-time channel still fetches what its
+	// origin listed while the node was down (#2520): its media arrives late.
+	left.CatchUp = s.options.Arrivals.CatchingUp
 	return left
 }
 

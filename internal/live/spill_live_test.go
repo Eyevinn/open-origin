@@ -698,6 +698,7 @@ func spilledWindowSurvives(t *testing.T, takeover bool) {
 		t.Fatalf("reading the pre-restart media playlist: %v\n%s", err, playlistBefore)
 	}
 
+	running, runningLogged := h.node, len(processText(h.node))
 	if takeover {
 		h.takeOverNode()
 	} else {
@@ -705,6 +706,19 @@ func spilledWindowSurvives(t *testing.T, takeover bool) {
 		h.restartNode()
 	}
 	waitForLive(t, h, "v1080", "a-main")
+	// The feed is steady across the takeover, so no position is concealed: not
+	// the one in flight at the seal, which the taker cuts whole and the
+	// exiting node no longer writes or logs once it has handed the log over
+	// (#2389), nor any the taker packages. Every row either process appends is
+	// logged, so the two logs hold every row segments_concealed is counted from.
+	const concealedRow = "type=segment.concealed"
+	if exiting, taker := processText(running)[runningLogged:], processText(h.node); takeover &&
+		(strings.Contains(exiting, concealedRow) || strings.Contains(taker, concealedRow)) {
+		t.Errorf("a position was concealed across a takeover of a steady feed: the exiting node logged %d "+
+			"segment.concealed rows from the takeover on, the taker %d; the taker cuts the position in "+
+			"flight at the seal whole, so segments_concealed does not move (#2389)\nexiting node:\n%s\ntaker:\n%s",
+			strings.Count(exiting, concealedRow), strings.Count(taker, concealedRow), exiting, taker)
+	}
 
 	afterAttribute, afterMPD := publishedGrid(t, h, "post-restart")
 	if before, after := strings.Count(string(beforeMPD), "<Period"), strings.Count(string(afterMPD), "<Period"); takeover && after > before {

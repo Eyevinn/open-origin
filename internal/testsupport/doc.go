@@ -6,7 +6,7 @@
 // nothing from this module, so nothing it holds can ever close that cycle from
 // underneath.
 //
-// It owns five things, and the second arrived because the first's reason is
+// It owns six things, and the second arrived because the first's reason is
 // general. Wiring (#205) is the completeness guard over a package's own
 // composition root — every field of every option struct it assembles — written
 // for cmd/open-origin by #188 and moved here when internal/channel needed the
@@ -47,6 +47,10 @@
 // that a slow machine makes a wait slow rather than red. The firstread wait and
 // the wait helpers in internal/channel, internal/ingest, internal/monitor,
 // internal/output and cmd/open-origin take their cap from it.
+//
+// The sixth is ShortTempDir (tempdir.go, #2386): a directory under /tmp short
+// enough for a Unix socket's address, which cmd/open-origin, internal/ingest,
+// internal/store and internal/live each held a copy of.
 //
 // Governed by: OPS-3, NFR-13, NFR-7; the M1 test-improvements proposal
 // (28-proposal-test-improvements.md, Phase 9.1). OPS-3 is the soak gate this

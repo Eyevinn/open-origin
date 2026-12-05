@@ -3,7 +3,9 @@
     "role": "all-in-one",
     "ha_profile": "standalone",
     "generation": 1,
-    "at": "2026-08-14T11:00:00Z"
+    "at": "2026-08-14T11:00:00Z",
+    "pid": 4242,
+    "started_at": "2026-08-14T10:00:00Z"
   },
   "channels": [
     {
@@ -21,13 +23,15 @@
           "name": "contribution",
           "transport": "cmaf-ingest",
           "endpoint": "cmaf-ingest:///live/ch-a",
-          "timeline_inherited": false
+          "timeline_inherited": false,
+          "carrying": true
         },
         {
           "name": "main",
           "transport": "srt",
           "endpoint": "srt://ch-a/main",
           "timeline_inherited": false,
+          "carrying": true,
           "srt_latency_ms": 500,
           "bits_per_second": 4812400,
           "datagrams_per_second": 1478,
@@ -38,7 +42,8 @@
           "name": "publish",
           "transport": "ertmp",
           "endpoint": "ertmp://live",
-          "timeline_inherited": false
+          "timeline_inherited": false,
+          "carrying": true
         }
       ],
       "config_hash": "a12f9c04",
@@ -57,7 +62,8 @@
           "name": "main",
           "transport": "udp",
           "endpoint": "udp://239.0.0.7:5000",
-          "timeline_inherited": true
+          "timeline_inherited": true,
+          "carrying": true
         }
       ],
       "config_hash": "d3391f70",

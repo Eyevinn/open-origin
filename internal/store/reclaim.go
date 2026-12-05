@@ -145,7 +145,7 @@ Media below this file is written as {channel}/{configID}/{track}/{partition}.pac
 
 At startup open-origin keeps every pack that carries a commit footer and belongs to
 a channel this node still has configured: those packs go on being served, their
-bytes are counted against node.segdir_quota, and they leave later on the ordinary
+bytes are counted against node.segdirQuota, and they leave later on the ordinary
 live-window policy. A pack with no footer under such a channel is cut after its
 last whole segment and committed, and kept the same way; one with no whole
 segment is deleted, and so is any pack under a channel that is no longer in the
@@ -304,6 +304,7 @@ func (s *Spill) ReclaimPreviousRuns(configured []api.ChannelID) (Reclamation, er
 // alone, so such a channel is kept without being named. Kept from upstream so
 // later syncs do not conflict (#2201).
 func (s *Spill) ReclaimPreviousRunsKeeping(configured, pending []api.ChannelID) (Reclamation, error) {
+	taker := s.holds()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -370,6 +371,15 @@ func (s *Spill) ReclaimPreviousRunsKeeping(configured, pending []api.ChannelID) 
 		}
 	}
 	s.adoptLocked(run.kept)
+	if taker {
+		s.swept = map[string][]int64{}
+		for track, positions := range run.positions {
+			if positions != nil {
+				slices.Sort(positions)
+				s.swept[track] = positions
+			}
+		}
+	}
 	for name := range s.kept {
 		s.keptOwner[name] = live[name]
 	}
@@ -461,6 +471,9 @@ type sweep struct {
 
 	kept     []keptPack
 	failures []error
+	// positions is each track directory's committed positions, from the
+	// indexes this walk read; nil where a pack it left is one it did not read.
+	positions map[string][]int64
 }
 
 // keptPack is one of the previous run's committed packs, as the tier will hold
@@ -577,7 +590,13 @@ var sweepOpened = func(string) {}
 // can be measured for a pack that is about to be unlinked: those bytes were
 // never in Spill.resident, which is precisely why the quota did not know about
 // them. It is the same number either way — freed, or credited.
-func (w *sweep) pack(path string, entry os.DirEntry, partition int64) bool {
+func (w *sweep) pack(path string, entry os.DirEntry, partition int64) (gone bool) {
+	var index []packEntry
+	defer func() {
+		if !gone {
+			w.book(filepath.Dir(path), index)
+		}
+	}()
 	info, err := entry.Info()
 	if err != nil {
 		// A pack that cannot be measured is neither removed nor kept.
@@ -614,7 +633,7 @@ func (w *sweep) pack(path string, entry os.DirEntry, partition int64) bool {
 	// whatever its footer says, so a footerless one there says nothing.
 	unfinished := false
 	if w.keepCommitted {
-		committed, commitErr := packCommitted(path)
+		read, committed, commitErr := packCommitted(path)
 		if commitErr != nil {
 			// The footer could not be read at all — not "there is no footer",
 			// which readPackIndex reports without an error, but a volume that
@@ -624,6 +643,7 @@ func (w *sweep) pack(path string, entry os.DirEntry, partition int64) bool {
 			return false
 		}
 		if committed {
+			index = read
 			w.keep(path, partition, info.Size())
 			return false
 		}
@@ -762,6 +782,23 @@ func (w *sweep) removeDir(path string) bool {
 	return true
 }
 
+// book adds what one pack left on the volume tells of its track: the positions
+// of an index read whole, or that only the volume can say (a nil index).
+func (w *sweep) book(track string, index []packEntry) {
+	if w.positions == nil {
+		w.positions = map[string][]int64{}
+	}
+	positions, known := w.positions[track]
+	if index == nil || (known && positions == nil) {
+		w.positions[track] = nil
+		return
+	}
+	for _, held := range index {
+		positions = append(positions, held.seg)
+	}
+	w.positions[track] = positions
+}
+
 func (w *sweep) fail(err error) {
 	w.failures = append(w.failures, err)
 }
@@ -778,15 +815,17 @@ func (w *sweep) fail(err error) {
 // ErrPackCorrupt. Unlinking it here would replace that sentence with a 404 and
 // take the evidence with it — a failing volume reading as a working eviction
 // policy, which is the exact confusion ErrPackCorrupt exists to prevent.
-func packCommitted(path string) (bool, error) {
-	_, committed, err := readPackAt(path)
+//
+// The index is the pack's when it read whole, and nil for a corrupt one.
+func packCommitted(path string) ([]packEntry, bool, error) {
+	index, committed, err := readPackAt(path)
 	switch {
 	case errors.Is(err, ErrPackCorrupt):
-		return true, nil
+		return nil, true, nil
 	case err != nil:
-		return false, err
+		return nil, false, err
 	}
-	return committed, nil
+	return index, committed, nil
 }
 
 // isLayoutDir reports whether one entry is a directory this tier could have
@@ -966,6 +1005,20 @@ func (s *Spill) CommittedPositions(track api.TrackRef) ([]int64, error) {
 	return positions, nil
 }
 
+// committedSwept is CommittedPositions answered from a taker's sweep where it
+// read every pack of the track it left, and from the volume elsewhere: from the
+// sweep to Release a held tier writes and unlinks nothing, and the running node
+// is sealed until its drainTimeout; an answer later than that is #2516 (#2514).
+func (s *Spill) committedSwept(track api.TrackRef) ([]int64, error) {
+	s.mu.Lock()
+	positions, swept := s.swept[s.trackDir(track)]
+	s.mu.Unlock()
+	if swept {
+		return slices.Clone(positions), nil
+	}
+	return s.CommittedPositions(track)
+}
+
 // Unfinished reports whether this start's sweep recovered a footerless pack of
 // track: the previous run was killed while that track had a pack open, so it
 // was building the position after the newest one the pack holds (#2296).
@@ -990,6 +1043,10 @@ func (m *Memory) Unfinished(track api.TrackRef) bool {
 	return m.durable != nil && m.durable.Unfinished(track)
 }
 
+// indexRead runs at each pack readPackAt opens: nothing in production, a count where a test
+// holds a takeover to one read of each pack after the seal (#2514).
+var indexRead = func(string) {}
+
 // readPackAt opens one pack by path and reads its index, which is what
 // CommittedPositions and packCommitted both want and neither should write a
 // second open-defer-close for.
@@ -999,6 +1056,7 @@ func readPackAt(path string) ([]packEntry, bool, error) {
 		return nil, false, err
 	}
 	defer file.Close() //nolint:errcheck // a read-only handle has nothing to report on close
+	indexRead(path)
 
 	return readPackIndex(file)
 }

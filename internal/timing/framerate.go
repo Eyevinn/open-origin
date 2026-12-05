@@ -76,9 +76,12 @@ type framerate struct {
 // the quantiser's signature (33 and 34 ms at 29.97). A constant step names its
 // own rate exactly, however coarse its clock, and an exact clock is not
 // quantised, so both keep the last step's rate (user, 2026-11-10 on #1467:
-// "Only quantised clocks"). On a timescale that counts no whole number of
-// ticks to the quantum (15360, 12800 Hz) millisecond stamps are no multiple of
-// the truncated quantum, so they are not read as quantised either.
+// "Only quantised clocks"). The stage never runs on a 15360 or 12800 Hz clock:
+// the CMAF-Ingest door rescales every mdhd to 90 kHz, so SourceTimescale is
+// 90000 or 1000. Millisecond stamps that crossed such an mdhd before that
+// rescale have steps whose gcd (r.grain) is no multiple of the quantum, so they
+// are not read as quantised either (#1934, grid.go); the operator declares
+// frameRate there (#2059).
 func quantised(sourceTimescale int64, r *framerate) bool {
 	quantum := TicksIn(timestampQuantisation, sourceTimescale)
 	return quantum > 1 && r.grain%quantum == 0 && r.minStep != r.maxStep
@@ -230,6 +233,10 @@ func (s *stage) lockGrid(rate api.Rational, fellBack, giveUp bool) {
 		s.refuseGrid(rate, err)
 		return
 	}
+	if !giveUp && s.awaitsKeptBoundary(grid) {
+		s.pending.rate, s.pending.fellBack = rate, fellBack
+		return
+	}
 
 	anchor, err := SnapToGrid(grid, s.held[s.anchorIndex], s.options.SourceTimescale)
 	if err != nil {
@@ -328,24 +335,18 @@ func (s *stage) adopt(grid Grid, idr api.MediaUnit) (Anchor, bool) {
 			"arrival", !idr.ArrivalTS.IsZero())
 		return Anchor{}, false
 	}
-	adopted := Anchor{
-		PTS:       -Rescale(-left.Anchor.PTS, grid.cfg.Timescale, timescale),
-		Timescale: timescale,
-		At:        left.Anchor.At,
-	}
-	arrival := grid.TicksSince(idr.ArrivalTS, timescale)
-	if timescale == MPEG2TSTimescale && !s.options.NoTSFraming {
-		drift := adopted.GridTime(grid, idr.PTS, timescale) - arrival
-		adopted.PTS += floorDiv(drift+ptsWrap/2, ptsWrap) * ptsWrap
-	}
-	drift := adopted.GridTime(grid, idr.PTS, timescale) - arrival
+	adopted := s.keptMap(grid, idr)
+	drift := adopted.GridTime(grid, idr.PTS, timescale) - grid.TicksSince(idr.ArrivalTS, timescale)
 	opened := -Rescale(-*left.Drift, grid.cfg.Timescale, timescale)
 	// A takeover skips it while the running node still runs (user, 2026-11-24
 	// on #2333): drift is not read again on a gapless flow, so an encoder that
 	// caught up from a late start fails it with no gap. A feed that reconnects
 	// once that node stopped is judged as any restart is.
 	s.takeover = left.Takeover != nil && left.Takeover()
-	if !s.takeover && magnitude(drift-opened) > TicksIn(s.options.driftTolerance(), timescale) {
+	// A catch-up skips it too (#2520, D-2520-10): its first IDR is media the
+	// origin listed while the node was down, fetched a downtime late.
+	s.catchUp = left.CatchUp != nil && left.CatchUp()
+	if !s.takeover && !s.catchUp && magnitude(drift-opened) > TicksIn(s.options.driftTolerance(), timescale) {
 		s.note("timing: derived the anchor afresh, since the feed's first IDR sits further from the map the "+
 			"channel's log left than the drift tolerance",
 			"track", s.anchorTrack, "drift", renderTicks(drift, timescale), "opened", renderTicks(opened, timescale),
@@ -359,21 +360,82 @@ func (s *stage) adopt(grid Grid, idr api.MediaUnit) (Anchor, bool) {
 	// that position, where SnapToGrid states a derived one, without moving the
 	// map: the Interval's numbering takes over where this run's media begins,
 	// not where the log's Interval did.
-	t := adopted.GridTime(grid, idr.PTS, grid.cfg.Timescale)
-	cell := grid.Segment(t)
-	switch {
-	case grid.WithinHalfFrame(grid.PresentationStart(cell+1)-t, grid.cfg.Timescale):
-		cell++
-	case !grid.WithinHalfFrame(t-grid.PresentationStart(cell), grid.cfg.Timescale):
+	cell, off, opens := opensOn(grid, adopted, idr)
+	if !opens {
 		s.note("timing: derived the anchor afresh, since the feed's first IDR is more than half a frame off "+
 			"a position boundary on the map the channel's log left",
-			"track", s.anchorTrack, "offBoundary", renderTicks(t-grid.PresentationStart(cell), grid.cfg.Timescale))
+			"track", s.anchorTrack, "offBoundary", renderTicks(off, grid.cfg.Timescale))
 		return Anchor{}, false
 	}
 	at := InstantOfSegment(grid.cfg, cell)
 	adopted.PTS += grid.TicksSince(at, timescale) - grid.TicksSince(adopted.At, timescale)
 	adopted.At = at
 	return adopted, true
+}
+
+// keptMap is the map the channel's log left (StageOptions.Adopt) on this
+// stage's source clock, moved on a TS clock by the whole 2^33 wraps that put
+// idr nearest it (adopt).
+func (s *stage) keptMap(grid Grid, idr api.MediaUnit) Anchor {
+	left, timescale := s.options.Adopt, s.options.SourceTimescale
+	kept := Anchor{
+		PTS:       -Rescale(-left.Anchor.PTS, grid.cfg.Timescale, timescale),
+		Timescale: timescale,
+		At:        left.Anchor.At,
+	}
+	if timescale == MPEG2TSTimescale && !s.options.NoTSFraming {
+		drift := kept.GridTime(grid, idr.PTS, timescale) - grid.TicksSince(idr.ArrivalTS, timescale)
+		kept.PTS += floorDiv(drift+ptsWrap/2, ptsWrap) * ptsWrap
+	}
+	return kept
+}
+
+// opensOn is the position idr opens on the map kept, by the cut rule
+// (cellOf): within half a frame of a boundary. Otherwise it opens none, and
+// off is how far it sits past the start of the position it is in.
+func opensOn(grid Grid, kept Anchor, idr api.MediaUnit) (cell, off int64, opens bool) {
+	t := kept.GridTime(grid, idr.PTS, grid.cfg.Timescale)
+	cell = grid.Segment(t)
+	switch off = t - grid.PresentationStart(cell); {
+	case grid.WithinHalfFrame(grid.PresentationStart(cell+1)-t, grid.cfg.Timescale):
+		return cell + 1, off, true
+	case grid.WithinHalfFrame(off, grid.cfg.Timescale):
+		return cell, off, true
+	}
+	return cell, off, false
+}
+
+// awaitsKeptBoundary is a takeover of a feed whose GOP is shorter than d
+// (#2476; user, 2026-11-27): its first IDR can sit inside a position on the map
+// the running node keeps, which adopt would refuse and strays would break. So
+// the anchoring leg's anchor moves on to its first IDR held that opens a
+// position on that map, the reference's or not (#2479), and replay drops the
+// GOPs before it (StageEdge), as it drops a partial leading GOP, while the
+// running node serves them. It
+// reports true while no such IDR is held yet. The wait is bounded by d by
+// arrival, since a GOP divides d (decision 2), or by MaxHeld before that,
+// where lockGrid gives up: either way adopt derives the anchor afresh as
+// before.
+func (s *stage) awaitsKeptBoundary(grid Grid) bool {
+	left := s.options.Adopt
+	if left.Takeover == nil || left.Anchor.At.IsZero() || left.Drift == nil ||
+		left.Grid != grid.cfg || !left.Takeover() {
+		return false
+	}
+	for i := s.anchorIndex; i < len(s.held); i++ {
+		idr := s.held[i]
+		if idr.TrackID != s.anchorTrack || !idr.RandomAccess || idr.ArrivalTS.IsZero() {
+			continue
+		}
+		if _, _, opens := opensOn(grid, s.keptMap(grid, idr), idr); opens {
+			s.anchorIndex = i
+			return false
+		}
+	}
+	// Held d past the IDR it anchored on by arrival with none: the feed's IDRs
+	// keep no position on that map, and adopt says so as it did.
+	first, last := s.held[s.anchorIndex].ArrivalTS, s.held[len(s.held)-1].ArrivalTS
+	return last.Sub(first) <= ticksDuration(s.options.SegmentDuration, s.options.Timescale)
 }
 
 // recordDrift keeps the drift of the IDR an anchor was set on, grid time less
@@ -426,6 +488,17 @@ func (s *stage) takenOver(unit api.MediaUnit) bool {
 	_, placed := s.intervalDrift[unit.TrackID]
 	return s.takeover && s.anchorDrift.kept && !placed &&
 		unit.TrackID == s.anchorDrift.track && s.anchor == s.anchorDrift.on
+}
+
+// catchingUp is whether a resumed arrival-time channel still catches up on the
+// map adopt kept (#2520, D-2520-10). Its units are the media the origin listed
+// while the node was down, fetched back to back, so they arrive a downtime late
+// and their arrival says nothing of the map: they are judged by PTS continuity
+// alone (anomalous). Once the catch-up is over, or the map is no longer the one
+// the log left (a re-anchor clears kept, recordDrift), they are judged as any
+// unit is.
+func (s *stage) catchingUp() bool {
+	return s.catchUp && s.anchorDrift.kept && s.options.Adopt.CatchUp()
 }
 
 // driftOn is anchor's recorded drift, and nil for an anchor recordDrift did not

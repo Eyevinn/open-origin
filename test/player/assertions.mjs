@@ -38,6 +38,7 @@ export const SCENARIOS = Object.freeze([
   "play-programme",
   "start-over",
   "start-over-behind",
+  "node-restart",
 ]);
 
 // The verification ledger vocabulary. The driver emits the first four while
@@ -1239,7 +1240,10 @@ function programmeOf(p, d) {
 // A start-over whose document had already closed when the player loaded it
 // measured a recorded programme instead, which is the driver's timing and not
 // the player's: blocked-not-failed. A recorded programme whose document was
-// still open is the origin's: measured-not-passed.
+// still open is the origin's: measured-not-passed. A document whose seekable
+// range starts more than a segment past the programme's start was packaged by a
+// channel that joined it late, which no player can play from its start:
+// blocked-not-failed (#2400).
 export function evaluateProgrammeEnded({
   baseline,
   samples,
@@ -1254,6 +1258,7 @@ export function evaluateProgrammeEnded({
     programme,
     startedLive: baseline.startedLive,
     firstPlayingTime: baseline.firstPlayingTime,
+    seekable: baseline.seekable,
     currentTime: last.currentTime,
     duration: last.duration,
     ended: last.ended,
@@ -1271,6 +1276,19 @@ export function evaluateProgrammeEnded({
       return blockedNotFailedVerdict("the airing programme's document had closed before the player loaded it", evidence);
     }
     return failed("a recorded programme's document was still open");
+  }
+  // A document lists from the channel's first held position (internal/dash/
+  // number.go's availabilityStart), so on a programme the channel joined late
+  // its seekable range starts past the programme's start and a player rightly
+  // starts there: the start the check below asks for is not there to play
+  // (#2400). The bound is the same segment that check allows. hls.js counts 0
+  // from its first listed segment, so its range starts near 0 either way: a late
+  // join is seen here on dash.js alone.
+  if (baseline.seekable && baseline.seekable.start > segmentSeconds) {
+    return blockedNotFailedVerdict(
+      `the channel holds the programme from ${baseline.seekable.start}s, not its start`,
+      evidence,
+    );
   }
   if (!(baseline.firstPlayingTime <= segmentSeconds)) {
     return failed(`the player first played at ${baseline.firstPlayingTime}s, not within a segment of the programme's start`);
@@ -1319,6 +1337,202 @@ export function evaluateProgrammeEnded({
     return { verdict: null, status: "pending", reason: "the player has not fired ended" };
   }
   return failed(`no ended within ${timeoutSeconds}s`);
+}
+
+// --- node-restart: a player across a press on the console's Restart ------
+//
+// node-restart (#2400) presses POST /api/node/restart on the node's control
+// listener mid-playback, or, with --observe, watches a press something else
+// makes (rig.py press, #2401), and judges the player across it. The pass rule is
+// #2400's, and it has no threshold: every count is zero or rising (user,
+// 2026-11-25). From the start-up baseline on, no new `waiting`, `stalled` or
+// `error` event and no fatal error, `framesPresented` rising from each of the
+// driver's samples to the next until the player ends, and no slate (README.md, "Driving it without a
+// human": the probe's fields). The start-up `waiting` dash.js fires is in the
+// baseline (trap 1).
+
+// playbackFaultAcrossPress is the first sample that breaks the pass rule, as
+// a reason, or null; inconclusive is set instead when the page reports no
+// frame count to judge. Frames are judged from the second sample on, each
+// against the sample before it, never against the baseline: the driver samples
+// at once after it, within one frame (#2486). So a player decided on its first
+// sample has no frames judged, and evaluateNodeRestart does not pass it.
+export function playbackFaultAcrossPress(baseline, samples) {
+  let previous = null;
+  for (const sample of samples) {
+    if (fatalSinceBaseline(baseline, sample)) return { reason: `fatal error at currentTime ${sample.currentTime}s` };
+    for (const counter of ["waiting", "stalled", "error"]) {
+      if (sample[counter] > baseline[counter]) {
+        return { reason: `${sample[counter] - baseline[counter]} ${counter} event(s) after the start-up baseline, at currentTime ${sample.currentTime}s` };
+      }
+    }
+    if (sample.slate === true) return { reason: `the slate was on screen at currentTime ${sample.currentTime}s` };
+    if (previous?.ended) break;
+    if (typeof sample.framesPresented !== "number" || typeof (previous ?? baseline).framesPresented !== "number") {
+      return { inconclusive: "the page reported no framesPresented, so frames on screen could not be judged (the probe starts only on ?harness)" };
+    }
+    if (previous && !sample.ended && sample.framesPresented <= previous.framesPresented) {
+      return { reason: `framesPresented did not rise between two samples (${previous.framesPresented} then ${sample.framesPresented}) at currentTime ${sample.currentTime}s` };
+    }
+    previous = sample;
+  }
+  return null;
+}
+
+// evaluateNodeRestart judges one player across one press. press is what the
+// driver read off the node's GET /api/streams, by sample:
+//
+//   - state: "settling" before an active press, "waiting" while --observe waits
+//     for one, "pressed" once one is under way, then "handed-over" (the
+//     serving pid changed), "refused" (node.restart.state refused, the node
+//     running on), "undecided" (neither within the driver's bound) or "none"
+//     (--observe saw no press in its window);
+//   - decidedAt: the index into samples of the first sample taken once the
+//     outcome was read; reason: node.restart.reason or what the driver saw.
+//
+// A handed-over press passes once the player has played past everything it had
+// buffered when the hand-over was read and two positions more, the first the
+// successor cut and the next, so the successor's own media is on screen: the
+// bound is the player's buffer and the grid, no constant. Playing that far at
+// 1x takes as long, and two positions more is the most it may take. With a
+// programme (start-over or play-programme under a press) the programme must
+// also play to its end as evaluateProgrammeEnded holds it.
+//
+// A pass needs frames judged, so a load that would pass on fewer than two
+// samples is blocked-not-failed (user, 2026-12-01, #2486): a load the driver
+// starts after --observe's window reads press "none" on its first sample. A
+// fault, which is judged against the baseline, still fails on one sample.
+export function evaluateNodeRestart(args) {
+  const outcome = judgeNodeRestart(args);
+  if (outcome.verdict !== "passed" || args.samples.length >= 2) return outcome;
+  return blockedNotFailedVerdict("fewer than two samples, frames not judged", outcome.evidence);
+}
+
+function judgeNodeRestart({ baseline, samples, press, programme = null, segmentSeconds = SEGMENT_DURATION_SECONDS }) {
+  if (samples.length === 0) return { verdict: null, status: "pending", reason: "no samples yet" };
+  const last = samples[samples.length - 1];
+  const evidence = { press, currentTime: last.currentTime };
+  const fault = playbackFaultAcrossPress(baseline, samples);
+  if (fault?.reason) return { verdict: "measured-not-passed", status: "failed", reason: `${fault.reason} (press: ${press.state})`, evidence };
+  if (fault?.inconclusive) return inconclusiveHarnessVerdict(fault.inconclusive, evidence);
+  const ended = programme
+    ? evaluateProgrammeEnded({ baseline, samples, programme, segmentSeconds })
+    : null;
+  if (ended) evidence.programme = { verdict: ended.verdict, reason: ended.reason };
+  if (ended?.verdict && ended.verdict !== "passed") return { ...ended, evidence: { ...ended.evidence, press } };
+  switch (press.state) {
+    case "refused":
+      return blockedNotFailedVerdict(`the press was refused and the node ran on, so nothing was handed over: ${press.reason}`, evidence);
+    case "undecided":
+      return { verdict: "measured-not-passed", status: "failed", reason: `the press was neither handed over nor refused: ${press.reason}`, evidence };
+    case "none":
+      if (programme && !ended?.verdict) break;
+      return { verdict: "passed", status: "settled", reason: "no fault while watching; no press fell within this attempt", evidence };
+    case "handed-over": {
+      const at = samples[press.decidedAt];
+      if (!at) break;
+      const target = at.currentTime + (at.bufferAhead || 0) + 2 * segmentSeconds;
+      evidence.playThrough = { from: at.currentTime, bufferAhead: at.bufferAhead, target };
+      const through = last.currentTime >= target || (programme && last.ended);
+      if (through && (!programme || ended?.verdict === "passed")) {
+        return { verdict: "passed", status: "settled", reason: `rode through the press: played to ${last.currentTime}s, past the hand-over's buffer and two positions (${target}s), with no fault`, evidence };
+      }
+      if (!through && elapsedSeconds(at, last) > target - at.currentTime + 2 * segmentSeconds) {
+        return { verdict: "measured-not-passed", status: "failed", reason: `the playhead did not reach ${target}s, past the hand-over's buffer and two positions, at 1x and two positions more`, evidence };
+      }
+      break;
+    }
+    default:
+      if (programme && ended?.verdict === "passed") {
+        if (press.state === "waiting") {
+          return { verdict: "passed", status: "settled", reason: "played the programme to its end with no fault; no press fell within this attempt", evidence };
+        }
+        return blockedNotFailedVerdict("the programme ended before the press was decided", evidence);
+      }
+  }
+  return { verdict: null, status: "pending", reason: `press ${press.state}`, evidence };
+}
+
+// observedRunVerdict is a node-restart --observe run's verdict over every
+// attempt's outcome on every player (user, 2026-11-27, #2486 B2 option 1): a
+// run in which no attempt saw a press decided, handed over or refused, measured
+// nothing across a press, so it is blocked-not-failed, "no press seen", and
+// exits non-zero; one that saw at least one keeps the attempts' combined
+// verdict, which passes only if a press was handed over, none was refused (a
+// refused attempt is blocked-not-failed) and nothing stalled: a refused press
+// keeps its attempt blocked-not-failed; a run passes only when every decided
+// press was handed over and nothing stalled (user, 2026-11-30, a run with one
+// press handed over and another refused included). A stall is reported as the
+// stall, whether or not a press was seen.
+export function observedRunVerdict(outcomes) {
+  const overall = combineVerdicts(outcomes.map((o) => o?.verdict));
+  const decided = outcomes.filter((o) => ["handed-over", "refused"].includes(o?.evidence?.press?.state)).length;
+  if (decided > 0) return { verdict: overall, decidedPresses: decided, reason: null };
+  const reason = "no press seen: no attempt saw a press handed over or refused";
+  return { verdict: combineVerdicts([overall, "blocked-not-failed"]), decidedPresses: 0, reason };
+}
+
+// runVerdict is a run's verdict over every attempt on every player: the
+// attempts' combined verdict, or, on an --observe run, observedRunVerdict's.
+export function runVerdict(attempts, players, observe) {
+  const outcomes = attempts.flatMap((a) => players.map((p) => a.outcome[p]).filter(Boolean));
+  const observed = observe ? observedRunVerdict(outcomes) : null;
+  return { overall: observed ? observed.verdict : combineVerdicts(outcomes.map((o) => o.verdict)), observed };
+}
+
+// A load not started (user, 2026-12-01, #2486 option 1): node-restart --observe
+// on the live edge starts no load once its --soak-seconds window is over, since
+// a load whose first sample falls after it watches nothing. Such a load is
+// listed in its attempt's notStarted, never in its outcome, so it is never a
+// pass and never counted: the run's verdict is the loads that ran. A pressing
+// run and a --programme one have no window to close, and start every load.
+export const NOT_STARTED_WINDOW_OVER = "not started, window over";
+
+export function loadNotStarted(args, nowMs) {
+  return args.observe && !args.programme && nowMs >= args.soakDeadline ? NOT_STARTED_WINDOW_OVER : null;
+}
+
+// attemptOfLoads is one attempt from its loads by player: each load that ran
+// gives its player's outcome, and a player with no load is listed not started.
+export function attemptOfLoads(attempt, players, loads) {
+  const notStarted = players.filter((p) => !loads[p]);
+  return { attempt, loads, outcome: Object.fromEntries(players.filter((p) => loads[p]).map((p) => [p, loads[p].outcome[p]])),
+    ...(notStarted.length ? { notStarted: Object.fromEntries(notStarted.map((p) => [p, NOT_STARTED_WINDOW_OVER])) } : {}) };
+}
+
+// parseGoDuration reads a Go time.Duration string as /api/config spells one
+// ("30s", "1m30s", "500ms"), in seconds, or null.
+export function parseGoDuration(text) {
+  if (typeof text !== "string" || !/^(\d+(\.\d+)?(h|m|s|ms|us|µs|ns))+$/.test(text)) return null;
+  const unit = { h: 3600, m: 60, s: 1, ms: 1e-3, us: 1e-6, "µs": 1e-6, ns: 1e-9 };
+  let seconds = 0;
+  for (const [, value, , name] of text.matchAll(/(\d+(\.\d+)?)(h|ms|m|s|us|µs|ns)/g)) seconds += Number(value) * unit[name];
+  return seconds;
+}
+
+// segmentSecondsOf is a channel's d, read off one of its media playlists: the
+// median EXTINF, to the millisecond, or null when none is listed. A position
+// on the node's grid is d long whole, so the median is d whatever the partial
+// newest or a short one at a Configuration's edge (OUT-1).
+export function segmentSecondsOf(mediaPlaylist) {
+  const durations = [...String(mediaPlaylist).matchAll(/^#EXTINF:([0-9.]+)/gm)].map((m) => Number(m[1])).sort((a, b) => a - b);
+  if (durations.length === 0) return null;
+  return Math.round(durations[Math.floor(durations.length / 2)] * 1000) / 1000;
+}
+
+// firstVariantOf is the first variant URI a master playlist lists, or null.
+export function firstVariantOf(masterPlaylist) {
+  const line = String(masterPlaylist).split("\n").map((l) => l.trim()).find((l) => l && !l.startsWith("#"));
+  return line ?? null;
+}
+
+// pressOutcomeBoundSeconds is how long a press can take to be decided, by the
+// node's own bounds (cmd/open-origin/takeover.go): the same-cut gate's five
+// positions of d (#2469), the seal at its floor, the drain timeout (#2359), the
+// taker's answer, waited for the drain timeout from the seal (#2331), and 10 s
+// for the successor to start; internal/live's press lanes wait the same.
+export function pressOutcomeBoundSeconds(segmentSeconds, drainTimeoutSeconds) {
+  return 5 * segmentSeconds + 2 * drainTimeoutSeconds + 10;
 }
 
 // A scenario that needs a mutation it cannot perform reports blocked-not-

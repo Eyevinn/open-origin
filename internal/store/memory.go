@@ -390,6 +390,123 @@ func (m *Memory) CommittedPositions(track api.TrackRef) ([]int64, error) {
 	return m.durable.CommittedPositions(track)
 }
 
+// Yielded is Yield's answer per track (#2489).
+type Yielded map[api.TrackRef]YieldedTrack
+
+// YieldedTrack is one track's part of Yield's answer: the positions its ring
+// gave up, and what it needs to say which positions the taker serves from the
+// volume.
+type YieldedTrack struct {
+	// Dropped is each position the ring gave up, sorted.
+	Dropped []int64
+	// committed is every position the volume held at Yield, sorted; kept is
+	// each of those the ring kept: alike, still growing, or missed on its read.
+	committed, kept []int64
+}
+
+// FromVolume reports whether the taker serves position seg of ref as the
+// volume holds it, the running node's cut, rather than as it cut it: the volume
+// held seg at Yield and the ring did not keep it, whether it gave seg up or
+// never held it. A position the volume lacks, one the ring kept, and every one
+// above the volume's top are the taker's own (#2491's review, blocking 2).
+func (y Yielded) FromVolume(ref api.TrackRef, seg int64) bool {
+	track := y[ref]
+	_, held := slices.BinarySearch(track.committed, seg)
+	_, kept := slices.BinarySearch(track.kept, seg)
+	return held && !kept
+}
+
+// Yield drops from the ring each completed position, at or below the newest one
+// the durable tier has committed on its track, whose bytes are not the committed
+// ones, and answers them per track. It is a taker's rule (c) on the read side
+// (ADR-0017, #2489): Read answers from the ring first, so without it the taker
+// would serve its own cut of a position the running node committed, where the
+// volume holds that node's. A position whose bytes are the volume's, one still
+// growing, one the volume does not hold, and every one above the newest
+// committed keep their ring copy. A read of the volume that fails other than as
+// a miss is answered before anything is dropped, so the ring is left as it was
+// (#2491's review F5).
+func (m *Memory) Yield() (Yielded, error) {
+	if m.durable == nil {
+		return nil, nil
+	}
+	m.mu.Lock()
+	refs := make([]api.TrackRef, 0, len(m.tracks))
+	for key := range m.tracks {
+		refs = append(refs, api.TrackRef{Channel: key.channel, ConfigID: key.configID, Track: key.track})
+	}
+	m.mu.Unlock()
+
+	type unlike struct {
+		ref   api.TrackRef
+		seg   int64
+		found *segment
+	}
+	var drops []unlike
+	var errs []error
+	yielded := Yielded{}
+	for _, ref := range refs {
+		committed, err := m.durable.committedSwept(ref)
+		if err != nil || len(committed) == 0 {
+			errs = append(errs, err)
+			continue
+		}
+		top := committed[len(committed)-1]
+		m.mu.Lock()
+		state, ok := m.tracks[keyOf(ref)]
+		if !ok { // swept since the refs were listed (#2491's review F3)
+			m.mu.Unlock()
+			continue
+		}
+		below := map[int64]*segment{}
+		for seg, found := range state.segments {
+			if seg <= top {
+				below[seg] = found
+			}
+		}
+		m.mu.Unlock()
+		track := YieldedTrack{committed: committed}
+		for seg, found := range below {
+			found.mu.Lock()
+			ours, done := found.data, found.completed
+			found.mu.Unlock()
+			theirs, err := m.durable.Get(ref, seg)
+			// A miss keeps the taker's copy, even of a position the volume
+			// listed: a sweep at the window's tail removes packs between the
+			// two reads (#2491's review r2 N1).
+			if !done || errors.Is(err, ErrNotFound) || (err == nil && bytes.Equal(ours, theirs)) {
+				track.kept = append(track.kept, seg)
+				continue
+			}
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			drops = append(drops, unlike{ref: ref, seg: seg, found: found})
+		}
+		slices.Sort(track.kept)
+		yielded[ref] = track
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+
+	m.mu.Lock()
+	for _, drop := range drops {
+		if state, ok := m.tracks[keyOf(drop.ref)]; ok && state.segments[drop.seg] == drop.found {
+			delete(state.segments, drop.seg)
+		}
+		track := yielded[drop.ref]
+		track.Dropped = append(track.Dropped, drop.seg)
+		yielded[drop.ref] = track
+	}
+	m.mu.Unlock()
+	for _, track := range yielded {
+		slices.Sort(track.Dropped)
+	}
+	return yielded, nil
+}
+
 // RecordConfiguration and ConfigurationRecord carry the resumption record
 // (resumption.go) through to the tier that has a volume to keep it on, and reach
 // through m.durable for HighestConfigID's reason: all three are statements about
@@ -545,6 +662,9 @@ func (m *Memory) finishSweeps(sweeps []sweepResult) {
 			victim.abandon()
 		}
 		m.unlinkPartitions(swept.ref, swept.partitions)
+		if m.durable != nil && swept.keepFrom > 0 {
+			m.durable.ageKept(swept.ref, swept.keepFrom)
+		}
 		if !swept.released {
 			continue
 		}
@@ -731,7 +851,7 @@ func (s *session) segmentForWrite(track api.TrackID, seg int64) (*segment, []swe
 		// segment the stop completes opens under a zero Retention (#568).
 		state.retention = ret
 	}
-	swept.segments, swept.partitions, _ = s.store.sweepLocked(swept.ref, state, ret, seg, false)
+	swept.segments, swept.partitions, swept.keepFrom, _ = s.store.sweepLocked(swept.ref, state, ret, seg, false)
 	sweeps := []sweepResult{swept}
 	if state.observedPartition != rolledFrom {
 		// A roll of the live namespace is the clock every namespace this one's
@@ -751,6 +871,9 @@ type sweepResult struct {
 	ref        api.TrackRef
 	segments   []*segment
 	partitions []int64
+	// keepFrom is the live namespace's disk edge on a roll, zero otherwise: a
+	// previous run's kept packs below it leave the volume (#2500).
+	keepFrom int64
 	// released reports that the namespace is gone from the ring, so once its
 	// last partitions are unlinked the durable tier forgets it too (#525).
 	released bool

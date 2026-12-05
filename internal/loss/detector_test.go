@@ -114,6 +114,22 @@ func TestTheTimeoutIsNotReachedEarly(t *testing.T) {
 	}
 }
 
+// TestAShiftedStampIsThatMuchLater is D-2520-16's half in this package: a
+// caller whose arrival stamps were taken on a clock held back, since let go,
+// moves them forward, and the timeout is then measured from where they moved.
+func TestAShiftedStampIsThatMuchLater(t *testing.T) {
+	d := open(t, policy())
+	d.Shift(time.Second)
+	d.Advance(at(timeout))
+	if d.Down("main", true) {
+		t.Fatalf("down at %s on a stamp shifted 1s past the epoch", timeout)
+	}
+	d.Advance(at(timeout + time.Second))
+	if !d.Down("main", true) {
+		t.Fatalf("not down at %s, the timeout after the shifted stamp", timeout+time.Second)
+	}
+}
+
 // TestAHealthyVerdictFromTheCallerSwitchesTheClauseOff is the entry condition:
 // the machine never concludes a subject is in trouble its caller has not
 // already said so about, however long the gap.

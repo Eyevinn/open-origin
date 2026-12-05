@@ -132,7 +132,7 @@ func assertRecovered(t *testing.T, spill *Spill, path string, all map[int64][]by
 		}
 	}
 	if exists(t, path) {
-		if committed, commitErr := packCommitted(path); commitErr != nil || !committed {
+		if _, committed, commitErr := packCommitted(path); commitErr != nil || !committed {
 			t.Errorf("the swept pack is committed=%t (%v), want an ordinary committed pack", committed, commitErr)
 		}
 	}

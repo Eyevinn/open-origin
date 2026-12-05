@@ -128,12 +128,12 @@ func ListenHandoff(path string) (*net.UnixListener, error) {
 }
 
 // ServeHandoff answers every connection on listener with offer's sockets and
-// anchors, then hands the connection to hand as a Handover, which owns the
+// anchors, then hands the connection to hand as a Handoff, which owns the
 // takeover from there and returns once it has ended; a nil hand ends it at
 // once. Connections are answered one at a time, so one takeover runs at a
 // time. It returns once listener is closed. offer's files are closed after
 // each answer.
-func ServeHandoff(listener *net.UnixListener, offer func() Offer, hand func(*Handover)) error {
+func ServeHandoff(listener *net.UnixListener, offer func() Offer, hand func(*Handoff)) error {
 	for {
 		conn, err := listener.AcceptUnix()
 		if err != nil {
@@ -150,9 +150,9 @@ func ServeHandoff(listener *net.UnixListener, offer func() Offer, hand func(*Han
 			_ = file.Close()
 		}
 		if err == nil && hand != nil {
-			handover := newHandover(conn, asked, granted)
-			hand(handover)
-			handover.Close()
+			handoff := newHandoff(conn, asked, granted)
+			hand(handoff)
+			handoff.Close()
 		}
 		_ = conn.Close()
 	}
@@ -188,7 +188,7 @@ func writeHandoff(conn *net.UnixConn, offer Offer, forwarded int) error {
 // Takeover connects to the running node's hand-off socket at path and returns
 // what it passed, its sockets and anchors, once they have arrived; the
 // datagrams it forwards from then on, and what it says, arrive on the Taking
-// (handover.go). A ctx that ends first ends the wait, and Takeover returns
+// (takeover.go). A ctx that ends first ends the wait, and Takeover returns
 // ctx's cause: a running node that never answers would otherwise hold the
 // taker for good.
 func Takeover(ctx context.Context, path string) (*Taking, error) {

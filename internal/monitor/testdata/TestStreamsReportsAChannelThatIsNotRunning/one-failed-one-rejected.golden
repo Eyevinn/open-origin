@@ -3,7 +3,9 @@
     "role": "all-in-one",
     "ha_profile": "standalone",
     "generation": 1,
-    "at": "2026-08-14T11:00:00Z"
+    "at": "2026-08-14T11:00:00Z",
+    "pid": 4242,
+    "started_at": "2026-08-14T10:00:00Z"
   },
   "channels": [
     {

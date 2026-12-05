@@ -59,7 +59,10 @@ func TestARemovedRenditionDoesNotHoldReadinessDown(t *testing.T) {
 
 // TestASupervisedRebuildKeepsEveryRemainingSeries is the constraint the fix is
 // under: a rebuild of the same Configuration opens the same track and input
-// set, and Channel's promise — series continue rather than reset — still holds.
+// set, and Channel's promise — series continue rather than reset — still holds
+// for every series but input_active. Which leg carries is cleared at the
+// reopen and absent until the rebuilt stage's arbiter reports its legs, which
+// a stage with no standby never does (#2471).
 func TestASupervisedRebuildKeepsEveryRemainingSeries(t *testing.T) {
 	clock := timing.NewScriptedClock(healthEpoch)
 	health := NewHealth(clock)
@@ -75,8 +78,8 @@ func TestASupervisedRebuildKeepsEveryRemainingSeries(t *testing.T) {
 	if got := gauge(t, health, "open_origin_segments_produced_total"); got != 2 {
 		t.Errorf("segments_produced_total = %v after a rebuild of the same Configuration, want 2", got)
 	}
-	if got := gauge(t, health, "open_origin_input_active"); got != 1 {
-		t.Errorf("input_active = %v after a rebuild of the same Configuration, want 1", got)
+	if exported := scrape(t, health); strings.Contains(exported, "open_origin_input_active{") {
+		t.Errorf("input_active is exported after the reopen, before any arbiter reported a leg:\n%s", exported)
 	}
 }
 

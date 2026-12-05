@@ -19,18 +19,22 @@ import (
 // roll does not stall another's Put, a commit is two syncs, and a Get or an
 // eviction meets a commit still running (#2267, #2368).
 
-// holdSync makes spill's commit of the pack at path wait inside its first sync
-// until release runs, and closes entered once it is there: a slow disk's fsync,
-// without a slow disk (#2267). Set before the roll, so the commit goroutine
-// sees it.
-func holdSync(t *testing.T, spill *Spill, path string) (entered <-chan struct{}, release func()) {
+// holdSync makes spill's commit of the pack at each path wait inside its first
+// sync until release runs, and sends on entered once each is there: a slow
+// disk's fsync, without a slow disk (#2267). Set before the roll, so the commit
+// goroutine sees it.
+func holdSync(t *testing.T, spill *Spill, paths ...string) (entered <-chan struct{}, release func()) {
 	t.Helper()
-	in, out := make(chan struct{}), make(chan struct{})
-	var held, released sync.Once
+	in, out := make(chan struct{}, len(paths)), make(chan struct{})
+	held := make(map[string]*sync.Once, len(paths))
+	for _, path := range paths {
+		held[path] = new(sync.Once)
+	}
+	var released sync.Once
 	spill.syncPack = func(file *os.File, data []byte) error {
-		if file.Name() == path {
-			held.Do(func() {
-				close(in)
+		if once := held[file.Name()]; once != nil {
+			once.Do(func() {
+				in <- struct{}{}
 				<-out
 			})
 		}
@@ -215,12 +219,14 @@ func TestAPartitionEvictedWhileItsPackCommitsIsUnlinkedWhenTheCommitLands(t *tes
 	}
 }
 
-// TestRollingAcrossNamespacesAtOnceLogsEachPutsWait is a measurement, not a gate: n
-// namespaces each hold an open pack of testPartition segments, then all roll at
-// once, one goroutine each, as n sinks do at a grid instant. It logs each Put's
-// latency against a roll alone. While the commit ran under the tier's one write
-// lock, the slowest of the n waited about n rolls (#2267).
-func TestRollingAcrossNamespacesAtOnceLogsEachPutsWait(t *testing.T) {
+// TestRollingAcrossNamespacesAtOnceNoPutWaitsOnACommit: n namespaces each hold
+// an open pack of testPartition segments, then all roll at once, one goroutine
+// each, as n sinks do at a grid instant, with every commit held in its sync.
+// Every Put returns, and then the spill lock is free: the roll-stall guard's
+// bound (TestOneChannelsRollDoesNotStallAnothersPut) across n rolls (#2386).
+// While the commit ran under the tier's one write lock, the slowest of the n
+// waited about n rolls (#2267); each Put's wait is logged against a roll alone.
+func TestRollingAcrossNamespacesAtOnceNoPutWaitsOnACommit(t *testing.T) {
 	segment := make([]byte, 256<<10)
 	for _, n := range []int{1, 20} {
 		retention := fixedRetention(Retention{Window: time.Hour, SegmentDuration: testD})
@@ -228,7 +234,8 @@ func TestRollingAcrossNamespacesAtOnceLogsEachPutsWait(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewSpill: %v", err)
 		}
-		refs := make([]api.TrackRef, n)
+		t.Cleanup(spill.Settle)
+		refs, paths := make([]api.TrackRef, n), make([]string, n)
 		for i := range refs {
 			refs[i] = api.TrackRef{Channel: api.ChannelID(fmt.Sprintf("c%02d", i)), ConfigID: 1, Track: "v"}
 			for seg := int64(0); seg < testPartition; seg++ {
@@ -236,24 +243,49 @@ func TestRollingAcrossNamespacesAtOnceLogsEachPutsWait(t *testing.T) {
 					t.Fatalf("Put: %v", err)
 				}
 			}
+			paths[i] = spill.packPath(refs[i], 0)
 		}
+		entered, release := holdSync(t, spill, paths...)
 		waits := make([]time.Duration, n)
-		var wg sync.WaitGroup
+		returned := make(chan error, n)
 		start := make(chan struct{})
 		for i, ref := range refs {
-			wg.Add(1)
 			go func() {
-				defer wg.Done()
 				<-start
 				began := time.Now()
-				if err := spill.Put(ref, testPartition, segment); err != nil {
-					t.Errorf("Put: %v", err)
-				}
+				err := spill.Put(ref, testPartition, segment)
 				waits[i] = time.Since(began)
+				returned <- err
 			}()
 		}
 		close(start)
-		wg.Wait()
+		deadline := time.After(testsupport.WaitCap(t))
+		for range n {
+			select {
+			case err := <-returned:
+				if err != nil {
+					t.Fatalf("Put: %v", err)
+				}
+			case <-deadline:
+				t.Fatalf("n=%d: a Put that rolls waited on another namespace's pack commit, held in its sync: "+
+					"one write lock for the whole node holds every channel's packager behind every roll", n)
+			}
+		}
+		for range n {
+			select {
+			case <-entered:
+			case <-deadline:
+				t.Fatalf("n=%d: a rolled pack's commit never reached its sync", n)
+			}
+		}
+		// Every Put has returned, so only the n commits, held in their syncs,
+		// can hold the lock.
+		if !spill.mu.TryLock() {
+			t.Fatalf("n=%d: the spill lock is held while the rolled packs' commits wait in their syncs", n)
+		}
+		spill.mu.Unlock()
+		release()
+		spill.Settle()
 		sort.Slice(waits, func(i, j int) bool { return waits[i] < waits[j] })
 		t.Logf("n=%d namespaces rolling at once: fastest Put %v, median %v, slowest %v",
 			n, waits[0], waits[n/2], waits[n-1])

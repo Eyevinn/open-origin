@@ -1,9 +1,16 @@
-"""rig.py's schedule, the title drawtext reads, the cue it writes and its port refusal (#1601)."""
+"""rig.py's schedule, the title drawtext reads, the cue it writes, its port refusal (#1601) and the
+successor it follows after a press (#2399)."""
+import contextlib
+import http.server
+import io
+import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import tempfile
+import threading
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -43,16 +50,6 @@ class Schedule(unittest.TestCase):
         got = {(p.findtext("title"), p.findtext("category"), p.findtext("desc")) for p in root.iter("programme")}
         self.assertEqual(got, {(title, *rig.ABOUT[title]) for title in {p["title"] for p in progs}})
         self.assertTrue(all(category and desc for _, category, desc in got))
-
-
-class Restart(unittest.TestCase):
-    def test_only_the_node_exiting_for_a_restart_is_started_again(self):
-        # The console's Restart drains the node and exits it with 75 (cmd/open-origin's exitRestart)
-        self.assertEqual(rig.NODE_RESTART, 75)
-        self.assertTrue(rig.restarts("node", 75))
-        self.assertFalse(rig.restarts("node", 0))
-        self.assertFalse(rig.restarts("node", 1))
-        self.assertFalse(rig.restarts("feed", 75))
 
 
 class Cue(unittest.TestCase):
@@ -210,6 +207,87 @@ class Ports(unittest.TestCase):
             s.bind(("0.0.0.0", 0))  # as refuse_held_ports checks: macOS gives loopback a port held on the LAN (#1656)
             port = s.getsockname()[1]
         rig.refuse_held_ports({"control": port})
+
+
+class Press(unittest.TestCase):
+    """A press on the console's Restart (#2397): the old node exits 0 and a successor the rig did not
+    start serves on; the rig follows it by the pid /api/streams names (#2399)."""
+
+    def serve(self, doc):
+        """A stand-in for the node's control listener, answering /api/streams with doc()."""
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps(doc()).encode()
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return f"http://127.0.0.1:{srv.server_address[1]}/api/streams"
+
+    def orphan(self):
+        """A process that is not this one's child, as a successor is not the rig's: its own parent,
+        the old node, has exited."""
+        pid = int(subprocess.run(["sh", "-c", "sleep 300 >/dev/null 2>&1 & echo $!"],
+                                 capture_output=True, text=True, check=True).stdout)
+        def kill():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        self.addCleanup(kill)
+        return pid
+
+    def test_after_a_press_the_rig_runs_on_and_its_checks_and_teardown_reach_the_successor(self):
+        old = subprocess.Popen(["true"])
+        old.wait()  # the old node, exited 0 once its successor answered
+        successor = self.orphan()
+        feed = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(feed.wait)
+        self.addCleanup(feed.kill)
+        serving = {"pid": successor}
+        api = self.serve(lambda: {"node": serving})
+        procs = [("node", old), ("feed", feed)]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rig.follow(procs, api, "/out")
+        self.assertEqual([(n, p.pid) for n, p in procs], [("node", successor), ("feed", feed.pid)])
+        self.assertIn(f"pid {old.pid} to pid {successor}", out.getvalue())
+        rig.follow(procs, api, "/out")  # the next check finds the successor running: no exit
+        node = procs[0][1]
+        node.terminate()  # the teardown's signal, to the pid /api/streams names
+        node.wait(timeout=5)
+        self.assertIsNotNone(node.poll())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(successor, 0)
+        node.kill()  # gone already: no error, so the teardown's finally runs on (review r1 N2 on #2473)
+        self.assertIsNone(feed.poll())
+        serving["pid"] = None  # no node answers now: the successor's exit is the node's
+        with self.assertRaises(SystemExit) as e:
+            rig.follow(procs, api, "/out", wait=0.5)
+        self.assertIn("node exited", str(e.exception))
+
+    def test_a_node_that_exits_with_no_successor_stops_the_rig(self):
+        old = subprocess.Popen(["sh", "-c", "exit 3"])
+        old.wait()
+        api = self.serve(lambda: {"node": {"pid": old.pid}})  # the old pid still named: nothing took it over
+        with self.assertRaises(SystemExit) as e:
+            rig.follow([("node", old)], api, "/out", wait=0.5)
+        self.assertEqual(str(e.exception), "node exited (3); see /out/node.log")
+
+    def test_a_successor_no_api_names_is_never_signalled(self):
+        stray = self.orphan()
+        api = self.serve(lambda: {"node": {}})
+        node = rig.Successor(stray, api)
+        with contextlib.redirect_stdout(io.StringIO()):
+            node.terminate()
+        node.wait(timeout=1)
+        self.assertIsNone(node.poll())
+        self.assertTrue(node.left)  # the rig's closing line names it (review r1 N3 on #2473)
+        os.kill(stray, 0)  # still running
 
 
 @unittest.skipUnless(subprocess.run(["sh", "-c", "command -v ffmpeg"], capture_output=True).returncode == 0,

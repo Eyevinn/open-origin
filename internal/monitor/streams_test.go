@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/config"
 	"github.com/Eyevinn/open-origin/internal/hub"
 	"github.com/Eyevinn/open-origin/internal/testgolden"
+	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
@@ -142,6 +144,76 @@ func TestStreamsCarriesTheFirstReadFailureAfterTheToken(t *testing.T) {
 	}
 	for _, channel := range body.Channels {
 		if channel.Reason != want[channel.ID] {
+			t.Errorf("%s's reason is %q, want %q", channel.ID, channel.Reason, want[channel.ID])
+		}
+	}
+}
+
+// TestStreamsShowsAPulledMasterAsItsHostInAReason is the user's D-2538-1 on
+// #2538: /api/streams' reason shows an hls-pull master as its host alone, as the
+// endpoint does, since an origin's token can ride in its path. The reasons are
+// the stages' own words: the start-deadline defect a failed channel carries
+// (channel/defect.go), and a first read's refusal of the master
+// (ingest/hlspull.go), whose master a 64-rune cut no longer reaches. Another
+// transport's address is shown as it was.
+func TestStreamsShowsAPulledMasterAsItsHostInAReason(t *testing.T) {
+	const pathToken = "a-path-token"
+	master := "https://origin.example/live/" + pathToken + "/master.m3u8"
+	document := `channels: {
+	[string]: {
+		anchorSource:    "hls-program-date-time"
+		frameRate:       "25"
+		segmentDuration: "2s"
+		inputs: origin: {
+			address: {transport: "hls-pull", url: "` + master + `?token=a-stream-key"}
+			tracks: [{name: "v", kind: "video", bandwidth: 4_000_000, resolution: "1920x1080", rendition: "v"}]
+		}
+	}
+	failed: {}
+	large: {}
+	variant: {}
+}
+`
+	load := func(...config.Source) (*config.Config, error) {
+		return config.Load(config.FromBytes("config.cue", []byte(document)))
+	}
+	failures := map[api.ChannelID]string{
+		"large":   "playlist-too-large: " + master + " is over the 16777216-byte budget every fetched object is held to",
+		"variant": "playlist-too-large: v/index.m3u8 (master " + master + ") is over the 16777216-byte budget",
+	}
+	handler, _ := control(t, load, scripted{
+		{ID: "failed", Lifecycle: hub.LifecycleFailed, Since: stateEpoch,
+			Reason: "track v on input origin: no input at hls-pull://origin.example/live/" + pathToken +
+				"/master.m3u8 after 10s"},
+		{ID: "large", Lifecycle: hub.LifecycleRejected, Reason: hub.ReasonAwaitingFirstRead, Since: stateEpoch},
+		{ID: "variant", Lifecycle: hub.LifecycleRejected, Reason: hub.ReasonAwaitingFirstRead, Since: stateEpoch},
+		{ID: "cam", Lifecycle: hub.LifecycleFailed, Since: stateEpoch,
+			Reason: "track v on input cam: no input at udp://239.1.2.3:5000 after 10s"},
+	}, func(o *Options) {
+		o.FirstReadFailure = func(id api.ChannelID) string { return failures[id] }
+	})
+
+	var body struct {
+		Channels []struct {
+			ID     string `json:"id"`
+			Reason string `json:"reason"`
+		} `json:"channels"`
+	}
+	response := do(t, handler, http.MethodGet, "/api/streams", nil)
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decoding /api/streams: %v\n%s", err, response.Body)
+	}
+	want := map[string]string{
+		"failed":  "track v on input origin: no input at hls-pull://origin.example after 10s",
+		"large":   "awaiting_first_read: playlist-too-large: https://origin.example is over the 16777216-…",
+		"variant": "awaiting_first_read: playlist-too-large: v/index.m3u8 (master https://origin.example)…",
+		"cam":     "track v on input cam: no input at udp://239.1.2.3:5000 after 10s",
+	}
+	if len(body.Channels) != len(want) {
+		t.Fatalf("the body carries %d channels, want %d", len(body.Channels), len(want))
+	}
+	for _, channel := range body.Channels {
+		if channel.Reason != want[channel.ID] || strings.Contains(channel.Reason, pathToken) {
 			t.Errorf("%s's reason is %q, want %q", channel.ID, channel.Reason, want[channel.ID])
 		}
 	}
@@ -324,6 +396,80 @@ func TestStreamsNamesEveryDeclaredInputAndWhatItIsOn(t *testing.T) {
 					channel.ID, input.Name, input.Transport, input.Inherited, want,
 					channel.ID, want)
 			}
+		}
+	}
+}
+
+// TestStreamsSaysWhichInputCarriesTheChannel is a udp channel with an SRT
+// standby (#2471): each input's carrying is Health.Carrying's reading, as
+// InputActive last reported it, and a failover moves it within the one report
+// the arbiter makes per leg. Before the arbiter reports, the channel reads as
+// one with no group: every input carries.
+func TestStreamsSaysWhichInputCarriesTheChannel(t *testing.T) {
+	handler, deps := control(t, config.Load, scripted{{
+		ID: "ch-r", Lifecycle: hub.LifecycleRunning, ConfigHash: "a12f9c04", Since: stateEpoch,
+		Inputs: []hub.InputDescription{
+			{Name: "main", SourceInfo: api.SourceInfo{Transport: "udp", Endpoint: "udp://239.0.0.1:5000"}},
+			{Name: "backup", SourceInfo: api.SourceInfo{Transport: "srt", Endpoint: "srt://ch-r/backup"}},
+		},
+	}})
+	carrying := func(golden string) map[string]bool {
+		t.Helper()
+		var body struct {
+			Channels []struct {
+				Inputs []struct {
+					Name     string `json:"name"`
+					Carrying *bool  `json:"carrying"`
+				} `json:"inputs"`
+			} `json:"channels"`
+		}
+		response := do(t, handler, http.MethodGet, "/api/streams", nil)
+		testgolden.Assert(t, golden, response.Body.Bytes())
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decoding /api/streams: %v\n%s", err, response.Body)
+		}
+		out := map[string]bool{}
+		for _, input := range body.Channels[0].Inputs {
+			if input.Carrying == nil {
+				t.Fatalf("input %s states no carrying: %s", input.Name, response.Body)
+			}
+			out[input.Name] = *input.Carrying
+		}
+		return out
+	}
+	for _, step := range []struct {
+		golden string
+		report func(Reporter)
+		want   map[string]bool
+	}{
+		{"no-group-reported", func(Reporter) {}, map[string]bool{"main": true, "backup": true}},
+		{"udp-carries", func(r Reporter) { r.InputActive("main", true); r.InputActive("backup", false) },
+			map[string]bool{"main": true, "backup": false}},
+		{"srt-standby-carries", func(r Reporter) { r.InputActive("main", false); r.InputActive("backup", true) },
+			map[string]bool{"main": false, "backup": true}},
+	} {
+		step.report(deps.Health.Channel("ch-r"))
+		if got := carrying(step.golden); !maps.Equal(got, step.want) {
+			t.Errorf("%s: carrying = %v, want %v", step.golden, got, step.want)
+		}
+	}
+}
+
+// TestAReapplyWithNoStandbyLeavesNoCarryingReading is the stale reading #2474's
+// review found: a udp active with an SRT standby is carried by the udp leg, and
+// a reapply declares no standby (both legs active, or the SRT leg alone). That
+// stage builds no arbiter, so nothing reports again; a reading kept across the
+// reopen would say the SRT leg does not carry, and the Restart confirm would
+// leave out a channel whose SRT sender reconnects.
+func TestAReapplyWithNoStandbyLeavesNoCarryingReading(t *testing.T) {
+	for _, inputs := range [][]string{{"main", "backup"}, {"backup"}} {
+		health := NewHealth(timing.NewScriptedClock(healthEpoch))
+		first := health.Open("ch", nil, []string{"main", "backup"}, false)
+		first.InputActive("main", true)
+		first.InputActive("backup", false)
+		health.Open("ch", nil, inputs, false)
+		if got := health.Carrying("ch"); got != nil {
+			t.Errorf("reapplied with %v and no standby: Carrying = %v, want no reading", inputs, got)
 		}
 	}
 }

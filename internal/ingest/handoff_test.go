@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,12 +32,7 @@ import (
 // 2026-11-22).
 func handoffPath(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "fxho")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return filepath.Join(dir, "handoff.sock")
+	return filepath.Join(testsupport.ShortTempDir(t), "handoff.sock")
 }
 
 // serveOffer answers the hand-off socket at path with offer until the test
@@ -49,7 +45,7 @@ func serveOffer(t *testing.T, path string, offer func() Offer) {
 		t.Fatalf("ListenHandoff: %v", err)
 	}
 	served := make(chan error, 1)
-	go func() { served <- ServeHandoff(listener, offer, func(h *Handover) { <-h.Answered() }) }()
+	go func() { served <- ServeHandoff(listener, offer, func(h *Handoff) { <-h.Answered() }) }()
 	t.Cleanup(func() {
 		_ = listener.Close()
 		if err := <-served; err != nil {
@@ -253,11 +249,10 @@ func handedSocket(conn *net.UDPConn, key string) *datagramSocket {
 
 // takingOver runs one takeover over a fresh hand-off socket offering sockets,
 // and returns the running node's half and the taker's. The running node's half
-// stays open until the test ends, as a node's does until its handOver returns.
-func takingOver(t *testing.T, sockets func() map[string]*os.File) (*Handover, *Taking) {
+// stays open until the test ends, as a node's does until its takenOver returns.
+func takingOver(t *testing.T, sockets func() map[string]*os.File) (*Handoff, *Taking) {
 	t.Helper()
 	t.Cleanup(func() {
-		handingOver.Store(nil)
 		ceasedReading.Store(false)
 		resumeReading()
 	})
@@ -266,11 +261,11 @@ func takingOver(t *testing.T, sockets func() map[string]*os.File) (*Handover, *T
 	if err != nil {
 		t.Fatalf("ListenHandoff: %v", err)
 	}
-	handed, finish := make(chan *Handover, 1), make(chan struct{})
+	handed, finish := make(chan *Handoff, 1), make(chan struct{})
 	served := make(chan error, 1)
 	go func() {
 		served <- ServeHandoff(listener, func() Offer { return Offer{Sockets: sockets()} },
-			func(h *Handover) { handed <- h; <-finish })
+			func(h *Handoff) { handed <- h; <-finish })
 	}()
 	t.Cleanup(func() {
 		close(finish)
@@ -438,12 +433,81 @@ func TestTheRunningNodeSealsOnlyWhenTheTakerCutEveryTrackAsItDid(t *testing.T) {
 				t.Fatalf("the gate decided %v, want agreement %v", err, tc.agrees)
 			}
 			if tc.agrees {
+				// What the running node logs the gate passed on (#2402): each
+				// track's first position compared, with both digests.
+				second := cutOf(track, 2, []byte("second")).Sum
+				want := []Alike{
+					{Track: track, Seg: 2, Ours: second, Theirs: second},
+					{Track: other, Seg: 2, Ours: second, Theirs: second},
+				}
+				if got := h.Alike(); !slices.Equal(got, want) {
+					t.Errorf("the gate passed on %+v, want %+v", got, want)
+				}
 				return
 			}
 			h.Refuse(h.GateErr())
 			waitFor(t, taking.Sealed(), "the taker reading the refusal")
 			if err := taking.Outcome(); err == nil || !strings.Contains(err.Error(), "refused") {
 				t.Errorf("the refused taker read its outcome as %v", err)
+			}
+		})
+	}
+}
+
+// TestTheGateWaitsForEveryTrackItGatesNotOnlyThoseThisNodeHasPackaged is the
+// PDT arm of #2402's lane, red in the lead's parallel gate of 75ae7d06: a
+// gate on a channel's video and audio passed once the video agreed, at a
+// boundary where this node had packaged the video's position and not yet the
+// audio's, so the press sealed with the audio never compared. The gate is
+// passed only once every track GateOn names has a position both cut alike; a
+// taker that cuts none of one is refused when the running node gives up, and
+// one that cuts it differently is refused at once.
+func TestTheGateWaitsForEveryTrackItGatesNotOnlyThoseThisNodeHasPackaged(t *testing.T) {
+	video := api.TrackRef{Channel: "one", ConfigID: 1, Track: "video"}
+	audio := api.TrackRef{Channel: "one", ConfigID: 1, Track: "audio"}
+	for _, tc := range []struct {
+		name   string
+		audio  string // what the taker cuts of audio's position 2; empty is nothing
+		agrees bool
+	}{
+		{name: "audio cut alike", audio: "second", agrees: true},
+		{name: "audio cut differently", audio: "elsewise"},
+		{name: "audio never cut"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			judged := make(chan Cut, 4)
+			hook := func(cut Cut) { judged <- cut }
+			cutJudged.Store(&hook)
+			t.Cleanup(func() { cutJudged.Store(nil) })
+			h, taking := takingOver(t, func() map[string]*os.File { return nil })
+			h.GateOn(map[api.ChannelID][]api.TrackID{"one": {"video", "audio"}})
+			taking.Cut(video, 1, []byte("partial")) // each track's first is never told
+			taking.Cut(audio, 1, []byte("partial"))
+			h.Record(video, 2, []byte("second"))
+			taking.Cut(video, 2, []byte("second"))
+			select {
+			case <-judged:
+			case <-time.After(testsupport.WaitCap(t)):
+				t.Fatal("the running node never judged the taker's video cut")
+			}
+			select {
+			case <-h.Agreed():
+				t.Fatalf("the gate was decided (%v) on the video alone, the audio it gates not yet packaged "+
+					"here: it passed on %+v", h.GateErr(), h.Alike())
+			default:
+			}
+			h.Record(audio, 2, []byte("second"))
+			if tc.audio != "" {
+				taking.Cut(audio, 2, []byte(tc.audio))
+			} else {
+				h.GiveUp("the test's bound") // the running node's expiry (sameCutBound)
+			}
+			waitFor(t, h.Agreed(), "the gate's decision")
+			if err := h.GateErr(); (err == nil) != tc.agrees {
+				t.Fatalf("the gate decided %v, want agreement %v", err, tc.agrees)
+			}
+			if got := len(h.Alike()); tc.agrees && got != 2 {
+				t.Errorf("the gate passed on %+v, want both tracks", h.Alike())
 			}
 		})
 	}
@@ -508,10 +572,9 @@ func TestARefusedTakerNeverReadsItsSocket(t *testing.T) {
 // pausedTakeover is takingOver to a taker that reads nothing the running node
 // sends until the test starts its receive: one stopped, as a descheduled or
 // stopped process is. Its connection's buffers are sized as a taker's.
-func pausedTakeover(t *testing.T, sockets func() map[string]*os.File) (*Handover, *Taking) {
+func pausedTakeover(t *testing.T, sockets func() map[string]*os.File) (*Handoff, *Taking) {
 	t.Helper()
 	t.Cleanup(func() {
-		handingOver.Store(nil)
 		ceasedReading.Store(false)
 		resumeReading()
 	})
@@ -520,11 +583,11 @@ func pausedTakeover(t *testing.T, sockets func() map[string]*os.File) (*Handover
 	if err != nil {
 		t.Fatalf("ListenHandoff: %v", err)
 	}
-	handed, finish := make(chan *Handover, 1), make(chan struct{})
+	handed, finish := make(chan *Handoff, 1), make(chan struct{})
 	served := make(chan error, 1)
 	go func() {
 		served <- ServeHandoff(listener, func() Offer { return Offer{Sockets: sockets()} },
-			func(h *Handover) { handed <- h; <-finish })
+			func(h *Handoff) { handed <- h; <-finish })
 	}()
 	t.Cleanup(func() {
 		close(finish)
@@ -633,7 +696,7 @@ func TestATakerThatStopsReadingHasTheTakeoverTakenBack(t *testing.T) {
 	if err := h.GateErr(); !errors.Is(err, ErrTakerStalled) {
 		t.Errorf("the gate decided %v, want %v", err, ErrTakerStalled)
 	}
-	if handingOver.Load() != nil {
+	if forwardingTo.Load() != nil {
 		t.Error("the running node still forwards to a taker that stopped reading")
 	}
 	if err := h.Seal(nil); !errors.Is(err, ErrTakerStalled) {
@@ -714,7 +777,7 @@ func TestAStallAfterTheAnswerEndsWithTheReadsStopped(t *testing.T) {
 // reads datagrams in step on running, so the udp socket never drops, until a
 // forward the hand-off connection cannot take pauses the reads. It returns how
 // many datagrams the running node read, every one forwarded or kept.
-func stallAfterTheSeal(t *testing.T, h *Handover, running *datagramSocket, sender *net.UDPConn) int {
+func stallAfterTheSeal(t *testing.T, h *Handoff, running *datagramSocket, sender *net.UDPConn) int {
 	t.Helper()
 	if err := h.Seal(nil); err != nil {
 		t.Fatal(err)
@@ -722,7 +785,7 @@ func stallAfterTheSeal(t *testing.T, h *Handover, running *datagramSocket, sende
 	payload := make([]byte, datagramSize)
 	read := 0
 	for paused.Load() == nil {
-		if read == 1<<16 || handingOver.Load() == nil {
+		if read == 1<<16 || forwardingTo.Load() == nil {
 			t.Fatalf("after %d datagrams the reads never paused: a stall after the seal took the takeover back", read)
 		}
 		if _, err := sender.Write(payload); err != nil {
@@ -938,16 +1001,15 @@ func TestATakeoverOfAnotherProtocolVersionIsRefusedBeforeTheSeal(t *testing.T) {
 		{name: "none sent", first: cut, names: fmt.Sprintf("version %d, the taker version 0 (none sent", HandoffVersion)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Cleanup(func() { handingOver.Store(nil) })
 			path := handoffPath(t)
 			listener, err := ListenHandoff(path)
 			if err != nil {
 				t.Fatalf("ListenHandoff: %v", err)
 			}
-			handed, finish, served := make(chan *Handover, 1), make(chan struct{}), make(chan error, 1)
+			handed, finish, served := make(chan *Handoff, 1), make(chan struct{}), make(chan error, 1)
 			go func() {
 				served <- ServeHandoff(listener, func() Offer { return Offer{} },
-					func(h *Handover) { h.GateOn(nil); handed <- h; <-finish })
+					func(h *Handoff) { h.GateOn(nil); handed <- h; <-finish })
 			}()
 			t.Cleanup(func() {
 				close(finish)
@@ -984,6 +1046,34 @@ func TestATakeoverOfAnotherProtocolVersionIsRefusedBeforeTheSeal(t *testing.T) {
 				t.Fatalf("the gate decided %v, want ErrHandoffVersion naming %q", err, tc.names)
 			}
 		})
+	}
+}
+
+// TestTheHandoffProtocolIsVersion1 is #2402-S2: the header a running node
+// sends says version 1. A build at another version refuses every takeover by,
+// or of, a build at 1, so moving it is a protocol change made on purpose, here,
+// not a constant that drifted.
+func TestTheHandoffProtocolIsVersion1(t *testing.T) {
+	path := handoffPath(t)
+	listener, err := ListenHandoff(path)
+	if err != nil {
+		t.Fatalf("ListenHandoff: %v", err)
+	}
+	finish, served := make(chan struct{}), make(chan error, 1)
+	go func() { served <- ServeHandoff(listener, func() Offer { return Offer{} }, func(*Handoff) { <-finish }) }()
+	t.Cleanup(func() {
+		close(finish)
+		_ = listener.Close()
+		<-served
+	})
+	conn, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	var header handoffHeader
+	if err := readBody(conn, &header); err != nil || header.Version != 1 {
+		t.Fatalf("the running node's header read %+v (%v), want version 1", header, err)
 	}
 }
 

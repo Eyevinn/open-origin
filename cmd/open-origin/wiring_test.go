@@ -94,6 +94,11 @@ var deliberatelyZero = map[string]string{
 		"serve --takeover's door alone (#2264).",
 	"monitor.Options.Prometheus": "nil is http.DefaultClient, which is the root's client; the " +
 		"server is prometheus.url, read per request, and only a test supplies a client of its own.",
+	"supervision@serve.reloadOwed": "serve sets it from start.end() after the literal, which is built " +
+		"before a taker waits for the seal so its first reads' re-apply exists (#2402); " +
+		"TestASIGHUPBeforeTheSignalLoopIsItsFirstReapply runs serve itself and holds it wired.",
+	"supervision@serve.interrupted": "serve sets it from start.end() after the literal, as reloadOwed " +
+		"(#2402); TestASIGTERMBeforeTheSignalLoopDrainsAndExitsCleanly runs serve itself and holds it wired.",
 }
 
 // TestTheRootWiresEveryFieldOfEveryOptionStructItBuilds is #188.

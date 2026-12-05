@@ -423,6 +423,16 @@ func (d *Detector[K]) Settled(subject K) bool {
 	return !d.edge.Before(last.Add(d.policy.Hysteresis))
 }
 
+// Shift moves every subject's last real arrival forward by by. Its caller
+// stamped them on a clock held back that has since been let go by by (#2520,
+// D-2520-16): they were that much later than they read, and read as they were
+// they would be silence that never happened.
+func (d *Detector[K]) Shift(by time.Duration) {
+	for subject, at := range d.lastReal {
+		d.lastReal[subject] = at.Add(by)
+	}
+}
+
 // Advance moves the leading edge, which never goes backwards. Out-of-order
 // arrival stamps and an event whose source stamped it before this detector
 // started are both ordinary, and neither may shorten a gap already measured.

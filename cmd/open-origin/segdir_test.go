@@ -66,11 +66,7 @@ func TestAPlainServeOnASegdirARunningNodeHoldsIsRefused(t *testing.T) {
 // refusal's one ERROR line is the takeover's own, not the plain start's, which
 // tells the user to run the serve --takeover they just ran (review r2).
 func TestATakeoverThatCannotHoldTheSegdirNeverStartsTheHandoff(t *testing.T) {
-	segdir, err := os.MkdirTemp("/tmp", "fxtk")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(segdir) })
+	segdir := testsupport.ShortTempDir(t)
 	held, err := os.OpenFile(filepath.Join(segdir, ".open-origin-segdir.lock"), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		t.Fatal(err)

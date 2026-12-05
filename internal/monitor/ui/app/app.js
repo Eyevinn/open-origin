@@ -31,11 +31,16 @@ let error = null;
 let current = null;
 let shown = location.hash;
 let menuOpen = false;
-// The Restart in the header (user, 2026-11-04): null, 'asked' once the node
-// accepted it, 'gone' once a poll has failed since. The poll watches the node
-// go and come back, and the page reloads then, so a new build's console is the
-// one shown.
-let restarting = null;
+// The Restart in the header (user, 2026-11-25, #2398): a press starts serve
+// --takeover, which takes this node over. pressed is null, or this page's
+// press: the node.restart.at it was made over, and the route's own answer when
+// that was not a 202. loaded is the node.restart.at of the page's first good
+// poll: an outcome from before the page opened is not shown. pid is the serving
+// process's: the page reloads when another answers, so the new process's
+// console is the one shown.
+let pressed = null;
+let loaded;
+let pid = null;
 
 function overview(element) {
   element.innerHTML = '<div class="fleet"></div><div class="ov"><section class="panel node" data-slot="node"></section></div>' +
@@ -95,14 +100,22 @@ function draw() {
       menu(body ?? {}, current.id);
   }
   top.querySelector('.head').innerHTML = head;
-  down.innerHTML = restarting
-    ? `<div class="banner"><b>Restarting</b>: the node is draining, and whatever supervises it (the laptop ` +
-      `rig, systemd, a container) starts the binary on disk again. This page reloads when it answers` +
-      `${restarting === 'gone' ? '; with nothing supervising it, it stays stopped' : ''}.</div>`
+  // node.restart is the last press's outcome; one made before this page's
+  // press, or before the page opened, is shown by neither. A node that does
+  // not answer is said before a refusal: "runs on" would not be known.
+  const last = body?.node?.restart;
+  const outcome = last && last.at !== (pressed ? pressed.at : loaded) ? last : null;
+  const refused = pressed?.refused ??
+    (outcome?.state === 'refused' ? `${outcome.reason} (at ${clock(outcome.at)})` : null);
+  down.innerHTML = !refused && (pressed || outcome?.state === 'taking-over')
+    ? `<div class="banner"><b>Taking over</b>: serve --takeover is started and takes this node over. ` +
+      `This page reloads when the new process answers.</div>`
     : error
       ? `<div class="banner err"><b>The node did not answer /api/streams</b>: ${escape(error)}. ` +
         `Showing what it said at ${clock(body?.node?.at)}; asking again every ${REFRESH_MS / 1000}s.</div>`
-      : '';
+      : refused
+        ? `<div class="banner err"><b>Restart refused</b>: ${escape(refused)}. This node runs on.</div>`
+        : '';
 }
 
 async function poll() {
@@ -114,25 +127,39 @@ async function poll() {
   } catch (err) {
     error = err.message;
   }
-  if (restarting === 'asked' && error) restarting = 'gone';
-  else if (restarting === 'gone' && !error) return location.reload();
+  if (!error && loaded === undefined) loaded = body?.node?.restart?.at ?? null;
+  if (!error && body?.node?.pid) {
+    if (pid !== null && body.node.pid !== pid) return location.reload();
+    pid = body.node.pid;
+  }
   draw();
 }
 
-// restart asks the node to drain and exit for its supervisor to start the
-// binary on disk again (POST /api/node/restart). The JSON body is what the
+// The senders that reconnect after a takeover (ADR-0017): a press is seamless
+// for udp, rtp and hls-pull (user, 2026-11-25).
+const RECONNECTS = new Set(['srt', 'ertmp', 'cmaf-ingest']);
+
+// restart asks the node to start serve --takeover (POST /api/node/restart),
+// naming first the channels whose carrying input's sender reconnects: a udp
+// channel on its SRT standby is named, one on its udp active is not (#2471).
+// A channel no input reads carrying for (a body rendered between a switch's two
+// reports) is read as carried by every input, so that moment names too many
+// channels and never too few (user, 2026-11-27). The JSON body is what the
 // route insists on: no other site can send one to this port.
 async function restart() {
-  if (!confirm('Restart the node? It drains every channel and exits, and whatever supervises it ' +
-    '(the laptop rig, systemd, a container) starts the binary on disk again.')) return;
+  const named = (body?.channels ?? []).filter((c) => {
+    const inputs = c.inputs ?? [];
+    const none = !inputs.some((i) => i.carrying);
+    return inputs.some((i) => (none || i.carrying) && RECONNECTS.has(i.transport));
+  }).map((c) => c.id);
+  if (!confirm('Restart the node? It starts serve --takeover from the binary on disk, which takes this ' +
+    'node over without draining; this process exits once the new one answers.' +
+    (named.length ? `\n\nThe SRT, RTMP and CMAF-ingest senders of these channels reconnect: ${named.join(', ')}.` : ''))) return;
+  const at = body?.node?.restart?.at;
   const response = await fetch('/api/node/restart', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
   });
-  if (response.status !== 202) {
-    alert(`The node did not restart: ${response.status} ${await response.text()}`);
-    return;
-  }
-  restarting = 'asked';
+  pressed = { at, refused: response.status === 202 ? undefined : `${response.status} ${(await response.text()).trim()}` };
   draw();
 }
 document.getElementById('restart').addEventListener('click', restart);

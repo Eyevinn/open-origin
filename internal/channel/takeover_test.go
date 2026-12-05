@@ -2,13 +2,23 @@ package channel
 
 import (
 	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path"
 	"slices"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/output"
 	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/timeline"
 	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
@@ -183,7 +193,7 @@ func TestATakerKeepsTheRunningNodesMapThoughItsFeedCaughtUpFromALateStart(t *tes
 // The taker keeps the map and its video on it (#2333), but its audio's first
 // unit is not spared (user, 2026-11-24 on #2341): judged on its drift, it is
 // held and given a map of its own (reanchorTrack), off the one the running
-// node cuts it on. So no audio position is cut alike on the two nodes, and the same-cut gate (ingest/handover.go), which
+// node cuts it on. So no audio position is cut alike on the two nodes, and the same-cut gate (ingest/takeover.go), which
 // passes only once every forwarded track has a position cut alike, refuses the
 // takeover before the seal. Half a segment past the margin, so the arrival
 // skew between the tracks cannot decide it; the control is half a segment
@@ -273,5 +283,405 @@ func TestATakerWhoseAudioSitsPastTheMarginOnTheKeptMapIsRefused(t *testing.T) {
 	if cut["a-main"] {
 		t.Errorf("a taker whose audio sits %v ahead of the kept map cut an audio position as the running node did, "+
 			"so the same-cut gate would pass it", margin+sinkSegment/2)
+	}
+}
+
+// TestATakerPullingTheOriginItselfCutsAsTheRunningNodeDoesOnArrivalTime is the
+// premise #2402's design rests on (the user, 2026-11-27): a taker of an
+// hls-pull channel is forwarded nothing and pulls the origin itself, so on an
+// arrival-time channel its positions are byte-identical to the running node's
+// only if the map it keeps from the log places the same media alike though its
+// own fetches arrive later. Both pull an origin of 2 s segments, each segment
+// arriving whole once it is listed (inDeliveriesOf); the taker joins at the
+// segment the origin lists newest when it starts and fetches each one later
+// than the running node did: by half the target duration, the most a reload
+// trails another's on a playlist with no PDT (hlspull.go's pacing), and 0.7 s
+// of a slow fetch. Every position both cut, but the taker's first (which it
+// does not tell, ingest.Taking.Cut) and each one's last, is the same bytes. A
+// taker trailing by 2.3 s here (measured on #2402; 2.1 s still cuts alike) cuts
+// its audio differently, so the same-cut gate refuses it and nothing is lost.
+func TestATakerPullingTheOriginItselfCutsAsTheRunningNodeDoesOnArrivalTime(t *testing.T) {
+	t.Parallel()
+	const fetchedLater = sinkSegment/2 + 700*time.Millisecond
+	feed := inDeliveriesOf(repeated(readFixture(t), 4), 1)
+	at := sinkEpoch.Add(5*sinkSegment + sinkSegment/2)
+	listed := at.Sub(sinkEpoch) / sinkSegment * sinkSegment // the newest segment's delivery
+	var before, pulled []fixtureUnit
+	for _, unit := range feed {
+		if sinkEpoch.Add(unit.arrivalOffset).Before(at) {
+			before = append(before, unit)
+		}
+		if unit.arrivalOffset >= listed {
+			unit.arrivalOffset = max(unit.arrivalOffset, at.Sub(sinkEpoch)) + fetchedLater
+			pulled = append(pulled, unit)
+		}
+	}
+
+	whole := startTrunkOn(t, sinkEpoch, store.NewMemory(store.Options{}), newEvents(t))
+	whole.feed(feed)
+	whole.starve(3 * sinkSegment)
+	if err := whole.stop(); err != nil {
+		t.Fatalf("the running node: %v", err)
+	}
+	events := newEvents(t)
+	run := startTrunkOn(t, sinkEpoch, store.NewMemory(store.Options{}), events)
+	run.feed(before)
+	if err := run.stop(); err != nil {
+		t.Fatalf("the running node up to the takeover: %v", err)
+	}
+	taker := startTrunkOn(t, at, store.NewMemory(store.Options{}), events, func(o *SinkOptions) {
+		o.PredecessorRuns = func() bool { return true }
+	})
+	taker.feed(pulled)
+	taker.starve(3 * sinkSegment)
+	if err := taker.stop(); err != nil {
+		t.Fatalf("the taker: %v", err)
+	}
+
+	for _, track := range declaredFixtureTracks() {
+		ours := api.TrackRef{Channel: "ch-a", ConfigID: whole.sink.ConfigID(), Track: track.id}
+		theirs := api.TrackRef{Channel: "ch-a", ConfigID: taker.sink.ConfigID(), Track: track.id}
+		running, taken := whole.segments.SegmentNumbers(ours), taker.segments.SegmentNumbers(theirs)
+		if len(running) < 2 || len(taken) < 2 {
+			t.Fatalf("%s: the running node cut %v and the taker %v", track.id, running, taken)
+		}
+		var compared, differ []int64
+		for _, seg := range taken[1 : len(taken)-1] {
+			if seg >= running[len(running)-1] || !slices.Contains(running, seg) {
+				continue
+			}
+			compared = append(compared, seg)
+			if !bytes.Equal(readSegmentRef(t, whole.segments, ours, seg), readSegmentRef(t, taker.segments, theirs, seg)) {
+				differ = append(differ, seg)
+			}
+		}
+		if len(compared) < 3 {
+			t.Fatalf("%s: only positions %v were cut by both (running %v, taker %v), too few to judge",
+				track.id, compared, running, taken)
+		}
+		if len(differ) > 0 {
+			t.Errorf("%s: the taker cut positions %v of %v differently from the running node it pulled beside",
+				track.id, differ, compared)
+		}
+	}
+}
+
+// TestATakerServesTheVolumesBytesForAPositionTheRunningNodeCommitted is #2489:
+// a taker of a pulled channel opens inside a position, so its cut of that first
+// position, which the running node also cut and committed before its seal,
+// conceals its audio. The same-cut gate never compares that position
+// (ingest.Taking.Cut). Once the taker releases as serve --takeover does, it
+// serves for every position at or below the running node's newest committed
+// one the running node's bytes and EXTINF, and neither its records nor the
+// timeline file keep a concealment row for bytes it no longer serves; a
+// position past the seal is its own, served and described as it cut it. Both
+// processes share one segdir and one timeline file and cut what the real
+// channel cuts; no row or byte is set by hand.
+//
+// On the arrival-time arm the concealed position is in the taker's ring, which
+// gives it up. On the PDT arm (#2491's review, blocking 2) the taker conceals
+// a position below the first it may write (generation.go's held), so it never
+// holds it, and the volume's bytes are served while its row was kept. That
+// arm's grid counts from the Unix epoch, so its arrivals and clocks are put
+// there, as a PDT that is the wall clock puts them.
+func TestATakerServesTheVolumesBytesForAPositionTheRunningNodeCommitted(t *testing.T) {
+	t.Parallel()
+	for _, arm := range []struct {
+		name   string
+		adjust func(*SinkOptions)
+		base   time.Time // the arrivals' and the clocks' origin
+	}{
+		{"arrival", func(*SinkOptions) {}, sinkEpoch},
+		{"pdt", func(o *SinkOptions) {
+			o.InheritedTimeline, o.FrameRate = true, api.Rational{Num: 25, Den: 1}
+			o.AnchorSource = config.AnchorHLSProgramDateTime
+			o.SegmentGranular = true
+			o.PDT = &ingest.PDTFacts{}
+		}, time.Unix(0, 0)},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			takerServesTheVolumesBytes(t, arm.adjust, arm.base)
+		})
+	}
+}
+
+func takerServesTheVolumesBytes(t *testing.T, adjust func(*SinkOptions), base time.Time) {
+	const fetchedLater = sinkSegment/2 + 700*time.Millisecond
+	feed := inDeliveriesOf(repeated(readFixture(t), 4), 1)
+	at := base.Add(5*sinkSegment + sinkSegment/2)
+	listed := at.Sub(base) / sinkSegment * sinkSegment // the newest segment's delivery
+	var before, after, pulled []fixtureUnit
+	for _, unit := range feed {
+		switch offset := unit.arrivalOffset; {
+		case base.Add(offset).Before(at):
+			before = append(before, unit)
+		case offset < at.Sub(base)+4*sinkSegment: // the running node seals four positions on
+			after = append(after, unit)
+		}
+		if unit.arrivalOffset >= listed {
+			unit.arrivalOffset = max(unit.arrivalOffset, at.Sub(base)) + fetchedLater
+			pulled = append(pulled, unit)
+		}
+	}
+
+	placed := func(part []fixtureUnit) []api.MediaUnit {
+		units := make([]api.MediaUnit, len(part))
+		for i, unit := range part {
+			units[i] = unit.mediaUnit(base)
+		}
+		return units
+	}
+	dir := t.TempDir()
+	segments, sealing := spillingStore(t, dir)
+	run := startTrunkOn(t, base, segments, durableEvents(t, dir), adjust)
+	run.feedUnits(placed(before))
+	// The taker opens the volume and the log as the running node left them,
+	// and holds both from its start, as serve --takeover does.
+	retention := func(api.ChannelID) store.Retention {
+		return store.Retention{Window: time.Minute, SegmentDuration: sinkSegment}
+	}
+	spill, err := store.NewSpill(store.SpillOptions{Dir: dir, Retention: retention})
+	if err != nil {
+		t.Fatalf("NewSpill: %v", err)
+	}
+	events := durableEvents(t, dir)
+	events.Hold()
+	spill.Hold()
+	taker := startTrunkOn(t, at, store.NewMemory(store.Options{WriteThrough: spill, Retention: retention}), events,
+		adjust, func(o *SinkOptions) { o.PredecessorRuns = func() bool { return true } })
+	taker.feedUnits(placed(pulled))
+	run.feedUnits(placed(after))
+	if err := taker.stop(); err != nil {
+		t.Fatalf("the taker: %v", err)
+	}
+	if err := sealing.Seal(context.Background()); err != nil {
+		t.Fatalf("the running node's seal: %v", err)
+	}
+	audio := api.TrackRef{Channel: "ch-a", ConfigID: taker.sink.ConfigID(), Track: "a-main"}
+	committed, err := sealing.CommittedPositions(audio)
+	if err != nil || len(committed) == 0 {
+		t.Fatalf("the running node committed %v of %s: %v", committed, audio.Track, err)
+	}
+	top := committed[len(committed)-1]
+	cut := taker.segments.SegmentNumbers(audio)
+	if len(cut) == 0 || cut[0] > top || cut[len(cut)-1] <= top {
+		t.Fatalf("the taker cut %s %v and the running node committed through %d: the test needs a taker "+
+			"position on each side of it", audio.Track, cut, top)
+	}
+
+	// takeOverWrites' release, in its order.
+	yielded, err := taker.segments.Yield()
+	if err != nil {
+		t.Fatalf("the taker's ring Yield: %v", err)
+	}
+	if err := spill.Release(); err != nil {
+		t.Fatalf("the taker's spill Release: %v", err)
+	}
+	if err := events.Release(yielded.FromVolume); err != nil {
+		t.Fatalf("the taker's log Release: %v", err)
+	}
+
+	origin := func(segments *store.Memory, events *timeline.InProcess) *output.Origin {
+		o, err := output.NewOrigin(output.OriginOptions{Store: segments, Timeline: events,
+			Clock:  timing.NewScriptedClock(at.Add(5 * sinkSegment)),
+			Window: func(api.ChannelID) time.Duration { return time.Minute }})
+		if err != nil {
+			t.Fatalf("NewOrigin: %v", err)
+		}
+		return o
+	}
+	get := func(o *output.Origin, path string) []byte {
+		w := httptest.NewRecorder()
+		o.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/channels/ch-a/"+path, nil))
+		return w.Body.Bytes()
+	}
+	extinf := func(o *output.Origin) map[string]string {
+		lines := strings.Split(string(get(o, "hls/a-main.m3u8")), "\n")
+		durations := map[string]string{}
+		for i, line := range lines {
+			if strings.HasPrefix(line, "#EXTINF:") && i+1 < len(lines) {
+				durations[path.Base(lines[i+1])] = line
+			}
+		}
+		return durations
+	}
+	ours, theirs := origin(taker.segments, events), origin(run.segments, run.events)
+	ourList, theirList := extinf(ours), extinf(theirs)
+	var shown []int64
+	for _, seg := range committed {
+		name := strconv.FormatInt(seg, 10) + ".m4s"
+		if _, ok := theirList[name]; !ok {
+			if _, ok := ourList[name]; !ok {
+				continue
+			}
+		}
+		shown = append(shown, seg)
+		served := get(ours, strconv.FormatUint(uint64(audio.ConfigID), 10)+"/a-main/"+name)
+		volume, err := spill.Get(audio, seg)
+		if err != nil {
+			t.Fatalf("the volume's %s %d, at or below %d: %v", audio.Track, seg, top, err)
+		}
+		if !bytes.Equal(served, volume) {
+			t.Errorf("the taker serves %d bytes for %s %d, a position the running node committed, where the "+
+				"volume holds %d: it serves its own cut", len(served), audio.Track, seg, len(volume))
+		}
+		if ourList[name] != theirList[name] {
+			t.Errorf("the taker lists %s %d as %q, the running node as %q: the press changes a listed segment",
+				audio.Track, seg, ourList[name], theirList[name])
+		}
+	}
+	if len(shown) == 0 || shown[0] > cut[0] {
+		t.Fatalf("the origins list %s %v of the committed %v, which the taker cut from %d: the test needs "+
+			"them listed from the taker's first position", audio.Track, shown, committed, cut[0])
+	}
+
+	judge := func(where string, rows []api.TimelineEvent) {
+		t.Helper()
+		var own bool
+		for _, event := range rows {
+			row, ok := event.(api.SegmentConcealed)
+			if !ok || row.Track != audio.Track {
+				continue
+			}
+			if row.Position <= top {
+				t.Errorf("%s holds the taker's segment.concealed row for %s %d, a position at or below %d whose "+
+					"bytes it no longer serves: %+v", where, row.Track, row.Position, top, row)
+				continue
+			}
+			own = true
+		}
+		if !own {
+			t.Errorf("%s holds no segment.concealed row for the position past %d the taker stopped inside, "+
+				"its own", where, top)
+		}
+	}
+	judge("the taker's records", channelEvents(t, events))
+	_ = events.Close()
+	judge("the timeline file", channelEvents(t, durableEvents(t, dir)))
+}
+
+// TestATakerWithdrawsTheMissingRowOverAPositionTheRunningNodeCompletes is
+// #2501, the 24 h trial's (#2401) press: the running node has completed P-1
+// and not yet begun P when the taker's Configuration opens, so P is not in the
+// taker's handover (trackHandovers reads it once, at the open). The taker's
+// a-main first unit lands at P+1 and it rules P missing; the running node then
+// cuts and completes P, and seals. After the release, in takeOverWrites' order,
+// no segments.missing row covers P, which the volume holds and the taker
+// serves, and its playlist marks no EXT-X-GAP there.
+func TestATakerWithdrawsTheMissingRowOverAPositionTheRunningNodeCompletes(t *testing.T) {
+	t.Parallel()
+	const boundary = 6 * time.Second // the start of P: the fixture's own end, on the 2 s grid
+	all := repeated(readFixture(t), 4)
+	var before, after, taken []fixtureUnit
+	for _, unit := range all {
+		switch {
+		case unit.arrivalOffset < boundary:
+			before = append(before, unit)
+		case unit.arrivalOffset < boundary+5*sinkSegment:
+			after = append(after, unit)
+		}
+	}
+
+	dir := t.TempDir()
+	segments, sealing := spillingStore(t, dir)
+	run := startTrunkOn(t, sinkEpoch, segments, durableEvents(t, dir))
+	run.feed(before)
+	sealing.Settle()
+	grid := run.written().grid(t).Config()
+	at := sinkEpoch.Add(boundary)
+	p := timing.SegmentAt(grid, at)
+	cellEnd := timing.InstantOfSegment(grid, p+1)
+
+	// The taker: same volume and log file, both held from its start, as serve
+	// --takeover holds them; a-main silent for the rest of P.
+	var sets *api.ParamSets
+	for _, unit := range after {
+		if unit.track == "a-main" && sinkEpoch.Add(unit.arrivalOffset).Before(cellEnd) {
+			if unit.paramSets != nil {
+				sets = unit.paramSets
+			}
+			continue
+		}
+		if unit.track == "a-main" && sets != nil {
+			unit.paramSets, sets = sets, nil
+		}
+		taken = append(taken, unit)
+	}
+	retention := func(api.ChannelID) store.Retention {
+		return store.Retention{Window: time.Minute, SegmentDuration: sinkSegment}
+	}
+	spill, err := store.NewSpill(store.SpillOptions{Dir: dir, Retention: retention})
+	if err != nil {
+		t.Fatalf("NewSpill: %v", err)
+	}
+	events := durableEvents(t, dir)
+	events.Hold()
+	spill.Hold()
+	taker := startTrunkOn(t, at, store.NewMemory(store.Options{WriteThrough: spill, Retention: retention}), events,
+		func(o *SinkOptions) { o.PredecessorRuns = func() bool { return true } })
+	taker.feed(taken) // the taker's Configuration opens before the running node begins P
+	run.feed(after)   // the running node cuts and completes P, and on
+	if err := taker.stop(); err != nil {
+		t.Fatalf("the taker: %v", err)
+	}
+	if got, want := taker.sink.ConfigID(), run.sink.ConfigID(); got != want {
+		t.Fatalf("the taker opened Configuration %d, the running node runs %d: the case is a takeover", got, want)
+	}
+	if err := sealing.Seal(context.Background()); err != nil {
+		t.Fatalf("the running node's seal: %v", err)
+	}
+	audio := api.TrackRef{Channel: "ch-a", ConfigID: taker.sink.ConfigID(), Track: "a-main"}
+	committed, err := sealing.CommittedPositions(audio)
+	if err != nil || !slices.Contains(committed, p) {
+		t.Fatalf("the running node committed a-main %v, not P=%d: %v", committed, p, err)
+	}
+	if cut := taker.segments.SegmentNumbers(audio); len(cut) == 0 || cut[0] != p+1 {
+		t.Fatalf("the taker cut a-main %v; the case is a first position at P+1=%d", cut, p+1)
+	}
+	ruled := false
+	for _, event := range channelEvents(t, events) {
+		if row, ok := event.(api.SegmentsMissing); ok && row.Track == "a-main" && row.From <= p && p < row.To {
+			ruled = true
+		}
+	}
+	if !ruled {
+		t.Fatalf("the held taker ruled no segments.missing row over a-main P=%d: the case is #2501's", p)
+	}
+
+	// takeOverWrites' release, in its order.
+	yielded, err := taker.segments.Yield()
+	if err != nil {
+		t.Fatalf("Yield: %v", err)
+	}
+	if err := spill.Release(); err != nil {
+		t.Fatalf("spill Release: %v", err)
+	}
+	if err := events.Release(yielded.FromVolume); err != nil {
+		t.Fatalf("log Release: %v", err)
+	}
+
+	for _, event := range channelEvents(t, events) {
+		if row, ok := event.(api.SegmentsMissing); ok && row.Track == "a-main" && row.From <= p && p < row.To {
+			t.Errorf("after the release the taker's log holds a segments.missing row over a-main P=%d, which the "+
+				"running node completed and the volume holds: %+v", p, row)
+		}
+	}
+	o, err := output.NewOrigin(output.OriginOptions{Store: taker.segments, Timeline: events,
+		Clock:  timing.NewScriptedClock(cellEnd.Add(4 * sinkSegment)),
+		Window: func(api.ChannelID) time.Duration { return time.Minute }})
+	if err != nil {
+		t.Fatalf("NewOrigin: %v", err)
+	}
+	if code := status(o, "/channels/ch-a/1/a-main/"+decimal(p)+".m4s"); code != http.StatusOK {
+		t.Fatalf("GET 1/a-main/%d.m4s from the taker's origin answered %d, want the volume's bytes", p, code)
+	}
+	now := cellEnd.Add(4 * sinkSegment).Add(100 * time.Millisecond)
+	body, code := probePlaylist(o, "a-main", decimal(now.UnixMilli()))
+	if code != http.StatusOK {
+		t.Fatalf("a-main.m3u8 answered %d", code)
+	}
+	if gap, listed := advertisedGapModes(body)[p]; listed && gap {
+		t.Errorf("the taker's a-main.m3u8 marks P=%d EXT-X-GAP, which the volume holds\n%s", p, body)
 	}
 }

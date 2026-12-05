@@ -192,11 +192,16 @@ type Options struct {
 	// Nil is http.DefaultClient; a test passes its own.
 	Prometheus *http.Client
 
-	// Restart asks the node to drain as a SIGTERM drains it and exit, for
-	// whatever supervises it to start the binary on disk again: the console's
-	// Restart (user, 2026-11-04). It returns at once; the drain runs in the
-	// signal loop. Nil is a node with no way to restart, and the route says so.
-	Restart func()
+	// Restart is the console's Restart (#2397): a press starts serve
+	// --takeover, which takes this node over. Nil is a node with no way to
+	// restart, and the route says so.
+	Restart Restarter
+
+	// PID and StartedAt are the serving process's, which /api/streams
+	// carries (#2397) so a page or a rig can tell a successor from the node
+	// it took over.
+	PID       int
+	StartedAt time.Time
 
 	Readiness *Readiness
 	Metrics   *Metrics
@@ -313,6 +318,8 @@ func NewControlHandler(o Options) *ControlPlane {
 		prometheus:   o.Prometheus,
 		readiness:    o.Readiness,
 		restartNode:  o.Restart,
+		pid:          o.PID,
+		startedAt:    o.StartedAt,
 		clock:        o.Clock,
 		logger:       o.Logger,
 		auth:         o.Auth,
@@ -441,7 +448,10 @@ type controlHandler struct {
 	origin    http.Handler
 	readiness *Readiness
 	// restartNode is Options.Restart.
-	restartNode func()
+	restartNode Restarter
+	// pid and startedAt are Options.PID and Options.StartedAt.
+	pid       int
+	startedAt time.Time
 
 	// prometheus is Options.Prometheus, the series route's client.
 	prometheus *http.Client
