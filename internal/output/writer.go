@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/store"
 	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
@@ -753,6 +754,77 @@ func (w *Writer) RecordMissing(event api.SegmentsMissing) error {
 	return w.record(event)
 }
 
+// unwrittenSource is a store session that hands over the positions its ring let
+// go of that no lower tier holds (internal/store's session, #2523).
+type unwrittenSource interface {
+	Unwritten() []store.Unwritten
+}
+
+// recordUnwritten logs each run the store's ring let go of unwritten as a
+// closed missing span the volume did not keep, two rows as adoptedHoles states
+// one: nothing serves those positions now (D-2523-2). The store hands a run
+// over once, so a span whose rows do not append is lost: it is logged, and a
+// later process lists those positions with no gap mark.
+func (w *Writer) recordUnwritten() {
+	source, hands := w.segments.(unwrittenSource)
+	if !hands {
+		return
+	}
+	runs := source.Unwritten()
+	if len(runs) == 0 {
+		return
+	}
+	at := w.clk.Now()
+	for _, run := range runs {
+		span := unkept(run, at)
+		if err := w.recordClosed(span); err != nil && w.log != nil {
+			w.log.Warn("a missing span for positions the volume did not keep could not be appended to the "+
+				"timeline; it is not tried again, so a later process lists them with no gap mark",
+				"configID", span.ConfigID, "track", span.Track, "from", span.From, "to", span.To, "error", err)
+		}
+	}
+}
+
+// unkept is run as a missing span the volume did not keep, detected at.
+func unkept(run store.Unwritten, at time.Time) api.SegmentsMissing {
+	return api.SegmentsMissing{ConfigID: run.Track.ConfigID, Track: run.Track.Track, From: run.From, To: run.To,
+		Detected: at, Unkept: true}
+}
+
+// MarkUnwritten logs each run as recordUnwritten does, two rows of a closed
+// span the volume did not keep, through an append session of its own per run:
+// the runs a process's last commit leaves, the drain's seal or a takeover's,
+// which no writer of its own is left to record (D-2576-1, #2576). Its scope's
+// term is a writer's, unset (internal/channel's stoppedBetweenConfigurations
+// says why). A run whose rows do not append is named in the error; nothing
+// tries it again.
+func MarkUnwritten(events api.Timeline, runs []store.Unwritten, at time.Time) error {
+	var errs []error
+	for _, run := range runs {
+		session, err := events.OpenAppend(context.Background(),
+			api.WriteScope{Channel: run.Track.Channel, ConfigID: run.Track.ConfigID})
+		if err == nil {
+			span := unkept(run, at)
+			err = errors.Join(session.Append(span), session.Append(span), session.Close())
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s/%d/%s/%d-%d: %w", run.Track.Channel, run.Track.ConfigID,
+				run.Track.Track, run.From, run.To, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// recordClosed appends a span's two rows under one hold of the writer's lock.
+func (w *Writer) recordClosed(span api.SegmentsMissing) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return nil
+	}
+	return w.record(span, span)
+}
+
 // RecordResolved publishes that the packager's backstop has ruled track's
 // positions missing through through (#1343); the ones produced are the
 // watermark's. It publishes nothing on
@@ -1134,7 +1206,9 @@ var _ api.SegmentWriter = (*segmentWriter)(nil)
 //
 // The advance is monotonic, so every chunk after the first is a no-op.
 func (s *segmentWriter) Append(chunk []byte) error {
-	if err := s.session.AppendChunk(s.track, s.seg, chunk); err != nil {
+	err := s.session.AppendChunk(s.track, s.seg, chunk)
+	s.writer.recordUnwritten()
+	if err != nil {
 		return err
 	}
 	s.bytes += int64(len(chunk))

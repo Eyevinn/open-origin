@@ -5,6 +5,7 @@ package main
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -279,12 +280,12 @@ type expiring struct {
 	tookBack <-chan struct{}
 }
 
-func (e expiring) Release() error {
-	err := e.Spill.Release()
+func (e expiring) Release() ([]store.Unwritten, error) {
+	unwritten, err := e.Spill.Release()
 	e.Settle()
 	e.expire()
 	<-e.tookBack
-	return err
+	return unwritten, err
 }
 
 // TestALateAnswerLeavesTheVolumeAndTheLogTheRunningNodesAlone is #2516 at the
@@ -313,7 +314,7 @@ func TestALateAnswerLeavesTheVolumeAndTheLogTheRunningNodesAlone(t *testing.T) {
 				case <-h.Answered():
 				}
 				h.Refuse(errTakerUnanswered)
-				if err := errors.Join(p.running.TakeTerm(newsTrack.Channel), p.running.Release(),
+				if err := errors.Join(p.running.TakeTerm(newsTrack.Channel), releaseHeld(p.running),
 					p.runningDB.Release(nil)); err != nil {
 					t.Errorf("the running node's take-back: %v", err)
 				}
@@ -779,11 +780,32 @@ func TestAnEndThatArrivedWhenTheStopsDrainTimeoutFiresIsTheHandOver(t *testing.T
 }
 
 // failingRelease is the taker's tier whose pack writes fail once the running
-// node's 'E' is in: it writes what it can and says the rest did not go.
+// node's 'E' is in: it writes what it can and names the positions that did not
+// go (#2523).
 type failingRelease struct{ *store.Spill }
 
-func (f failingRelease) Release() error {
-	return errors.Join(f.Spill.Release(), errors.New("the volume refused a pack"))
+func (f failingRelease) Release() ([]store.Unwritten, error) {
+	unwritten, err := f.Spill.Release()
+	return append(unwritten, store.Unwritten{Track: newsTrack, From: 18, To: 20}), err
+}
+
+// failingRecord is the taker's tier whose record write fails once the running
+// node's 'E' is in: every position went, so its line names none.
+type failingRecord struct{ *store.Spill }
+
+func (f failingRecord) Release() ([]store.Unwritten, error) {
+	unwritten, err := f.Spill.Release()
+	return unwritten, errors.Join(err, errors.New("the volume refused a record"))
+}
+
+// failingRead is the taker's tier whose read of the volume's committed
+// positions fails once the running node's 'E' is in: it wrote what it held, so
+// its line names neither a position nor a record.
+type failingRead struct{ *store.Spill }
+
+func (f failingRead) Release() ([]store.Unwritten, error) {
+	unwritten, err := f.Spill.Release()
+	return unwritten, errors.Join(err, fmt.Errorf("%w: news/1/v720: a read failed", store.ErrUnreadVolume))
 }
 
 // refuseEventRows has every later insert into the log's file fail, as a
@@ -809,9 +831,13 @@ func refuseEventRows(t *testing.T, segdir string) {
 // takeOverWrites returns nil, having said it writes from here on.
 func TestATakerWhoseReleaseFailsSaysSoAndServesOn(t *testing.T) {
 	const (
-		packs = `level=ERROR msg="this node could not write every pack it held since the seal; it serves on, and ` +
-			`the positions it could not write are listed but stop being fetchable once memory lets them go" ` +
-			`error="the volume refused a pack"`
+		packs = `level=ERROR msg="this node could not write every position it held since the seal; it serves on, ` +
+			`and each is marked missing once memory lets it go" unwritten=[news/1/v720/18-20]`
+		records = `level=ERROR msg="this node could not write every record it held since the seal; it serves on" ` +
+			`error="the volume refused a record"`
+		reads = `level=ERROR msg="this node could not read which positions the volume holds for a track it ` +
+			`held since the seal, so it wrote each one it held for it; it serves on" error="store: the volume's ` +
+			`committed positions did not read: news/1/v720: a read failed"`
 		events = `level=ERROR msg="this node could not write the events it held since the seal; it serves on" ` +
 			`error=`
 	)
@@ -821,6 +847,8 @@ func TestATakerWhoseReleaseFailsSaysSoAndServesOn(t *testing.T) {
 		want string
 	}{
 		{"its packs", func(p *pressed) takeoverTier { return failingRelease{p.taker} }, packs},
+		{"its records", func(p *pressed) takeoverTier { return failingRecord{p.taker} }, records},
+		{"its read of the volume", func(p *pressed) takeoverTier { return failingRead{p.taker} }, reads},
 		{"its events", func(p *pressed) takeoverTier { refuseEventRows(t, p.segdir); return p.taker }, events},
 	} {
 		t.Run(row.name, func(t *testing.T) {

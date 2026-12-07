@@ -475,7 +475,7 @@ func takerServesTheVolumesBytes(t *testing.T, adjust func(*SinkOptions), base ti
 	if err != nil {
 		t.Fatalf("the taker's ring Yield: %v", err)
 	}
-	if err := spill.Release(); err != nil {
+	if _, err := spill.Release(); err != nil {
 		t.Fatalf("the taker's spill Release: %v", err)
 	}
 	if err := events.Release(yielded.FromVolume); err != nil {
@@ -654,7 +654,7 @@ func TestATakerWithdrawsTheMissingRowOverAPositionTheRunningNodeCompletes(t *tes
 	if err != nil {
 		t.Fatalf("Yield: %v", err)
 	}
-	if err := spill.Release(); err != nil {
+	if _, err := spill.Release(); err != nil {
 		t.Fatalf("spill Release: %v", err)
 	}
 	if err := events.Release(yielded.FromVolume); err != nil {

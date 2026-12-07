@@ -72,7 +72,7 @@ func release(t *testing.T, taker *Spill) {
 	if err := taker.TakeTerm(channelA); err != nil {
 		t.Fatal(err)
 	}
-	if err := taker.Release(); err != nil {
+	if _, err := taker.Release(); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 	if _, _, err := taker.commitOpenPacks(t.Context()); err != nil {
@@ -160,7 +160,7 @@ func TestATrackTheSweepDidNotReadWholeIsAnsweredFromTheVolume(t *testing.T) {
 	if err := taker.TakeTerm(channelA); err != nil {
 		t.Fatal(err)
 	}
-	if err := taker.Release(); err != nil {
+	if _, err := taker.Release(); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 

@@ -678,7 +678,12 @@ channel played its picture 1.0000 s behind its sound for six hours.
   restart and redial (the user, 2026-11-25, option 2 on #2428: a restart scheduled from the
   operator page has no impact on viewers). A position whose deadline has passed cannot take audio,
   so an audio playlist that fails past it starts at the earliest position still in time, and none
-  is fetched only to be dropped (#2428's fourth review). A later join, after idle, or a playlist
+  is fetched only to be dropped (#2428's fourth review). Since D-2536-1 (the user, 2026-12-05, on
+  #2536, over declaring the late WARN in the lane), "in time" means a deadline more than the
+  session's margin away: how long the fetch that placed the session's first video took on this
+  node, its header, hedges and retries included, so a segment due sooner is skipped as one past its
+  deadline is, even one the audio's own quicker fetch would have made, and an audio fetch slower
+  than the margin can still land late, its units dropped and warned of. A later join, after idle, or a playlist
   that lists no such segment, joins at its newest as before. A session that declares no video track
   waits for nothing and is placed unmoved; an audio playlist
   that lists no PDT waits for nothing either, joins, and is refused `pdt-missing` (behaviour 3). A

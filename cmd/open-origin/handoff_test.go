@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -94,10 +95,11 @@ type heldTier struct {
 	terms    *timeline.InProcess // where its terms are taken, the database both processes share; nil takes none
 	observed chan struct{}       // closed at the first observer installed
 
-	mu      sync.Mutex
-	asked   []string
-	observe func(api.TrackRef, int64, []byte)
-	given   time.Duration // what the seal's context left when Seal began
+	mu        sync.Mutex
+	unwritten []store.Unwritten // what Unwritten hands over, once
+	asked     []string
+	observe   func(api.TrackRef, int64, []byte)
+	given     time.Duration // what the seal's context left when Seal began
 }
 
 func newHeldTier() *heldTier { return &heldTier{observed: make(chan struct{})} }
@@ -140,8 +142,17 @@ func (h *heldTier) SealBound(floor time.Duration) (time.Duration, time.Duration,
 	return max(floor, h.bound), 0, 0
 }
 
-func (h *heldTier) Release() error { h.ask("release"); return nil }
-func (h *heldTier) Drop()          { h.ask("drop") }
+func (h *heldTier) Release() ([]store.Unwritten, error) { h.ask("release"); return nil, nil }
+func (h *heldTier) Drop()                               { h.ask("drop") }
+
+// Unwritten hands over h.unwritten once, as store.Spill's does.
+func (h *heldTier) Unwritten() []store.Unwritten {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	runs := h.unwritten
+	h.unwritten = nil
+	return runs
+}
 func (h *heldTier) TakeTerm(channel api.ChannelID) error {
 	h.ask("term")
 	if h.terms == nil {
@@ -512,6 +523,136 @@ func TestATakeoverHandsHTTPToTheTakerOnlyOnceItAnswers(t *testing.T) {
 		if got := whoAnswers(t, addr); got != "taker" {
 			t.Fatalf("connection %d after the hand-over was answered by %q, want the taker alone", i, got)
 		}
+	}
+}
+
+// missingRows counts the closed missing spans the log's file holds for
+// newsTrack that the volume did not keep, as a third process reading it sees
+// them: each span to its rows.
+func missingRows(t *testing.T, path string) map[[2]int64]int {
+	t.Helper()
+	reader, err := timeline.Open(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reader.Close() }()
+	return unkeptRows(t, reader)
+}
+
+// unkeptRows is missingRows over one process's view of the log.
+func unkeptRows(t *testing.T, log *timeline.InProcess) map[[2]int64]int {
+	t.Helper()
+	rows, err := log.QueryChannel(newsTrack.Channel, time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[[2]int64]int{}
+	for _, row := range rows {
+		if row, ok := row.(api.SegmentsMissing); ok && row.Unkept && row.ConfigID == newsTrack.ConfigID &&
+			row.Track == newsTrack.Track {
+			out[[2]int64{row.From, row.To}]++
+		}
+	}
+	return out
+}
+
+// TestARunningNodeMarksWhatItHoldsUnwrittenOnceTheTakerAnswered is #2576's
+// first case at a takeover: a refused position the running node's ring still
+// holds is never let go, so it would reach no mark. Once the taker answered,
+// and before the drop and the 'E', the running node marks it through its held
+// log (D-2576-3), and the taker adopts the mark at its release (D-2576-2): the
+// taker's view and a later process's read it as a closed span the volume did
+// not keep. A takeover the seal refuses, or one taken back after the seal
+// because the taker went away before it answered, marks nothing, in the file or
+// in the running node's view, so the node runs on with no gap over media its
+// ring serves, and the ring marks the position as it lets it go.
+func TestARunningNodeMarksWhatItHoldsUnwrittenOnceTheTakerAnswered(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		sealErr error
+		gone    bool // the taker goes away after the seal, never answering
+		want    map[[2]int64]int
+	}{
+		{name: "answered", want: map[[2]int64]int{{4, 6}: 2}},
+		{name: "refused at the seal", sealErr: errors.New("one pack of 2 not committed"), want: map[[2]int64]int{}},
+		{name: "taken back, the taker gone after the seal", gone: true, want: map[[2]int64]int{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := handoffConfig(t, "news")
+			path := filepath.Join(cfg.Node.SegDir, "timeline.db")
+			open := func() *timeline.InProcess {
+				log, err := timeline.Open(path, nil) // the segdir's database, as each process opens it
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = log.Close() })
+				return log
+			}
+			running, mine := open(), open()
+			mine.Hold()
+			tier := newHeldTier()
+			tier.terms, tier.sealErr = running, c.sealErr
+			tier.unwritten = []store.Unwritten{{Track: newsTrack, From: 4, To: 6}}
+			logs := &lockedLog{}
+			_, done := runningNodeWith(t, cfg, tier, nil, nil, slog.New(slog.NewTextHandler(logs, nil)))
+			logger := slog.New(slog.DiscardHandler)
+			taking, err := takeOver(t.Context(), cfg, logger)
+			if err != nil {
+				t.Fatalf("takeOver: %v", err)
+			}
+			defer taking.Close()
+			takerSockets()
+			start := watchStart(make(chan os.Signal), &monitor.Readiness{})
+			defer start.end()
+			wrote := make(chan error, 1)
+			if !c.gone {
+				go func() {
+					wrote <- takeOverWrites(start, taking, cfg, logger, newHeldTier(), ringless(), mine, &atomic.Bool{},
+						nil)
+				}()
+			}
+			cutAlike(t, tier, taking, "pack", "pack")
+			if err := sealOutcome(t, taking); (err == nil) != (c.sealErr == nil) {
+				t.Fatalf("the taker's outcome is %v, want a refusal exactly when the seal fails", err)
+			}
+			if c.gone {
+				taking.Close() // gone without answering
+				const tookBack = "went away before it answered; this node takes its writer terms back and runs on"
+				for deadline := time.Now().Add(testsupport.WaitCap(t)); !strings.Contains(logs.String(),
+					tookBack); time.Sleep(time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatalf("the running node never took the takeover back:\n%s", logs)
+					}
+				}
+			} else {
+				select {
+				case err := <-wrote:
+					if (err == nil) != (c.sealErr == nil) {
+						t.Fatalf("takeOverWrites: %v", err)
+					}
+				case <-time.After(testsupport.WaitCap(t)):
+					t.Fatal("the taker still waits")
+				}
+			}
+			if c.sealErr == nil && !c.gone {
+				if err := loopResult(t, done); err != nil {
+					t.Fatalf("the running node's loop returned %v after the taker answered, want nil", err)
+				}
+				if got := unkeptRows(t, mine); !maps.Equal(got, c.want) {
+					t.Errorf("the taker's view holds the spans %v the volume did not keep, want %v: the running "+
+						"node's mark, adopted at its release", got, c.want)
+				}
+			} else {
+				stillRuns(t, done)
+				if got := unkeptRows(t, running); len(got) != 0 {
+					t.Errorf("the running node's view holds the spans %v the volume did not keep, want none: it "+
+						"runs on, its ring serving them", got)
+				}
+			}
+			if got := missingRows(t, path); !maps.Equal(got, c.want) {
+				t.Errorf("the log's file holds the spans %v the volume did not keep, want %v", got, c.want)
+			}
+		})
 	}
 }
 

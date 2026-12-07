@@ -70,7 +70,8 @@ func TestAClosedProgrammeIsAStaticMPD(t *testing.T) {
 
 // TestAProgrammeStillAiringIsADynamicMPDFromItsStart: To after the view
 // instant is start-over, a dynamic MPD rebased to From and seekable back to it:
-// its depth is now − From, not To − From (decision, user 2026-10-30).
+// its depth is now − the start of From's position (From itself, on the grid
+// here), not To − From (decisions, user 2026-10-30 and D-2549-1 2026-12-05).
 func TestAProgrammeStillAiringIsADynamicMPDFromItsStart(t *testing.T) {
 	in := input(renderEpoch.Add(6 * time.Second))
 	in.Window = api.Window{From: renderEpoch, To: renderEpoch.Add(time.Hour)}
@@ -80,9 +81,49 @@ func TestAProgrammeStillAiringIsADynamicMPDFromItsStart(t *testing.T) {
 			t.Errorf("%s: an airing programme is %s, want dynamic with no duration", name, document.GetType())
 		}
 		if got := document.TimeShiftBufferDepth; got == nil || time.Duration(*got) != 6*time.Second {
-			t.Errorf("%s: timeShiftBufferDepth = %v, want now − From, PT6S", name, got)
+			t.Errorf("%s: timeShiftBufferDepth = %v, want now − the start of From's position, PT6S", name, got)
 		}
 		assertRebasedTo(t, name, document, renderEpoch, firstDashSegment)
+	}
+}
+
+// TestAnAiringProgrammesWindowReachesTheSegmentHoldingFrom: on a grid whose d is
+// not a whole second (#2549's 3.2 s), From falls inside a position, and the
+// document lists that whole position from its start, its first S@t and the
+// PTO. A client takes the window's back edge as now − timeShiftBufferDepth
+// (dash.js clamps a start of 0 up to it), so the depth counts from that start,
+// not from From (D-2549-1, user 2026-12-05): counted from From, the first
+// listed position starts before the window and is never fetched.
+func TestAnAiringProgrammesWindowReachesTheSegmentHoldingFrom(t *testing.T) {
+	grid := api.GridConfig{
+		SegmentDuration:   768000,
+		Timescale:         240000,
+		FrameRate:         api.Rational{Num: 25, Den: 1},
+		AvailabilityStart: time.Unix(0, 0).UTC(),
+	}
+	from := renderEpoch.Add(time.Minute)
+	start := timing.InstantOfSegment(grid, timing.SegmentAt(grid, from))
+	if !start.Before(from) {
+		t.Fatalf("the fixture's From %s is on the 3.2 s grid; it needs one inside a position", from)
+	}
+	now := from.Add(10 * time.Second)
+
+	in := input(now)
+	in.Grid = grid
+	opened := in.Events[0].(api.ConfigurationOpened)
+	opened.Grid = grid
+	in.Events[0] = opened
+	in.Window = api.Window{From: from, To: from.Add(time.Hour)}
+	for name, render := range renderers {
+		document := parseMPD(t, mustRenderWith(t, render, in))
+		got := document.TimeShiftBufferDepth
+		if got == nil {
+			t.Fatalf("%s: an airing programme states no timeShiftBufferDepth", name)
+		}
+		if edge := now.Add(-time.Duration(*got)); !edge.Equal(start) {
+			t.Errorf("%s: timeShiftBufferDepth = %v puts the window's back edge at %s, want the start of From's position %s (From %s)",
+				name, time.Duration(*got), edge.Format(time.StampMilli), start.Format(time.StampMilli), from.Format(time.StampMilli))
+		}
 	}
 }
 

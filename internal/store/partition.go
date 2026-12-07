@@ -525,7 +525,8 @@ func (m *Memory) sweepStaleLocked(live api.TrackRef, opened int64) []sweepResult
 			delete(m.tracks, key)
 		}
 		if len(evicted) > 0 || len(unlink) > 0 || released {
-			work = append(work, sweepResult{ref: ref, segments: evicted, partitions: unlink, released: released})
+			work = append(work, sweepResult{ref: ref, segments: evicted, partitions: unlink, released: released,
+				ringFrom: state.sweptTo * partitionSize(ret.SegmentDuration)})
 		}
 	}
 	m.retireInitsLocked(live, at)

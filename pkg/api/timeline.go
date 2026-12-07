@@ -860,6 +860,13 @@ func (e StateChange) isTimelineEvent() {}
 // is what keeps "the origin knows a rendition died" and "the manifest says so"
 // one fact instead of two that can drift apart.
 //
+// An unkept span (Unkept) is the other kind: positions the track produced and
+// the volume did not keep, recorded closed, as two identical rows, when the RAM
+// ring lets them go, or at the process's last commit for those its ring still
+// holds: the drain's seal, or a takeover once the taker answered (#2576). While
+// the volume refuses every pack that is two rows per track per partition, the
+// one exception to the budget above (#2523).
+//
 // Stability: frozen
 //
 // Designed against: PKG-5 (a stalled track's deadline is recorded rather than
@@ -875,8 +882,16 @@ type SegmentsMissing struct {
 	To   int64 `json:"to"`
 
 	// Detected is when the deadline actually fired. It is an honest reading of a
-	// timer rather than a value derived after the fact.
+	// timer rather than a value derived after the fact. For an unkept span it is
+	// the instant the ring let the positions go, or the last commit's.
 	Detected time.Time `json:"detected"`
+
+	// Unkept says the track produced these positions and the volume did not keep
+	// them: it refused them or never wrote them, and the RAM ring served them
+	// until it let them go, which is when the span is recorded, closed (#2523),
+	// or until the process's last commit, when its ring still held them (#2576).
+	// It is false for a span the packager could not produce.
+	Unkept bool `json:"unkept,omitempty"`
 }
 
 // Type implements TimelineEvent.

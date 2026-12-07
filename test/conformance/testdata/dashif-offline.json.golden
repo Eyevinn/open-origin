@@ -704,7 +704,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestAnOffGridProgrammeIsAGolden/ended/manifest.mpd.golden",
-      "sha256": "e751d6d5db63cb659dbd6a25d3c0553cf2669fee4ec4563337f074e69c30e1f0",
+      "sha256": "6b8e437441e3dd9b2c554a9b8540796cf370597f131f467ce5fda525bf349d9a",
       "verdict": "PASS"
     },
     {
@@ -751,7 +751,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestAnOffGridProgrammeIsAGolden/ended/timeline.mpd.golden",
-      "sha256": "ab84f74b384a6387f76e0b7f631124114e9cec35f5992474947f72dc7534f7a6",
+      "sha256": "9fd430b1fc933225fab87585d45b5d6a37a99e6f8a92f2b576c926ef34bc8426",
       "verdict": "PASS"
     },
     {

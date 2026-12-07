@@ -346,7 +346,10 @@ func renderPeriods(
 //   - **The window binds** — the oldest Period's first listed position is the
 //     one the window's bottom falls in — and the depth is the window itself.
 //     It is constant, so every refresh agrees, and the first listed position
-//     ends after the window's bottom, so it is inside.
+//     ends after the window's bottom, so it is inside. A programme's is the
+//     exception: its bottom is a fixed From, its document lists From's position
+//     from its start, and the depth runs from that start, so the first listed
+//     position is inside a client's now − depth too (D-2549-1, #2549).
 //   - **A grid boundary binds** — the oldest Period's handover, or its
 //     retention floor — and the depth runs from the start of that first listed
 //     position (timelineWindow's First, raised here to the floor, which
@@ -396,7 +399,13 @@ func timeShiftBufferDepth(in api.ManifestInput, spans []periodSpan, now time.Tim
 	if floor, claimed := worstRetainedFrom(in, oldest); claimed && floor > first {
 		first = floor
 	}
-	if first <= timing.SegmentAt(oldest.Grid, in.Window.From) {
+	if from := timing.SegmentAt(oldest.Grid, in.Window.From); first <= from {
+		// A programme's document lists From's whole position, from its start
+		// (the first S@t, the PTO), and a client's window begins at now − depth,
+		// so the depth counts from that start, not from From (D-2549-1, #2549).
+		if !in.Window.To.IsZero() {
+			return max(now.Sub(timing.InstantOfSegment(oldest.Grid, from)), quantum)
+		}
 		return max(now.Sub(in.Window.From), quantum)
 	}
 	return max(now.Sub(timing.InstantOfSegment(oldest.Grid, first)).Truncate(quantum), quantum)

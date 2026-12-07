@@ -626,8 +626,8 @@ func settledSegment(t *testing.T, h *Harness, track string) string {
 //
 // It stays, because naming the position is a real use and the only instrument
 // that carries a grid cell at all: `open_origin_segments_produced_total` counts
-// completions and does not number them (MON-12). spill_gap and spill_overrun want
-// the number and not the instant, which is why they still call this.
+// completions and does not number them (MON-12). spill_gap wants the number and
+// not the instant, which is why it still calls this.
 func requireTheLiveEdgeJustTurned(t *testing.T, h *Harness, track string) int64 {
 	t.Helper()
 

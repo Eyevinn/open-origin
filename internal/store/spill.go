@@ -336,6 +336,11 @@ type Spill struct {
 	// indexes after the seal, so Yield and Release read none again (#2514).
 	// Kept only by a sweep of a held tier; Release drops it.
 	swept map[string][]int64
+	// unwritten is each track's positions the ring was answered "written" for
+	// and no pack holds (#2523): refused (Decision 14), or in a pack whose commit
+	// failed. The ring takes them as it lets them go (takeUnwritten), since
+	// until then it serves them.
+	unwritten map[trackKey]map[int64]struct{}
 
 	// termMu guards terms and held, the writer fence (fence.go, #2262). It is
 	// not mu because a fence check waits on the database, and mu is every
@@ -426,7 +431,8 @@ func NewSpill(o SpillOptions) (*Spill, error) {
 // broken volume must not stop a channel packaging (Decision 14). The failure is
 // not swallowed — it is reported as PackRefused, which is the series an
 // operator alerts on — but the RAM ring keeps serving the window it can hold
-// and the channel stays live.
+// and the channel stays live. Each position it refused is marked missing once
+// the ring lets it go (takeUnwritten, #2523).
 //
 // The one error it does return is a segment arriving for a partition that has
 // already rolled, because that is not a disk failure: it means segment numbers
@@ -481,12 +487,14 @@ func (s *Spill) put(track api.TrackRef, seg int64, data []byte) error {
 	if current != nil && current.refused {
 		// This partition is already lost; nothing is gained by refusing it
 		// again, least of all a second entry in the counter.
+		s.unwrittenLocked(key, seg)
 		return nil
 	}
 	if current == nil {
 		created, err := s.createLocked(track, partition)
 		if err != nil {
 			s.refuseLocked(track, key, &pack{partition: partition}, err)
+			s.unwrittenLocked(key, seg)
 			return nil
 		}
 		current = created
@@ -501,10 +509,12 @@ func (s *Spill) put(track api.TrackRef, seg int64, data []byte) error {
 	tail := packTail(len(current.index)+1, syncs) - packTail(len(current.index), current.syncs)
 	if s.quota > 0 && s.total+s.tails+int64(len(record))+tail > s.quota {
 		s.refuseLocked(track, key, current, fmt.Errorf("the %d-byte quota is full", s.quota))
+		s.unwrittenLocked(key, seg)
 		return nil
 	}
 	if _, err := current.file.Write(record); err != nil {
 		s.refuseLocked(track, key, current, err)
+		s.unwrittenLocked(key, seg)
 		return nil
 	}
 	current.syncs = syncs
@@ -973,6 +983,7 @@ func (s *Spill) release(track api.TrackRef) {
 	delete(s.resident, key)
 	delete(s.contiguous, key)
 	delete(s.commitCost, key)
+	delete(s.unwritten, key)
 	s.committing.Range(func(_, value any) bool {
 		if c := value.(*committingPack); c.key == key {
 			c.released = true
@@ -1051,7 +1062,14 @@ func (s *Spill) dropKeptLocked(track api.TrackRef, through int64, unrecorded boo
 // everything written since the segdir began until the quota refused every
 // pack. Only a Configuration this run recorded no grid for waits, as before,
 // for the first eviction.
+//
+// A held tier unlinks nothing, as EvictPartition says (#2568). The age-out is
+// not lost: dropKeptLocked drops every kept pack below its edge, so the first
+// roll after the release takes what a held roll passed over.
 func (s *Spill) ageKept(track api.TrackRef, keepFrom int64) {
+	if s.holds() {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.dropKeptLocked(track, keepFrom-1, false)
@@ -1074,7 +1092,16 @@ func (s *Spill) ageKept(track api.TrackRef, keepFrom int64) {
 //
 // holds says whether a channel has a namespace in this run. A channel that has
 // one is left to its own rolls and evictions (ageKept, EvictPartition).
+//
+// A held tier unlinks nothing, as EvictPartition says (#2575), and starts no
+// idle clock: a taker's books begin at its held sweep, so its clock starts at
+// the first call after the release, and its packs leave one window after the
+// release at the earliest. A running node released after its seal keeps the
+// clocks it started before, since it is again the volume's only writer.
 func (s *Spill) dropIdleKept(now time.Time, holds func(api.ChannelID) bool) {
+	if s.holds() {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for name := range s.kept {
@@ -1384,6 +1411,7 @@ func (s *Spill) finishCommit(track api.TrackRef, c *committingPack, index, commi
 		s.creditTotalLocked(-p.written)
 		if !released {
 			s.raiseContiguousLocked(c.key, p.partition+1)
+			s.unwrittenLocked(c.key, p.positions()...)
 		}
 	default:
 		// The segment bytes were already counted as they were written; only
@@ -1444,19 +1472,86 @@ func (s *Spill) waitCommits(wanted func(trackKey) bool) {
 // Every segment it held is still in the RAM ring — nothing spills a segment the
 // ring has evicted — so what this costs is seekable depth once the hot tail
 // passes those positions, and no bytes a client can ask for right now
-// (Decision 14).
+// (Decision 14). Its positions are recorded unwritten, for the ring to mark
+// missing as it lets them go (#2523).
 //
 // The cause is not handed to the Reporter: the interface counts refusals per
 // partition and a monitoring package has nowhere to put a sentence. It stays in
 // the signature because a refusal with no cause in view is a call nobody can
 // review, and because the day this tier logs, this is where it logs from.
 func (s *Spill) refuseLocked(track api.TrackRef, key trackKey, p *pack, _ error) {
+	s.unwrittenLocked(key, p.positions()...)
 	s.discardFileLocked(p)
 	p.refused = true
 	s.open[key] = p
 	if s.reporter != nil {
 		s.reporter.PackRefused(track, p.partition)
 	}
+}
+
+// Unwritten is a run of one track's positions, [From, To), that the ring was
+// answered "written" for and that no pack holds (#2523).
+type Unwritten struct {
+	Track    api.TrackRef
+	From, To int64
+}
+
+// positions is every position the pack has written.
+func (p *pack) positions() []int64 {
+	out := make([]int64, len(p.index))
+	for i, entry := range p.index {
+		out[i] = entry.seg
+	}
+	return out
+}
+
+// unwrittenLocked records positions no pack holds whose Put answered nil, so
+// the ring never offers them again.
+func (s *Spill) unwrittenLocked(key trackKey, positions ...int64) {
+	if len(positions) == 0 {
+		return
+	}
+	if s.unwritten == nil {
+		s.unwritten = make(map[trackKey]map[int64]struct{})
+	}
+	set := s.unwritten[key]
+	if set == nil {
+		set = make(map[int64]struct{})
+		s.unwritten[key] = set
+	}
+	for _, seg := range positions {
+		set[seg] = struct{}{}
+	}
+}
+
+// takeUnwritten hands over, once, track's unwritten positions below below: the
+// ones the ring has let go, so nothing serves them now (D-2523-2).
+func (s *Spill) takeUnwritten(track api.TrackRef, below int64) []Unwritten {
+	s.mu.Lock()
+	var positions []int64
+	set := s.unwritten[keyOf(track)]
+	for seg := range set {
+		if seg < below {
+			positions = append(positions, seg)
+			delete(set, seg)
+		}
+	}
+	s.mu.Unlock()
+	return runsOf(track, positions)
+}
+
+// runsOf groups positions into runs of consecutive ones.
+func runsOf(track api.TrackRef, positions []int64) []Unwritten {
+	slices.Sort(positions)
+	var runs []Unwritten
+	for _, seg := range positions {
+		if n := len(runs); n > 0 && runs[n-1].To == seg {
+			runs[n-1].To++
+			continue
+		}
+		runs = append(runs, Unwritten{Track: track, From: seg, To: seg + 1})
+	}
+	return runs
 }
 
 // discardFileLocked closes and unlinks a pack's file, and takes its bytes back

@@ -592,6 +592,9 @@ type session struct {
 	// the mark and the argument for why the refusal it feeds sits where it
 	// does.
 	filler map[openKey]struct{}
+	// unwritten is what this session's sweeps let go of that no pack holds,
+	// until Unwritten hands it over (#2523).
+	unwritten []Unwritten
 }
 
 // openKey identifies a segment within a session. The track is part of the key
@@ -645,21 +648,44 @@ func (s *session) AppendChunk(track api.TrackID, seg int64, chunk []byte) error 
 	target, sweeps, err := s.segmentForWrite(track, seg)
 	s.store.mu.Unlock()
 
-	s.store.finishSweeps(sweeps)
+	if unwritten := s.store.finishSweeps(sweeps); len(unwritten) > 0 {
+		s.mu.Lock()
+		s.unwritten = append(s.unwritten, unwritten...)
+		s.mu.Unlock()
+	}
 	if err != nil {
 		return err
 	}
 	return target.append(chunk)
 }
 
+// Unwritten hands over, once, the positions this session's sweeps let go of
+// that no pack holds though the ring was answered "written" for them: the
+// volume refused them (Decision 14), a pack's commit failed, or a takeover's
+// Release could not write them (#2523). The ring served them until now, which
+// is why they are handed over here and not at the refusal (D-2523-2). The
+// session's writer logs them; this tier writes no timeline.
+func (s *session) Unwritten() []Unwritten {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	unwritten := s.unwritten
+	s.unwritten = nil
+	return unwritten
+}
+
 // finishSweeps does the work the sweeps returned, with no lock held: it
 // releases the evicted segments' readers, unlinks the partitions that left the
 // window, and forgets a released namespace in the durable tier and then in the
-// reporter (#525, #579), in that order, so the reporter's is the last word.
-func (m *Memory) finishSweeps(sweeps []sweepResult) {
+// reporter (#525, #579), in that order, so the reporter's is the last word. It
+// returns the positions the ring let go of that no pack holds (#2523).
+func (m *Memory) finishSweeps(sweeps []sweepResult) []Unwritten {
+	var unwritten []Unwritten
 	for _, swept := range sweeps {
 		for _, victim := range swept.segments {
 			victim.abandon()
+		}
+		if m.durable != nil && swept.ringFrom > 0 {
+			unwritten = append(unwritten, m.durable.takeUnwritten(swept.ref, swept.ringFrom)...)
 		}
 		m.unlinkPartitions(swept.ref, swept.partitions)
 		if m.durable != nil && swept.keepFrom > 0 {
@@ -675,6 +701,7 @@ func (m *Memory) finishSweeps(sweeps []sweepResult) {
 			m.reporter.Released(swept.ref)
 		}
 	}
+	return unwritten
 }
 
 // unlinkPartitions hands the janitor's disk victims to the durable tier, one
@@ -854,6 +881,7 @@ func (s *session) segmentForWrite(track api.TrackID, seg int64) (*segment, []swe
 	swept.segments, swept.partitions, swept.keepFrom, _ = s.store.sweepLocked(swept.ref, state, ret, seg, false)
 	sweeps := []sweepResult{swept}
 	if state.observedPartition != rolledFrom {
+		sweeps[0].ringFrom = state.sweptTo * partitionSize(ret.SegmentDuration)
 		// A roll of the live namespace is the clock every namespace this one's
 		// Configuration took over from has lost (partition.go, #498).
 		sweeps = append(sweeps, s.store.sweepStaleLocked(swept.ref, seg)...)
@@ -874,6 +902,9 @@ type sweepResult struct {
 	// keepFrom is the live namespace's disk edge on a roll, zero otherwise: a
 	// previous run's kept packs below it leave the volume (#2500).
 	keepFrom int64
+	// ringFrom is the ring's first position after a roll, zero otherwise: the
+	// positions below it that no pack holds are marked missing (#2523).
+	ringFrom int64
 	// released reports that the namespace is gone from the ring, so once its
 	// last partitions are unlinked the durable tier forgets it too (#525).
 	released bool

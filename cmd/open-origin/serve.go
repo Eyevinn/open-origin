@@ -562,6 +562,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		channels:   channels,
 		listeners:  listeners,
 		spill:      spill,
+		events:     events,
 		node:       cfg.Node,
 		served:     served,
 		cmafIngest: cmafIngest,
@@ -815,6 +816,10 @@ type supervision struct {
 	// drain has one thing to ask of it and asks through the assertion below, the
 	// same way reclaimSegDir does at the other end of the process's life.
 	spill store.WriteThrough
+	// events is the node's log, where the drain marks what the spill tier
+	// still holds unwritten at its last commit (markUnwritten). Nil, as in the
+	// shutdown fixtures, is a drain that marks nothing.
+	events api.Timeline
 	// node is the node settings this process started with, which the reload's
 	// window-fit warning judges against: the spill tier above was opened from
 	// them, and a reload does not reopen it (#614). Zero, as in the shutdown
@@ -1285,6 +1290,7 @@ func (s supervision) drain(signals <-chan os.Signal) error {
 	if stopped == nil {
 		s.sealOpenPacks(deadline)
 	}
+	markUnwritten(s.events, s.spill, s.clock, s.logger)
 	// Carried as delivery's, which is where it was before the doors outlived
 	// the channel phase: it spends none of the deadline either way.
 	delivery = errors.Join(delivery, s.listeners.CloseIngest())
@@ -1480,6 +1486,30 @@ func (s supervision) sealOpenPacks(drainTimeout time.Duration) {
 			"instead of reclaiming it", append([]any{"packs", sealed}, derived...)...)
 	}
 }
+
+// markUnwritten logs every position the spill tier still holds unwritten as a
+// closed missing span the volume did not keep, at the process's last commit:
+// the drain's seal, or a takeover's once the taker answered (D-2576-1,
+// D-2576-3, #2576). The ring marks such a position as it lets it go (#2523); one it
+// still holds when the process ends is never let go, and the next process
+// would list it with no gap mark. On a drain it runs after the channels'
+// writers have closed, so its rows follow their IntervalClosed, as a retired
+// Configuration's marks do. A tier with no such books, or no log, marks
+// nothing; a SIGKILL or a crash marks nothing either.
+func markUnwritten(events api.Timeline, spill any, clock timing.Clock, logger *slog.Logger) {
+	tier, local := spill.(interface{ Unwritten() []store.Unwritten })
+	if !local || events == nil {
+		return
+	}
+	if err := output.MarkUnwritten(events, tier.Unwritten(), clock.Now()); err != nil {
+		logger.Warn(unmarkedSpans, "error", err)
+	}
+}
+
+// unmarkedSpans is the line for marks that did not reach the log, as
+// output.Writer's recordUnwritten words it.
+const unmarkedSpans = "a missing span for positions the volume did not keep could not be appended to the " +
+	"timeline; it is not tried again, so a later process lists them with no gap mark"
 
 // sources assembles ADR-0011's precedence chain above the built-in layer, which
 // config.Load supplies itself: the file, then the flags.

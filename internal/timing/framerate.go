@@ -479,15 +479,18 @@ func (s *stage) judgedFrom(track api.TrackID) (int64, bool) {
 	return -Rescale(-*s.anchorDrift.ticks, s.grid.cfg.Timescale, s.tracks[track].Timescale), true
 }
 
-// takenOver is whether unit is the first a takeover places on the anchoring
-// track of the map it kept (#2333). It continues the running node's track,
-// which that node judged by its one-frame step and never on its drift, so it
-// is not judged on the drift adopt skipped either (user, 2026-11-24). The
-// units after it are judged as the running node's are.
+// takenOver is whether unit is the first a takeover places on a video track,
+// any leg, on the map it kept (#2333; #2551, D-2551-1). It continues the
+// running node's track, which that node judged by its one-frame step and never
+// on its drift, so it is not judged on the drift adopt skipped either (user,
+// 2026-11-24 and 2026-12-05): a reference leg judged so while another leg
+// anchored broke the kept map one position off the running node's. Audio is
+// still judged (user, 2026-11-24 on #2341): it is what caught #2340's wrong
+// map. The units after it are judged as the running node's are.
 func (s *stage) takenOver(unit api.MediaUnit) bool {
 	_, placed := s.intervalDrift[unit.TrackID]
-	return s.takeover && s.anchorDrift.kept && !placed &&
-		unit.TrackID == s.anchorDrift.track && s.anchor == s.anchorDrift.on
+	return s.takeover && s.anchorDrift.kept && !placed && s.options.Tracks[unit.TrackID].Video &&
+		s.anchor == s.anchorDrift.on
 }
 
 // catchingUp is whether a resumed arrival-time channel still catches up on the

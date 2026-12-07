@@ -156,6 +156,9 @@ func TestIssue233ATrackThatReturnsAloneOntoAChannelWithNoVideoKeepsItsMedia(t *t
 		"that first counted it")
 	r.expectsDiscards("sink", "the audio track's return alone has measured past two positions: 207 units "+
 		"against 188 for one return (#889)")
+	r.expectsReanchors("ladder", 1, "video track's return", boundedByEvents, "when the door's window clears for the video "+
+		"feeder too, stream0 comes back on a timeline of its own: one re-anchor in the one archived run that readmitted "+
+		"it, none in the ten that kept it out (#2582)")
 	r.startFeed(feed)
 	waitForLive(t, r.Harness, r.tracks()...)
 	waitForPublishedHLSPlaylists(t, r.Harness)
@@ -202,6 +205,15 @@ func TestIssue233ATrackThatReturnsAloneOntoAChannelWithNoVideoKeepsItsMedia(t *t
 		}
 	}
 
+	// The declaration above is the sweep's, which sees only the channel's
+	// count; the zero the video-out case owes is held here, on the scrape
+	// videoReturned is read from (#2582).
+	reanchors := reanchorsOf(after, "ladder") - reanchorsOf(before, "ladder")
+	if !videoReturned && reanchors != 0 {
+		t.Errorf("the video half never came back and the channel re-anchored %.0f time(s); the audio track "+
+			"alone takes a map of its own and does not move the channel's anchor (#233, #2582)", reanchors)
+	}
+
 	// The channel says what the node actually has. With the audio track placed
 	// and the video half on slate this is partial loss, and a node that reports
 	// whole loss while holding one of its two tracks is a node whose state is
@@ -226,7 +238,7 @@ func TestIssue233ATrackThatReturnsAloneOntoAChannelWithNoVideoKeepsItsMedia(t *t
 		"videoReturned": videoReturned, "implausible": implausible,
 		"unanchorable": unanchorable, "admissions": len(admitted),
 		"channelStates": channelStates(string(body)),
-		"reanchors":     reanchorsOf(after, "ladder") - reanchorsOf(before, "ladder"),
+		"reanchors":     reanchors,
 	})
 	t.Logf("the encoder returned %s after it was taken away; video producing again: %t; "+
 		"implausible %v, unanchorable %v; states %s; evidence in %s\nthe door admitted:\n%s",

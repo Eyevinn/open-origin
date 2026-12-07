@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/output"
 	"github.com/Eyevinn/open-origin/internal/store"
 	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timeline"
 	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/Eyevinn/open-origin/pkg/api"
 	srt "github.com/datarhei/gosrt"
@@ -248,6 +250,71 @@ func (s *sealCounter) SealBound(floor time.Duration) (time.Duration, time.Durati
 func (s *sealCounter) CommitOpenPacks(context.Context) (int, error) {
 	s.calls.Add(1)
 	return 2, nil
+}
+
+// unwrittenSealer is sealCounter with the books store.Spill.Unwritten hands
+// over: what it holds already, and a run the quota refuses at the seal.
+type unwrittenSealer struct {
+	sealCounter
+	runs []store.Unwritten
+}
+
+// refusedAtSeal is the run unwrittenSealer's seal refuses.
+var refusedAtSeal = store.Unwritten{Track: api.TrackRef{Channel: "news", ConfigID: 1, Track: "v720"}, From: 20, To: 25}
+
+func (s *unwrittenSealer) CommitOpenPacks(ctx context.Context) (int, error) {
+	s.runs = append(s.runs, refusedAtSeal)
+	return s.sealCounter.CommitOpenPacks(ctx)
+}
+
+func (s *unwrittenSealer) Unwritten() []store.Unwritten {
+	runs := s.runs
+	s.runs = nil
+	return runs
+}
+
+// TestADrainMarksWhatItsLastCommitLeavesUnwritten is #2576 at the drain
+// (D-2576-1): a refused position the ring still holds when the process ends is
+// never let go, so it would reach no mark, and the next process would list it
+// and answer it 404. Once the drain's seal has run, its last commit, every
+// position the tier holds unwritten, a refusal at that commit included, is
+// logged as a closed span the volume did not keep.
+func TestADrainMarksWhatItsLastCommitLeavesUnwritten(t *testing.T) {
+	cfg := drainOnly(t, 50*time.Millisecond)
+	listeners, served := overrunDelivery(t, cfg)
+	held := store.Unwritten{Track: refusedAtSeal.Track, From: 15, To: 18}
+	spill := &unwrittenSealer{runs: []store.Unwritten{held}}
+	events := timeline.New()
+	drain := supervision{
+		logger:    slog.New(slog.DiscardHandler),
+		clock:     timing.SystemClock{},
+		configs:   config.NewStore(cfg),
+		readiness: &monitor.Readiness{},
+		channels:  hub.New(hub.Options{Config: cfg, Clock: timing.SystemClock{}, Logger: slog.New(slog.DiscardHandler), Stages: noStages}),
+		listeners: listeners,
+		spill:     spill,
+		events:    events,
+		served:    served,
+	}
+	if err := drain.drain(nil); err != nil {
+		t.Errorf("drain: %v", err)
+	}
+
+	rows, err := events.QueryChannel("news", time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[store.Unwritten]int{}
+	for _, row := range rows {
+		if row, ok := row.(api.SegmentsMissing); ok && row.Unkept && !row.Detected.IsZero() {
+			got[store.Unwritten{Track: api.TrackRef{Channel: "news", ConfigID: row.ConfigID, Track: row.Track},
+				From: row.From, To: row.To}]++
+		}
+	}
+	if want := map[store.Unwritten]int{held: 2, refusedAtSeal: 2}; !maps.Equal(got, want) {
+		t.Errorf("the drain logged the spans %v the volume did not keep, want %v: each run the tier held "+
+			"unwritten once its seal had run, as a closed span", got, want)
+	}
 }
 
 // drainOnly is a node configuration with no channels and a deadline short enough

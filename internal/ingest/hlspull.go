@@ -1140,10 +1140,13 @@ type hlsSession struct {
 	// the input's PlaylistEntries of the newest, moved the move of the
 	// newest position placed, which the session's audio is moved by (#2354),
 	// nil before the first video placement, and first the position of that
-	// placement, where the audio joins. Under writing.
+	// placement, where the audio joins, and margin how long the fetch of that
+	// placement's segment took, which the audio's join leaves for its own
+	// (D-2536-1). Under writing.
 	videoAt map[int64]videoMove
 	moved   *videoMove
 	first   int64
+	margin  time.Duration
 
 	// video is whether the session has offered a video unit, which an audio
 	// track on the arrival-time anchor waits for before it joins (#2528).
@@ -1690,6 +1693,7 @@ func (f *follower) segment(ctx context.Context, segment *m3u8.MediaSegment, text
 	listedAt time.Time, sequence uint64) {
 
 	s := f.s
+	asked := s.branch.options.Clock.Now()
 	extinf := extinfOf(segment, text)
 	deadline := f.deadline(segment.ProgramDateTime, extinf, listedAt)
 	repeat := f.repeats(segment.ProgramDateTime, extinf)
@@ -1727,7 +1731,7 @@ func (f *follower) segment(ctx context.Context, segment *m3u8.MediaSegment, text
 	}
 	_, digits, _ := seconds(text.extinf)
 	f.deliver(body, pulled{sequence: sequence, pdt: segment.ProgramDateTime, pdtDigits: pdtDigits(text.pdt),
-		pdtSlack: text.slack, extinf: extinf, digits: digits}, deadline)
+		pdtSlack: text.slack, extinf: extinf, digits: digits, took: s.branch.options.Clock.Since(asked)}, deadline)
 }
 
 // pdtMissing refuses a segment listed with no PDT on the PDT anchor, and tells
@@ -1829,6 +1833,9 @@ type pulled struct {
 	pdtSlack  time.Duration // a derived PDT's slack (listed), added to its R
 	extinf    time.Duration
 	digits    int // EXTINF's fractional digits
+	// took is from its first request, its header's if new, to its body's
+	// arrival, hedges and retries included.
+	took time.Duration
 }
 
 // fetch is one object's attempts: each bounded by the position's deadline
@@ -2082,7 +2089,7 @@ func (f *follower) place(tfdt, scale int64, video bool, seg pulled) (int64, erro
 					ticksDuration(gap, scale), b.options.SegmentDuration, tolerance)
 			}
 			at = n * d
-			if err := f.placedVideo(videoMove{track: f.track, position: n, ticks: at - onPDT, scale: scale}, seg.sequence); err != nil {
+			if err := f.placedVideo(videoMove{track: f.track, position: n, ticks: at - onPDT, scale: scale}, seg); err != nil {
 				return 0, err
 			}
 		}
@@ -2114,13 +2121,14 @@ func (m videoMove) in(scale int64) int64 {
 // PlaylistEntries (the channel's window over d, plus three) of the newest
 // placed, at most that many plus one: a rendition behind places what its
 // playlist lists, and one further behind is past what the channel can still
-// publish. Called under writing.
-func (f *follower) placedVideo(m videoMove, sequence uint64) error {
+// publish. The first placement's fetch time is the session's margin (D-2536-1).
+// Called under writing.
+func (f *follower) placedVideo(m videoMove, seg pulled) error {
 	s := f.s
 	if other, ok := s.videoAt[m.position]; ok && other.track != f.track && other.ticks*m.scale != m.ticks*other.scale {
 		return refusePull(RefusedPDTOffGrid,
 			"media sequence %d's PDT moves the video %s onto the grid, and the rendition %s's at the same "+
-				"position moved %s; renditions must agree, since the audio follows one move", sequence,
+				"position moved %s; renditions must agree, since the audio follows one move", seg.sequence,
 			ticksDuration(m.ticks, m.scale), other.track, ticksDuration(other.ticks, other.scale))
 	} else if !ok {
 		if s.videoAt == nil {
@@ -2129,7 +2137,7 @@ func (f *follower) placedVideo(m videoMove, sequence uint64) error {
 		s.videoAt[m.position] = m
 	}
 	if s.moved == nil {
-		s.first = m.position
+		s.first, s.margin = m.position, seg.took
 	}
 	if s.moved == nil || m.position >= s.moved.position {
 		s.moved = &m
@@ -2179,10 +2187,13 @@ func (f *follower) followsVideo(segments []*m3u8.MediaSegment) bool {
 // withVideo is the media sequence an audio track joins its playlist at on its
 // first join in a session, its video placed: the earliest listed segment that,
 // moved as its video was, ends after the start of the session's first placed
-// position and whose deadline has not passed, so audio and video start at the
-// same position on every start, restart and redial (the user's option 2 on
-// #2428, 2026-11-25), and nothing is fetched only to be dropped (review r4's
-// B4). Not ok for a later join, after idle, or when no listed segment is both:
+// position and whose deadline is more than the session's margin away, so audio
+// and video start at the same position on every start, restart and redial (the
+// user's option 2 on #2428, 2026-11-25), and nothing is fetched only to be
+// dropped (review r4's B4). The margin is how long the fetch that placed the
+// session's first video took, measured on this rig, not tuned (D-2536-1): a
+// segment due sooner would land late, so it is skipped as one past its deadline
+// is. Not ok for a later join, after idle, or when no listed segment is both:
 // the track joins at its newest as before.
 func (f *follower) withVideo(seqNo uint64, segments []*m3u8.MediaSegment, texts map[string]listed,
 	began time.Time) (uint64, bool) {
@@ -2191,7 +2202,7 @@ func (f *follower) withVideo(seqNo uint64, segments []*m3u8.MediaSegment, texts 
 		return 0, false
 	}
 	s.writing.Lock()
-	moved, first := s.moved, s.first
+	moved, first, margin := s.moved, s.first, s.margin
 	s.writing.Unlock()
 	if moved == nil {
 		return 0, false
@@ -2202,7 +2213,7 @@ func (f *follower) withVideo(seqNo uint64, segments []*m3u8.MediaSegment, texts 
 	for i, segment := range segments {
 		extinf := extinfOf(segment, texts[segment.URI])
 		if !segment.ProgramDateTime.IsZero() && segment.ProgramDateTime.Add(move+extinf).After(start) &&
-			now.Before(f.deadline(segment.ProgramDateTime, extinf, began)) {
+			now.Add(margin).Before(f.deadline(segment.ProgramDateTime, extinf, began)) {
 			return seqNo + uint64(i), true
 		}
 	}

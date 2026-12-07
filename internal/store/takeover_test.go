@@ -58,7 +58,7 @@ func TestATakersHeldPacksAreWrittenPastWhatTheSealCommitted(t *testing.T) {
 	if err := taker.TakeTerm(channelA); err != nil {
 		t.Fatal(err)
 	}
-	if err := taker.Release(); err != nil {
+	if _, err := taker.Release(); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 	running.Drop()
@@ -101,7 +101,7 @@ func TestADroppedTierWritesNothingAndReleasesNothing(t *testing.T) {
 	put(t, spill, 0, 7)
 	spill.Drop()
 	put(t, spill, 7, 12)
-	if err := spill.Release(); err != nil {
+	if _, err := spill.Release(); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 	if _, _, err := spill.commitOpenPacks(t.Context()); err != nil {
@@ -519,7 +519,7 @@ func takeoverChain(t *testing.T, window time.Duration, crossed int64) (worst int
 		if _, err := ring.Yield(); err != nil {
 			t.Fatalf("Yield: %v", err)
 		}
-		if err := taker.Release(); err != nil {
+		if _, err := taker.Release(); err != nil {
 			t.Fatalf("Release: %v", err)
 		}
 		running.Drop()
@@ -546,5 +546,99 @@ func TestThePackSpanAcrossTakeoversIsResidentPlusTheRollsBeforeTheReclaim(t *tes
 				t.Errorf("the packs spanned up to %d partitions, want %d (resident %d)", got, want, resident)
 			}
 		})
+	}
+}
+
+// TestAHeldTiersRollUnlinksNoKeptPackAndTheFirstRollAfterTheReleaseDoes is
+// #2568: a held tier unlinks nothing, a roll's age-out of the kept packs
+// (ageKept, #2500) included, since the process it is held for may still serve
+// them. The age-out is not lost: the first roll after the release unlinks every
+// kept pack below its edge, the ones a held roll passed over with them.
+//
+// window = 3 partitions, so resident = 4 and diskKeepFrom = current - 3.
+func TestAHeldTiersRollUnlinksNoKeptPackAndTheFirstRollAfterTheReleaseDoes(t *testing.T) {
+	dir := t.TempDir()
+	seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 0, 4)
+	seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 1, 4)
+	track := filepath.Join(dir, string(channelA), "1", string(trackV0))
+	first, second := filepath.Join(track, "0"+packSuffix), filepath.Join(track, "1"+packSuffix)
+
+	const window = 3 * testPartition * testD
+	taker := newSpillWith(t, dir, window, 0, nil)
+	taker.Hold()
+	if _, err := taker.ReclaimPreviousRuns([]api.ChannelID{channelA}); err != nil {
+		t.Fatalf("ReclaimPreviousRuns: %v", err)
+	}
+	session := openSession(t, memoryOver(taker, window), 0)
+
+	// Partition 4, held: diskKeepFrom 1 puts the kept partition 0 past the window.
+	writeSegmentsFrom(t, session, 2*testPartition, 5*testPartition)
+	taker.Settle()
+	if !exists(t, first) {
+		t.Fatal("a held tier's roll unlinked the kept pack at partition 0, which the process the " +
+			"tier is held for may still serve")
+	}
+
+	if _, err := taker.Release(); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	// Partition 5, released: diskKeepFrom 2, so the roll's age-out takes partition 0,
+	// which the held roll passed over, and partition 1.
+	writeSegmentsFrom(t, session, 5*testPartition, 6*testPartition)
+	taker.Settle()
+	for _, pack := range []string{first, second} {
+		if exists(t, pack) {
+			t.Errorf("the kept pack %s is still on the volume at the first roll after the release "+
+				"(diskKeepFrom 2): the age-out a held roll skipped was lost", filepath.Base(pack))
+		}
+	}
+	if got, want := taker.quotaTotal(), onTheVolume(t, dir); got != want {
+		t.Errorf("the tier counts %d bytes over a volume holding %d", got, want)
+	}
+}
+
+// TestAHeldTiersIdleChannelKeepsItsPacksAndTheyLeaveOneWindowAfterTheRelease is
+// #2575: a held tier unlinks nothing, the idle sweep (dropIdleKept, #661)
+// included. A channel that holds no namespace keeps its kept packs however long
+// the hold lasts, since the process the tier is held for may still serve them,
+// and its idle clock starts after the release, so they leave one window after it.
+func TestAHeldTiersIdleChannelKeepsItsPacksAndTheyLeaveOneWindowAfterTheRelease(t *testing.T) {
+	dir := t.TempDir()
+	seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 0, testPartition)
+	const window = 3 * testPartition * testD
+	taker := newSpillWith(t, dir, window, 0, nil)
+	taker.Hold()
+	if _, err := taker.ReclaimPreviousRuns([]api.ChannelID{channelA}); err != nil {
+		t.Fatalf("ReclaimPreviousRuns: %v", err)
+	}
+	kept := taker.quotaTotal()
+	if kept == 0 {
+		t.Fatal("the taker's sweep kept nothing; the case needs a kept pack")
+	}
+	memory := memoryOver(taker, window)
+
+	start := time.Date(2026, time.December, 7, 12, 0, 0, 0, time.UTC)
+	memory.SweepRemoved(start)
+	memory.SweepRemoved(start.Add(10 * window))
+	if total, volume := taker.quotaTotal(), onTheVolume(t, dir); total != kept || volume != kept {
+		t.Fatalf("ten windows into the hold the quota counts %d and the volume holds %d, want the kept %d: "+
+			"a held tier unlinked an idle channel's packs, which the process it is held for may still serve",
+			total, volume, kept)
+	}
+
+	if _, err := taker.Release(); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	released := start.Add(11 * window)
+	memory.SweepRemoved(released)
+	memory.SweepRemoved(released.Add(window - time.Nanosecond))
+	if total := taker.quotaTotal(); total != kept {
+		t.Fatalf("inside the first window after the release the quota counts %d, want the kept %d: "+
+			"the idle clock ran while the tier was held", total, kept)
+	}
+	memory.SweepRemoved(released.Add(window))
+	if total, volume := taker.quotaTotal(), onTheVolume(t, dir); total != 0 || volume != 0 {
+		t.Errorf("one window after the release the quota counts %d and the volume holds %d, want 0 and 0",
+			total, volume)
 	}
 }

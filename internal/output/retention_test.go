@@ -110,6 +110,14 @@ func spillingFixture(t *testing.T, segments int64) (*Origin, *countingReporter) 
 // from firstSegment under the refusing quota.
 func spilledChannel(t *testing.T, segments int64) (*store.Memory, *timeline.InProcess, *countingReporter) {
 	t.Helper()
+	memStore, _, _, events, reporter := spilledRun(t, segments)
+	return memStore, events, reporter
+}
+
+// spilledRun is spilledChannel with its spill tier and its writer as well.
+func spilledRun(t *testing.T, segments int64) (*store.Memory, *store.Spill, *Writer, *timeline.InProcess,
+	*countingReporter) {
+	t.Helper()
 
 	const d = 2 * time.Second
 	retention := func(api.ChannelID) store.Retention {
@@ -179,7 +187,7 @@ func spilledChannel(t *testing.T, segments int64) (*store.Memory, *timeline.InPr
 		// a real partition would.
 		spill.Settle()
 	}
-	return memStore, events, reporter
+	return memStore, spill, writer, events, reporter
 }
 
 // TestEverySegmentTheWindowListsSurvivesARefusedPack is the defect in miniature.

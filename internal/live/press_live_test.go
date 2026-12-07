@@ -481,6 +481,18 @@ func pressJoinsColdAndCutsNoPosition(t *testing.T, arm matrixArm, sender string)
 	r.startFeed(arm.feed)
 	waitForLive(t, r.Harness, r.tracks()...)
 	waitForPublishedHLSPlaylists(t, r.Harness)
+	// The successor derives its anchor afresh only when the restarted encoder's
+	// first IDR, back at tfdt 0, lands further from the map the log left than the
+	// drift tolerance, d/2 (internal/channel's classificationPolicy), and that
+	// distance is the wall time between the two runs' first arrivals. A press
+	// asked at LIVE left a first run under it and the successor kept the anchor
+	// (#2585), so the press waits until the first run has outlasted the
+	// tolerance, from the instant the node bound the input.
+	tolerance := matrixSegment / 2
+	r.WaitFor(matrixSegment, "a first run past the drift tolerance", func() (bool, string, error) {
+		bound, ok := lineInstant(processText(r.node), "bound the input")
+		return ok && time.Since(bound) > tolerance, fmt.Sprintf("bound the input at %v (found %v)", bound, ok), nil
+	})
 
 	running := r.node
 	logged := len(processText(running))

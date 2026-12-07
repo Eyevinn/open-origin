@@ -1,6 +1,7 @@
 package timeline
 
 import (
+	"cmp"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -353,5 +354,155 @@ func TestAClosingRowAfterTheReleaseNeverStandsAlone(t *testing.T) {
 	_ = taker.Close()
 	if got := missingFrom(allRecords(openFile(t, path))); !slices.Equal(got, want) {
 		t.Errorf("the file holds missing rows %v, want %v", got, want)
+	}
+}
+
+// sortedSpans is spans in order, for a comparison that ignores the rows' order.
+func sortedSpans(spans [][2]int64) [][2]int64 {
+	slices.SortFunc(spans, func(a, b [2]int64) int { return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1])) })
+	return spans
+}
+
+// unkeptSpan appends a closed span of [from, to) the volume did not keep, as
+// output.MarkUnwritten does: two rows.
+func unkeptSpan(t *testing.T, log *InProcess, from, to int64) {
+	t.Helper()
+	appender := openAppender(t, log, 0)
+	defer func() { _ = appender.Close() }()
+	span := api.SegmentsMissing{ConfigID: 1, Track: "v720", From: from, To: to, Detected: epoch, Unkept: true}
+	mustAppend(t, appender, span, span)
+}
+
+// TestATakerAdoptsTheUnkeptSpansTheRunningNodeWroteAfterItLoaded is D-2576-2:
+// a taker reads the file once, at its start, and its release wrote after the
+// newest row without reading the running node's later ones, so a position the
+// running node marked unkept after the taker's start was listed by the taker
+// with no gap mark. The release adopts each such span into the taker's view,
+// without the positions the taker serves itself, and writes none of them twice;
+// the running node's other rows stay its own.
+func TestATakerAdoptsTheUnkeptSpansTheRunningNodeWroteAfterItLoaded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "timeline.db")
+	running := openFile(t, path)
+	openRows(t, running, channelA, epoch)
+	taker := openFile(t, path)
+	taker.Hold()
+	unkeptSpan(t, running, 4, 8)
+	mustAppend(t, openAppender(t, running, 0), api.SegmentConcealed{ConfigID: 1, Track: "v720", Position: 9,
+		Policy: api.ConcealShort, Shortfall: time.Millisecond})
+	running.Hold()
+	running.Drop()
+
+	ref := api.TrackRef{Channel: channelA, ConfigID: 1, Track: "v720"}
+	serves := servedFromVolume(map[api.TrackRef][]int64{ref: {5, 6}})
+	if err := taker.ReleaseServing(func(api.TrackRef, int64) bool { return false }, serves); err != nil {
+		t.Fatalf("ReleaseServing: %v", err)
+	}
+	want := [][2]int64{{4, 5}, {4, 5}, {7, 8}, {7, 8}}
+	if got := sortedSpans(queriedMissing(t, taker)); !slices.Equal(got, want) {
+		t.Errorf("the taker's view holds missing rows %v, want %v: the running node's unkept span "+
+			"without 5 and 6, which the taker serves", got, want)
+	}
+	if got := queriedConcealed(t, taker); len(got) != 0 {
+		t.Errorf("the taker adopted %v, want only unkept spans", got)
+	}
+	_ = taker.Close()
+	if got := sortedSpans(missingFrom(allRecords(openFile(t, path)))); !slices.Equal(got, [][2]int64{{4, 8}, {4, 8}}) {
+		t.Errorf("the file holds missing rows %v, want the running node's span once", got)
+	}
+}
+
+// TestARunningNodeWritesItsHeldUnkeptSpansThroughBeforeItDrops is D-2576-3: the
+// running node holds its log from its seal and drops every held row once the
+// taker answered, so a mark it makes then, or one its ring made while held,
+// reached no file. WriteUnkept writes the held unkept spans to the file and
+// leaves the rest held: the drop discards those, and a release after it would
+// not write the unkept spans twice.
+func TestARunningNodeWritesItsHeldUnkeptSpansThroughBeforeItDrops(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "timeline.db")
+	running := openFile(t, path)
+	openRows(t, running, channelA, epoch)
+	running.Hold()
+	unkeptSpan(t, running, 4, 6)
+	mustAppend(t, openAppender(t, running, 0), api.SegmentsMissing{ConfigID: 1, Track: "v720", From: 9, To: 10})
+	if err := running.WriteUnkept(); err != nil {
+		t.Fatalf("WriteUnkept: %v", err)
+	}
+	running.Drop()
+	_ = running.Close()
+	if got := missingFrom(allRecords(openFile(t, path))); !slices.Equal(got, [][2]int64{{4, 6}, {4, 6}}) {
+		t.Errorf("the file holds missing rows %v, want the held unkept span alone", got)
+	}
+
+	again := filepath.Join(t.TempDir(), "timeline.db")
+	takenBack := openFile(t, again)
+	openRows(t, takenBack, channelA, epoch)
+	takenBack.Hold()
+	unkeptSpan(t, takenBack, 4, 6)
+	if err := takenBack.WriteUnkept(); err != nil {
+		t.Fatalf("WriteUnkept: %v", err)
+	}
+	if err := takenBack.Release(nil); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	_ = takenBack.Close()
+	if got := missingFrom(allRecords(openFile(t, again))); !slices.Equal(got, [][2]int64{{4, 6}, {4, 6}}) {
+		t.Errorf("after a release the file holds missing rows %v, want the span's two rows once", got)
+	}
+}
+
+// TestATakerSplitsASpansTwoRowsAlike is review-2601-r2 N2: a taker adopts a
+// span's two rows one after the other, and its ring can let a position go
+// between them. Asked again for the second row, it would split that row
+// otherwise than the first, leaving one row of a span alone, an open span in
+// its view. It asks once per position, so both rows split alike.
+func TestATakerSplitsASpansTwoRowsAlike(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "timeline.db")
+	running := openFile(t, path)
+	openRows(t, running, channelA, epoch)
+	taker := openFile(t, path)
+	taker.Hold()
+	unkeptSpan(t, running, 4, 8)
+	ring := map[int64]bool{4: true, 5: true, 6: true, 7: true}
+	serves := func(_ api.TrackRef, seg int64) bool {
+		in := ring[seg]
+		if seg == 7 { // the ring lets 4 and 5 go once the first row's scan has passed
+			delete(ring, 4)
+			delete(ring, 5)
+		}
+		return in
+	}
+	if err := taker.ReleaseServing(func(api.TrackRef, int64) bool { return false }, serves); err != nil {
+		t.Fatalf("ReleaseServing: %v", err)
+	}
+	if got := queriedMissing(t, taker); len(got) != 0 {
+		t.Errorf("the taker's view holds missing rows %v, want none: it served 4 to 7 when it read the span, "+
+			"so each of its two rows leaves them all out", got)
+	}
+}
+
+// TestWriteUnkeptNeverWritesOneRowOfASpan is review-2601-r2 N1: a writer
+// appends a closed span's two rows one at a time, so WriteUnkept can run
+// between them. Written alone, the first row is an open span to every reader,
+// a gap from its From to the live edge; the second, appended held, would go
+// with the drop. WriteUnkept writes a span's rows only together: one whose twin
+// is not held yet stays held, with the rows after it.
+func TestWriteUnkeptNeverWritesOneRowOfASpan(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "timeline.db")
+	running := openFile(t, path)
+	openRows(t, running, channelA, epoch)
+	running.Hold()
+	appender := openAppender(t, running, 0)
+	split := api.SegmentsMissing{ConfigID: 1, Track: "v720", From: 4, To: 6, Detected: epoch, Unkept: true}
+	mustAppend(t, appender, split)
+	unkeptSpan(t, running, 7, 8)
+	if err := running.WriteUnkept(); err != nil {
+		t.Fatalf("WriteUnkept: %v", err)
+	}
+	mustAppend(t, appender, split)
+	running.Drop()
+	_ = running.Close()
+	if got := missingFrom(allRecords(openFile(t, path))); !slices.Equal(got, [][2]int64{{7, 8}, {7, 8}}) {
+		t.Errorf("the file holds missing rows %v, want the whole span alone: none of the one split by the write",
+			got)
 	}
 }

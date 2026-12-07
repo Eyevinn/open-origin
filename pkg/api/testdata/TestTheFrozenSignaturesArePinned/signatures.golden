@@ -259,6 +259,7 @@ type SegmentsMissing struct
 	From int64 `json:"from"`
 	To int64 `json:"to"`
 	Detected time.Time `json:"detected"`
+	Unkept bool `json:"unkept,omitempty"`
 	func (SegmentsMissing) At() time.Time
 	func (SegmentsMissing) Type() EventType
 	func (SegmentsMissing) isTimelineEvent()

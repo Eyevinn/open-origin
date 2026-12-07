@@ -294,7 +294,7 @@ func TestATakeoverKeepsTheMapThoughItsFeedCaughtUpFromALateStart(t *testing.T) {
 // bounds the first IDR's drift inside both of anomalous's margins.
 func TestOnlyATakeoverSparesTheKeptMapsFirstUnitTheDriftJudgment(t *testing.T) {
 	t.Parallel()
-	s := &stage{}
+	s := &stage{options: StageOptions{Tracks: map[api.TrackID]Track{"v720": {Video: true}}}}
 	s.anchorDrift.kept, s.anchorDrift.track = true, "v720"
 	idr := videoUnit(250, true)
 	if s.takenOver(idr) {
@@ -476,5 +476,68 @@ func TestATakeoverCountsTheGOPsItPassesOverOnEveryTrack(t *testing.T) {
 	}
 	if got := report.dropped[ReanchorEdge]; got != 0 {
 		t.Errorf("a takeover keeping the map counted %d on %q", got, ReanchorEdge)
+	}
+}
+
+// TestATakeoverSparesEveryVideoLegsFirstUnitOnTheKeptMapTheDriftJudgment is #2551
+// (D-2551-1, user 2026-12-05): the running node's map sits further ahead of
+// arrival than the tolerance, and the taker anchors on lo because hi, the
+// reference, is late. hi's first unit was judged on its drift, forward of the
+// tolerance, and broke the kept map one position off the running node's. Every
+// video leg's first unit is spared, as the anchoring leg's is (#2333), and the
+// units after it are judged as the running node's are. Audio stays judged
+// (#2341): internal/channel's TestATakerWhoseAudioSitsPastTheMarginOnTheKeptMapIsRefused.
+func TestATakeoverSparesEveryVideoLegsFirstUnitOnTheKeptMapTheDriftJudgment(t *testing.T) {
+	t.Parallel()
+	ladder := func(left Adoptable) StageOptions {
+		options := adoptOptions(left)
+		options.Tracks = map[api.TrackID]Track{
+			legLo: {Timescale: VideoTimescale, Video: true}, legHi: {Timescale: VideoTimescale, Video: true}}
+		options.ReferenceVideo = legHi
+		options.Classification.Debounce = 8 // a held run breaks the map once corroborated, not on one unit
+		return options
+	}
+	run := runStage(t, shortGOPLadder(0, 25, 0), ladder(Adoptable{}))
+	if len(run) == 0 || run[0].Drift == nil {
+		t.Fatalf("the first run placed %d units and recorded no drift", len(run))
+	}
+	left := Adoptable{Grid: run[0].Grid.Config(), Anchor: run[0].Anchor.Published(run[0].Grid), Drift: run[0].Drift,
+		Takeover: func() bool { return true }}
+	// ahead is the taker's feed, hi joining 2 s after lo, arriving 2 s earlier
+	// than the first run's: hi's IDR sits 1.4 s ahead of its arrival on the kept
+	// map, past adoptOptions' 1 s tolerance. From frame from on its timestamps
+	// move by pts ticks.
+	ahead := func(from int, pts int64) []api.MediaUnit {
+		feed := shortGOPLadder(275, 25, 350)
+		for i := range feed {
+			feed[i].ArrivalTS = feed[i].ArrivalTS.Add(-2 * time.Second)
+			if feed[i].PTS >= int64(from)*videoStep {
+				feed[i].PTS, feed[i].DTS = feed[i].PTS+pts, feed[i].DTS+pts
+			}
+		}
+		return feed
+	}
+	placed := runStage(t, ahead(0, 0), ladder(left))
+	if len(placed) == 0 || placed[0].Unit.TrackID != legLo {
+		t.Fatalf("the takeover placed %d units, want its first on %s", len(placed), legLo)
+	}
+	on := map[api.TrackID]int{}
+	for _, unit := range placed {
+		if !SameMap(left.Anchor, unit.Anchor.Published(unit.Grid), left.Grid.Timescale) {
+			t.Fatalf("placed %s pts %d off the running node's map", unit.Unit.TrackID, unit.Unit.PTS)
+		}
+		on[unit.Unit.TrackID]++
+	}
+	if on[legHi] == 0 {
+		t.Fatalf("placed nothing on %s, so this asserts nothing about its first unit", legHi)
+	}
+
+	// Only each track's first unit: a 5 s jump on both legs later, with no
+	// arrival gap, is judged as on any kept map.
+	for _, unit := range runStage(t, ahead(375, 5*MPEG2TSTimescale), ladder(left)) {
+		if unit.Unit.PTS >= 375*videoStep && SameMap(left.Anchor, unit.Anchor.Published(unit.Grid), left.Grid.Timescale) {
+			t.Fatalf("%s pts %d, 5 s past the takeover's first units, was placed on the kept map",
+				unit.Unit.TrackID, unit.Unit.PTS)
+		}
 	}
 }

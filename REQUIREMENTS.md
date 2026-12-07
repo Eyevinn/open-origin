@@ -191,7 +191,7 @@ request and every redirect hop (#1246); an entry with one leading dot, `.example
 that domain's subdomains and not the domain itself, and a master's renditions resolve against the
 URL it was read from after its redirects (RFC 3986 §5.1.3, #2357). The live edge is joined at the newest
 listed segment, but an audio track's first join in a session is at its video's first placed
-position, or the earliest one still before its deadline, so both start together (#2354), and reloads follow the bridge's pacing, not RFC 8216's whole
+position, or the earliest one it can still fetch before its deadline, so both start together (#2354, #2536), and reloads follow the bridge's pacing, not RFC 8216's whole
 target duration (PRD F9, #1265). Idle is per track, bounded at three target
 durations, and the input is lost only when every track is idle (#1246, #1271).
 `hls-pull` carries no programme data (#1246); its now/next and Programmes are the

@@ -1,10 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"math"
+	"maps"
 	"slices"
 	"sync"
 
@@ -20,9 +21,10 @@ import (
 //
 // A held write is kept in RAM, in order, and written by Release; a dropped tier
 // keeps nothing. Every write path goes through unlessHeld: a pack Put and a
-// configuration's or a programme's record. EvictPartition unlinks nothing while
-// held, since the process the tier is held for may still serve the pack. The
-// states are internal/held's; the gate and Release are this tier's.
+// configuration's or a programme's record. EvictPartition, ageKept (#2570) and
+// dropIdleKept (#2575) unlink nothing while held, since the process the tier is
+// held for may still serve the pack. The states are internal/held's; the gate
+// and Release are this tier's.
 type hold struct {
 	// gate is read-held by every write for the whole write, so Hold returns
 	// only once no write is running and Release writes before any later one.
@@ -110,42 +112,107 @@ func (s *Spill) Drop() {
 // Release writes what the tier held, in order, and lets later writes through.
 // A held position at or below the newest one the volume has committed for its
 // track is not written: the process that sealed the volume wrote it already,
-// and the taker skips positions up to the seal (#2264). Release after Drop
+// and the taker skips positions up to the seal (#2264). One of those the volume
+// does not hold, which that process's quota refused or it never wrote, is
+// recorded unwritten, for this tier's ring, which keeps its copy (Memory.Yield),
+// to mark missing as it lets it go (#2576, D-2523-2). Release after Drop
 // writes nothing and the tier stays dropped.
-func (s *Spill) Release() error {
+//
+// It answers the held positions it could not write, which Put answered nil for
+// when it held them: refused as put refuses (Decision 14), or failed with the
+// error it also returns. The ring marks each missing once it lets it go (#2523,
+// D-2523-2); the error is every other failure, a record's, or a read of the
+// volume's committed positions, which ErrUnreadVolume marks.
+func (s *Spill) Release() ([]Unwritten, error) {
 	s.hold.gate.Lock()
 	defer s.hold.gate.Unlock()
 	s.hold.mu.Lock()
 	writes := s.hold.writes.Release()
 	s.hold.mu.Unlock()
 
-	newest := map[api.TrackRef]int64{}
+	committed := map[api.TrackRef][]int64{}
+	held := map[api.TrackRef][2]int64{}
 	var errs []error
 	for _, w := range writes {
 		if w.write != nil {
 			errs = append(errs, w.write())
 			continue
 		}
-		top, known := newest[w.track]
+		positions, known := committed[w.track]
 		if !known {
-			top = math.MinInt64
-			positions, err := s.committedSwept(w.track)
-			errs = append(errs, err)
-			if len(positions) > 0 {
-				top = positions[len(positions)-1]
+			var err error
+			positions, err = s.committedSwept(w.track)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%w: %s/%d/%s: %w", ErrUnreadVolume, w.track.Channel, w.track.ConfigID,
+					w.track.Track, err))
 			}
-			newest[w.track] = top
+			committed[w.track] = positions
 		}
-		if w.seg <= top {
+		if len(positions) > 0 && w.seg <= positions[len(positions)-1] {
+			if _, kept := slices.BinarySearch(positions, w.seg); !kept {
+				s.mu.Lock()
+				s.unwrittenLocked(keyOf(w.track), w.seg)
+				s.mu.Unlock()
+			}
 			continue
 		}
-		errs = append(errs, s.put(w.track, w.seg, w.data))
+		if span, seen := held[w.track]; seen {
+			held[w.track] = [2]int64{min(span[0], w.seg), max(span[1], w.seg)}
+		} else {
+			held[w.track] = [2]int64{w.seg, w.seg}
+		}
+		if err := s.put(w.track, w.seg, w.data); err != nil {
+			errs = append(errs, err)
+			s.mu.Lock()
+			s.unwrittenLocked(keyOf(w.track), w.seg)
+			s.mu.Unlock()
+		}
 	}
 	s.mu.Lock()
 	s.swept = nil
+	var unwritten []Unwritten
+	for track, span := range held {
+		var positions []int64
+		for seg := range s.unwritten[keyOf(track)] {
+			if seg >= span[0] && seg <= span[1] {
+				positions = append(positions, seg)
+			}
+		}
+		unwritten = append(unwritten, runsOf(track, positions)...)
+	}
 	s.mu.Unlock()
-	return errors.Join(errs...)
+	sortRuns(unwritten)
+	return unwritten, errors.Join(errs...)
 }
+
+// Unwritten hands over, once, every position still recorded unwritten, those
+// the ring still holds included. It is for a process's last commit, the
+// drain's seal or a takeover's (D-2576-1, #2576): no ring of this process
+// outlives it to let them go, so nothing else would mark them.
+func (s *Spill) Unwritten() []Unwritten {
+	s.mu.Lock()
+	var runs []Unwritten
+	for key, set := range s.unwritten {
+		track := api.TrackRef{Channel: key.channel, ConfigID: key.configID, Track: key.track}
+		runs = append(runs, runsOf(track, slices.Collect(maps.Keys(set)))...)
+	}
+	s.unwritten = nil
+	s.mu.Unlock()
+	sortRuns(runs)
+	return runs
+}
+
+// sortRuns orders runs by track, then by position.
+func sortRuns(runs []Unwritten) {
+	slices.SortFunc(runs, func(a, b Unwritten) int {
+		return cmp.Or(cmp.Compare(a.Track.Channel, b.Track.Channel), cmp.Compare(a.Track.ConfigID, b.Track.ConfigID),
+			cmp.Compare(a.Track.Track, b.Track.Track), cmp.Compare(a.From, b.From))
+	})
+}
+
+// ErrUnreadVolume marks Release's failure to read which positions the volume
+// holds for a held track: it writes each one it held for that track.
+var ErrUnreadVolume = errors.New("store: the volume's committed positions did not read")
 
 // Seal holds the tier and commits every open pack, answering an error unless
 // each one committed within ctx: a refused pack, one the deadline cut short and

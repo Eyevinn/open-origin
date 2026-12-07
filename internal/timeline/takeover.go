@@ -3,6 +3,7 @@ package timeline
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/Eyevinn/open-origin/internal/held"
 	"github.com/Eyevinn/open-origin/pkg/api"
@@ -20,6 +21,9 @@ import (
 func (t *InProcess) Hold() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.held.State() == held.Off {
+		t.heldFrom = len(t.records)
+	}
 	t.held.Hold()
 }
 
@@ -49,13 +53,30 @@ func (t *InProcess) Drop() {
 // replayed row equal to it stays. The running node releases with a nil
 // fromVolume and withdraws none. A later row of a withdrawn span is judged at
 // its append (closeWithdrawnSpan), so it never stands alone as an open span.
+//
+// It also adopts into memory, not into the file again, each segments.missing
+// row the volume did not keep (Unkept) that another process wrote to the file
+// after this one loaded it: the running node's marks, made after the taker's
+// start or at its answer (D-2576-2, #2576). A taker reads the file once, at
+// Open, so without them it would list each of those positions with no gap
+// mark. Release adopts every such row whole; ReleaseServing leaves out the
+// positions this process serves itself.
 func (t *InProcess) Release(fromVolume func(api.TrackRef, int64) bool) error {
+	return t.ReleaseServing(fromVolume, nil)
+}
+
+// ReleaseServing is Release, adopting each unkept span without the positions
+// serves names: the taker's own copies, which its ring serves until it lets
+// them go and marks then (store.Spill.Release, #2576). A span adopted over
+// them would list a gap over media the taker serves, and mark them twice.
+func (t *InProcess) ReleaseServing(fromVolume, serves func(api.TrackRef, int64) bool) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.held.State() != held.On {
 		return nil
 	}
 	released := t.held.Release()
+	released = slices.DeleteFunc(released, func(i int) bool { return t.through[i] })
 	widest := map[missingSpan]int64{}
 	for _, i := range released {
 		if span, row, ok := spanOf(t.records[i]); ok {
@@ -91,6 +112,11 @@ func (t *InProcess) Release(fromVolume func(api.TrackRef, int64) bool) error {
 		t.file = nil
 		return fmt.Errorf("timeline: reading the newest row back: %w", err)
 	}
+	if err := t.adoptUnkept(t.file.next, newest, serves); err != nil {
+		t.file.failed(err)
+		t.file = nil
+		return fmt.Errorf("timeline: reading another process's rows back: %w", err)
+	}
 	t.file.next = newest + 1
 	var errs []error
 	for _, record := range rows {
@@ -102,6 +128,148 @@ func (t *InProcess) Release(fromVolume func(api.TrackRef, int64) bool) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// adoptUnkept appends to records, and to every watcher, each unkept
+// segments.missing row the file holds in [from, to], with the positions serves
+// names left out. The caller holds t.mu.
+//
+// serves is asked once per position, so a span's two rows split alike even if
+// the taker's ring lets a position go between them (review-2601-r2 N2). It
+// runs under t.mu, and the taker's serves is a store read, which waits for a
+// commit in flight on the position's partition, and that commit's fence takes
+// t.mu (WriterTerm): a cycle. It is unreachable while the taker commits only
+// past the volume's top and an adopted position lies at or below it, in a
+// partition the running node let go unwritten (review-2601-r2 N3).
+func (t *InProcess) adoptUnkept(from, to int, serves func(api.TrackRef, int64) bool) error {
+	type position struct {
+		ref api.TrackRef
+		seg int64
+	}
+	asked := map[position]bool{}
+	served := func(ref api.TrackRef, seg int64) bool {
+		if serves == nil {
+			return false
+		}
+		at := position{ref, seg}
+		is, ok := asked[at]
+		if !ok {
+			is = serves(ref, seg)
+			asked[at] = is
+		}
+		return is
+	}
+	rows, err := t.file.db.Query(`SELECT channel, config_id, term, event_type, payload
+		FROM timeline_event WHERE seq >= $1 AND seq <= $2 ORDER BY seq`, from, to)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			channel, eventType, payload string
+			configID, term              int64
+		)
+		if err := rows.Scan(&channel, &configID, &term, &eventType, &payload); err != nil {
+			return err
+		}
+		event, err := api.UnmarshalEvent(api.EventType(eventType), []byte(payload))
+		if err != nil {
+			return err
+		}
+		row, ok := event.(api.SegmentsMissing)
+		if !ok || !row.Unkept {
+			continue
+		}
+		scope := api.WriteScope{Channel: api.ChannelID(channel), ConfigID: api.ConfigID(configID), Term: api.Term(term)}
+		ref := api.TrackRef{Channel: scope.Channel, ConfigID: row.ConfigID, Track: row.Track}
+		for seg := row.From; seg < row.To; {
+			for seg < row.To && served(ref, seg) {
+				seg++
+			}
+			end := seg
+			for end < row.To && !served(ref, end) {
+				end++
+			}
+			if end > seg {
+				part := row
+				part.From, part.To = seg, end
+				t.adopt(Record{Scope: scope, Event: part})
+			}
+			seg = end
+		}
+	}
+	return rows.Err()
+}
+
+// adopt appends a row another process wrote to records and fans it out, as
+// append does with a row of this process's own. The caller holds t.mu.
+func (t *InProcess) adopt(record Record) {
+	t.records = append(t.records, record)
+	for id, records := range t.watchers {
+		select {
+		case records <- record:
+		default:
+			delete(t.watchers, id)
+			close(records)
+		}
+	}
+}
+
+// WriteUnkept writes to the file, while the log is held, each held
+// segments.missing row the volume did not keep (Unkept) whose span's other row
+// is held too, after the file's newest row, and keeps the hold: Release does
+// not write them again, and Drop
+// leaves them in the file. It is the running node's, once a taker's answer has
+// succeeded and before it drops (D-2576-3, #2576): those marks are true of the
+// volume the taker serves from, and every other held row describes positions
+// the taker cut itself. A log not held, or with no file, writes nothing.
+func (t *InProcess) WriteUnkept() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.held.State() != held.On || t.file == nil {
+		return nil
+	}
+	var newest int
+	if err := t.file.db.QueryRow(`SELECT COALESCE(MAX(seq), -1) FROM timeline_event`).Scan(&newest); err != nil {
+		t.file.failed(err)
+		t.file = nil
+		return fmt.Errorf("timeline: reading the newest row back: %w", err)
+	}
+	t.file.next = newest + 1
+	// A closed span is two equal rows, appended one at a time: a row whose
+	// twin is not held yet stays held, so the file never holds one row alone,
+	// which every reader takes for an open span (review-2601-r2 N1).
+	type twin struct {
+		scope api.WriteScope
+		row   api.SegmentsMissing
+	}
+	first := map[twin]int{}
+	for i := t.heldFrom; i < len(t.records); i++ {
+		row, ok := t.records[i].Event.(api.SegmentsMissing)
+		if !ok || !row.Unkept || t.through[i] {
+			continue
+		}
+		key := twin{t.records[i].Scope, row}
+		j, paired := first[key]
+		if !paired {
+			first[key] = i
+			continue
+		}
+		delete(first, key)
+		for _, k := range []int{j, i} {
+			if err := t.file.insert(t.records[k]); err != nil {
+				t.file.failed(err)
+				t.file = nil
+				return err
+			}
+			if t.through == nil {
+				t.through = map[int]bool{}
+			}
+			t.through[k] = true
+		}
+	}
+	return nil
 }
 
 // Withdrawn is the rows Release withdrew, in the order they were appended: a

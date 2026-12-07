@@ -131,12 +131,15 @@ func describe(event api.TimelineEvent, join bool) string {
 	case api.SegmentsMissing:
 		detail = fmt.Sprintf("track %s of configuration %d produced nothing for positions [%d, %d)",
 			e.Track, e.ConfigID, e.From, e.To)
-		if _, kind := iframe.ParentOf(e.Track); kind == iframe.KindThumbnail {
+		if _, kind := iframe.ParentOf(e.Track); kind == iframe.KindThumbnail && !e.Unkept {
 			// The only span an image track records is a resume's floor: a
 			// sheet below it the volume lacks and the stage will not write (#481).
 			detail = fmt.Sprintf("image track %s of configuration %d lists no sheet below position %d: "+
 				"when this run resumed, a sheet in [%d, %d) was neither on the volume nor one it would write",
 				e.Track, e.ConfigID, e.To, e.From, e.To)
+		}
+		if e.Unkept {
+			detail = describeUnkept([]api.SegmentsMissing{e})
 		}
 	case api.SegmentConcealed:
 		detail = fmt.Sprintf("track %s position %d fell %s short and was concealed (%s)",
@@ -153,6 +156,75 @@ func describe(event api.TimelineEvent, join bool) string {
 		detail = fmt.Sprintf("%s: this build has no description for this event type, which is a bug", event.Type())
 	}
 	return detail
+}
+
+// describeUnkept is the one sentence for the spans a roll's tracks left that
+// the volume did not keep (#2523, D-2523-3): it names the volume, since the
+// tracks did produce them.
+func describeUnkept(spans []api.SegmentsMissing) string {
+	runs := make([]string, len(spans))
+	for i, e := range spans {
+		runs[i] = fmt.Sprintf("[%d, %d) of track %s", e.From, e.To, e.Track)
+	}
+	return fmt.Sprintf("the volume did not keep positions %s of configuration %d (refused by the disk tier); "+
+		"they are a gap", strings.Join(runs, ", "), spans[0].ConfigID)
+}
+
+// unkeptGroups gathers each run of spans the volume did not keep into one event
+// per roll (D-2523-4): a span joins the one kept before it when no other event
+// is between (joinsRoll). rows are the kept indexes; the answer maps a group's
+// first index to its spans, and marks the others joined.
+func unkeptGroups(events []api.TimelineEvent, rows []int) (groups map[int][]api.SegmentsMissing, joined map[int]bool) {
+	groups, joined = map[int][]api.SegmentsMissing{}, map[int]bool{}
+	head := -1
+	for _, i := range rows {
+		e, unkept := events[i].(api.SegmentsMissing)
+		if !unkept || !e.Unkept {
+			head = -1
+			continue
+		}
+		if head >= 0 && joinsRoll(groups[head], e) {
+			groups[head] = append(groups[head], e)
+			joined[i] = true
+			continue
+		}
+		head = i
+		groups[head] = []api.SegmentsMissing{e}
+	}
+	return groups, joined
+}
+
+// joinsRoll says whether e is of the roll group holds: the same Configuration,
+// a track not in it yet, since a track rolls once per partition, and positions
+// near the group's first media span's, or its first span's when it has none.
+// One roll's media tracks let go the same partition, and the next roll's begin
+// where these end, so two media spans must overlap (#2577 r3 B3). A thumbnail
+// track rolls once a sheet, and the sheets it lets go lie in the partition the
+// same roll's media tracks let go or the one below it, since a sheet spans at
+// most three partitions, so a sheet and a media span join when the sheet lies in
+// that span or one span's width below it (#2577 r4 B4, r5 B5).
+func joinsRoll(group []api.SegmentsMissing, e api.SegmentsMissing) bool {
+	if group[0].ConfigID != e.ConfigID ||
+		slices.ContainsFunc(group, func(g api.SegmentsMissing) bool { return g.Track == e.Track }) {
+		return false
+	}
+	media := func(s api.SegmentsMissing) bool {
+		_, kind := iframe.ParentOf(s.Track)
+		return kind != iframe.KindThumbnail
+	}
+	trails := func(sheet, m api.SegmentsMissing) bool { return m.From-(m.To-m.From) <= sheet.From && sheet.To <= m.To }
+	anchor := group[0]
+	if first := slices.IndexFunc(group, media); first >= 0 {
+		anchor = group[first]
+	}
+	switch {
+	case media(anchor) == media(e):
+		return e.From < anchor.To && anchor.From < e.To
+	case media(e):
+		return trails(anchor, e)
+	default:
+		return trails(e, anchor)
+	}
 }
 
 // joinTracks names a Configuration's tracks in the order it declared them.
@@ -233,7 +305,10 @@ func recordOf(event api.TimelineEvent, join bool) (eventRecord, error) {
 //
 // A FillerOpened reads as a join or an opening by what precedes it in the span,
 // and a closed missing span's second copy is dropped (restatesSpan), both over
-// the whole span before exclude and limit cut it.
+// the whole span before exclude and limit cut it. The spans one roll's tracks
+// left that the volume did not keep read as one event, the first's, naming them
+// all (unkeptGroups), over what exclude leaves, so a row the caller left out
+// does not split a roll.
 func (h *controlHandler) eventsRoute(w http.ResponseWriter, r *http.Request) {
 	channel := api.ChannelID(chi.URLParam(r, "id"))
 	if h.events == nil {
@@ -268,12 +343,14 @@ func (h *controlHandler) eventsRoute(w http.ResponseWriter, r *http.Request) {
 	body := eventsResponse{Channel: string(channel),
 		From: from.UTC().Format(time.RFC3339Nano), To: to.UTC().Format(time.RFC3339Nano)}
 	body.InForce, err = h.inForce(channel, from, to, before)
-	kept := make([]int, 0, len(events))
+	var listed []int
 	for i := range events {
 		if (i == 0 || !restatesSpan(events[i-1], events[i])) && !excluded[api.KindOf(events[i].Type())] {
-			kept = append(kept, i)
+			listed = append(listed, i)
 		}
 	}
+	unkept, joined := unkeptGroups(events, listed)
+	kept := slices.DeleteFunc(listed, func(i int) bool { return joined[i] })
 	body.Truncated = len(kept) > limit
 	kept = kept[max(0, len(kept)-limit):]
 	joins := fillerJoins(events)
@@ -284,6 +361,9 @@ func (h *controlHandler) eventsRoute(w http.ResponseWriter, r *http.Request) {
 		}
 		var record eventRecord
 		record, err = recordOf(events[i], joins[i])
+		if spans := unkept[i]; len(spans) > 1 {
+			record.Text = describeUnkept(spans)
+		}
 		body.Events = append(body.Events, record)
 	}
 	if err != nil {

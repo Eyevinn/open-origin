@@ -94,6 +94,41 @@ func logWithdrawn(logger *slog.Logger, rows []timeline.Record) {
 	}
 }
 
+// unwrittenNames names each run Release could not write as
+// channel/configID/track/from-to, To exclusive, as logWithdrawn names a span.
+func unwrittenNames(runs []store.Unwritten) []string {
+	names := make([]string, len(runs))
+	for i, run := range runs {
+		names[i] = fmt.Sprintf("%s/%d/%s/%d-%d", run.Track.Channel, run.Track.ConfigID, run.Track.Track, run.From, run.To)
+	}
+	return names
+}
+
+// splitUnread parts Release's error into its failed reads of the volume's
+// committed positions (store.ErrUnreadVolume) and everything else.
+func splitUnread(err error) (unread, other error) {
+	parts := []error{err}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		parts = joined.Unwrap()
+	}
+	var reads, rest []error
+	for _, part := range parts {
+		if errors.Is(part, store.ErrUnreadVolume) {
+			reads = append(reads, part)
+		} else {
+			rest = append(rest, part)
+		}
+	}
+	return errors.Join(reads...), errors.Join(rest...)
+}
+
+// releaseHeld is Release on the running node's take-back, whose lines name no
+// position: the ring marks each one missing as it lets it go (#2523).
+func releaseHeld(tier takeoverTier) error {
+	_, err := tier.Release()
+	return err
+}
+
 // errTakeoverEnded ends a serve --takeover the running node refused, or that
 // ended before this process answered: it wrote nothing past what it committed,
 // and the running node runs on. Its one ERROR line is logged where it happens, so runServe does
@@ -111,7 +146,7 @@ type takeoverTier interface {
 	Observe(fn func(track api.TrackRef, seg int64, data []byte))
 	Seal(ctx context.Context) error
 	SealBound(floor time.Duration) (bound, perPack time.Duration, packs int)
-	Release() error
+	Release() ([]store.Unwritten, error)
 	Drop()
 	TakeTerm(channel api.ChannelID) error
 	TakeTermFrom(channel api.ChannelID, from api.Term) error
@@ -235,11 +270,30 @@ func takeOverWrites(start *startWatch, taking *ingest.Taking, cfg *config.Config
 	// Only now, with the running node's writes dropped, does this node write
 	// what it held since its start: a late answer leaves the volume and the log
 	// the running node's alone (D-2516-1, the user 2026-12-03).
-	if err := tier.Release(); err != nil {
-		logger.Error("this node could not write every pack it held since the seal; it serves on, and the positions "+
-			"it could not write are listed but stop being fetchable once memory lets them go", "error", err)
+	unwritten, err := tier.Release()
+	unread, err := splitUnread(err)
+	switch {
+	case len(unwritten) > 0:
+		attrs := []any{"unwritten", unwrittenNames(unwritten)}
+		if err != nil {
+			attrs = append(attrs, "error", err)
+		}
+		logger.Error("this node could not write every position it held since the seal; it serves on, and each "+
+			"is marked missing once memory lets it go", attrs...)
+	case err != nil:
+		logger.Error("this node could not write every record it held since the seal; it serves on", "error", err)
 	}
-	if err := events.Release(yielded.FromVolume); err != nil {
+	if unread != nil {
+		logger.Error("this node could not read which positions the volume holds for a track it held since the "+
+			"seal, so it wrote each one it held for it; it serves on", "error", unread)
+	}
+	// The running node's marks it adopts leave out the positions its ring
+	// serves, which it marks itself once it lets them go (#2576).
+	var serves func(api.TrackRef, int64) bool
+	if segments != nil {
+		serves = func(ref api.TrackRef, seg int64) bool { _, _, err := segments.Read(ref, seg); return err == nil }
+	}
+	if err := events.ReleaseServing(yielded.FromVolume, serves); err != nil {
 		logger.Error("this node could not write the events it held since the seal; it serves on", "error", err)
 	} else {
 		logWithdrawn(logger, events.Withdrawn())
@@ -458,7 +512,7 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 		if err != nil {
 			ranOn(slog.LevelError, "the takeover is refused: this node could not commit every pack it had open, "+
 				"so it runs on and writes again; a pack it was committing may not be recovered, the next "+
-				"start's reclaim sweeps it", errors.Join(err, tier.Release(), events.Release(nil)), derived...)
+				"start's reclaim sweeps it", errors.Join(err, releaseHeld(tier), events.Release(nil)), derived...)
 			h.Refuse(err)
 			return
 		}
@@ -478,7 +532,7 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 			terms[id], _ = events.WriterTerm(id)
 		}
 		if err := h.Seal(terms); errors.Is(err, ingest.ErrTakerStalled) {
-			if released := errors.Join(tier.Release(), events.Release(nil)); released != nil {
+			if released := errors.Join(releaseHeld(tier), events.Release(nil)); released != nil {
 				ranOn(slog.LevelError, "the process taking this node over stopped reading what this node forwards "+
 					"before it was told the seal, and this node could not write what it held; it runs on",
 					errors.Join(err, released))
@@ -512,7 +566,7 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 			}
 			// A failed take-back has a line of its own, so it never reads as
 			// the one that succeeded.
-			if taken = errors.Join(taken, tier.Release(), events.Release(nil)); taken != nil {
+			if taken = errors.Join(taken, releaseHeld(tier), events.Release(nil)); taken != nil {
 				ranOn(slog.LevelError, "the process taking this node over went away or did not answer, and this "+
 					"node could not take its writer terms back; it runs on", errors.Join(err, taken))
 				return
@@ -525,6 +579,16 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 			ranOn(slog.LevelWarn, "the process taking this node over went away before it answered; this node "+
 				"takes its writer terms back and runs on", err)
 			return
+		}
+		// The taker answered, so the positions the tier holds unwritten, the
+		// ring's hot tail included, will not be let go: they are marked now, and
+		// written through the held log with each one the ring let go since the
+		// seal, before the drop and the 'E' the taker waits for to read them
+		// (D-2576-1, D-2576-3). A takeover refused or taken back marks nothing
+		// here, so this node lists no gap over media its ring still serves.
+		markUnwritten(events, tier, clock, logger)
+		if err := events.WriteUnkept(); err != nil {
+			logger.Warn(unmarkedSpans, "error", err)
 		}
 		tier.Drop()
 		events.Drop()

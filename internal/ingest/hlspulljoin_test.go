@@ -425,3 +425,75 @@ func TestWithNoListedSegmentInTimeTheAudioJoinsAtItsNewest(t *testing.T) {
 			audio.joined, want, logged)
 	}
 }
+
+// slowSegments serves an origin's segments taking took each on the session's
+// scripted clock, as a loaded rig's fetch does.
+type slowSegments struct {
+	origin http.Handler
+	clock  *timing.ScriptedClock
+	took   time.Duration
+}
+
+func (s slowSegments) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.origin.ServeHTTP(w, r)
+	if strings.HasSuffix(r.URL.Path, ".m4s") {
+		s.clock.Advance(s.took)
+	}
+}
+
+// TestAnAudiosFirstJoinSkipsASegmentItsFetchCannotReachInTime is D-2536-1
+// (#2536): withVideo keeps a segment only if its deadline is more than the
+// session's video's first fetch away, so an audio whose earliest segment from
+// the video's first position is due sooner than that skips it for the next,
+// rather than fetching it late, dropping its units and saying so. Every segment
+// fetch takes 40 ms on the scripted clock; the audio loads its playlist 20 ms
+// before that segment's deadline.
+func TestAnAudiosFirstJoinSkipsASegmentItsFetchCannotReachInTime(t *testing.T) {
+	const took = 40 * time.Millisecond
+	clock := timing.NewScriptedClock(time.Unix(0, time.Now().UnixNano()/int64(svtD)*int64(svtD)).Add(svtD / 2))
+	origin := newSVTOrigin(t, clock)
+	server := httptest.NewServer(slowSegments{origin: origin, clock: clock, took: took})
+	defer server.Close()
+	logged := &bytes.Buffer{}
+	reporter := &recordingReporter{}
+	s := testPullSession(t, server.URL, logged, reporter)
+	s.branch.options.SegmentDuration, s.branch.options.Timescale = svtD, timing.VideoTimescale
+	s.branch.options.Clock, s.opened = clock, clock.Now()
+	s.grid, _ = s.branch.options.gridTicks(deliveredTimescale)
+	s.branch.input.PlaylistEntries = productionEntries(s)
+	s.branch.input.Tracks = []demux.TrackBinding{{ID: "v", Kind: demux.KindVideo}, {ID: "a", Kind: demux.KindAudio}}
+	s.tracks = map[api.TrackID]*cmafTrack{"v": {id: "v"}, "a": {id: "a"}}
+	go func() { // the session's units, drained as the channel would
+		for range s.units {
+		}
+	}()
+	t.Cleanup(func() { close(s.units) })
+	follower := func(track string) *follower {
+		playlist, _ := url.Parse(server.URL + "/" + track + "/media.m3u8")
+		return &follower{s: s, track: api.TrackID(track), playlist: playlist}
+	}
+
+	edge := origin.edge()
+	follower("v").step(t.Context())
+	origin.mu.Lock()
+	first, placed := origin.firstN["v"]
+	origin.mu.Unlock()
+	if !placed || first != edge {
+		t.Fatalf("the video fetched from %d (fetched %t), want its newest listed, %d; log:\n%s", first, placed, edge, logged)
+	}
+	// The audio segment at the video's first position is due at (edge+3)·d.
+	clock.Advance(origin.base.Add(time.Duration(edge+3)*svtD - took/2).Sub(clock.Now()))
+	follower("a").step(t.Context())
+
+	origin.mu.Lock()
+	audio := origin.firstN["a"]
+	origin.mu.Unlock()
+	reporter.mu.Lock()
+	drops := fmt.Sprint(reporter.drops)
+	reporter.mu.Unlock()
+	if audio != edge+1 || strings.Contains(logged.String(), "after its position's deadline") || drops != "map[]" {
+		t.Errorf("an audio segment due %v after the audio's load, the video's first fetch taking %v: the audio "+
+			"fetched from %d and dropped %s, want from %d, nothing dropped and no late WARN; log:\n%s",
+			took/2, took, audio, drops, edge+1, logged)
+	}
+}
