@@ -189,8 +189,10 @@ PLAYER_SCENARIO ?= abr-settle
 PLAYER_REPEAT   ?= 3
 
 PKG ?= ./...
+## RUN is read with $(value RUN), unexpanded, so a regex's `$` reaches go test as
+## written: RUN='^A$|^B$' runs A and B (a `$$` still works, as an anchor twice).
 RUN ?=
-GO_TEST_RUN = $(if $(RUN),-run '$(RUN)',)
+GO_TEST_RUN = $(if $(value RUN),-run '$(value RUN)',)
 
 .PHONY: check build test golden race cover vet-tags conventions doc-refs prbody-check conformance-verdict-check tsfeed-check slowdisk-check fieldtrial-check alerts-test handover-facts lint vulncheck api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check takeover-model fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose console-check viewer-check player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
 
@@ -219,14 +221,19 @@ test:
 ## This target always fails: -update rewrites expectations, so the run that
 ## rewrote them proves nothing. Review the diff, then run `make test`.
 golden:
+	@git rev-parse --git-dir >/dev/null 2>&1 || { \
+		echo "make golden diffs the goldens with git, and this tree is not a repository (a git archive copy?)."; \
+		echo "Run: git init -q && git add -A && git commit -qm base"; exit 2; }
 	@git diff --quiet -- ':(glob)**/testdata/**' || { \
 		echo "golden fixtures are already dirty; review them before updating again"; exit 2; }
 	@if go test $(PKG) $(GO_TEST_RUN) -update; then \
 		echo "-update unexpectedly passed; the golden guard is not active"; exit 1; fi
 	@git diff --stat -- ':(glob)**/testdata/**'
 	@go test $(PKG) $(GO_TEST_RUN)
+	@git diff --quiet -- ':(glob)**/*.mpd.golden' || python3 -m unittest discover -s hack/conformance -p 'test_*.py' >/dev/null 2>&1 || \
+		echo "an MPD golden changed, so its recorded DASH-IF verdict is stale: run make dashif, or make conformance-verdict-check to see which"
 	@git diff --quiet -- ':(glob)**/testdata/**' || { \
-		echo "goldens updated and verified; review the diff, then run make test"; exit 1; }
+		echo "goldens updated and verified; review the diff, then run make test, make check"; exit 1; }
 
 ## race: repeat the whole suite under the race detector; -timeout 25m sits below the nightly job's 60 min so a hang still dumps goroutines.
 race:
@@ -391,8 +398,7 @@ NOT_REPOSITORY_CONTENT = --exclude-dir=.git --exclude-dir=.claude \
 
 conventions:
 	@fail=0; \
-	for d in internal/*/; do \
-		[ -f "$$d/doc.go" ] || continue; \
+	for d in $$(find internal -name doc.go | sed 's|/doc.go$$||' | sort); do \
 		for m in 'owns' 'does not own' 'Governed by:' 'Vocabulary (CONTEXT.md):'; do \
 			grep -q "$$m" "$$d/doc.go" || { echo "$$d: charter missing '$$m'"; fail=1; }; \
 		done; \
@@ -406,6 +412,16 @@ conventions:
 	for f in internal/config/*.go; do \
 		hits=$$(sed 's|//.*||' "$$f" | grep -nwE '(Configuration|Profile|Settings)' || true); \
 		[ -z "$$hits" ] || { echo "$$f uses a media-plane word as an identifier:"; echo "$$hits"; fail=1; }; \
+	done; \
+	machine=$$(grep -rIlF -e "$$HOME/" -e "$$(hostname -s)" -e '/private/tmp/claude-' -e '.claude/worktrees/' \
+		$(NOT_REPOSITORY_CONTENT) --exclude=.git --exclude=Makefile . || true); \
+	[ -z "$$machine" ] || { \
+		echo "these files name this machine (its home directory, host name, a session scratchpad or worktree path);"; \
+		echo "nothing machine-local enters the tree:"; echo "$$machine"; fail=1; }; \
+	defined=" $$(grep -oE '^[0-9]+(, [0-9]+)*\.' AGENTS.md | grep -oE '[0-9]+' | tr '\n' ' ')"; \
+	for n in $$(grep -rIhoE 'AGENTS\.md,? rules? [0-9]+((, | and )[0-9]+)*' $(NOT_REPOSITORY_CONTENT) --exclude=.git . \
+		| grep -oE '[0-9]+' | sort -un); do \
+		case "$$defined " in *" $$n "*) ;; *) echo "AGENTS.md has no rule $$n, and the tree cites it"; fail=1;; esac; \
 	done; \
 	anglicised=$$(grep -rIn -e 'programme_number' -e 'single-programme' -e 'EXT-X-PROGRAMME-DATE-TIME' $(NOT_REPOSITORY_CONTENT) --exclude=Makefile . || true); \
 	[ -z "$$anglicised" ] || { \
@@ -567,11 +583,14 @@ tsfeed-check:
 slowdisk-check:
 	python3 -m unittest discover -s hack/slowdisk -p 'test_*.py'
 
-## fieldtrial-check: the #475 field-trial rig (relay loop, sampler, portal server and freeze), stdlib only.
+## fieldtrial-check: the #475 field-trial rig (relay loop, sampler, portal server and freeze), stdlib
+## Python, and the trial specs (#2554), which trialspec.py reads through go.mod's `go tool cue`;
+## the first `go tool cue version` compiles it once, before the classes run at once.
 ## Its tests wait on real subprocesses and timers, so each TestCase class runs in
 ## its own process, all at once. A discovery that names no test class of its own
 ## (an import error) fails here rather than running nothing.
 fieldtrial-check:
+	go tool cue version >/dev/null
 	cd hack/fieldtrial && classes=$$(python3 -c 'import unittest as u; \
 		f = lambda s: [n for t in s for n in f(t)] if isinstance(s, u.TestSuite) else [type(s).__module__ + "." + type(s).__name__]; \
 		n = sorted(set(f(u.defaultTestLoader.discover(".", "test_*.py")))); \
@@ -673,6 +692,7 @@ endef
 ## NEEDS FFMPEG. It is intentionally outside check.
 live: build
 	@command -v ffmpeg >/dev/null || { echo "make live needs ffmpeg"; exit 1; }
+	@ffmpeg -hide_banner -protocols 2>/dev/null | grep -qw srt || echo "WARNING: this ffmpeg has no srt protocol, so every SRT row will fail; that red is the rig, not the node"
 	@command -v python3 >/dev/null || { echo "make live needs python3"; exit 1; }
 	@case "$(LIVE_TIMEOUT_SECONDS)" in ''|*[!0-9]*|0) echo "LIVE_TIMEOUT_SECONDS must be a positive integer"; exit 2;; esac
 	$(call LIVE_WITH_SKIP_SUMMARY,OPEN_ORIGIN_BIN=$(CURDIR)/open-origin LIVE_REPEAT=$(LIVE_REPEAT) \
@@ -695,12 +715,13 @@ live: build
 ## capture, which rewinds its timestamps every lap.
 live-senders: build $(LIVE_SENDER_FEEDS)/feed-640x360.ts $(LIVE_SENDER_FEEDS)/feed-1280x720.ts
 	@command -v ffmpeg >/dev/null || { echo "make live-senders needs ffmpeg"; exit 1; }
+	@ffmpeg -hide_banner -protocols 2>/dev/null | grep -qw srt || echo "WARNING: this ffmpeg has no srt protocol, so every SRT row will fail; that red is the rig, not the node"
 	@mkdir -p $(LIVE_REPORT_DIR) && rm -f $(LIVE_REPORT_DIR)/sender-versions.txt
 	OPEN_ORIGIN_BIN=$(CURDIR)/open-origin LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
 		LIVE_SENDERS=$(LIVE_SENDERS) LIVE_SENDER_REPEATS=$(LIVE_SENDER_REPEATS) \
 		LIVE_SENDER_FEEDS=$(LIVE_SENDER_FEEDS) \
 		go test -tags live -count=1 -v -timeout $(LIVE_SENDERS_TIMEOUT_SECONDS)s -parallel $(LIVE_PARALLEL) \
-		./internal/live -run '$(if $(RUN),$(RUN),$(LIVE_MATRIX_RUN))'
+		./internal/live -run '$(if $(value RUN),$(value RUN),$(LIVE_MATRIX_RUN))'
 	@cat $(LIVE_REPORT_DIR)/sender-versions.txt 2>/dev/null || true
 
 $(LIVE_SENDER_FEEDS)/feed-%.ts:
@@ -934,7 +955,7 @@ safari-check:
 	@command -v python3 >/dev/null || { echo "make safari-check needs python3"; exit 1; }
 	python3 hack/player/drive-safari.py --base-url $(PLAYER_PROXY) --channel $(CHANNEL)
 
-LIVE_PLAYER_RUN = $(if $(RUN),$(RUN),^TestPlayers)
+LIVE_PLAYER_RUN = $(if $(value RUN),$(value RUN),^TestPlayers)
 
 ## live-player: the composed live+player lane — internal/live/player_live_test.go
 ## starts a real "ladder" channel, hack/player/serve.py, and this test

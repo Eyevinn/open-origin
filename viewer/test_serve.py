@@ -11,17 +11,24 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import serve
 
 
+NODE_DATE = "Wed, 09 Dec 2026 12:00:00 GMT"
+
+
 class _Upstream(BaseHTTPRequestHandler):
     """A node listener that answers every GET with its own name and the path it was asked for."""
 
     def do_GET(self):
         self.server.seen.append((self.path, dict(self.headers)))
         body = f"{self.server.name} {self.path}".encode()
-        self.send_response(200)
+        self.send_response_only(200)
+        self.send_header("Date", NODE_DATE)  # the node's clock, not the proxy's
         self.send_header("Content-Type", "text/plain")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    do_HEAD = do_GET
 
     def log_message(self, fmt, *args):
         pass
@@ -78,6 +85,23 @@ class ViewerServer(unittest.TestCase):
                      "/channels/svt1/1/v720/893352601.m4s"):
             status, _, body = self.get(path)
             self.assertEqual((status, body), (200, f"delivery {path}".encode()), path)
+
+    def test_the_documents_answer_head_with_the_nodes_one_date(self):
+        # #2626: dash.js times itself by a HEAD of the MPD (UTCTiming http-head)
+        # and reads Date; a second Date beside the node's joins into a value no
+        # clock parses, and a refused HEAD leaves it the stale direct source.
+        for method in ("HEAD", "GET"):
+            for path in ("/channels/svt1/dash/manifest.mpd",
+                         "/channels/svt1/programmes/2026-11-02T10:00:00Z/dash/timeline.mpd"):
+                conn = http.client.HTTPConnection("127.0.0.1", self.viewer.server_address[1], timeout=5)
+                self.addCleanup(conn.close)
+                conn.request(method, path)
+                r = conn.getresponse()
+                body = r.read()
+                self.assertEqual((r.status, r.msg.get_all("Date")), (200, [NODE_DATE]), f"{method} {path}")
+                want = b"" if method == "HEAD" else f"delivery {path}".encode()
+                self.assertEqual((body, r.getheader("Content-Length")), (want, str(len(f"delivery {path}"))))
+        self.assertEqual([p for p, _ in self.delivery.seen].count("/channels/svt1/dash/manifest.mpd"), 2)
 
     def test_an_empty_listener_is_not_replaced_by_the_player_servers_own_origin(self):
         # hack/player/serve.py's proxy falls back to server.origin only for no

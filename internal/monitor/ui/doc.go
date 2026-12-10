@@ -4,7 +4,7 @@
 // #1512 removed the server-rendered one. Its logic is tested under Node by
 // `make console-check`.
 //
-// It owns no route, no handler and no transaction. internal/monitor serves
+// It owns the page and does not own a route, a handler or a transaction. internal/monitor serves
 // App's files and every route the console reads; the console edits a channel
 // or a template through MON-9's PUT and DELETE routes with If-Match (edit.js),
 // and every decision about what a save does belongs to internal/monitor and,

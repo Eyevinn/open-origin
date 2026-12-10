@@ -41,6 +41,7 @@ TREE = os.path.dirname(os.path.dirname(HERE))
 PORTS = {"public": 18590, "control": 18591, "viewer": 18592, "prometheus": 18593,
          "hi": 18571, "mid": 18572, "lo": 18573}
 UDP = ("hi", "mid", "lo")
+SPLIT = {"hi": ("hi", None), "mid": ("m", "960:540"), "lo": ("l", "640:360")}  # feed()'s split label and scale
 WINDOW_HOURS = 2
 PROGRAMME_SECONDS = 300
 TITLES = ["Morning News", "Weather", "The Quiz", "Nature Hour", "Sport Today", "Late Film",
@@ -248,8 +249,9 @@ node: {{role: "all-in-one", segdir: "{out}/segdir", segdirQuota: "{quota_mib(ban
 """
 
 
-def feed(title_path, ports=PORTS):
-    """ffmpeg drawing the wall clock and the title file, then one UDP leg per rendition.
+def feed(title_path, ports=PORTS, legs=UDP):
+    """ffmpeg drawing the wall clock and the title file, then one UDP leg per rendition in `legs`:
+    all three here, `hi` alone for hack/fieldtrial/rig.py's `local` start (#2562).
 
     The clock is the wall clock when the frame is drawn: settb to microseconds and setpts=RTCTIME
     before drawtext, then the frame's number at 1/25 for the encoders. RTCSTART plus the pts ran
@@ -260,8 +262,8 @@ def feed(title_path, ports=PORTS):
     graph = (f"[0:v]settb=AVTB,setpts=RTCTIME,"
              f"drawtext={text}:y=h/2-th-12:text='{clock}',"
              f"drawtext={text}:y=h/2+12:textfile='{title_path}':reload=1,"
-             f"settb=1/25,setpts=N,split=3[hi][m][l];"
-             f"[m]scale=960:540[mid];[l]scale=640:360[lo]")
+             f"settb=1/25,setpts=N,split={len(legs)}" + "".join(f"[{SPLIT[leg][0]}]" for leg in legs)
+             + "".join(f";[{SPLIT[leg][0]}]scale={SPLIT[leg][1]}[{leg}]" for leg in legs if SPLIT[leg][1]))
     # No initial burst (-re's default reads 0.5 s ahead), so the first frames are drawn when they show.
     paced = ["-re", "-readrate_initial_burst", "0"]
     argv = ["ffmpeg", "-hide_banner", "-loglevel", "error",
@@ -271,7 +273,7 @@ def feed(title_path, ports=PORTS):
              "-g", "50", "-keyint_min", "50", "-sc_threshold", "0"]
     # Audio on every leg, though only hi declares it: ffmpeg shifts each output by its earliest
     # packet, AAC's priming among them, so a leg without audio puts its IDRs 21 ms off hi's grid.
-    for leg in UDP:
+    for leg in legs:
         # Each leg's video held to its declared bandwidth, which segdirQuota is sized from.
         rate = TEST_TRACKS[leg][0][2]
         argv += ["-map", f"[{leg}]", "-map", "1:a", "-c:a", "aac", "-b:a", "96k", "-af", "volume=-20dB", *video,

@@ -1,7 +1,7 @@
 // Command open-origin is the single static binary: one build, one process, roles
 // selected by config (NFR-7, ADR-0013).
 //
-// The command set is deliberately small and honest: serve and version. record
+// The command set is deliberately small and honest: serve, validate and version. record
 // is absent until the recordings milestone gives it flags and semantics, because
 // a command that only says "not yet" is a claim about capability in --help.
 package main
@@ -33,8 +33,9 @@ Usage:
   open-origin <command> [arguments]
 
 Commands:
-  serve    Run the node: load config, bind both listeners, serve until SIGTERM
-  version  Print the version, commit, and build date
+  serve     Run the node: load config, bind both listeners, serve until SIGTERM
+  validate  Load -config with serve's loader and exit: 0 if accepted, 1 with the refusal
+  version   Print the version, commit, and build date
 
 Options:
   --version  Print the version, commit, and build date, then exit
@@ -61,6 +62,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return writeVersion(stdout)
 	case "serve":
 		return runServe(stdout, stderr, args[1:])
+	case "validate":
+		return runValidate(stdout, stderr, args[1:])
 	case "version":
 		return runVersion(stdout, stderr, args[1:])
 	}

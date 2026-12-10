@@ -12,6 +12,7 @@ GET /probe.mjs      the harness's probe, hack/player's own module (#2420)
 GET /channels, /channels/*
                     proxied from the delivery listener: the channel list, the programme
                     list, the live and programme documents, and their media
+HEAD /channels/*    the same, proxied: dash.js times itself by a HEAD of the MPD (#2626)
 
 Every other path is 404, /api/streams among them: the page reads the node's public listener
 only, never its control listener (MON-10, #2394). The proxy is hack/player/serve.py's, reused
@@ -65,7 +66,13 @@ class Handler(player.Handler):
             self.send_error(404)
 
     def do_HEAD(self):
-        self.send_error(405)
+        # The live and programme documents answer HEAD, as the node does: dash.js
+        # times itself by a HEAD of the MPD (UTCTiming http-head, #2626).
+        path = self.path.split("?", 1)[0]
+        if path.startswith("/channels/"):
+            self.proxy(self.server.delivery, method="HEAD")
+        else:
+            self.send_error(405)
 
     def log_message(self, fmt, *args):
         pass

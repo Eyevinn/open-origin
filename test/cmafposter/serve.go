@@ -56,6 +56,30 @@
 // track's own first fragment, which is the grid a channel fed from this origin
 // runs on.
 //
+// # Scheduled faults
+//
+// Five more are timed on a run's clock, for a trial's fault schedule
+// (hack/fieldtrial/trialorigin.py, #2561): each -X-at is a duration from
+// -run-start and pairs with the -X-for given in the same place, both repeatable,
+// so one fault fires as often as the schedule names it. The origin logs each
+// span's start and end as the clock reaches it, and none that fell before it started:
+//
+//   - -fault-outage-at/-for: every request answers 503, as the live suite's
+//     outageOrigin does (#1249);
+//   - -fault-slow-at/-for: each segment request is held 3·d before it is
+//     answered, as slowOrigin does (#1325): the fewest whole segments past a pulled position's 2·d grace after its listing
+//     (internal/ingest/hlspull.go's deadline rule), so even a request sent the
+//     instant its segment is listed is answered after its deadline;
+//   - -fault-listing-hold-at/-for: a late listing; every playlist stands still
+//     as it was at the span's start and lists what it held at the span's end;
+//   - -fault-pdt-step-from/-for: -fault-pdt-step on the clock, from the first
+//     segment ending at or after the span's start until the first at or after its end;
+//   - -fault-audio-ahead-at/-for: #2528's join; the audio playlists stand still
+//     for -fault-audio-ahead segment durations and then list that many
+//     segments behind the video's, so a puller joining at each playlist's
+//     newest segment starts audio that many segments before the first video
+//     IDR. At the span's end they list what they held at once.
+//
 // # Shapes
 //
 // Four flags serve a lawful shape a real origin has and the default does not
@@ -88,6 +112,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -123,7 +148,68 @@ var (
 	leadName   = flag.String("lead-rendition", "",
 		"with -serve, the video rendition listed one segment before its video siblings, which list it that much later; "+
 			"empty is none")
+
+	runStart = flag.Int64("run-start", 0,
+		"with -serve, the instant every scheduled fault's -at counts from, in seconds since the epoch; 0 is the origin's start")
+	aheadBy = flag.Int("fault-audio-ahead", 0, "with -serve, how many segments -fault-audio-ahead-at lists the audio behind")
+
+	outageAt, outageFor, slowAt, slowFor, holdAt, holdFor, stepFrom, stepFor, aheadAt, aheadFor durations
 )
+
+func init() {
+	for _, f := range []struct {
+		value *durations
+		name  string
+	}{
+		{&outageAt, "fault-outage-at"}, {&outageFor, "fault-outage-for"},
+		{&slowAt, "fault-slow-at"}, {&slowFor, "fault-slow-for"},
+		{&holdAt, "fault-listing-hold-at"}, {&holdFor, "fault-listing-hold-for"},
+		{&stepFrom, "fault-pdt-step-from"}, {&stepFor, "fault-pdt-step-for"},
+		{&aheadAt, "fault-audio-ahead-at"}, {&aheadFor, "fault-audio-ahead-for"},
+	} {
+		flag.Var(f.value, f.name, "with -serve, a scheduled fault's start after -run-start (-at, -from) or length (-for); "+
+			"repeatable, each paired with the other given in the same place")
+	}
+}
+
+// durations is a repeatable duration flag.
+type durations []time.Duration
+
+func (d *durations) String() string { return fmt.Sprint([]time.Duration(*d)) }
+
+func (d *durations) Set(value string) error {
+	parsed, err := time.ParseDuration(value)
+	*d = append(*d, parsed)
+	return err
+}
+
+// span is one firing of a scheduled fault: from its start until its end.
+type span struct{ from, to time.Time }
+
+// spansOf pairs each -name with its -for, counted from start.
+func spansOf(name string, start time.Time, at, length durations) ([]span, error) {
+	if len(at) != len(length) {
+		return nil, fmt.Errorf("-%s is given %d times and its -for %d", name, len(at), len(length))
+	}
+	var out []span
+	for i := range at {
+		if length[i] <= 0 {
+			return nil, fmt.Errorf("-%s %v: its -for %v is not positive", name, at[i], length[i])
+		}
+		out = append(out, span{start.Add(at[i]), start.Add(at[i] + length[i])})
+	}
+	return out, nil
+}
+
+// during is the span that holds now, if one does.
+func during(spans []span, now time.Time) (span, bool) {
+	for _, s := range spans {
+		if !now.Before(s.from) && now.Before(s.to) {
+			return s, true
+		}
+	}
+	return span{}, false
+}
 
 // faults are the -fault-* flags. A sequence of -1 is a fault that is off.
 type faults struct {
@@ -143,6 +229,15 @@ type faults struct {
 	pdtEvery   int64  // -pdt-every; 0 or 1 stamps every segment
 	perSegment int    // -segment-fragments; 0 or 1 is one fragment a segment
 	lead       string // -lead-rendition; empty lists every rendition alike
+
+	// The scheduled faults (# Scheduled faults); none is off.
+	outages []span
+	slows   []span
+	slowBy  time.Duration // 0 is 3·d; only a test sets it
+	holds   []span
+	steps   []span // each by stepBy
+	aheads  []span
+	aheadBy int
 }
 
 // noFaults is an origin that serves the fixture as it is.
@@ -167,6 +262,7 @@ type origin struct {
 	segment    time.Duration // the grid: the video track's first fragment
 	faults     faults
 	now        func() time.Time
+	after      func(time.Duration) <-chan time.Time // a slow span's hold; time.After
 }
 
 // serveHLS is -serve's entry point.
@@ -186,13 +282,34 @@ func serveHLS(fixture string) error {
 		}
 		labels = append(labels, uint32(value))
 	}
-	o, err := newOrigin(tracks, labels, *window, faults{
+	f := faults{
 		missing: *fault404, stepBy: *faultStep, stepAt: *faultStepAt, stepUntil: *faultStepTo, offGrid: *faultOffGrid,
 		offGridBy: *faultOffBy,
 		noPDT:     *faultNoPDT, foreignHost: *faultForeign, playlistBytes: *faultPlaylist, listingDelay: *faultListing,
 		redirect: strings.Trim(*masterRedirect, "/"), pdtEvery: *pdtEvery, perSegment: *perSegment,
-		lead: *leadName,
-	})
+		lead: *leadName, aheadBy: *aheadBy,
+	}
+	began := time.Now()
+	start := began
+	if *runStart != 0 {
+		start = time.Unix(*runStart, 0)
+	}
+	for _, s := range []struct {
+		name       string
+		at, length durations
+		into       *[]span
+	}{
+		{"fault-outage-at", outageAt, outageFor, &f.outages},
+		{"fault-slow-at", slowAt, slowFor, &f.slows},
+		{"fault-listing-hold-at", holdAt, holdFor, &f.holds},
+		{"fault-pdt-step-from", stepFrom, stepFor, &f.steps},
+		{"fault-audio-ahead-at", aheadAt, aheadFor, &f.aheads},
+	} {
+		if *s.into, err = spansOf(s.name, start, s.at, s.length); err != nil {
+			return err
+		}
+	}
+	o, err := newOrigin(tracks, labels, *window, f)
 	if err != nil {
 		return err
 	}
@@ -213,7 +330,50 @@ func serveHLS(fixture string) error {
 	}
 	log.Printf("cmafposter: serving HLS at http://%s/master.m3u8, media sequence 0 at %d s since the epoch",
 		listener.Addr(), o.base)
+	go o.logFaults(began)
 	return http.Serve(listener, o.handler())
+}
+
+// logFaults says each scheduled fault's start and end, in order, as the clock
+// reaches it. The instant it names is the one the answers change at, since
+// every answer reads the same clock; the names are a trial spec's fault kinds.
+func (o *origin) logFaults(began time.Time) {
+	for _, e := range o.faultEdges(began) {
+		time.Sleep(time.Until(e.at))
+		log.Printf("cmafposter: fault %s at %s", e.line, e.at.UTC().Format(time.RFC3339Nano))
+	}
+}
+
+// faultEdge is one scheduled fault's start or end, as logFaults says it.
+type faultEdge struct {
+	at   time.Time
+	line string
+}
+
+// faultEdges is every scheduled fault's start and end at or after began, the
+// origin's own start, in order. An edge before it is left out: no answer of
+// this origin showed it, so a span the origin started inside logs an end with
+// no start, and one already over logs nothing (#2580 review r1, B1).
+func (o *origin) faultEdges(began time.Time) []faultEdge {
+	var edges []faultEdge
+	for _, kind := range []struct {
+		name  string
+		spans []span
+	}{
+		{"outage", o.faults.outages}, {"slow-answer", o.faults.slows}, {"late-listing", o.faults.holds},
+		{"pdt-step", o.faults.steps}, {"audio-before-idr", o.faults.aheads},
+	} {
+		for i, s := range kind.spans {
+			for _, e := range []faultEdge{{s.from, fmt.Sprintf("%s %d start", kind.name, i)},
+				{s.to, fmt.Sprintf("%s %d end", kind.name, i)}} {
+				if !e.at.Before(began) {
+					edges = append(edges, e)
+				}
+			}
+		}
+	}
+	sort.SliceStable(edges, func(i, j int) bool { return edges[i].at.Before(edges[j].at) })
+	return edges
 }
 
 // newOrigin labels the fixture's video track once per bandwidth and its audio
@@ -240,7 +400,7 @@ func newOrigin(tracks []fixtureTrack, labels []uint32, window int, f faults) (*o
 	if len(video.Fragments)%per != 0 || len(audio.Fragments)%per != 0 {
 		return nil, fmt.Errorf("-segment-fragments %d does not divide the fixture's fragment count", per)
 	}
-	o := &origin{window: window, faults: f, now: time.Now}
+	o := &origin{window: window, faults: f, now: time.Now, after: time.After}
 	add := func(name string, isAudio bool, bandwidth uint32, track fixtureTrack) error {
 		r := rendition{name: name, audio: isAudio, bandwidth: bandwidth, track: track}
 		for i, body := range track.Fragments {
@@ -276,6 +436,12 @@ func newOrigin(tracks []fixtureTrack, labels []uint32, window int, f faults) (*o
 	o.segment = ticks(o.renditions[0].spans[0], video.Timescale)
 	if r, ok := o.rendition(f.lead); f.lead != "" && (!ok || r.audio) {
 		return nil, fmt.Errorf("-lead-rendition %q names no video rendition", f.lead)
+	}
+	if len(f.steps) > 0 && f.stepBy == 0 {
+		return nil, errors.New("-fault-pdt-step-from needs -fault-pdt-step")
+	}
+	if len(f.aheads) > 0 && f.aheadBy < 1 {
+		return nil, errors.New("-fault-audio-ahead-at needs -fault-audio-ahead of at least one segment")
 	}
 	return o, nil
 }
@@ -321,6 +487,11 @@ func (o *origin) programDateTime(r rendition, sequence int64) time.Time {
 	if o.faults.stepAt >= 0 && sequence >= o.faults.stepAt && (o.faults.stepUntil < 0 || sequence < o.faults.stepUntil) {
 		pdt = pdt.Add(time.Duration(o.faults.stepBy) * o.segment)
 	}
+	for _, s := range o.faults.steps {
+		if sequence >= o.listedFrom(s.from) && sequence < o.listedFrom(s.to) {
+			pdt = pdt.Add(time.Duration(o.faults.stepBy) * o.segment)
+		}
+	}
 	if sequence == o.faults.offGrid {
 		by := o.faults.offGridBy
 		if by == 0 {
@@ -329,6 +500,23 @@ func (o *origin) programDateTime(r rendition, sequence int64) time.Time {
 		pdt = pdt.Add(by)
 	}
 	return pdt.UTC()
+}
+
+// listedFrom is the first video segment ending at or after at: the media
+// sequence a scheduled PDT step starts or ends at, on every rendition alike.
+// It is the first listed at or after at only with no -fault-listing-delay and
+// no -lead-rendition, which a trial's origin never sets (trialorigin.py); with
+// either, the step still counts from the segments' ends, not their listing.
+func (o *origin) listedFrom(at time.Time) int64 {
+	return o.edge(o.renditions[0], at.Add(-time.Nanosecond)) + 1
+}
+
+// slowFor is how long a slow span holds a segment answer.
+func (o *origin) slowFor() time.Duration {
+	if o.faults.slowBy > 0 {
+		return o.faults.slowBy
+	}
+	return 3 * o.segment
 }
 
 // root is the path every object is served under: /, or -master-redirect's.
@@ -383,7 +571,21 @@ func (o *origin) handler() http.Handler {
 		}
 		_, _ = w.Write(body)
 	})
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		now := o.now()
+		if _, down := during(o.faults.outages, now); down {
+			http.Error(w, "the scheduled origin outage", http.StatusServiceUnavailable)
+			return
+		}
+		if _, slow := during(o.faults.slows, now); slow && strings.HasSuffix(req.URL.Path, ".m4s") {
+			select {
+			case <-o.after(o.slowFor()):
+			case <-req.Context().Done():
+				return
+			}
+		}
+		mux.ServeHTTP(w, req)
+	})
 }
 
 // mediaType is the type a CMAF track's objects are served as (RFC 8216 §3.3).
@@ -432,7 +634,15 @@ func (o *origin) media(r rendition) []byte {
 	if o.faults.lead != "" && r.name != o.faults.lead && !r.audio {
 		delay += o.segment
 	}
-	edge := o.edge(r, o.now().Add(-delay))
+	now := o.now()
+	listed := now.Add(-delay)
+	if s, held := during(o.faults.holds, now); held {
+		listed = s.from.Add(-delay)
+	}
+	if s, ahead := during(o.faults.aheads, now); ahead && r.audio {
+		listed = listed.Add(-min(now.Sub(s.from), time.Duration(o.faults.aheadBy)*o.segment))
+	}
+	edge := o.edge(r, listed)
 	first := max(edge-int64(o.window)+1, 0)
 	playlist, err := m3u8.NewMediaPlaylist(uint(o.window), uint(o.window))
 	if err != nil {

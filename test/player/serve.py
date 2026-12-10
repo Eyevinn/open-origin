@@ -73,6 +73,14 @@ class Handler(SimpleHTTPRequestHandler):
             self.path = "/index.html"
         super().do_GET()
 
+    def do_HEAD(self):
+        # dash.js times itself by a HEAD of the MPD (its UTCTiming http-head
+        # source, #2626), so /channels/ answers HEAD as the node does.
+        if self.path.startswith("/channels/"):
+            self.proxy(method="HEAD")
+            return
+        super().do_HEAD()
+
     def end_headers(self):
         # The page and vendor bundles must never go stale mid-iteration; the
         # proxied /channels responses carry the origin's own headers instead.
@@ -80,10 +88,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
         super().end_headers()
 
-    def proxy(self, origin=None):
+    def proxy(self, origin=None, method="GET"):
         # origin is the listener to fetch from; the player's own is the server's.
         url = (origin if origin is not None else self.server.origin) + self.path
-        request = urllib.request.Request(url, method="GET")
+        request = urllib.request.Request(url, method=method)
         # Range matters for a byte-range playlist and costs nothing otherwise.
         for header in ("range", "accept", "accept-encoding", "user-agent"):
             value = self.headers.get(header)
@@ -101,10 +109,22 @@ class Handler(SimpleHTTPRequestHandler):
 
         with upstream:
             length = upstream.headers.get("content-length")
-            self.send_response(upstream.status)
+            # send_response would add this server's own Date beside the node's,
+            # and a player joins the two into one value no clock parses: the
+            # node's Date is the one a UTCTiming http-head source reads (#2626).
+            self.log_request(upstream.status)
+            self.send_response_only(upstream.status)
+            self.send_header("Server", self.version_string())
+            if "date" not in upstream.headers:
+                self.send_header("Date", self.date_time_string())
             for key, value in upstream.headers.items():
                 if key.lower() not in SKIP:
                     self.send_header(key, value)
+            if method == "HEAD":
+                if length is not None:
+                    self.send_header("Content-Length", length)
+                self.end_headers()
+                return
             if length is not None:
                 self.send_header("Content-Length", length)
             else:

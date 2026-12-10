@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Eyevinn/open-origin/internal/testgolden"
@@ -129,4 +132,52 @@ func stampBuild(t *testing.T) {
 	prevVersion, prevCommit, prevDate := version, commit, date
 	version, commit, date = "v0.0.0-test", "0000000000000000000000000000000000000000", "2026-08-14T00:00:00Z"
 	t.Cleanup(func() { version, commit, date = prevVersion, prevCommit, prevDate })
+}
+
+// validate is serve's loader and nothing more (#2586, D-2586-2): the field trial's
+// build runs it on the built binary, so a document the node would refuse at start
+// is refused before anything reaches the box.
+func TestValidateAcceptsADocumentTheLoaderAccepts(t *testing.T) {
+	stdout, stderr, code := invoke(t, "validate", "-config", "testdata/slate-node.cue")
+
+	if code != exitOK {
+		t.Errorf("exit code = %d, want %d; stderr: %s", code, exitOK, stderr)
+	}
+	if stderr != "" {
+		t.Errorf("an accepted document wrote to stderr: %q", stderr)
+	}
+	if stdout != "testdata/slate-node.cue: valid\n" {
+		t.Errorf("stdout = %q", stdout)
+	}
+}
+
+func TestValidateRefusesWithTheLoadersWords(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bad.cue")
+	if err := os.WriteFile(path, []byte("channels: demo: segmentDuration: \"banana\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, code := invoke(t, "validate", "-config", path)
+
+	if code != exitFailure {
+		t.Errorf("exit code = %d, want %d", code, exitFailure)
+	}
+	if stdout != "" {
+		t.Errorf("a refused document wrote to stdout: %q", stdout)
+	}
+	if !strings.Contains(stderr, "channels.demo.segmentDuration") {
+		t.Errorf("stderr does not name the refused field: %q", stderr)
+	}
+}
+
+func TestValidateWithoutAConfigIsAUsageError(t *testing.T) {
+	for _, args := range [][]string{{"validate"}, {"validate", "-config", "a.cue", "extra"}} {
+		stdout, stderr, code := invoke(t, args...)
+		if code != exitUsage {
+			t.Errorf("%q exit code = %d, want %d", args, code, exitUsage)
+		}
+		if stdout != "" || stderr == "" {
+			t.Errorf("%q stdout = %q, stderr = %q", args, stdout, stderr)
+		}
+	}
 }

@@ -6,8 +6,9 @@ Usage:
   open-origin <command> [arguments]
 
 Commands:
-  serve    Run the node: load config, bind both listeners, serve until SIGTERM
-  version  Print the version, commit, and build date
+  serve     Run the node: load config, bind both listeners, serve until SIGTERM
+  validate  Load -config with serve's loader and exit: 0 if accepted, 1 with the refusal
+  version   Print the version, commit, and build date
 
 Options:
   --version  Print the version, commit, and build date, then exit

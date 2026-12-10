@@ -52,7 +52,7 @@ func renderTimeline(in api.ManifestInput) ([]byte, string, error) {
 	}
 
 	spans := periods(in, lock, now)
-	document := newDocument(in, fmt.Sprintf("cfg-%d-timeline", documentConfig(lock, in, spans)), now, spans)
+	document := newDocument(in, fmt.Sprintf("cfg-%d-timeline", documentConfig(lock, in, spans)), "timeline.mpd", now, spans)
 	coverThePresentationDelay(document, timing.SegmentDuration(spans[0].Grid))
 	refreshTwiceASegment(document, timing.SegmentDuration(in.Grid))
 	document.Periods, err = listedPeriods(in, lock, spans, now)

@@ -1076,8 +1076,10 @@ deriv(open_origin_ingest_clock_skew_seconds[1h]) * 1e6 + on() group_left() open_
 
 A sum near zero means this node's clock moves: fix its NTP. A sum at the gauge's rate with the slew
 near zero means the encoder's clock drifts: fix NTP at the encoder. If both are large, fix this node's
-first. A wrong or stepped node clock numbers segments for the wrong time against DASH clients'
-`UTCTiming`, and shows as a jump in both series (TIME-10).
+first. A wrong or stepped node clock numbers segments for the wrong time, and shows as a jump in both
+series (TIME-10). DASH clients take their time from the node (`UTCTiming`: a HEAD of the manifest, else
+the instant written in it), so they follow its clock, a step at their next full sync (dash.js: every
+2 s to 600 s).
 
 | seconds gauge | What it is |
 |---|---|

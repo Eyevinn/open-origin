@@ -510,7 +510,7 @@ flowchart TB
 | `internal/hub` | Supervision | config, ingest, timing, api | `internal/hub/` |
 | `internal/ingest` | Ingest — five pushed transports and the pulled one, the producer seam, the merge, redundancy, the door limiter, the origin-edge clock | demux, loss, paramsets, timing, api | `internal/ingest/udp.go`, `rtp.go`, `srt.go`, `ertmp.go`, `cmafingest.go`, `hlspull.go`, `frontier.go`, `seam.go`, `composite.go`, `redundancy.go`, `limits.go`, `registry.go` |
 | `internal/loss` | Loss verdict | api | `internal/loss/detector.go` |
-| `internal/demux` | Demux | api, and its own `es`, `pes`, `psi` subpackages | `internal/demux/session.go`, `serviceinfo.go`, `es/`, `pes/`, `psi/` |
+| `internal/demux` | Demux | paramsets, api, and its own `es`, `pes`, `psi` subpackages | `internal/demux/session.go`, `serviceinfo.go`, `es/`, `pes/`, `psi/` |
 | `internal/paramsets` | codec facts derived from parameter sets | api | `internal/paramsets/paramsets.go` |
 | `internal/held` | the one state machine a takeover's hold runs (off, held, dropped) and the items it keeps, shared by the store's and the timeline's holds | none | `internal/held/held.go` |
 | `internal/pathelem` | the one fold from a channel id or track name to a path element, asked by the store and by the loader's refusal of two ids that fold together | none | `internal/pathelem/pathelem.go` |

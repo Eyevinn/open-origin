@@ -81,7 +81,7 @@ func renderNumber(in api.ManifestInput) ([]byte, string, error) {
 	if _, err := listedPeriods(in, lock, spans, now); err != nil {
 		return nil, "", err
 	}
-	document := newDocument(in, fmt.Sprintf("cfg-%d", documentConfig(lock, in, spans)), now, spans)
+	document := newDocument(in, fmt.Sprintf("cfg-%d", documentConfig(lock, in, spans)), "manifest.mpd", now, spans)
 	sheets := numberedSheets(in, now)
 	if err := renderPeriods(document, in, spans, segmentTemplate, sheets); err != nil {
 		return nil, "", err
@@ -102,7 +102,8 @@ func renderNumber(in api.ManifestInput) ([]byte, string, error) {
 // availabilityStartTime, the update cadence, the buffer depth and the UTC
 // timing source. The SegmentTimeline document then adjusts two of them for
 // its own addressing: coverThePresentationDelay and refreshTwiceASegment.
-func newDocument(in api.ManifestInput, id string, now time.Time, spans []periodSpan) *mpd.MPD {
+// self is the document's own name under its channel's dash/ route.
+func newDocument(in api.ManifestInput, id, self string, now time.Time, spans []periodSpan) *mpd.MPD {
 	segment := timing.SegmentDuration(in.Grid)
 
 	document := mpd.NewMPD(mpd.DYNAMIC_TYPE)
@@ -120,8 +121,23 @@ func newDocument(in api.ManifestInput, id string, now time.Time, spans []periodS
 	document.UTCTimings = []*mpd.DescriptorType{
 		// A client that anchors on its own clock computes a different live edge
 		// from the same MPD, which on a wall-clock grid is the difference between
-		// a 404 and a segment.
-		mpd.NewDescriptor("urn:mpeg:dash:utc:http-iso:2014", "https://time.akamai.com/?iso", ""),
+		// a 404 and a segment. Both sources are the node's own time, so a player
+		// reaches no other host for it (#2626).
+		//
+		// First a HEAD of this document, relative so it resolves against the
+		// URL the player fetched it from, which reads net/http's Date header:
+		// asked afresh on every sync. dash.js re-asks its last source after a
+		// segment 404, and a direct value re-read then is the instant of the
+		// manifest it last synced on, up to 600 s old, which would step its
+		// clock back by as much.
+		mpd.NewDescriptor("urn:mpeg:dash:utc:http-head:2014", self, ""),
+		// Then the view instant itself, for a player that cannot read Date
+		// (cross-origin, unexposed). To the second, as publishTime is: finer,
+		// two refreshes inside one second would be two documents
+		// (TestTwoRefreshesInsideOneSecondAreOneDocument). A player sits
+		// behind the node by the dropped fraction plus the time from render
+		// to its parse, so it asks for the live edge no earlier.
+		mpd.NewDescriptor("urn:mpeg:dash:utc:direct:2014", instant(now), ""),
 	}
 	return document
 }

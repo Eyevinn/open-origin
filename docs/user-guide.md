@@ -207,14 +207,22 @@ reconciles only the channels it touches. Listener fields (except `drainTimeout` 
 `node.segdirQuota` and `node.timingInvariants` apply only on restart: the node lists them under `takes_effect_on_restart` and logs
 a WARN. An edit is refused when it adds or changes an unreadable secret reference, puts a udp or rtp
 input on the SRT door's running port, or adds an input behind a door the node did not bind. Secret
-rules: runbook [section 10](runbook.md#10-security-posture). Pre-flight a document as a `SIGHUP`
-would load it, writing nothing:
+rules: runbook [section 10](runbook.md#10-security-posture). Pre-flight a document two ways, each
+writing nothing.
 
 ```sh
+open-origin validate -config mychannels.cue
 curl -X POST --data-binary @mychannels.cue localhost:8080/api/config/validate
 ```
 
-It applies a channel's first playlist read the node holds, as a `SIGHUP` would. An `hls-pull`
+`open-origin validate` is the loader alone: "Load -config with serve's loader and exit: 0 if accepted,
+1 with the refusal". It resolves no secret, reads no schedule, binds nothing and touches no segdir,
+and needs no running node, so it says what a start would refuse on the document and nothing about
+the machine; a config repository can gate its CI on it. `POST /api/config/validate` asks a running
+node, which loads the document as a `SIGHUP` would: it also resolves what the document names outside
+itself, such as a secret reference the node can no longer read, and answers field by field.
+
+The route applies a channel's first playlist read the node holds, as a `SIGHUP` would. An `hls-pull`
 channel that leaves `segmentDuration` to its source and has no read yet is
 valid with one warning at its `segmentDuration`, naming the fields whose rules wait for that read
 (`window`, `hlsWindow`, `presentationDelay`, `chunkDuration`, `segmentDuration` itself, the node's

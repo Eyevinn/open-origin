@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"math"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -650,5 +652,247 @@ func TestSegmentFragmentsJoinsTheFixturesFragmentsIntoOneSegment(t *testing.T) {
 				t.Errorf("%s segment %d's PDT is %v, want the first fragment's %v", r.name, n, segment.ProgramDateTime, pdt)
 			}
 		}
+	}
+}
+
+// scheduled is an origin with the faults schedule names from start, testOrigin's
+// instant, and a clean origin, and moves both clocks to start plus after.
+func scheduled(t *testing.T, schedule func(start time.Time) faults) (faulty, clean *origin, at func(after time.Duration)) {
+	t.Helper()
+	clean, cleanClock := testOrigin(t, noFaults)
+	start := *cleanClock
+	faulty, clock := testOrigin(t, schedule(start))
+	return faulty, clean, func(after time.Duration) { *cleanClock, *clock = start.Add(after), start.Add(after) }
+}
+
+// segmentPath is a rendition's segment's path.
+func segmentPath(name string, sequence int64) string {
+	return "/" + name + "/" + strconv.FormatInt(sequence, 10) + ".m4s"
+}
+
+// -fault-outage-at/-for: every request inside the span answers 503, the master,
+// a playlist, a header and a segment alike; just before it and from its end on,
+// each answers the clean origin's bytes.
+func TestTheFaultOutageAnswers503OverItsSpanAndServesEitherSide(t *testing.T) {
+	faulty, clean, at := scheduled(t, func(start time.Time) faults {
+		f := noFaults
+		f.outages = []span{{start.Add(4 * time.Second), start.Add(10 * time.Second)}}
+		return f
+	})
+	paths := []string{"/master.m3u8", "/video0/media.m3u8", "/audio0/init.mp4",
+		segmentPath("video1", edgeOf(t, clean, "video1")-1)}
+	for _, row := range []struct {
+		after time.Duration
+		down  bool
+	}{{4*time.Second - time.Nanosecond, false}, {4 * time.Second, true}, {10*time.Second - time.Nanosecond, true},
+		{10 * time.Second, false}} {
+		at(row.after)
+		for _, path := range paths {
+			code, body := get(t, faulty, path)
+			switch {
+			case row.down && code != http.StatusServiceUnavailable:
+				t.Errorf("%v in: GET %s answered %d inside the outage, want 503", row.after, path, code)
+			case !row.down && (code != http.StatusOK || !bytes.Equal(body, mustGet(t, clean, path))):
+				t.Errorf("%v in: GET %s answered %d or other bytes outside the outage", row.after, path, code)
+			}
+		}
+	}
+}
+
+// -fault-slow-at/-for and faults.slowBy: a segment request inside the span is answered its
+// clean bytes after slowBy; a playlist inside it, and a segment before
+// or after it, is answered at once. With no slowBy, the hold is 3·d.
+func TestTheFaultSlowHoldsEachSegmentAnswerInItsSpanByItsTime(t *testing.T) {
+	const by = 250 * time.Millisecond
+	faulty, clean, at := scheduled(t, func(start time.Time) faults {
+		f := noFaults
+		f.slows, f.slowBy = []span{{start, start.Add(10 * time.Second)}}, by
+		return f
+	})
+	var holds []time.Duration
+	var answer *httptest.ResponseRecorder
+	var ended chan time.Time
+	faulty.after = func(d time.Duration) <-chan time.Time {
+		if answer.Body.Len() > 0 {
+			t.Errorf("a segment was answered before its hold of %v", d)
+		}
+		holds = append(holds, d)
+		ended = make(chan time.Time, 1)
+		ended <- time.Time{}
+		return ended
+	}
+	segment := segmentPath("audio1", edgeOf(t, clean, "audio1")-1)
+	for _, row := range []struct {
+		path  string
+		after time.Duration
+		held  bool
+	}{{segment, 0, true}, {"/video0/media.m3u8", 0, false}, {segment, -time.Nanosecond, false},
+		{segment, 10 * time.Second, false}} {
+		at(row.after)
+		holds, answer, ended = nil, httptest.NewRecorder(), nil
+		faulty.handler().ServeHTTP(answer, httptest.NewRequest(http.MethodGet, row.path, nil))
+		if len(ended) != 0 {
+			t.Errorf("%v in: GET %s was answered without waiting out its hold", row.after, row.path)
+		}
+		code, body := answer.Code, answer.Body.Bytes()
+		if code != http.StatusOK || !bytes.Equal(body, mustGet(t, clean, row.path)) {
+			t.Errorf("%v in: GET %s answered %d or other bytes", row.after, row.path, code)
+		}
+		if want := map[bool][]time.Duration{true: {by}}[row.held]; !slices.Equal(holds, want) {
+			t.Errorf("%v in: GET %s was held %v, want %v", row.after, row.path, holds, want)
+		}
+	}
+	if o, _ := testOrigin(t, faults{slows: []span{{}}}); o.slowFor() != 3*o.segment {
+		t.Errorf("with no slowBy a segment is held %v, want 3·d, %v", o.slowFor(), 3*o.segment)
+	}
+}
+
+// -fault-listing-hold-at/-for: inside the span every playlist is the one the
+// clean origin listed at its start, though segments ended since; from its end
+// on, the one it lists now.
+func TestTheFaultListingHoldStandsEveryPlaylistStillOverItsSpan(t *testing.T) {
+	faulty, clean, at := scheduled(t, func(start time.Time) faults {
+		f := noFaults
+		f.holds = []span{{start, start.Add(6 * time.Second)}}
+		return f
+	})
+	held := map[string][]byte{}
+	for _, r := range clean.renditions {
+		held[r.name] = mustGet(t, clean, "/"+r.name+"/media.m3u8")
+	}
+	for _, after := range []time.Duration{2 * time.Second, 6*time.Second - time.Nanosecond, 6 * time.Second} {
+		at(after)
+		for _, r := range clean.renditions {
+			path := "/" + r.name + "/media.m3u8"
+			want := held[r.name]
+			if after >= 6*time.Second {
+				want = mustGet(t, clean, path)
+			}
+			if bytes.Equal(held[r.name], mustGet(t, clean, path)) {
+				t.Fatalf("%v in: no %s segment was listed since the span's start", after, r.name)
+			}
+			if !bytes.Equal(mustGet(t, faulty, path), want) {
+				t.Errorf("%v in: %s's playlist is not the clean one at the span's %s", after, r.name,
+					map[bool]string{true: "end", false: "start"}[after >= 6*time.Second])
+			}
+		}
+	}
+}
+
+// -fault-pdt-step-from/-for: the segments listed inside the span, and those
+// only, carry PDT -fault-pdt-step segments later, on every rendition.
+func TestTheFaultPDTStepFromStepsTheSegmentsListedInsideItsSpan(t *testing.T) {
+	faulty, clean, _ := scheduled(t, func(start time.Time) faults {
+		f := noFaults
+		f.stepBy, f.steps = 1, []span{{start.Add(-6 * time.Second), start.Add(-2 * time.Second)}}
+		return f
+	})
+	// testOrigin's clock is 60.5 s past the base, so its video edge is the
+	// segment ending at 60 s: segment N ends 2·(N+1) s in, and the two ending at
+	// 56 and 58 s are the ones listed in [54.5 s, 58.5 s).
+	edge := edgeOf(t, clean, "video0")
+	stepped := map[int64]bool{edge - 2: true, edge - 1: true}
+	for _, r := range clean.renditions {
+		for sequence, shift := range pdtShifts(t, clean, faulty, r.name) {
+			want := time.Duration(0)
+			if stepped[sequence] {
+				want = clean.segment
+			}
+			if shift != want {
+				t.Errorf("%s segment %d's PDT moved %v, want %v", r.name, sequence, shift, want)
+			}
+		}
+	}
+}
+
+// -fault-audio-ahead/-at/-for: inside the span, once N segment durations have
+// passed, every audio playlist's newest segment is N before every video
+// playlist's, and served, so a puller joining at each playlist's newest starts
+// audio N segments before the first video IDR (#2528). Until then the audio
+// playlists stand still; the video playlists, and from the span's end the audio
+// too, are the clean origin's.
+func TestTheFaultAudioAheadListsTheAudioBehindTheVideoByItsCount(t *testing.T) {
+	const n = 2
+	faulty, clean, at := scheduled(t, func(start time.Time) faults {
+		f := noFaults
+		f.aheads, f.aheadBy = []span{{start, start.Add(20 * time.Second)}}, n
+		return f
+	})
+	newest := func(o *origin, name string) int64 {
+		listed := segmentsOf(decodeMedia(t, mustGet(t, o, "/"+name+"/media.m3u8")))
+		return sequenceOf(t, listed[len(listed)-1])
+	}
+	still := newest(clean, "audio0")
+	// Every instant is half a second off the video grid, as testOrigin's is,
+	// clear of the audio's own few ms a segment off it.
+	for _, after := range []time.Duration{2 * time.Second, n*2*time.Second + 2*time.Second, 18 * time.Second,
+		20 * time.Second} {
+		at(after)
+		for _, r := range clean.renditions {
+			if !r.audio || after >= 20*time.Second {
+				if got, want := newest(faulty, r.name), newest(clean, r.name); got != want {
+					t.Errorf("%v in: %s lists to %d, want the clean %d", after, r.name, got, want)
+				}
+				continue
+			}
+			got := newest(faulty, r.name)
+			want := newest(clean, "video0") - n
+			if after < n*2*time.Second {
+				want = still
+			}
+			if got != want {
+				t.Errorf("%v in: %s lists to %d, want %d", after, r.name, got, want)
+			}
+			for sequence := got; sequence <= newest(clean, "video0"); sequence++ {
+				if code, _ := get(t, faulty, segmentPath(r.name, sequence)); code != http.StatusOK {
+					t.Errorf("%v in: %s segment %d answered %d", after, r.name, sequence, code)
+				}
+			}
+		}
+	}
+}
+
+// A scheduled fault refuses a schedule it cannot fire: an -at with no -for, a
+// span of no length, a step of no size, an audio lead of no segments.
+func TestAScheduledFaultRefusesAScheduleItCannotFire(t *testing.T) {
+	start := time.Unix(1_760_000_000, 0)
+	for _, row := range []struct{ at, length durations }{{durations{time.Second}, nil},
+		{durations{time.Second}, durations{0}}} {
+		if _, err := spansOf("fault-outage-at", start, row.at, row.length); err == nil {
+			t.Errorf("-at %v -for %v was taken", row.at, row.length)
+		}
+	}
+	tracks, err := readFixture("testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []faults{{steps: []span{{start, start.Add(time.Second)}}},
+		{aheads: []span{{start, start.Add(time.Second)}}}} {
+		if _, err := newOrigin(tracks, []uint32{4_000_000}, 10, f); err == nil {
+			t.Errorf("%+v was taken", f)
+		}
+	}
+}
+
+// The fault log names only the edges at or after the origin's own start: an
+// origin started inside a span logs its end and not its start, and one started
+// after a span logs neither, so a fault no answer showed is never logged as
+// fired (#2580 review r1, B1).
+func TestTheFaultLogLeavesOutEveryEdgeBeforeTheOriginStarted(t *testing.T) {
+	began := time.Unix(1_760_000_100, 0)
+	o, _ := testOrigin(t, faults{
+		outages: []span{{began.Add(-60 * time.Second), began.Add(-40 * time.Second)},
+			{began.Add(30 * time.Second), began.Add(50 * time.Second)}},
+		slows: []span{{began.Add(-5 * time.Second), began.Add(5 * time.Second)}},
+		holds: []span{{began, began.Add(time.Second)}},
+	})
+	var got []string
+	for _, e := range o.faultEdges(began) {
+		got = append(got, fmt.Sprintf("%s at %v", e.line, e.at.Sub(began)))
+	}
+	want := []string{"late-listing 0 start at 0s", "late-listing 0 end at 1s", "slow-answer 0 end at 5s",
+		"outage 1 start at 30s", "outage 1 end at 50s"}
+	if strings.Join(got, "; ") != strings.Join(want, "; ") {
+		t.Errorf("the log names %q, want %q", got, want)
 	}
 }

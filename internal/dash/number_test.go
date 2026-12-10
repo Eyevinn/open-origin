@@ -61,6 +61,33 @@ func TestTheGridBecomesTheTemplatesArithmetic(t *testing.T) {
 	}
 }
 
+// TestTheClockAPlayerSyncsToIsTheNodesOwn: both documents name two UTCTiming
+// sources, both the node's (#2626): first an http-head of the document itself,
+// by its own relative name, which a player asks afresh on every sync; then
+// urn:mpeg:dash:utc:direct:2014, the view instant the document was rendered
+// for, to the second as publishTime is. A direct value alone goes stale in a
+// player that re-reads it after a segment 404 (hack/player/utctiming.test.mjs).
+func TestTheClockAPlayerSyncsToIsTheNodesOwn(t *testing.T) {
+	for _, at := range []time.Time{
+		renderEpoch.Add(6*time.Second + 250*time.Millisecond),
+		renderEpoch.Add(9*time.Second + 7*time.Millisecond),
+	} {
+		for name, render := range renderers {
+			body := mustRenderWith(t, render, input(at))
+			timings := parseMPD(t, body).UTCTimings
+			if len(timings) != 2 ||
+				timings[0].SchemeIdUri != "urn:mpeg:dash:utc:http-head:2014" || timings[0].Value != name ||
+				timings[1].SchemeIdUri != "urn:mpeg:dash:utc:direct:2014" {
+				t.Fatalf("%s at %s: UTCTiming is not http-head of %s, then direct:\n%s", name, at, name, body)
+			}
+			want := at.Truncate(time.Second)
+			if got, err := time.Parse(time.RFC3339, timings[1].Value); err != nil || !got.Equal(want) {
+				t.Errorf("%s: direct UTCTiming@value = %q, want the view instant %s", name, timings[1].Value, want.Format(time.RFC3339))
+			}
+		}
+	}
+}
+
 // TestEachRepresentationDeclaresItsOwnMediaTimescale is the property that keeps the
 // manifest and the boxes speaking one language.
 //

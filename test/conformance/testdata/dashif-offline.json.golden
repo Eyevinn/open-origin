@@ -44,7 +44,7 @@
         }
       ],
       "document": "internal/channel/testdata/TestTheTrunkProducesPlayableBytes/manifest.mpd.golden",
-      "sha256": "65a48f130aa7704cbc3294c873ef444863f394c3c2e6c2ef5acc2fcdba6905d8",
+      "sha256": "2a3c2c7f71525d62baabacce5636dd62f9329c5080944293c89a63b8e6408dc4",
       "verdict": "PASS"
     },
     {
@@ -187,7 +187,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestAPDTTimelineWithADelayIsAGolden/timeline.mpd.golden",
-      "sha256": "08df2d7c8033a65673460e6a39a37e3f2980bf8a9f6232af9990647bfad50bdc",
+      "sha256": "d2464a7279a71b72207730f27dc4c806902fe64601254de77a33c18bfca08818",
       "verdict": "PASS"
     },
     {
@@ -234,7 +234,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestAProgrammeJustAfterToIsAGolden/manifest.mpd.golden",
-      "sha256": "6b8e437441e3dd9b2c554a9b8540796cf370597f131f467ce5fda525bf349d9a",
+      "sha256": "b5f048918a5462b17518b5d5b08f3510cbb4753e2de1ead9109d66287acb862e",
       "verdict": "PASS"
     },
     {
@@ -281,7 +281,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestAProgrammeJustAfterToIsAGolden/timeline.mpd.golden",
-      "sha256": "d0a886881022f3bdca1daf57943ec8837b8862738705fb1f7d49bcf44c3b4641",
+      "sha256": "a82dcf2a99eeb1cb9b8c43a0750a68b45b893eefb377b2a5b9284c2e80f84e21",
       "verdict": "PASS"
     },
     {
@@ -328,7 +328,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestAReconfigurationAppendsAPeriodRatherThanReplacingOne/manifest.mpd.golden",
-      "sha256": "643d31cb0e7a34ca7cf7c932f181a295e5e57732de8097e405b135ac3383c514",
+      "sha256": "4902440dd53f8a6b3a755532ea55ce6eba624ab80252570752f0775afb8b42df",
       "verdict": "PASS"
     },
     {
@@ -375,7 +375,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestAReconfigurationAppendsAPeriodRatherThanReplacingOne/timeline.mpd.golden",
-      "sha256": "485b464867da6cd1354f76b2886c7eb234b8590dd918a082ecac85b468b439be",
+      "sha256": "a3cc9012b5e300cd06d36051b903c39917d134c16566ab4ddc89dc9d2e0d8220",
       "verdict": "PASS"
     },
     {
@@ -422,7 +422,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestARetiredPeriodIsServedForExactlyOneWindow/boundary/manifest.mpd.golden",
-      "sha256": "ad1e1807f556c39d758ac76f3129e37ea85372b66c43aa4cb7a8a317eb2762b6",
+      "sha256": "0904e48174acbc2d535815269fdfe43513804961c24e9d64990e29e7a732d761",
       "verdict": "PASS"
     },
     {
@@ -469,7 +469,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestARetiredPeriodIsServedForExactlyOneWindow/inside/manifest.mpd.golden",
-      "sha256": "447f0b68ef540c4b789686b41bde8a9985da0837afc30e4b67bd2f25a247bb6e",
+      "sha256": "e87a5da0257f61683c8f75b4ea60f15ce1029a0d0325c1f8036eccea9372d98f",
       "verdict": "PASS"
     },
     {
@@ -516,7 +516,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestARetiredPeriodIsServedForExactlyOneWindow/one-segment-past/manifest.mpd.golden",
-      "sha256": "4a512b28ec1137b38248a788daea60200c512f4b0e9d088f63d2bf11469bdb84",
+      "sha256": "ebb8a74a630670c37554505085f91f3790801f130bc26f1b1fb82551103dafc3",
       "verdict": "PASS"
     },
     {
@@ -563,7 +563,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestASheetBeginsOnTheAbsoluteGridWhereAPeriodDoesNot/manifest.mpd.golden",
-      "sha256": "b6c003e09d2f189ddf0e17e0703b5b864545cec051d97393c228d429def50d42",
+      "sha256": "71fbc989717d34cff4d02ce696808cf1ceda82e2971e9866bcbaead1f33423db",
       "verdict": "PASS"
     },
     {
@@ -610,7 +610,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestAnIntervalPolicyAppendsAPeriodPerInterval/manifest.mpd.golden",
-      "sha256": "af465bf00171d41084f515a668685d1eda70436572031cde261be16bfa62ea66",
+      "sha256": "a15c811aa9161524d976c80be72da24694632effb4de00123618240b7515ebe3",
       "verdict": "PASS"
     },
     {
@@ -657,7 +657,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestAnIntervalPolicyAppendsAPeriodPerInterval/timeline.mpd.golden",
-      "sha256": "baac0c4eb0e2310650d9c49d17120f587ff21f52e3c9e1dfba1133daede98766",
+      "sha256": "a019e527ddbb75dbaeee0527ce6379e10c0e1eee764c4b4cd9c0997753cbe3d2",
       "verdict": "PASS"
     },
     {
@@ -704,7 +704,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestAnOffGridProgrammeIsAGolden/ended/manifest.mpd.golden",
-      "sha256": "6b8e437441e3dd9b2c554a9b8540796cf370597f131f467ce5fda525bf349d9a",
+      "sha256": "b5f048918a5462b17518b5d5b08f3510cbb4753e2de1ead9109d66287acb862e",
       "verdict": "PASS"
     },
     {
@@ -751,7 +751,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestAnOffGridProgrammeIsAGolden/ended/timeline.mpd.golden",
-      "sha256": "9fd430b1fc933225fab87585d45b5d6a37a99e6f8a92f2b576c926ef34bc8426",
+      "sha256": "b69cc391f4ef14c8a547c8577c002410dfaeff9241fcf3a25ce67c3f86e43dae",
       "verdict": "PASS"
     },
     {
@@ -889,7 +889,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestTheAnnouncedCadenceIsAGolden/manifest.mpd.golden",
-      "sha256": "7098d0ede6c1cd9165258b412e8e403203ae799b2c0d525065524f437c2c715d",
+      "sha256": "8ba3803531527063d158332f020aeac4c2672a9f8cec2bc62b4f7a37771dedc4",
       "unreachable": {
         "outcomes": [
           "$.MPEG-DASH Common.LiveMPD verdict"
@@ -942,7 +942,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestTheHDRLadderIsAGolden/manifest.mpd.golden",
-      "sha256": "5fed03f12e09069836b3ebed7342316edc9e6c1bc89952795fc8b4526a152759",
+      "sha256": "8b59338c6ffab7be746e456b88582aad3b8cfa945991276ad2737fafdfd32a71",
       "verdict": "PASS"
     },
     {
@@ -989,7 +989,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestTheLadderIsAGoldenAtAFrozenViewInstant/manifest.mpd.golden",
-      "sha256": "b1805ca94168cab92c176eaafa3b19d14f07b907d1be9b6a7872c64d487dd6ad",
+      "sha256": "e819a1fb10d085a36b6f75201076a3480f54c581641f131f0cff31d95ab7c6e2",
       "verdict": "PASS"
     },
     {
@@ -1036,7 +1036,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestTheThumbnailSetIsAGolden/manifest.mpd.golden",
-      "sha256": "86924e157eceb8d4a2517cdd476d767ea373981bfa0c28b8086f05050649ee43",
+      "sha256": "0197691b02f29e9a77a9573ace168f3a196a8b40bfe10c106ea1fd96ae8e76e8",
       "verdict": "PASS"
     },
     {
@@ -1083,7 +1083,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestTheThumbnailSetIsAGolden/timeline.mpd.golden",
-      "sha256": "bde45f05f6a2dff43c0eecc7f0806407bd90c019bd627348f83b2c62bcf5dec4",
+      "sha256": "d16fda75a6871bbd0f500a4fdacebe3924841b2a44a8acc31eaac425dcd0dbcc",
       "verdict": "PASS"
     }
   ],
