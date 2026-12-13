@@ -6,6 +6,19 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
+// MinSegmentDuration is the floor under a channel's d (#567), which
+// internal/config refuses a segmentDuration below. DASH's @startNumber is an
+// xs:unsignedInt and $Number$ is the grid position since the 1970 epoch (OUT-8),
+// so a Configuration that takes over once the epoch's age over d passes 2³² has a
+// manifest.mpd that cannot state where it starts. A fixed second, and not a
+// bound that moves with the date: at 1s the position fits until 2106.
+//
+// It is also the d an hls-pull input counts while its source's d is unread
+// (internal/channel's playlistEntries, internal/ingest's playlist refusal): the
+// smallest d any channel can have, so a bound taken at it never refuses what
+// the read value would admit (decision 3 on #1248).
+const MinSegmentDuration = time.Second
+
 // MinimumWindow is the shortest live window a grid of segment duration d may
 // have: (ceil(3T/d) + DeadlineGraceSegments)·d, where T is TargetDuration(d).
 // internal/config refuses a channel window below it.

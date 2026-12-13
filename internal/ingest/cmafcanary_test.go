@@ -41,7 +41,7 @@ func (r *cmafCanaryRig) bind(t *testing.T, path, transport string, inherited boo
 	options := CompositeOptions{Channel: "ch1", Clock: r.clock, Heartbeat: time.Hour}
 	if inherited {
 		options.SegmentDuration = 2 * time.Second
-		options.Timescale = timing.VideoTimescale
+		options.Timescale, options.DeadlineBackstop = timing.VideoTimescale, testBackstop
 	}
 	b := newBranch(options, InputSpec{
 		Name:    "encoder-a",
@@ -278,8 +278,10 @@ func TestNoCMAFIngestRefusalWritesAPathItDoesNotDeclare(t *testing.T) {
 			return testBox("sgpd", payload)
 		})},
 		{name: "too many samples", reason: RefusedTooManySamples,
-			act: headerThen(false, func(t *testing.T, _ *cmafCanaryRig) []byte {
-				return testFragment(t, 1, 0, testVideoSamples(maxSamplesPerFragment+1, 3600), 1)
+			// At the default sourceIdleTimeout, so the bound is the door's 1500.
+			shape: func(o *CMAFIngestOptions) { o.SourceIdleTimeout = 8 * time.Second },
+			act: headerThen(false, func(t *testing.T, r *cmafCanaryRig) []byte {
+				return testFragment(t, 1, 0, testVideoSamples(fragmentSamples(r.door.idle)+1, 3600), 1)
 			})},
 		{name: "a boundary off the grid", reason: RefusedOffGrid,
 			act: headerThen(true, func(t *testing.T, r *cmafCanaryRig) []byte {

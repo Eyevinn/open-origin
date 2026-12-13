@@ -136,8 +136,11 @@ func (c *nodeCollector) Describe(out chan<- *prometheus.Desc) {
 
 func (c *nodeCollector) Collect(out chan<- prometheus.Metric) {
 	// The gate's own arithmetic, not a second copy of it: hub.Occupancy is what
-	// admission asks, so the gauge and the refusal cannot disagree about how
-	// full this node is.
+	// admission asks, so the gauge and the refusal agree about how full this
+	// node is, but while Snapshot shows a running leftover's record in place
+	// of a record that never started: the gauge then counts the leftover's
+	// weight and the gate the record's, which differ when a restart changed
+	// the weight (hub.Hub.Snapshot, #2663).
 	_, used := hub.Occupancy(c.channels.Snapshot())
 	cfg, _ := c.configs.Current()
 

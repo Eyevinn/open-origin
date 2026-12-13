@@ -26,7 +26,7 @@ const PacketSize = packet.PacketSize
 // the shifted bytes after a lost datagram as a packet with an arbitrary PID.
 const syncByte = 0x47
 
-// maxArrivalSilence is how long an input may say nothing before the next packet
+// MaxArrivalSilence is how long an input may say nothing before the next packet
 // on it is evidence that media was lost (#252).
 //
 // The continuity counter is four bits wide, so a cut that loses an exact
@@ -48,11 +48,18 @@ const syncByte = 0x47
 // The value brackets both ends. The format's own conformance thresholds put a
 // PAT no more than half a second apart (TR 101 290's PAT_error) and stuff the
 // space between media with null packets, so an input of any bitrate silent for
-// twice that is not merely sparse. And it is below every loss timeout this tree
-// configures — two segments by default, ten seconds in the transport matrix —
-// so a tear is stamped on the media that resumes rather than arriving after
+// twice that is not merely sparse. And it is below every loss timeout a
+// transport-stream channel may carry — two segments by default, and the loader
+// refuses a written one at or under it (internal/config's checkArrivalSilence)
+// — so a tear is stamped on the media that resumes rather than arriving after
 // something upstream has declared the input down and built this session again.
-const maxArrivalSilence = time.Second
+//
+// So it is written as that derivation (user, 2026-12-10, #2677): twice
+// patInterval, 1 s. It is exported for that refusal.
+const MaxArrivalSilence = 2 * patInterval
+
+// patInterval is TR 101 290's PAT_error bound: a PAT no more than 500 ms apart.
+const patInterval = 500 * time.Millisecond
 
 // elementary is the one operation an elementary-stream parser has. Keeping the
 // interface here rather than in internal/demux/es is what makes registering a
@@ -466,7 +473,7 @@ func (s *Session) arrivalGap(arrival time.Time) bool {
 	if arrival.After(last) {
 		s.lastArrival = arrival
 	}
-	return !last.IsZero() && arrival.Sub(last) > maxArrivalSilence
+	return !last.IsZero() && arrival.Sub(last) > MaxArrivalSilence
 }
 
 // tear drops what every PID was accumulating, the way a continuity break drops
@@ -481,7 +488,7 @@ func (s *Session) arrivalGap(arrival time.Time) bool {
 func (s *Session) tear() {
 	s.announceOnce("arrival-gap",
 		"this input went silent for longer than a healthy one can; the media across it is torn",
-		"silence", maxArrivalSilence)
+		"silence", MaxArrivalSilence)
 
 	s.pat.Reset()
 	s.pmt.Reset()
@@ -628,12 +635,12 @@ func (s *Session) feedPAT(payload []byte, start bool, arrival time.Time) error {
 				"programs", len(parsed.Programs), "program", parsed.Programs[0].Number)
 		}
 		chosen := parsed.Programs[0]
-		if s.pmtPID >= 0 && chosen.PMTPID != s.pmtPID && arrival.Sub(s.pmtArrival) <= maxArrivalSilence {
+		if s.pmtPID >= 0 && chosen.PMTPID != s.pmtPID && arrival.Sub(s.pmtArrival) <= MaxArrivalSilence {
 			// The program in force is still being sent, so this PAT is a second
 			// sender's on the same input. Following each PAT in turn spliced the two
 			// into one track every PSI interval, and the splice's misplaced IDRs
 			// took the channel off air for good (#737). The sender already followed
-			// keeps the input until its PMT goes as quiet as maxArrivalSilence says
+			// keeps the input until its PMT goes as quiet as MaxArrivalSilence says
 			// a live input cannot.
 			s.announceOnce("second-program",
 				"a PAT names another program while the one followed is still being sent; keeping the one followed",
@@ -690,7 +697,7 @@ func (s *Session) feedPMT(payload []byte, start bool, arrival time.Time) error {
 			// Two senders on one PMT PID with other elementary PIDs: following each
 			// PMT in turn moved every track between them each PSI interval, the
 			// splice #737 took off air when the PMT PIDs differed. A track keeps the
-			// PID it is bound to until that PID goes as quiet as maxArrivalSilence
+			// PID it is bound to until that PID goes as quiet as MaxArrivalSilence
 			// says a live input cannot.
 			s.announceOnce("second-pmt",
 				"a PMT withdraws a stream a track is bound to while it is still being sent; keeping the one followed",
@@ -747,7 +754,7 @@ func recognize(announced psi.Stream) recognized {
 func (s *Session) withdrawsASendingTrack(pmt psi.PMT, arrival time.Time) (int, bool) {
 	for _, pid := range s.sortedStreamPIDs() {
 		st := s.streams[pid]
-		if st.track == "" || st.arrived.IsZero() || arrival.Sub(st.arrived) > maxArrivalSilence {
+		if st.track == "" || st.arrived.IsZero() || arrival.Sub(st.arrived) > MaxArrivalSilence {
 			continue
 		}
 		if !slices.ContainsFunc(pmt.Streams, func(announced psi.Stream) bool { return announced.PID == pid }) {
@@ -916,7 +923,7 @@ func (s *Session) ContinuityDrops() int { return s.continuityDrops }
 
 // TearDrops is how many frames in progress an arrival gap's tear discarded
 // (#2286): one per declared track that held a frame when the input went silent
-// for longer than maxArrivalSilence. A video PES without a length is held until
+// for longer than MaxArrivalSilence. A video PES without a length is held until
 // the next one starts, so almost every such silence drops the video track's last
 // frame, complete or not. A counter that also jumps across the silence finds the
 // frame already gone and counts nothing more at its continuity break.

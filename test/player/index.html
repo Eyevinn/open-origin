@@ -15,7 +15,7 @@
   .bad { color: #d33; font-weight: bold }
 </style>
 
-<h1>open-origin player verification — <span id="ch"></span> · both players, same origin</h1>
+<h1>open-origin player verification — <span id="ch"></span> · both players</h1>
 
 <section>
   <strong>HLS (hls.js)</strong>
@@ -48,7 +48,11 @@ const dashMpd = params.get('mpd') === 'manifest' ? 'manifest' : 'timeline';
 // start, whether it has ended or is still airing (start-over). Not encoded: the
 // origin answers one spelling per programme, and a colon is legal in a path.
 const programme = params.get('programme');
-const documents = programme ? `/channels/${channel}/programmes/${programme}` : `/channels/${channel}`;
+// origin= is the delivery listener the players fetch from, straight: its answers carry
+// Access-Control-Allow-Origin: * and expose Date (#2690), so no proxy stands between. The
+// node's default public listener when absent.
+const origin = (params.get('origin') || 'http://127.0.0.1:8081').replace(/\/$/, '');
+const documents = origin + (programme ? `/channels/${channel}/programmes/${programme}` : `/channels/${channel}`);
 document.getElementById('ch').textContent = programme ? `${channel} · programme ${programme}` : channel;
 
 // Stalls are the thing item 1 measures, so they are counted rather than watched.

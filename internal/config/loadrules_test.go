@@ -811,3 +811,134 @@ inputs: {
 		})
 	}
 }
+
+// A track name a standby shares with an active is one track (ING-13), so it has
+// one kind (#2736): a standby that redeclares the reference video as audio, and
+// sorts first, would hand the timing stage a reference whose Video is false.
+// The refusal names both inputs and both kinds.
+func TestAStandbyRedeclaresATrackWithItsKind(t *testing.T) {
+	doc := func(standby string) string {
+		return fmt.Sprintf(`channels: c: {segmentDuration: "2s", window: "30s"
+inputs: {
+	main: {address: {transport: "udp", host: "127.0.0.1", port: 5000}, tracks: [
+		{name: "lo", kind: "video", bandwidth: 1_000_000, pid: 257, reference: true},
+		{name: "aud", kind: "audio", bandwidth: 128_000}]}
+	aspare: {role: "standby", address: {transport: "udp", host: "127.0.0.1", port: 5002}, tracks: [%s]}
+}}`, standby)
+	}
+	const (
+		lo      = `{name: "lo", kind: "video", bandwidth: 1_000_000, pid: 257}`
+		loAudio = `{name: "lo", kind: "audio", bandwidth: 1_000_000, pid: 257}`
+		aud     = `{name: "aud", kind: "audio", bandwidth: 128_000, pid: 258}`
+		audVid  = `{name: "aud", kind: "video", bandwidth: 128_000, pid: 258}`
+		path    = "channels.c.inputs.aspare.tracks[%d].kind"
+		why     = `: a standby carries the tracks of the active it stands in for, so a name the two ` +
+			`share is one track of one kind`
+	)
+	for _, each := range []struct {
+		name, document, path, refusal string // path and refusal are "" when the document loads
+	}{
+		{"the same kinds", doc(lo + ", " + aud), "", ""},
+		{"the reference video as audio", doc(loAudio + ", " + aud), fmt.Sprintf(path, 0),
+			`track "lo" is video on input main and audio on standby input aspare` + why},
+		{"the audio as video", doc(lo + ", " + audVid), fmt.Sprintf(path, 1),
+			`track "aud" is audio on input main and video on standby input aspare` + why},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			errs := fieldErrors(t, each.document)
+			if each.refusal == "" {
+				if errs != nil {
+					t.Fatalf("errors = %v, want the document accepted", errs)
+				}
+				return
+			}
+			if got := errs[each.path]; got != each.refusal || len(errs) != 1 {
+				t.Fatalf("errors = %v, want exactly %s: %s", errs, each.path, each.refusal)
+			}
+		})
+	}
+}
+
+// The rest of a shared track's declaration is one track's too (#2740). The
+// standby here sorts before the active, so on base its bandwidth and language
+// were what the manifests stated and its codec, resolution and channels what a
+// cold start's slate was coded as. Each attribute is refused by name, naming
+// both inputs and both values. An omitted language or codec differs from a
+// declared one, and so does a language in another case (user 2026-12-11). A
+// resolution declared on one side only is the cold-start rule's refusal alone,
+// not a second one on the same path.
+func TestAStandbyRedeclaresATrackWithItsAttributes(t *testing.T) {
+	const (
+		lo  = `name: "lo", kind: "video", pid: 257, codec: "avc", resolution: "1280x720"`
+		aud = `name: "aud", kind: "audio", pid: 258, codec: "aac", channels: 2`
+	)
+	doc := func(loStandby, audStandby string) string {
+		return fmt.Sprintf(`channels: c: {segmentDuration: "2s", window: "30s", frameRate: "25"
+inputs: {
+	main: {address: {transport: "udp", host: "127.0.0.1", port: 5000}, tracks: [
+		{%s, bandwidth: 1_000_000, reference: true},
+		{%s, bandwidth: 128_000, language: "en"}]}
+	aspare: {role: "standby", address: {transport: "udp", host: "127.0.0.1", port: 5002}, tracks: [
+		{%s}, {%s}]}
+}}`, lo, aud, loStandby, audStandby)
+	}
+	const (
+		sameLo  = lo + `, bandwidth: 1_000_000`
+		sameAud = aud + `, bandwidth: 128_000, language: "en"`
+		path    = "channels.c.inputs.aspare.tracks[%d].%s"
+		why     = `: a standby carries the tracks of the active it stands in for, so a name the two ` +
+			`share is one track, declared alike on both`
+	)
+	for _, each := range []struct {
+		name, document, path, refusal string // path and refusal are "" when the document loads
+	}{
+		{"the same declaration", doc(sameLo, sameAud), "", ""},
+		{"bandwidth", doc(lo+`, bandwidth: 9_000_000`, sameAud), fmt.Sprintf(path, 0, "bandwidth"),
+			`track "lo" declares bandwidth 1000000 on input main and 9000000 on standby input aspare` + why},
+		{"language", doc(sameLo, aud+`, bandwidth: 128_000, language: "sv"`), fmt.Sprintf(path, 1, "language"),
+			`track "aud" declares language "en" on input main and "sv" on standby input aspare` + why},
+		{"language omitted", doc(sameLo, aud+`, bandwidth: 128_000`), fmt.Sprintf(path, 1, "language"),
+			`track "aud" declares language "en" on input main and none on standby input aspare` + why},
+		{"codec", doc(`name: "lo", kind: "video", pid: 257, codec: "hevc", resolution: "1280x720", bandwidth: 1_000_000`, sameAud),
+			fmt.Sprintf(path, 0, "codec"),
+			`track "lo" declares codec "avc" on input main and "hevc" on standby input aspare` + why},
+		{"resolution", doc(`name: "lo", kind: "video", pid: 257, codec: "avc", resolution: "1920x1080", bandwidth: 1_000_000`, sameAud),
+			fmt.Sprintf(path, 0, "resolution"),
+			`track "lo" declares resolution "1280x720" on input main and "1920x1080" on standby input aspare` + why},
+		{"channels", doc(sameLo, `name: "aud", kind: "audio", pid: 258, codec: "aac", channels: 1, bandwidth: 128_000, language: "en"`),
+			fmt.Sprintf(path, 1, "channels"),
+			`track "aud" declares channels 2 on input main and 1 on standby input aspare` + why},
+		{"codec on one side only", doc(`name: "lo", kind: "video", pid: 257, resolution: "1280x720", bandwidth: 1_000_000`, sameAud),
+			fmt.Sprintf(path, 0, "codec"),
+			`track "lo" declares codec "avc" on input main and none on standby input aspare` + why},
+		{"language in another case", doc(sameLo, aud+`, bandwidth: 128_000, language: "EN"`), fmt.Sprintf(path, 1, "language"),
+			`track "aud" declares language "en" on input main and "EN" on standby input aspare` + why},
+		{"resolution on one side only", doc(`name: "lo", kind: "video", pid: 257, codec: "avc", bandwidth: 1_000_000`, sameAud),
+			fmt.Sprintf(path, 0, "resolution"), "must be set: channels.c.frameRate declares part of this " +
+				"channel's media format, and a channel goes on air before its first ingest only when all of " +
+				"it is declared; declare this too, or drop the format fields to keep the start deadline's " +
+				"failure by name"},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			// Counted as a list, not fieldErrors' map, which would fold two
+			// refusals on one path into one.
+			var fields []FieldError
+			if _, err := Load(FromBytes("config.cue", []byte(each.document+"\n"))); err != nil {
+				var invalid *Error
+				if !errors.As(err, &invalid) {
+					t.Fatalf("Load: %v (%T), want *config.Error", err, err)
+				}
+				fields = invalid.Fields
+			}
+			if each.refusal == "" {
+				if fields != nil {
+					t.Fatalf("errors = %v, want the document accepted", fields)
+				}
+				return
+			}
+			if len(fields) != 1 || fields[0].Path != each.path || fields[0].Msg != each.refusal {
+				t.Fatalf("errors = %v, want exactly %s: %s", fields, each.path, each.refusal)
+			}
+		})
+	}
+}

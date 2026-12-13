@@ -449,6 +449,17 @@ is unaffected; what is lost is how far back a viewer can seek. **What to do:** r
 `node.segdirQuota`, shorten `channel.window`, or add volume. [A12](#a12-time-shift-depth-below-the-window)
 does not move when a pack is refused.
 
+**If the node is killed while this has fired.** A refused position stays in the RAM ring, which
+serves it, and is logged as a closed missing span when the ring lets it go, two partitions later, or
+at the node's last commit (a clean stop's or a takeover's). A SIGKILL or a crash has no last commit,
+so the refused positions still in the ring, up to two partitions per track, are listed by the next
+start with no gap mark (the start's own mark covers one position per track). After it, a request for
+a start-over or catch-up segment the manifest lists answers 404, with nothing on the spill
+read-failure counter. Neither stop keeps the media, but both keep its gap mark: while this alert
+fires, end the node with SIGTERM (its `drainTimeout` sized as [§13](#13-draining-a-node) says, or the
+supervisor's SIGKILL undoes it) or hand over with `--takeover` (the new process refuses on the same
+full volume).
+
 ### A12 time shift depth below the window
 
 ```promql
@@ -475,7 +486,10 @@ No `for:`, **ticket**.
 
 The supervisor's own window and three of the five restarts it allows: two attempts of warning
 before [A14](#a14-channel-given-up). **What to do:** `/api/streams` carries the failure reason; a
-scheduled-looking storm is usually configuration (a wrong port or group). An MSE player that went
+scheduled-looking storm is usually configuration (a wrong port or group). `the deadline backstop did
+not catch up` is one tick finding more of a track's positions overdue than `window` holds (⌈`window`
+÷ `d`⌉ with the `window` the channel started with, 30 at the defaults): the process stalled for longer
+than the window. An MSE player that went
 fatal mid-storm stays dead until reloaded. Each restart costs the seconds between failure and
 recovery, marked as a gap.
 
@@ -703,11 +717,11 @@ and count_over_time(open_origin_units_unanchorable_total{reason!="gop-off-grid"}
 No `for:`, **ticket**.
 
 Units whose timestamps agree with each other and still could not be used: a corroborated run held to
-the evidence buffer's 256 units or still held when the input ends, a ladder leg's held run the
+the evidence buffer's bound (256 units, or the units the track carries over two segments plus the
+debounce where that is more) or still held when the input ends, a ladder leg's held run the
 reference's re-anchor leaves off the new map too, or a ladder leg outside the band for a whole
-segment. A8 says the
-timestamps are wrong; this says they are consistent and off the map. Nothing fires it singly, so any
-reading is the event. All of these count under `reason="off-map"`; the series' other reason,
+segment. A8 says the timestamps are wrong; this says they are consistent and off the map. Nothing
+fires it singly, so any reading is the event. All of these count under `reason="off-map"`; the series' other reason,
 `gop-off-grid`, is a channel failed on its keyframe interval, which is A14's and not read here.
 
 **Usually a video leg other than the reference video** (the first declared video track, by input
@@ -871,13 +885,13 @@ Series for a dashboard, not a rule, and why.
 | `open_origin_timing_invariant_violations_total{channel,invariant}` | Exported only by a node with `node.timingInvariants: true`, as every live lane and field trial runs; absent on a release node. Units after which, and channel stops at which (each judged once), the timing stage's state broke an invariant (`A1` to `E2`, each stated in `internal/timing/invariants.go`); the first while one anchor is in force logs `timing: the stage's state breaks a timing invariant`. Nothing is refused. Always 0; an increment is a timing-stage defect: file it with the WARN line. A rule waits for one on a release node (#1678). |
 | `open_origin_dropped_units_total{edge="timing-reanchor"}` | The cost of a re-anchor (up to about a GOP plus the mux's audio lead), of an audio re-map, or of a late return, after a cut, a stall or a fill, whose IDR stays on the map in force (#1421): that drops the video ahead of the first IDR the return delivers, under a GOP when that IDR is the return's first, more when it was lost, never audio, and moves no re-anchor counter, so frames here with `open_origin_reanchors_total` flat are that return, not a climb with no event. |
 | `open_origin_dropped_units_total{edge="timing"}` | What the stage held at a pipeline end, the partial GOP before the first anchor, early audio below it, and B-frames a step sent a position behind their own P frame (#2019). A step back stays `packager`'s. |
-| `open_origin_dropped_units_total{edge="sink"}` | Media for positions the fill wrote (at most two per return), media below a handover or past a stop, a restarted run's media for a position the volume already holds (once per restart, #2271), and a quarantined or not-yet-stated track's units. Each moves with its event; a climb with none is A28's. |
+| `open_origin_dropped_units_total{edge="sink"}` | Media for positions the fill wrote (at most two per return), media below a handover or past a stop (a takeover abandons the position it was writing, #2770), a restarted run's media for a position the volume already holds (once per restart, #2271), and a quarantined or not-yet-stated track's units. Each moves with its event; a climb with none is A28's. |
 | `open_origin_dropped_units_total{edge="packager"}` | The rest of a position cut at a hole or a re-anchored IDR (GEN-8), a lost head, units for a settled position, and audio duplicates at one tick. Read it beside A10 and A18. |
 | `open_origin_dropped_units_total{edge="cmaf-ingest"}`, `open_origin_dropped_units_total{edge="ertmp-ingest"}`, `open_origin_dropped_units_total{edge="ts-ingest"}` | What a door held when its session closed or its channel stopped, about one position at most; on a redundant input, also what a leg held at a cancel or switch. `ts-ingest`'s `track=""` series is datagrams `allowSources` refused. |
 | `open_origin_dropped_units_total{edge="hls-pull"}` | Segments delivered past their deadline, and units that repeat media already offered. |
 | `open_origin_node_clock_slew_ppm` | This host's clock discipline, read beside the skew gauge ([Reading the clock series](#reading-the-clock-series)). |
 | `open_origin_schedule_age_seconds{channel}` | Seconds since the XMLTV file was last read good. Past twice `refresh`, `/api/streams` marks the programme `stale: true`: the external converter's fault, costing a stale now/next, not media. A file with no programme for the channel's id logs `the channel's schedule file holds no programme for its XMLTV channel`. |
-| `open_origin_delivery_manifest_holds_total{protocol,outcome}` | Manifest requests held while nothing was listable yet. `expired` is a late first segment (A5); on a thumbnails channel it also rises at a start, for up to one sheet's span. |
+| `open_origin_delivery_manifest_holds_total{protocol,outcome}` | Manifest requests held while nothing was listable yet. `expired` is a late first segment (A5); on a thumbnails channel it also rises at a start, for up to one sheet's span. `refused` is a request that met 1024 already held at once: it is answered the nothing-listed 404 immediately, with no hold. |
 | `open_origin_control_request_duration_milliseconds`, `open_origin_delivery_request_duration_milliseconds` | Latency histograms: green while a channel is dead (MON-11). |
 
 ### Reading a stage edge per track
@@ -906,7 +920,7 @@ bound per door as the user guide says.
 **Door clocks.** `idle` on `ertmp` is the door reaping a publisher silent for
 `listeners.rtmp.idleTimeout` (5 s): an encoder wedged, or an uplink stalling longer than that (raise
 the timeout). Two more clocks end a connection uncounted, visible only on `the input went away;
-rebinding`: SRT's `readTimeout` (30 s with no payload; the encoder's source) and eRTMP's
+rebinding`: SRT's `readTimeout` (the channel's `lossTimeout` with no payload unless the door writes one; the encoder's source) and eRTMP's
 `writeTimeout` (a publisher that stopped reading; off by default).
 
 **`draining`** on any door is a new session that arrived while the node drains (503 on CMAF-Ingest);
@@ -958,13 +972,13 @@ fragment is dropped whole and the channel keeps running:
 | reason | what happened | what to do |
 |---|---|---|
 | `off-grid` | a video fragment whose boundary is not a multiple of the segment duration (400); audio is not held to it | fragment on whole multiples of d at the encoder |
-| `tfdt-not-wallclock` | the first fragment of a session has a `tfdt` nowhere near this node's clock (400): an encoder counting from zero | a wall-clock-derived timeline ([A25](#a25-anchor-not-deterministic)) |
+| `tfdt-not-wallclock` | the first fragment of a session has a `tfdt` more than ⌈`window` ÷ `d`⌉ positions (the `window` the channel started with; 30, 60 s, at the defaults) from the clock the channel judges positions on, which is this node's clock less what an `hls-pull` catch-up or listing holds it back by (400; on `hls-pull` a WARN `an hls-pull object was refused` and the segment's position lost): an encoder counting from zero, or media older than anything the channel lists | a wall-clock-derived timeline ([A25](#a25-anchor-not-deterministic)) |
 | `not-sync-start` | a video fragment whose first sample is not a sync sample (400) | start every video fragment on an IDR |
 | `no-init` | a fragment for a track whose CMAF header has not arrived (412) | send the track's CMAF header before its fragments |
 | `timescale-unusable` | an init whose `mdhd` timescale is zero or negative (400) | the encoder's init |
 | `box-too-large` | a box that is not an `mdat` and is over 256 KiB (400): a `moof` or `moov` no encoder produces | a broken or hostile peer, not the fragment duration: find what is posting |
 | `box-not-allowed` | a box the door refuses to decode, at the top level or inside another, or boxes nested more than 8 deep (400); the WARN names the box, except for nesting, where it gives only the depth | the encoder's muxer |
-| `too-many-samples` | a fragment declaring more than 4096 samples (400), whatever its size in bytes | shorter fragments |
+| `too-many-samples` | a fragment declaring more samples than `sourceIdleTimeout` of E-AC-3 at 48 kHz, 187.5 a second (400), whatever its size in bytes: 1500 at the default 8 s, at most 4096: 4096 from about 22 s, with `sourceIdleTimeout: "0s"`, and on `hls-pull` | shorter fragments, or a `sourceIdleTimeout` above the longest fragment (fragments of more than 4096 samples are refused at any) |
 
 **SRT and eRTMP door reasons**, beside `route`, `idle`, `draining`, `tracks`, `stopped`, `channel`,
 `input` and `transport`:
@@ -1002,7 +1016,7 @@ is fetched again before each next segment, and its track carries no media while 
 | reason | what was refused | what to do |
 |---|---|---|
 | `host-not-allowed` | an object on a host other than the master's and `allowHosts` | add the host |
-| `playlist-too-large` | over 16 MiB, or more segments than `window`/d plus three | a shorter origin window or a longer `window` |
+| `playlist-too-large` | over 16 MiB, or more segments than `window`/d plus three; while d is unread (no `segmentDuration` written) it counts as 1 s | a shorter origin window or a longer `window` |
 | `playlist-malformed` | unparsable, the wrong kind, or no `EXT-X-MAP` | the origin's packager |
 | `fragment-too-large` | a segment over the door's 16 MiB object budget | the origin's segmenter |
 | `fragment-malformed` | a segment that ends inside a box or does not decode; an object that panicked under guard is logged at ERROR instead | the origin's segmenter; a panic is a defect to report |
@@ -1012,7 +1026,7 @@ is fetched again before each next segment, and its track carries no media while 
 | `segment-duration-off-grid` | a written `segmentDuration` that does not divide the source's | leave it unset on `hls-program-date-time` |
 | `pdt-missing` | a segment with no `EXT-X-PROGRAM-DATE-TIME` and no stamped segment before it in the same playlist read | the origin must print a PDT on the first segment it lists |
 | `pdt-off-grid` | a PDT off its track's ticks, or a video PDT more than R (print resolution plus a tick, and for a derived PDT its EXTINF slack, the whole R capped at d/2) off the grid; or a video rendition moved onto the grid otherwise than another at the same position, the detail naming the other rendition and both moves (the audio follows one move; ADR-0015, 2026-11-25 amendment); judged per segment (ADR-0015 behaviour 2). A PDT drifting against `tfdt` is a long video outage: refused once the drift passes R, back only when it adds up to a whole segment | the origin's clock; a node restart does not help |
-| `idle` | nothing served for three target durations | the origin or the path; all tracks idle reports the input lost |
+| `idle` | nothing served for three target durations; before the target duration is read, 3 × 8 s, whatever a CMAF-Ingest door declares | the origin or the path; all tracks idle reports the input lost |
 
 First-read refusals hold the channel at `awaiting_first_read` and retry, so a fixed origin needs no
 restart. While a read fails, the channel's `reason` in `/api/streams` and the console is
@@ -1079,7 +1093,8 @@ near zero means the encoder's clock drifts: fix NTP at the encoder. If both are 
 first. A wrong or stepped node clock numbers segments for the wrong time, and shows as a jump in both
 series (TIME-10). DASH clients take their time from the node (`UTCTiming`: a HEAD of the manifest, else
 the instant written in it), so they follow its clock, a step at their next full sync (dash.js: every
-2 s to 600 s).
+2 s to 600 s). The node sends `Access-Control-Expose-Headers: Date`, so a player on another origin
+reads the HEAD's `Date`; a front that strips it sends that player to the instant in the manifest.
 
 | seconds gauge | What it is |
 |---|---|
@@ -1147,7 +1162,8 @@ diligence from this file.
 
 Admission decides before any goroutine starts, so a refusal is a channel that never ran (OPS-1). A
 refused channel stays in `/api/streams` with `lifecycle: "rejected"` and a reason, and `/readyz`
-ignores it. Reasons, checked in this order after `awaiting_first_read`:
+ignores it. While a reapply's old pipeline still runs under its id, it has no row until that pipeline
+ends (#2663). Reasons, checked in this order after `awaiting_first_read`:
 
 | Token | Means | What to do |
 |---|---|---|
@@ -1179,7 +1195,6 @@ measure at the count you will run. The table is generated from `internal/hub/cos
 | Video track from 2.5 up to 9 Mbit/s | `weightVideoMedium` | 8 |
 | Video track at 9 Mbit/s and above | `weightVideoLarge` | 16 |
 | Audio track | `weightAudio` | 1 |
-| Track of any other kind | `weightTrackOther` | 1 |
 | Channel with `thumbnails: true` — measured 2026-10-14 (`make calibrate-weights`) | `weightThumbnails` | 1 |
 | Input over UDP | `weightInputUDP` | 1 |
 | Input over RTP | `weightInputRTP` | 2 |
@@ -1198,6 +1213,16 @@ but the cost model has no term for the decoder: its decode work grows with the c
 bounded per channel by `preview.cadence` and `preview.deadline`. `thumbnails: true` costs one unit,
 which under-prices its memory about 6.5 times: a node of thumbnail channels is memory-bound before
 `maxUnits` says so. Earlier sittings are in `docs/internal/archive/m3-contribution-verification.md`.
+
+**A takeover's memory while it waits.** `serve --takeover` holds every pack it cuts from its own
+start, not from its answer or from the WARN `the running node has not confirmed the takeover`, and
+keeps a copy of each in memory until the running node's end ('E') or its connection's end lets it
+write them. The hold has no bound (the user, 2026-12-10, #2691), so the new process's memory grows at
+the summed bitrate of the channels it packages, until that 'E' or the connection's end: 10
+channels of 10 Mbit/s are 12.5 MB/s, about 45 GB an hour, on top of the ring's own copy, which stays
+bounded. The new process serves no `/metrics` until the wait ends, so watch its memory on the host.
+Size the host's memory for the wait you will allow, and end the running node's process, as that WARN
+says, rather than leaving the wait open.
 
 ### What the node exports about itself
 

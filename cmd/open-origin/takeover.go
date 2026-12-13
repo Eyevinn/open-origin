@@ -129,6 +129,25 @@ func releaseHeld(tier takeoverTier) error {
 	return err
 }
 
+// bookedReclaimer is the taker's tier saying what its Release made of the
+// removals its held sweep booked (store.Spill.Reclaimed, #2683).
+type bookedReclaimer interface {
+	Reclaimed() (store.Reclamation, error)
+}
+
+// reclaimed hands Release's reclamation to reclaimSegDir, so the lines a sweep
+// prints are printed when its removals happen: on a taker, at its release.
+type reclaimed struct {
+	done store.Reclamation
+	err  error
+}
+
+func (reclaimed) Put(api.TrackRef, int64, []byte) error { return nil }
+
+func (r reclaimed) ReclaimPreviousRunsKeeping(_, _ []api.ChannelID) (store.Reclamation, error) {
+	return r.done, r.err
+}
+
 // errTakeoverEnded ends a serve --takeover the running node refused, or that
 // ended before this process answered: it wrote nothing past what it committed,
 // and the running node runs on. Its one ERROR line is logged where it happens, so runServe does
@@ -138,6 +157,11 @@ var errTakeoverEnded = errors.New("serve --takeover ended before it answered the
 // errTakerUnanswered is a sealed takeover whose taker, alive or not, did not
 // answer within the drain timeout: the running node ends it as a gone one's (#2331).
 var errTakerUnanswered = errors.New("the taker did not answer")
+
+// errStoppedBeforeAnswer is a sealed takeover whose running node was stopped
+// (SIGTERM, SIGINT) before the taker answered: it ends the takeover as a gone
+// taker's, so what it held is written before it exits (#2662, the user 2026-12-10).
+var errStoppedBeforeAnswer = errors.New("this node was stopped before the taker answered")
 
 // takeoverTier is what a takeover asks of a node's spill tier (*store.Spill),
 // on either side of it.
@@ -271,6 +295,10 @@ func takeOverWrites(start *startWatch, taking *ingest.Taking, cfg *config.Config
 	// what it held since its start: a late answer leaves the volume and the log
 	// the running node's alone (D-2516-1, the user 2026-12-03).
 	unwritten, err := tier.Release()
+	if booked, ok := tier.(bookedReclaimer); ok {
+		done, reclaimErr := booked.Reclaimed()
+		reclaimSegDir(logger, reclaimed{done, reclaimErr}, cfg)
+	}
 	unread, err := splitUnread(err)
 	switch {
 	case len(unwritten) > 0:
@@ -303,7 +331,10 @@ func takeOverWrites(start *startWatch, taking *ingest.Taking, cfg *config.Config
 	taking.Hand()
 	if srt != nil {
 		if err := srt.Bind(); err != nil {
-			logger.Error("the srt door could not take the running node's port", "error", err)
+			// Not retried: a retry would race the running node's exit with no
+			// bound (#2665).
+			logger.Error("the srt door could not take the running node's port; this node serves on with no "+
+				"srt door, and does not retry the bind", "error", err)
 		}
 	}
 	// The running node drains within its drain timeout (takenOver), waited for
@@ -438,12 +469,13 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 		return ingest.Offer{Sockets: sockets, Anchors: anchors(events, configs, clock)}
 	}
 	quit := make(chan struct{})
-	stop = sync.OnceFunc(func() {
+	quitHandoff := sync.OnceFunc(func() {
 		close(quit)
 		_ = listener.Close()
 	})
 	var shortBuffer sync.Once
 	hand := func(h *ingest.Handoff) {
+		h.LogTo(logger)
 		restart.began()
 		asked, granted := h.Buffer()
 		logger.Info("passed this node's listening sockets and anchors to the process taking it over; "+
@@ -475,7 +507,11 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 			h.StopForwarding()
 			return
 		}
-		if err := h.GateErr(); errors.Is(err, ingest.ErrTakerGone) {
+		err := h.GateErr()
+		if err != nil {
+			events.TakeBack() // no Release before the seal, so the taker's marker is read here (#2686)
+		}
+		if errors.Is(err, ingest.ErrTakerGone) {
 			h.StopForwarding()
 			ranOn(slog.LevelWarn, "the process taking this node over went away before it sealed; this node runs on",
 				err)
@@ -507,7 +543,7 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 		derived := []any{"bound", bound.String(), "commit_cost", perPack.String(), "packs_to_seal", packs,
 			"drain_timeout", drainTimeout.String()}
 		ctx, cancel := context.WithTimeout(context.Background(), bound)
-		err := tier.Seal(ctx)
+		err = tier.Seal(ctx)
 		cancel()
 		if err != nil {
 			ranOn(slog.LevelError, "the takeover is refused: this node could not commit every pack it had open, "+
@@ -531,7 +567,17 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 		for _, id := range current.ChannelIDs() {
 			terms[id], _ = events.WriterTerm(id)
 		}
-		if err := h.Seal(terms); errors.Is(err, ingest.ErrTakerStalled) {
+		// A node stopped while it sealed does not tell the taker: the answer
+		// wait's quit arm ends the takeover at once (#2662).
+		tell := func() error {
+			select {
+			case <-quit:
+				return nil
+			default:
+				return h.Seal(terms)
+			}
+		}
+		if err := tell(); errors.Is(err, ingest.ErrTakerStalled) {
 			if released := errors.Join(releaseHeld(tier), events.Release(nil)); released != nil {
 				ranOn(slog.LevelError, "the process taking this node over stopped reading what this node forwards "+
 					"before it was told the seal, and this node could not write what it held; it runs on",
@@ -556,7 +602,8 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 			err = fmt.Errorf("%w within the drain timeout of %v after the seal", errTakerUnanswered, wait)
 			h.Refuse(err) // for a taker that resumes to log; the terms are the guard
 		case <-quit:
-			return
+			err = errStoppedBeforeAnswer
+			h.Refuse(err) // so the taker's line names the stop
 		}
 		if err != nil {
 			h.StopForwarding()
@@ -566,9 +613,21 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 			}
 			// A failed take-back has a line of its own, so it never reads as
 			// the one that succeeded.
-			if taken = errors.Join(taken, releaseHeld(tier), events.Release(nil)); taken != nil {
+			// A node stopped exits rather than running on, so its lines are not
+			// ranOn's: no press outcome is left to show (#2662).
+			stopped := errors.Is(err, errStoppedBeforeAnswer)
+			if taken = errors.Join(taken, releaseHeld(tier), events.Release(nil)); taken != nil && stopped {
+				logger.Error("this node was stopped before the process taking it over answered, and could not "+
+					"take its writer terms back or write what it held; it exits", "error", errors.Join(err, taken))
+				return
+			} else if taken != nil {
 				ranOn(slog.LevelError, "the process taking this node over went away or did not answer, and this "+
 					"node could not take its writer terms back; it runs on", errors.Join(err, taken))
+				return
+			}
+			if stopped {
+				logger.Warn("this node was stopped before the process taking it over answered; it ends the "+
+					"takeover, takes its writer terms back, writes what it held and exits", "error", err)
 				return
 			}
 			if errors.Is(err, errTakerUnanswered) {
@@ -594,17 +653,22 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 		events.Drop()
 		done := make(chan struct{})
 		select {
-		case answers <- answeredTakeover{Handoff: h, done: done, stopHandoff: stop}:
+		case answers <- answeredTakeover{Handoff: h, done: done, stopHandoff: quitHandoff}:
 			<-done
 		case <-quit:
 		}
 	}
+	served := make(chan struct{})
 	go func() {
+		defer close(served)
 		if err := ingest.ServeHandoff(listener, offer, hand); err != nil {
 			logger.Error("the hand-off socket stopped accepting", "path", path, "error", err)
 		}
 	}()
-	return stop
+	// runServe's stop returns once a takeover under way has ended, so what it
+	// held is written before the timeline closes (#2662). takenOver's is
+	// quitHandoff alone: the takeover it ends waits on it.
+	return func() { quitHandoff(); <-served }
 }
 
 // restarter is the console's Restart (monitor.Restarter, user 2026-11-25,
@@ -681,7 +745,7 @@ func (r *restarter) Restart() error {
 	case r.pid == 1:
 		reason = "this node is PID 1, so its exit would end the successor serve --takeover starts"
 	case underWay:
-		reason = "a takeover of this node is under way; retry once it has ended"
+		reason = monitor.TakeoverRefusal + "; retry once it has ended"
 	}
 	if reason != "" {
 		r.logger.Error(refused, "reason", reason)
@@ -756,6 +820,15 @@ func (r *restarter) began() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.handing = true
+}
+
+// takingOver is whether a taker is on the hand-off socket: from began until
+// ranOn, or to the exit once it has answered. A configuration change is refused
+// for its length (monitor.Options.TakingOver, #2684).
+func (r *restarter) takingOver() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.handing
 }
 
 // ranOn is a hand-off that ended with this node running on, with the line it
@@ -929,20 +1002,32 @@ func (s supervision) takenOver(h answeredTakeover) error {
 	if errors.Is(ended, ingest.ErrTakerStalled) {
 		// End stopped the reads before it closed the connection, so the taker,
 		// reading its end after the seal, reads the sockets from there (#2314).
+		// What it could not send is sized here, and counted nowhere: the
+		// process exits within the drain timeout (the user, #2689).
+		datagrams, bytes := h.Discarded()
 		s.logger.Error("the process taking this node over answered but had not read what this node "+
 			"forwarded; this node stopped reading its sockets and closed the hand-off connection, so what it "+
 			"read and could not send, and the newest position it packaged, never reached that process; it "+
-			"exits", "error", ended)
+			"exits", "datagrams", datagrams, "bytes", bytes, "error", ended)
 	}
-	stop := func() { _ = s.channels.StopAtOnce(ctx) }
+	var stopped error
+	stop := func() { stopped = s.channels.StopAtOnce(ctx) }
 	if s.control != nil {
 		s.control.Quiesce(ctx, stop)
 	} else {
 		stop()
 	}
-	err := errors.Join(s.listeners.DrainDelivery(ctx), s.listeners.DrainControl(ctx), <-s.served)
+	delivery := s.listeners.DrainDelivery(ctx)
+	control := s.listeners.DrainControl(ctx)
+	err := errors.Join(delivery, control, <-s.served)
+	// The drain's error and the phase that failed first, as drain's line names
+	// them, so the same overrun reads the same on both exits (#2665).
+	args := []any{"elapsed", s.clock.Since(begun).String()}
+	if phase := drainPhase(delivery, stopped, control); phase != "" {
+		args = append(args, "phase", phase)
+	}
 	s.logger.Info("handed over to the process taking this node over; exiting",
-		"elapsed", s.clock.Since(begun).String(), "error", errors.Join(closed, ended))
+		append(args, "error", errors.Join(closed, ended, delivery, stopped, control))...)
 	if errors.Is(err, output.ErrDrainDeadline) || errors.Is(err, context.DeadlineExceeded) {
 		return nil
 	}

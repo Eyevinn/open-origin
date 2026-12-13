@@ -11,7 +11,8 @@ import "strings"
 // node has to refuse a generation over the same ones, so cmd/open-origin's test
 // classifies every position this returns. A #SecretRef added to the schema
 // appears here and fails that test until someone says what a start and a live
-// generation do with it.
+// generation do with it; one added past the walk's bound fails
+// TestTheSchemaWalkReachesEveryValueOfConfig until the bound is raised.
 func SecretRefPositions() []string {
 	var out []string
 	for _, position := range secretRefPositions() {

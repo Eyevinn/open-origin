@@ -57,9 +57,6 @@ type HEVC struct {
 
 // NewHEVC returns an HEVC parser bounded by maxNALU bytes per NAL unit.
 func NewHEVC(maxNALU int) *HEVC {
-	if maxNALU <= 0 {
-		maxNALU = defaultMaxNALU
-	}
 	return &HEVC{maxNALU: maxNALU}
 }
 
@@ -154,6 +151,10 @@ func (p *HEVC) Parse(frame pes.Frame, out *[]api.MediaUnit) (*api.ParamSets, err
 func (p *HEVC) epoch(vps, sps, pps [][]byte, mastering, light []byte) (*api.ParamSets, error) {
 	if len(vps) == 0 && len(sps) == 0 && len(pps) == 0 && mastering == nil && light == nil {
 		return nil, nil
+	}
+	// The AVC epoch's bound, on the access unit's own sets.
+	if err := boundRecords(vps, sps, pps); err != nil {
+		return nil, err
 	}
 
 	// A change to any one set is a change, but a first epoch needs all three:

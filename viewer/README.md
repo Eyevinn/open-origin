@@ -175,9 +175,8 @@ of `hack/player`'s harness are not here: no scenario run on this page uses them.
 
 ## The proxy
 
-`serve.py` serves the page and proxies the delivery listener from one origin, for the reason
-`hack/player/README.md` gives ("Why a proxy"): the delivery listener sends no `Access-Control-*`
-headers, so the JS players can only reach it from the page's own origin. It reuses
+`serve.py` serves the page and proxies the delivery listener from one origin: the listener serves
+no page, and one port puts the page and every request it makes in one place. It reuses
 `hack/player/serve.py`'s proxy, as the field-trial portal does. It holds no credential and forwards
 none: only `range`, `accept`, `accept-encoding` and `user-agent` reach the listener. It knows no
 control listener: the page reads the public listener only (MON-10, #2394), so a node with a control

@@ -64,9 +64,6 @@ type AC3 struct {
 
 // NewAC3 returns a syncframe framer bounded by maxFrame bytes per frame.
 func NewAC3(maxFrame int) *AC3 {
-	if maxFrame <= 0 {
-		maxFrame = defaultMaxNALU
-	}
 	return &AC3{maxFrame: maxFrame}
 }
 

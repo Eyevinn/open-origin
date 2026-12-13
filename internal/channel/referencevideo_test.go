@@ -36,7 +36,7 @@ func TestTheDeclaredReferenceVideoIsTheOneTheStageIsHanded(t *testing.T) {
 	}
 	for _, input := range []string{"a", "z"} {
 		cfg := declare(input)
-		sink := NewSink(SinkOptions{Channel: "ch-a", Tracks: declaredTracks(cfg),
+		sink := NewSink(SinkOptions{SegmentDuration: sinkSegment, Channel: "ch-a", Tracks: declaredTracks(cfg),
 			ReferenceVideo: api.TrackID(cfg.ReferenceVideo())})
 		if video, audio := sink.referenceTracks(); video != "v540" || audio != "aud" {
 			t.Errorf("v1080 on input %s: the reference pair is (%q, %q), want (v540, aud): the marked "+
@@ -197,7 +197,7 @@ func TestTheHLSPullReferenceIsTheTrackTheStageIsHanded(t *testing.T) {
 			"b": {Tracks: []config.Track{{Name: "video_a", Kind: "video"}}},
 		}},
 	} {
-		sink := NewSink(SinkOptions{Channel: "ch-a", Tracks: declaredTracks(cfg),
+		sink := NewSink(SinkOptions{SegmentDuration: sinkSegment, Channel: "ch-a", Tracks: declaredTracks(cfg),
 			ReferenceVideo: api.TrackID(cfg.ReferenceVideo())})
 		if want, _ := sink.referenceTracks(); timingReference(cfg) != want {
 			t.Errorf("%s: the hls-pull reference is %q, the stage's %q", name, timingReference(cfg), want)

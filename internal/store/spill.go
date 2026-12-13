@@ -336,6 +336,9 @@ type Spill struct {
 	// indexes after the seal, so Yield and Release read none again (#2514).
 	// Kept only by a sweep of a held tier; Release drops it.
 	swept map[string][]int64
+	// booked is a held sweep's removals and recoveries, which Release makes and
+	// Drop discards, then what they did until Reclaimed hands it over (#2683).
+	booked *sweep
 	// unwritten is each track's positions the ring was answered "written" for
 	// and no pack holds (#2523): refused (Decision 14), or in a pack whose commit
 	// failed. The ring takes them as it lets them go (takeUnwritten), since
@@ -678,10 +681,15 @@ func segmentFromPack(path string, seg int64) ([]byte, bool, error) {
 // posture).
 func (s *Spill) EvictPartition(track api.TrackRef, partition int64) error {
 	// A held tier unlinks nothing: the process it is held for may still serve
-	// the pack, and the next eviction after the release passes over it.
-	if s.holds() {
-		return nil
-	}
+	// the pack. It keeps the eviction for Release to make, since the janitor
+	// hands no partition over twice, and Drop discards it (#2688).
+	return s.unlessHeld(heldWrite{track: track, seg: partition, evict: true}, func() error {
+		return s.evictPartition(track, partition)
+	})
+}
+
+// evictPartition is EvictPartition past the hold.
+func (s *Spill) evictPartition(track api.TrackRef, partition int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -833,8 +841,10 @@ func (s *Spill) SealBound(floor time.Duration) (bound, perPack time.Duration, pa
 }
 
 // commitOpenPacks is CommitOpenPacks, also answering how many open packs it
-// found, refused ones included, so a takeover's seal can say whether every one
-// of them committed (takeover.go).
+// set out to commit, so a takeover's seal can say whether every one of them
+// committed (takeover.go). A refused pack is not among them: it has nothing to
+// commit, and its positions are booked unwritten already (refuseLocked), so it
+// does not fail the seal, whatever refused it (the user, 2026-12-10, #2685).
 func (s *Spill) commitOpenPacks(ctx context.Context) (int, int, error) {
 	var sealed, attempted atomic.Int64
 	done := make(chan struct{})
@@ -862,13 +872,13 @@ func (s *Spill) commitOpenPacks(ctx context.Context) (int, int, error) {
 			if open == nil {
 				continue
 			}
-			attempted.Add(1)
 			track := api.TrackRef{Channel: key.channel, ConfigID: key.configID, Track: key.track}
 			// A refused pack has no file to seal — commitLocked only admits the
 			// hole — so it is not counted: that would report media kept that
 			// was already gone before the signal arrived.
 			s.commitLocked(track, key, open)
 			if !open.refused {
+				attempted.Add(1)
 				c, _ := s.committing.Load(open.path)
 				sealing = append(sealing, c.(*committingPack))
 			}

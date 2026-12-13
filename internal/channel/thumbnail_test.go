@@ -350,10 +350,11 @@ func TestAnAnamorphicTrackIsTiledAtItsDisplayAspect(t *testing.T) {
 		0x40, 0x00, 0x00, 0x0c, 0x83, 0xc5, 0x8b, 0x65, 0x80,
 	}, {0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0}}}
 	sink := NewSink(SinkOptions{
-		Channel:    "ch-a",
-		Tracks:     []trackSpec{{id: "v576", kind: kindOf("video")}},
-		Thumbnails: &greyDecoder{},
-		Report:     &failureCounts{},
+		SegmentDuration: sinkSegment,
+		Channel:         "ch-a",
+		Tracks:          []trackSpec{{id: "v576", kind: kindOf("video")}},
+		Thumbnails:      &greyDecoder{},
+		Report:          &failureCounts{},
 	})
 	_, stage := sink.thumbnailInit(observation{sets: map[api.TrackID]api.ParamSets{"v576": pal169}, grid: mustGrid(t)})
 	if stage == nil {
@@ -381,10 +382,11 @@ func TestATilesDecodeIsAskedUnderItsSinksChannel(t *testing.T) {
 	}
 	decoder := &greyDecoder{}
 	sink := NewSink(SinkOptions{
-		Channel:    "ch-a",
-		Tracks:     []trackSpec{{id: "v540", kind: kindOf("video")}},
-		Thumbnails: decoder,
-		Report:     &failureCounts{},
+		SegmentDuration: sinkSegment,
+		Channel:         "ch-a",
+		Tracks:          []trackSpec{{id: "v540", kind: kindOf("video")}},
+		Thumbnails:      decoder,
+		Report:          &failureCounts{},
 	})
 	_, stage := sink.thumbnailInit(observation{sets: map[api.TrackID]api.ParamSets{"v540": sets}, grid: mustGrid(t)})
 	if stage == nil {
@@ -412,11 +414,12 @@ func TestATilesDecodePanicIsLoggedOnce(t *testing.T) {
 	var logged bytes.Buffer
 	decoder := &greyDecoder{}
 	sink := NewSink(SinkOptions{
-		Channel:    "ch-a",
-		Tracks:     []trackSpec{{id: "v540", kind: kindOf("video")}},
-		Thumbnails: decoder,
-		Report:     &failureCounts{},
-		Logger:     slog.New(slog.NewTextHandler(&logged, nil)),
+		SegmentDuration: sinkSegment,
+		Channel:         "ch-a",
+		Tracks:          []trackSpec{{id: "v540", kind: kindOf("video")}},
+		Thumbnails:      decoder,
+		Report:          &failureCounts{},
+		Logger:          slog.New(slog.NewTextHandler(&logged, nil)),
 	})
 	_, stage := sink.thumbnailInit(observation{sets: map[api.TrackID]api.ParamSets{"v540": sets}, grid: mustGrid(t)})
 	if stage == nil {
@@ -566,10 +569,11 @@ func TestAJumpWritesEverySheetTheLiveWindowLists(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			live := built
 			sink := NewSink(SinkOptions{
-				Channel:    "ch-a",
-				Tracks:     []trackSpec{{id: "v540", kind: kindOf("video")}},
-				Thumbnails: &greyDecoder{},
-				Window:     built,
+				SegmentDuration: sinkSegment,
+				Channel:         "ch-a",
+				Tracks:          []trackSpec{{id: "v540", kind: kindOf("video")}},
+				Thumbnails:      &greyDecoder{},
+				Window:          built,
 				LiveWindow: func(id api.ChannelID) time.Duration {
 					if id != "ch-a" {
 						return 0
@@ -696,9 +700,9 @@ func TestAThumbnailTrackIsDeclaredOnlyWhereThereIsAPictureToTile(t *testing.T) {
 	// either is refused, so neither opens a sheet of blanks (#1158).
 	tall := map[api.TrackID]api.ParamSets{"v1080": avc(640, 32760), "v540": avc(320, 32760)}
 	decoder := func(maxPixels int) *preview.Decoder {
-		d := preview.New(preview.Options{Cells: preview.NewCells()})
-		d.SetLimits(0, preview.Budget{MaxPixels: maxPixels})
-		return d
+		o := builtinPreview(t, preview.NewCells())
+		o.Budget.MaxPixels = maxPixels
+		return preview.New(o)
 	}
 
 	for _, tc := range []struct {
@@ -712,8 +716,8 @@ func TestAThumbnailTrackIsDeclaredOnlyWhereThereIsAPictureToTile(t *testing.T) {
 		{"an AVC ladder tiles its smallest rendition", &greyDecoder{}, ladder, "v540-thumbs", true, 0},
 		{"thumbnails: false declares nothing", nil, ladder, "", false, 0},
 		{"an AV1 ladder declares nothing and says so once", &greyDecoder{}, av1, "", true, 1},
-		{"the node's decoder tiles an AVC ladder", decoder(0), ladder, "v540-thumbs", true, 0},
-		{"a 320x32760 tile track declares nothing and says so once", decoder(0), tall, "", true, 1},
+		{"the node's decoder tiles an AVC ladder", preview.New(builtinPreview(t, preview.NewCells())), ladder, "v540-thumbs", true, 0},
+		{"a 320x32760 tile track declares nothing and says so once", preview.New(builtinPreview(t, preview.NewCells())), tall, "", true, 1},
 		{"a tile track past the pixel budget declares nothing and says so once", decoder(960*540 - 1), ladder,
 			"", true, 1},
 	} {
@@ -721,7 +725,8 @@ func TestAThumbnailTrackIsDeclaredOnlyWhereThereIsAPictureToTile(t *testing.T) {
 			var logged bytes.Buffer
 			counts := &failureCounts{}
 			sink := NewSink(SinkOptions{
-				Channel: "ch-a",
+				SegmentDuration: sinkSegment,
+				Channel:         "ch-a",
 				Tracks: []trackSpec{
 					{id: "v1080", kind: kindOf("video")}, {id: "v540", kind: kindOf("video")},
 					{id: "a-main", kind: kindOf("audio")},
@@ -771,7 +776,7 @@ func TestAnImageTrackHasNoSampleEntryToDescribe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sink := NewSink(SinkOptions{Tracks: []trackSpec{{id: "v540", kind: kindOf("video")}}})
+	sink := NewSink(SinkOptions{SegmentDuration: sinkSegment, Tracks: []trackSpec{{id: "v540", kind: kindOf("video")}}})
 	if _, init, err := sink.describeTrack("v540-thumbs", sets, mustGrid(t)); err == nil {
 		t.Errorf("describeTrack built %d bytes of init for an image track, want a refusal", len(init.Data))
 	}
@@ -813,7 +818,7 @@ func mediaFrom60(through int64) []int64 {
 // holes.
 func resumedImage(t *testing.T, media, sheets []int64, live int64) (output.Resumption, int64, bool, []output.Hole) {
 	t.Helper()
-	sink := NewSink(SinkOptions{Channel: "ch-a", Store: heldStore{heldPositions: heldPositions{
+	sink := NewSink(SinkOptions{SegmentDuration: sinkSegment, Channel: "ch-a", Store: heldStore{heldPositions: heldPositions{
 		"v720": media, "v720-thumbs": sheets,
 	}}})
 	resumed, _ := sink.resumedWindow(opening{configID: 1, resumed: true}, gridOf(2*time.Second), live,
@@ -1287,7 +1292,7 @@ func TestAFilledSheetIsTheSlateItDeliveredAndIsArchived(t *testing.T) {
 	t.Parallel()
 	segments, spill := spillingStore(t, t.TempDir())
 	generator := &slateByPosition{SlateGenerator: slate.New(slate.Options{}), idrs: map[api.TrackID]map[int64][]byte{}}
-	decoder := &countingDecoder{Decoder: preview.New(preview.Options{Cells: preview.NewCells()}), decoded: map[string]int{}}
+	decoder := &countingDecoder{Decoder: preview.New(builtinPreview(t, preview.NewCells())), decoded: map[string]int{}}
 
 	run := startLadderWith(t, func(o *SinkOptions) {
 		filled(o)

@@ -51,8 +51,9 @@ func TestStagesRecordAPDTChannelsFrontierInTheTable(t *testing.T) {
 	t.Parallel()
 	cfg, err := config.Load(config.FromBytes("config.cue", []byte(`
 channels: news: {
-	anchorSource: "arrival-time"
-	frameRate:    "25"
+	anchorSource:    "arrival-time"
+	frameRate:       "25"
+	segmentDuration: "2s"
 	inputs: origin: {
 		address: {transport: "hls-pull", url: "https://origin.example/master.m3u8"}
 		tracks: [

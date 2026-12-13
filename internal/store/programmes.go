@@ -49,7 +49,8 @@ var ErrJournalCorrupt = errors.New("store: a programme journal line does not dec
 //
 // It takes no lock, for RecordConfiguration's reason: it writes one file beside
 // the layout, and the one other writer of that file, Programmes' rewrite, runs
-// when the channel opens, before its writer records anything.
+// when the channel opens, before its writer records anything, and under the same
+// hold as this write: while the tier is held it waits for Release.
 func (s *Spill) RecordProgramme(channel api.ChannelID, entry api.ProgrammeEntry) error {
 	write := func() error { return s.writeProgramme(channel, entry) }
 	return s.unlessHeld(heldWrite{write: write}, write)
@@ -87,20 +88,46 @@ func (s *Spill) writeProgramme(channel api.ChannelID, entry api.ProgrammeEntry) 
 // so the journal holds no more than the window. A missing journal is no rows
 // and no error; a line that does not decode is reported as ErrJournalCorrupt
 // beside the rows that did.
+//
+// The rewrite is a write like RecordProgramme's, so a held tier does not run it:
+// the running node may still append to the file. It keeps it, and Release runs
+// it, reading the file again then, with the floor this read was given (#2687).
 func (s *Spill) Programmes(channel api.ChannelID, floor time.Time) ([]api.ProgrammeEntry, error) {
 	dir := filepath.Join(s.dir, pathComponent(string(channel)))
-	path := filepath.Join(dir, programmeJournalName)
+	rows, dropped, corrupt, err := readJournal(filepath.Join(dir, programmeJournalName), floor)
+	if err != nil {
+		return nil, err
+	}
+	if dropped {
+		prune := func() error { return pruneJournal(dir, floor) }
+		if err = s.unlessHeld(heldWrite{write: prune}, prune); err != nil {
+			return rows, errors.Join(corrupt, err)
+		}
+	}
+	return rows, corrupt
+}
+
+// pruneJournal is Programmes' rewrite: it reads the journal again and rewrites
+// it to the rows past floor, when it holds any other. It does not ask whether
+// the tier is held, for Release runs it with the gate taken.
+func pruneJournal(dir string, floor time.Time) error {
+	rows, dropped, _, err := readJournal(filepath.Join(dir, programmeJournalName), floor)
+	if err != nil || !dropped {
+		return err
+	}
+	return rewriteJournal(dir, rows)
+}
+
+// readJournal decodes the journal at path: the rows past floor, whether it read
+// any other line, and the first line that does not decode, as ErrJournalCorrupt.
+func readJournal(path string, floor time.Time) (rows []api.ProgrammeEntry, dropped bool, corrupt, err error) {
 	body, err := os.ReadFile(path) //nolint:gosec // segdir plus a sanitised channel id
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return nil, nil
+		return nil, false, nil, nil
 	case err != nil:
-		return nil, fmt.Errorf("store: reading %s: %w", path, err)
+		return nil, false, nil, fmt.Errorf("store: reading %s: %w", path, err)
 	}
-
-	var rows []api.ProgrammeEntry
-	var corrupt error
-	dropped := false
 	for i, line := range bytes.Split(body, []byte("\n")) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
@@ -119,12 +146,7 @@ func (s *Spill) Programmes(channel api.ChannelID, floor time.Time) ([]api.Progra
 		}
 		rows = append(rows, entry)
 	}
-	if dropped {
-		if err := rewriteJournal(dir, rows); err != nil {
-			return rows, errors.Join(corrupt, err)
-		}
-	}
-	return rows, corrupt
+	return rows, dropped, corrupt, nil
 }
 
 func journalLine(entry api.ProgrammeEntry) ([]byte, error) {

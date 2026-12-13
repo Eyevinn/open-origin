@@ -438,6 +438,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	restart := newRestarter(cfg, logger, clock, stdout, stderr)
 	control := monitor.NewControlHandler(monitor.Options{
 		Restart:         restart,
+		TakingOver:      restart.takingOver,
 		PID:             os.Getpid(),
 		StartedAt:       started,
 		Store:           configs,
@@ -572,6 +573,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		shutdown:   shutdown,
 		firstReads: reads,
 		answers:    answers,
+		takingOver: restart.takingOver,
 	}
 	// A read that resolves a channel re-applies the generation the node runs,
 	// read again from memory and never from disk, under the lock a transaction
@@ -863,6 +865,11 @@ type supervision struct {
 	// asks it to stop and exit (serveHandoff, #2264). Nil, as in the fixtures,
 	// is a node nobody takes over.
 	answers <-chan answeredTakeover
+
+	// takingOver is whether a takeover of this node is under way, for which a
+	// SIGHUP's reload is refused (#2684), as monitor.Options.TakingOver refuses a
+	// transaction. Nil, as in the fixtures, is a node nobody takes over.
+	takingOver func() bool
 }
 
 // supervise is the signal loop: SIGHUP reapplies, SIGTERM and SIGINT drain.
@@ -964,7 +971,18 @@ func (s supervision) reapply() {
 // without any replaces them (#671), and the restart-only references whose value
 // was rotated behind them since the start (#669), which it names with the fields
 // only a restart applies.
+//
+// During a takeover it applies nothing and logs why (#2684): the taker runs the
+// configuration it loaded at its start, so what this applied would be undone at
+// the hand-over. The check is here, under the lock, and not in
+// ControlPlane.Reload, because a first read's re-apply (reapplyHeld) also runs
+// through that and is not refused: it applies nothing the file changed.
 func (s supervision) reload(adopt func(*config.Document, error)) (warnings []config.FieldError, restart []string) {
+	if s.takingOver != nil && s.takingOver() {
+		_, generation := s.configs.Current()
+		s.logger.Warn("reload refused: "+monitor.TakeoverRefusal, "generation", generation)
+		return nil, nil
+	}
 	sources, err := s.flags.sources()
 	return s.apply(onRunningTier(sources, s.node), err, adopt)
 }
@@ -1201,6 +1219,20 @@ const (
 	drainControl  = "control"
 )
 
+// drainPhase is the first of the three phases that failed, or "" when none did:
+// the one the overrun line names, on the drain's exit and on a takeover's.
+func drainPhase(delivery, channels, control error) string {
+	switch {
+	case delivery != nil:
+		return drainDelivery
+	case channels != nil:
+		return drainChannels
+	case control != nil:
+		return drainControl
+	}
+	return ""
+}
+
 // drain is NFR-13, and it has four phases inside one deadline: delivery,
 // channels, CloseIngest and control. Three of them spend it.
 //
@@ -1303,15 +1335,7 @@ func (s supervision) drain(signals <-chan os.Signal) error {
 	// operator at the setting to change, and joining the rest is what keeps a
 	// control listener that would not shut down from vanishing behind it.
 	err := errors.Join(delivery, stopped, control)
-	var phase string
-	switch {
-	case delivery != nil:
-		phase = drainDelivery
-	case stopped != nil:
-		phase = drainChannels
-	case control != nil:
-		phase = drainControl
-	}
+	phase := drainPhase(delivery, stopped, control)
 
 	switch {
 	case errors.Is(err, output.ErrDrainDeadline), errors.Is(err, context.DeadlineExceeded):
@@ -1959,11 +1983,30 @@ func warnIfTheWindowDoesNotFit(logger *slog.Logger, node config.NodeConfig, cfg 
 	if node.Spills() {
 		return warnIfTheQuotaCannotHoldTheWindow(logger, node, cfg)
 	}
+	return warnIfTheRAMCannotHoldTheWindows(logger, cfg, visibleMemory())
+}
+
+// warnIfTheRAMCannotHoldTheWindows is the RAM-only half (#2677 row 13): every
+// channel's window lands in this one process's RAM, so their projections are
+// summed and compared against the memory the process can see, the quota
+// warning's rule with the machine as the quota. Past it, each channel that
+// contributes is named, since shrinking any of their windows is a remedy. No
+// threshold of its own is tuned: the comparison is against a number the
+// machine states. A memory of zero, one this build cannot read, judges
+// nothing.
+func warnIfTheRAMCannotHoldTheWindows(logger *slog.Logger, cfg *config.Config, memory int64) []config.FieldError {
+	var total int64
+	for _, id := range cfg.ChannelIDs() {
+		total += cfg.Channels[id].ProjectedWindowBytes()
+	}
+	if memory <= 0 || total <= memory {
+		return nil
+	}
 	var findings []config.FieldError
 	for _, id := range cfg.ChannelIDs() {
 		channel := cfg.Channels[id]
 		projected := channel.ProjectedWindowBytes()
-		if projected < ramOnlyWindowWarning {
+		if projected == 0 {
 			continue
 		}
 		findings = append(findings, config.FieldError{Path: "channels." + string(id) + ".window", Msg: ramOnlyWindow})
@@ -1971,7 +2014,9 @@ func warnIfTheWindowDoesNotFit(logger *slog.Logger, node config.NodeConfig, cfg 
 			"channel", string(id),
 			"window", channel.Window.String(),
 			"projected_bytes", projected,
-			"projected_mib", mebibytes(projected))
+			"projected_mib", mebibytes(projected),
+			"all_windows_mib", mebibytes(total),
+			"memory_mib", mebibytes(memory))
 	}
 	return findings
 }
@@ -1979,8 +2024,9 @@ func warnIfTheWindowDoesNotFit(logger *slog.Logger, node config.NodeConfig, cfg 
 // ramOnlyWindow and quotaShortOfTheWindow are the two window-fit sentences, said
 // once for the WARN line and the held finding alike.
 const (
-	ramOnlyWindow = "this channel's window has to fit in RAM: no spill tier is open (node.segdir takes effect " +
-		"on restart), so the ring holds the whole window"
+	ramOnlyWindow = "this channel's window has to fit in RAM, and the windows of every channel together project " +
+		"past the memory this process can see: no spill tier is open (node.segdir takes effect on restart), so " +
+		"the ring holds the whole window"
 	quotaShortOfTheWindow = "the spill quota is smaller than the window it has to hold: " +
 		"packs will be refused and advertised positions will 404 inside the window"
 )
@@ -2065,17 +2111,6 @@ func mebibytes(bytes int64) int64 {
 	const mib = 1 << 20
 	return (bytes + mib - 1) / mib
 }
-
-// ramOnlyWindowWarning is where the RAM projection starts being worth saying out
-// loud. One GiB per channel is not a limit and is not derived from anything this
-// process can see about the machine — it is the point past which "the ring holds
-// the whole window" stops being a detail, and a node running several channels
-// each near it is a node an operator should have looked at.
-//
-// The quota warning above needs no such threshold: there the projection is
-// compared against a number the operator actually wrote down, so "over it at
-// all" is the honest trigger.
-const ramOnlyWindowWarning = 1 << 30
 
 // newOrigin builds the delivery origin: a projection over the store and the
 // timeline, not a handle on the running channels — it is handed the same two
@@ -2273,6 +2308,12 @@ func srtDoorOptions(
 	configs *config.Store, declared *config.SRTListenerConfig, passphrase []byte, clock timing.Clock,
 	health *monitor.Health, logger *slog.Logger,
 ) ingest.SRTDoorOptions {
+	// readTimeout is an override with no default: absent, each connection
+	// takes its channel's lossTimeout at routing (#2677 row 11).
+	var read *time.Duration
+	if declared.ReadTimeout != nil {
+		read = new(declared.ReadTimeout.Duration())
+	}
 	return ingest.SRTDoorOptions{
 		Host:       declared.Host,
 		Port:       declared.Port,
@@ -2286,7 +2327,7 @@ func srtDoorOptions(
 		// The door's connection deadlines (#285). writeTimeout is not here:
 		// this door writes nothing to a peer, so the loader refuses one.
 		ReadHeaderTimeout: declared.ReadHeaderTimeout.Duration(),
-		ReadTimeout:       declared.ReadTimeout.Duration(),
+		ReadTimeout:       read,
 		IdleTimeout:       declared.IdleTimeout.Duration(),
 		Clock:             clock,
 		// *monitor.Health satisfies ingest.DoorReporter directly, which is the
@@ -3430,9 +3471,9 @@ func channelSchedule(configs *config.Store) func(api.ChannelID) (*config.Schedul
 }
 
 // removedSweepCadence is how often the node clock sweeps a removed channel's
-// namespaces. It is the store's 10 s partition floor, so a release lands at most
+// namespaces. It is the store's partition floor, so a release lands at most
 // one partition after the window has passed the channel's last segment.
-const removedSweepCadence = 10 * time.Second
+const removedSweepCadence = store.MinPartitionDuration
 
 // channelForgets is the hub's two hooks for what other packages hold under a
 // channel's id.

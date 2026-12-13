@@ -472,7 +472,10 @@ func (f *fragmenter) conceal(next int64) error {
 			step = unit.DTS - units[i-1].DTS
 		}
 		if step <= 0 {
-			step = 1
+			step = f.declaredFrame(unit.Payload)
+		}
+		if step <= 0 {
+			step = 1 // a guard: see emitHeld's
 		}
 		if (late || stop != end) && at+step > stop ||
 			stop != end && i == len(units)-1 && stop-at-step < step {

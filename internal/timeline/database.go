@@ -322,6 +322,24 @@ func (d *database) failed(err error) {
 	}
 }
 
+// markedElsewhere reports whether the file carries the marker another process
+// sharing it during a takeover left (#2686), and if so says once that nothing
+// more is written to it this run and closes it, as failed does, less the marker,
+// which is there already. A marker it cannot read is not one: the next Open
+// fails on it rather than setting the file aside, so this line would not hold.
+func (d *database) markedElsewhere() bool {
+	if _, err := os.Lstat(d.path + untrusted); err != nil {
+		return false
+	}
+	_ = d.db.Close()
+	if d.logger != nil {
+		d.logger.Warn("another process sharing the timeline database during the takeover marked it untrusted, "+
+			"so nothing more is written to it this run and the timeline goes on in memory; the next start "+
+			"sets the file aside and resumes each channel from its packs and .configuration", "path", d.path)
+	}
+	return true
+}
+
 // setAside renames a file a failed write marked untrusted, with the two files
 // SQLite keeps beside it, to timeline.db.broken-<time>, and removes the marker.
 // A stale -wal left under the old name would be replayed into the new file, so

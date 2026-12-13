@@ -77,9 +77,10 @@ func TestAnEpochWhoseSamplesCarryNoSetsIsAbsorbedOnlyIfItCodesTheSameSlices(t *t
 		t.Run(tc.name, func(t *testing.T) {
 			counted := &adoptionRecorder{}
 			sink := NewSink(SinkOptions{
-				Channel: "ch-a",
-				Tracks:  declaredFixtureTracks(),
-				Report:  counted,
+				SegmentDuration: sinkSegment,
+				Channel:         "ch-a",
+				Tracks:          declaredFixtureTracks(),
+				Report:          counted,
 				Classification: api.ClassificationPolicy{
 					JudgeFrames:    1,
 					DriftTolerance: time.Second, Debounce: 8,
@@ -271,7 +272,7 @@ func TestAConfigurationIsNotResumedByAnEncoderThatCodesOtherSlices(t *testing.T)
 		t.Fatalf("synthesising the declared format: %v", err)
 	}
 	grid := mustGrid(t)
-	sink := NewSink(SinkOptions{Channel: "ch-a", Tracks: declaredFixtureTracks()})
+	sink := NewSink(SinkOptions{SegmentDuration: sinkSegment, Channel: "ch-a", Tracks: declaredFixtureTracks()})
 	prior := api.TimingLock{
 		ConfigID: 1,
 		Grid:     grid.Config(),

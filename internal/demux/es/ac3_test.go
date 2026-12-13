@@ -436,3 +436,38 @@ func FuzzAC3Frames(f *testing.F) {
 		}
 	})
 }
+
+// TestTheBsidBoundariesSelectTheSyntax pins ETSI TS 102 366 Annex E's split: bsid
+// 8 and below is AC-3, 11 through 16 is E-AC-3, and 9, 10 and 17 are neither.
+// Each bsid is written into the five bits at byte 5 of a frame whose other
+// fields are valid in the syntax that bsid selects, so only the bsid decides.
+func TestTheBsidBoundariesSelectTheSyntax(t *testing.T) {
+	for _, tc := range []struct {
+		bsid  byte
+		frame func(byte) []byte
+		codec api.CodecID
+		bad   bool
+	}{
+		{bsid: 6, frame: ac3Frame, codec: api.CodecAC3},
+		{bsid: 8, frame: ac3Frame, codec: api.CodecAC3},
+		{bsid: 9, frame: ac3Frame, bad: true},
+		{bsid: 10, frame: ac3Frame, bad: true},
+		{bsid: 11, frame: eac3Frame, codec: api.CodecEAC3},
+		{bsid: 16, frame: eac3Frame, codec: api.CodecEAC3},
+		{bsid: 17, frame: eac3Frame, bad: true},
+	} {
+		frame := tc.frame(0x11)
+		frame[5] = tc.bsid << 3
+		var units []api.MediaUnit
+		sets, err := NewAC3(1<<20).Parse(pes.Frame{PTS: 1, HasPTS: true, Payload: frame}, &units)
+		if tc.bad {
+			if err == nil || !strings.Contains(err.Error(), "neither AC-3") {
+				t.Errorf("bsid %d was %v, want refused as neither syntax", tc.bsid, err)
+			}
+			continue
+		}
+		if err != nil || sets == nil || sets.Codec != tc.codec {
+			t.Errorf("bsid %d gave %+v (%v), want a %s epoch", tc.bsid, sets, err, tc.codec)
+		}
+	}
+}

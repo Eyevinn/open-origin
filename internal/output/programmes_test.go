@@ -372,7 +372,7 @@ func TestAHeldProgrammeDocumentAnswers404AtItsBound(t *testing.T) {
 		if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "nothing is complete yet") {
 			t.Errorf("GET %s at its bound = %d, want the nothing-listed 404:\n%s", path, response.Code, response.Body)
 		}
-		if want := 3*time.Second + holdMargin; held != want {
+		if want := 3*time.Second + defaultChunk; held != want {
 			t.Errorf("GET %s was held %s, want its bound, %s", path, held, want)
 		}
 		if got := holds(t, metrics, "expired"); got != 1 {

@@ -2,8 +2,10 @@ package timing
 
 import (
 	"bytes"
+	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -213,6 +215,8 @@ func TestAGapInAnAdoptedRunIsJudgedAgainstTheDriftItsMapOpenedWith(t *testing.T)
 // first arm is the live one's shape: an encoder that started 2.3 s behind its
 // own timestamps (ffmpeg at 0.06x under load) and had caught up by the time
 // the taker read it, so the feed sits 2.3 s off the drift the map opened with.
+// Three refusals share one line, told apart by its drift, sameGrid and arrival
+// keys (SM12.F3 and F4 of the machines audit, #2667).
 func TestARestartThatDerivesItsAnchorSaysWhichRuleRefusedTheMap(t *testing.T) {
 	t.Parallel()
 	run := runStage(t, resumedFeed(0, 0, 2300*time.Millisecond), adoptOptions(Adoptable{}))
@@ -220,8 +224,11 @@ func TestARestartThatDerivesItsAnchorSaysWhichRuleRefusedTheMap(t *testing.T) {
 		t.Fatalf("the first run placed %d units and recorded no drift", len(run))
 	}
 	left := Adoptable{Grid: run[0].Grid.Config(), Anchor: run[0].Anchor.Published(run[0].Grid), Drift: run[0].Drift}
-	unrecorded := left
+	unrecorded, otherGrid := left, left
 	unrecorded.Drift = nil
+	otherGrid.Grid.SegmentDuration *= 2
+	unarrived := resumedFeed(250, 0, 0)
+	unarrived[0].ArrivalTS = time.Time{}
 	for name, arm := range map[string]struct {
 		feed []api.MediaUnit
 		left Adoptable
@@ -229,7 +236,8 @@ func TestARestartThatDerivesItsAnchorSaysWhichRuleRefusedTheMap(t *testing.T) {
 	}{
 		"an encoder that caught up from a late start": {resumedFeed(250, 0, 0), left, "further from the map"},
 		"its timestamps stepped 100ms, off a cut":     {resumedFeed(250, 9000, 2300*time.Millisecond), left, "half a frame off"},
-		"the log recorded no drift":                   {resumedFeed(250, 0, 0), unrecorded, "records no drift"},
+		"the log recorded no drift":                   {resumedFeed(250, 0, 0), unrecorded, "drift=false"},
+		"the log's map is on another grid":            {resumedFeed(250, 0, 0), otherGrid, "sameGrid=false"},
 	} {
 		var logged bytes.Buffer
 		options := adoptOptions(arm.left)
@@ -242,6 +250,20 @@ func TestARestartThatDerivesItsAnchorSaysWhichRuleRefusedTheMap(t *testing.T) {
 		if !strings.Contains(logged.String(), "derived the anchor afresh") || !strings.Contains(logged.String(), arm.want) {
 			t.Errorf("%s: the log does not say the map was refused for %q:\n%s", name, arm.want, logged.String())
 		}
+	}
+	// An IDR with no arrival: lockGrid's own snap refuses it before adopt is
+	// asked, so adopt is asked directly.
+	var logged bytes.Buffer
+	options := adoptOptions(left)
+	options.Logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	s := &stage{options: options}
+	grid, err := NewGrid(left.Grid, options.ChunkDuration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, kept := s.adopt(grid, unarrived[0]); kept || !strings.Contains(logged.String(), "derived the anchor afresh") ||
+		!strings.Contains(logged.String(), "arrival=false") {
+		t.Errorf("an IDR with no arrival kept the map (%v), or the log does not say why:\n%s", kept, logged.String())
 	}
 }
 
@@ -303,6 +325,45 @@ func TestOnlyATakeoverSparesTheKeptMapsFirstUnitTheDriftJudgment(t *testing.T) {
 	s.takeover = true
 	if !s.takenOver(idr) {
 		t.Fatal("a takeover's first unit on the kept map is judged on drift")
+	}
+	// SM12.C1 (#2667, probe SMtP4): a takeover whose adopt refused the map, or
+	// that re-anchored since, is not on the kept map, and its first unit is
+	// judged as any is.
+	if s.anchorDrift.kept = false; s.takenOver(idr) {
+		t.Error("a takeover off the kept map spares its first unit the drift judgment")
+	}
+}
+
+// TestASameMapReleaseEndsATakeoversKeptMap is SM12.M9 of the machines audit
+// (#2667, probe SMtP2): a same-map release (#1421) reads the anchoring track's
+// drift again and records it (remeasured), and the map is then no longer the
+// one the running node left as it was kept: a video leg whose first unit comes
+// after it is judged on its drift, as on any map.
+func TestASameMapReleaseEndsATakeoversKeptMap(t *testing.T) {
+	t.Parallel()
+	s := &stage{grid: mustGrid(t, 25, 1), takeover: true, options: StageOptions{Tracks: map[api.TrackID]Track{
+		legLo: {Timescale: VideoTimescale, Video: true}, legHi: {Timescale: VideoTimescale, Video: true}}}}
+	released := videoUnit(300, true)
+	released.TrackID = legLo
+	anchor, err := SnapToGrid(s.grid, released, MPEG2TSTimescale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := int64(0)
+	s.anchor, s.remeasure.anchor = anchor, anchor
+	s.anchorDrift.on, s.anchorDrift.track, s.anchorDrift.ticks, s.anchorDrift.kept = anchor, legLo, &opened, true
+	hi := videoUnit(325, true)
+	hi.TrackID = legHi
+	if !s.takenOver(hi) {
+		t.Fatalf("a takeover judges %s's first unit on the kept map on its drift", legHi)
+	}
+	released.ArrivalTS = released.ArrivalTS.Add(1300 * time.Millisecond)
+	s.remeasured(released, anchor)
+	if s.anchorDrift.ticks == &opened {
+		t.Fatal("the release did not read the drift again, so it proves nothing")
+	}
+	if s.takenOver(hi) {
+		t.Errorf("after a same-map release, %s's first unit is spared the drift judgment", legHi)
 	}
 }
 
@@ -409,6 +470,53 @@ func TestATakeoverAnchoredOffTheReferenceLegKeepsTheMap(t *testing.T) {
 		if first := placed[0].Unit; first.TrackID != legLo || first.PTS != 300*videoStep {
 			t.Errorf("%s: the takeover's first unit is %s pts %d, want %s's IDR on the boundary at frame 300",
 				name, first.TrackID, first.PTS, legLo)
+		}
+	}
+}
+
+// TestALateReferenceIDRMidPositionReanchorsATakeoverOnce pins #2481, a known
+// limit the user kept (option (a), 2026-12-01; ADR-0017): the fallback arm of
+// the test above with hi, the reference, joining at frame 365, so its first IDR
+// is frame 375, mid-position on the kept map. It re-anchors the channel once
+// (#1262 O1, strays), and every unit from it on leaves the running node's map,
+// which the same-cut gate then refuses. Joining at 340, its first IDR opens a
+// position and nothing leaves the map.
+func TestALateReferenceIDRMidPositionReanchorsATakeoverOnce(t *testing.T) {
+	t.Parallel()
+	options := func(left Adoptable) StageOptions {
+		options := adoptOptions(left)
+		options.Tracks = map[api.TrackID]Track{
+			legLo: {Timescale: VideoTimescale, Video: true}, legHi: {Timescale: VideoTimescale, Video: true}}
+		options.ReferenceVideo = legHi
+		return options
+	}
+	run := runStage(t, shortGOPLadder(0, 25, 0), options(Adoptable{}))
+	if len(run) == 0 || run[0].Drift == nil {
+		t.Fatalf("the first run placed %d units and recorded no drift", len(run))
+	}
+	left := Adoptable{Grid: run[0].Grid.Config(), Anchor: run[0].Anchor.Published(run[0].Grid), Drift: run[0].Drift,
+		Takeover: func() bool { return true }}
+	for _, arm := range []struct {
+		hiFrom, placed, off int
+		breaks              []string
+	}{
+		{340, 210, 0, nil},
+		{365, 185, 99, []string{fmt.Sprintf("%s frame 375", legHi)}},
+	} {
+		placed := runStage(t, shortGOPLadder(275, 25, arm.hiFrom), options(left))
+		off := 0
+		for _, unit := range placed {
+			if !SameMap(left.Anchor, unit.Anchor.Published(unit.Grid), left.Grid.Timescale) {
+				off++
+			}
+		}
+		var breaks []string
+		for _, unit := range boundaryUnits(placed) {
+			breaks = append(breaks, fmt.Sprintf("%s frame %d", unit.Unit.TrackID, unit.Unit.PTS/videoStep))
+		}
+		if len(placed) != arm.placed || off != arm.off || !slices.Equal(breaks, arm.breaks) {
+			t.Errorf("hi from frame %d: %d units placed, %d off the kept map, re-anchored at %v; want %d, %d, %v",
+				arm.hiFrom, len(placed), off, breaks, arm.placed, arm.off, arm.breaks)
 		}
 	}
 }

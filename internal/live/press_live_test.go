@@ -409,11 +409,21 @@ func pressHandsTheNodeOverOnUDPAndRTP(t *testing.T) {
 	// both); and the taker gone after the seal, before it answered.
 	for _, ending := range []string{
 		"the process taking this node over went away before it sealed; this node runs on",
-		"the process taking this node over stopped reading what this node forwards",
+		"the process taking this node over stopped reading what this node forwards before",
 		"the process taking this node over went away before it answered; this node takes its writer terms back",
 	} {
 		h.expectsWarning(ending, "a refused press on the udp and rtp node is recorded, not judged (the user, "+
 			"2026-11-27), and this is one way the node ends one, running on")
+	}
+	// A taker that stops reading after the seal, on a press refused or not,
+	// pauses this node's udp reads: one WARN as they pause, and one as they end
+	// at the hand-over or resume at a take-back (#2665 (2), the user 2026-12-10).
+	for _, pause := range []string{
+		"the process taking this node over stopped reading what this node forwards after the seal",
+		"paused since a stall after the seal",
+	} {
+		h.expectsWarning(pause, "a press on the udp and rtp node is recorded, not judged (the user, 2026-11-27), "+
+			"and a taker that stops reading after the seal pauses the node's udp reads, which it says")
 	}
 
 	running := h.node

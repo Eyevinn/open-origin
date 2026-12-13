@@ -8,6 +8,7 @@ import (
 	"github.com/Eyevinn/mp4ff/aac"
 
 	"github.com/Eyevinn/open-origin/internal/demux/pes"
+	"github.com/Eyevinn/open-origin/internal/paramsets"
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
@@ -15,31 +16,6 @@ import (
 const (
 	adtsHeaderLen    = 7
 	adtsHeaderCRCLen = 9
-
-	// maxAACSampleEntryRate is the largest integer sample rate M1's ISO audio
-	// sample entry can carry. ADTS can signal 88.2 and 96 kHz, but accepting
-	// either would defer the refusal until a reconfiguration reaches the
-	// packager, turning hostile input into a channel restart (ING-12).
-	maxAACSampleEntryRate = 1<<16 - 1
-
-	// minAACChannelConfiguration and maxAACChannelConfiguration bound the
-	// three-bit channel_configuration to the layouts this node carries end to
-	// end, which is mono and stereo.
-	//
-	// The ceiling is the slate's rather than the packager's. describeAAC copies
-	// whatever count the AudioSpecificConfig declares into the mp4a sample entry,
-	// so 3 through 7 — 7 being 7.1 — would be described faithfully and would play,
-	// and that is exactly what makes admitting one dangerous: internal/slate
-	// commits one silence frame per channel configuration and has committed 1 and
-	// 2 (GEN-3), so such a track runs until the first outage and then has no
-	// filler. The refusal has to be taken here or not at all.
-	//
-	// The floor is 0, which is not a count. It defers the layout to a
-	// program_config_element inside the raw data block, so the header declares
-	// nothing about it, encodeAudioSpecificConfig copies the nothing, and the
-	// sample entry and the playlist's CHANNELS both describe a zero-channel track.
-	minAACChannelConfiguration = 1
-	maxAACChannelConfiguration = 2
 )
 
 // samplesPerBlock is one AAC raw data block. An ADTS header may declare several
@@ -70,9 +46,6 @@ type ADTS struct {
 
 // NewADTS returns an ADTS framer bounded by maxFrame bytes per frame.
 func NewADTS(maxFrame int) *ADTS {
-	if maxFrame <= 0 {
-		maxFrame = defaultMaxNALU
-	}
 	return &ADTS{maxFrame: maxFrame}
 }
 
@@ -142,8 +115,29 @@ func (p *ADTS) Parse(frame pes.Frame, out *[]api.MediaUnit) (*api.ParamSets, err
 	return sets, nil
 }
 
+// validateADTSForM1 holds an ADTS header to the AAC bounds internal/paramsets
+// holds every other door's AudioSpecificConfig to (boundedAACConfig).
+//
+// The rate bound is the largest integer sample rate M1's ISO audio sample entry
+// can carry. ADTS can signal 88.2 and 96 kHz, but accepting either would defer
+// the refusal until a reconfiguration reaches the packager, turning hostile
+// input into a channel restart (ING-12).
+//
+// The channel_configuration bounds are the layouts this node carries end to end,
+// which is mono and stereo. The ceiling is the slate's rather than the
+// packager's. describeAAC copies whatever count the AudioSpecificConfig declares
+// into the mp4a sample entry, so 3 through 7 — 7 being 7.1 — would be described
+// faithfully and would play, and that is exactly what makes admitting one
+// dangerous: internal/slate commits one silence frame per channel configuration
+// and has committed 1 and 2 (GEN-3), so such a track runs until the first outage
+// and then has no filler. The refusal has to be taken here or not at all.
+//
+// The floor is 0, which is not a count. It defers the layout to a
+// program_config_element inside the raw data block, so the header declares
+// nothing about it, encodeAudioSpecificConfig copies the nothing, and the sample
+// entry and the playlist's CHANNELS both describe a zero-channel track.
 func validateADTSForM1(header adtsHeader) error {
-	if header.objectType != int(aac.AAClc) {
+	if header.objectType != paramsets.AACLCObjectType {
 		// An ADTS header states object types 1 to 4 only, so this refuses 1, 3
 		// and 4 (Main, SSR, LTP). HE-AAC is never seen here: ADTS cannot state
 		// SBR or PS, so its header says LC and it is packaged as LC (mp4a.40.2)
@@ -151,11 +145,12 @@ func validateADTSForM1(header adtsHeader) error {
 		return fmt.Errorf("es: AAC object type %d is not AAC-LC, which is the only one M1 packages",
 			header.objectType)
 	}
-	if header.sampleRate > maxAACSampleEntryRate {
+	if header.sampleRate > paramsets.MaxAACSampleEntryRate {
 		return fmt.Errorf("es: an AAC sampling frequency of %d Hz does not fit M1's mp4a sample entry",
 			header.sampleRate)
 	}
-	if header.channels < minAACChannelConfiguration || header.channels > maxAACChannelConfiguration {
+	if header.channels < paramsets.MinAACChannelConfiguration ||
+		header.channels > paramsets.MaxAACChannelConfiguration {
 		// Nothing bounded this field, so a corrupted header reading as six
 		// channels was copied into the AudioSpecificConfig, differed from the
 		// announced one, and opened an epoch — a Configuration for a 5.1 track

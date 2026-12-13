@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/open-origin/internal/config"
 	"github.com/Eyevinn/open-origin/internal/preview"
 	"github.com/Eyevinn/open-origin/internal/slate"
 	"github.com/Eyevinn/open-origin/internal/store"
@@ -79,7 +80,9 @@ func TestThePreviewTapTakesTheChannelsIDRsFromTheMediaPath(t *testing.T) {
 	// It is the only place in the tree where a real broadcast IDR goes all the
 	// way from a transport stream to a JPEG, and it is here because this is the
 	// package that owns the capture.
-	decoder := preview.New(preview.Options{Cells: cells, Clock: options.Clock})
+	node := builtinPreview(t, cells)
+	node.Clock = options.Clock
+	decoder := preview.New(node)
 	picture, err := decoder.JPEG(t.Context(), options.Channel)
 	if err != nil {
 		t.Fatalf("decoding the capture's own IDR: %v", err)
@@ -137,7 +140,7 @@ func TestTheSmallestVideoTrackFeedsThePreview(t *testing.T) {
 			for _, r := range tc.ladder {
 				tracks = append(tracks, trackSpec{id: r.id, kind: kindOf("video")})
 			}
-			sink := NewSink(SinkOptions{Tracks: tracks})
+			sink := NewSink(SinkOptions{SegmentDuration: sinkSegment, Tracks: tracks})
 			for _, r := range tc.ladder {
 				// The absent track is described too: its sets are what a late
 				// arrival states before a new Configuration adopts it, and this
@@ -186,4 +189,16 @@ func TestAFullPreviewCellNeverBlocksTheWriter(t *testing.T) {
 	if got := cell.Latest().Seq; got != 1000 {
 		t.Errorf("the cell holds sequence %d after a thousand writes, want 1000", got)
 	}
+}
+
+// builtinPreview is the options of a decoder over cells bounded by the built-in
+// document's preview block, as the node's own decoder is (newPreviewer).
+func builtinPreview(t testing.TB, cells *preview.Cells) preview.Options {
+	t.Helper()
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("loading the built-in configuration: %v", err)
+	}
+	return preview.Options{Cells: cells, Cadence: cfg.Preview.Cadence.Duration(),
+		Budget: preview.Budget{Deadline: cfg.Preview.Deadline.Duration(), MaxPixels: cfg.Preview.MaxPixels}}
 }

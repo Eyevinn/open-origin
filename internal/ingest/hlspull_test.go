@@ -27,6 +27,7 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 
 	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/packager"
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/Eyevinn/open-origin/pkg/api"
@@ -49,6 +50,7 @@ type pullOrigin struct {
 	window  int
 	missing int64 // a segment answered 404 while listed; -1 is none
 	skew    int64 // seconds every PDT is written behind the node's clock
+	samples int   // samples in each 1 s segment; zero is 25
 	now     func() time.Time
 
 	mu       sync.Mutex
@@ -67,6 +69,9 @@ func newPullOriginOn(t *testing.T, now func() time.Time) *pullOrigin {
 func (o *pullOrigin) edge() int64 { return o.now().Unix() - o.base - 1 }
 
 func (o *pullOrigin) segment(n int64) []byte {
+	if o.samples > 0 {
+		return testFragment(o.t, uint32(n+1), uint64(n)*90000, testVideoSamples(o.samples, 90000/uint32(o.samples)), 64)
+	}
 	return testFragment(o.t, uint32(n+1), uint64(n)*90000, testVideoSamples(25, 3600), 64)
 }
 
@@ -243,9 +248,10 @@ func TestAnOversizedOrMalformedPlaylistIsRefusedAndGrowsNoMemory(t *testing.T) {
 		fmt.Fprintf(&source, "#EXTINF:6.006,\n%d.m4s\n", n)
 	}
 	_, _, err = parseMedia([]byte(source.String()), 5, 0)
-	if !hasReason(err, RefusedPlaylistTooLarge) || !strings.Contains(err.Error(), "a window of 42.042s admits them") {
-		t.Errorf("ten 6.006s segments against a bound of five, d unread: got %v, want %s naming a window of 42.042s",
-			err, RefusedPlaylistTooLarge)
+	if !hasReason(err, RefusedPlaylistTooLarge) || !strings.Contains(err.Error(), "a window of 42.042s admits them") ||
+		!strings.Contains(err.Error(), "window over 1s, the d an unread one counts as") {
+		t.Errorf("ten 6.006s segments against a bound of five, d unread: got %v, want %s naming the 1s an unread d "+
+			"counts as and a window of 42.042s", err, RefusedPlaylistTooLarge)
 	}
 	named, d := 42042*time.Millisecond, 6006*time.Millisecond
 	if _, _, err := parseMedia([]byte(source.String()), int(named/time.Second)+3, 0); err != nil {
@@ -967,6 +973,7 @@ func TestAPulledInputDeliversItsSegmentsAndAMissingOneCostsOnlyItself(t *testing
 			}
 			if inherited {
 				options.SegmentDuration, options.Timescale = time.Second, timing.VideoTimescale
+				options.DeadlineBackstop = packager.DeadlineBackstop(60*time.Second, time.Second)
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -1090,7 +1097,11 @@ func TestOnThePDTAnchorASegmentListedPastItsDeadlineIsCountedLateOnTheEdge(t *te
 	defer cancel()
 	units, _, err := Composite(CompositeOptions{Channel: "pulled", Clock: timing.SystemClock{}, Heartbeat: time.Hour,
 		Report: reporter, Inputs: []InputSpec{pulledInput(server.URL)},
-		SegmentDuration: time.Second, Timescale: timing.VideoTimescale})(ctx)
+		SegmentDuration: time.Second, Timescale: timing.VideoTimescale,
+		// A window that holds the origin's minute: with no Frontier the bound is
+		// measured on the wall clock, and past it the segments are refused
+		// tfdt-not-wallclock (wallclockPositions) instead of counted late.
+		DeadlineBackstop: packager.DeadlineBackstop(2*time.Minute, time.Second)})(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1942,6 +1953,47 @@ func TestAnIdleRejoinOnAFrozenPlaylistFetchesNothingAgain(t *testing.T) {
 	}
 	if r.idrs != 2 {
 		t.Errorf("a sequence restarted below what was fetched offered %d IDRs, want 7's and then 2's", r.idrs)
+	}
+}
+
+// TestAnIdleRejoinDuringACatchUpJoinsAtTheNewest is SM7.C11 (#2666): on a
+// resumed hls-program-date-time channel whose catch-up still runs, a track's
+// join after idle is at the newest listed, as on any channel (ADR-0015's
+// accepted limit), not at the catch-up's start: only a session's first join
+// catches up (#2520). The first join on the same origin is the control, which
+// starts behind the newest. The idle track had fetched to newest − 21.
+func TestAnIdleRejoinDuringACatchUpJoinsAtTheNewest(t *testing.T) {
+	const newest = 600_000_000
+	const window = 60 * time.Second
+	for _, rejoin := range []bool{false, true} {
+		origin := &catchUpOrigin{t: t, oldest: newest - 39, newest: newest}
+		server := httptest.NewServer(origin)
+		s := testPullSession(t, server.URL, &bytes.Buffer{}, &recordingReporter{})
+		s.grid = int64(catchUpD/time.Millisecond) * deliveredTimescale / 1000
+		s.branch.options.SegmentDuration, s.branch.options.Timescale = catchUpD, timing.VideoTimescale
+		s.branch.options.DeadlineBackstop = packager.DeadlineBackstop(window, catchUpD)
+		clock := timing.NewScriptedClock(time.Unix(0, 0).Add((newest+2)*catchUpD + 500*time.Millisecond))
+		s.branch.options.Clock, s.opened = clock, clock.Now()
+		frontier := NewFrontier(window, catchUpD)
+		frontier.Resume(newest-30, nil, 0, nil)
+		s.branch.options.Frontier = frontier
+		playlist, _ := url.Parse(server.URL + "/v/media.m3u8")
+		f := &follower{s: s, track: "v", playlist: playlist}
+		if rejoin {
+			f.rejoin, f.next = true, newest-20
+		}
+		f.step(t.Context())
+		server.Close()
+
+		if len(origin.requested) == 0 {
+			t.Fatalf("rejoin %v: the track fetched nothing", rejoin)
+		}
+		switch first := origin.requested[0]; {
+		case !rejoin && first >= newest:
+			t.Fatalf("the first join fetched from %d, the newest: no catch-up runs, so this proves nothing", first)
+		case rejoin && first != newest:
+			t.Errorf("the idle rejoin fetched from %d, want the newest listed, %d", first, int64(newest))
+		}
 	}
 }
 

@@ -461,7 +461,7 @@ const (
 	RefusedBoxNotAllowed = "box-not-allowed"
 
 	// RefusedTooManySamples is a fragment declaring more samples than
-	// maxSamplesPerFragment.
+	// fragmentSamples allows.
 	//
 	// It is the bound the *byte* budget cannot express, and the fuzz target
 	// found the gap: the cost of a fragment is not proportional to the bytes
@@ -1023,21 +1023,50 @@ func scanIngestBoxes(body []byte, depth int) error {
 	return nil
 }
 
-// maxSamplesPerFragment bounds what a fragment may cost in *units*, which is
-// the cost the byte budget cannot see.
+// fragmentSamples bounds what a fragment may cost in *units*, which is the
+// cost the byte budget cannot see, on a reader that waits at most ceiling for a
+// fragment (#2677; recommended, awaiting the user's decision).
 //
-// §6.3 item 3 puts a CMAF fragment between about one and six seconds of one
-// track, so at any rate this packager carries it holds a few hundred samples:
-// six seconds is 360 frames at 60 fps, and 282 AAC frames at 48 kHz. 4096 is
-// more than ten times the worst realistic case and four orders of magnitude
-// below what a moof inside the metadata bound can declare — mp4ff validates a
-// trun's sample count against the box size and four bytes of entry buy one
-// sample, so a megabyte of moof can ask for a quarter of a million
-// api.MediaUnits.
+// It is that ceiling times the fastest unit rate a reader takes: E-AC-3 at
+// 48 kHz with one block per syncframe, 256 samples a unit (the shortest audio
+// frame a door carries; timing's suspectBound states the same 256), 187.5
+// units a second, above 60 fps video's 60. On the CMAF-Ingest door the ceiling
+// is listeners.cmafIngest.sourceIdleTimeout, the bound past which the door
+// takes a track to be gone, so a fragment it waits for is one it can take:
+// 1500 at the default 8 s, and more for an operator who raised it for longer
+// fragments, up to uncappedSamplesPerFragment from about 21.8 s (#2731 review
+// r2 B4; recommended, awaiting the user's decision), so no sourceIdleTimeout
+// reopens the amplification below.
 //
-// It is checked before mp4ff is asked for the samples, for the same reason the
-// box bound is checked before it is asked for a box.
-const maxSamplesPerFragment = 4096
+// A reader nothing caps keeps uncappedSamplesPerFragment, the bound every
+// reader had before: hls-pull, whose segment is one moof as long as the
+// origin's EXTINF, and a CMAF-Ingest door with sourceIdleTimeout "0s".
+//
+// Each sits far below what a moof inside the metadata bound can declare —
+// mp4ff validates a trun's sample count against the box size and four bytes of
+// entry buy one sample, so a megabyte of moof can ask for a quarter of a
+// million api.MediaUnits. It is checked before mp4ff is asked for the samples,
+// for the same reason the box bound is checked before it is asked for a box.
+func fragmentSamples(ceiling time.Duration) int {
+	if ceiling <= 0 || ceiling >= uncappedSamplesPerFragment*eac3UnitSamples*time.Second/eac3SampleRate {
+		return uncappedSamplesPerFragment
+	}
+	return int(int64(ceiling) * eac3SampleRate / eac3UnitSamples / int64(time.Second))
+}
+
+// uncappedSamplesPerFragment is fragmentSamples on a reader nothing caps:
+// 4096, unchanged and with no source (#2677, owed).
+const uncappedSamplesPerFragment = 4096
+
+// eac3SampleRate and eac3UnitSamples are fragmentSamples' fastest unit rate.
+const (
+	eac3SampleRate  = 48000
+	eac3UnitSamples = 256
+)
+
+// sourceIdleDefault is listeners.cmafIngest.sourceIdleTimeout's schema
+// default, which sizes ingestUnitBuffer.
+const sourceIdleDefault = 8 * time.Second
 
 // budgetReader is the per-fragment byte budget, and it is the reader.
 //
@@ -1633,35 +1662,75 @@ func rescaleTicks(value, from, to int64) (int64, bool) {
 	return quotient*to + scaled/from, scaled%from == 0
 }
 
-// maxWallclockPositions is how far from this door's own clock the first
-// fragment of an inherited timeline may sit, counted in grid positions.
+// wallclockPositions is how far from the clock its channel judges positions on
+// (branch.judged) the first fragment of an inherited timeline may sit, counted
+// in grid positions, on a channel whose packager's deadline backstop is
+// backstop positions (CompositeOptions.DeadlineBackstop): the backstop itself,
+// the window's positions as the channel was started (#2677; awaiting the
+// user's decision), 30 at the defaults, 60 s. It was 10000 from the wall
+// clock, 5.6 hours at d = 2 s, an order of magnitude inside a backstop of
+// 100000. Zero, a session no channel built, bounds nothing.
 //
-// **The derivation, because a number like this is worthless without one.** The
-// failure it catches is not a drifting clock but a timeline that was never
-// wall-clock: an encoder counting from zero is ~1.79e9 seconds away today,
-// which at any grid this packager runs is hundreds of millions of positions —
-// nine orders of magnitude past this bound, so the shape that motivated the
-// bound is caught with no margin to tune.
+// It is measured on the channel's clock and not the wall's because that is the
+// clock the restart loop below runs on, and because a resumed
+// hls-program-date-time channel's catch-up starts the window behind the
+// origin's listed edge (D-2520-6), which is itself behind the wall: on the
+// wall clock that first segment is past the window by the origin's latency,
+// and on the held clock it is not.
 //
-// The bound therefore only has to be *small enough to fire before the restart
-// loop* and *large enough that nothing legitimate trips it*:
+// The failure it catches is a timeline that was never wall-clock: an encoder
+// counting from zero is ~1.79e9 seconds away today, hundreds of millions of
+// positions, so that shape is caught at any bound. The bound has to be *small
+// enough to fire before the restart loop* and *large enough that nothing
+// legitimate trips it*:
 //
-//   - Small enough: the packager's deadline backstop gives up after 100 000
-//     checks, and the channel then restarts every few seconds with the restart
-//     loop as its only symptom (runbook A25). 10 000 positions is an order of
-//     magnitude inside that, so this refusal — named, counted, one line — is
-//     what an operator meets instead.
-//   - Large enough: 10 000 positions is 5.6 hours on the 2 s grid these
-//     channels run, and over 13 hours on a 5 s one. An encoder whose clock is
-//     wrong by hours still publishes; one whose clock is wrong by half a day
-//     has a problem this door is right to name. A resumed encoder that was
-//     paused is checked against the *door's* clock and not against its own
-//     last fragment, so a pause of any length is not what this measures.
+//   - Small enough: past the backstop the channel restarts every few seconds
+//     with the restart loop as its only symptom (runbook A25). A feed k
+//     positions behind leaves the packager about k less its deadline grace
+//     overdue at once, so refusing past the backstop means the packager never
+//     meets more than it resolves, and this refusal — named, counted, one
+//     line — is what an operator meets instead.
+//   - Large enough: a feed late by less than the window is one the inherited
+//     anchor takes and counts late, and a resumed hls-pull channel's catch-up
+//     fetches media up to the window behind the held clock from an origin that
+//     still lists it (#2520); media further behind is past anything the
+//     channel lists. A tenth of the backstop, the recommendation posted on
+//     #2677, refused both.
+//     A resumed encoder that was paused is checked against the *door's* clock
+//     and not against its own last fragment, so a pause of any length is not
+//     what this measures.
 //
 // It is a count of positions rather than a duration for the reason d reaches
 // this door at all: the thing that breaks is `tfdt / d`, so the bound belongs
 // in the units of that division and scales with the grid the operator chose.
-const maxWallclockPositions = 10000
+func wallclockPositions(backstop int64) int64 {
+	return backstop
+}
+
+// judgedAt is the instant a first fragment's distance is measured from: the
+// clock the channel judges its positions on at arrival (branch.judged), or
+// arrival itself on a track no channel's branch set up.
+func (t *cmafTrack) judgedAt(arrival time.Time) time.Time {
+	if t.judged == nil {
+		return arrival
+	}
+	return t.judged(arrival)
+}
+
+// judged is the clock the channel judges its positions on at wall instant t,
+// the one the packager's deadline backstop runs on, read through this input's
+// views of the channel's clocks: t less the arrival clock's catch-up hold (an
+// arrival-time catch-up; a view reads no socket queue's) and the frontier's
+// lag (an hls-program-date-time channel's listings, and its catch-up,
+// D-2520-6). The sink reads frontier.At(Arrivals.At(wall)) through a
+// FrontierView, which also holds back for its pushed tracks, so this clock can
+// run ahead of the sink's by that hold: the check is stricter than the sink's
+// clock, never laxer. A CMAF-Ingest channel has no frontier and no
+// catch-up, so there it is the wall clock.
+func (b *branch) judged(t time.Time) time.Time {
+	at := b.options.Arrivals.At(t)
+	return at.Add(-b.options.Frontier.Lag(at))
+}
 
 // wallclock refuses a first fragment whose timeline is not this door's.
 //
@@ -1678,13 +1747,14 @@ func (t *cmafTrack) wallclock(base int64, arrival time.Time) error {
 	if away < 0 {
 		away = -away
 	}
-	if bound := maxWallclockPositions * t.grid; away > bound {
+	positions := wallclockPositions(t.backstop)
+	if bound := positions * t.grid; positions > 0 && away > bound {
 		return refuse(RefusedTfdtNotWallclock,
 			"this channel numbers its segments tfdt/d against a grid that starts at the Unix "+
-				"epoch, and the first fragment's tfdt is %d positions from this node's clock "+
+				"epoch, and the first fragment's tfdt is %d positions from this channel's clock "+
 				"(bound %d): the encoder's timeline is not wall-clock, so the channel's live "+
 				"edge would be at %s",
-			away/t.grid, maxWallclockPositions,
+			away/t.grid, positions,
 			time.Unix(delivered/deliveredTimescale, 0).UTC().Format(time.RFC3339))
 	}
 	return nil
@@ -1714,9 +1784,10 @@ func (t *cmafTrack) wallclock(base int64, arrival time.Time) error {
 //
 // The bound is on the converted tfdt, not on every unit after it (#795). A
 // fragment's later units can pass it by at most one fragment's span, at most
-// maxSamplesPerFragment × (2^32 − 1) encoder ticks, about 6e16 delivered at an
-// mdhd timescale of 25, which cannot wrap an int64. A negative PTS at tfdt 0 is
-// legal (a signed trun version 1 composition offset), and the stage rebases it.
+// fragmentSamples × (2^32 − 1) encoder ticks, and the metadata bound keeps the
+// samples under a quarter million: under 4.1e18 delivered at an mdhd timescale
+// of 25, which cannot wrap an int64. A negative PTS at tfdt 0 is legal (a
+// signed trun version 1 composition offset), and the stage rebases it.
 const maxIngestTicks = int64(1) << 52
 
 // cmafTrack is one track's state across the POSTs that carry it: what its CMAF
@@ -1763,6 +1834,17 @@ type cmafTrack struct {
 	// anchor, and it is what the two checks above are made against — see this
 	// file's header and CompositeOptions.SegmentDuration.
 	grid int64
+
+	// backstop is CompositeOptions.DeadlineBackstop, which the wall-clock
+	// bound is derived from (wallclockPositions), and judged the clock it is
+	// measured on (branch.judged); nil measures on the arrival instant.
+	backstop int64
+	judged   func(time.Time) time.Time
+
+	// ceiling is the longest this reader waits for a fragment, which the
+	// sample bound is derived from (fragmentSamples): the CMAF-Ingest door's
+	// sourceIdleTimeout, and zero for hls-pull, whose segments nothing caps.
+	ceiling time.Duration
 
 	// placed records that a fragment of this session has already been accepted,
 	// so the wall-clock bound is checked on the first one and on the first
@@ -2288,7 +2370,7 @@ func (t *cmafTrack) units(
 	// never wall-clock to begin with, and that is decided by the first fragment
 	// the session sees.
 	if t.grid > 0 && !t.placed {
-		if err := t.wallclock(base, arrival); err != nil {
+		if err := t.wallclock(base, t.judgedAt(arrival)); err != nil {
 			return 0, err
 		}
 	}
@@ -2329,10 +2411,10 @@ func (t *cmafTrack) units(
 	for _, trun := range fragment.Moof.Traf.Truns {
 		declared += int(trun.SampleCount())
 	}
-	if declared > maxSamplesPerFragment {
+	if bound := fragmentSamples(t.ceiling); declared > bound {
 		return 0, refuse(RefusedTooManySamples,
 			"a fragment declares %d samples and this door accepts %d",
-			declared, maxSamplesPerFragment)
+			declared, bound)
 	}
 
 	samples, err := fragment.GetFullSamples(t.trex)
@@ -2718,7 +2800,7 @@ func (d *CMAFIngestDoor) attach(ctx context.Context, b *branch, prefix string) (
 		closed:    make(chan struct{}),
 	}
 	for _, track := range b.input.Tracks {
-		session.tracks[track.ID] = &cmafTrack{id: track.ID}
+		session.tracks[track.ID] = &cmafTrack{id: track.ID, ceiling: d.idle}
 	}
 
 	d.mu.Lock()
@@ -2916,9 +2998,11 @@ func (d *CMAFIngestDoor) snapshot() []ingestRoute {
 // transports' policy and is right for this one: TCP has flow control, so a
 // receiver that stops reading is a receiver that tells the encoder to slow down
 // — and NFR-3 permits loss on the ingest edge only where the transport cannot
-// be asked to wait. A fragment's worth of samples is a few hundred, so this is
-// two fragments of headroom before back-pressure reaches the socket.
-const ingestUnitBuffer = 1024
+// be asked to wait. It is two of the largest fragments a door at the default
+// sourceIdleTimeout takes (fragmentSamples, 1500 each) before back-pressure
+// reaches the socket; a larger fragment, on a door raised past the default or
+// on hls-pull, which shares it, only reaches the block sooner.
+var ingestUnitBuffer = 2 * fragmentSamples(sourceIdleDefault)
 
 // cmafSession is one bound input as the door sees it, and the unitProducer the
 // branch above it reads (seam.go).
@@ -3323,7 +3407,7 @@ func decodeItem(b *branch, tracks map[api.TrackID]*cmafTrack, named string,
 				"this channel's segment duration is not a whole number of the %d ticks this "+
 					"door delivers in: %v", deliveredTimescale, err)
 		}
-		state.grid = grid
+		state.grid, state.backstop, state.judged = grid, b.options.DeadlineBackstop, b.judged
 		if opened {
 			b.log.Info(named+" track declared its format",
 				"track", string(track), "timescale", state.timescale,

@@ -179,3 +179,27 @@ func TestOnlyACatchUpOnTheKeptMapIsJudgedByPTSContinuityAlone(t *testing.T) {
 		t.Error("a catch-up off the kept map judges by PTS continuity alone")
 	}
 }
+
+// TestAReanchorEndsACatchUpsJudgmentByPTSContinuityAlone is SM12.M8 of the
+// machines audit (#2667, probe SMtP1): a re-anchor mid-catch-up records the
+// new anchor's drift and clears kept (recordDrift), so the new map's units are
+// judged on their arrivals as any are. catchingUp reads no anchor of its own:
+// with kept left set, it judged them by PTS alone on a map the log never left.
+func TestAReanchorEndsACatchUpsJudgmentByPTSContinuityAlone(t *testing.T) {
+	t.Parallel()
+	s := &stage{grid: mustGrid(t, 25, 1), catchUp: true,
+		options: StageOptions{Adopt: Adoptable{CatchUp: func() bool { return true }}}}
+	s.anchorDrift.kept = true
+	if !s.catchingUp() {
+		t.Fatal("a catch-up on the kept map is judged on its arrivals")
+	}
+	idr := videoUnit(250, true)
+	anchor, err := SnapToGrid(s.grid, idr, MPEG2TSTimescale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.recordDrift(s.grid, anchor, idr)
+	if s.catchingUp() {
+		t.Error("a catch-up that re-anchored judges the new map's units by PTS continuity alone")
+	}
+}

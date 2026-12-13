@@ -45,15 +45,21 @@ func doorDeadlines(t *testing.T, document string) map[string]time.Duration {
 	srt := srtDoorOptions(config.NewStore(cfg), cfg.Listeners.SRT, nil, clock, health, logger)
 	rtmp := ertmpDoorOptions(cfg.Listeners.RTMP, &ertmpKeyring{}, clock, health, logger)
 	cmaf := cmafIngestOptions(cfg.Listeners.CMAFIngest, nil, nil, clock, health, logger)
-	return map[string]time.Duration{
+	deadlines := map[string]time.Duration{
 		"listeners.srt.readHeaderTimeout":        srt.ReadHeaderTimeout,
-		"listeners.srt.readTimeout":              srt.ReadTimeout,
 		"listeners.srt.idleTimeout":              srt.IdleTimeout,
 		"listeners.rtmp.readHeaderTimeout":       rtmp.ReadHeaderTimeout,
 		"listeners.rtmp.writeTimeout":            rtmp.WriteTimeout,
 		"listeners.rtmp.idleTimeout":             rtmp.IdleTimeout,
 		"listeners.cmafIngest.sourceIdleTimeout": cmaf.SourceIdleTimeout,
 	}
+	// The SRT door's readTimeout is an override with no default (#2677 row
+	// 11): absent, it is absent here too, and each route takes its channel's
+	// lossTimeout.
+	if srt.ReadTimeout != nil {
+		deadlines["listeners.srt.readTimeout"] = *srt.ReadTimeout
+	}
+	return deadlines
 }
 
 // TestADocumentsDoorDeadlinesReachTheDoors is #1166: each door deadline is a
@@ -76,6 +82,10 @@ func TestADocumentsDoorDeadlinesReachTheDoors(t *testing.T) {
 		"listeners.rtmp.writeTimeout":            7 * time.Second,
 		"listeners.rtmp.idleTimeout":             9 * time.Second,
 		"listeners.cmafIngest.sourceIdleTimeout": 13 * time.Second,
+	}
+	if read, set := defaults["listeners.srt.readTimeout"]; set {
+		t.Errorf("a document that writes no listeners.srt.readTimeout builds a door overriding every "+
+			"channel's lossTimeout with %s", read)
 	}
 	for field, value := range want {
 		if got := declared[field]; got != value {

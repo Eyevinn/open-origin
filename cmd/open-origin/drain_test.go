@@ -317,6 +317,31 @@ func TestADrainMarksWhatItsLastCommitLeavesUnwritten(t *testing.T) {
 	}
 }
 
+// TestADrainSaysWhenItsLastCommitsMarksDoNotReachTheLog is SM4.W13 at the
+// drain: a mark the log refuses is the WARN unmarkedSpans, and the drain goes on.
+func TestADrainSaysWhenItsLastCommitsMarksDoNotReachTheLog(t *testing.T) {
+	cfg := drainOnly(t, 50*time.Millisecond)
+	listeners, served := overrunDelivery(t, cfg)
+	logs := &lockedLog{}
+	drain := supervision{
+		logger:    slog.New(slog.NewTextHandler(logs, nil)),
+		clock:     timing.SystemClock{},
+		configs:   config.NewStore(cfg),
+		readiness: &monitor.Readiness{},
+		channels:  hub.New(hub.Options{Config: cfg, Clock: timing.SystemClock{}, Logger: slog.New(slog.DiscardHandler), Stages: noStages}),
+		listeners: listeners,
+		spill:     &unwrittenSealer{},
+		events:    fencedLog(t),
+		served:    served,
+	}
+	if err := drain.drain(nil); err != nil {
+		t.Errorf("drain: %v", err)
+	}
+	if got := strings.Count(logs.String(), `level=WARN msg="`+unmarkedSpans+`"`); got != 1 {
+		t.Errorf("the drain logged unmarkedSpans %d times for a mark the log refused, want once:\n%s", got, logs)
+	}
+}
+
 // drainOnly is a node configuration with no channels and a deadline short enough
 // to be spent inside a test. Port 0 is built rather than loaded: asking the
 // kernel for a port is a test's need and not something the schema accepts.

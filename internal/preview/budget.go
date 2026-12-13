@@ -124,7 +124,8 @@ type Budget struct {
 	MaxPixels int
 }
 
-// The defaults, and why they are these numbers.
+// The defaults, and why they are these numbers. defaults.cue's preview block
+// holds them; the decoder refuses a zero rather than fill one in.
 //
 // Reference machine: Apple M3 Pro, Go 1.26, hi264 v0.10.0, measured by
 // BenchmarkDecode1080p and BenchmarkJPEG1080p in this package. A 1920x1088
@@ -136,7 +137,7 @@ type Budget struct {
 // anybody tunes this: the decode is hi264's, the encode is image/jpeg over a full
 // YUV-to-RGB conversion of the same frame, and it dominates from 720p upward.
 //
-//   - defaultDeadline is 2 s: twenty-eight times that measured 71 ms, and about
+//   - The deadline is 2 s: twenty-eight times that measured 71 ms, and about
 //     seven times what a picture at the pixel ceiling below costs. The multiple is
 //     deliberately generous because the deadline exists to stop an *unbounded*
 //     decode, not to police a slow one — an operator's node is a contended
@@ -145,36 +146,44 @@ type Budget struct {
 //     inside the 10 s cadence, so a decode that overruns cannot still be running
 //     when the next tick would start another.
 //
-//   - defaultMaxPixels is 4096x2176 = 8,912,896 luma samples: DCI 4K rounded up to
+//   - The pixel ceiling is 4096x2176 = 8,912,896 luma samples: DCI 4K rounded up to
 //     whole macroblocks, which covers every channel open-origin packages today with
 //     room above UHD and refuses everything past it. The number that matters is
 //     what it costs to hold: a frame is 1.5 bytes per luma sample across the three
 //     planes, so the ceiling is a 12.75 MiB allocation, and the SPS field it
 //     bounds is a variable-length integer that can otherwise ask for a picture
 //     larger than addressable memory.
-const (
-	defaultDeadline  = 2 * time.Second
-	defaultMaxPixels = 4096 * 2176
-)
 
-// withDefaults fills a zero field from the built-in. A zero deadline or a zero
-// pixel budget is a caller that did not say, never "no limit": there is no way to
-// switch either of these off, which is the point of them being structural.
-func (b Budget) withDefaults() Budget {
-	if b.Deadline <= 0 {
-		b.Deadline = defaultDeadline
+// maxAccessUnitNALUs bounds the walk below: the slices a legal picture of the
+// codec may carry at this budget, plus room for one of each parameter set it
+// may name (#2677). A real access unit carries a handful; a crafted one can
+// carry a million four-byte ones, and while each is cheap the walk over them is
+// not free and neither is the slice that holds them. It is a bound on this
+// package's own work before a decoder sees anything, so it is read before any
+// parameter set is.
+//
+// HEVC: 600 slice segments, MaxSliceSegmentsPerPicture at levels 6 to 6.2 (ISO
+// 23008-2 Annex A's general level limits), and 99 of non-VCL room: 16 VPS, 16
+// SPS and 64 PPS (the id ranges of 7.4.3.1-7.4.3.3), an access unit delimiter,
+// an end of sequence and an end of bitstream. 699.
+//
+// AVC caps slices only through the level's slice rate (ISO 14496-10 A.3.3),
+// thousands at level 6.2, so its ceiling is one slice per 16x16 macroblock of a
+// picture of MaxPixels, MaxPixels/256, and 291 of non-VCL room: 32 SPS and 256
+// PPS (7.4.2.1.1, 7.4.2.2) and the same three. 35107 at the default 4096x2176.
+//
+// It is not the most NAL units a legal access unit can carry. The room holds no
+// SEI or filler data, and no parameter set twice (framedSample prepends the
+// epoch's sets whether or not the access unit repeats them); and fits measures
+// the cropped picture, so an AVC picture admitted at MaxPixels can be coded
+// over more macroblocks than MaxPixels/256. None of these comes near the bound
+// from an encoder, whose access units carry a few slices.
+func (b Budget) maxAccessUnitNALUs(codec api.CodecID) int {
+	if codec == api.CodecHEVC {
+		return 600 + 16 + 16 + 64 + 3
 	}
-	if b.MaxPixels <= 0 {
-		b.MaxPixels = defaultMaxPixels
-	}
-	return b
+	return b.MaxPixels/256 + 32 + 256 + 3
 }
-
-// maxAccessUnitNALUs bounds the walk below. A real access unit carries a handful
-// of NAL units; a crafted one can carry a million four-byte ones, and while each
-// is cheap the walk over them is not free and neither is the slice that holds
-// them. It is a bound on this package's own work before a decoder sees anything.
-const maxAccessUnitNALUs = 1024
 
 // admit is the whole of "check the budget before the slice decode begins".
 //
@@ -202,7 +211,7 @@ func (b Budget) admit(idr *IDR) (sample []byte, nalus [][]byte, err error) {
 	}
 
 	sample = framedSample(idr.Records, idr.Payload)
-	nalus, err = splitNALUs(sample)
+	nalus, err = splitNALUs(sample, b.maxAccessUnitNALUs(idr.Codec))
 	if err != nil {
 		return nil, nil, failed(ReasonDecode, "%s", err)
 	}
@@ -575,8 +584,8 @@ func (b Budget) fits(width, height uint64) error {
 	switch {
 	case width > maxCodedDimension || height > maxCodedDimension:
 		return failed(ReasonBudget,
-			"the sequence parameter set declares a %dx%d picture; no level of either codec reaches %d "+
-				"in one dimension", width, height, maxCodedDimension)
+			"the sequence parameter set declares a %dx%d picture, a side past %d, the side of the largest "+
+				"budget preview.maxPixels admits", width, height, maxCodedDimension)
 	case width*height > uint64(b.MaxPixels):
 		return failed(ReasonBudget,
 			"the sequence parameter set asks for a %d-sample picture, past this node's %d-sample budget",
@@ -595,10 +604,11 @@ func (d *Decoder) Admits(width, height int) error {
 }
 
 // maxCodedDimension bounds one side of the picture before the two are multiplied.
-// AVC level 6.2 tops out at 8192 samples wide and HEVC level 6.2 at 16888; twice
-// the AVC figure refuses no bitstream either encoder produces at a size this
-// node's pixel budget would admit anyway, and keeps the product below 2^32 so it
-// cannot wrap.
+// It is the side of the schema's ceiling on preview.maxPixels, 16384 squared
+// (internal/config/schema/preview.cue), so the product of two admitted sides is
+// at most 2^28 and cannot wrap. It is not a level bound: at level 6.2 a side
+// reaches 16880 samples in AVC (whole macroblocks, ISO 14496-10 A.3.1) and 16888
+// in HEVC (ISO 23008-2 A.4.1).
 const maxCodedDimension = 16384
 
 // framedSample frames the epoch's parameter sets the way a sample carries them
@@ -638,7 +648,7 @@ func framedSample(records [][]byte, payload []byte) []byte {
 // be applied to the same bytes the decoder will read, and hi264's extractor is
 // unexported. Empty NAL units are dropped rather than refused: a zero-length one
 // carries no header to dispatch on, and both decoders skip it too.
-func splitNALUs(sample []byte) ([][]byte, error) {
+func splitNALUs(sample []byte, bound int) ([][]byte, error) {
 	var nalus [][]byte
 	for offset := 0; offset < len(sample); {
 		if offset+4 > len(sample) {
@@ -651,8 +661,8 @@ func splitNALUs(sample []byte) ([][]byte, error) {
 				length, len(sample)-offset)
 		}
 		if length > 0 {
-			if len(nalus) == maxAccessUnitNALUs {
-				return nil, fmt.Errorf("the access unit carries more than %d NAL units", maxAccessUnitNALUs)
+			if len(nalus) == bound {
+				return nil, fmt.Errorf("the access unit carries more than %d NAL units", bound)
 			}
 			nalus = append(nalus, sample[offset:offset+length])
 		}

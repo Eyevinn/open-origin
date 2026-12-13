@@ -17,13 +17,6 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// defaultCadence is how often a channel's preview may cost a decode (MON-4,
-// ADR-0010's "~10 s"). A request inside the window is answered from the cached
-// picture and provokes no decode at all, so the cost of `/preview.jpg` is a
-// function of the number of channels and this number — never of how many
-// operators, dashboards, or scrapers are pointed at it.
-const defaultCadence = 10 * time.Second
-
 // Options are the decoder's dependencies. Every one is passed in: nothing here
 // constructs a clock or a registry, so a test drives the same object the process
 // does.
@@ -31,11 +24,16 @@ type Options struct {
 	// Cells is the table internal/channel writes IDRs into.
 	Cells *Cells
 
-	// Budget is MON-4's hard limit on one decode. Zero fields take the built-in
-	// defaults; there is no value that means "no limit".
+	// Budget is MON-4's hard limit on one decode. New refuses a zero field:
+	// there is no value that means "no limit".
 	Budget Budget
 
-	// Cadence throttles refresh. Zero takes defaultCadence.
+	// Cadence is how often a channel's preview may cost a decode (MON-4,
+	// ADR-0010's "~10 s"). A request inside the window is answered from the
+	// cached picture and provokes no decode at all, so the cost of
+	// `/preview.jpg` is a function of the number of channels and this number —
+	// never of how many operators, dashboards, or scrapers are pointed at it.
+	// New refuses zero.
 	Cadence time.Duration
 
 	// Clock is what the cadence window and the decode deadline are measured on,
@@ -248,16 +246,22 @@ func New(o Options) *Decoder {
 	return d
 }
 
-// SetLimits replaces the cadence and the budget, with Options' defaults for zero
-// values, and is safe beside JPEG and Status. Every generation's install calls it
-// (#534), so a reload that changes the preview block applies it to the next
-// request. A decode already running finishes under the budget it started with,
-// and a picture already cached is judged against the new cadence from now on.
+// SetLimits replaces the cadence and the budget, and is safe beside JPEG and
+// Status. Every generation's install calls it (#534), so a reload that changes
+// the preview block applies it to the next request. A decode already running
+// finishes under the budget it started with, and a picture already cached is
+// judged against the new cadence from now on.
+//
+// It panics on a cadence, deadline or pixel budget that is not positive, as New
+// does through it. The loader refuses each (checkDurations, preview.cue's
+// maxPixels floor), so a zero here is a caller that passed no preview block, and
+// a zero cadence would otherwise make every request a decode.
 func (d *Decoder) SetLimits(cadence time.Duration, budget Budget) {
-	if cadence <= 0 {
-		cadence = defaultCadence
+	if cadence <= 0 || budget.Deadline <= 0 || budget.MaxPixels <= 0 {
+		panic(fmt.Sprintf("preview: cadence %s, deadline %s and maxPixels %d must all be positive: "+
+			"pass the document's preview block", cadence, budget.Deadline, budget.MaxPixels))
 	}
-	d.limits.Store(&limits{cadence: cadence, budget: budget.withDefaults()})
+	d.limits.Store(&limits{cadence: cadence, budget: budget})
 }
 
 // Forget drops a channel's cached answer, beside Cells.Forget for the same

@@ -183,7 +183,7 @@ func openedEpochs(units []api.MediaUnit) []openedEpoch {
 // units, each framed as the transport stream would frame it.
 func transportStreamEpochs(t *testing.T, units []api.MediaUnit, vps, sps, pps []byte) []openedEpoch {
 	t.Helper()
-	parser := es.NewHEVC(0)
+	parser := es.NewHEVC(1 << 20)
 	var parsed []api.MediaUnit
 	for _, unit := range units {
 		var annexB []byte

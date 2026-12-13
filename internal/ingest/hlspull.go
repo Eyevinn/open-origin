@@ -57,9 +57,9 @@ import (
 //     beside the first, the first to succeed used and the other cancelled and
 //     logged: a hung request on the shared connection otherwise costs its
 //     position (the user's decision of 2026-10-30, after the hls-pull
-//     pre-trials). Before T is known, every request is bounded by the
-//     CMAF-Ingest door's sourceIdleTimeout, 8 s unless a door says otherwise,
-//     and a failure retried after the branch's redial delay (decision 9).
+//     pre-trials). Before T is known, every request is bounded by 8 s,
+//     whatever a CMAF-Ingest door declares (#2677), and a failure retried
+//     after the branch's redial delay (decision 9).
 //   - A position's deadline is d·(N+1) plus the 2·d grace on the
 //     hls-program-date-time anchor, N from the segment's PDT. Elsewhere, or with
 //     no PDT, it is the instant the segment was first listed plus 2·EXTINF, on
@@ -305,17 +305,10 @@ const (
 
 // pullRequestBound is decision 9's bound on a request made before the
 // playlist's target duration is known: listeners.cmafIngest.sourceIdleTimeout's
-// schema default, "the one configured bound for an input said nothing".
+// schema default, "the one configured bound for an input said nothing". It does
+// not follow a declared door's sourceIdleTimeout: that is the door's, and an
+// hls-pull input is not behind it (#2677, group D).
 const pullRequestBound = 8 * time.Second
-
-// requestBound is pullRequestBound, or the door's sourceIdleTimeout when a
-// CMAF-Ingest door is configured with one.
-func requestBound() time.Duration {
-	if door := cmafIngestDoor.Load(); door != nil && door.idle > 0 {
-		return door.idle
-	}
-	return pullRequestBound
-}
 
 // errFetchFailed is one request the origin did not serve.
 type errFetchFailed struct{ object, reason, detail string }
@@ -765,16 +758,16 @@ func scanPlaylist(body []byte, limit int, d time.Duration) (map[string]listed, e
 				"a media playlist lists %d segments, more than the %d this channel's window over its d %s, "+
 					"plus three, allows: a window of %s admits them", segments, limit, d, time.Duration(segments-3)*d)
 		}
-		source := time.Second
+		source := timing.MinSegmentDuration
 		for _, kept := range out {
 			if extinf, _, ok := seconds(kept.extinf); ok {
 				source = max(source, extinf)
 			}
 		}
 		return nil, refusePull(RefusedPlaylistTooLarge,
-			"a media playlist lists %d segments, more than the %d this channel's window over 1s, the d an "+
+			"a media playlist lists %d segments, more than the %d this channel's window over %s, the d an "+
 				"unread one counts as, plus three, allows: at the source's %s segments, a window of %s admits them",
-			segments, limit, source, time.Duration(segments-3)*source)
+			segments, limit, timing.MinSegmentDuration, source, time.Duration(segments-3)*source)
 	}
 	return out, nil
 }
@@ -967,7 +960,7 @@ func (p *puller) readMaster(ctx context.Context, input InputSpec, now time.Time)
 	*url.URL, []rendition, map[api.TrackID]rendition, error) {
 
 	body, base, err := p.send(ctx, p.client, request{target: p.master, object: FetchedPlaylist,
-		headers: requestBound(), deadline: now.Add(requestBound()), tooLarge: RefusedPlaylistTooLarge}, nil)
+		headers: pullRequestBound, deadline: now.Add(pullRequestBound), tooLarge: RefusedPlaylistTooLarge}, nil)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1067,7 +1060,7 @@ func ReadFirst(ctx context.Context, inputs []InputSpec, declared time.Duration, 
 			if err != nil {
 				return read, err
 			}
-			body, err := p.get(ctx, at, FetchedPlaylist, requestBound(), clock.Now().Add(requestBound()),
+			body, err := p.get(ctx, at, FetchedPlaylist, pullRequestBound, clock.Now().Add(pullRequestBound),
 				RefusedPlaylistTooLarge)
 			if err != nil {
 				return read, err
@@ -1446,13 +1439,13 @@ func (f *follower) hedgeSaid(h hedge, target *url.URL, object string) {
 }
 
 // bounds is a request's past its deadline: its headers within T/2 and the whole
-// of it within T once T is known, the door's sourceIdleTimeout each before. A
+// of it within T once T is known, pullRequestBound each before. A
 // playlist request uses the whole alone (#1327).
 func (f *follower) bounds() (headers, whole time.Duration) {
 	if f.target > 0 {
 		return f.half(), f.target
 	}
-	return requestBound(), requestBound()
+	return pullRequestBound, pullRequestBound
 }
 
 // step loads the media playlist once, fetches every segment it lists past the
@@ -1763,7 +1756,7 @@ func (f *follower) served(now time.Time) {
 // idle is ADR-0015's per-track idle, checked by the track's own follower before
 // each playlist load, which runs at least every T while the origin answers and
 // every T/2 to 1.5·T while it does not. A track the origin served nothing for
-// 3·T (decision 9's bound, 3 × the request bound, before T is known) is
+// 3·T (decision 9's bound, 3 × pullRequestBound, 24 s, before T is known) is
 // counted refusals{reason="idle"} once per silence and joins its playlist
 // again at the newest segment. A segment refused, pdt-off-grid
 // included, was served, so only real silence is idle (the user's decision of
@@ -1776,7 +1769,7 @@ func (f *follower) idle() {
 	b := s.branch
 	bound := 3 * f.target
 	if f.target == 0 {
-		bound = 3 * requestBound()
+		bound = 3 * pullRequestBound
 	}
 	now := b.options.Clock.Now()
 
@@ -2114,6 +2107,16 @@ func (m videoMove) in(scale int64) int64 {
 	return int64(math.Round(float64(m.ticks) * float64(scale) / float64(m.scale)))
 }
 
+// agrees is whether m and o are one move within place's rounding of each to
+// its own ticks (#2681). place takes a fraction in [k − ½, k + ½) of a tick to
+// k, so two moves from one PDT differ by less than half a tick of each scale:
+// in seconds |m − o| < 1/(2·m.scale) + 1/(2·o.scale), multiplied through by
+// 2·m.scale·o.scale. At one timescale that is no difference at all.
+func (m videoMove) agrees(o videoMove) bool {
+	diff := m.ticks*o.scale - o.ticks*m.scale
+	return 2*max(diff, -diff) < m.scale+o.scale
+}
+
 // placedVideo holds a video segment's move as the session's when its position
 // is the latest placed (#2354). A rendition moved otherwise than the one that
 // first placed the same position is refused, whichever of them is ahead: the
@@ -2122,10 +2125,11 @@ func (m videoMove) in(scale int64) int64 {
 // placed, at most that many plus one: a rendition behind places what its
 // playlist lists, and one further behind is past what the channel can still
 // publish. The first placement's fetch time is the session's margin (D-2536-1).
-// Called under writing.
+// Moves are compared within place's rounding, so renditions at two timescales
+// under one PDT agree (#2681). Called under writing.
 func (f *follower) placedVideo(m videoMove, seg pulled) error {
 	s := f.s
-	if other, ok := s.videoAt[m.position]; ok && other.track != f.track && other.ticks*m.scale != m.ticks*other.scale {
+	if other, ok := s.videoAt[m.position]; ok && other.track != f.track && !m.agrees(other) {
 		return refusePull(RefusedPDTOffGrid,
 			"media sequence %d's PDT moves the video %s onto the grid, and the rendition %s's at the same "+
 				"position moved %s; renditions must agree, since the audio follows one move", seg.sequence,

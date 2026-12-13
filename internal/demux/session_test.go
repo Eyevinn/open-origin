@@ -192,11 +192,11 @@ func TestAV1AndAC4AreDetectedNamedAndAlarmed(t *testing.T) {
 		want       string
 	}{
 		{name: "AV1 registration", kind: KindVideo,
-			descriptor: []byte{descriptorRegistration, 4, 'A', 'V', '0', '1'}, want: "AV1"},
+			descriptor: []byte{0x05, 4, 'A', 'V', '0', '1'}, want: "AV1"},
 		{name: "AC-4 registration", kind: KindAudio,
-			descriptor: []byte{descriptorRegistration, 4, 'A', 'C', '-', '4'}, want: "AC-4"},
+			descriptor: []byte{0x05, 4, 'A', 'C', '-', '4'}, want: "AC-4"},
 		{name: "AC-4 DVB extension", kind: KindAudio,
-			descriptor: []byte{descriptorDVBExtension, 1, extensionAC4}, want: "AC-4"},
+			descriptor: []byte{0x7F, 1, 0x15}, want: "AC-4"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			track := videoTrack
@@ -236,6 +236,69 @@ func TestAV1AndAC4AreDetectedNamedAndAlarmed(t *testing.T) {
 				t.Fatal("the alarm says stream type 0x06 where the codec's name is required")
 			}
 		})
+	}
+}
+
+// TestAPrivatePESStreamIsNamedByTheDescriptorTagsTheSpecsAssign pins the tag
+// numbers classify reads, as written bytes: ETSI EN 300 468 Table 12 (0x56
+// teletext, 0x59 subtitling, 0x6A AC-3, 0x7A enhanced AC-3, 0x7F extension) and
+// ISO/IEC 13818-1 Table 2-45 (0x05 registration). The captures signal Dolby
+// audio with ATSC stream types 0x81 and 0x87, so no capture reaches 0x6A or 0x7A.
+func TestAPrivatePESStreamIsNamedByTheDescriptorTagsTheSpecsAssign(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		descriptors []psi.Descriptor
+		want        string
+	}{
+		{"DVB AC-3", []psi.Descriptor{{Tag: 0x6A}}, "AC-3"},
+		{"DVB enhanced AC-3", []psi.Descriptor{{Tag: 0x7A}}, "E-AC-3"},
+		{"teletext", []psi.Descriptor{{Tag: 0x56}}, "teletext"},
+		{"DVB subtitling", []psi.Descriptor{{Tag: 0x59}}, "DVB subtitles"},
+		{"AC-3 registration", []psi.Descriptor{{Tag: 0x05, Payload: []byte("AC-3")}}, "AC-3"},
+		{"E-AC-3 registration", []psi.Descriptor{{Tag: 0x05, Payload: []byte("EAC3")}}, "E-AC-3"},
+		{"AC-4 extension", []psi.Descriptor{{Tag: 0x7F, Payload: []byte{0x15}}}, "AC-4"},
+		{"an unknown registration, then DVB AC-3",
+			[]psi.Descriptor{{Tag: 0x05, Payload: []byte("XXXX")}, {Tag: 0x6A}}, "AC-3"},
+		{"an extension that is not AC-4", []psi.Descriptor{{Tag: 0x7F, Payload: []byte{0x14}}}, ""},
+	} {
+		got, named := classify(0x06, tc.descriptors)
+		if named != (tc.want != "") || got.Name != tc.want {
+			t.Errorf("%s: stream type 0x06 with %+v is %q (named %v), want %q",
+				tc.name, tc.descriptors, got.Name, named, tc.want)
+		}
+	}
+}
+
+// TestACraftedPMTWithADVBAC3DescriptorMapsTheStreamToAC3 is the same pin through
+// a whole PMT section: private PES (0x06) carrying descriptor 0x6A, or 0x7A with
+// a two-byte payload, is adopted as AC-3 or E-AC-3.
+func TestACraftedPMTWithADVBAC3DescriptorMapsTheStreamToAC3(t *testing.T) {
+	for _, tc := range []struct {
+		descriptor []byte
+		want       string
+	}{
+		{[]byte{0x6A, 1, 0x00}, "AC-3"},
+		{[]byte{0x7A, 2, 0x00, 0x00}, "E-AC-3"},
+	} {
+		session, err := New(Options{Input: "dvb-ac3", Tracks: []TrackBinding{{ID: audioTrack, Kind: KindAudio}}})
+		if err != nil {
+			t.Fatalf("building the session: %v", err)
+		}
+		var units []api.MediaUnit
+		for _, pkt := range [][]byte{
+			psiPacket(0, 0, patSection(1, craftedPMTPID)),
+			psiPacket(craftedPMTPID, 0, pmtSection(1, 0, craftedAudioPID, []craftedStream{
+				{Type: 0x06, PID: craftedAudioPID, Descriptors: tc.descriptor},
+			})),
+		} {
+			if err := session.Feed(pkt, time.Unix(0, 0).UTC(), &units); err != nil {
+				t.Fatalf("feeding: %v", err)
+			}
+		}
+		st := session.streams[craftedAudioPID]
+		if st == nil || st.what.Name != tc.want || st.track != audioTrack {
+			t.Errorf("descriptor %x mapped %+v, want %s bound to %s", tc.descriptor, st, tc.want, audioTrack)
+		}
 	}
 }
 

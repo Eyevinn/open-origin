@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"image/jpeg"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -44,7 +46,7 @@ func newHarness(t *testing.T, work func(*IDR, Budget) ([]byte, error)) *harness 
 	cells := NewCells()
 	clock := timing.NewScriptedClock(epoch)
 	h := &harness{cells: cells, clock: clock}
-	h.Decoder = New(Options{Cells: cells, Clock: clock, Budget: Budget{Deadline: 200 * time.Millisecond}})
+	h.Decoder = New(Options{Cells: cells, Clock: clock, Cadence: defaultCadence, Budget: Budget{Deadline: 200 * time.Millisecond, MaxPixels: defaultMaxPixels}})
 	h.work = func(idr *IDR, budget Budget) ([]byte, error) {
 		h.calls.Add(1)
 		return work(idr, budget)
@@ -164,7 +166,7 @@ func TestOneChannelsDecodeNeverRefusesAnothers(t *testing.T) {
 		}
 		return []byte("jpeg"), nil
 	})
-	h.SetLimits(0, Budget{Deadline: 30 * time.Second})
+	h.SetLimits(defaultCadence, Budget{Deadline: 30 * time.Second, MaxPixels: defaultMaxPixels})
 	h.cells.For("stuck").Put(api.CodecAVC, [][]byte{{0x67}}, []byte{0xff}, epoch)
 	go func() { _, _ = h.JPEG(context.Background(), "stuck") }()
 	<-entered
@@ -288,7 +290,7 @@ func TestASequenceParameterSetCannotAskForAHundredTerabytes(t *testing.T) {
 	// what the check exists to prevent and why it must run before mp4ff and not
 	// behind a recover.
 	_, payload := generatedIDR(t, 320, 240)
-	if _, _, err := (Budget{}).withDefaults().admit(&IDR{
+	if _, _, err := defaultBudget().admit(&IDR{
 		Codec:   api.CodecAVC,
 		Records: [][]byte{crafted},
 		Payload: payload,
@@ -305,7 +307,7 @@ func TestASequenceParameterSetCannotAskForAHundredTerabytes(t *testing.T) {
 func TestAPictureCannotBeDecodedWithoutItsSizeHavingBeenRead(t *testing.T) {
 	_, payload := generatedIDR(t, 320, 240)
 
-	_, _, err := (Budget{}).withDefaults().admit(&IDR{Codec: api.CodecAVC, Payload: payload})
+	_, _, err := defaultBudget().admit(&IDR{Codec: api.CodecAVC, Payload: payload})
 	if err == nil {
 		t.Fatal("an access unit with no sequence parameter set was admitted, so its picture size was never bounded")
 	}
@@ -476,7 +478,7 @@ func TestTheLatestIDRComesBackAsADecodableJPEG(t *testing.T) {
 
 	cells := NewCells()
 	clock := timing.NewScriptedClock(epoch)
-	d := New(Options{Cells: cells, Clock: clock})
+	d := New(Options{Cells: cells, Clock: clock, Cadence: defaultCadence, Budget: defaultBudget()})
 	cells.For("ch-a").Put(api.CodecAVC, records, payload, epoch)
 
 	picture, err := d.JPEG(t.Context(), "ch-a")
@@ -597,7 +599,7 @@ func TestOnlyTheFirstIDRInAnAccessUnitIsDecoded(t *testing.T) {
 		Codec:   api.CodecAVC,
 		Records: records,
 		Payload: append(bytes.Clone(payload), corrupt...),
-	}, Budget{}.withDefaults())
+	}, defaultBudget())
 	if err != nil {
 		t.Fatalf("an access unit whose second IDR is corrupt failed to decode: %v — every IDR in the buffer is being decoded, not just the first", err)
 	}
@@ -606,20 +608,37 @@ func TestOnlyTheFirstIDRInAnAccessUnitIsDecoded(t *testing.T) {
 	}
 }
 
-// TestAnAccessUnitCannotCarryAnUnboundedNumberOfNALUnits is the walk's own bound:
-// a crafted sample of four-byte prefixes is cheap to write and not free to walk,
-// and the slice that holds the result is this package's allocation, not hi264's.
-func TestAnAccessUnitCannotCarryAnUnboundedNumberOfNALUnits(t *testing.T) {
-	var crafted []byte
-	for range maxAccessUnitNALUs + 1 {
-		crafted = append(crafted, 0, 0, 0, 1, 0x09)
-	}
-
-	if _, err := splitNALUs(crafted); err == nil {
-		t.Fatalf("an access unit of %d NAL units was walked without complaint", maxAccessUnitNALUs+1)
-	}
-	if _, err := splitNALUs(crafted[:5*maxAccessUnitNALUs]); err != nil {
-		t.Errorf("an access unit of exactly %d NAL units was refused: %v", maxAccessUnitNALUs, err)
+// TestAnAccessUnitCannotCarryMoreNALUnitsThanALegalOneOfItsCodec is the walk's
+// own bound: a crafted sample of four-byte prefixes is cheap to write and not
+// free to walk, and the slice that holds the result is this package's
+// allocation, not hi264's. It pins maxAccessUnitNALUs at two settings of each
+// of its sources (#2677 row 6): HEVC's 600 slice segments and 99 non-VCL units
+// at either budget, and AVC's one slice per macroblock of MaxPixels and 291
+// non-VCL units, 35107 at the default 4096x2176 and 8451 at 1920x1088. The
+// numbers are written out rather than read from maxAccessUnitNALUs, which a
+// moved derivation would agree with.
+func TestAnAccessUnitCannotCarryMoreNALUnitsThanALegalOneOfItsCodec(t *testing.T) {
+	small := Budget{Deadline: defaultDeadline, MaxPixels: 1920 * 1088}
+	for _, step := range []struct {
+		codec  api.CodecID
+		budget Budget
+		bound  int
+	}{
+		{api.CodecHEVC, defaultBudget(), 699},
+		{api.CodecHEVC, small, 699},
+		{api.CodecAVC, defaultBudget(), 35107},
+		{api.CodecAVC, small, 8451},
+	} {
+		refusal := fmt.Sprintf("carries more than %d NAL units", step.bound)
+		for _, count := range []int{step.bound, step.bound + 1} {
+			crafted := bytes.Repeat([]byte{0, 0, 0, 1, 0x09}, count)
+			_, _, err := step.budget.admit(&IDR{Codec: step.codec, Payload: crafted})
+			refused := err != nil && strings.Contains(err.Error(), "NAL units")
+			if want := count > step.bound; refused != want || refused && !strings.Contains(err.Error(), refusal) {
+				t.Errorf("%s at maxPixels %d: an access unit of %d NAL units: %v; want refused by the walk = %t at %d",
+					step.codec, step.budget.MaxPixels, count, err, want, step.bound)
+			}
+		}
 	}
 }
 
@@ -645,7 +664,7 @@ func TestASecondCallerForOneChannelIsRefusedRatherThanHandedNothing(t *testing.T
 		<-release
 		return []byte("jpeg"), nil
 	})
-	h.SetLimits(0, Budget{Deadline: 30 * time.Second})
+	h.SetLimits(defaultCadence, Budget{Deadline: 30 * time.Second, MaxPixels: defaultMaxPixels})
 	h.put("ch-a")
 
 	go func() { _, _ = h.JPEG(t.Context(), "ch-a") }()
@@ -695,7 +714,7 @@ func TestACancelledRequestIsNotTheChannelsAnswer(t *testing.T) {
 		<-release
 		return []byte("jpeg"), nil
 	})
-	h.SetLimits(0, Budget{Deadline: 30 * time.Second})
+	h.SetLimits(defaultCadence, Budget{Deadline: 30 * time.Second, MaxPixels: defaultMaxPixels})
 	h.put("ch-a")
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -825,7 +844,7 @@ func TestADecodeThatFailsAfterItsChannelIsForgottenCountsNothing(t *testing.T) {
 		<-release
 		return nil, errors.New("a malformed slice")
 	})
-	h.SetLimits(0, Budget{Deadline: 30 * time.Second})
+	h.SetLimits(defaultCadence, Budget{Deadline: 30 * time.Second, MaxPixels: defaultMaxPixels})
 	h.put("gone")
 
 	answered := make(chan error, 1)

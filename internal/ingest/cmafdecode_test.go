@@ -552,7 +552,7 @@ func TestAFragmentDeclaringMoreSamplesThanAFragmentHoldsIsRefused(t *testing.T) 
 	}
 
 	// The cheapest way to declare many samples: duration only, four bytes each.
-	body := testFragment(t, 1, 0, testVideoSamples(maxSamplesPerFragment+1, 3600), 1)
+	body := testFragment(t, 1, 0, testVideoSamples(fragmentSamples(0)+1, 3600), 1)
 	var refused *errIngestRefused
 	err := readIngestBoxes(bytes.NewReader(body), defaultFragmentBudget, nil,
 		func(item ingestItem) error {
@@ -569,7 +569,7 @@ func TestAFragmentDeclaringMoreSamplesThanAFragmentHoldsIsRefused(t *testing.T) 
 
 	// And a fragment at the bound is accepted, so the bound is a bound and not
 	// a ceiling nothing real reaches from below.
-	ok := testFragment(t, 2, 0, testVideoSamples(maxSamplesPerFragment, 3600), 1)
+	ok := testFragment(t, 2, 0, testVideoSamples(fragmentSamples(0), 3600), 1)
 	var units []api.MediaUnit
 	if err := readIngestBoxes(bytes.NewReader(ok), defaultFragmentBudget, nil,
 		func(item ingestItem) error {
@@ -578,8 +578,8 @@ func TestAFragmentDeclaringMoreSamplesThanAFragmentHoldsIsRefused(t *testing.T) 
 		}); err != nil {
 		t.Fatalf("a fragment at the bound: %v", err)
 	}
-	if len(units) != maxSamplesPerFragment {
-		t.Errorf("got %d units, want %d", len(units), maxSamplesPerFragment)
+	if len(units) != fragmentSamples(0) {
+		t.Errorf("got %d units, want %d", len(units), fragmentSamples(0))
 	}
 }
 

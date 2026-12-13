@@ -532,7 +532,7 @@ func TestStagesHandTheHLSPullDoorTheSinksReferenceAndTheChannelsBound(t *testing
 			{name: "v720", kind: "video", bandwidth: 3_000_000, resolution: "1280x720", rendition: "v720", reference: true},
 		]
 	}`, origin.URL))
-		reference, _ := NewSink(SinkOptions{Channel: "news", Tracks: declaredTracks(ch),
+		reference, _ := NewSink(SinkOptions{SegmentDuration: sinkSegment, Channel: "news", Tracks: declaredTracks(ch),
 			ReferenceVideo: api.TrackID(ch.ReferenceVideo())}).referenceTracks()
 		health := monitor.NewHealth(timing.SystemClock{})
 		runStagedSource(t, ch, Options{Health: health}, func() bool {

@@ -93,17 +93,10 @@ type Accumulator struct {
 }
 
 // NewAccumulator returns an accumulator bounded by maxSectionLen — the largest
-// section_length it will believe. Zero or less means the format's own ceiling.
+// section_length it will believe.
 func NewAccumulator(maxSectionLen int) *Accumulator {
-	if maxSectionLen <= 0 {
-		maxSectionLen = defaultMaxSectionLen
-	}
 	return &Accumulator{max: maxSectionLen}
 }
-
-// defaultMaxSectionLen is the format's ceiling, restated here because this
-// package cannot import internal/demux — internal/demux imports it.
-const defaultMaxSectionLen = 1021
 
 // Add feeds one packet's payload and returns every section that completed.
 //
@@ -332,10 +325,6 @@ func ParsePMT(section []byte, maxStreams int) (PMT, error) {
 	if err := validate(section, tableIDPMT); err != nil {
 		return PMT{}, err
 	}
-	if maxStreams <= 0 {
-		maxStreams = defaultMaxPIDsPerProgram
-	}
-
 	out := PMT{
 		// program_number sits immediately after section_length, version and the
 		// current/next bit three bytes further on, and the PCR PID after the
@@ -382,10 +371,6 @@ func ParsePMT(section []byte, maxStreams int) (PMT, error) {
 	}
 	return out, nil
 }
-
-// defaultMaxPIDsPerProgram mirrors internal/demux's default, restated for the
-// same reason defaultMaxSectionLen is.
-const defaultMaxPIDsPerProgram = 64
 
 // pmtFixedLen is the PMT's fixed part: the section header, program_number,
 // version/current, section and last-section numbers, the PCR PID, and

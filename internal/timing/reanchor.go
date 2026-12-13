@@ -145,15 +145,49 @@ func (s *stage) steppedWithItsVideo(track api.TrackID) bool {
 	return magnitude(head.DTS-last-frame-s.referenceStep) <= bound
 }
 
+// remapPastDeadline gives a run that waited for its video's restart to open
+// (#2711) the map of its own it would have taken, once the clock passes its
+// deadline with no arrival to end the wait and no run of its video held
+// (releaseLost): the restart's last audio unit, say, which waited for good.
+func (s *stage) remapPastDeadline(ctx context.Context, now time.Time, out chan<- GridUnit) bool {
+	if _, held := s.heldHead(s.reference); held {
+		return true
+	}
+	for _, id := range s.heldTracks() {
+		if run := s.suspect[id]; run.restart && !run.deadline.IsZero() && !now.Before(run.deadline) {
+			run.awaits, run.restart = false, false
+			if !s.reanchorTrack(ctx, id, out) {
+				if ctx.Err() != nil {
+					return false
+				}
+				run.refused = true
+			}
+		}
+	}
+	return true
+}
+
 // remapAwaiting gives every run that waited for its video's verdict (awaits)
 // the map of its own that run would have taken had it not waited, measured on
 // the anchor in force before the video breaks it (#1926). Left held through
 // the break, the new anchor stranded its units ahead of the video's IDR: a
 // fifth of a second of audio per step that the run's own map keeps.
+//
+// Not a run that waited for its video's restart (restart, #2496): that video's
+// run opens on its IDR, so the new anchor places the audio of the same encode
+// from there on, and releaseFrom releases it on that map. Unless that run
+// opened past the deadline of audio that waited for it to open (#2711): that
+// audio led by more than its Interval measured, and takes its own map as before.
 func (s *stage) remapAwaiting(ctx context.Context, out chan<- GridUnit) bool {
 	for _, id := range s.heldTracks() {
 		if run := s.suspect[id]; run.awaits {
 			run.awaits = false
+			if run.restart {
+				run.restart = false
+				if run.deadline.IsZero() || s.awaitsItsRestart(id, run) {
+					continue
+				}
+			}
 			if !s.reanchorTrack(ctx, id, out) {
 				if ctx.Err() != nil {
 					return false
@@ -337,6 +371,11 @@ func (s *stage) reanchorTrack(ctx context.Context, track api.TrackID, out chan<-
 	// placed it, for breakAnchor's reasons: a step measured against the
 	// abandoned numbering can never resolve, and an Interval offset is a
 	// reading taken under the anchor it was measured on.
+	//
+	// Only the reference owes a step (stepOn), and a video track returned
+	// above, so the stepped delete is defence for a non-video reference, which
+	// config.Load refuses: a standby redeclaring the reference's name with
+	// another kind is the one known document that built one (#2736, #2727).
 	last, placed := s.lastPlaced[track]
 	delete(s.lastPlaced, track)
 	delete(s.stepped, track)

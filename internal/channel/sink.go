@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"sync/atomic"
 	"time"
 
+	"github.com/Eyevinn/open-origin/internal/hub"
 	"github.com/Eyevinn/open-origin/internal/ingest"
 	"github.com/Eyevinn/open-origin/internal/monitor"
 	"github.com/Eyevinn/open-origin/internal/output"
@@ -33,12 +35,6 @@ import (
 // then the sink holds what it has seen: those units are the ones the Configuration
 // starts with, so dropping them would open a Configuration whose first segment is
 // missing its own opening frames.
-
-// maxObservationUnits bounds what the sink holds while it waits for every declared
-// track to state its parameter sets. It is generous against interleaving and tight
-// against amplification (ING-12): a stream that has not described every track
-// within this many units is not describing them.
-const maxObservationUnits = 4096
 
 // startGraceSegments is how much media has to arrive from the healthy tracks before
 // a channel decides that a declared track's input is not coming.
@@ -74,9 +70,6 @@ const startGraceSegments = 5
 
 // defaultStartGrace is startGraceSegments of the channel's own segment duration.
 func defaultStartGrace(segment time.Duration) time.Duration {
-	if segment <= 0 {
-		return startGraceSegments * 2 * time.Second
-	}
 	return startGraceSegments * segment
 }
 
@@ -128,9 +121,12 @@ type trackSpec struct {
 	// input and address are where this track was declared to come from. They
 	// exist for one message: a channel rejected because a declared track never
 	// arrived has to name the address that produced nothing, because that is the
-	// field the operator mistyped.
-	input   string
-	address string
+	// field the operator mistyped. On a pair they are the track's active, and
+	// standbys are the other legs that declare it, in name order: the message
+	// names every address that was waited on, the active first (#2754).
+	input    string
+	address  string
+	standbys []inputLeg
 
 	// pair is whether the channel declares a standby, which makes every input
 	// it declares one leg of a redundant pair: internal/ingest's arbiter
@@ -140,6 +136,9 @@ type trackSpec struct {
 	pair   bool
 	active string
 }
+
+// inputLeg is one standby input a paired track was declared on, and its address.
+type inputLeg struct{ input, address string }
 
 // SinkOptions are the write chain's dependencies and the channel's declaration.
 type SinkOptions struct {
@@ -185,7 +184,7 @@ type SinkOptions struct {
 	ReferenceVideo api.TrackID
 
 	// SegmentDuration and ChunkDuration are the grid's d and the CMAF chunk
-	// target.
+	// target. NewSink refuses a SegmentDuration that is not positive.
 	SegmentDuration time.Duration
 	ChunkDuration   time.Duration
 
@@ -218,6 +217,12 @@ type SinkOptions struct {
 	// order's and not the feed's, and a new join is retried (#2528, D-2528-2).
 	// stages.go reads it off the inputs (pulled).
 	Pulled bool
+
+	// AnyPulled says at least one input of this channel is hls-pull, so a resumed
+	// channel's catch-up (#2520) can feed the sink: on the arrival-time anchor an
+	// hls-pull leg beside a pushed one joins it too. maxObservationUnits reads it
+	// (#2677; the user, 2026-12-12). stages.go reads it off the inputs (anyPulled).
+	AnyPulled bool
 
 	// SourceTimescale is the timescale inbound timestamps are counted in — the
 	// transport's, not the Configuration's. Zero means timing's own default of
@@ -509,7 +514,17 @@ type Sink struct {
 }
 
 // NewSink returns the write chain for one channel.
+//
+// It panics on a SegmentDuration that is not positive. Every channel a stage is
+// built for has a d: the loader defaults and floors it, and an hls-pull channel
+// whose d is still unread is held out of admission before any stage is built
+// (internal/hub's awaitingFirstRead). So a zero here is a caller that passed
+// none, and the deadline poll, the filler and the start grace all scale with d.
 func NewSink(o SinkOptions) *Sink {
+	if o.SegmentDuration <= 0 {
+		panic(fmt.Sprintf("channel: a sink's segment duration must be positive, not %s: "+
+			"pass the channel's d", o.SegmentDuration))
+	}
 	s := &Sink{
 		options:       o,
 		observed:      observation{sets: map[api.TrackID]api.ParamSets{}},
@@ -685,7 +700,7 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit, events <-chan
 	}
 	s.held = nil
 	var closed error
-	if ctx.Err() != nil && s.stopOverran() {
+	if ctx.Err() != nil && (s.stopOverran() || s.takenOver(ctx)) {
 		closed = s.abandonGeneration()
 	} else {
 		closed = s.closeGeneration()
@@ -914,6 +929,9 @@ func (s *Sink) arrival(unit api.MediaUnit) time.Time {
 // the silence clause, and this path carries the bind and read failures, the
 // rebinds, and the connection-oriented transports M3 brings.
 func (s *Sink) sourceSaid(event api.SourceEvent) error {
+	// The detector is built only as the first Configuration opens (open,
+	// coldStart), and a reconfiguration closes and opens in one call, so past
+	// this return one is always open. An event before it is dropped (#2767).
 	if s.detector == nil {
 		return nil
 	}
@@ -926,10 +944,9 @@ func (s *Sink) sourceSaid(event api.SourceEvent) error {
 		event.At = s.frontierAt(event.At)
 	}
 	s.detector.observe(event, s.lostTracks(event)...)
-	if s.current == nil || event.Kind == api.SourceHeartbeat {
-		// Nothing to serve yet, or nothing to decide: the event moved the
-		// detector's leading edge and its latch, and the generation adopts both
-		// when it opens and the next tick decides on them.
+	if event.Kind == api.SourceHeartbeat {
+		// Nothing to decide: the event moved the detector's leading edge, and
+		// the next tick decides on it.
 		return nil
 	}
 	if err := s.fillLost(event.At); err != nil {
@@ -948,9 +965,9 @@ func (s *Sink) sourceSaid(event api.SourceEvent) error {
 // "video present with audio gone fills audio only, and the channel reports
 // DEGRADED rather than FILLER".
 //
-// On a redundant pair it is the tracks the named active declares, whichever
-// input owns them, and every track no active declares: a track is owned by the
-// sorted-first input that declares it, not by role, and the arbiter says a loss
+// On a redundant pair it is the tracks the named active declares, and every
+// track no active declares: a track's input says where it was declared, not
+// which leg carries it now, and the arbiter says a loss
 // for each active whose tracks no leg carries (#1723). On a split ladder that is
 // one active's tracks while a sibling still carries its own (#1992).
 //
@@ -999,18 +1016,12 @@ func (s *Sink) recordPDT() error {
 // segment, which is generous against the grace CheckDeadlines itself applies
 // and cheap enough that a channel with no stalled track never notices it.
 func (s *Sink) deadlineCheckInterval() time.Duration {
-	segment := s.segmentDuration()
-	if interval := segment / 2; interval > 0 {
-		return interval
-	}
-	return time.Second
+	return s.segmentDuration() / 2
 }
 
+// segmentDuration is d, which NewSink refused unless positive.
 func (s *Sink) segmentDuration() time.Duration {
-	if s.options.SegmentDuration > 0 {
-		return s.options.SegmentDuration
-	}
-	return 2 * time.Second
+	return s.options.SegmentDuration
 }
 
 // starvationThreshold compensates for the existing deadline poll cadence so
@@ -1280,7 +1291,7 @@ func (s *Sink) observe(ctx context.Context, placed timing.GridUnit) error {
 		s.firstArrival = placed.Unit.ArrivalTS
 	}
 
-	if len(s.held) >= maxObservationUnits {
+	if len(s.held) >= s.maxObservationUnits() {
 		s.discarded(placed.Unit.TrackID)
 		return fmt.Errorf(
 			"channel: %s held %d units without every declared track stating its parameter sets",
@@ -1302,6 +1313,36 @@ func (s *Sink) observe(ctx context.Context, placed timing.GridUnit) error {
 	}
 
 	return s.openWithHeld(ctx)
+}
+
+// maxObservationUnits bounds what the sink holds while it waits for every declared
+// track to state its parameter sets (ING-12): what the declared tracks carry, at
+// timing.UnitRate's rate each (the grid's frame rate for video, 48 kHz over 256
+// samples for any other track, described or not), over the start grace and one
+// segment more. A stream arriving at its own pace therefore meets the grace first,
+// at every d and on any ladder, and a stream past this count is not describing its
+// tracks. At the default d = 2 s one 50 fps video and one audio track hold 2850
+// (#2677); a fixed 4096 fired before the grace on a ladder at d = 6 s.
+//
+// The span also covers the window of a channel with an hls-pull input. A resumed
+// hls-pull input fetches its catch-up back to back, so the stamps span the
+// fetches and not the media, and its audio joins after its video (on the PDT
+// anchor once the video is placed and T/2 later), so the sink can hold a
+// catch-up's video before any grace fires. The catch-up starts no further back
+// than the window (internal/ingest's catchUpStart), so the window is its extent;
+// the reader's playlist cap of W/d + 3 segments is what bounds such a channel's
+// hold where the window is long (the user, 2026-12-12, #2677).
+func (s *Sink) maxObservationUnits() int {
+	fps := s.observed.grid.Config().FrameRate
+	rate := 0.0
+	for _, track := range s.options.Tracks {
+		rate += timing.UnitRate(track.kind == paramsets.KindVideo, track.timescaleOn(s.observed.grid), fps)
+	}
+	span := s.startGrace() + s.options.SegmentDuration
+	if s.options.AnyPulled {
+		span += s.options.Window
+	}
+	return int(math.Ceil(rate * span.Seconds()))
 }
 
 // openWithHeld opens the generation over what the stream revealed and pushes
@@ -2211,6 +2252,16 @@ func (s *Sink) stopOverran() bool {
 		return !s.stopAtBoundary()
 	}
 	return !s.boundaryReached()
+}
+
+// takenOver reports whether the channel was stopped because the node was taken
+// over (hub.ErrTakenOver). The taker writes from the answer on, so the position
+// open here is finished for no one and is abandoned as an overrun stop's is: a
+// reader of it retries against the taker rather than being served a copy
+// concealed here that differs from the taker's (#2770). A channel with nothing
+// open has nothing to abandon.
+func (s *Sink) takenOver(ctx context.Context) bool {
+	return s.current != nil && errors.Is(context.Cause(ctx), hub.ErrTakenOver)
 }
 
 // abandonGeneration ends the open Configuration as a SIGKILL would have

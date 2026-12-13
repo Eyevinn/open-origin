@@ -220,7 +220,7 @@ func TestPlayersStartOverAProgrammeBehindTheLiveEdge(t *testing.T) {
 	live := time.Now()
 	waitForPlayableWindow(t, h, tracks...)
 	waitForAProgrammeAiringSinceLive(t, h, live, behindProgrammeLength)
-	proxyBase, proxy := startPlayerProxy(t, h)
+	page := startPlayerPage(t, h)
 
 	// Three attempts, each waiting up to a programme for its pick and then
 	// playing one, plus the startup waits.
@@ -228,8 +228,8 @@ func TestPlayersStartOverAProgrammeBehindTheLiveEdge(t *testing.T) {
 	failed := false
 	for _, mpd := range []string{"manifest", "timeline"} {
 		scenario := "start-over-behind-" + mpd
-		run := runDriver(t, timeout, driveArgs(proxyBase, "start-over-behind", "--dash-mpd", mpd))
-		dir := h.persistReport("player-"+scenario, map[string]any{"driver": run, "proxyLog": processText(proxy)})
+		run := runDriver(t, timeout, driveArgs(page, "start-over-behind", "--dash-mpd", mpd))
+		dir := h.persistReport("player-"+scenario, map[string]any{"driver": run})
 		if run.Overall != "passed" {
 			t.Errorf("%s: overall verdict %q, want passed; evidence in %s\nstderr:\n%s", scenario, run.Overall, dir, run.Stderr)
 			failed = true
@@ -263,7 +263,7 @@ func TestPlayersPlayAProgrammeOffTheGrid(t *testing.T) {
 	live := time.Now()
 	waitForPlayableWindow(t, h, tracks...)
 	waitForAWholeRecordedProgramme(t, h, live)
-	proxyBase, proxy := startPlayerProxy(t, h)
+	page := startPlayerPage(t, h)
 
 	failed := false
 	for _, c := range []struct {
@@ -279,8 +279,8 @@ func TestPlayersPlayAProgrammeOffTheGrid(t *testing.T) {
 		if c.extra != nil {
 			scenario += "-manifest"
 		}
-		run := runDriver(t, 6*time.Minute, driveArgs(proxyBase, c.scenario, c.extra...))
-		dir := h.persistReport("player-"+scenario, map[string]any{"driver": run, "proxyLog": processText(proxy)})
+		run := runDriver(t, 6*time.Minute, driveArgs(page, c.scenario, c.extra...))
+		dir := h.persistReport("player-"+scenario, map[string]any{"driver": run})
 		if run.Overall != "passed" {
 			t.Errorf("%s: overall verdict %q, want passed; evidence in %s\nstderr:\n%s", scenario, run.Overall, dir, run.Stderr)
 			failed = true
@@ -303,10 +303,10 @@ func playAProgramme(t *testing.T, scenario string) {
 	if scenario == "play-programme" {
 		waitForAWholeRecordedProgramme(t, h, live)
 	}
-	proxyBase, proxy := startPlayerProxy(t, h)
+	page := startPlayerPage(t, h)
 
-	run := runDriver(t, 6*time.Minute, driveArgs(proxyBase, scenario))
-	dir := h.persistReport("player-"+scenario, map[string]any{"driver": run, "proxyLog": processText(proxy)})
+	run := runDriver(t, 6*time.Minute, driveArgs(page, scenario))
+	dir := h.persistReport("player-"+scenario, map[string]any{"driver": run})
 	if run.Overall != "passed" {
 		t.Fatalf("%s: overall verdict %q, want passed; evidence in %s\nstderr:\n%s", scenario, run.Overall, dir, run.Stderr)
 	}

@@ -12,15 +12,17 @@
 </style>
 
 <h1 style="font-size:1rem">Safari native HLS — <span id="ch"></span></h1>
-<p>Same-origin through the proxy, so every request Safari makes shows up in the
-proxy's <code>--verbose</code> log next to what the element reports here.</p>
+<p>Straight from the delivery origin (<code>origin=</code>, the node's default public listener when
+absent): Safari's own engine loads a media resource with no CORS check.</p>
 
 <video id="v" controls muted autoplay playsinline></video>
 <div class="stat" id="stat">—</div>
 <div class="log" id="log"></div>
 
 <script>
-const channel = new URLSearchParams(location.search).get('channel') || 'ladder';
+const params = new URLSearchParams(location.search);
+const channel = params.get('channel') || 'ladder';
+const origin = (params.get('origin') || 'http://127.0.0.1:8081').replace(/\/$/, '');
 document.getElementById('ch').textContent = channel;
 const el = document.getElementById('log');
 const t0 = performance.now();
@@ -51,7 +53,7 @@ for (const kind of ['loadstart', 'loadedmetadata', 'canplay', 'playing', 'waitin
   });
 }
 
-video.src = `/channels/${channel}/hls/index.m3u8`;
+video.src = `${origin}/channels/${channel}/hls/index.m3u8`;
 
 function bufferAhead(video) {
   const b = video.buffered;

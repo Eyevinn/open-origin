@@ -1340,7 +1340,7 @@ func testInheritedBranch(t *testing.T, door *CMAFIngestDoor, clock timing.Schedu
 		CompositeOptions{
 			Channel: "ch1", Clock: clock, Heartbeat: time.Hour,
 			SegmentDuration: 2 * time.Second,
-			Timescale:       timing.VideoTimescale,
+			Timescale:       timing.VideoTimescale, DeadlineBackstop: testBackstop,
 		},
 		InputSpec{
 			Name:    "encoder-a",

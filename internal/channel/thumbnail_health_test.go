@@ -45,7 +45,7 @@ func TestAThumbnailTrackIsNeitherFreshnessNorReadiness(t *testing.T) {
 		filled(o)
 		health = monitor.NewHealth(o.Clock)
 		o.Report = health.Channel("ch-a")
-		o.Thumbnails = preview.New(preview.Options{Cells: preview.NewCells()})
+		o.Thumbnails = preview.New(builtinPreview(t, preview.NewCells()))
 	})
 	readyz := readyzOver(t, health)
 

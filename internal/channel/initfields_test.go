@@ -346,8 +346,9 @@ func TestARestartResumesItsConfigurationWhenOnlyTheBitrateMovedUnderBothCarriage
 	}{{"out-of-band", false}, {"inband", true}} {
 		t.Run(carriage.name, func(t *testing.T) {
 			sink := NewSink(SinkOptions{
-				Channel: "ch-a",
-				Tracks:  declaredFixtureTracks(),
+				SegmentDuration: sinkSegment,
+				Channel:         "ch-a",
+				Tracks:          declaredFixtureTracks(),
 				Classification: api.ClassificationPolicy{
 					JudgeFrames:    1,
 					DriftTolerance: time.Second, Debounce: 8,
@@ -411,8 +412,9 @@ func TestAnAbsorbedEpochLeavesTheConfigurationsRecordsAlone(t *testing.T) {
 	}{{"out-of-band", false}, {"inband", true}} {
 		t.Run(carriage.name, func(t *testing.T) {
 			sink := NewSink(SinkOptions{
-				Channel: "ch-a",
-				Tracks:  declaredFixtureTracks(),
+				SegmentDuration: sinkSegment,
+				Channel:         "ch-a",
+				Tracks:          declaredFixtureTracks(),
 				Classification: api.ClassificationPolicy{
 					JudgeFrames:    1,
 					DriftTolerance: time.Second, Debounce: 8,
@@ -493,9 +495,10 @@ func TestTheOutcomeCountedIsTheVerdictReached(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			counted := &adoptionRecorder{}
 			sink := NewSink(SinkOptions{
-				Channel: "ch-a",
-				Tracks:  declaredFixtureTracks(),
-				Report:  counted,
+				SegmentDuration: sinkSegment,
+				Channel:         "ch-a",
+				Tracks:          declaredFixtureTracks(),
+				Report:          counted,
 				Classification: api.ClassificationPolicy{
 					JudgeFrames:    1,
 					DriftTolerance: time.Second, Debounce: 8,

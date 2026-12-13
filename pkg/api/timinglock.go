@@ -84,6 +84,13 @@ type TimingLock struct {
 // span" without a caller having to know that interval IDs start at 1.
 func (l TimingLock) HasInterval() bool { return l.IntervalID != 0 }
 
+// DerivedJudgeFrames is ClassificationPolicy.JudgeFrames as the project derives
+// it: one frame after a keyframe whose offset moved, the least that tells a jump
+// from jitter (epic #1254, decision 13). internal/channel opens every
+// Configuration with it, and TimingLockAt adopts it for a Configuration logged
+// before the field existed (decision 25 on #1257).
+const DerivedJudgeFrames = 1
+
 // TimingLockAt projects the lock from a timeline at an instant. It is pure: same
 // events, same instant, same lock — which is what lets a follower's adoption and
 // a view service's read be golden-tested with no cluster and no clock.
@@ -115,7 +122,7 @@ func TimingLockAt(events []TimelineEvent, at time.Time) (TimingLock, error) {
 			// default, one frame, by choice rather than refusing a timeline
 			// already on disk (decision 25 on #1257).
 			if lock.Classification.JudgeFrames == 0 {
-				lock.Classification.JudgeFrames = 1
+				lock.Classification.JudgeFrames = DerivedJudgeFrames
 			}
 			configured = true
 

@@ -279,3 +279,68 @@ func TestWhatTheOldSenderLeftIsReleasedWithItsGapCounted(t *testing.T) {
 		t.Errorf("%d datagrams counted lost, want 103 alone", lost)
 	}
 }
+
+// TestTheDistanceBoundsAreRFC3550sConstantsMeasuredFromMaxSeq pins maxDropout
+// 3000 and maxMisorder 100, RFC 3550 Appendix A.1's MAX_DROPOUT and
+// MAX_MISORDER, at A.1's edges. A.1 measures udelta from max_seq, the highest
+// sequence number accepted, and accepts only udelta < MAX_DROPOUT: 2999 past
+// max_seq is the sender, 3000 is a very large jump. With nothing held max_seq is
+// one behind the next expected number, so a datagram 2998 ahead of next is held
+// and 2999 ahead is put on probation. The misorder edge is measured from next
+// and is unchanged: 100 behind next is 99 behind max_seq, which A.1 reorders, and
+// 101 is a jump.
+//
+// With datagrams held, max_seq is the highest of them, not next-1: the second
+// group holds 1003 behind a gap at 1001, so max_seq is 1003, 4002 is udelta 2999
+// from it (held, though 3001 ahead of next) and 4003 is udelta 3000 (probation).
+//
+// The window follows a sender whose next sequence number is 1001.
+func TestTheDistanceBoundsAreRFC3550sConstantsMeasuredFromMaxSeq(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		early     []uint16 // held before the datagram under test, so max_seq is their highest
+		sequence  uint16
+		held      int  // datagrams held as early, the early ones included
+		lost      int  // datagrams the add counted dropped
+		probation bool // the datagram is a candidate for a new sender
+	}{
+		{"udelta 2999", nil, 3999, 1, 0, false},
+		{"udelta 3000", nil, 4000, 0, 0, true},
+		{"udelta 3001", nil, 4001, 0, 0, true},
+		{"udelta 3002", nil, 4002, 0, 0, true},
+		{"udelta 2999 from a held max_seq", []uint16{1003}, 4002, 2, 0, false},
+		{"udelta 3000 from a held max_seq", []uint16{1003}, 4003, 1, 0, true},
+		{"100 behind", nil, 901, 0, 1, false},
+		{"101 behind", nil, 900, 0, 0, true},
+	} {
+		w := newWindow(16)
+		w.add(testSSRC, 1000, payloadFor(1000)) // in order: next is now 1001
+		for _, sequence := range tc.early {
+			w.add(testSSRC, sequence, payloadFor(sequence))
+		}
+		_, lost, _ := w.add(testSSRC, tc.sequence, payloadFor(tc.sequence))
+		if w.depth() != tc.held || lost != tc.lost || (w.candidate != nil) != tc.probation {
+			t.Errorf("%s: held %d lost %d probation %v, want %d, %d, %v",
+				tc.name, w.depth(), lost, w.candidate != nil, tc.held, tc.lost, tc.probation)
+		}
+	}
+}
+
+// TestTheWindowHoldsSixteenDatagramsBeforeGivingUpOnAGap pins the default
+// reorder window (newWindow(0)) at 16, the figure user-guide.md states. Sequence
+// 1 never arrives; datagrams 2 through 16 are 15 held, and the 16th held
+// datagram (17) fills the window, so 1 is declared lost and 2..17 are released.
+func TestTheWindowHoldsSixteenDatagramsBeforeGivingUpOnAGap(t *testing.T) {
+	w := newWindow(0)
+	w.add(testSSRC, 0, payloadFor(0))
+	for sequence := uint16(2); sequence <= 16; sequence++ {
+		released, lost, _ := w.add(testSSRC, sequence, payloadFor(sequence))
+		if released != nil || lost != 0 {
+			t.Fatalf("datagram %d released %d and lost %d with the window not yet full", sequence, len(released), lost)
+		}
+	}
+	released, lost, _ := w.add(testSSRC, 17, payloadFor(17))
+	if len(released) != 16 || lost != 1 {
+		t.Errorf("the 16th held datagram released %d and lost %d, want 16 released and 1 lost", len(released), lost)
+	}
+}

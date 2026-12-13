@@ -5,10 +5,13 @@ package channel
 // which must read neither the catch-up's lag nor its end as silence.
 
 import (
+	"bytes"
 	"cmp"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -259,11 +262,39 @@ func TestALadderThatStopsAsItsCatchUpEndsIsDegradedADAfterItsLastMedia(t *testin
 func heldArrivals(t *testing.T, lag time.Duration, loaded time.Time) *ingest.Arrivals {
 	t.Helper()
 	arrivals := ingest.NewArrivals(60*time.Second, sinkSegment)
-	arrivals.Resume(-1<<20, nil, 0)
+	arrivals.Resume(-1<<20, nil, 0, nil)
 	extinfs := slices.Repeat([]time.Duration{sinkSegment}, int(lag/sinkSegment)+2)
 	if _, ok := arrivals.CatchUp("v720", extinfs, loaded); !ok || arrivals.Lag() != lag {
 		t.Fatalf("a resumed Arrivals took the catch-up %v, holding %s; want it, holding %s", ok,
 			arrivals.Lag(), lag)
 	}
 	return arrivals
+}
+
+// TestAResumedChannelsCatchUpEndIsToldByTheClockThatHoldsIt is #2665 (3)'s
+// stage build: on the PDT anchor the Frontier holds the catch-up, and the
+// Arrivals beside it, which no follower joins there, tells nothing, so a
+// channel opening before any track joined is one disarm, not two. On the
+// arrival-time anchor Arrivals holds it and tells its end.
+func TestAResumedChannelsCatchUpEndIsToldByTheClockThatHoldsIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		frontier *ingest.Frontier
+	}{
+		{"hls-program-date-time", ingest.NewFrontier(time.Minute, sinkSegment)},
+		{"arrival-time", nil},
+	} {
+		var logged bytes.Buffer
+		arrivals := ingest.NewArrivals(time.Minute, sinkSegment)
+		resumeCatchUp(row.frontier, arrivals, 100, []api.TrackID{"v"}, 2*sinkSegment,
+			slog.New(slog.NewTextHandler(&logged, nil)))
+		row.frontier.Disarm() // the channel opens on something else, as sink.go's open does
+		arrivals.Disarm()
+		const disarmed = `level=INFO msg="the resumed channel's catch-up ended" reason=disarmed`
+		if got := strings.Count(logged.String(), "\n"); got != 1 || !strings.Contains(logged.String(), disarmed) {
+			t.Errorf("%s: a resumed channel opening on something else logged %d lines, want the one disarm:\n%s",
+				row.name, got, logged.String())
+		}
+	}
 }

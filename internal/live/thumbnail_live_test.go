@@ -129,7 +129,13 @@ type decodedTile struct {
 }
 
 func newTileDecoder(h *Harness) *tileDecoder {
-	return &tileDecoder{h: h, decoder: preview.New(preview.Options{Cells: preview.NewCells()}),
+	cfg, err := config.Load()
+	if err != nil {
+		h.t.Fatalf("loading the built-in configuration: %v", err)
+	}
+	return &tileDecoder{h: h, decoder: preview.New(preview.Options{Cells: preview.NewCells(),
+		Cadence: cfg.Preview.Cadence.Duration(),
+		Budget:  preview.Budget{Deadline: cfg.Preview.Deadline.Duration(), MaxPixels: cfg.Preview.MaxPixels}}),
 		inits: map[string][][]byte{}, tiles: map[int64]decodedTile{}}
 }
 

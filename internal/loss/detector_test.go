@@ -211,6 +211,23 @@ func TestASourceLostNamingItsSubjectsLatchesOnlyThem(t *testing.T) {
 	}
 }
 
+// TestAUnitClearsOnlyTheLatchesOfItsOwnLoss is SM2.A5's "and no other"
+// (#2666): two losses latch one subject each, and a unit on the first clears
+// the first loss's latch and leaves the second's.
+func TestAUnitClearsOnlyTheLatchesOfItsOwnLoss(t *testing.T) {
+	d := open(t, policy())
+	d.Observe(api.SourceEvent{Kind: api.SourceLost, At: at(10 * time.Millisecond)}, "main")
+	d.Observe(api.SourceEvent{Kind: api.SourceLost, At: at(20 * time.Millisecond)}, "backup")
+
+	d.Saw("main", at(30*time.Millisecond))
+	if d.Down("main", false) {
+		t.Fatal("a unit on main did not clear its own loss's latch")
+	}
+	if !d.Down("backup", false) {
+		t.Fatal("a unit on main cleared the latch another loss set on backup")
+	}
+}
+
 // TestATransportComingBackIsNotMediaComingBack: Connected and Reconnected clear
 // the latch and conclude nothing, because the encoder behind the socket may
 // still be dead.
@@ -225,6 +242,9 @@ func TestATransportComingBackIsNotMediaComingBack(t *testing.T) {
 			}
 
 			d.Observe(api.SourceEvent{Kind: kind, At: at(2 * time.Second)})
+			if d.Down("main", false) {
+				t.Fatalf("%s left the latch set", kind)
+			}
 			d.Advance(at(2*time.Second + hysteresis))
 			d.Decide("main", d.Down("main", false))
 			if !d.Verdict("main") {

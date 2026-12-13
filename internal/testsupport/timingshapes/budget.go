@@ -14,7 +14,7 @@ import (
 // of drift tolerated, eight frames to a verdict, one frame to judge a jump.
 // Half a segment is read from here wherever a law needs it, never restated.
 func (f Feed) Policy() api.ClassificationPolicy {
-	return api.ClassificationPolicy{DriftTolerance: f.Segment / 2, Debounce: 8, JudgeFrames: 1}
+	return api.ClassificationPolicy{DriftTolerance: f.Segment / 2, Debounce: 8, JudgeFrames: api.DerivedJudgeFrames}
 }
 
 // SegmentTicks is d in timescale ticks, and whether it is whole there.

@@ -49,7 +49,8 @@ func FuzzPreviewDecode(f *testing.F) {
 		latest := fuzzedIDR(useHEVC, first, second, third, payload)
 
 		// The two pre-parse walks, on their own, outside any recover.
-		if nalus, err := splitNALUs(framedSample(latest.Records, latest.Payload)); err == nil {
+		bound := defaultBudget().maxAccessUnitNALUs(latest.Codec)
+		if nalus, err := splitNALUs(framedSample(latest.Records, latest.Payload), bound); err == nil {
 			for _, nalu := range nalus {
 				_ = boundSPS(nalu)
 			}
@@ -103,7 +104,7 @@ func FuzzPreviewImage(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, useHEVC bool, first, second, third, payload []byte) {
 		budget := Budget{Deadline: 5 * time.Second, MaxPixels: defaultMaxPixels}
-		decoder := New(Options{Cells: NewCells(), Budget: budget})
+		decoder := New(Options{Cells: NewCells(), Budget: budget, Cadence: defaultCadence})
 
 		picture, err := decoder.Image(t.Context(), "fuzz", fuzzedIDR(useHEVC, first, second, third, payload))
 		if err != nil {

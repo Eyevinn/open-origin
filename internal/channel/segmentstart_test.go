@@ -262,3 +262,40 @@ func TestAPersistentlyMisalignedChannelStillFailsPermanently(t *testing.T) {
 		}
 	}
 }
+
+// TestThreeMisalignedSegmentStartsStopTheChannelAndTwoDoNot holds the count
+// itself, as a literal. The tests above size their streams as
+// sapMissesForDefect plus a constant, so raising the constant lengthens every
+// stream with it and all of them stay green (KBP4: 3 -> 6 survived). defect.go's
+// derivation is the source of the 3: a burst spanning a segment boundary costs
+// two segment starts and no more, so two are one disturbance and three are the
+// first count that cannot be.
+//
+// The first segment start is the channel's own join and is not judged, so a
+// stream of n+1 segments carries n misaligned starts that are. phase 3 is never
+// a multiple of 50, so every start after the first is off a sync sample, and
+// there is no reconfiguration and no desync.
+func TestThreeMisalignedSegmentStartsStopTheChannelAndTwoDoNot(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		misaligned int
+		stops      bool
+	}{
+		{2, false},
+		{3, true},
+	} {
+		err := drainPhase(t, phaseStream{
+			frames:      phaseSegment * (1 + row.misaligned),
+			cadence:     10,
+			phase:       3,
+			reconfigure: -1,
+			desync:      -1,
+		})
+		switch {
+		case row.stops && !errors.Is(err, hub.ErrPermanentDefect):
+			t.Errorf("%d consecutive misaligned segment starts: Drain returned %v, want a permanent defect", row.misaligned, err)
+		case !row.stops && err != nil:
+			t.Errorf("%d consecutive misaligned segment starts took the channel off air: %v", row.misaligned, err)
+		}
+	}
+}

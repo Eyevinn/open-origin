@@ -90,8 +90,8 @@ all its channels. With no d at all, a node with no channel (no cut to share) or 
 channels are hls-pull before their first playlist read, it waits for the version within
 `listeners.drainTimeout`, as before #2469 (the user on PR #2472). A known limit: the last of the
 five positions covers closing the told position, measured up to 0.84 s, which does not shrink
-with d, so below about d = 1 s that position is thin. A second known limit, whose fix is
-the user's question on #2481: when the taker anchors on a leg that is not ReferenceVideo and
+with d, so below about d = 1 s that position is thin. A second known limit, which the user
+decided on 2026-12-01 to keep (option (a) on #2481): when the taker anchors on a leg that is not ReferenceVideo and
 ReferenceVideo's first IDR reaches it later, mid-position on the kept map, that IDR re-anchors the channel once (ADR-0012's note of 2026-10-28, #1262), so no position on
 ReferenceVideo is cut alike and the takeover is refused before the seal: one ERROR line, the running
 node runs on, the taker exits. It was refused before #2480 too; #2480 changes where the taker leaves
@@ -141,13 +141,20 @@ the map (at ReferenceVideo's first IDR, not at its own first IDR mid-position), 
   (#2516; run TB holds, and TB0-hole, the taker writing before the acknowledgement, leaves a hole). Once the new process has
   answered, the old one stops its channels, drains delivery, then control, and exits whatever the new one
   does next (`takenOver`). Until its delivery drain ends, up to the drain timeout, its control listener is the only one
-  accepting on the passed socket, and a configuration write it accepts there is answered 200 but not applied
-  until the taker is reloaded: the new process accepts on none of the passed TCP sockets (delivery,
+  accepting on the passed socket, and it refuses a configuration write there (rule (g)). The new
+  process accepts on none of the passed TCP sockets (delivery,
   control, eRTMP, CMAF ingest) until the old one has drained and closed the hand-off connection, or the
   drain timeout from the end of the taker's write of what it held, once the old one has sent its
   end ('E'), so a held delivery response leaves new connections in the accept queue of rule (d)
   that long: a known limit (#2487). An old one whose connection ends with no 'E' never said what it
   had and is gone, so the taker serves once it has written what it held (D-2516-9).
+- (g) No configuration change during a takeover (#2684). The taker runs the configuration it loaded at
+  its start, so a change the old process applied once a taker was on its socket was undone at the
+  hand-over, or answered 200 and never applied once it had answered. From the moment a taker reaches
+  the hand-off socket until the old process takes the takeover back, or to its exit, it refuses a
+  control transaction with 503 and a SIGHUP with a WARN, both saying `a takeover of this node is under
+  way`. A first read's re-apply is not refused: it re-applies the running generation from memory. A
+  change made between the taker's load and its reaching the socket is still lost: a known limit.
 
 **The writer is switched by a term in the database**, not by a lease: `TakeTerm` raises a channel's
 term, and every spill `Put` and commit reads the term back before a byte reaches the file, refusing

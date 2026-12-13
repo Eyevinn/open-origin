@@ -36,8 +36,14 @@ test("the dash.js player turns liveCatchup on, gently, except on a programme", (
 // programme's documents and start at its start, whatever their default.
 test("programme= loads a programme's documents from its start", () => {
   const documents = lift(/^const documents = .*;$/m);
-  assert.match(documents, /`\/channels\/\$\{channel\}\/programmes\/\$\{programme\}`/);
+  assert.match(documents, /origin \+ \(programme \? `\/channels\/\$\{channel\}\/programmes\/\$\{programme\}`/);
   assert.match(lift(/^ {2}const hls = new Hls\(.*\);$/m), /programme \? \{ startPosition: 0 \} : \{\}/);
   assert.match(lift(/^ {2}player\.initialize\(.*\);$/m), /`\$\{documents\}\/dash\/\$\{dashMpd\}\.mpd`, true, programme \? 0 : NaN/);
   assert.match(lift(/^ {2}hls\.loadSource\(.*\);$/m), /`\$\{documents\}\/hls\/index\.m3u8`/);
+});
+
+// The players fetch the delivery origin straight (#2750): no document is a path on this page's own origin.
+test("the page reads the origin= it is given, the node's default public listener when absent", () => {
+  assert.match(lift(/^const origin = .*;$/m), /params\.get\('origin'\) \|\| 'http:\/\/127\.0\.0\.1:8081'/);
+  assert.equal(page.match(/`\/channels\//g).length, 2, "every /channels/ path in the page is the documents line's");
 });

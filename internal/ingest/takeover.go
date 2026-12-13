@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"slices"
 	"sync"
@@ -158,6 +159,13 @@ type Handoff struct {
 	kept    []byte // under write: what a stall after the seal left unsent, and every frame since
 	asked   int
 	granted int
+	log     *slog.Logger // under write: where the pause of a stall after the seal is told (LogTo)
+
+	// Under write: the datagrams' frames in kept, and the datagrams End
+	// discarded and their bytes (Discarded, #2689).
+	keptDatagrams  []keptDatagram
+	discarded      int
+	discardedBytes int
 
 	gate     sync.Mutex
 	ours     map[cutKey]string
@@ -196,7 +204,8 @@ var reading sync.RWMutex
 
 func newHandoff(conn *net.UnixConn, asked, granted int) *Handoff {
 	h := &Handoff{
-		conn: conn, asked: asked, granted: granted, ours: map[cutKey]string{}, theirs: map[cutKey]string{},
+		conn: conn, asked: asked, granted: granted, log: slog.New(slog.DiscardHandler),
+		ours: map[cutKey]string{}, theirs: map[cutKey]string{},
 		agreed: map[api.TrackRef]bool{}, newest: map[api.TrackRef]int64{},
 		decided: make(chan struct{}), answered: make(chan struct{}),
 	}
@@ -461,6 +470,15 @@ func (h *Handoff) ShortBuffer() bool {
 	return h.granted != 0 && took(h.granted) < h.asked
 }
 
+// LogTo sets where this takeover tells of the reads a stall after the seal
+// pauses: one WARN as they pause, and one as they resume or end (#2665). Until
+// it is set, nothing is told.
+func (h *Handoff) LogTo(log *slog.Logger) {
+	h.write.Lock()
+	defer h.write.Unlock()
+	h.log = log
+}
+
 // send writes frame to the taker without waiting, h.write held, so no read of
 // this node waits on the taker (#2314). Before the seal, a frame the connection
 // cannot take whole at once stalls it for good: the forwarding ends, the
@@ -471,7 +489,7 @@ func (h *Handoff) ShortBuffer() bool {
 // forwarding.
 func (h *Handoff) send(frame []byte) error {
 	if h.kept != nil {
-		h.kept = append(h.kept, frame...)
+		h.keep(frame, 0)
 		return nil
 	}
 	if h.stalled {
@@ -486,16 +504,40 @@ func (h *Handoff) send(frame []byte) error {
 		return err
 	}
 	if h.sealed {
-		h.kept = append([]byte{}, frame[n:]...)
+		h.keep(frame, n)
 		pauseReading()
 		stalls.Add(1)
+		h.log.Warn("the process taking this node over stopped reading what this node forwards after the seal; " +
+			"this node pauses reading its udp sockets, so what arrives waits in each socket's kernel buffer " +
+			"only, which drops uncounted what overflows it, until that process answers or goes away")
 		return nil
 	}
 	forwardingTo.CompareAndSwap(h, nil)
+	h.stallBeforeSeal()
+	return ErrTakerStalled
+}
+
+// keptDatagram is a datagram's frame in kept: where it ends there, and the
+// datagram's size.
+type keptDatagram struct{ end, size int }
+
+// keep appends what the connection did not take of frame, from on, to kept,
+// h.write held, noting a datagram's frame for End's count (#2689).
+func (h *Handoff) keep(frame []byte, from int) {
+	h.kept = append(h.kept, frame[from:]...)
+	if frame[0] == frameDatagram { // datagramFrame's
+		size := len(frame) - 15 - int(binary.BigEndian.Uint16(frame[1:3]))
+		h.keptDatagrams = append(h.keptDatagrams, keptDatagram{end: len(h.kept), size: size})
+	}
+}
+
+// stallBeforeSeal stalls the hand-off for good, h.write held and the
+// forwarding ended: the same-cut gate is decided against the takeover, and
+// every later send returns ErrTakerStalled. send's and StallForwarding's.
+func (h *Handoff) stallBeforeSeal() {
 	h.stalled = true
 	h.decide(ErrTakerStalled)
 	stalls.Add(1)
-	return ErrTakerStalled
 }
 
 // forward sends one datagram read under key to the taker, never waiting on it
@@ -505,16 +547,23 @@ func forward(key string, stamp time.Time, payload []byte) {
 	if h == nil {
 		return
 	}
-	frame := append([]byte{frameDatagram}, binary.BigEndian.AppendUint16(nil, uint16(len(key)))...) //nolint:gosec // an address
-	frame = append(frame, key...)
-	frame = binary.BigEndian.AppendUint64(frame, uint64(stamp.UnixNano())) //nolint:gosec // after 1970
-	frame = binary.BigEndian.AppendUint32(frame, uint32(len(payload)))     //nolint:gosec // a datagram
+	frame := datagramFrame(key, stamp, payload)
 	h.write.Lock()
 	defer h.write.Unlock()
 	if forwardingTo.Load() != h {
 		return
 	}
-	_ = h.send(append(frame, payload...))
+	_ = h.send(frame)
+}
+
+// datagramFrame is the frame forward sends for one datagram read under key:
+// kind, key size, key, stamp, size, datagram.
+func datagramFrame(key string, stamp time.Time, payload []byte) []byte {
+	frame := append([]byte{frameDatagram}, binary.BigEndian.AppendUint16(nil, uint16(len(key)))...) //nolint:gosec // an address
+	frame = append(frame, key...)
+	frame = binary.BigEndian.AppendUint64(frame, uint64(stamp.UnixNano())) //nolint:gosec // after 1970
+	frame = binary.BigEndian.AppendUint32(frame, uint32(len(payload)))     //nolint:gosec // a datagram
+	return append(frame, payload...)
 }
 
 // Seal tells the taker this node has sealed: every pack it opened is
@@ -555,7 +604,9 @@ func (h *Handoff) StopForwarding() {
 }
 
 // Newest is the newest position this node packaged since the takeover began
-// per track it forwards (GateOn): the taker catches up on those only. A track
+// per track it forwards (GateOn), as of the call: a lower bound, since a
+// position is cut after the reads that complete it, so a later one may be cut
+// from reads already made (#2689). The taker catches up on those only. A track
 // fed over a connection reaches the taker only through its doors, which serve
 // once it has caught up, so it has nothing there to catch up on (#2337, the
 // user 2026-11-24).
@@ -572,12 +623,17 @@ func (h *Handoff) Newest() []Cut {
 }
 
 // End stops this node reading its sockets, once every read under way is
-// forwarded, and tells the taker with newest, the newest position it packaged
-// per track it forwards (Newest), so the taker reads the sockets from here on.
+// forwarded, and tells the taker with newest, a lower bound: the newest
+// position it packaged per track it forwards when End was called (Newest), so
+// the taker reads the sockets from here on. This node's channels may cut a
+// later position from reads already made until they stop, and its delivery
+// serves it until it drains (#2689).
 // A read blocked on an empty socket is woken by a read deadline already past.
 // What a stall after the seal kept is sent ahead of 'E'. A taker that cannot
 // take it at once is not waited for (#2314): the connection is closed instead,
-// once the reads have stopped, which the taker reads as the end after a seal.
+// once the reads have stopped, which the taker reads as the end after a seal,
+// and the datagrams whose frames it did not take whole are discarded
+// (Discarded).
 func (h *Handoff) End(newest []Cut) error {
 	ceasedReading.Store(true)
 	wakeReads()
@@ -586,24 +642,50 @@ func (h *Handoff) End(newest []Cut) error {
 	h.write.Lock()
 	defer h.write.Unlock()
 	forwardingTo.CompareAndSwap(h, nil)
+	if h.kept != nil {
+		h.log.Warn("this node's udp socket reads, paused since a stall after the seal, end here: it stops " +
+			"reading for good, and the process taking it over reads the sockets from here on")
+	}
 	frame, err := encodeFrame(frameEnded, newest)
 	if err == nil && h.stalled {
 		err = ErrTakerStalled
 	}
+	var n int
 	if err == nil {
 		frame = append(h.kept, frame...)
 		h.kept = nil
-		var n int
 		n, err = writeNow(h.conn, frame)
 		if errors.Is(err, errWouldBlock) || err == nil && n < len(frame) {
 			err = ErrTakerStalled
 		}
 	}
+	h.discard(n)
 	if err != nil {
 		_ = h.conn.Close()
 		return fmt.Errorf("ingest: telling the taker the node has stopped reading: %w", err)
 	}
 	return nil
+}
+
+// discard counts the datagrams kept that End's write of n bytes did not take
+// whole, h.write held. A short write delivers its head: a frame ending at or
+// before n reached the taker whole.
+func (h *Handoff) discard(n int) {
+	for _, d := range h.keptDatagrams {
+		if d.end > n {
+			h.discarded++
+			h.discardedBytes += d.size
+		}
+	}
+	h.keptDatagrams = nil
+}
+
+// Discarded is what End could not send of what a stall after the seal kept:
+// the datagrams whose frames the taker was not sent whole, and their bytes.
+func (h *Handoff) Discarded() (datagrams, bytes int) {
+	h.write.Lock()
+	defer h.write.Unlock()
+	return h.discarded, h.discardedBytes
 }
 
 // paused, while set, is closed once this node's socket reads, paused for a
@@ -623,11 +705,12 @@ func pauseReading() {
 	}
 }
 
-// resumeReading lets the reads pauseReading stopped go on.
-func resumeReading() {
+// resumeReading lets the reads pauseReading stopped go on, and says whether
+// they were paused.
+func resumeReading() bool {
 	wait := paused.Swap(nil)
 	if wait == nil {
-		return
+		return false
 	}
 	sockets.Lock()
 	for _, conn := range sockets.bound {
@@ -635,6 +718,7 @@ func resumeReading() {
 	}
 	sockets.Unlock()
 	close(*wait)
+	return true
 }
 
 // wakeReads wakes every read blocked on an empty socket, by a read deadline
@@ -679,7 +763,14 @@ var ceasedReading atomic.Bool
 func (h *Handoff) Close() {
 	forwardingTo.CompareAndSwap(h, nil)
 	_ = h.conn.Close()
-	resumeReading()
+	h.write.Lock()
+	log := h.log
+	h.write.Unlock()
+	if resumeReading() && !ceasedReading.Load() {
+		log.Warn("this node resumes reading its udp sockets, paused since a stall after the seal: the " +
+			"process taking it over went away or did not answer within the drain timeout, or this node " +
+			"stops; what overflowed a socket's kernel buffer meanwhile is lost")
+	}
 }
 
 // Taking is the taker's half: what the running node passed, then forwarded,
@@ -703,7 +794,6 @@ type Taking struct {
 	mu       sync.Mutex
 	cutOnce  map[api.TrackRef]bool
 	answered bool
-	handing  bool  // Hand was called: an end after the seal hands the queues
 	unhanded bool  // the connection ended after the seal with no 'E', the queues still open
 	refused  error // a refusal after the seal (Refused)
 	ours     map[api.TrackRef]int64
@@ -819,20 +909,17 @@ func (t *Taking) lost(err error) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.unhanded = !t.handing
-	if t.handing {
-		t.stop(err, true)
-	}
+	t.unhanded = true
 }
 
 // Hand is this process's word, once it has answered and found every writer
 // term still its own, that the sockets are its to read when the running node's
 // connection ends with no 'E': the running node takes its terms back before it
-// closes, and never after a hand-over (#2347).
+// closes, and never after a hand-over (#2347). It is said once Ended is closed,
+// so the connection's end, if any, has been read by then (#2666).
 func (t *Taking) Hand() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.handing = true
 	if t.unhanded {
 		t.stop(nil, true)
 	}

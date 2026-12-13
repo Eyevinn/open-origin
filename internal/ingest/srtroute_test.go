@@ -33,7 +33,7 @@ func TestARestartedSRTBranchTakesItsRouteFromAPredecessorsLateDeregistration(t *
 	log := slog.New(slog.DiscardHandler)
 
 	predecessorCtx := newHeldContext(t)
-	if _, err := door.register(predecessorCtx, route, nil, log); err != nil {
+	if _, err := door.register(predecessorCtx, route, nil, 0, log); err != nil {
 		t.Fatalf("registering the predecessor: %v", err)
 	}
 	// A connection that reached the predecessor and was never taken, which is
@@ -46,7 +46,7 @@ func TestARestartedSRTBranchTakesItsRouteFromAPredecessorsLateDeregistration(t *
 
 	predecessorCtx.cancel()
 	successorCtx := t.Context()
-	arriving, err := door.register(successorCtx, route, nil, log)
+	arriving, err := door.register(successorCtx, route, nil, 0, log)
 	if err != nil {
 		t.Fatalf("the restarted branch could not register its route while its predecessor's "+
 			"deregistration was pending: %v", err)

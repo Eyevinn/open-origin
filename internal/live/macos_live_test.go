@@ -89,7 +89,7 @@ func requireMacOSSoak(t *testing.T) {
 // still missing -- the wrapper is a prerequisite checker specifically so
 // this never has to run, but a Go test invoked directly (bypassing the
 // Make target) still owes the same protection every other live scenario in
-// this package gives Node/python3 (see startPlayerProxy, runDriver).
+// this package gives Node/python3 (see startPlayerPage, runDriver).
 func requireMacOSToolchain(t *testing.T) {
 	t.Helper()
 	for _, tool := range []string{"ffmpeg", "python3", "node", "npm", "mediastreamvalidator", "hlsreport", "safaridriver"} {
@@ -844,9 +844,9 @@ func serveDirectory(dir string) (string, func(), error) {
 
 // --- step 5: Chrome and Safari -------------------------------------------
 
-func runChromeScenario(t *testing.T, proxyBase, scenario string) macosStep {
+func runChromeScenario(t *testing.T, page *playerPage, scenario string) macosStep {
 	t.Helper()
-	args := driveArgs(proxyBase, scenario)
+	args := driveArgs(page, scenario)
 	command := "node hack/player/drive.mjs " + strings.Join(args, " ")
 	run := runDriver(t, 6*time.Minute, args)
 	verdict, detail := renderPlayerStepVerdict(run.Report, run.Overall)
@@ -872,9 +872,9 @@ type runningChromeSoak struct {
 // proves playback advanced after recovery. The extra 30 seconds keeps Chrome
 // active across the validator child's own startup and shutdown overhead rather
 // than ending just before a validator configured for the same duration returns.
-func startChromeSoak(t *testing.T, proxyBase, controlBase string, soakSeconds int) *runningChromeSoak {
+func startChromeSoak(t *testing.T, page *playerPage, controlBase string, soakSeconds int) *runningChromeSoak {
 	t.Helper()
-	args := driveArgs(proxyBase, "encoder-restart",
+	args := driveArgs(page, "encoder-restart",
 		"--player", "hls",
 		"--control", controlBase,
 		"--soak-seconds", strconv.Itoa(soakSeconds+30))
@@ -944,11 +944,11 @@ func finishChromeSoak(run *runningChromeSoak) macosStep {
 // as blocked-not-failed, never a false pass or a Go test failure, matching
 // the "refusal is read the same way everywhere" rule the --control
 // protocol already uses.
-func runSafari(t *testing.T, proxyBase string) macosStep {
+func runSafari(t *testing.T, page *playerPage) macosStep {
 	t.Helper()
 	repo := repoRoot(t)
 	script := filepath.Join(repo, "hack", "player", "drive-safari.py")
-	args := []string{script, "--base-url", proxyBase, "--channel", "ladder"}
+	args := []string{script, "--base-url", page.base, "--origin", page.origin, "--channel", "ladder"}
 	command := "python3 " + strings.Join(args, " ")
 	cmd := exec.Command("python3", args...)
 	var stdout, stderr bytes.Buffer
@@ -1212,13 +1212,13 @@ func runComposedMacOSVerification(t *testing.T, kind string, msvTimeoutSeconds i
 	steps = append(steps, macosStep{Name: "2-start-harness", Verdict: verdictPassed, Detail: "channel LIVE with declared tracks, at least one published position in every declared HLS media playlist, and a measured AVERAGE-BANDWIDTH on every variant -- the last so the validator below reads a settled multivariant playlist rather than a first-second one"})
 
 	sampler := startSampler(t, h, msvTimeoutSeconds)
-	proxyBase, proxy := startPlayerProxy(t, h)
+	page := startPlayerPage(t, h)
 	var chromeSoak *runningChromeSoak
 	var control *playerControl
 	if kind == "soak" {
 		waitForPlayableWindow(t, h, "v1080", "v720", "v540", "a-main")
 		control = startPlayerControl(t, h)
-		chromeSoak = startChromeSoak(t, proxyBase, control.base, msvTimeoutSeconds)
+		chromeSoak = startChromeSoak(t, page, control.base, msvTimeoutSeconds)
 	}
 
 	conformanceStep := runConformance(t, h, reportDir, msvTimeoutSeconds)
@@ -1253,16 +1253,16 @@ func runComposedMacOSVerification(t *testing.T, kind string, msvTimeoutSeconds i
 		h.expectsDiscards("ingest-demux", feedRestartedOnItsSession)
 	} else {
 		for _, scenario := range []string{"abr-settle", "forced-switch"} {
-			steps = append(steps, runChromeScenario(t, proxyBase, scenario))
+			steps = append(steps, runChromeScenario(t, page, scenario))
 		}
 	}
-	steps = append(steps, runSafari(t, proxyBase))
+	steps = append(steps, runSafari(t, page))
 
 	sampleStep := stopSampler(sampler)
 	steps = append(steps, sampleStep)
 
-	stopProcess(proxy)
-	if !proxy.hasExited() {
+	stopProcess(page.proc)
+	if !page.proc.hasExited() {
 		t.Errorf("hack/player/serve.py did not exit after stopProcess")
 	}
 	if !sampler.hasExited() {

@@ -39,8 +39,11 @@ func TestIssue233APlainEncoderRestartIsAbsorbedAtEveryOutageLength(t *testing.T)
 			r.expectsTruncationDiscards(anyAmount, "the encoder is taken away wherever the stream is, and the one that "+
 				"returns can open on an IDR inside the position the old one left open; never measured moving here, "+
 				"so no bound has been held against a run")
-			r.expectsFillerReturnDiscards(requiredAtEvents, "the encoder restarts after the gap into positions the fill wrote over it: 153 to 194 "+
-				"units in the run that first counted it")
+			// Bounded here, and required after the return where the fill wrote
+			// a position the return owns (#913, #2744), as on the matrix lanes.
+			returnsReason := "the encoder restarts after the gap into positions the fill wrote over it: 153 to 194 " +
+				"units in the run that first counted it"
+			r.expectsFillerReturnDiscards(boundedByEvents, returnsReason)
 			r.expectsReanchors("ladder", 1, "encoder restart", requiredAtEvents, "the restart after the gap begins a "+
 				"timeline of its own, which the lane asserts and every gap of the four archived runs (#1674) shows")
 			r.expectsReanchorDiscards(boundedByEvents, "the restart after the gap is re-anchored, and the units of the new session that no "+
@@ -58,6 +61,7 @@ func TestIssue233APlainEncoderRestartIsAbsorbedAtEveryOutageLength(t *testing.T)
 			time.Sleep(ranFor)
 
 			before := ParseMetrics(mustScrape(t, r.Harness))
+			intervalsBefore := len(recordsOfType(timelineRecords(t, r.Harness), "interval.opened"))
 			stopped := time.Now()
 			r.stopFeed()
 			time.Sleep(gap)
@@ -79,6 +83,12 @@ func TestIssue233APlainEncoderRestartIsAbsorbedAtEveryOutageLength(t *testing.T)
 			// lane's finding rather than the next lane's.
 			time.Sleep(10 * time.Second)
 			after := ParseMetrics(mustScrape(t, r.Harness))
+			if returnLandedInFill(t, r.Harness, intervalsBefore) {
+				r.expectsFillerReturnDiscards(requiredAtEvents, returnsReason)
+			} else {
+				t.Logf("gap=%s: the restart re-anchored on the boundary after the fill's last position, so the fill "+
+					"wrote no position it owns and sink is bounded but not required to move", gap)
+			}
 
 			for _, track := range r.tracks() {
 				for _, name := range []string{

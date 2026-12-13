@@ -46,7 +46,7 @@
 // stream nothing, so it survives that; it is per input rather than per PID, and
 // it is an absolute threshold rather than one scaled to the input's measured
 // pacing, so that a capture replayed at socket speed — which arrives faster than
-// real time, not slower — cannot trip it. session.go's maxArrivalSilence carries
+// real time, not slower — cannot trip it. session.go's MaxArrivalSilence carries
 // the argument for the value.
 //
 // Being precise about the other three is load-bearing rather than pedantic — this

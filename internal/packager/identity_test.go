@@ -338,18 +338,21 @@ func TestFiveIntervalsOpeningInsideOnePositionAreReadAsItsSeam(t *testing.T) {
 // audio leaves the break's map A_1 for an own override and comes back onto A_1
 // inside the position it opened on the override. The return is no Interval
 // opening, so that position is held to its EXTINF and its media two frames past
-// it is counted once, as on a return onto A_0. The real seam, the break's own
-// position, is still read as one.
+// it is counted once, as on a return onto A_0. The break's Boundary opens its
+// position: the audio waits for its video's restart rather than enter A_1 inside
+// a position it opened on an override of its own (#2496). A seam inside one is
+// TestFiveIntervalsOpeningInsideOnePositionAreReadAsItsSeam's.
 func TestAReturnOntoABreaksMapAfterAnOwnOverrideIsHeldToTheEXTINF(t *testing.T) {
 	placed := identityPlace(t, timingshapes.ReturnAfterOwnOverride())
 	var seam, own, back int
 	var broke timing.Anchor
+	var before, last int64 // the audio's position before the break's Boundary, and its latest
 	seam, own, back = -1, -1, -1
 	for i, gu := range placed {
 		switch {
 		case gu.Unit.TrackID != timingshapes.Audio:
 		case seam < 0 && gu.Boundary:
-			seam, broke = i, gu.Anchor
+			seam, broke, before = i, gu.Anchor, last
 		case seam >= 0 && own < 0 && gu.Anchor != broke:
 			own = i
 		case own >= 0 && back < 0 && gu.Anchor == broke && gu.Segment == placed[own].Segment:
@@ -357,9 +360,16 @@ func TestAReturnOntoABreaksMapAfterAnOwnOverrideIsHeldToTheEXTINF(t *testing.T) 
 		case own >= 0 && gu.Anchor != broke && gu.Segment > placed[own].Segment:
 			own = i
 		}
+		if gu.Unit.TrackID == timingshapes.Audio {
+			last = gu.Segment
+		}
 	}
 	if back < 0 {
 		t.Fatalf("no audio unit returns onto the break's map inside a position its own override opened (seam %d, own %d)", seam, own)
+	}
+	if placed[seam].Segment == before {
+		t.Errorf("the break's Boundary entered position %d inside it, after audio on another map; "+
+			"waiting for its video's restart, it opens its position (#2496)", before)
 	}
 	if !placed[seam].OnInterval || placed[back].OnInterval {
 		t.Errorf("the break's Boundary is marked %v and the return %v, want true and false", placed[seam].OnInterval, placed[back].OnInterval)
@@ -367,22 +377,11 @@ func TestAReturnOntoABreaksMapAfterAnOwnOverrideIsHeldToTheEXTINF(t *testing.T) 
 	if report, logged := identityRun(t, placed, PolicyShort, -1, nil); len(report.violations) > 0 {
 		t.Errorf("the healthy return counted %v, want nothing\n%s", report.violations, logged)
 	}
-	for _, c := range []struct {
-		name string
-		at   int
-		want []string
-	}{
-		{"the break's seam", seam, nil},
-		{"the return", back, []string{"a-main/" + IdentityEXTINFSum}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			report, logged := identityRunOn(t, placed, PolicyShort, timingshapes.Audio, c.at, func(f *fragmenter) {
-				f.tfdt += uint64(2 * f.frameDuration)
-			})
-			if !slices.Equal(report.violations, c.want) {
-				t.Errorf("counted %v, want %v\n%s", report.violations, c.want, logged)
-			}
-		})
+	report, logged := identityRunOn(t, placed, PolicyShort, timingshapes.Audio, back, func(f *fragmenter) {
+		f.tfdt += uint64(2 * f.frameDuration)
+	})
+	if want := []string{"a-main/" + IdentityEXTINFSum}; !slices.Equal(report.violations, want) {
+		t.Errorf("the return counted %v, want %v\n%s", report.violations, want, logged)
 	}
 }
 

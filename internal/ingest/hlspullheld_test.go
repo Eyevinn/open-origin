@@ -291,7 +291,7 @@ func TestAResumedArrivalTimeChannelsAudioKeepsItsCatchUpStart(t *testing.T) {
 	base := time.Unix(time.Now().Unix()/8*8+16-40, 0)
 	resumed := NewArrivals(24*time.Second, 4*time.Second)
 	// Where the volume ends: three segments of d before the join.
-	resumed.Resume(base.Add(phase).Unix()/4-3, []api.TrackID{"v", "a0", "a1"}, 8*time.Second)
+	resumed.Resume(base.Add(phase).Unix()/4-3, []api.TrackID{"v", "a0", "a1"}, 8*time.Second, nil)
 	units := pullPoster(t, phase, 12*time.Second, resumed, false)
 	got := map[api.TrackID]int64{}
 	for _, unit := range units {

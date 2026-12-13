@@ -181,8 +181,24 @@ func absentInputs(absent []trackSpec, after time.Duration) error {
 		// The input name as well as the address: the address is what is wrong and
 		// the input name is the configuration path the operator edits to fix it,
 		// channels.<channel>.inputs.<input>.address.
-		reasons = append(reasons, fmt.Sprintf("track %s on input %s: no input at %s after %s",
-			track.id, track.input, track.address, after))
+		//
+		// A paired track was waited on at every leg that declares it, so each
+		// is named, the active first: it is the leg an operator looks at first
+		// (#2754). A standby is said to have given nothing in time rather than
+		// nothing at all, because that is all the deadline knows: a standby
+		// that delivered is switched to a lossTimeout after its first unit, and
+		// a track counts only once its parameter sets reach the sink, at the
+		// next IDR; either can fall past the grace.
+		reason := fmt.Sprintf("track %s on input %s: no input at %s after %s",
+			track.id, track.input, track.address, after)
+		if len(track.standbys) > 0 {
+			standbys := make([]string, 0, len(track.standbys))
+			for _, standby := range track.standbys {
+				standbys = append(standbys, fmt.Sprintf("standby input %s at %s", standby.input, standby.address))
+			}
+			reason += ", nor in time from " + strings.Join(standbys, " or ")
+		}
+		reasons = append(reasons, reason)
 	}
 	return permanentDefect{strings.Join(reasons, "; ")}
 }

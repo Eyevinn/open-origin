@@ -84,7 +84,7 @@ func TestAWrapOfTheProgramClockLeavesTheMuxDelayAsItWas(t *testing.T) {
 // measured. The next PCR is the new base's, and every frame after it is measured
 // against that one. The break is said with the discontinuity_indicator on that
 // packet, or detected from a lost packet before it on the PCR PID, or from a
-// silence before it longer than maxArrivalSilence with every counter intact
+// silence before it longer than MaxArrivalSilence with every counter intact
 // (MON-17's arrival gap, session.go's tear): no packet is lost there and nothing
 // is signalled, so only the silence drops the old PCR.
 func TestABreakInTheProgramClockIsNotMeasuredAcross(t *testing.T) {
@@ -127,7 +127,7 @@ func TestABreakInTheProgramClockIsNotMeasuredAcross(t *testing.T) {
 		if i < at {
 			return epoch
 		}
-		return epoch.Add(2 * maxArrivalSilence)
+		return epoch.Add(2 * MaxArrivalSilence)
 	}
 
 	for _, tc := range []struct {

@@ -25,6 +25,7 @@ import (
 	cueerrors "cuelang.org/go/cue/errors"
 	"cuelang.org/go/cue/parser"
 
+	"github.com/Eyevinn/open-origin/internal/demux"
 	"github.com/Eyevinn/open-origin/internal/iframe"
 	"github.com/Eyevinn/open-origin/internal/ingest"
 	"github.com/Eyevinn/open-origin/internal/pathelem"
@@ -737,8 +738,9 @@ const anyElement = "*"
 // secretRefPositions is every path in #Config whose value is #SecretRef, found
 // by walking the compiled schema rather than by reading its text, so that a
 // field is found however it is written: optional or not, beside a default
-// (#SecretRef | *null), behind an alias, in a list or in a struct literal. A
-// map's keys and a list's indices are anyElement.
+// (#SecretRef | *null), behind an alias, in a list (open, fixed-length or
+// beside a default), under a pattern ([string] or any other) or in a struct
+// literal. A map's keys and a list's indices are anyElement.
 var secretRefPositions = sync.OnceValue(func() [][]string {
 	pkg, err := schemaPackage(cuecontext.New())
 	if err != nil {
@@ -754,32 +756,53 @@ var secretRefPositions = sync.OnceValue(func() [][]string {
 })
 
 // maxSchemaDepth bounds walkSecretRefs, so that a recursive definition ends
-// the walk instead of the process. #Config is far shallower.
-const maxSchemaDepth = 24
+// the walk instead of the process. It is the depth of #Config's deepest value,
+// one step per field, map key, list element or disjunction branch, so the walk
+// cuts nothing: a field of #Address's branches (channels.*.inputs.*.address,
+// five steps, then the branch and the field) or a track's field
+// (channels.*.inputs.*.tracks.*.kind, seven steps) is at 7, and the branches of
+// its own disjunction ("video" | "audio") at 8. At 7 the walk would still find
+// today's 14 positions but cut 32 values, so a #SecretRef added one level down
+// would be missed and its value echoed in a refusal.
+// TestTheSchemaWalkReachesEveryValueOfConfig fails as soon as the schema grows
+// a value past it.
+const maxSchemaDepth = 8
 
-// walkSecretRefs appends to positions every path under at whose value is ref.
-func walkSecretRefs(ref, v cue.Value, at []string, positions *[][]string, depth int) {
-	if depth > maxSchemaDepth || !v.Exists() {
-		return
+// walkSecretRefs appends to positions every path under at whose value is ref,
+// and returns the path of every value it left unwalked at maxSchemaDepth.
+func walkSecretRefs(ref, v cue.Value, at []string, positions *[][]string, depth int) (cut [][]string) {
+	if !v.Exists() {
+		return nil
+	}
+	if depth > maxSchemaDepth {
+		return [][]string{slices.Clone(at)}
 	}
 	if ref.Subsume(v, cue.Schema()) == nil && v.Subsume(ref, cue.Schema()) == nil {
 		*positions = append(*positions, slices.Clone(at))
-		return
+		return nil
 	}
-	if op, branches := cue.Dereference(v).Expr(); op == cue.OrOp {
+	op, branches := cue.Dereference(v).Expr()
+	if op == cue.OrOp {
 		for _, branch := range branches {
-			walkSecretRefs(ref, branch, at, positions, depth+1)
+			cut = append(cut, walkSecretRefs(ref, branch, at, positions, depth+1)...)
 		}
-		return
+		return cut
 	}
-	if fields, err := v.Fields(cue.Optional(true)); err == nil {
+	// CUE folds a list beside its default ([...#SecretRef] | *[]) into one
+	// value, which Fields would read as its empty default: walk the list.
+	if _, ok := v.Default(); ok && len(branches) == 1 {
+		v = branches[0]
+	}
+	if fields, err := v.Fields(cue.Optional(true), cue.Patterns(true)); err == nil {
 		for fields.Next() {
-			walkSecretRefs(ref, fields.Value(), append(at, fields.Selector().Unquoted()), positions, depth+1)
+			name := anyElement
+			if fields.Selector().IsString() {
+				name = fields.Selector().Unquoted()
+			}
+			cut = append(cut, walkSecretRefs(ref, fields.Value(), append(at, name), positions, depth+1)...)
 		}
 	}
-	for _, any := range []cue.Selector{cue.AnyString, cue.AnyIndex} {
-		walkSecretRefs(ref, v.LookupPath(cue.MakePath(any)), append(at, anyElement), positions, depth+1)
-	}
+	return cut
 }
 
 // secretRefAt reports how deep into path the #SecretRef position it lies at or
@@ -1258,11 +1281,11 @@ func checkIngestDoors(l ListenersConfig, unkeyedSRT []string) []FieldError {
 		}
 		// "0s" switches the payload clock off; a negative one would arm it in
 		// the past and end every connection at its first read.
-		if door.ReadTimeout < 0 {
+		if door.ReadTimeout != nil && *door.ReadTimeout < 0 {
 			out = append(out, FieldError{
 				Path: "listeners.srt.readTimeout",
 				Msg: fmt.Sprintf(`must not be negative, got %s: use "0s" to switch this door's `+
-					"payload clock off", door.ReadTimeout),
+					"payload clock off", *door.ReadTimeout),
 			})
 		}
 	}
@@ -1605,13 +1628,9 @@ func checkReadiness(cfg *Config, skipped skips) error {
 //
 // Its rules that read d skip an unresolved one through skipped (readsD).
 func checkChannels(cfg *Config, skipped skips) error {
-	// minSegmentDuration is the floor under segmentDuration (#567). DASH's
-	// @startNumber is an xs:unsignedInt and $Number$ is the grid position since
-	// the 1970 epoch (OUT-8), so a Configuration that takes over once the
-	// epoch's age over d passes 2³² has a manifest.mpd that cannot state where
-	// it starts. A fixed second, and not a bound that moves with the date: at
-	// 1s the position fits until 2106.
-	const minSegmentDuration = time.Second
+	// minSegmentDuration is the floor under segmentDuration (#567), whose
+	// reason timing.MinSegmentDuration states.
+	const minSegmentDuration = timing.MinSegmentDuration
 	out := &Error{}
 	// paths is every CMAF-Ingest path declared so far, across channels: the
 	// door is node-level, so two channels' inputs overlap on it exactly as two
@@ -1806,6 +1825,7 @@ func checkChannels(cfg *Config, skipped skips) error {
 			readsD("filler.maxDuration")
 		}
 		out.Fields = append(out.Fields, checkFiller(channel.Filler, prefix)...)
+		out.Fields = append(out.Fields, checkArrivalSilence(channel, prefix)...)
 		out.Fields = append(out.Fields, checkColdStart(channel, prefix)...)
 		out.Fields = append(out.Fields, checkTracks(channel, prefix)...)
 		out.Fields = append(out.Fields, checkReference(channel, prefix)...)
@@ -2024,6 +2044,37 @@ func checkFiller(filler Filler, prefix string) []FieldError {
 		})
 	}
 	return out
+}
+
+// checkArrivalSilence refuses a lossTimeout at or under the transport-stream
+// demux's arrival-silence bound, demux.MaxArrivalSilence, on a channel with a
+// UDP, RTP or SRT input (#2677 row 12). The demux stamps a tear on the media
+// that resumes after that silence; a loss timeout no longer than it declares
+// the input lost first, and the session the tear belonged to is rebuilt before
+// it can be stamped. No default reaches it: lossTimeout defaults to 2·d, and d
+// is at least 1 s. A CMAF-Ingest, Enhanced RTMP or hls-pull input never meets
+// the clause, so a channel of those alone may write any positive value.
+//
+// Zero is an unresolved d with lossTimeout unwritten, judged once the first
+// read resolves it, as checkFiller's maxDuration bound waits.
+func checkArrivalSilence(channel ChannelConfig, prefix string) []FieldError {
+	loss := channel.Filler.LossTimeout
+	if loss <= 0 || loss.Duration() > demux.MaxArrivalSilence {
+		return nil
+	}
+	for _, name := range channel.InputNames() {
+		switch transport := channel.Inputs[name].Address.Transport; transport {
+		case ingest.TransportUDP, ingest.TransportRTP, ingest.TransportSRT:
+			return []FieldError{{
+				Path: prefix + "filler.lossTimeout",
+				Msg: fmt.Sprintf("must be longer than %s on a channel with a transport-stream input, got %s: "+
+					"input %s is %s, whose demux marks a tear only after %s of silence, and a loss "+
+					"timeout no longer than that declares the input lost first",
+					demux.MaxArrivalSilence, loss, name, transport, demux.MaxArrivalSilence),
+			}}
+		}
+	}
+	return nil
 }
 
 // checkColdStart holds the declared-format rule: a channel declares the whole of
@@ -2334,7 +2385,17 @@ func article(kind string) string {
 // is a standby *for* — there is no pairing field, and a pairing field would be
 // a second spelling of a fact the track set already states.
 //
-// Four pairings are refused by name, and the fourth is the interesting one.
+// Five pairings are refused by name, and the fourth is the interesting one. The
+// fifth is a shared name declared with another kind (#2736), or with another
+// bandwidth, language, codec, resolution or channel count (#2740): it is one
+// track, and internal/channel's declaredTracks keeps the first declaration it
+// sees, so a standby sorting first would make the active's reference video an
+// audio track on the timing stage, state its own bandwidth and language in the
+// manifests, and code a cold start's slate in its own format. An attribute one
+// side omits differs too, since the omission is what the first would carry; a
+// one-sided resolution or channels, on the kind it applies to, is left to
+// checkColdStart, which refuses it. A language is compared as written, case
+// included, since each spelling reaches the manifests verbatim.
 //
 // A standby that declares only *some* of the video track set the actives
 // declare between them is refused, because a per-leg switch cannot be made. The
@@ -2381,6 +2442,7 @@ func checkTrackNames(channel ChannelConfig, prefix string) []FieldError {
 	// the operator's key order: a standby declared first must not be judged
 	// against an empty set.
 	activeOn := map[string]string{}
+	declaredOn := map[string]Track{}
 	video := map[string]struct{}{}
 	standbyOn := map[string]string{}
 
@@ -2405,6 +2467,7 @@ func checkTrackNames(channel ChannelConfig, prefix string) []FieldError {
 				continue
 			}
 			activeOn[track.Name] = name
+			declaredOn[track.Name] = track
 			if track.Kind == "video" {
 				video[track.Name] = struct{}{}
 			}
@@ -2422,7 +2485,67 @@ func checkTrackNames(channel ChannelConfig, prefix string) []FieldError {
 				out = append(out, refusal)
 				continue
 			}
-			if _, paired := activeOn[track.Name]; paired {
+			if active, paired := activeOn[track.Name]; paired {
+				// One name is one track (#2736): a standby sorting first would
+				// otherwise hand the timing stage its kind for the active's track.
+				declared := declaredOn[track.Name]
+				if kind := declared.Kind; track.Kind != kind {
+					out = append(out, FieldError{
+						Path: fmt.Sprintf("%sinputs.%s.tracks[%d].kind", prefix, name, i),
+						Msg: fmt.Sprintf(
+							"track %q is %s on input %s and %s on standby input %s: a standby carries "+
+								"the tracks of the active it stands in for, so a name the two share is "+
+								"one track of one kind",
+							track.Name, kind, active, track.Kind, name),
+					})
+				}
+				// The rest of the declaration is the same one track (#2740): the
+				// first declaration states its bandwidth and language in the
+				// manifests and its format in a cold start's slate. A resolution
+				// or channels declared on one side only, on the kind it applies
+				// to, is checkColdStart's to refuse already (formatLeaves counts
+				// every input's tracks), so it is compared only where both sides
+				// declare it. A language is compared case included (user
+				// 2026-12-11): "en" and "EN" would each reach the manifests as
+				// written.
+				named := func(s string) string {
+					if s == "" {
+						return "none"
+					}
+					return strconv.Quote(s)
+				}
+				counted := func(n int) string {
+					if n == 0 {
+						return "none"
+					}
+					return strconv.Itoa(n)
+				}
+				for _, attribute := range []struct {
+					field, on, standby string
+					same, format       bool
+				}{
+					{"bandwidth", counted(declared.Bandwidth), counted(track.Bandwidth),
+						declared.Bandwidth == track.Bandwidth, false},
+					{"language", named(declared.Language), named(track.Language),
+						declared.Language == track.Language, false},
+					{"codec", named(declared.Codec), named(track.Codec), declared.Codec == track.Codec, false},
+					{"resolution", named(declared.Resolution), named(track.Resolution),
+						declared.Resolution == track.Resolution, true},
+					{"channels", counted(declared.Channels), counted(track.Channels),
+						declared.Channels == track.Channels, true},
+				} {
+					coldStarts := attribute.format && (attribute.on == "none" || attribute.standby == "none")
+					if !attribute.same && !coldStarts {
+						out = append(out, FieldError{
+							Path: fmt.Sprintf("%sinputs.%s.tracks[%d].%s", prefix, name, i, attribute.field),
+							Msg: fmt.Sprintf(
+								"track %q declares %s %s on input %s and %s on standby input %s: a standby "+
+									"carries the tracks of the active it stands in for, so a name the two "+
+									"share is one track, declared alike on both",
+								track.Name, attribute.field, attribute.on, active, attribute.standby, name),
+						})
+					}
+				}
 				matched++
 				if _, isVideo := video[track.Name]; isVideo {
 					covered++

@@ -36,9 +36,10 @@ func TestTheChannelDocumentsCarriageReachesTheInitBytes(t *testing.T) {
 	entries := map[bool]string{}
 	for _, policy := range []api.ClassificationPolicy{out, in} {
 		sink := NewSink(SinkOptions{
-			Channel:        "ch-a",
-			Tracks:         declaredFixtureTracks(),
-			Classification: policy,
+			SegmentDuration: sinkSegment,
+			Channel:         "ch-a",
+			Tracks:          declaredFixtureTracks(),
+			Classification:  policy,
 		})
 		_, init, err := sink.describeTrack("v720", carriageSets, mustGrid(t))
 		if err != nil {

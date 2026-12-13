@@ -285,6 +285,165 @@ func TestANodeRestartInsideTheLastCellTreatsItsMediaAsANodeWithoutTheDatabaseDoe
 	}
 }
 
+// TestARestartWhoseFeedGoesSilentFillsNoHeldPosition is the fill's half of
+// #2271: a node restart over the timeline database whose returning feed goes
+// silent on a-main before a-main passes the positions the first process
+// packaged and served. The video either keeps coming or stops with the audio.
+// The slate takes over from each track's held mark, never below it: while
+// those positions are still in the ring, each keeps the bytes it was served with
+// (OUT-8), and no FillerOpened row names a track at a position it holds. That
+// includes the row opening a span for another track, which names every track
+// awaiting fill (#2682).
+func TestARestartWhoseFeedGoesSilentFillsNoHeldPosition(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		kept api.TrackID // the track whose feed goes on, if any
+	}{
+		{"only the audio does not come back", "v720"},
+		{"nothing comes back", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			units := readFixture(t)
+
+			segments, spill := spillingStore(t, dir)
+			events := durableEvents(t, dir)
+			first := startTrunkOn(t, sinkEpoch, segments, events, filled)
+			first.feed(units)
+			if err := first.stop(); err != nil {
+				t.Fatalf("the first run: %v", err)
+			}
+			sealed(t, spill)
+			grid := first.written().grid(t).Config()
+			video := storedPositions(first.written(), "v720")
+			if len(video) == 0 {
+				t.Fatal("the first run stored no v720 position")
+			}
+			_ = events.Close()
+			served := make(map[api.TrackID]map[int64][sha256.Size]byte)
+			held := make(map[api.TrackID]int64)
+			for _, track := range declaredFixtureTracks() {
+				stored := storedPositions(first.written(), track.id)
+				served[track.id] = segmentDigests(t, first.written(), track.id, stored)
+				held[track.id] = slices.Max(stored) + 1
+			}
+
+			restartAt := timing.InstantOfSegment(grid, slices.Max(video)).Add(100 * time.Millisecond)
+			second := startTrunkOn(t, restartAt, resumedStore(t, dir), durableEvents(t, dir), filled)
+			var returning []fixtureUnit
+			for _, unit := range afterOutage(units, restartAt.Sub(sinkEpoch)) {
+				if unit.track == tc.kept || unit.arrivalOffset-restartAt.Sub(sinkEpoch) < 500*time.Millisecond {
+					returning = append(returning, unit)
+				}
+			}
+			second.feed(returning)
+			second.starve(6 * time.Second)
+			// Read while the ring still holds the second run's writes: once they
+			// are evicted the volume serves the first bytes again, which would
+			// hide a slate written over them.
+			for track, before := range served {
+				after := segmentDigests(t, second.written(), track, slices.Collect(maps.Keys(before)))
+				for position, digest := range before {
+					if after[position] != digest {
+						t.Errorf("%s position %d changed its bytes across the restart: the fill wrote a "+
+							"position the first run served (OUT-8, #2682)", track, position)
+					}
+				}
+			}
+			if err := second.stop(); err != nil {
+				t.Fatalf("the second run: %v", err)
+			}
+			if len(second.states.filled["a-main"]) == 0 {
+				t.Fatal("a-main was never filled, so this measures nothing")
+			}
+			for _, event := range channelEvents(t, second.events) {
+				opened, ok := event.(api.FillerOpened)
+				if !ok {
+					continue
+				}
+				at := timing.SegmentAt(grid, opened.From)
+				for _, track := range opened.Tracks {
+					if at < held[track] {
+						t.Errorf("a FillerOpened row names %s at position %d, below its held mark %d (#2682)",
+							track, at, held[track])
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestARestartWhoseFeedBlipsInsideItsHeldCellsStillBracketsASpan is #279's
+// shape after a restart whose clock stands a cell behind every position the
+// volume holds, as it does when the first run's media ran ahead of the clock:
+// the returning feed is lost and comes back before the generator gets a
+// position. The channel went LIVE → FILLER → LIVE, so the timeline holds one
+// span, and it is held where the fill would have taken over: at a track's held
+// mark, never below it, so its row names no track at a position the first run
+// served (OUT-8, #2682).
+func TestARestartWhoseFeedBlipsInsideItsHeldCellsStillBracketsASpan(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	units := readFixture(t)
+
+	segments, spill := spillingStore(t, dir)
+	events := durableEvents(t, dir)
+	first := startTrunkOn(t, sinkEpoch, segments, events, filled)
+	first.feed(units)
+	if err := first.stop(); err != nil {
+		t.Fatalf("the first run: %v", err)
+	}
+	sealed(t, spill)
+	grid := first.written().grid(t).Config()
+	video := storedPositions(first.written(), "v720")
+	if len(video) == 0 {
+		t.Fatal("the first run stored no v720 position")
+	}
+	_ = events.Close()
+	held := make(map[api.TrackID]int64)
+	for _, track := range declaredFixtureTracks() {
+		held[track.id] = slices.Max(storedPositions(first.written(), track.id)) + 1
+	}
+
+	restartAt := timing.InstantOfSegment(grid, slices.Max(video)-1).Add(100 * time.Millisecond)
+	second := startTrunkOn(t, restartAt, resumedStore(t, dir), durableEvents(t, dir), filled)
+	rest := afterOutage(units, restartAt.Sub(sinkEpoch))
+	var blip []fixtureUnit
+	for _, unit := range rest {
+		if unit.arrivalOffset-restartAt.Sub(sinkEpoch) < 300*time.Millisecond {
+			blip = append(blip, unit)
+		}
+	}
+	second.feed(blip)
+	second.say(api.SourceLost)
+	second.feed(restartedAfter(rest, restartAt.Sub(sinkEpoch)+1200*time.Millisecond))
+	second.starve(fillHysteresis + 2*sinkSegment)
+	if err := second.stop(); err != nil {
+		t.Fatalf("the second run: %v", err)
+	}
+	for track, filled := range second.states.filled {
+		if len(filled) != 0 {
+			t.Fatalf("track %s was filled at %v, so the generator had a position and this measures "+
+				"nothing", track, filled)
+		}
+	}
+
+	opened, closed := fillerSpans(t, second)
+	if len(opened) != 1 || len(closed) != 1 {
+		t.Fatalf("LIVE → FILLER → LIVE recorded %d filler.opened and %d filler.closed rows, want one "+
+			"of each (#279)", len(opened), len(closed))
+	}
+	at := timing.SegmentAt(grid, opened[0].From)
+	for _, track := range opened[0].Tracks {
+		if at < held[track] {
+			t.Errorf("the FillerOpened row names %s at position %d, below its held mark %d (#2682)",
+				track, at, held[track])
+		}
+	}
+}
+
 // TestARestartAfterTheDatabaseStoppedTakingRowsMarksEveryOutageMissing is the
 // user's decision of 2026-11-21 over three runs on one segdir. The second run's
 // first write fails (another connection holds the file's write lock past the

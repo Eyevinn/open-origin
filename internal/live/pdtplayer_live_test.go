@@ -65,23 +65,20 @@ func TestPlayersRideABackwardPDTStepOnTheSegmentTimeline(t *testing.T) {
 	waitForLiveChannel(t, h, "ladder", tracks...)
 	waitForPlayableWindow(t, h, tracks...)
 	control := startPDTStepControl(t, h, "ladder", tracks)
-	proxyBase, proxy := startPlayerProxy(t, h)
+	page := startPlayerPage(t, h)
 
-	run := runDriver(t, 6*time.Minute, []string{"--base-url", proxyBase, "--channel", "ladder",
-		"--scenario", "pdt-step", "--repeat", "1", "--player", "dash", "--dash-mpd", "manifest",
-		"--control", control})
-	log := processText(proxy)
-	missing := segmentNotFounds(log, "ladder")
-	dir := h.persistReport("player-pdt-step", map[string]any{"driver": run, "proxyLog": log,
-		"segment404s": missing})
+	run := runDriver(t, 6*time.Minute, driveArgs(page, "pdt-step", "--repeat", "1", "--player", "dash",
+		"--dash-mpd", "manifest", "--control", control))
+	missing := segmentNotFounds(run.Requests, "ladder")
+	dir := h.persistReport("player-pdt-step", map[string]any{"driver": run, "segment404s": missing})
 	// Every line reports on every run: a verdict that failed must not hide a 404.
 	if run.Overall != "passed" {
 		t.Errorf("dash.js across a backward PDT step on manifest.mpd: overall verdict %q, want passed; "+
 			"evidence in %s\nstderr:\n%s", run.Overall, dir, run.Stderr)
 	}
 	// Without manifest.mpd the lane cannot see what #1343 decided for it.
-	manifests := proxiedGets(log, "/channels/ladder/dash/manifest.mpd")
-	timelines := proxiedGets(log, "/channels/ladder/dash/timeline.mpd")
+	manifests := countRequests(run.Requests, "GET /channels/ladder/dash/manifest.mpd")
+	timelines := countRequests(run.Requests, "GET /channels/ladder/dash/timeline.mpd")
 	if manifests == 0 || timelines != 0 {
 		t.Errorf("dash.js loaded manifest.mpd %d times and timeline.mpd %d times, want manifest.mpd only; evidence in %s",
 			manifests, timelines, dir)
@@ -160,19 +157,30 @@ func toldPDTSteps(h *Harness, channel string) map[string]bool {
 	return told
 }
 
-// proxiedGets counts serve.py's log lines for GETs of path, with or without a query.
-func proxiedGets(proxyLog, path string) int {
-	return strings.Count(proxyLog, `"GET `+path+` `) + strings.Count(proxyLog, `"GET `+path+`?`)
+// countRequests counts the recorded requests ("METHOD path status", see driverRun)
+// that begin with prefix, whether the path has a query or not.
+func countRequests(requests []string, prefix string) int {
+	n := 0
+	for _, request := range requests {
+		if strings.HasPrefix(request, prefix+" ") || strings.HasPrefix(request, prefix+"?") {
+			n++
+		}
+	}
+	return n
 }
 
-// proxiedNotFound is one serve.py log line answering 404 on a channel path.
-var proxiedNotFound = regexp.MustCompile(`"GET (/channels/(\S+?)/\S+) HTTP/[\d.]+" 404 `)
+// notFoundRequest is one recorded request answered 404 on a channel path.
+var notFoundRequest = regexp.MustCompile(`^GET (/channels/(\S+?)/\S+) 404$`)
 
 // segmentNotFounds are the segment and init requests (no playlist, no MPD) of
-// the channel that serve.py answered 404, as their paths.
-func segmentNotFounds(proxyLog, channel string) []string {
+// the channel that the node answered 404, as their paths.
+func segmentNotFounds(requests []string, channel string) []string {
 	var paths []string
-	for _, match := range proxiedNotFound.FindAllStringSubmatch(proxyLog, -1) {
+	for _, request := range requests {
+		match := notFoundRequest.FindStringSubmatch(request)
+		if match == nil {
+			continue
+		}
 		path := match[1]
 		if match[2] != channel || strings.HasSuffix(path, ".m3u8") || strings.HasSuffix(path, ".mpd") {
 			continue
@@ -180,4 +188,29 @@ func segmentNotFounds(proxyLog, channel string) []string {
 		paths = append(paths, path)
 	}
 	return paths
+}
+
+// TestTheRequestCountsReadTheRecordedShape holds countRequests and segmentNotFounds to what
+// drive.mjs --log-requests records: "METHOD path status", the method first (#2750 review: a
+// prefix without it matched nothing).
+func TestTheRequestCountsReadTheRecordedShape(t *testing.T) {
+	requests := []string{
+		"GET /channels/ladder/hls/" + thumbnailTrack + ".m3u8 200",
+		"GET /channels/ladder/hls/" + thumbnailTrack + ".m3u8?_HLS_msn=3 200",
+		"HEAD /channels/ladder/hls/" + thumbnailTrack + ".m3u8 200",
+		"GET /channels/ladder/hls/v720.m3u8 200",
+		"GET /channels/ladder/dash/manifest.mpd 200",
+		"GET /channels/ladder/1/v720/7.m4s 404",
+		"GET /channels/ladder/hls/v720.m3u8 404",
+		"GET /channels/other/1/v720/7.m4s 404",
+	}
+	if got := countRequests(requests, imagePlaylistGet); got != 2 {
+		t.Errorf("image playlist GETs = %d, want 2", got)
+	}
+	if got := countRequests(requests, "GET /channels/ladder/dash/manifest.mpd"); got != 1 {
+		t.Errorf("manifest GETs = %d, want 1", got)
+	}
+	if got := segmentNotFounds(requests, "ladder"); len(got) != 1 || got[0] != "/channels/ladder/1/v720/7.m4s" {
+		t.Errorf("segment 404s = %v, want the one ladder segment", got)
+	}
 }

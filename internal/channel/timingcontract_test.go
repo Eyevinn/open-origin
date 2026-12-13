@@ -48,7 +48,7 @@ func TestTheReferenceVideoIsTheFirstVideoDeclaredInInputNameOrder(t *testing.T) 
 		}},
 	}}
 
-	video, audio := NewSink(SinkOptions{Channel: "ch-a", Tracks: declaredTracks(cfg)}).referenceTracks()
+	video, audio := NewSink(SinkOptions{SegmentDuration: sinkSegment, Channel: "ch-a", Tracks: declaredTracks(cfg)}).referenceTracks()
 	if video != "v-zeta" {
 		t.Errorf("the reference video is %q, want v-zeta: input a's first declared video", video)
 	}

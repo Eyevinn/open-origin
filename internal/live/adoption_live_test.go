@@ -265,7 +265,7 @@ const (
 // adoptionInitReleaseBound is how long after the retirement the lane waits for
 // the retired init to go: internal/store releases it on the live namespace's
 // next partition roll, and a partition at the templates' d = 2 s is the store's
-// 10 s floor (partition.go, minPartitionDuration), plus two segments of slack.
+// 10 s floor (partition.go, MinPartitionDuration), plus two segments of slack.
 const adoptionInitReleaseBound = 10*time.Second + 2*2*time.Second
 
 type adoptionExpectation struct {

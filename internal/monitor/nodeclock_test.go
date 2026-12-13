@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 // The host-slew gauge is the easiest metric in this package to test vacuously:
@@ -234,5 +236,53 @@ func TestAStepInsideTheWindowWeighsTheWayAFitWeighsIt(t *testing.T) {
 			"and a difference of the two endpoints reads %+.2f. The fit is the computation "+
 			"#182 validated against an external sampler to two decimal places (+17.63 both).",
 			step, ppm, fitted, endpoints)
+	}
+}
+
+// TestTheHostSlewIsFittedOverItsWholeWindowAtAFastScrapeCadence pins the bound on
+// the history as a spacing and not a count (#2677): however often the node is
+// scraped, the samples kept are at least nodeSlewSampleSpacing apart and still
+// span the whole window, and the gauge is published.
+//
+// A count of 4096 fails both settings: at 10 scrapes a second it fits the last
+// 410 s, and at 100 a second the last 41 s, under nodeSlewMinimumSpan, so the
+// gauge is absent on a node scraped that hard.
+func TestTheHostSlewIsFittedOverItsWholeWindowAtAFastScrapeCadence(t *testing.T) {
+	for _, cadence := range []time.Duration{100 * time.Millisecond, 10 * time.Millisecond} {
+		t.Run(cadence.String(), func(t *testing.T) {
+			clock := newSlewingClock()
+			collector := newNodeClockCollector(clock)
+			out := make(chan prometheus.Metric, 1)
+
+			published := false
+			for elapsed := time.Duration(0); elapsed < nodeSlewWindow+time.Minute; elapsed += cadence {
+				clock.advance(cadence, 50)
+				collector.Collect(out)
+				select {
+				case <-out:
+					published = true
+				default:
+					published = false
+				}
+			}
+
+			samples := collector.samples
+			for i := 1; i < len(samples); i++ {
+				if gap := samples[i].at - samples[i-1].at; gap < nodeSlewSampleSpacing.Seconds() {
+					t.Errorf("samples %d and %d are %.3f s apart at one scrape every %v; "+
+						"the history keeps at most one per %v", i-1, i, gap, cadence, nodeSlewSampleSpacing)
+					break
+				}
+			}
+			// A kept sample is the first scrape at least the spacing after the last, so
+			// two kept samples are less than spacing + cadence apart, and the oldest is
+			// at most that inside the window.
+			if span := samples[len(samples)-1].at - samples[0].at; span < (nodeSlewWindow - nodeSlewSampleSpacing - cadence).Seconds() {
+				t.Errorf("at one scrape every %v the fit spans %.1f s of its %v window", cadence, span, nodeSlewWindow)
+			}
+			if !published {
+				t.Errorf("at one scrape every %v the gauge is absent after %v", cadence, nodeSlewWindow+time.Minute)
+			}
+		})
 	}
 }

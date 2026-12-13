@@ -192,6 +192,11 @@ type Options struct {
 	// api.TimingAnchor, which does not say which constructor made it, and two
 	// nodes that normalised differently would not be byte-identical (HA-4).
 	InheritedTimeline bool
+
+	// Window is the channel's live window, which bounds how far behind one
+	// CheckDeadlines call may find a track (DeadlineBackstop). Zero bounds
+	// nothing, which is what a box-level test wants.
+	Window time.Duration
 }
 
 // Packager turns placed units into Conditioned CMAF and hands the bytes to the
@@ -218,6 +223,7 @@ type Packager struct {
 	policy    Policy
 	conceal   Concealer
 	inherited bool
+	window    time.Duration
 }
 
 // New builds the packager for one Configuration.
@@ -249,6 +255,7 @@ func New(o Options) (*Packager, error) {
 		policy:    o.GOPPolicy,
 		conceal:   o.Conceal,
 		inherited: o.InheritedTimeline,
+		window:    o.Window,
 	}
 	for _, spec := range o.Tracks {
 		if _, duplicate := p.tracks[spec.ID]; duplicate {
@@ -489,17 +496,30 @@ func (f *fragmenter) recorder() MissingRecorder {
 	return f.packager.missing
 }
 
-// noSegment is the open-segment sentinel. It is not zero because segment 0 is a
-// real grid position — the first two seconds of 1 January 1970.
-const noSegment int64 = -1
+// noSegment is the open-segment sentinel. It is the smallest int64 rather than
+// zero or -1 because a grid position is signed: segment 0 is the first two
+// seconds of 1 January 1970, and a stream anchored before the epoch sits below
+// it (the same reason as noNextUnit).
+const noSegment int64 = math.MinInt64
 
-// maxDeadlineCatchUp bounds how many overdue positions one CheckDeadlines
-// call resolves before giving up. A poll that runs every fraction of a
-// segment duration should never see more than a handful at once; a run this
-// long is a sign the caller stopped polling for a very long time rather than
-// a track genuinely needing this many, and failing loudly beats looping
-// indefinitely on a scheduler that is not calling back.
-const maxDeadlineCatchUp = 100000
+// DeadlineBackstop bounds how many overdue positions one CheckDeadlines call
+// resolves before giving up: the positions the channel's window holds,
+// ceil(window / d) (user, 2026-12-10, #2677), 30 at the defaults. A poll that
+// runs every fraction of a segment duration never sees more than a handful at
+// once; a backlog past the window is a caller that stopped polling for longer
+// than anything the channel still lists, and failing loudly, which restarts the
+// channel, beats looping on a scheduler that is not calling back. It was 100000,
+// about 55 hours at d = 2 s, with no source.
+//
+// Zero states no window, a box-level test's: the backstop then resolves every
+// overdue position it finds. internal/ingest's wall-clock bound is derived from
+// this one (ingest.CompositeOptions.DeadlineBackstop).
+func DeadlineBackstop(window, d time.Duration) int64 {
+	if window <= 0 || d <= 0 {
+		return 0
+	}
+	return int64((window + d - 1) / d)
+}
 
 // fragmenter is one track's segment and chunk state.
 type fragmenter struct {
@@ -1291,11 +1311,12 @@ func (f *fragmenter) checkDeadline(now time.Time) error {
 	resolvedThrough := int64(noSegment)
 	spanOpenedThisCall := false
 
-	for iterations := 0; ; iterations++ {
-		if iterations > maxDeadlineCatchUp {
+	backstop := DeadlineBackstop(f.packager.window, segment)
+	for iterations := int64(0); ; iterations++ {
+		if backstop > 0 && iterations > backstop {
 			return fmt.Errorf(
 				"packager: track %s: the deadline backstop did not catch up to %s in %d checks",
-				f.spec.ID, now.Format(time.RFC3339), maxDeadlineCatchUp)
+				f.spec.ID, now.Format(time.RFC3339), backstop)
 		}
 
 		target := f.nextUnresolved()
@@ -1653,6 +1674,11 @@ func (f *fragmenter) emitHeld(duration int64, nextPresentation int64) error {
 		duration = f.frameDuration
 	}
 	if duration <= 0 {
+		duration = f.declaredFrame(f.held.Data)
+	}
+	if duration <= 0 {
+		// A guard, not a rung: every codec this package wraps declares a
+		// frame, and every grid a rate.
 		duration = 1
 	}
 	// An unmeasured duration ends the position's media: every caller closes the
@@ -1724,6 +1750,46 @@ func (f *fragmenter) emitHeld(duration int64, nextPresentation int64) error {
 		f.segEnd = presented
 	}
 	return err
+}
+
+// declaredFrame is one frame of this track, in its timescale, as the track
+// declares it rather than as the stream measured it: what a sample lasts when
+// nothing measured the track's cadence yet, which was one tick (#2678). Audio's
+// is its codec's frame: AAC-LC's 1024 samples (ISO/IEC 14496-3), and 256 per
+// audio block for the Dolby pair, six to an AC-3 syncframe and numblkscod's
+// count, read from payload, to an E-AC-3 one (ETSI TS 102 366 E.1.2.2).
+// Video's is the grid's rate and not the SPS's, which this tree never reads
+// (internal/channel's describesTheSameInit). 0 when neither says.
+func (f *fragmenter) declaredFrame(payload []byte) int64 {
+	switch f.spec.Kind {
+	case paramsets.KindVideo:
+		rate := f.grid.Config().FrameRate
+		if rate.Num > 0 && rate.Den > 0 {
+			return f.spec.Timescale * rate.Den / rate.Num
+		}
+	case paramsets.KindAudio:
+		_, sampleRate, _, err := paramsets.AudioCodecString(f.spec.ParamSets)
+		if err != nil || sampleRate <= 0 {
+			return 0
+		}
+		samples := int64(0)
+		switch f.spec.ParamSets.Codec {
+		case api.CodecAAC:
+			samples = 1024
+		case api.CodecAC3:
+			samples = 6 * 256
+		case api.CodecEAC3:
+			if len(payload) > 4 {
+				blocks := [...]int64{1, 2, 3, 6}[payload[4]>>4&3]
+				if payload[4]>>6 == 3 { // fscod 3 is a reduced rate, always six blocks
+					blocks = 6
+				}
+				samples = blocks * 256
+			}
+		}
+		return samples * f.spec.Timescale / int64(sampleRate)
+	}
+	return 0
 }
 
 // addSample places a finished sample in the open chunk, and is the only way one

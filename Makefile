@@ -183,7 +183,8 @@ MACOS_SOAK_SECONDS ?= 7200
 # the control scenarios can only ever report blocked-not-failed, never a false
 # pass; the only committed --control server lives inside `make live-player`'s
 # composed harness.
-PLAYER_PROXY    ?= http://127.0.0.1:8000
+PLAYER_PAGE     ?= http://127.0.0.1:8000
+PLAYER_ORIGIN   ?= http://127.0.0.1:8081
 PLAYER_CONTROL  ?=
 PLAYER_SCENARIO ?= abr-settle
 PLAYER_REPEAT   ?= 3
@@ -928,7 +929,7 @@ player-driver-check:
 player-check:
 	@command -v node >/dev/null || { echo "make player-check needs Node; see hack/player/README.md"; exit 1; }
 	@test -d hack/player/node_modules || { echo "hack/player/node_modules is missing; run: npm ci --prefix hack/player"; exit 1; }
-	node hack/player/drive.mjs --base-url $(PLAYER_PROXY) --channel $(CHANNEL) \
+	node hack/player/drive.mjs --base-url $(PLAYER_PAGE) --origin $(PLAYER_ORIGIN) --channel $(CHANNEL) \
 		--scenario $(PLAYER_SCENARIO) --repeat $(PLAYER_REPEAT) \
 		$(if $(PLAYER_CONTROL),--control $(PLAYER_CONTROL),)
 
@@ -942,7 +943,7 @@ player-check:
 player-diagnose:
 	@command -v node >/dev/null || { echo "make player-diagnose needs Node; see hack/player/README.md"; exit 1; }
 	@test -d hack/player/node_modules || { echo "hack/player/node_modules is missing; run: npm ci --prefix hack/player"; exit 1; }
-	node hack/player/drive.mjs --base-url $(PLAYER_PROXY) --channel $(CHANNEL) \
+	node hack/player/drive.mjs --base-url $(PLAYER_PAGE) --origin $(PLAYER_ORIGIN) --channel $(CHANNEL) \
 		--scenario $(PLAYER_SCENARIO) --repeat $(PLAYER_REPEAT) \
 		$(if $(PLAYER_CONTROL),--control $(PLAYER_CONTROL),) \
 		--expect-verdict measured-not-passed
@@ -953,7 +954,7 @@ player-diagnose:
 ## `safaridriver --enable` when Safari Automation has not been granted.
 safari-check:
 	@command -v python3 >/dev/null || { echo "make safari-check needs python3"; exit 1; }
-	python3 hack/player/drive-safari.py --base-url $(PLAYER_PROXY) --channel $(CHANNEL)
+	python3 hack/player/drive-safari.py --base-url $(PLAYER_PAGE) --origin $(PLAYER_ORIGIN) --channel $(CHANNEL)
 
 LIVE_PLAYER_RUN = $(if $(value RUN),$(value RUN),^TestPlayers)
 

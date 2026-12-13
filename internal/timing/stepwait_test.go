@@ -120,6 +120,119 @@ func TestAPauseOrAStallInAStepWaitPlacesWhatTheRestartPlacedWithout(t *testing.T
 	}
 }
 
+// steppedRestart is a feed whose video timeline steps 10 s forward on an IDR
+// off its GOP lattice, frame 75, which opens a parameter-set epoch too; the
+// feed then falls silent 3 s and catches up in one burst, video first, while
+// its audio carries on. The stepped IDR's snap lands behind the video already
+// placed, so it waits for the next position's first unit, the lattice IDR at
+// frame 100 (steppedOffLattice, #2149). send says which video frames are sent,
+// and may change one. Each unit's payload carries its frame.
+func steppedRestart(send func(frame int, unit *api.MediaUnit) bool) []api.MediaUnit {
+	const stepped = 75
+	instant := func(frame int, step int64) time.Time {
+		return stageEpoch.Add(ticksDuration(int64(frame)*step, MPEG2TSTimescale))
+	}
+	silent, resumed := instant(stepped, videoStep).Add(100*time.Millisecond), instant(stepped, videoStep).Add(3100*time.Millisecond)
+	arrival := func(at time.Time) time.Time {
+		if at.After(silent) && at.Before(resumed) {
+			return resumed
+		}
+		return at
+	}
+	var units []api.MediaUnit
+	for frame := 0; instant(frame, videoStep).Before(resumed.Add(9 * time.Second)); frame++ {
+		unit := videoUnit(frame, frame%50 == 0 || frame == stepped)
+		unit.ArrivalTS = arrival(unit.ArrivalTS)
+		if frame >= stepped {
+			unit.PTS, unit.DTS = unit.PTS+10*MPEG2TSTimescale, unit.DTS+10*MPEG2TSTimescale
+		}
+		if frame == stepped {
+			unit.ParamSets = &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}}}
+		}
+		unit.Payload = binary.BigEndian.AppendUint64(nil, uint64(frame))
+		if send == nil || send(frame, &unit) {
+			units = append(units, unit)
+		}
+	}
+	for frame := 0; instant(frame, audioStep).Before(resumed.Add(9 * time.Second)); frame++ {
+		unit := audioUnit(frame)
+		unit.ArrivalTS = arrival(unit.ArrivalTS)
+		units = append(units, unit)
+	}
+	slices.SortStableFunc(units, func(a, b api.MediaUnit) int { return a.ArrivalTS.Compare(b.ArrivalTS) })
+	return units
+}
+
+// TestAStepWaitGivenUpBreaksOnItsSteppedIDR is SM11.F5 and F6 of the machines
+// audit (#2667): each way a stepped IDR's wait ends with no next position's
+// first unit to end it. A session that skipped the loss, a run that reaches
+// the evidence buffer's bound (12 units, under the 25 from the stepped IDR to
+// the lattice IDR), a unit that does not continue the run (frame 85 repeats
+// 84's decode time), and an input that closes inside the wait (frame 89 the
+// last video, nothing after it) each give it up: endWait breaks the run on the
+// stepped IDR, as before steppedOffLattice, and every unit is placed or
+// counted, none abandoned, and only the repeat refused. The steady feed's
+// wait ends on the lattice IDR.
+func TestAStepWaitGivenUpBreaksOnItsSteppedIDR(t *testing.T) {
+	t.Parallel()
+	steady := steppedRestart(nil)
+	var closing []api.MediaUnit
+	for _, unit := range steppedRestart(func(frame int, _ *api.MediaUnit) bool { return frame < 90 }) {
+		if unit.TrackID == "v720" || !unit.ArrivalTS.After(steady[0].ArrivalTS.Add(6*time.Second)) {
+			closing = append(closing, unit)
+		}
+	}
+	for _, arm := range []struct {
+		name  string
+		feed  []api.MediaUnit
+		bound int
+		want  uint64
+		// refused: the units refused as implausible, the repeat.
+		refused int
+	}{
+		{"the next position's first unit arrives", steady, 0, 100, 0},
+		{"the session skipped the loss", steppedRestart(func(frame int, _ *api.MediaUnit) bool {
+			return frame < 78 || frame >= 108
+		}), 0, 75, 0},
+		{"the run reaches its bound", steady, 12, 75, 0},
+		{"a unit does not continue the run", steppedRestart(func(frame int, unit *api.MediaUnit) bool {
+			if frame == 85 {
+				unit.PTS, unit.DTS = unit.PTS-videoStep, unit.DTS-videoStep
+			}
+			return true
+		}), 0, 75, 1},
+		{"the input closes", closing, 0, 75, 0},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			options := twoTracks()
+			options.Classification = api.ClassificationPolicy{JudgeFrames: 1, DriftTolerance: time.Second, Debounce: 8}
+			options.PaceToArrival, options.Clock, options.MaxSuspect = true, NewScriptedClock(stageEpoch), arm.bound
+			report := &recordingReporter{}
+			options.Report = report
+			placed := runStageOnClock(t, arm.feed, options, true)
+			breaks := []uint64{}
+			for _, unit := range placed {
+				if unit.Boundary && unit.Unit.TrackID == "v720" {
+					breaks = append(breaks, binary.BigEndian.Uint64(unit.Unit.Payload))
+				}
+			}
+			if len(breaks) == 0 || breaks[0] != arm.want {
+				t.Errorf("the video breaks on frames %v, want first on frame %d", breaks, arm.want)
+			}
+			counted := len(placed) + len(report.implausible)
+			for _, n := range report.dropped {
+				counted += n
+			}
+			if counted != len(arm.feed) || report.dropped[StageEdge] != 0 || len(report.implausible) != arm.refused {
+				t.Errorf("%d placed and %d counted of %d sent, %d of them abandoned on %q and %d refused, want %d",
+					len(placed), counted-len(placed), len(arm.feed), report.dropped[StageEdge], StageEdge,
+					len(report.implausible), arm.refused)
+			}
+		})
+	}
+}
+
 func entry(s []string, i int) string {
 	if i < len(s) {
 		return s[i]

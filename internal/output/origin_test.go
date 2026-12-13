@@ -904,10 +904,27 @@ func (w writtenChannel) session(t *testing.T) api.SegmentWriteSession {
 	return session
 }
 
+// TestAnOriginWithNoWindowLookupIsRefused is #2675: the window is the
+// configuration's, and an origin that restated the schema's default for every
+// channel would list a channel with a shorter window back past what the store
+// keeps, which is #665's defect by another road.
+func TestAnOriginWithNoWindowLookupIsRefused(t *testing.T) {
+	events := timeline.New()
+	t.Cleanup(func() { _ = events.Close() })
+	_, err := NewOrigin(OriginOptions{
+		Store:    store.NewMemory(store.Options{}),
+		Timeline: events,
+		Clock:    timing.NewScriptedClock(originEpoch),
+	})
+	if err == nil || !strings.Contains(err.Error(), "a window lookup") {
+		t.Errorf("an origin with no window lookup: got %v, want the refusal naming the window lookup", err)
+	}
+}
+
 // TestAChannelTheConfigurationNoLongerDeclaresHasNoManifests (#665): after a
 // reapply removes a channel its log rows remain and its last Configuration still
 // projects, but the store ages its namespaces on the window it ran with. The
-// origin once listed it back by defaultWindow, offering segments and inits the
+// origin once listed it back by a default window, offering segments and inits the
 // store had released. A channel the window lookup does not declare now has no
 // manifest, the same 404 as a channel with no Configuration in force.
 func TestAChannelTheConfigurationNoLongerDeclaresHasNoManifests(t *testing.T) {
@@ -940,8 +957,18 @@ func TestAChannelTheConfigurationNoLongerDeclaresHasNoManifests(t *testing.T) {
 
 // fixture writes one Configuration's worth of a channel and returns an origin over
 // it. No channel runs: the origin depends on the store and the timeline and never on
-// a live writer (ARC-3).
+// a live writer (ARC-3). Its run states the default chunkDuration, as every
+// production run states its own.
 func fixture(t *testing.T) (*Origin, writtenChannel) {
+	t.Helper()
+	return chunkedFixture(t, defaultChunk)
+}
+
+// defaultChunk is the schema's default chunkDuration (channel.cue).
+const defaultChunk = 500 * time.Millisecond
+
+// chunkedFixture is fixture with its run stating chunk as its cadence.
+func chunkedFixture(t *testing.T, chunk time.Duration) (*Origin, writtenChannel) {
 	t.Helper()
 
 	segments := store.NewMemory(store.Options{})
@@ -978,6 +1005,7 @@ func fixture(t *testing.T) (*Origin, writtenChannel) {
 		},
 		Classification: api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
 		Anchor:         api.TimingAnchor{PTS: 0, At: originEpoch},
+		ChunkDuration:  chunk,
 	})
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)
@@ -1352,7 +1380,7 @@ func TestAViewNodeRendersTheSameThumbnailDocuments(t *testing.T) {
 		Store:    channel.segments,
 		Timeline: channel.events,
 		Clock:    timing.NewScriptedClock(at),
-		Window:   func(api.ChannelID) time.Duration { return defaultWindow },
+		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
 		Slate: func(api.ChannelID) SlateSource {
 			return SlateSource{Generator: generator, Chunk: time.Second}
 		},
@@ -1365,6 +1393,7 @@ func TestAViewNodeRendersTheSameThumbnailDocuments(t *testing.T) {
 		Store:    channel.segments,
 		Timeline: channel.events,
 		Clock:    timing.NewScriptedClock(at),
+		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
 	})
 	if err != nil {
 		t.Fatalf("NewOrigin(view): %v", err)

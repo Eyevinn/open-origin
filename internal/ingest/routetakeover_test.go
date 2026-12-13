@@ -198,7 +198,7 @@ func srtRouteTable(t *testing.T) routeTable {
 	queues := map[<-chan srtConnection]chan srtConnection{}
 	return routeTable{
 		claim: func(owner context.Context) (any, error) {
-			arriving, err := door.register(owner, route, nil, log)
+			arriving, err := door.register(owner, route, nil, 0, log)
 			if err != nil {
 				return nil, err
 			}

@@ -1425,3 +1425,185 @@ func TestAnUninterruptedFeedStillLocksItsCadence(t *testing.T) {
 		t.Errorf("an uninterrupted feed with a %s GOP locked %s over %d steps", f.gop, gop, steps)
 	}
 }
+
+// restartAfterAnOutage is #2496's feed: an encoder that stops for gap and
+// starts again with both timelines begun again where its first run began, as
+// ffmpeg does, its video arriving behind its audio of the same instant: by
+// before in the first run, by after in the second.
+func restartAfterAnOutage(gap, before, after time.Duration) []api.MediaUnit {
+	const start = 126000 // ffmpeg's 1.4 s
+	ticks := func(d time.Duration) int64 { return int64(d) * MPEG2TSTimescale / int64(time.Second) }
+	var all []api.MediaUnit
+	session := func(from, span, lag time.Duration) {
+		for _, tr := range []struct {
+			id    api.TrackID
+			step  int64
+			video bool
+		}{{"v720", videoStep, true}, {"a-main", audioStep, false}} {
+			for pts := int64(0); pts < ticks(span); pts += tr.step {
+				at := stageEpoch.Add(from + time.Duration(pts)*time.Second/time.Duration(MPEG2TSTimescale))
+				if tr.video {
+					at = at.Add(lag)
+				}
+				all = append(all, api.MediaUnit{TrackID: tr.id, PTS: start + pts, DTS: start + pts, ArrivalTS: at,
+					RandomAccess: !tr.video || pts%(2*MPEG2TSTimescale) == 0})
+			}
+		}
+	}
+	session(0, 26*time.Second, before)
+	session(26*time.Second+gap, 10*time.Second, after)
+	slices.SortStableFunc(all, func(a, b api.MediaUnit) int { return a.ArrivalTS.Compare(b.ArrivalTS) })
+	return all
+}
+
+// TestAnEncoderRestartedAfterAnOutageKeepsItsAudioWholeInEachPosition is
+// #2496: an encoder stops past the loss, and its audio's debounce corroborates
+// the restart while its video still holds the run its IDR opened. The audio
+// took a map of its own at once (#233), on the closed Interval's offset, and
+// the video's break moved it to the new anchor a moment later, so its next unit
+// stepped inside the position by the difference of the two Intervals' snaps:
+// on the live HEVC filler lane 5696 ticks where the feed stepped 1024, which
+// the packager read as a hole and ended the position at (lostFrames), 85
+// units of a-main dropped. A step back is the overlap it drops instead (#264).
+// The audio waits for its video's verdict and is placed on the break's map, so
+// every unit that continues its predecessor in the feed continues it on the
+// grid.
+//
+// Swept over the restart's arrival phase in d, at 37 ms, and over video
+// arriving with its audio and up to 100 ms behind it, inside the 149 ms the
+// audio's debounce takes to corroborate (its eighth unit, seven AAC frames on).
+// Audio further ahead of its video is #2711's, below.
+func TestAnEncoderRestartedAfterAnOutageKeepsItsAudioWholeInEachPosition(t *testing.T) {
+	t.Parallel()
+	audioWholeInEachPosition(t, 0, 40*time.Millisecond, 100*time.Millisecond)
+}
+
+// TestAnEncoderRestartedWithItsAudioFarAheadKeepsItWholeInEachPosition is
+// #2711: the same restart with its audio 200 to 500 ms ahead of its video, as
+// it was before the outage. That audio's run corroborates before its video's
+// run opens, so it took a map of its own on the closed Interval's offset, and
+// the break moved it a moment later, by the two snaps' difference inside a
+// position. It waits instead as long as the closed Interval measured it ahead
+// of its video, plus a frame, and its video's IDR run opens in that wait.
+func TestAnEncoderRestartedWithItsAudioFarAheadKeepsItWholeInEachPosition(t *testing.T) {
+	t.Parallel()
+	audioWholeInEachPosition(t, 200*time.Millisecond, 300*time.Millisecond, 500*time.Millisecond)
+}
+
+// TestARestartedAudioFurtherAheadThanItsMeasuredLeadTakesItsOwnMap is the
+// bound on #2711's wait: audio that comes back further ahead of its video than
+// the closed Interval measured, 500 ms where it was 200 ms, waits that lead and
+// a frame, then takes a map of its own as before (#233) and is placed before
+// its video's run arrives, rather than waiting for a video that may not come.
+func TestARestartedAudioFurtherAheadThanItsMeasuredLeadTakesItsOwnMap(t *testing.T) {
+	t.Parallel()
+	const gap = 4 * time.Second
+	options := twoTracks()
+	options.PaceToArrival = true
+	options.Classification = issue233Policy()
+	restart := stageEpoch.Add(26*time.Second + gap)
+	for _, p := range runStage(t, restartAfterAnOutage(gap, 200*time.Millisecond, 500*time.Millisecond), options) {
+		if p.Unit.ArrivalTS.Before(restart) {
+			continue
+		}
+		if p.Unit.TrackID != "a-main" {
+			t.Fatal("the restart's video was placed before its audio, 500 ms ahead of it: the audio waited " +
+				"past the 200 ms lead its closed Interval measured and a frame")
+		}
+		return
+	}
+	t.Fatal("no unit of the restart was placed")
+}
+
+// TestARestartedAudioWhoseVideoNeverComesIsPlacedOnceItsDeadlinePasses is the
+// same bound with no arrival to end the wait: the restart's audio, 200 ms
+// ahead of its video as measured, corroborates and stops before its deadline,
+// and its video never comes. Held for a unit that is not coming, it would sit
+// until the stage closed; the tick that reads the session as lost (releaseLost)
+// gives it its own map instead.
+func TestARestartedAudioWhoseVideoNeverComesIsPlacedOnceItsDeadlinePasses(t *testing.T) {
+	t.Parallel()
+	const gap, kept = 4 * time.Second, 10 // ten AAC frames, 213 ms: past the debounce, inside 240 ms
+	restart := stageEpoch.Add(26*time.Second + gap)
+	var units []api.MediaUnit
+	audio := 0
+	for _, u := range restartAfterAnOutage(gap, 200*time.Millisecond, 200*time.Millisecond) {
+		if u.ArrivalTS.Before(restart) || u.TrackID == "a-main" && audio < kept {
+			if !u.ArrivalTS.Before(restart) {
+				audio++
+			}
+			units = append(units, u)
+		}
+	}
+	options := twoTracks()
+	options.PaceToArrival = true
+	options.Classification = issue233Policy()
+	s, err := newStage(options)
+	if err != nil {
+		t.Fatalf("newStage: %v", err)
+	}
+	out := make(chan GridUnit, 4*len(units))
+	placed := func() (n int) {
+		for len(out) > 0 {
+			if u := <-out; !u.Unit.ArrivalTS.Before(restart) {
+				n++
+			}
+		}
+		return n
+	}
+	for _, u := range units {
+		if !s.forward(t.Context(), u, out) {
+			t.Fatal("the stage stopped")
+		}
+	}
+	if n := placed(); n != 0 {
+		t.Fatalf("%d of the restart's %d audio units were placed before its deadline; want them waiting", n, kept)
+	}
+	if !s.releaseLost(t.Context(), units[len(units)-1].ArrivalTS.Add(s.lostAfter()), out) {
+		t.Fatal("the stage stopped")
+	}
+	if n := placed(); n != kept {
+		t.Errorf("the tick past its deadline placed %d of the restart's %d audio units; want all, on a map of its own", n, kept)
+	}
+}
+
+// audioWholeInEachPosition sweeps restartAfterAnOutage over the restart's
+// arrival phase in d, at 37 ms, for each lag of the video behind its audio,
+// the same in both runs, and fails on every a-main step inside a position where
+// the feed stepped one frame and the grid did not.
+func audioWholeInEachPosition(t *testing.T, lags ...time.Duration) {
+	t.Helper()
+	const frame = 1024 // one AAC frame at AudioTimescale
+	var shapes, stepped int
+	for gap := 3 * time.Second; gap < 5*time.Second; gap += 37 * time.Millisecond {
+		for _, lag := range lags {
+			options := twoTracks()
+			options.PaceToArrival = true
+			options.Classification = issue233Policy()
+			var last GridUnit
+			placed := 0
+			for _, p := range runStage(t, restartAfterAnOutage(gap, lag, lag), options) {
+				if p.Unit.TrackID != "a-main" {
+					continue
+				}
+				placed++
+				if placed > 1 && p.Segment == last.Segment && p.Unit.DTS-last.Unit.DTS == audioStep {
+					step := p.Anchor.GridTime(p.Grid, p.Unit.DTS, AudioTimescale) -
+						last.Anchor.GridTime(last.Grid, last.Unit.DTS, AudioTimescale)
+					if step != frame {
+						if stepped++; stepped <= 3 {
+							t.Errorf("gap %v, video %v behind: a-main stepped %d ticks inside position %d where "+
+								"the feed stepped one frame (%d)", gap, lag, step, p.Segment, frame)
+						}
+					}
+				}
+				last = p
+			}
+			shapes++
+		}
+	}
+	if stepped > 3 {
+		t.Errorf("and %d more steps", stepped-3)
+	}
+	t.Logf("%d restarts, %d steps inside a position", shapes, stepped)
+}

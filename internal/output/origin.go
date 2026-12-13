@@ -100,18 +100,10 @@ var errNoSuchTrack = errors.New("output: no such track in the configuration in f
 // errNotDeclared reports a channel the node's configuration no longer declares
 // (#665). Its log rows outlive it, and its last Configuration still projects,
 // but the store ages its namespaces on the window it ran with while the origin
-// would list back by defaultWindow, so its manifests answered segments and
+// would list back by a default window, so its manifests answered segments and
 // inits the store had already released. It is the same 404 as a channel with
 // no Configuration in force.
 var errNotDeclared = errors.New("output: the configuration does not declare this channel")
-
-// defaultWindow is the live window every channel advertises when the origin was
-// given no window lookup at all (OriginOptions.Window nil): the schema's default
-// restated. Production always passes a lookup, so it is the window of tests and
-// of an origin built without a configuration; a lookup that answers zero is a
-// channel the configuration does not declare, and gets a 404 rather than this
-// (#665).
-const defaultWindow = 60 * time.Second
 
 // ChannelTimeline is the read side the origin projects: one channel's events over
 // a span.
@@ -187,11 +179,11 @@ type OriginOptions struct {
 	// its cadence, which a test drives by advancing the same clock.
 	Clock timing.Scheduler
 
-	// Window resolves a channel's advertised live window. Nil means
-	// defaultWindow for every channel — the origin answers for channels it holds
-	// no ChannelConfig for, which is the whole point of being a projection. A
-	// lookup that answers zero names a channel the configuration does not
-	// declare, and its manifests answer 404 (#665).
+	// Window resolves a channel's advertised live window, and NewOrigin refuses
+	// a nil one: the window is the configuration's, and an origin that restated
+	// a default would list back past what the store keeps for a channel whose
+	// window is shorter. A lookup that answers zero names a channel the
+	// configuration does not declare, and its manifests answer 404 (#665).
 	Window func(api.ChannelID) time.Duration
 
 	// HLSWindow resolves how much of the window a channel's HLS media and
@@ -302,8 +294,8 @@ func both(r chi.Router, pattern string, h http.HandlerFunc) {
 }
 
 func NewOrigin(o OriginOptions) (*Origin, error) {
-	if o.Store == nil || o.Timeline == nil || o.Clock == nil {
-		return nil, errors.New("output: the origin needs a store, a timeline, and a clock")
+	if o.Store == nil || o.Timeline == nil || o.Clock == nil || o.Window == nil {
+		return nil, errors.New("output: the origin needs a store, a timeline, a clock, and a window lookup")
 	}
 
 	logger := o.Logger
@@ -326,6 +318,7 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 	}
 
 	router := chi.NewRouter()
+	router.Use(anyOrigin)
 	routes := func(channel chi.Router) {
 		channel.Group(func(manifests chi.Router) {
 			if o.Metrics != nil {
@@ -424,6 +417,24 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 	return origin, nil
 }
 
+// anyOrigin lets a page on any origin read every delivery answer, refusals
+// included, and the Date header dash.js reads off the UTCTiming HEAD (#2690):
+// without it a cross-origin player falls back to the instant written in the
+// manifest (internal/dash/number.go). It is set on the origin's own router, so
+// the control port's /origin/* carries it too, serving the bytes the public
+// listener serves any page (internal/monitor/origin.go says what its guard
+// still holds). For the public listener alone, drop the router.Use and wrap
+// o.Public where Bind binds "public" (listeners.go). No preflight is answered
+// and nothing varies by Origin: a GET or a HEAD with no custom header is not
+// preflighted.
+func anyOrigin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Expose-Headers", "Date")
+		next.ServeHTTP(w, r)
+	})
+}
+
 // ServeHTTP implements http.Handler.
 func (o *Origin) ServeHTTP(w http.ResponseWriter, r *http.Request) { o.handler.ServeHTTP(w, r) }
 
@@ -479,7 +490,7 @@ func (o *Origin) serveManifest(protocol api.Protocol) http.HandlerFunc {
 
 		body, contentType, err := api.RenderManifest(input)
 		if errors.Is(err, api.ErrNothingListed) && !monitor.ViewTimePinned(r) {
-			body, contentType, err = o.holdManifest(r.Context(), protocol, input.Grid, err,
+			body, contentType, err = o.holdManifest(r.Context(), protocol, holdBound(input), err,
 				func() ([]byte, string, error) {
 					again, err := inputAt(o.clk.Now().UnixMilli())
 					if err != nil {
@@ -548,25 +559,30 @@ func (o *Origin) serveManifest(protocol api.Protocol) http.HandlerFunc {
 // watermark (ChannelTimeline.PackagedThrough), which is read, not watched.
 const holdPoll = 100 * time.Millisecond
 
-// holdMargin is what a hold allows past a segment and a half, which together
-// make its bound (holdBound).
-const holdMargin = 500 * time.Millisecond
-
 // holdBound is how long a manifest request may be held: d for the first
 // segment to end on the grid — a Configuration can open at the very start of
 // one — then d/2, because a channel on slate completes a position on its sink's
 // deadline poll, twice a segment (internal/channel's deadlineCheckInterval), and
-// then holdMargin for packaging and publishing the watermark. On the #338 rig's
-// cold starts (d = 2 s, slate) the first segment was listed 1–828 ms after its
+// then one chunkDuration for packaging and publishing the watermark: the
+// cadence the run in force states on its ConfigurationOpened row (#2677), zero
+// for a row that states none. On the #338 rig's cold starts (d = 2 s, slate,
+// the default 500 ms chunk) the first segment was listed 1–828 ms after its
 // grid end, over 8 starts, so d alone plus half a second would have cut off a
-// request that arrived at a segment's start in 2 of them. 3.5 s at d = 2 s, and
-// 9.5 s at d = 6 s, which is still under hls.js 1.5's 10 s time-to-first-byte
-// on a media playlist and well under a CDN's origin timeout (CloudFront's
-// default is 30 s). A first segment later than that is a stall, not the
-// start-up window, and gets the nothing-listed 404.
-func holdBound(grid api.GridConfig) time.Duration {
-	segment := timing.SegmentDuration(grid)
-	return segment + segment/2 + holdMargin
+// request that arrived at a segment's start in 2 of them. At the default chunk,
+// 3.5 s at d = 2 s and 9.5 s at d = 6 s, which is still under hls.js 1.5's 10 s
+// time-to-first-byte on a media playlist and well under a CDN's origin timeout
+// (CloudFront's default is 30 s); at d = 6 s a chunk of 1 s or more reaches
+// the former, which then fires before the 404 arrives. A first segment later than that is a stall, not the start-up window,
+// and gets the nothing-listed 404.
+func holdBound(in api.ManifestInput) time.Duration {
+	segment := timing.SegmentDuration(in.Grid)
+	var chunk time.Duration
+	for _, event := range in.Events {
+		if row, is := event.(api.ConfigurationOpened); is {
+			chunk = row.ChunkDuration
+		}
+	}
+	return segment + segment/2 + chunk
 }
 
 // maxHolds bounds how many manifest requests one origin holds at once. A held
@@ -605,7 +621,7 @@ const maxHolds = 1024
 // a Configuration closing under it, ends the hold with the answer the request
 // would have had at once.
 func (o *Origin) holdManifest(
-	ctx context.Context, protocol api.Protocol, grid api.GridConfig, first error,
+	ctx context.Context, protocol api.Protocol, bound time.Duration, first error,
 	render func() ([]byte, string, error),
 ) ([]byte, string, error) {
 	outcome := "expired"
@@ -621,7 +637,7 @@ func (o *Origin) holdManifest(
 	}
 	defer o.held.Add(-1)
 
-	deadline := o.clk.Now().Add(holdBound(grid))
+	deadline := o.clk.Now().Add(bound)
 	ticker := o.clk.NewTicker(holdPoll)
 	defer ticker.Stop()
 	for {
@@ -963,9 +979,6 @@ func (o *Origin) retainedByConfig(
 // windowFor resolves the channel's advertised live window, or zero for a
 // channel the configuration does not declare.
 func (o *Origin) windowFor(channel api.ChannelID) time.Duration {
-	if o.window == nil {
-		return defaultWindow
-	}
 	return o.window(channel)
 }
 
@@ -1386,13 +1399,25 @@ func copyStored(w http.ResponseWriter, r *http.Request, reader io.ReaderAt, cont
 	// A SectionReader turns the store's blocking ReadAt into an io.Reader: it reads
 	// until the store reports io.EOF, which happens when the segment is complete
 	// and not when it merely has no bytes right now.
-	_, _ = io.Copy(newFlushWriter(w), io.NewSectionReader(reader, 0, maxSegmentBytes))
+	_, err := io.Copy(newFlushWriter(w), io.NewSectionReader(reader, 0, maxSegmentBytes))
+	if err != nil && !errors.Is(err, errWritingToClient) {
+		// A read that fails ends a segment that will never complete: one
+		// abandoned while open (store.ErrAbandoned), by a graceful stop its
+		// deadline cut (#2318), an open segment swept or removed, and a
+		// takeover's stop once #2770 makes it abandon (#2764). Ending the
+		// response cleanly would send a short 200 that looks whole and is
+		// cached for an hour, so it is aborted: net/http closes the connection
+		// before the chunked terminator (HTTP/1.1) or resets the stream
+		// (HTTP/2), and logs nothing for ErrAbortHandler. A client that went
+		// away is not one.
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // maxSegmentBytes bounds a SectionReader's declared extent. It is not a limit on a
 // segment — the store decides when a segment ends — it is the "read until EOF"
-// idiom expressed in a type that wants a length.
-const maxSegmentBytes int64 = 1 << 40
+// idiom expressed in a type that wants a length, so it is the largest length.
+const maxSegmentBytes int64 = math.MaxInt64
 
 // flushWriter pushes each chunk to the client as it is copied. Without it the
 // http.Server buffers, and a chunk that became readable the moment it was appended
@@ -1413,10 +1438,14 @@ func (f *flushWriter) Write(p []byte) (int, error) {
 	n, err := f.writer.Write(p)
 	_ = f.control.Flush()
 	if err != nil {
-		return n, fmt.Errorf("output: writing a segment to the client: %w", err)
+		return n, fmt.Errorf("%w: %w", errWritingToClient, err)
 	}
 	return n, nil
 }
+
+// errWritingToClient marks a copy that failed on the client's side, which
+// copyStored tells apart from a read that failed.
+var errWritingToClient = errors.New("output: writing a segment to the client")
 
 // writeText is the origin's one plain-text response path, for the answers that are
 // not media.

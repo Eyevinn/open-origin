@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"time"
 
@@ -527,7 +528,7 @@ func (o StageOptions) maxPaced() int {
 	if o.MaxPaced > 0 {
 		return o.MaxPaced
 	}
-	return defaultMaxPaced
+	return defaultMaxPaced(o.maxLead())
 }
 
 // defaultPlausibilityTolerance is generous against ordinary encoder buffering,
@@ -603,11 +604,25 @@ const defaultMaxLead = 30 * time.Second
 // track's flood evict another track's media — the cross-track coupling #199
 // exists to remove, reintroduced through the memory bound.
 //
-// 4096 is an order of magnitude above what the duration bound admits from an
-// ordinary feed: thirty seconds is 1800 units at 60 fps video and ~1400 at
-// 48 kHz AAC. Nothing a healthy encoder does approaches it, which is what makes
-// tripping it a fact about the sender.
-const defaultMaxPaced = 4096
+// The count is derived from the duration bound rather than set beside it, so
+// the duration bound always meets a legal feed first (#2677). A unit at t is
+// judged once the queue has drained to the clock arrived (drainTrack keeps a
+// unit at the clock, and emit refuses t past arrived + maxLead), so on a track
+// whose units are at least 1/fastestUnitRate apart the queue then holds them in
+// [arrived, t - 1/fastestUnitRate]: at most floor(maxLead × fastestUnitRate),
+// under ceil(maxLead × fastestUnitRate) + 1. A video track's B-frames can wait
+// behind a head not yet due, but video carries at most 60 units a second, far
+// under that rate. At the default 30 s lead the bound is 5626, where a fixed
+// 4096 refused a legal E-AC-3 track about 22 s ahead of the clock by count.
+func defaultMaxPaced(maxLead time.Duration) int {
+	return int(math.Ceil(maxLead.Seconds()*fastestUnitRate)) + 1
+}
+
+// fastestUnitRate is the most units a second any track this stage paces
+// carries: E-AC-3 at 48 kHz with one block per syncframe, 256 samples a unit,
+// the shortest audio frame a door takes (suspectBound's rule in evidence.go).
+// Video stays under it: the grid's frame rates reach 60.
+const fastestUnitRate = 48000.0 / 256
 
 // Stage runs the anchoring stage. It owns and closes the channel it returns, and
 // closes it when its input closes or ctx is cancelled — the same ownership
@@ -1207,6 +1222,13 @@ type suspicion struct {
 	// it off the timestamps (#1926): released concealed when the video is,
 	// re-mapped by remapAwaiting when the video breaks the anchor.
 	awaits bool
+	// restart records that the run awaits instead the verdict on a run its
+	// reference holds from an IDR, an encoder begun again (awaitsItsRestart,
+	// #2496): released on the new anchor when the video breaks it.
+	restart bool
+	// deadline is the arrival by which that run has to open, for a run that
+	// corroborated while its reference held none (awaitsItsRestart, #2711).
+	deadline time.Time
 
 	// late is how far behind its Interval's offset the run's first unit held
 	// by #253's backward half sat, and zero for a run no unit of which was:
@@ -1459,6 +1481,9 @@ func (s *stage) forward(ctx context.Context, unit api.MediaUnit, out chan<- Grid
 		if track.Video && s.estimating() {
 			s.observeGOP(unit)
 		}
+		// Defence, reached by no known shape (#2727): every path that takes the
+		// reference's run in a step wait ends the wait first. Without it, a
+		// channel with no other track would hold its pacer until the input ends.
 		if _, holding := s.suspect[s.reference]; !holding {
 			s.waitFor(waitStep, false)
 		}
@@ -2134,6 +2159,12 @@ func (s *stage) judgeHeld(ctx context.Context, track api.TrackID, out chan<- Gri
 		// #2020). epochLapsed, releaseLost and flush bound it.
 		s.waitFor(waitEpoch, verdict == VerdictUndecided)
 	}
+	if run.restart && s.awaitsItsRestart(track, run) {
+		// Still waiting for its video's verdict, whatever its own steps say: a
+		// unit lost in the wait reads as a run that does not corroborate, and
+		// released concealed, the audio sat on the abandoned anchor (#914).
+		verdict = VerdictUndecided
+	}
 	if n := len(evidence); (verdict == VerdictConcealed || verdict == VerdictAbsorbed) &&
 		n > 2 && n <= s.options.Classification.Debounce && corroborated(evidence[:n-1], s.lockedRate().tolerance()) {
 		// The newest unit made the run long enough to judge and is all that
@@ -2168,10 +2199,22 @@ func (s *stage) judgeHeld(ctx context.Context, track api.TrackID, out chan<- Gri
 			// own map onto the grid may be (#233), unless its video stepped
 			// with it and is still on this one (#1470).
 			if s.steppedWithItsVideo(track) {
-				if run.awaits = s.holdingReplay(s.reference); run.awaits {
+				if run.awaits, run.restart = s.holdingReplay(s.reference), false; run.awaits {
 					break
 				}
 				return s.releaseConcealed(ctx, track, nil, out)
+			}
+			// Nor while its reference holds a run from an IDR: the encoder begun
+			// again, whose video breaks the anchor once it corroborates. Mapped
+			// on its own first, the audio sat on the closed Interval's offset,
+			// and its next unit on the break's map stepped inside the position
+			// by the two snaps' difference: a hole the packager cut the rest of
+			// the position at, or an overlap it dropped (#2496). Nor, for as long
+			// as the Interval measured it ahead of its video and a frame, while
+			// that run has still to open (#2711).
+			if s.awaitsItsRestart(track, run) {
+				run.awaits, run.restart = true, true
+				break
 			}
 			if s.reanchorTrack(ctx, track, out) {
 				return true

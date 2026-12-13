@@ -184,13 +184,6 @@ const (
 	// ring back into the ratio, under-pricing the RSS term about 2.2 times.
 	weightThumbnails = 1
 
-	// weightTrackOther is a declared track of a kind this vocabulary has not met
-	// yet. The schema permits video and audio today (#Track), so nothing reaches
-	// it from a validated document; it exists so that a kind added to the schema
-	// costs something rather than silently costing nothing, which is the failure
-	// mode this whole file is about.
-	weightTrackOther = 1
-
 	// The per-input term, by transport. An input is a socket, a reorder window,
 	// a demuxer and a jitter estimator, and what that costs depends on the
 	// framing: plain UDP is the cheapest thing this node can be fed, RTP adds
@@ -330,22 +323,20 @@ func Weigh(cfg config.ChannelConfig) int {
 	return units
 }
 
-// weightForTrack prices one declared elementary stream.
+// weightForTrack prices one declared elementary stream. The schema admits video
+// and audio only (#Track's kind), so a track that is not video is audio. A kind
+// added to #Track later is priced as audio until this switch names it.
 func weightForTrack(track config.Track) int {
-	switch track.Kind {
-	case "video":
-		switch {
-		case track.Bandwidth >= videoLargeFloorBits:
-			return weightVideoLarge
-		case track.Bandwidth >= videoMediumFloorBits:
-			return weightVideoMedium
-		default:
-			return weightVideoSmall
-		}
-	case "audio":
+	if track.Kind != "video" {
 		return weightAudio
+	}
+	switch {
+	case track.Bandwidth >= videoLargeFloorBits:
+		return weightVideoLarge
+	case track.Bandwidth >= videoMediumFloorBits:
+		return weightVideoMedium
 	default:
-		return weightTrackOther
+		return weightVideoSmall
 	}
 }
 
@@ -371,10 +362,9 @@ var inputWeights = map[string]int{
 
 // weightForTransport prices one input's framing.
 //
-// The default is the UDP weight rather than zero, for the reason
-// weightTrackOther exists: a transport this build has not met should cost
-// something, because the alternative is a node that admits an unbounded number
-// of them.
+// The default is the UDP weight rather than zero: a transport this build has
+// not met should cost something, because the alternative is a node that admits
+// an unbounded number of them.
 func weightForTransport(transport string) int {
 	if weight, known := inputWeights[transport]; known {
 		return weight

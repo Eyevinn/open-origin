@@ -163,6 +163,36 @@ func TestAFirstReadReappliesTheHeldChainNotTheFile(t *testing.T) {
 	}
 }
 
+// TestASIGHUPDuringATakeoverAppliesNothing is #2684's signal half: the taker
+// runs the configuration it loaded at its start, so a SIGHUP this node applied
+// during a takeover was undone at the hand-over. While a taker is on the
+// hand-off socket the reload applies nothing and says so in a WARN, and once the
+// takeover ends with this node running on, the next SIGHUP applies the file.
+func TestASIGHUPDuringATakeoverAppliesNothing(t *testing.T) {
+	node := newReapplyNode(t, reapplyRig{})
+	restart := &restarter{}
+	node.supervision.takingOver = restart.takingOver
+	edited := reapplyDocument + "\ntemplates: slow: heartbeatInterval: \"6h\"\n"
+	if err := os.WriteFile(node.path, []byte(edited), 0o600); err != nil {
+		t.Fatalf("editing the document: %v", err)
+	}
+
+	restart.began()
+	node.supervision.reapply()
+	if generation := node.configs.Generation(); generation != 1 {
+		t.Errorf("a SIGHUP during a takeover applied generation %d; the hand-over undoes it", generation)
+	}
+	if !strings.Contains(node.log.String(), "reload refused: "+monitor.TakeoverRefusal) {
+		t.Errorf("the refused SIGHUP logged no refusal:\n%s", node.log)
+	}
+
+	restart.ranOn("the takeover was taken back")
+	node.supervision.reapply()
+	if generation := node.configs.Generation(); generation != 2 {
+		t.Errorf("a SIGHUP once the takeover was taken back left generation %d, want 2", generation)
+	}
+}
+
 // TestASIGHUPReloadIsSerialisedWithAControlTransaction is #451: a reload and a
 // transaction arriving together must leave the hub on the generation
 // /api/config reports.

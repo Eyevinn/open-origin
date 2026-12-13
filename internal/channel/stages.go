@@ -3,6 +3,7 @@ package channel
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -413,6 +414,8 @@ func Stages(o Options) hub.Stages {
 			Frontier:        frontier,
 			Arrivals:        arrivals,
 			ReferenceVideo:  timingReference(stage.Config),
+			DeadlineBackstop: packager.DeadlineBackstop(stage.Config.Window.Duration(),
+				stage.Config.SegmentDuration.Duration()),
 		})
 
 		// The anchor source the channel pins its grid with, as the document's own
@@ -449,6 +452,7 @@ func Stages(o Options) hub.Stages {
 			ChunkDuration:     stage.Config.ChunkDuration.Duration(),
 			SegmentGranular:   segmentGranular(specs),
 			Pulled:            pulled(specs),
+			AnyPulled:         anyPulled(specs),
 			SourceSegment:     stage.Config.SourceSegmentDuration.Duration(),
 			SourceTimescale:   sourceTimescale(specs),
 			NoTSFraming:       noTSFraming(specs),
@@ -485,9 +489,8 @@ func Stages(o Options) hub.Stages {
 			if from, ok := sink.catchUpFrom(); ok {
 				// It ends on the configured tracks, waiting at most the
 				// channel's lossTimeout for one that has not joined (D-2520-14).
-				tracks, loss := trackNames(sink.options.Tracks), sink.options.Filler.LossTimeout
-				frontier.Resume(from, tracks, loss) // nil on arrival-time
-				arrivals.Resume(from, tracks, loss) // joined by an arrival-time follower only
+				resumeCatchUp(frontier, arrivals, from, trackNames(sink.options.Tracks),
+					sink.options.Filler.LossTimeout, sink.channelLog())
 			}
 		}
 		if report != nil {
@@ -622,9 +625,6 @@ func fillerThresholds(cfg config.Filler) fillerPolicy {
 func redundancyFor(cfg config.ChannelConfig, specs []ingest.InputSpec) ingest.Redundancy {
 	policy := fillerThresholds(cfg.Filler).Policy
 	segment := cfg.SegmentDuration.Duration()
-	if segment <= 0 {
-		segment = 2 * time.Second
-	}
 	policy.Silence = starvationThreshold(segment, segment/2, segmentGranular(specs),
 		cfg.SourceSegmentDuration.Duration())
 	return ingest.Redundancy{Loss: policy, SwitchBack: cfg.SwitchBack}
@@ -792,15 +792,16 @@ func renditions(input config.Input) map[api.TrackID]string {
 // playlistEntries is the most segments an hls-pull input's media playlist may
 // list: the channel's window over its d, plus the three of the live-edge rule
 // (the user's bound on #1248). While the source's d is unread it is the
-// loader's 1 s floor, the smallest d any channel can have, so the bound never
-// refuses what the read value would admit (the lead's decision 3 on #1248).
+// loader's floor, timing.MinSegmentDuration, the smallest d any channel can
+// have, so the bound never refuses what the read value would admit (the lead's
+// decision 3 on #1248).
 func playlistEntries(input config.Input, cfg config.ChannelConfig) int {
 	if input.Address.Transport != ingest.TransportHLSPull {
 		return 0
 	}
 	d := cfg.SegmentDuration.Duration()
 	if d <= 0 {
-		d = time.Second
+		d = timing.MinSegmentDuration
 	}
 	return int(cfg.Window.Duration()/d) + 3
 }
@@ -864,6 +865,18 @@ func pulled(specs []ingest.InputSpec) bool {
 	return len(specs) > 0
 }
 
+// anyPulled is whether any input that will feed the stage is hls-pull
+// (SinkOptions.AnyPulled): pulled's every-input rule would leave a mixed
+// channel's resumed catch-up to the pushed bound (review r2 of #2778).
+func anyPulled(specs []ingest.InputSpec) bool {
+	for _, spec := range specs {
+		if spec.Address.Transport == ingest.TransportHLSPull {
+			return true
+		}
+	}
+	return false
+}
+
 // noTSFraming is whether none of the inputs that will feed the stage is an
 // MPEG-2 TS framing (ingest.TSFramed), so the stage unwraps no 33-bit timestamp
 // (timing.StageOptions.NoTSFraming, DS2).
@@ -914,15 +927,18 @@ func timingReference(cfg config.ChannelConfig) api.TrackID {
 // channel is exactly the case where two inputs carry the same names on purpose.
 //
 // internal/config's checkTrackNames refuses a name declared on two *active*
-// inputs and skips standby inputs entirely (load.go:1401), because the whole a
-// standby has to declare is what the actives declare. So the dedup below is not a
-// belt: for a channel with a standby leg it is the only thing that stops the
-// packager being handed one track twice. #242 deleted it on the reading that the
-// loader already refused every duplicate, and two redundancy lanes in the live
-// suite failed with "track stream0 is declared twice" while make check stayed
-// green.
+// inputs and admits a standby redeclaring an active's name, refusing it where the
+// kind or a declared bandwidth, language, codec, resolution or channels differs
+// (#2736, #2740), so which input sorts first does not change those fields below.
+// Its pid, rendition and reference mark may differ. Its input and address below
+// are its active's where one declares it, else the first input's, and every other
+// leg is a standby (#2754). The dedup is not a belt: for a channel with a
+// standby leg it is the only thing that stops the packager being handed one
+// track twice. #242 deleted it on the reading that the loader already refused
+// every duplicate, and two redundancy lanes in the live suite failed with "track
+// stream0 is declared twice" while make check stayed green.
 func declaredTracks(cfg config.ChannelConfig) []trackSpec {
-	seen := map[api.TrackID]bool{}
+	seen := map[api.TrackID]int{}
 	tracks := make([]trackSpec, 0, len(cfg.Inputs))
 	pair := false
 	active := map[string]string{}
@@ -940,10 +956,19 @@ func declaredTracks(cfg config.ChannelConfig) []trackSpec {
 		input := cfg.Inputs[name]
 		for _, declared := range input.Tracks {
 			id := api.TrackID(declared.Name)
-			if seen[id] {
+			if i, dup := seen[id]; dup {
+				// Another leg of a pair. Inputs are walked in name order, so
+				// the leg seen first precedes every standby appended after it.
+				track := &tracks[i]
+				if name == track.active {
+					track.standbys = slices.Insert(track.standbys, 0, inputLeg{track.input, track.address})
+					track.input, track.address = name, address(input.Address)
+				} else {
+					track.standbys = append(track.standbys, inputLeg{name, address(input.Address)})
+				}
 				continue
 			}
-			seen[id] = true
+			seen[id] = len(tracks)
 			width, height := declaredSize(declared.Resolution)
 			tracks = append(tracks, trackSpec{
 				id:   id,
@@ -1035,9 +1060,6 @@ func kindOf(kind string) paramsets.TrackKind {
 // let two correctly configured nodes classify one discontinuity differently.
 func classificationPolicy(cfg config.ChannelConfig) api.ClassificationPolicy {
 	segment := cfg.SegmentDuration.Duration()
-	if segment <= 0 {
-		segment = 2 * time.Second
-	}
 	return api.ClassificationPolicy{
 		// Half a segment of drift is absorbable; more than that cannot be
 		// concealed inside one segment by definition.
@@ -1053,9 +1075,21 @@ func classificationPolicy(cfg config.ChannelConfig) api.ClassificationPolicy {
 		InbandParamSets: cfg.Carriage == config.CarriageInband,
 		// One frame after a keyframe whose offset moved decides jump or
 		// jitter: the least that can tell them apart, and a hold of one frame
-		// (epic #1254, decision 13). Written as an explicit 1 (decision 25).
-		JudgeFrames: 1,
+		// (epic #1254, decision 13). Written explicitly (decision 25).
+		JudgeFrames: api.DerivedJudgeFrames,
 	}
+}
+
+// resumeCatchUp sets a resumed channel's catch-up on both its clocks (#2520),
+// and log, nil for none, is told of its end by the clock that holds it (#2665):
+// Arrivals, never joined on the PDT anchor, would tell a disarm there.
+func resumeCatchUp(frontier *ingest.Frontier, arrivals *ingest.Arrivals, from int64, tracks []api.TrackID,
+	loss time.Duration, log *slog.Logger) {
+	frontier.Resume(from, tracks, loss, log) // nil on arrival-time
+	if frontier != nil {
+		log = nil
+	}
+	arrivals.Resume(from, tracks, loss, log) // joined by an arrival-time follower only
 }
 
 // announceRefusals wraps the channel's Reporter so the first span a track loses

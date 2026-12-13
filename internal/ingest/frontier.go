@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"log/slog"
 	"sync"
 	"time"
 
@@ -81,6 +82,23 @@ type Frontier struct {
 	resumes, over bool
 	caught        map[api.TrackID]listing
 	wait          catchUpWait
+	log           *slog.Logger // where the catch-up's end is told, nil for none (Resume)
+}
+
+// The reasons a catch-up ends, as the line that tells of it names them (#2665,
+// the user 2026-12-10).
+const (
+	catchUpCaughtUp    = "caught-up"          // every track fetched its listed edge
+	catchUpOutrun      = "outrun"             // a track's fetch fell more than the window behind (D-2520-8)
+	catchUpNeverJoined = "track-never-joined" // lossTimeout passed waiting for a configured track (D-2520-14)
+	catchUpDisarmed    = "disarmed"           // the channel opened on something else before any track joined
+)
+
+// endedCatchUp tells log, nil for none, that the catch-up ended and why.
+func endedCatchUp(log *slog.Logger, reason string) {
+	if log != nil {
+		log.Info("the resumed channel's catch-up ended", "reason", reason)
+	}
 }
 
 // catchUpWait is the catch-up's wait for the configured tracks it has not seen
@@ -183,7 +201,7 @@ func (f *Frontier) read(t time.Time) (at, floor time.Time, ok bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(f.caught) > 0 && f.wait.expired(t) {
-		f.caught, f.over = nil, true // a configured track that never joined (D-2520-14)
+		f.end(catchUpNeverJoined)
 	}
 	if len(f.caught) > 0 {
 		// Catching up: the lowest track's fetched end, no floor and no drop.
@@ -218,7 +236,7 @@ func (f *Frontier) read(t time.Time) (at, floor time.Time, ok bool) {
 		// behind the listed edge at the rejoin. The catch-up is over and the cap
 		// applies again; what has left the origin's playlist by then the
 		// follower skips as left.
-		f.caught, f.over = nil, true
+		f.end(catchUpOutrun)
 		at, ok = time.Time{}, false
 	}
 	for _, l := range f.listed {
@@ -256,15 +274,23 @@ func (f *Frontier) counts(track api.TrackID, t time.Time) bool {
 // Resume sets where a resumed channel's catch-up starts: from, the lowest
 // track's newest position on the volume plus one (#2520), the configured
 // tracks its end waits for, and loss, the channel's lossTimeout, the longest it
-// waits for one that has not joined (D-2520-14). The stage build sets it,
-// before any follower joins. A nil Frontier records nothing.
-func (f *Frontier) Resume(from int64, tracks []api.TrackID, loss time.Duration) {
+// waits for one that has not joined (D-2520-14); log, nil for none, is told of
+// its end (#2665). The stage build sets it, before any follower joins. A nil
+// Frontier records nothing.
+func (f *Frontier) Resume(from int64, tracks []api.TrackID, loss time.Duration, log *slog.Logger) {
 	if f == nil {
 		return
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.from, f.resumes, f.wait = from, true, catchUpWait{tracks: tracks, loss: loss}
+	f.from, f.resumes, f.wait, f.log = from, true, catchUpWait{tracks: tracks, loss: loss}, log
+}
+
+// end ends the catch-up, for this Frontier's life, and tells why. Called with
+// mu held.
+func (f *Frontier) end(reason string) {
+	f.caught, f.over = nil, true
+	endedCatchUp(f.log, reason)
 }
 
 // Disarm ends a resume no track has joined, for this Frontier's life: the
@@ -277,6 +303,9 @@ func (f *Frontier) Disarm() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(f.caught) == 0 {
+		if f.resumes && !f.over {
+			endedCatchUp(f.log, catchUpDisarmed)
+		}
 		f.over = true
 	}
 }
@@ -349,7 +378,7 @@ func (f *Frontier) settle(at time.Time) {
 		}
 	}
 	if f.wait.done(func(track api.TrackID) bool { _, ok := f.caught[track]; return ok }, at) {
-		f.caught, f.over = nil, true
+		f.end(catchUpCaughtUp)
 	}
 }
 
@@ -599,6 +628,7 @@ type Arrivals struct {
 	resumes, over bool
 	caught        map[api.TrackID]caught
 	wait          catchUpWait
+	log           *slog.Logger // where the catch-up's end is told, nil for none (Resume)
 }
 
 // caught is one catching-up track: the instant its fetched media reaches on
@@ -622,16 +652,23 @@ func NewArrivals(window, segment time.Duration) *Arrivals {
 // Resume sets where a resumed channel's catch-up starts: from, the lowest
 // track's newest position on the volume plus one, at d each from the grid's
 // epoch (#2520), and, as Frontier.Resume, the configured tracks its end waits
-// for and the longest it waits for one (D-2520-14). The stage build sets it,
-// before any follower joins. A nil Arrivals records nothing.
-func (a *Arrivals) Resume(from int64, tracks []api.TrackID, loss time.Duration) {
+// for, the longest it waits for one (D-2520-14) and the log told of its end.
+// The stage build sets it, before any follower joins. A nil Arrivals records
+// nothing.
+func (a *Arrivals) Resume(from int64, tracks []api.TrackID, loss time.Duration, log *slog.Logger) {
 	if a == nil {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.from, a.resumes = time.Unix(0, 0).UTC().Add(time.Duration(from)*a.segment), true
-	a.wait = catchUpWait{tracks: tracks, loss: loss}
+	a.wait, a.log = catchUpWait{tracks: tracks, loss: loss}, log
+}
+
+// end is Frontier.end for this clock. Called with mu held.
+func (a *Arrivals) end(reason string) {
+	a.caught, a.over = nil, true
+	endedCatchUp(a.log, reason)
 }
 
 // Disarm is Frontier.Disarm for this clock. A nil Arrivals records nothing.
@@ -642,6 +679,9 @@ func (a *Arrivals) Disarm() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if len(a.caught) == 0 {
+		if a.resumes && !a.over {
+			endedCatchUp(a.log, catchUpDisarmed)
+		}
 		a.over = true
 	}
 }
@@ -751,16 +791,16 @@ func (a *Arrivals) Fetched(track api.TrackID, behind time.Duration, loaded, at t
 	a.caught[track] = c
 	// The end (D-2520-8): this track stands more than the window behind its
 	// listed edge, or every track that joined fetched its own.
-	over := a.window > 0 && behind > a.window
-	if !over {
-		over = true
-		for _, c := range a.caught {
-			over = over && c.behind == 0
-		}
-		over = over && a.wait.done(func(track api.TrackID) bool { _, ok := a.caught[track]; return ok }, at)
+	if a.window > 0 && behind > a.window {
+		a.end(catchUpOutrun)
+		return
 	}
-	if over {
-		a.caught, a.over = nil, true
+	over := true
+	for _, c := range a.caught {
+		over = over && c.behind == 0
+	}
+	if over && a.wait.done(func(track api.TrackID) bool { _, ok := a.caught[track]; return ok }, at) {
+		a.end(catchUpCaughtUp)
 	}
 }
 
@@ -808,7 +848,7 @@ func (a *Arrivals) At(t time.Time) time.Time {
 	}
 	a.mu.Lock()
 	if len(a.caught) > 0 && a.wait.expired(t) {
-		a.caught, a.over = nil, true // a configured track that never joined (D-2520-14)
+		a.end(catchUpNeverJoined)
 	}
 	a.mu.Unlock()
 	held := a.Lag()

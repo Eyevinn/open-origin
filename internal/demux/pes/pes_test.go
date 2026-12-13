@@ -180,3 +180,35 @@ func FuzzPESAssembler(f *testing.F) {
 		}
 	})
 }
+
+// TestATimestampAtOrAbove2To32IsKeptAndOnlyTheThirtyThirdBitWraps pins ptsWrap's
+// 33 bits (ISO/IEC 13818-1 Section 2.4.3.7: PTS and DTS are 33-bit fields). The
+// header below is written byte by byte, not built with an encoder, so the test
+// measures the parser rather than agreeing with its own writer:
+//
+//	PTS 6442450944 = 0x1_8000_0000: 0x3D = '0011' (PTS then DTS follow), PTS[32..30] = 110, marker
+//	                 0x00 0x01 = PTS[29..15] = 0 and marker, 0x00 0x01 = PTS[14..0] = 0 and marker
+//	DTS 4294967296 = 0x1_0000_0000: 0x19 = '0001', DTS[32..30] = 100, marker, then the same zero tail
+//
+// Both are at or above 2^32 and below 2^33, so a wrap at 2^32 turns them into
+// 2147483648 and 0.
+func TestATimestampAtOrAbove2To32IsKeptAndOnlyTheThirtyThirdBitWraps(t *testing.T) {
+	header := []byte{
+		0x00, 0x00, 0x01, 0xE0,
+		0x00, 0x00,
+		0x80, 0xC0, 0x0A,
+		0x3D, 0x00, 0x01, 0x00, 0x01, // PTS 0x1_8000_0000
+		0x19, 0x00, 0x01, 0x00, 0x01, // DTS 0x1_0000_0000
+	}
+	assembler := NewAssembler(1 << 16)
+	if _, _, err := assembler.Add(Packet{Payload: append(header, 0xAA), Start: true}); err != nil {
+		t.Fatalf("the start: %v", err)
+	}
+	got, complete, err := assembler.Flush()
+	if err != nil || !complete {
+		t.Fatalf("flushing produced complete=%v err=%v", complete, err)
+	}
+	if got.PTS != 6442450944 || got.DTS != 4294967296 {
+		t.Errorf("the frame says PTS %d DTS %d, want 6442450944 and 4294967296", got.PTS, got.DTS)
+	}
+}

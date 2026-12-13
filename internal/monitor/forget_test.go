@@ -133,7 +133,7 @@ func TestAnInputRenamedAcrossARestartIsNotListedUnderItsOldName(t *testing.T) {
 		}
 	}
 	state := hub.State{ID: "ch-a", Inputs: []hub.InputDescription{{Name: "main"}}}
-	for _, input := range renderInputs(state, health.Content()["ch-a"]) {
+	for _, input := range renderInputs(state, health.Content()["ch-a"], rateStaleAfter(0)) {
 		if input.Name == "primary" {
 			t.Errorf("/api/streams lists the renamed input under its old name: %+v", input)
 		}

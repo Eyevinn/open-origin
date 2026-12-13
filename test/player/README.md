@@ -1,9 +1,9 @@
 # The player harness
 
 Files for the manual and driven verification steps that need a real player rather than `curl`:
-`serve.py` puts the player page and the delivery origin on one HTTP origin, `index.html` runs
-hls.js and dash.js side by side against it, and `native.html` runs Safari's own HLS engine
-through the same proxy so its requests show up in the same log. `package.json` and
+`serve.py` serves the player page and the pinned players, `index.html` runs hls.js and dash.js side
+by side against the delivery origin its `origin=` names, and `native.html` runs Safari's own HLS
+engine against the same. `package.json` and
 `package-lock.json` pin the two JS libraries (and Playwright, for driving Chrome — see below).
 
 They are here rather than in a shell history for the same reason `hack/tsfeed` and
@@ -39,31 +39,29 @@ overridden). Either way, `npm ci --prefix hack/player` installs in well under th
 Chromium download would take, and `node_modules` holds only `playwright`/`playwright-core` and
 their own small dependencies.
 
-## Why a proxy
+## Why no proxy
 
-`internal/output/origin.go` serves seven routes and no static files, and nothing in M1 asks it for
-`Access-Control-Allow-Origin`. That splits the players in two:
+`internal/output/origin.go` serves media routes and no static files, so the page is served from
+somewhere else: `serve.py` serves it and `/vendor/`, and nothing of a channel. Since #2690 every
+answer carries `Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers: Date`, so
+hls.js and dash.js fetch the origin straight from a page on another origin, and read the `Date` of
+dash.js's UTCTiming HEAD. The page's `origin=` names the origin (the node's default public
+listener, `http://127.0.0.1:8081`, when absent); `drive.mjs --origin`, `drive-safari.py --origin`
+and `make`'s `PLAYER_ORIGIN` pass it on. Until #2750 `serve.py` proxied `/channels/*` so the players
+saw one origin; the bytes under test are the origin's own either way.
 
-- **Safari's native HLS engine needs nothing.** A media element loads a media resource without a
-  CORS check, so `<video src>` cross-origin — or just navigating to the `.m3u8` — works today.
-- **hls.js and dash.js cannot reach it from any page.** They fetch with XHR, so the same-origin
-  policy applies, and the origin serves no page they could be same-origin with.
-
-Proxying `/channels/*` through the port that serves the page removes the question, and is better
-than a browser started with its security switched off: the bytes under test are unmodified. The
-proxy forwards `Range`, passes 404s straight back — a 404 at the live edge is a real answer a
-player is entitled to see — and streams a body that arrives without a `Content-Length` rather than
-buffering it.
-
-Checked before first use: a segment fetched through the proxy is byte-identical to the same segment
-fetched from the origin.
+With no proxy there is no request log. A lane that needs what the page asked for runs
+`drive.mjs --log-requests`, which puts every request the page made, `METHOD path status`, in the
+report's `requests`. `Handler.proxy` stays in `serve.py` for `hack/viewer/serve.py` and the
+field-trial portal, which subclass `Handler` and proxy for reasons of their own; this server routes
+nothing to it.
 
 ## Running it
 
 ```bash
-./hack/player/serve.py --origin http://127.0.0.1:8081 --port 8000
-open 'http://127.0.0.1:8000/?channel=ladder'          # hls.js + dash.js
-open 'http://127.0.0.1:8000/native.html?channel=ladder'   # Safari's own engine
+./hack/player/serve.py --port 8000
+open 'http://127.0.0.1:8000/?channel=ladder&origin=http://127.0.0.1:8081'          # hls.js + dash.js
+open 'http://127.0.0.1:8000/native.html?channel=ladder&origin=http://127.0.0.1:8081'   # Safari's own engine
 ```
 
 Each page gives every player a video element, one button per rendition plus `auto`, and a log that
@@ -92,9 +90,6 @@ reconfiguration verdict reads them for the same reason (below).
 with an empty live playlist for a moment, hls.js and dash.js both treat that as fatal and never
 retry (#115 — reproduced, unchanged by decision; user guide §8), so both MSE players on this page
 are dead until reloaded. Safari's native engine on `native.html` recovers on its own.
-
-`serve.py --verbose` prefixes every proxied request with a UTC timestamp to the millisecond, the
-way the node stamps its own log, so a fetch can be placed against the channel's timeline.
 
 ## The precondition all three driven lanes share
 
@@ -262,7 +257,7 @@ Two things that decide whether such a run measures anything:
 ## `drive.mjs` — a pinned Chrome driver with twelve committed scenarios
 
 ```bash
-node hack/player/drive.mjs --base-url http://127.0.0.1:8000 --channel ladder \
+node hack/player/drive.mjs --base-url http://127.0.0.1:8000 [--origin http://127.0.0.1:8081] --channel ladder \
   --scenario abr-settle [--repeat 3] [--player hls|dash|both] \
   [--dash-mpd timeline|manifest] [--control http://127.0.0.1:9100] \
   [--expect-verdict measured-not-passed] [--soak-seconds 7200] [--page player|viewer]
@@ -311,8 +306,9 @@ no less wall-clock time than that takes (`evaluateProgrammeEnded`). The page's `
 whether the first document a player loaded was open: a start-over that found it closed is
 `blocked-not-failed`, a recorded programme still open is `measured-not-passed`
 (`TestPlayersPlayAProgramme`, `TestPlayersStartOverAProgramme`). A player whose `seekable` range
-starts more than a segment past 0 loaded a programme the channel joined late, whose start it does
-not hold: `blocked-not-failed` (#2400). `pickProgramme` cannot avoid one: the programme list does
+starts more than a segment past 0 loaded a programme whose start the channel does not hold: one it
+joined late, or one whose start has already aged out of the channel's retention (`window`):
+`blocked-not-failed` (#2400). `pickProgramme` cannot avoid either: the programme list does
 not say which positions the channel holds. hls.js counts 0 from its first listed segment, so its
 start check passes on such a programme too.
 
@@ -434,7 +430,13 @@ start/end timestamps and elapsed duration beside the retained per-attempt snapsh
 is both machine-readable and attributable. A player-only attempt that raises is retained as
 `inconclusive-harness` and the soak continues with a fresh context. A control scenario stops after
 retaining such an attempt because its origin may be between opposite mutations; continuing against
-unknown origin state would create evidence, not recover it.
+unknown origin state would create evidence, not recover it. A `--programme` run has no soak and is
+retained the same way; any other run without one ends at the raise, with no report. A
+`--programme` run's raised `node-restart` attempt keeps the samples each player took and the press
+as last read, and one that raised after the run was sent `SIGTERM` (`hack/fieldtrial/viewers.py`
+stopping its viewers, on which Playwright closes the browser) is `blocked-not-failed` instead
+(#2552). A soak's raised attempt keeps neither. Such an attempt has no baseline, so the trial
+grader's start-up gate does not apply to it. Once Chrome has exited, a `SIGTERM` ends the run.
 
 **`--expect-verdict` makes that verdict the success condition, not a label.** Without it, `drive.mjs`
 exits 0 only when the combined verdict is `passed`. With `--expect-verdict measured-not-passed`, it
@@ -583,7 +585,7 @@ string.
 ## `drive-safari.py` — Safari's native engine, via Apple's own WebDriver
 
 ```bash
-./hack/player/drive-safari.py --base-url http://127.0.0.1:8000 --channel ladder
+./hack/player/drive-safari.py --base-url http://127.0.0.1:8000 [--origin http://127.0.0.1:8081] --channel ladder
 ```
 
 Python stdlib only — no Selenium, no third-party HTTP client, no virtualenv, matching

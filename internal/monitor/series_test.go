@@ -673,9 +673,13 @@ func TestTheSeriesRouteAnswersWhyThereIsNoTrend(t *testing.T) {
 	t.Run("every call is bounded", func(t *testing.T) {
 		fake := newFakePrometheus(t)
 		decodeSeries(t, get(t, serving(t, fake.server.URL+"/prom", fake.client()), context.Background()))
+		// The bound is user decision #1510's 5 s, written out here and not taken
+		// from prometheusTimeout: a constant moved to 6 s or 3 s agrees with
+		// itself. The deadline is set when the request starts, so a call's is
+		// ahead by a little under the whole 5 s, never by 4 s or less.
 		for _, ahead := range fake.deadlines {
-			if ahead <= 0 || ahead > prometheusTimeout {
-				t.Errorf("a call's deadline is %s ahead, want within %s", ahead, prometheusTimeout)
+			if ahead <= 4*time.Second || ahead > 5*time.Second {
+				t.Errorf("a call's deadline is %s ahead, want in (4s, 5s]", ahead)
 			}
 		}
 		if len(fake.deadlines) != 2 {

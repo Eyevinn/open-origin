@@ -86,6 +86,102 @@ func TestAProgrammeJournalReadsBackTheRowsStillInTheWindow(t *testing.T) {
 	}
 }
 
+// A held tier is the taker beside a running node that still appends to the
+// journal: its read returns the rows in the window and leaves the file
+// byte-identical, a row past the floor and a line that does not decode included, since a
+// rewrite would lose a row the running node appends between the read and the
+// rename (#2687). The Release then prunes the file, from what it holds by then,
+// the running node's last row among it.
+func TestAHeldTiersProgrammesReadLeavesTheJournalByteIdenticalAndTheReleasePrunesIt(t *testing.T) {
+	dir := t.TempDir()
+	taker := newSpillIn(t, dir)
+	gone, kept := aJournalRow(0, 5, "Gone"), aJournalRow(5, 10, "Kept")
+	for _, entry := range []api.ProgrammeEntry{gone, kept} {
+		if err := taker.RecordProgramme("ch", entry); err != nil {
+			t.Fatalf("RecordProgramme %s: %v", entry.Title, err)
+		}
+	}
+	journal := filepath.Join(dir, "ch", programmeJournalName)
+	cut, err := os.OpenFile(journal, os.O_APPEND|os.O_WRONLY, spillFileMode)
+	if err != nil {
+		t.Fatalf("opening the journal: %v", err)
+	}
+	if _, err = cut.WriteString(`{"type":"programme.entry","event":{"programmeID":"ch/2026-11` + "\n"); err != nil {
+		t.Fatalf("cutting a line short: %v", err)
+	}
+	_ = cut.Close()
+	before, err := os.ReadFile(journal)
+	if err != nil {
+		t.Fatalf("reading the journal: %v", err)
+	}
+
+	taker.Hold()
+	got, err := taker.Programmes("ch", gone.To)
+	if !errors.Is(err, ErrJournalCorrupt) || !sameRows(got, []api.ProgrammeEntry{kept}) {
+		t.Fatalf("the held read = %+v, %v; want the one row in the window and ErrJournalCorrupt", got, err)
+	}
+	after, err := os.ReadFile(journal)
+	if err != nil {
+		t.Fatalf("reading the journal: %v", err)
+	}
+	if string(after) != string(before) {
+		t.Errorf("a held tier's read rewrote the journal: %d bytes before, %d after", len(before), len(after))
+	}
+
+	// The running node's last row, appended after the taker's read and before its release.
+	last := aJournalRow(10, 15, "Last")
+	running := newSpillIn(t, dir)
+	if err = running.RecordProgramme("ch", last); err != nil {
+		t.Fatalf("the running node's RecordProgramme: %v", err)
+	}
+	if _, err = taker.Release(); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	// The file first: a read would prune it itself, and the Release must have.
+	if after, err = os.ReadFile(journal); err != nil || strings.Count(string(after), "\n") != 2 || strings.Contains(string(after), "Gone") {
+		t.Errorf("the release left %q, %v; want the two rows and no cut line, before any read", after, err)
+	}
+	if got, err = taker.Programmes("ch", gone.To); err != nil || !sameRows(got, []api.ProgrammeEntry{kept, last}) {
+		t.Errorf("after the release the journal reads %+v, %v; want Kept and Last", got, err)
+	}
+}
+
+// A takeover restart opens every channel held, and nothing reads the journal
+// after the release until a generation opens, so the release must prune it: a
+// chain of such runs keeps one row per Programme in the window, not every row
+// since the last unheld open (#2687).
+func TestAChainOfHeldRunsKeepsTheJournalAtTheWindow(t *testing.T) {
+	dir := t.TempDir()
+	first := newSpillIn(t, dir)
+	for i := range 2 {
+		if err := first.RecordProgramme("ch", aJournalRow(5*i, 5*i+5, "Early")); err != nil {
+			t.Fatalf("RecordProgramme: %v", err)
+		}
+	}
+	journal := filepath.Join(dir, "ch", programmeJournalName)
+	for run := 1; run <= 4; run++ {
+		airing := aJournalRow(5*run, 5*run+5, "Airing") // the newest row the previous run recorded
+		taker := newSpillIn(t, dir)
+		taker.Hold()
+		if _, err := taker.Programmes("ch", airing.From); err != nil {
+			t.Fatalf("run %d: Programmes: %v", run, err)
+		}
+		if _, err := taker.Release(); err != nil {
+			t.Fatalf("run %d: Release: %v", run, err)
+		}
+		if err := taker.RecordProgramme("ch", aJournalRow(5*(run+1), 5*(run+1)+5, "Next")); err != nil {
+			t.Fatalf("run %d: RecordProgramme: %v", run, err)
+		}
+		body, err := os.ReadFile(journal)
+		if err != nil {
+			t.Fatalf("run %d: reading the journal: %v", run, err)
+		}
+		if lines := strings.Count(string(body), "\n"); lines != 2 {
+			t.Errorf("after takeover run %d the journal holds %d lines, want 2 (the airing Programme and the next):\n%s", run, lines, body)
+		}
+	}
+}
+
 // The startup sweep treats the journal as it treats the resumption record: kept
 // under a channel still configured, deleted with a channel that is not, and a
 // rewrite's abandoned temp deleted under any channel, none of it Foreign.

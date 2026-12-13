@@ -54,19 +54,20 @@ const tsfeedPeriod = 7 * 188 * 8 / 1_500_000.0
 //
 // An arm whose expected slope is within twice that of 0 cannot tell a reported
 // clock from a corrected one, and does not decide. Twice 9 is under 30, so one of
-// the two arms always decides, whatever this host's slew. Reading the gauge once
-// a frame fills open_origin_node_clock_slew_ppm's 4096 samples in 164 s, so the
-// lane fits its own clocks' slew over the run beside it; where the two differ by
-// more than the accuracy the slew moved during the run, and the arm does not
-// decide either. A16's 5 s ticket stays quiet: 30 ppm reaches it in 46 h.
+// the two arms always decides, whatever this host's slew. Read once a frame,
+// open_origin_node_clock_slew_ppm keeps samples at least nodeSlewWindow/4096
+// apart, about one read in four, and is fitted over the last 600 s, the run's
+// own span (#2677), so it is the slew the skew walked against over the run. The
+// lane's own fit of its clocks over the run is logged beside it, and a gauge
+// that read otherwise moves want with it. A16's 5 s ticket stays quiet: 30 ppm
+// reaches it in 46 h.
 func TestAThirtyPpmFeedIsReportedNotCorrected(t *testing.T) {
 	t.Parallel()
 	const (
 		feedFor   = 10 * time.Minute
 		segment   = 2 * time.Second
 		frame     = 40 * time.Millisecond // encode25's 25 fps
-		accuracy  = 2.0                   // ppm, tsfeed's realised accuracy (tsfeed.py:156-158)
-		tolerance = 9.0                   // ppm: accuracy + 3 × the slope's measured scatter (#1420)
+		tolerance = 9.0                   // ppm: tsfeed's realised accuracy, 2 (tsfeed.py:156-158), + 3 × the slope's measured scatter (#1420)
 	)
 	file := filepath.Join(t.TempDir(), "drift.ts")
 	encode25(t, file, int((feedFor+time.Minute)/time.Second))
@@ -169,9 +170,6 @@ func TestAThirtyPpmFeedIsReportedNotCorrected(t *testing.T) {
 					t.Errorf("|skew| reached %.3f s, past A16's 5 s ticket", worst)
 				}
 				switch {
-				case math.Abs(slew-ownPPM) > accuracy:
-					t.Skipf("inconclusive-harness: the node's slew %+.2f ppm, over its last 4096 readings, is not this "+
-						"run's %+.2f ppm: the host's slew moved during the run", slew, ownPPM)
 				case math.Abs(want) < 2*tolerance:
 					// A node that tracked the source would read a slope near 0,
 					// and so does want when this host's wall clock slews near

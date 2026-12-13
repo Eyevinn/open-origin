@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,6 +86,134 @@ func TestADrainedChannelPairsOpenContentOnlyWithRunningOrStopping(t *testing.T) 
 	node.assertHeld()
 }
 
+// The three tests below are #2663: a reapply whose stop of ch-a is cut by its
+// deadline leaves the old pipeline running under the id, as a write stuck on a
+// stalled volume does (internal/hub's leftover, #771). Its sink last reported
+// LIVE, and nothing reports STOPPED until that write returns, so the content
+// the id reads is the old pipeline's while the hub's record under the id is
+// already the reapply's: SM1 table P rows P2, P4 and P12. Each test waits on
+// the hub's own trace for the record it puts beside the leftover, and asks that
+// the read after it saw the leftover's open content under the id, or, for a
+// rejected record, no row at all (the user's decision on #2663), so the
+// invariant is not held over a window that never opened. The window lasts until
+// the leftover's pipeline ends, which nothing bounds.
+
+// TestARejectedChannelNeverPairsWithItsLeftoversContent is P2: a reapply that
+// rejects ch-a, whose stop overruns. ch-a has no row while its leftover runs.
+func TestARejectedChannelNeverPairsWithItsLeftoversContent(t *testing.T) {
+	node := newAxesNode(t, 0)
+	node.start()
+	node.awaitOpened()
+
+	node.reapplyOverrunning(`node: role: "view"`)
+	node.awaitLifecycle(hub.LifecycleRejected)
+	node.check("after the reject")
+
+	node.assertReached("after the reject/no row")
+	node.assertHeld()
+}
+
+// TestAReplacementWaitingOnALeftoverNeverPairsWithItsContent is P4: a reapply
+// that restarts ch-a, whose stop overruns, so the replacement waits admitted
+// for the leftover's end or one more drain timeout.
+func TestAReplacementWaitingOnALeftoverNeverPairsWithItsContent(t *testing.T) {
+	node := newAxesNode(t, 0)
+	node.start()
+	node.awaitOpened()
+
+	node.reapplyOverrunning(`channels: "ch-a": heartbeatInterval: "30m"`)
+	node.awaitLifecycle(hub.LifecycleAdmitted)
+	node.check("after the restart")
+
+	node.assertReached("after the restart/LIVE")
+	node.assertHeld()
+}
+
+// TestADrainedReplacementNeverPairsWithALeftoversContent is P12: the node
+// drains while P4's replacement waits, so the replacement goes straight to
+// stopped beside the leftover.
+func TestADrainedReplacementNeverPairsWithALeftoversContent(t *testing.T) {
+	node := newAxesNode(t, 0)
+	node.start()
+	node.awaitOpened()
+
+	node.reapplyOverrunning(`channels: "ch-a": heartbeatInterval: "30m"`)
+	drain, cancel := context.WithCancel(t.Context())
+	cancel() // the leftover cannot end before the stall is released
+	if err := node.channels.Stop(drain); err == nil {
+		t.Fatal("Stop: nil, though the leftover is still running")
+	}
+	node.awaitLifecycle(hub.LifecycleStopped)
+	node.check("after the drain")
+
+	node.assertReached("after the drain/LIVE")
+	node.assertHeld()
+}
+
+// TestAStartedReplacementPairsItsRecordWithALeftoversContent is the edge of the
+// three above, and SM1's one allowed break of I1 (the user's decision on
+// #2715): once the replacement P4 holds back has started, at the bound of one
+// more drain timeout, its record is its own, restarting and failed with their
+// reasons, while the content under the id is still the leftover's LIVE. The
+// store refuses nothing here, as store.Memory opens the replacement's
+// Configuration as it opens any. On a node the replacement's chain fails
+// before its sink opens its first Configuration: for one, the strict start
+// policy refuses a declared track its input does not carry
+// (internal/channel/sink.go:1377, :1488), which fails it at once. Here its
+// scripted source fails to start instead, which no shipped input does: a
+// stand-in for that class, retryable, so restarting is read before failed.
+// Its sink reports nothing, and the one content word an id has
+// (monitor.Health.Channel) stays the leftover's until that pipeline ends.
+func TestAStartedReplacementPairsItsRecordWithALeftoversContent(t *testing.T) {
+	node := newAxesNode(t, 0)
+	node.start()
+	node.awaitOpened()
+
+	next := node.reapplyOverrunning(`channels: "ch-a": heartbeatInterval: "30m"`)
+	node.awaitLifecycle(hub.LifecycleAdmitted)
+	node.sourcesFail.Store(true)
+	node.clock.Advance(next.Listeners.DrainTimeout.Duration())
+	node.awaitLifecycle(hub.Lifecycle("restarting"))
+	if row := node.row(); row.Lifecycle != "restarting" || row.Reason == "" {
+		t.Errorf("the started replacement reads %+v, not restarting with its reason", row)
+	}
+
+	node.clock.Advance(axesBackoff)
+	node.awaitLifecycle(hub.LifecycleFailed)
+	if row := node.row(); row.Lifecycle != string(hub.LifecycleFailed) || row.Reason == "" || row.Restarts != 1 {
+		t.Errorf("the failed replacement reads %+v, not failed with its reason and one restart", row)
+	}
+
+	node.assertReached("restarting/LIVE", "failed/LIVE")
+}
+
+// reapplyOverrunning stalls every write session's calls, as a stalled volume
+// does, and reapplies axesDocument with edit under a deadline that has already
+// passed, so the reapply's stop of ch-a overruns and leaves its pipeline
+// running. The stall is released at cleanup. It returns the edited document.
+func (n *axesNode) reapplyOverrunning(edit string) *config.Config {
+	n.t.Helper()
+	next, err := config.Load(config.FromBytes("config.cue", []byte(axesDocument+edit)))
+	if err != nil {
+		n.t.Fatalf("loading the edited document: %v", err)
+	}
+	n.stalled.Store(true)
+	n.t.Cleanup(func() { n.release.Do(func() { close(n.stall) }) })
+	// The lifecycles traced so far are the first pipeline's, so a wait after
+	// this one is for the reapply's record.
+	for len(n.traced) > 0 {
+		<-n.traced
+	}
+
+	deadline, cancel := context.WithCancel(n.t.Context())
+	cancel()
+	plan := n.channels.Reconcile(deadline, next)
+	if len(plan) != 1 || !plan[0].Unfinished {
+		n.t.Fatalf("the reapply's plan is %+v, not one step whose stop overran", plan)
+	}
+	return next
+}
+
 // axesNode is one channel, ch-a, on a hub, with /api/streams read at each
 // checkpoint.
 type axesNode struct {
@@ -100,8 +229,17 @@ type axesNode struct {
 	// reconfigured is sent to once the sink opens Configuration 2.
 	reconfigured chan struct{}
 
+	// stall holds every write session call while stalled is set, until
+	// released.
+	stall   chan struct{}
+	stalled atomic.Bool
+	release sync.Once
+
+	// sourcesFail makes every chain's source from then on fail to start.
+	sourcesFail atomic.Bool
+
 	mu      sync.Mutex
-	reached map[string]bool // each lifecycle, and each "lifecycle/STATE" pair, read
+	reached map[string]bool // each lifecycle, "lifecycle/STATE" pair and "checkpoint/STATE" or "checkpoint/no row" read
 	broken  []string        // reads that broke SM1.I1
 }
 
@@ -120,6 +258,7 @@ func newAxesNode(t *testing.T, refuseFrom api.ConfigID) *axesNode {
 		traced:  make(chan hub.Lifecycle, 16),
 		running: make(chan struct{}, 4),
 		reached: map[string]bool{},
+		stall:   make(chan struct{}),
 
 		reconfigured: make(chan struct{}, 1),
 	}
@@ -181,17 +320,37 @@ func (n *axesNode) trace(event hub.TraceEvent) {
 	n.traced <- lifecycle
 }
 
-// check reads /api/streams and records every row's pair, and each row that
-// breaks SM1.I1.
+// axesRow is ch-a's row in /api/streams, the fields these tests read.
+type axesRow struct {
+	ID        string `json:"id"`
+	Lifecycle string `json:"lifecycle"`
+	State     string `json:"state"`
+	Reason    string `json:"reason"`
+	Restarts  int    `json:"restarts"`
+}
+
+// row reads ch-a's row from /api/streams.
+func (n *axesNode) row() axesRow {
+	n.t.Helper()
+	recorder := httptest.NewRecorder()
+	n.control.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/streams", nil))
+	var body struct {
+		Channels []axesRow `json:"channels"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); recorder.Code != http.StatusOK || err != nil ||
+		len(body.Channels) != 1 {
+		n.t.Fatalf("/api/streams = %d (%v): %s", recorder.Code, err, recorder.Body)
+	}
+	return body.Channels[0]
+}
+
+// check reads /api/streams and records every row's pair, the content it read
+// at this checkpoint, and each row that breaks SM1.I1.
 func (n *axesNode) check(at string) {
 	recorder := httptest.NewRecorder()
 	n.control.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/streams", nil))
 	var body struct {
-		Channels []struct {
-			ID        string `json:"id"`
-			Lifecycle string `json:"lifecycle"`
-			State     string `json:"state"`
-		} `json:"channels"`
+		Channels []axesRow `json:"channels"`
 	}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &body); recorder.Code != http.StatusOK || err != nil {
 		n.mu.Lock()
@@ -202,9 +361,13 @@ func (n *axesNode) check(at string) {
 
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if len(body.Channels) == 0 {
+		n.reached[at+"/no row"] = true
+	}
 	for _, row := range body.Channels {
 		n.reached[row.Lifecycle] = true
 		n.reached[row.Lifecycle+"/"+row.State] = true
+		n.reached[at+"/"+row.State] = true
 		if row.State != string(monitor.ChannelStopped) &&
 			row.Lifecycle != string(hub.LifecycleRunning) && row.Lifecycle != "stopping" {
 			n.broken = append(n.broken, fmt.Sprintf("%s: %s is %s with content %s", at, row.ID, row.Lifecycle, row.State))
@@ -238,8 +401,8 @@ func (n *axesNode) awaitOpened() {
 	}
 }
 
-// assertReached fails unless each lifecycle or "lifecycle/STATE" pair in want
-// was read: an invariant held over reads that never saw open content, or never
+// assertReached fails unless each lifecycle, "lifecycle/STATE", "checkpoint/STATE" or
+// "checkpoint/no row" in want was read: an invariant held over reads that never saw open content, or never
 // saw the lifecycles it forbids content in, would hold vacuously. admitted is
 // never asked for: the hub enters it before the channel is in its set, so no
 // read at a transition can see it.
@@ -270,6 +433,9 @@ func (n *axesNode) assertHeld() {
 // and closes it on a graceful stop, as a source ending does.
 func (n *axesNode) source(o hub.StageOptions) hub.Source {
 	return func(ctx context.Context) (<-chan api.MediaUnit, <-chan api.SourceEvent, error) {
+		if n.sourcesFail.Load() {
+			return nil, nil, errAxesSourceFailed
+		}
 		media := make(chan api.MediaUnit)
 		events := make(chan api.SourceEvent)
 		go func() {
@@ -298,6 +464,9 @@ func (n *axesNode) source(o hub.StageOptions) hub.Source {
 	}
 }
 
+// errAxesSourceFailed is a source's failure to start.
+var errAxesSourceFailed = errors.New("the source does not start")
+
 // errAxesRefused is the store's refusal of a Configuration's write session.
 var errAxesRefused = errors.New("the store refuses this Configuration's namespace")
 
@@ -316,13 +485,54 @@ func (s axesStore) OpenWrite(ctx context.Context, scope api.WriteScope) (api.Seg
 		return nil, errAxesRefused
 	}
 	session, err := s.Memory.OpenWrite(ctx, scope)
-	if err == nil && scope.ConfigID == 2 {
+	if err != nil {
+		return nil, err
+	}
+	if scope.ConfigID == 2 {
 		select {
 		case s.node.reconfigured <- struct{}{}:
 		default:
 		}
 	}
-	return session, err
+	return axesSession{SegmentWriteSession: session, node: s.node}, nil
+}
+
+// axesSession is a write session on a volume that stalls while the node says
+// so: each call waits for the stall's release.
+type axesSession struct {
+	api.SegmentWriteSession
+	node *axesNode
+}
+
+func (s axesSession) wait() {
+	if s.node.stalled.Load() {
+		<-s.node.stall
+	}
+}
+
+func (s axesSession) PutInit(track api.TrackID, version int, data []byte) error {
+	s.wait()
+	return s.SegmentWriteSession.PutInit(track, version, data)
+}
+
+func (s axesSession) AppendChunk(track api.TrackID, seg int64, chunk []byte) error {
+	s.wait()
+	return s.SegmentWriteSession.AppendChunk(track, seg, chunk)
+}
+
+func (s axesSession) CompleteSegment(track api.TrackID, seg int64) error {
+	s.wait()
+	return s.SegmentWriteSession.CompleteSegment(track, seg)
+}
+
+func (s axesSession) RemoveSegment(track api.TrackID, seg int64) error {
+	s.wait()
+	return s.SegmentWriteSession.RemoveSegment(track, seg)
+}
+
+func (s axesSession) Close() error {
+	s.wait()
+	return s.SegmentWriteSession.Close()
 }
 
 var axesEpoch = time.Date(2026, time.November, 13, 9, 0, 0, 0, time.UTC)

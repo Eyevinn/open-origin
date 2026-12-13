@@ -12,6 +12,7 @@ import (
 
 	"github.com/Eyevinn/open-origin/internal/config"
 	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/ingest"
 	"github.com/Eyevinn/open-origin/internal/testgolden"
 	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/Eyevinn/open-origin/pkg/api"
@@ -525,6 +526,82 @@ func TestStreamsCarriesEveryFactTheChannelPageShows(t *testing.T) {
 		t.Fatalf("/api/streams = %d, want %d: %s", response.Code, http.StatusOK, response.Body)
 	}
 	testgolden.Assert(t, "one-channel", response.Body.Bytes())
+}
+
+// TestAnArrivalReadingIsStaleJustPastItsChannelsDerivedBound pins
+// rateStaleAfter at two settings of its source (#2677 row 1): a quarter of the
+// channel's lossTimeout, never under two 1 s meter windows. At the default
+// lossTimeout of 2·d = 4 s that is the floor, 2 s; at a written 12 s it is 3 s.
+// Both are written out rather than read from rateStaleAfter, which a moved
+// derivation would agree with. The comparison is strict: a reading exactly at
+// the bound is still fresh.
+func TestAnArrivalReadingIsStaleJustPastItsChannelsDerivedBound(t *testing.T) {
+	handler, deps := control(t, func(sources ...config.Source) (*config.Config, error) {
+		return config.Load(append(sources, config.FromBytes("config.cue", []byte(`
+channels: "default": inputs: main: {
+	address: {transport: "udp", host: "127.0.0.1", port: 5000}
+	tracks: [{name: "v720", kind: "video", bandwidth: 3_000_000}]
+}
+channels: "long": filler: lossTimeout: "12s"
+channels: "long": inputs: main: {
+	address: {transport: "udp", host: "127.0.0.1", port: 5001}
+	tracks: [{name: "v720", kind: "video", bandwidth: 3_000_000}]
+}
+`)))...)
+	}, scripted{running("default"), running("long")})
+
+	for _, step := range []struct {
+		channel api.ChannelID
+		bound   time.Duration
+	}{
+		{"default", 2 * time.Second},
+		{"long", 3 * time.Second},
+	} {
+		for _, age := range []time.Duration{step.bound, step.bound + time.Millisecond} {
+			now := deps.Clock.Now()
+			deps.Health.Channel(step.channel).IngestRate("main", 1e6, 100, now.Add(-age))
+
+			var body struct {
+				Channels []struct {
+					ID     string `json:"id"`
+					Inputs []struct {
+						Stale *bool `json:"stale"`
+					} `json:"inputs"`
+				} `json:"channels"`
+			}
+			if err := json.Unmarshal(do(t, handler, http.MethodGet, "/api/streams", nil).Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			var stale *bool
+			for _, channel := range body.Channels {
+				if channel.ID == string(step.channel) && len(channel.Inputs) == 1 {
+					stale = channel.Inputs[0].Stale
+				}
+			}
+			if stale == nil {
+				t.Fatalf("channel %s serves no arrival reading on its one input", step.channel)
+			}
+			if want := age > step.bound; *stale != want {
+				t.Errorf("channel %s: a reading %s old is stale = %t, want %t (the bound is %s)",
+					step.channel, age, *stale, want, step.bound)
+			}
+		}
+	}
+}
+
+// TestTheStaleFloorIsTwoOfTheMetersOwnWindows ties rateStaleAfter's floor to
+// the meter it judges (#2677 row 1): read against ingest.RateWindow, so a meter
+// whose window moved moves the floor with it, and a floor of one window, the
+// one that flaps, is red.
+func TestTheStaleFloorIsTwoOfTheMetersOwnWindows(t *testing.T) {
+	for _, lossTimeout := range []time.Duration{0, 4 * ingest.RateWindow, 8 * ingest.RateWindow} {
+		if got, want := rateStaleAfter(lossTimeout), 2*ingest.RateWindow; got != want {
+			t.Errorf("rateStaleAfter(%s) = %s, want two meter windows, %s", lossTimeout, got, want)
+		}
+	}
+	if got, want := rateStaleAfter(12*ingest.RateWindow), 3*ingest.RateWindow; got != want {
+		t.Errorf("rateStaleAfter(%s) = %s, want a quarter of it, %s", 12*ingest.RateWindow, got, want)
+	}
 }
 
 // TestStreamsCarriesTheNodeFacts is where the accepted-but-inert HA profile

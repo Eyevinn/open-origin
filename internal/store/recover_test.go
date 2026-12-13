@@ -273,3 +273,45 @@ func TestAFLXPACK2PackStillReadsAndAFooterlessOneRecoversNothing(t *testing.T) {
 		t.Errorf("the counter was handed %d recovered segments from a pack that recovered none", counter.recovered)
 	}
 }
+
+// TestAFLXPACK3PackStillReadsAndItsMarkersStillRecover pins the current pack
+// format the way the FLXPACK2 test pins the last one, so a build that changes
+// packMagic or packMarkerSize fails here and not on a node upgraded with packs
+// on its volume. testdata/flxpack3.pack is a pack committed by the writer at
+// 65dea965 (three segments at positions 0 to 2, the FLXPACK2 fixture's, then
+// CommitOpenPacks): this version serves it byte for byte, and the same pack
+// with its footer cut is recovered whole from its markers. A deliberate format
+// change keeps this file, which is what the previous build left on a volume,
+// and cuts a new fixture beside it; regenerating it would defeat the pin.
+func TestAFLXPACK3PackStillReadsAndItsMarkersStillRecover(t *testing.T) {
+	raw, err := os.ReadFile("testdata/flxpack3.pack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	segments := map[int64][]byte{
+		0: fmp4Segment(t, 0, []testSample{{sync: true, cto: 2 * testDur}, {}, {}}, []testSample{{}, {}, {}}),
+		1: fmp4Segment(t, 6*testDur, []testSample{{sync: true}, {}}, []testSample{{}, {}}),
+		2: fmp4Segment(t, 10*testDur, []testSample{{sync: true}, {}, {}}),
+	}
+	mfraSize := int(mfraOf(t, raw).Size())
+	if magic := raw[len(raw)-mfraSize-packFooterSize:][:8]; string(magic) != "FLXPACK3" {
+		t.Fatalf("the fixture's footer starts %q, want FLXPACK3", magic)
+	}
+
+	spill, done, _, path := sweepPack(t, raw, 0)
+	if done.Kept != 1 || done.Unfinished != 0 {
+		t.Fatalf("Kept=%d Unfinished=%d, want the committed FLXPACK3 pack kept", done.Kept, done.Unfinished)
+	}
+	assertRecovered(t, spill, path, segments, []int64{0, 1, 2})
+	if after, _ := os.ReadFile(path); !bytes.Equal(after, raw) {
+		t.Error("the sweep changed a committed FLXPACK3 pack")
+	}
+
+	cut := len(raw) - mfraSize - packFooterSize
+	spill, done, counter, path := sweepPack(t, raw[:cut], 0)
+	if done.Unfinished != 1 || done.Recovered != 3 || done.Kept != 1 || counter.recovered != 3 {
+		t.Fatalf("a footerless FLXPACK3 pack: Unfinished=%d Recovered=%d Kept=%d counted=%d, want 1, 3, 1, 3",
+			done.Unfinished, done.Recovered, done.Kept, counter.recovered)
+	}
+	assertRecovered(t, spill, path, segments, []int64{0, 1, 2})
+}

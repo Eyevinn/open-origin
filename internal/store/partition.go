@@ -71,7 +71,7 @@ import (
 // would be woken by a goroutine that has no reason to wait on it either way, so
 // there is nothing to gain by being the one path that does it differently.
 
-// minPartitionDuration is the 10s floor in partitionDuration. At the default
+// MinPartitionDuration is the 10s floor in partitionDuration. At the default
 // d = 2s this already satisfies ADR-0009's "audio must not use a long pack"
 // for every track class, which is what lets M1 ship one number and no
 // per-track-class knob. It was 30s (with a 15·d multiplier) until 2026-08-26;
@@ -79,16 +79,16 @@ import (
 // and the smaller one costs three times the pack count for an eviction cadence
 // a third as long. A crash's loss no longer follows it: the start-up sweep keeps
 // an open pack's whole segments (reclaim.go, #2261).
-const minPartitionDuration = 10 * time.Second
+const MinPartitionDuration = 10 * time.Second
 
 // partitionDuration is the nominal partition size an operator never sets —
 // max(10s, 5·d). It is nominal rather than actual: see partitionSize for why
 // the real, grid-aligned size is K·d and not this value.
 func partitionDuration(d time.Duration) time.Duration {
-	if nominal := 5 * d; nominal > minPartitionDuration {
+	if nominal := 5 * d; nominal > MinPartitionDuration {
 		return nominal
 	}
-	return minPartitionDuration
+	return MinPartitionDuration
 }
 
 // partitionSize is K: how many grid positions make up one partition. It is

@@ -559,15 +559,15 @@ func TestPlayersStayContinuousAcrossAnHEVCFillerSpan(t *testing.T) {
 	waitForPlayableWindow(t, h, "v720", "a-main")
 	assertVideoIsHEVCOnTheWire(t, h)
 	pc := startPlayerControlFor(t, h, "v720", "a-main")
-	proxyBase, proxy := startPlayerProxy(t, h)
+	page := startPlayerPage(t, h)
 
-	run := runDriver(t, 8*time.Minute, driveArgs(proxyBase, "encoder-restart", "--control", pc.base))
+	run := runDriver(t, 8*time.Minute, driveArgs(page, "encoder-restart", "--control", pc.base))
 	records := timelineRecords(t, h)
 	opened := recordsOfType(withoutFillerJoins(records), "filler.opened")
 	closed := recordsOfType(withoutFillerJoins(records), "filler.closed")
 	into, outOf, states := fillerTransitions(records)
 	dir := h.persistReport("player-hevc-filler-span", map[string]any{
-		"driver": run, "proxyLog": processText(proxy),
+		"driver":       run,
 		"fillerOpened": len(opened), "fillerClosed": len(closed),
 		"intoFiller": into, "outOfFiller": outOf, "states": states,
 	})

@@ -3,11 +3,14 @@
 package ingest
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -773,6 +776,104 @@ func TestAStallAfterTheAnswerEndsWithTheReadsStopped(t *testing.T) {
 	}
 }
 
+// TestEndSizesTheDatagramsItDiscards is #2689's decision (the user,
+// 2026-12-10): End sizes what a stall after the seal kept and the taker was
+// not sent, counting only the datagrams whose frames the connection did not
+// take whole, since a short write delivers its head. The taker frees a little
+// of the connection, so End's write is short, and every datagram forwarded is
+// either read whole by the taker or counted.
+func TestEndSizesTheDatagramsItDiscards(t *testing.T) {
+	address := Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
+	key := address.String()
+	conn, err := listen(t.Context(), address)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	h, taking := pausedTakeover(t, onlySocket(key))
+	if err := h.Seal(nil); err != nil {
+		t.Fatal(err)
+	}
+	taking.Answer()
+	waitFor(t, h.Answered(), "the running node reading the answer")
+
+	payload := make([]byte, datagramSize)
+	forwarded := 0
+	for paused.Load() == nil {
+		if forwarded == 1<<16 {
+			t.Fatal("the hand-off connection never stalled")
+		}
+		forward(key, time.Now(), payload)
+		forwarded++
+	}
+	stalled := forwarded // the frame the stall cut, the first kept
+	// Reads under way are kept whole: more than the connection's buffer, so
+	// End's write cannot take them all.
+	_, granted := h.Buffer()
+	for range granted/datagramSize + 1 {
+		forward(key, time.Now(), payload)
+		forwarded++
+	}
+	frame := 15 + len(key) + datagramSize
+	head := make([]byte, 16*frame)
+	if _, err := io.ReadFull(taking.conn, head); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.End(h.Newest()); !errors.Is(err, ErrTakerStalled) {
+		t.Fatalf("End returned %v, want %v", err, ErrTakerStalled)
+	}
+	rest, err := io.ReadAll(taking.conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole := 0
+	in := bufio.NewReader(bytes.NewReader(append(head, rest...)))
+	for kind, err := in.ReadByte(); err == nil; kind, err = in.ReadByte() {
+		if kind != frameDatagram {
+			err = readBody(in, new(any))
+		} else if _, _, err = readDatagram(in); err == nil {
+			whole++
+		}
+		if err != nil {
+			break
+		}
+	}
+	if whole <= stalled {
+		t.Fatalf("the taker read %d datagrams whole, the stall at the %dth: End's write took none it kept whole",
+			whole, stalled)
+	}
+	t.Logf("%d datagrams forwarded, the stall at the %dth, %d read whole", forwarded, stalled, whole)
+	if datagrams, size := h.Discarded(); datagrams != forwarded-whole || size != datagrams*datagramSize {
+		t.Errorf("End discarded %d datagrams of %d bytes, want %d of %d", datagrams, size,
+			forwarded-whole, (forwarded-whole)*datagramSize)
+	}
+}
+
+// TestEndCountsAFrameItsShortWriteEndsOnAsSent is #2689's boundary, which a
+// kernel's short write does not land on at will: a write ending exactly where
+// a kept datagram's frame ends delivered that frame whole, so only the frames
+// after it are discarded. A kept frame that is not a datagram is never counted.
+func TestEndCountsAFrameItsShortWriteEndsOnAsSent(t *testing.T) {
+	h := &Handoff{}
+	h.keep(datagramFrame("udp://in", time.Now(), make([]byte, 10)), 4) // the stall's, its head sent
+	h.keep(datagramFrame("udp://in", time.Now(), make([]byte, 20)), 0)
+	boundary := len(h.kept)
+	refused, err := encodeFrame(frameRefused, "a reason")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.keep(refused, 0) // past the write too, and no datagram
+	h.keep(datagramFrame("udp://in", time.Now(), make([]byte, 30)), 0)
+
+	h.discard(boundary)
+	if datagrams, size := h.Discarded(); datagrams != 1 || size != 30 {
+		t.Errorf("a write of %d bytes, ending on the second datagram's frame, discarded %d datagrams of %d "+
+			"bytes, want the third alone, 1 of 30", boundary, datagrams, size)
+	}
+}
+
 // stallAfterTheSeal seals h towards a taker that reads nothing, then sends and
 // reads datagrams in step on running, so the udp socket never drops, until a
 // forward the hand-off connection cannot take pauses the reads. It returns how
@@ -798,6 +899,23 @@ func stallAfterTheSeal(t *testing.T, h *Handoff, running *datagramSocket, sender
 		read++
 	}
 	return read
+}
+
+// The lines a stall after the seal tells (#2665 (2), the user 2026-12-10): as
+// the reads pause, and as they end or resume.
+const (
+	pausedLine  = `level=WARN msg="the process taking this node over stopped reading what this node forwards after the seal`
+	endedLine   = `level=WARN msg="this node's udp socket reads, paused since a stall after the seal, end here`
+	resumedLine = `level=WARN msg="this node resumes reading its udp sockets, paused since a stall after the seal: ` +
+		`the process taking it over went away or did not answer within the drain timeout, or this node stops; ` +
+		`what overflowed a socket's kernel buffer meanwhile is lost"`
+)
+
+// pauseLogged is where h tells of a stall after the seal.
+func pauseLogged(h *Handoff) *safeBuffer {
+	logs := &safeBuffer{}
+	h.LogTo(slog.New(slog.NewTextHandler(logs, nil)))
+	return logs
 }
 
 // heldIn is how many datagrams q holds.
@@ -829,6 +947,7 @@ func TestAStallBetweenTheSealAndTheAnswerPausesTheReadsUntilTheTakerAnswers(t *t
 	defer func() { _ = sender.Close() }()
 
 	h, taking := pausedTakeover(t, onlySocket(key))
+	logs := pauseLogged(h)
 	read := stallAfterTheSeal(t, h, running, sender)
 	t.Logf("%d datagrams of %d bytes read before the hand-off connection stalled", read, datagramSize)
 	if err := h.GateErr(); err != nil {
@@ -862,6 +981,10 @@ func TestAStallBetweenTheSealAndTheAnswerPausesTheReadsUntilTheTakerAnswers(t *t
 		t.Fatalf("End to a taker that answered and read: %v", err)
 	}
 	h.Close()
+	if logged := logs.String(); strings.Count(logged, pausedLine) != 1 || strings.Count(logged, endedLine) != 1 ||
+		strings.Contains(logged, resumedLine) {
+		t.Errorf("a pause the answer ended was not told once as it paused and once as it ended:\n%s", logged)
+	}
 	waitFor(t, taking.Gone(), "the taker reading the running node's end")
 	if err := taking.Outcome(); err != nil {
 		t.Errorf("the taker's outcome is %v", err)
@@ -898,6 +1021,7 @@ func TestATakerGoneBetweenTheSealAndTheAnswerResumesTheReads(t *testing.T) {
 	defer func() { _ = sender.Close() }()
 
 	h, taking := pausedTakeover(t, onlySocket(key))
+	logs := pauseLogged(h)
 	stallAfterTheSeal(t, h, running, sender)
 	if _, err := sender.Write([]byte("waited")); err != nil {
 		t.Fatal(err)
@@ -921,6 +1045,10 @@ func TestATakerGoneBetweenTheSealAndTheAnswerResumesTheReads(t *testing.T) {
 		}
 	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the running node's reads stayed paused after its taker went away")
+	}
+	if logged := logs.String(); strings.Count(logged, pausedLine) != 1 || strings.Count(logged, resumedLine) != 1 ||
+		strings.Contains(logged, endedLine) {
+		t.Errorf("a pause its taker's going ended was not told once as it paused and once as it resumed:\n%s", logged)
 	}
 }
 
@@ -1140,6 +1268,146 @@ func TestATakerRefusesARunningNodeOfAnotherProtocolVersion(t *testing.T) {
 			}
 			if got := <-answered; got != strconv.Itoa(HandoffVersion) {
 				t.Errorf("the taker answered %s, want version %d", got, HandoffVersion)
+			}
+		})
+	}
+}
+
+// unreadable is a frame of kind whose body is framed but is not JSON.
+func unreadable(kind byte) []byte { return []byte{kind, 0, 0, 0, 1, '{'} }
+
+// servedHandoff is the running node's half of a takeover whose taker the test
+// writes raw frames as, the header read. The gate judges every track, so only
+// a frame decides it.
+func servedHandoff(t *testing.T) (*Handoff, net.Conn) {
+	t.Helper()
+	path := handoffPath(t)
+	listener, err := ListenHandoff(path)
+	if err != nil {
+		t.Fatalf("ListenHandoff: %v", err)
+	}
+	handed, finish, served := make(chan *Handoff, 1), make(chan struct{}), make(chan error, 1)
+	go func() {
+		served <- ServeHandoff(listener, func() Offer { return Offer{} }, func(h *Handoff) { handed <- h; <-finish })
+	}()
+	t.Cleanup(func() {
+		close(finish)
+		_ = listener.Close()
+		<-served
+	})
+	conn, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	var header handoffHeader
+	if err := readBody(conn, &header); err != nil {
+		t.Fatalf("reading the header: %v", err)
+	}
+	return <-handed, conn
+}
+
+// TestABadFrameFromTheTakerDecidesTheGateWithItsError is SM5.A9 (#2666): an
+// unknown frame, or a 'V' or 'C' whose body does not read, ends the running
+// node's wait for the answer with the gate decided by that error, which its
+// caller logs as a refusal before the seal, not as a taker gone away. The taker
+// closes after the frame, so a reader that skipped it reads the taker gone.
+func TestABadFrameFromTheTakerDecidesTheGateWithItsError(t *testing.T) {
+	version := mustFrame(t, frameVersion, HandoffVersion)
+	for _, tc := range []struct {
+		name string
+		sent []byte
+		says string
+	}{
+		{name: "unknown frame", sent: append(slices.Clone(version), 'X'), says: "the taker sent an unknown frame 'X'"},
+		{name: "unreadable V", sent: unreadable(frameVersion), says: "reading the taker's hand-off protocol version"},
+		{name: "unreadable C", sent: append(slices.Clone(version), unreadable(frameCut)...),
+			says: "reading the taker's cut"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, conn := servedHandoff(t)
+			if _, err := conn.Write(tc.sent); err != nil {
+				t.Fatal(err)
+			}
+			_ = conn.Close()
+			waitFor(t, h.Answered(), "the running node reading the taker's frames")
+			if err := h.GateErr(); err == nil || errors.Is(err, ErrTakerGone) || !strings.Contains(err.Error(), tc.says) {
+				t.Fatalf("the gate was decided by %v, want the error %q, not the taker gone", err, tc.says)
+			}
+		})
+	}
+}
+
+// rawTaking is a taker on a hand-off connection whose running node the test
+// writes raw frames as, with one queue under key.
+func rawTaking(t *testing.T, key string) (*Taking, net.Conn) {
+	t.Helper()
+	path := handoffPath(t)
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	running, err := listener.Accept()
+	if err != nil {
+		_ = conn.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = running.Close() })
+	taking := newTaking(Offer{Sockets: map[string]*os.File{key: nil}}, conn)
+	t.Cleanup(taking.Close)
+	return taking, running
+}
+
+// TestABadFrameFromTheRunningNodeEndsTheTakeover is SM6.B5 and SM6.B16
+// (#2666): before the seal an unknown frame, or an 'S' whose body does not
+// read, is the takeover's outcome and ends the queues unhanded, so the taker
+// reads no socket. After the seal an unknown frame reads as the connection's
+// end with no 'E': no outcome, the queues open until Hand hands them, and no
+// line says a frame was bad, which this pins. The running node stays
+// connected, so a reader that skipped the frame never ends.
+func TestABadFrameFromTheRunningNodeEndsTheTakeover(t *testing.T) {
+	const key = "udp://127.0.0.1:1"
+	sealed := mustFrame(t, frameSealed, map[api.ChannelID]api.Term{})
+	for _, tc := range []struct {
+		name string
+		sent []byte
+		says string // "" is after the seal
+	}{
+		{name: "unknown frame before the seal", sent: []byte{'X'}, says: "the running node sent an unknown frame 'X'"},
+		{name: "unreadable S", sent: unreadable(frameSealed), says: "reading the running node's seal"},
+		{name: "unknown frame after the seal", sent: append(slices.Clone(sealed), 'X')},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			taking, running := rawTaking(t, key)
+			if _, err := running.Write(tc.sent); err != nil {
+				t.Fatal(err)
+			}
+			go taking.receive()
+			waitFor(t, taking.Gone(), "the taker reading the bad frame")
+			q := taking.queues[key]
+			if tc.says != "" {
+				if err := taking.Outcome(); err == nil || !strings.Contains(err.Error(), tc.says) {
+					t.Fatalf("the takeover's outcome is %v, want the error %q", err, tc.says)
+				}
+				if !q.done || q.handed {
+					t.Errorf("the queue ended=%v handed=%v, want ended unhanded", q.done, q.handed)
+				}
+				return
+			}
+			if err := taking.Outcome(); err != nil {
+				t.Fatalf("the sealed takeover's outcome is %v", err)
+			}
+			if q.done {
+				t.Fatalf("the queue ended handed=%v before Hand, want it open as at an end with no 'E'", q.handed)
+			}
+			taking.Hand()
+			if !q.done || !q.handed {
+				t.Errorf("after Hand the queue ended=%v handed=%v, want ended handed", q.done, q.handed)
 			}
 		})
 	}

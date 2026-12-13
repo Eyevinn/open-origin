@@ -322,7 +322,8 @@ func (h *Hub) put(id api.ChannelID, channel *Channel) bool {
 
 // remove drops a channel from the set. Only reconcile calls it: a channel the
 // configuration no longer mentions should disappear from /api/streams, unlike a
-// rejected one, which stays visible precisely because it is still configured.
+// rejected one, which stays visible precisely because it is still configured,
+// except while a leftover still runs under its id (Snapshot, #2663).
 func (h *Hub) remove(id api.ChannelID) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -341,8 +342,11 @@ func (h *Hub) removeLocked(id api.ChannelID) {
 // have the node quietly hand its capacity to another channel.
 //
 // Both numbers come from one walk, and the arithmetic itself is Occupancy's, so
-// the two gates and internal/monitor's node gauges cannot disagree about how
-// full this node is.
+// the two gates and internal/monitor's node gauges agree about how full this
+// node is, but for one window: while Snapshot shows a running leftover's record
+// in place of a record that never started, the gauge counts the leftover's
+// weight and this counts the record's, which differ when a restart changed the
+// weight (#2663).
 func (h *Hub) occupancyLocked() (running, used int) {
 	states := make([]State, 0, len(h.channels))
 	for _, channel := range h.channels {
@@ -361,7 +365,7 @@ func (h *Hub) occupancyLocked() (running, used int) {
 // It waits under the same ctx for the leftovers, the pipelines a reapply's
 // deadline cut, and names each one that does not end in time: those were
 // cancelled already, so there is nothing to ask them, only the wait (#771).
-func (h *Hub) Stop(ctx context.Context) error { return h.stop(ctx, true) }
+func (h *Hub) Stop(ctx context.Context) error { return h.stop(ctx, true, nil) }
 
 // StopAtOnce is Stop with every channel cancelled rather than asked to finish
 // the position it is writing (Channel.StopAtOnce). It is the stop of a node
@@ -369,9 +373,20 @@ func (h *Hub) Stop(ctx context.Context) error { return h.stop(ctx, true) }
 // dropped, so no position is finished for anyone. A graceful stop there waited
 // on a channel whose input closed at the answer until its fill reached a
 // boundary, and the taker's doors with it (#2264).
-func (h *Hub) StopAtOnce(ctx context.Context) error { return h.stop(ctx, false) }
+//
+// Each channel is cancelled with ErrTakenOver, so its sink abandons the
+// position it holds rather than completing it concealed (#2770).
+func (h *Hub) StopAtOnce(ctx context.Context) error { return h.stop(ctx, false, ErrTakenOver) }
 
-func (h *Hub) stop(ctx context.Context, atBoundary bool) error {
+// ErrTakenOver is the cause Hub.StopAtOnce cancels each channel with. A stage
+// that reads it off its context (context.Cause) knows the position it holds is
+// finished for no one: the sink abandons it as a drain the deadline cut does
+// (#2318), so a reader parked on it is released with an error and retries
+// against the taker, never served a copy concealed here (#2770). A reapply's
+// stop at once (Channel.StopAtOnce) does not carry it, and completes.
+var ErrTakenOver = errors.New("hub: the node was taken over")
+
+func (h *Hub) stop(ctx context.Context, atBoundary bool, cause error) error {
 	h.mu.Lock()
 	h.closed = true
 	channels := make([]*Channel, 0, len(h.order))
@@ -390,7 +405,7 @@ func (h *Hub) stop(ctx context.Context, atBoundary bool) error {
 	var wg sync.WaitGroup
 	for i, channel := range stops {
 		if i < len(channels) {
-			wg.Go(func() { failures[i] = channel.stop(ctx, atBoundary) })
+			wg.Go(func() { failures[i] = channel.stop(ctx, atBoundary, cause) })
 			continue
 		}
 		wg.Go(func() {
@@ -410,13 +425,52 @@ func (h *Hub) stop(ctx context.Context, atBoundary bool) error {
 // Snapshot is the read-only view internal/monitor renders. It is a slice of
 // values in a stable order, so /api/streams, /readyz and the per-channel gauges
 // all read one consistent picture and all agree about which channel comes first.
+//
+// While a leftover under an id is still running, and the set's channel under
+// the id has never started a pipeline, the content keyed by the id is still
+// the leftover's, and a rejected, admitted or stopped word beside it breaks
+// SM1.I1 (#2663). So a rejected record has no row, and an admitted and waiting
+// or a stopped-before-start one reads the leftover's stopping record, all of
+// it (the user's decision on #2663). That lasts until the leftover's pipeline
+// ends, which nothing bounds (awaitLeftover). A channel that started keeps its
+// own record, restarting and failed included.
 func (h *Hub) Snapshot() []State {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 
 	states := make([]State, 0, len(h.order))
 	for _, id := range h.order {
-		states = append(states, h.channels[id].State())
+		channel := h.channels[id]
+		// ended before State: a Start between the two then shows its running
+		// record as the leftover's stopping, not its admitted one beside the
+		// leftover's content.
+		unstarted := channel.ended() == nil
+		state := channel.State()
+		if unstarted {
+			if leftover := h.runningLeftoverLocked(id); leftover != nil {
+				if state.Lifecycle == LifecycleRejected {
+					continue
+				}
+				state = leftover.State()
+			}
+		}
+		states = append(states, state)
 	}
 	return states
+}
+
+// runningLeftoverLocked is a leftover under id whose pipeline has not ended,
+// or nil.
+func (h *Hub) runningLeftoverLocked(id api.ChannelID) *Channel {
+	for leftover := range h.leftovers {
+		if leftover.id != id {
+			continue
+		}
+		select {
+		case <-leftover.ended():
+		default:
+			return leftover
+		}
+	}
+	return nil
 }

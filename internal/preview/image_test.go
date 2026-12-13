@@ -55,14 +55,14 @@ func TestImageTakesTheSamePermitAsJPEG(t *testing.T) {
 	idr := &IDR{Codec: api.CodecAVC, Records: [][]byte{{0x67}}, Payload: []byte{0, 0, 0, 1, 0x65}}
 	// The holder's deadline outlasts both refusals below; theirs is short, so a
 	// refusal is quick. Image reads the budget once, before the permit.
-	h.SetLimits(0, Budget{Deadline: 30 * time.Second})
+	h.SetLimits(defaultCadence, Budget{Deadline: 30 * time.Second, MaxPixels: defaultMaxPixels})
 	first := make(chan error, 1)
 	go func() {
 		_, err := h.Image(context.Background(), "ch-a", idr)
 		first <- err
 	}()
 	<-entered
-	h.SetLimits(0, Budget{Deadline: 100 * time.Millisecond})
+	h.SetLimits(defaultCadence, Budget{Deadline: 100 * time.Millisecond, MaxPixels: defaultMaxPixels})
 
 	h.put("ch-a")
 	if err := h.overrun(t, 100*time.Millisecond, func() error {
@@ -121,8 +121,8 @@ func TestImageKeepsTheSPSPixelBudget(t *testing.T) {
 	avcRecords, avcPayload := generatedIDR(t, 640, 368)
 	hevcRecords, hevcPayload := generatedHEVCIDR(t, 640, 368)
 
-	d := New(Options{Cells: NewCells()})
-	d.SetLimits(0, Budget{Deadline: time.Minute, MaxPixels: 64 * 64})
+	d := New(Options{Cells: NewCells(), Cadence: defaultCadence, Budget: defaultBudget()})
+	d.SetLimits(defaultCadence, Budget{Deadline: time.Minute, MaxPixels: 64 * 64})
 	for _, idr := range []*IDR{
 		{Codec: api.CodecAVC, Records: avcRecords, Payload: avcPayload},
 		{Codec: api.CodecHEVC, Records: hevcRecords, Payload: hevcPayload},
@@ -216,7 +216,7 @@ func movedSeries(t *testing.T, d *Decoder) []string {
 // crop, which is what makes the picture 1080 rows. 2160 is 135 coding blocks, so
 // the HEVC access unit needs no such help.
 func TestA1080pAVCAndA2160pHEVCIDRGiveA320x180Tile(t *testing.T) {
-	d := New(Options{Cells: NewCells(), Budget: Budget{Deadline: time.Minute}})
+	d := New(Options{Cells: NewCells(), Cadence: defaultCadence, Budget: Budget{Deadline: time.Minute, MaxPixels: defaultMaxPixels}})
 
 	for _, idr := range []*IDR{cropped1080pIDR(t), hevc2160pIDR(t)} {
 		picture, err := d.Image(t.Context(), "ch-a", idr)
@@ -253,7 +253,7 @@ func hevc2160pIDR(t *testing.T) *IDR {
 // the middle one a malformed access unit, and a 960x180 sheet with the first and
 // third tiles as decoded and the second black.
 func TestASheetWithItsSecondTileFailedIsBlankThere(t *testing.T) {
-	d := New(Options{Cells: NewCells(), Budget: Budget{Deadline: time.Minute}})
+	d := New(Options{Cells: NewCells(), Cadence: defaultCadence, Budget: Budget{Deadline: time.Minute, MaxPixels: defaultMaxPixels}})
 
 	good := cropped1080pIDR(t)
 	corrupt := *good

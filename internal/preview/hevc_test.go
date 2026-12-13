@@ -345,7 +345,7 @@ func TestTheLatestHEVCIDRComesBackAsADecodableJPEG(t *testing.T) {
 	records, payload := generatedHEVCIDR(t, 320, 240)
 
 	cells := NewCells()
-	d := New(Options{Cells: cells, Clock: timing.NewScriptedClock(epoch)})
+	d := New(Options{Cells: cells, Clock: timing.NewScriptedClock(epoch), Cadence: defaultCadence, Budget: defaultBudget()})
 	cells.For("ch-a").Put(api.CodecHEVC, records, payload, epoch)
 
 	picture, err := d.JPEG(t.Context(), "ch-a")
@@ -384,7 +384,7 @@ func TestAnHEVCPictureIsRenderedThroughTheColourItsSPSDeclares(t *testing.T) {
 	records, payload := generatedHEVCIDR(t, 64, 64)
 
 	declared, err := decodeHEVC(&IDR{Codec: api.CodecHEVC, Records: records, Payload: payload},
-		Budget{}.withDefaults())
+		defaultBudget())
 	if err != nil {
 		t.Fatalf("decoding the BT.709 epoch: %v", err)
 	}
@@ -395,7 +395,7 @@ func TestAnHEVCPictureIsRenderedThroughTheColourItsSPSDeclares(t *testing.T) {
 		Codec:   api.CodecHEVC,
 		Records: hevcRecords(t, records, craftedHEVCSPS(64, 64, 0, 1, 0, 1)),
 		Payload: payload,
-	}, Budget{}.withDefaults())
+	}, defaultBudget())
 	if err != nil {
 		t.Fatalf("decoding the epoch that declares no colour: %v", err)
 	}
@@ -432,7 +432,7 @@ func TestAnHEVCStreamHi265CannotReconstructIsRefusedByNameAndNotAsADecodeError(t
 	} {
 		t.Run(unsupported.what, func(t *testing.T) {
 			cells := NewCells()
-			d := New(Options{Cells: cells, Clock: timing.NewScriptedClock(epoch)})
+			d := New(Options{Cells: cells, Clock: timing.NewScriptedClock(epoch), Cadence: defaultCadence, Budget: defaultBudget()})
 			cells.For("ch-a").Put(api.CodecHEVC, hevcRecords(t, records, unsupported.sps), payload, epoch)
 
 			_, err := d.JPEG(t.Context(), "ch-a")
@@ -513,7 +513,7 @@ func TestAnHEVCAccessUnitCannotDeclareMoreThanOnePicture(t *testing.T) {
 
 	two := append(bytes.Clone(payload), payload...)
 	_, err := decodeHEVC(&IDR{Codec: api.CodecHEVC, Records: records, Payload: two},
-		Budget{}.withDefaults())
+		defaultBudget())
 	if err == nil {
 		t.Fatal("an access unit declaring two pictures was decoded; hi265 allocated a frame for each")
 	}
@@ -524,7 +524,7 @@ func TestAnHEVCAccessUnitCannotDeclareMoreThanOnePicture(t *testing.T) {
 	// One picture still decodes, so the bound is on the count and not on the
 	// payload being longer than the generator's.
 	if _, err := decodeHEVC(&IDR{Codec: api.CodecHEVC, Records: records, Payload: payload},
-		Budget{}.withDefaults()); err != nil {
+		defaultBudget()); err != nil {
 		t.Errorf("one picture was refused by the picture-count bound: %v", err)
 	}
 
@@ -536,7 +536,7 @@ func TestAnHEVCAccessUnitCannotDeclareMoreThanOnePicture(t *testing.T) {
 	// Retyping the second copy to TRAIL_R says it: nothing past the NAL unit
 	// header and its first payload byte is read before the refusal.
 	trailing := bytes.Clone(payload)
-	nalus, err := splitNALUs(trailing)
+	nalus, err := splitNALUs(trailing, defaultBudget().maxAccessUnitNALUs(api.CodecHEVC))
 	if err != nil {
 		t.Fatalf("walking the generated access unit: %v", err)
 	}
@@ -546,7 +546,7 @@ func TestAnHEVCAccessUnitCannotDeclareMoreThanOnePicture(t *testing.T) {
 		Codec:   api.CodecHEVC,
 		Records: records,
 		Payload: append(bytes.Clone(payload), trailing...),
-	}, Budget{}.withDefaults())
+	}, defaultBudget())
 	if err == nil {
 		t.Fatal("an IRAP followed by a trailing picture was decoded; hi265 allocates a frame for each")
 	}
@@ -583,7 +583,7 @@ func TestAnHEVCAccessUnitCannotDeclareMoreThanOnePicture(t *testing.T) {
 // test whose grids were sized from it.
 func TestAnHEVCPictureParameterSetCannotAskForMoreTilesThanAnyLevelPermits(t *testing.T) {
 	records, payload := generatedHEVCIDR(t, 64, 64)
-	budget := Budget{}.withDefaults()
+	budget := defaultBudget()
 
 	admit := func(t *testing.T, pps []byte) error {
 		t.Helper()
@@ -675,7 +675,7 @@ func TestAnHEVCCodingTreeBlockOutsideAnnexAIsRefusedBeforeHi265(t *testing.T) {
 					done <- fmt.Errorf("hi265 panicked: %v", recovered)
 				}
 			}()
-			_, err := decodeHEVC(idr, Budget{}.withDefaults())
+			_, err := decodeHEVC(idr, defaultBudget())
 			done <- err
 		}()
 		return done
@@ -726,7 +726,7 @@ func TestAnHEVCCodingTreeBlockOutsideAnnexAIsRefusedBeforeHi265(t *testing.T) {
 			case <-time.After(testsupport.WaitCap(t)):
 				t.Fatalf("a coding tree block of %s has not decoded", legal.size)
 			}
-			if _, err := (Budget{}.withDefaults()).admitHEVCSPS(legal.encoderSet); err != nil {
+			if _, err := defaultBudget().admitHEVCSPS(legal.encoderSet); err != nil {
 				t.Errorf("%s's set, a coding tree block of %s, was refused: %v", legal.encoderName, legal.size, err)
 			}
 		})
@@ -758,7 +758,7 @@ func TestACraftedParameterSetPanicsInsideHi265AndIsCountedNotEscaped(t *testing.
 
 	cells := NewCells()
 	clock := timing.NewScriptedClock(epoch)
-	d := New(Options{Cells: cells, Clock: clock})
+	d := New(Options{Cells: cells, Clock: clock, Cadence: defaultCadence, Budget: defaultBudget()})
 	cells.For("ch-a").Put(api.CodecHEVC, records, payload, epoch)
 
 	picture, err := d.JPEG(t.Context(), "ch-a")
@@ -816,7 +816,7 @@ func panicCount(t *testing.T, d *Decoder) float64 {
 func truncatedHEVCPayload(t testing.TB, payload []byte) []byte {
 	t.Helper()
 
-	nalus, err := splitNALUs(payload)
+	nalus, err := splitNALUs(payload, defaultBudget().maxAccessUnitNALUs(api.CodecHEVC))
 	if err != nil {
 		t.Fatalf("walking the generated HEVC access unit: %v", err)
 	}

@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.filler.lossTimeout: must be longer than 1s on a channel with a transport-stream input, got 1s: input main is udp, whose demux marks a tear only after 1s of silence, and a loss timeout no longer than that declares the input lost first

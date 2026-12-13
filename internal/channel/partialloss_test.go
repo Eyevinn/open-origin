@@ -83,3 +83,42 @@ func TestOneInputsSourceLostFillsOnlyThatInputsTracks(t *testing.T) {
 		}
 	}
 }
+
+// TestAnotherInputsConnectedClearsALostInputsLatch is SM2.A4 at the sink
+// (#2666): a Connected or Reconnected speaks for every track, whichever input
+// said it, so the video input's clears the latch the audio input's Lost set on
+// its track. It concludes nothing about media; that half is the detector's
+// (internal/loss's TestATransportComingBackIsNotMediaComingBack). The video
+// input's heartbeat clears nothing: the control that the same read sees the
+// latch set.
+func TestAnotherInputsConnectedClearsALostInputsLatch(t *testing.T) {
+	t.Parallel()
+	for kind, latched := range map[api.SourceEventKind]bool{
+		api.SourceConnected: false, api.SourceReconnected: false, api.SourceHeartbeat: true,
+	} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			run := startLadderWith(t, func(o *SinkOptions) {
+				filled(o)
+				for i := range o.Tracks {
+					o.Tracks[i].input = "v"
+					if o.Tracks[i].id == "a-main" {
+						o.Tracks[i].input = "a"
+					}
+				}
+			})
+			run.feed(ladderFixture(readFixture(t)))
+			run.said <- api.SourceEvent{Kind: api.SourceLost, At: run.clock.Now(), Detail: "srt://ladder/a",
+				Input: "a", Err: &ingest.InputLost{Input: "a", Err: io.EOF}}
+			run.said <- api.SourceEvent{Kind: kind, At: run.clock.Now(), Detail: "srt://ladder/v", Input: "v"}
+			if err := run.stop(); err != nil {
+				t.Fatalf("Drain: %v", err)
+			}
+			// Read once Drain has returned, so nothing else touches it.
+			if got := run.sink.detector.core.Down("a-main", false); got != latched {
+				t.Errorf("after the video input's %s the latch the audio input's Lost set on a-main is set=%v, "+
+					"want %v", kind, got, latched)
+			}
+		})
+	}
+}

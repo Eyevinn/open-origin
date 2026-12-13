@@ -318,3 +318,38 @@ func TestACommitThatLandsAfterItsNamespaceIsReleasedReportsNothing(t *testing.T)
 		t.Fatalf("the released namespace's resident gauge moved from %d to %d when the commit landed", gauge, after)
 	}
 }
+
+// TestACreateStepsPastAPackStillCommittingAtItsPath: a create at a partition
+// path whose pack is still in its commit's sync, footerless, steps past it to
+// the next free name rather than taking the path, so the pack in flight commits
+// whole (SM10.G1). Without the guard the create takes the path: the commit's
+// lock refuses the partition where flock holds, and the create truncates the
+// pack in flight where it does not. Only a namespace re-admitted or resumed
+// inside the commit window creates the path again, so the create is asked for
+// directly.
+func TestACreateStepsPastAPackStillCommittingAtItsPath(t *testing.T) {
+	retention := fixedRetention(Retention{Window: time.Hour, SegmentDuration: testD})
+	spill, err := NewSpill(SpillOptions{Dir: t.TempDir(), Retention: retention})
+	if err != nil {
+		t.Fatalf("NewSpill: %v", err)
+	}
+	a := api.TrackRef{Channel: "a", ConfigID: 1, Track: "v"}
+	release := rollHeld(t, spill, a)
+	committing := spill.packPath(a, 0)
+
+	spill.mu.Lock()
+	created, err := spill.createLocked(a, 0)
+	spill.mu.Unlock()
+	if err != nil {
+		t.Fatalf("creating partition 0 again while its pack commits: %v", err)
+	}
+	_ = created.file.Close()
+	if created.path == committing {
+		t.Fatalf("the create took %s, the path of the pack still committing", committing)
+	}
+	release()
+	spill.Settle()
+	if _, committed, err := packCommitted(committing); err != nil || !committed {
+		t.Fatalf("the pack that was committing reads committed=%v, %v; want it committed whole", committed, err)
+	}
+}

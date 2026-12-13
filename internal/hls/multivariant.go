@@ -330,21 +330,6 @@ func appendIFrameVariant(playlist *m3u8.MasterPlaylist, in api.ManifestInput, re
 	return nil
 }
 
-// The three transfer characteristics an EXT-X-STREAM-INF can name a range for,
-// as ISO/IEC 23091-2 Table 3 numbers them. 16 is SMPTE ST 2084, the perceptual
-// quantiser; 18 is ARIB STD-B67, hybrid log-gamma. Every other code point —
-// BT.709's 1, BT.601's 6, the unspecified 2 this repository infers for a stream
-// that described nothing — is standard dynamic range as far as a client is
-// concerned, and there is no fourth spelling to fall through to.
-//
-// They are named rather than written as literals at the comparison because a
-// bare 16 in a switch is a number a later reader has to look up, and the two
-// that matter here are one digit apart.
-const (
-	transferPQ  = 16
-	transferHLG = 18
-)
-
 // videoRange is the VIDEO-RANGE attribute a rendition's EXT-X-STREAM-INF
 // carries, derived from the transfer characteristics its sequence parameter set
 // declared (PKG-13).
@@ -378,10 +363,15 @@ const (
 // have to live in the configuration loader and refuse a ladder nobody has asked
 // for.
 func videoRange(colour paramsets.Colour) string {
+	// The three transfer characteristics an EXT-X-STREAM-INF can name a range
+	// for: paramsets.TransferPQ and paramsets.TransferHLG, and every other code
+	// point (BT.709's 1, BT.601's 6, the unspecified 2 this repository infers for
+	// a stream that described nothing), which is standard dynamic range as far as
+	// a client is concerned.
 	switch colour.Transfer {
-	case transferPQ:
+	case paramsets.TransferPQ:
 		return "PQ"
-	case transferHLG:
+	case paramsets.TransferHLG:
 		return "HLG"
 	default:
 		return "SDR"

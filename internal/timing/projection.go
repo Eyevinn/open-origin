@@ -396,6 +396,12 @@ func TargetDuration(d time.Duration) time.Duration {
 // completion never reached, an encoder restarted at another size, leaves
 // exactly one row (closeMissingSpan amends an open span to two), and that span
 // stays open: it is the caller's run, ending at the handover, that bounds it.
+// An unkept span (api.SegmentsMissing.Unkept) is closed by construction, its
+// two rows one value, so a From holding an unkept row is not extended here, nor
+// adopted as an open span by a run resuming the Configuration
+// (internal/channel's unsettled): a lone row, its second append refused by a
+// closed log or a moved term or dropped by a hold gone Dropped, is read at its
+// own extent (#2664). Other rows under the same From close it at their widest.
 //
 // The extension stops at the backstop's own frontier — DeadlineGraceSegments
 // behind the view instant — and not at the live edge, because it is an estimate
@@ -449,8 +455,9 @@ func missingSpans(
 	in api.ManifestInput, configID api.ConfigID, grid api.GridConfig, track api.TrackID, liveEdge int64,
 ) [][2]int64 {
 	type span struct {
-		to   int64
-		rows int
+		to     int64
+		rows   int
+		unkept bool
 	}
 	byFrom := map[int64]*span{}
 	for _, event := range in.Events {
@@ -464,6 +471,7 @@ func missingSpans(
 			byFrom[missing.From] = s
 		}
 		s.rows++
+		s.unkept = s.unkept || missing.Unkept
 		if missing.To > s.to {
 			s.to = missing.To
 		}
@@ -476,7 +484,7 @@ func missingSpans(
 	out := make([][2]int64, 0, len(byFrom))
 	for from, s := range byFrom {
 		to := s.to
-		if reach := min(liveEdge+1, frontier); s.rows == 1 && reach > to {
+		if reach := min(liveEdge+1, frontier); s.rows == 1 && !s.unkept && reach > to {
 			to = reach
 		}
 		out = append(out, [2]int64{from, min(to, liveEdge+1)})
@@ -618,11 +626,10 @@ func NominalVideoBandwidth(width, height int, rate api.Rational) int {
 }
 
 // NominalAudioBandwidth is 64 kbit/s a channel, which is what a broadcast AAC
-// ladder is built on.
+// ladder is built on. channels is never below 1: paramsets refuses an AAC
+// channel_configuration of 0, and mp4ff's AC-3 and E-AC-3 ChannelInfo names at
+// least one speaker for every acmod.
 func NominalAudioBandwidth(channels int) int {
-	if channels <= 0 {
-		channels = 2
-	}
 	return channels * 64_000
 }
 

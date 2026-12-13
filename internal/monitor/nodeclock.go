@@ -95,11 +95,18 @@ const nodeSlewWindow = 600 * time.Second
 // dashboard, where a published 900 ppm would look like a finding.
 const nodeSlewMinimumSpan = 60 * time.Second
 
-// nodeSlewMaxSamples bounds the history a pathological scrape cadence can build.
-// The window prunes by age and this prunes by count, because the scrape interval
-// is the scraper's choice and not this node's: one scraper per second fills the
-// window with 600, and nothing stops ten of them.
-const nodeSlewMaxSamples = 4096
+// nodeSlewSampleSpacing is the least time between two samples the fit keeps, so
+// the history is bounded by the window and not by the scrapers: at most
+// nodeSlewWindow / nodeSlewSampleSpacing + 1 samples, 4097, at any cadence (#2677).
+//
+// Bounded at all because the scrape interval is the scraper's choice and not this
+// node's: one scraper per second fills the window with 600, and nothing stops ten
+// of them. Bounded by spacing rather than by count because a count bound shortens
+// the fit instead: 4096 samples at 100 scrapes a second span 41 s, under
+// nodeSlewMinimumSpan, and the gauge went absent. A scrape that lands closer than
+// this to the last kept sample is read against the history and not kept. 4096 a
+// window is the count the earlier bound held, about 146 ms apart at 600 s.
+const nodeSlewSampleSpacing = nodeSlewWindow / 4096
 
 func newNodeClockCollector(clk timing.Clock) *nodeClockCollector {
 	anchor := clk.Now()
@@ -136,8 +143,10 @@ func (c *nodeClockCollector) Collect(out chan<- prometheus.Metric) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.samples = append(c.samples, sample)
-	c.prune()
+	if n := len(c.samples); n == 0 || sample.at-c.samples[n-1].at >= nodeSlewSampleSpacing.Seconds() {
+		c.samples = append(c.samples, sample)
+		c.prune()
+	}
 
 	ppm, ok := fitSlewPPM(c.samples)
 	if !ok {
@@ -146,9 +155,9 @@ func (c *nodeClockCollector) Collect(out chan<- prometheus.Metric) {
 	out <- prometheus.MustNewConstMetric(c.slew, prometheus.GaugeValue, ppm)
 }
 
-// prune drops everything the window has moved past, and then anything left over
-// the count bound. Both are measured from the newest sample rather than from the
-// anchor, so the window follows the scrapes and not the uptime.
+// prune drops everything the window has moved past, measured from the newest
+// sample rather than from the anchor, so the window follows the scrapes and not
+// the uptime.
 func (c *nodeClockCollector) prune() {
 	newest := c.samples[len(c.samples)-1].at
 	floor := newest - nodeSlewWindow.Seconds()
@@ -156,9 +165,6 @@ func (c *nodeClockCollector) prune() {
 	first := 0
 	for first < len(c.samples) && c.samples[first].at < floor {
 		first++
-	}
-	if excess := len(c.samples) - first - nodeSlewMaxSamples; excess > 0 {
-		first += excess
 	}
 	c.samples = append(c.samples[:0:0], c.samples[first:]...)
 }

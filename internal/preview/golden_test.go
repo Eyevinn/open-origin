@@ -59,7 +59,7 @@ func TestThePreviewAndASheetKeepTheirBytes(t *testing.T) {
 		idrs := captureIDRs(t, capture.path, capture.codec)
 		cells := NewCells()
 		cells.For("golden").Put(idrs[0].Codec, idrs[0].Records, idrs[0].Payload, time.Unix(0, 0))
-		d := New(Options{Cells: cells, Budget: Budget{Deadline: time.Minute}})
+		d := New(Options{Cells: cells, Cadence: defaultCadence, Budget: Budget{Deadline: time.Minute, MaxPixels: defaultMaxPixels}})
 		picture, err := d.JPEG(t.Context(), "golden")
 		if err != nil {
 			t.Fatalf("/preview.jpg of %s's first IDR: %v", capture.path, err)
@@ -72,7 +72,7 @@ func TestThePreviewAndASheetKeepTheirBytes(t *testing.T) {
 	if len(idrs) < SheetTiles {
 		t.Fatalf("%s holds %d IDRs, want %d for one sheet", avcCapturePath, len(idrs), SheetTiles)
 	}
-	d := New(Options{Cells: NewCells(), Budget: Budget{Deadline: time.Minute}})
+	d := New(Options{Cells: NewCells(), Cadence: defaultCadence, Budget: Budget{Deadline: time.Minute, MaxPixels: defaultMaxPixels}})
 	var tiles [SheetTiles]*image.NRGBA
 	for i := range tiles {
 		picture, err := d.Image(t.Context(), "golden", idrs[i])

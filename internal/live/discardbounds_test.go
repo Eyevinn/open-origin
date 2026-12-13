@@ -133,7 +133,11 @@ const (
 	// eachReturn is a filler.closed row: a span closing, or tracks leaving
 	// one. The returning feed's media for the positions the fill wrote is the
 	// fill's (live-wins), and the runbook's sink row puts it at two positions
-	// of media a return.
+	// of media a return. Counted per channel, not per track, so a track that
+	// never filled is allowed the same: no archived run has measured it
+	// dropping (v720 0 in every run of the two lanes where it never fills),
+	// and a per-track count would read each track's span membership off the
+	// rows and change the bound of every lane that declares a return (#2744).
 	eachReturn discardEvent = "return from filler"
 	// eachReanchor is an interval.closed row for any reason but the channel
 	// stopping: a broken anchor or a new Configuration. The runbook puts a

@@ -137,7 +137,8 @@ func ramWarnings(log string) []string {
 }
 
 // ramOnlyDocument is a RAM-only node whose channel a projects to 150 MB: 20
-// Mbit/s over a 60 s window, far under the 1 GiB the RAM warning starts at.
+// Mbit/s over a 60 s window, far under the 1 GiB this package's nodes see
+// (testMemory).
 const ramOnlyDocument = reapplyDocument + `
 channels: a: {
 	window: "60s"

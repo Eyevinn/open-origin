@@ -24,11 +24,16 @@ import "bytes"
 // datagram is not visible at a two-second segment duration.
 const defaultWindow = 16
 
-// maxDropout and maxMisorder are RFC 3550 Appendix A.1's bounds on how far a
-// datagram may sit from the next expected sequence number and still belong to
-// the sender the window is following: 3000 ahead, 100 behind. Anything further,
-// or anything under a different SSRC, is not reordering or loss but a
-// different sender, and is put on probation instead (see probation).
+// maxDropout and maxMisorder are RFC 3550 Appendix A.1's MAX_DROPOUT and
+// MAX_MISORDER: how far a datagram may sit from the highest sequence number
+// accepted (A.1's max_seq) and still belong to the sender the window is
+// following. Ahead, udelta must be under maxDropout, so 2999 past max_seq is
+// still the sender and 3000 is not. Behind is measured from next, not from
+// max_seq: 100 behind next is reordering and 101 is not, which is A.1's 99 and
+// 100 behind max_seq only with nothing held, when next is one past max_seq (see
+// pastDropout for max_seq). Anything further, or anything under a different
+// SSRC, is not reordering or loss but a different sender, and is put on
+// probation instead (see probation).
 const (
 	maxDropout  = 3000
 	maxMisorder = 100
@@ -78,7 +83,7 @@ func (w *window) add(ssrc uint32, sequence uint16, payload []byte) ([][]byte, in
 	if !w.started {
 		w.next, w.ssrc, w.started = sequence, ssrc, true
 	}
-	if delta := int16(sequence - w.next); ssrc != w.ssrc || delta > maxDropout || delta < -maxMisorder {
+	if delta := int16(sequence - w.next); ssrc != w.ssrc || w.pastDropout(delta) || delta < -maxMisorder {
 		return w.probation(ssrc, sequence, payload)
 	}
 
@@ -107,6 +112,23 @@ func (w *window) add(ssrc uint32, sequence uint16, payload []byte) ([][]byte, in
 		released, lost := w.forward()
 		return released, lost, 0
 	}
+}
+
+// pastDropout reports whether a datagram delta ahead of next is maxDropout or
+// more ahead of max_seq, the highest sequence number accepted. max_seq is not
+// stored: every datagram accepted is either released, so below next, or held, so
+// in pending, and one dropped as late was never accepted. So max_seq is next-1
+// with nothing held, and the furthest held key otherwise. Every held key is under
+// 32768 ahead of next, because each was accepted as ahead by an int16.
+func (w *window) pastDropout(delta int16) bool {
+	if delta < maxDropout-1 { // max_seq is at least next-1, so udelta is at most delta+1
+		return false
+	}
+	reach := 0 // how far max_seq is past next-1
+	for held := range w.pending {
+		reach = max(reach, int(int16(held-w.next))+1)
+	}
+	return int(delta)+1-reach >= maxDropout
 }
 
 // forward gives up on the gap at the head of the window and advances to the lowest

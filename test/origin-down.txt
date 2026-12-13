@@ -20,9 +20,9 @@ deadline before the encoder has produced a single frame:
     # 2. the origin, :8081
     open-origin serve -config examples/single-track.cue
 
-    # 3. the player-page proxy, :8000 -- browser lanes only.
-    #    `make conformance` reads the origin directly and does not need it.
-    ./hack/player/serve.py --origin http://127.0.0.1:8081 --port 8000
+    # 3. the player page, :8000 -- browser lanes only. The page's players read the
+    #    origin (:8081, PLAYER_ORIGIN) straight; `make conformance` does not need it.
+    ./hack/player/serve.py --port 8000
 
 The channel name comes from the config, and the lane has to be told the same
 one: examples/single-track.cue declares `demo`, examples/abr-ladder.cue

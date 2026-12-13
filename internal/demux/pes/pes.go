@@ -7,10 +7,6 @@ import (
 	gotspes "github.com/Comcast/gots/v3/pes"
 )
 
-// defaultMaxFrame mirrors internal/demux's MaxPESFrame default. It is restated
-// here rather than imported because internal/demux imports this package.
-const defaultMaxFrame = 8 << 20
-
 // ptsWrap is the modulus of a 33-bit MPEG-2 timestamp. A wrap is roughly every
 // 26.5 hours on the 90 kHz clock, so it is not a rare event for a 24/7 channel;
 // it is detected downstream, and named here because the values this package emits
@@ -97,12 +93,8 @@ type Assembler struct {
 	signalled bool
 }
 
-// NewAssembler returns an assembler bounded by maxFrame bytes. Zero or less means
-// the default bound.
+// NewAssembler returns an assembler bounded by maxFrame bytes.
 func NewAssembler(maxFrame int) *Assembler {
-	if maxFrame <= 0 {
-		maxFrame = defaultMaxFrame
-	}
 	return &Assembler{max: maxFrame}
 }
 

@@ -473,7 +473,12 @@ func previewWithOneFailure(t *testing.T, clock timing.Scheduler) *preview.Decode
 	cells := preview.NewCells()
 	cells.For(previewProbeChannel).Put(api.CodecAV1, nil, []byte{0}, healthEpoch)
 
-	decoder := preview.New(preview.Options{Cells: cells, Clock: clock})
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("loading the built-in configuration: %v", err)
+	}
+	decoder := preview.New(preview.Options{Cells: cells, Clock: clock, Cadence: cfg.Preview.Cadence.Duration(),
+		Budget: preview.Budget{Deadline: cfg.Preview.Deadline.Duration(), MaxPixels: cfg.Preview.MaxPixels}})
 	if _, err := decoder.JPEG(context.Background(), previewProbeChannel); err == nil {
 		t.Fatal("an AV1 picture decoded on a node with no AV1 decoder; the failure counter was not fed")
 	}

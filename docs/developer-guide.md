@@ -443,9 +443,9 @@ processes. A restart inside the previous partition writes `{partition}.1.pack` b
 A restart without `segdir` is four states: connection refused; `404` for about a second; the
 Configuration open with nothing complete, where every document request is **held** until the first
 segment lists (a zero-segment answer kills Safari, hls.js and dash.js, and so does a 404); then one
-segment more per `d`. The hold is at most **1.5·`d` + 0.5 s**, past which, with `?nowMS`, or beyond
-1024 holds, it answers 404; a CDN's origin read timeout and a player's first-byte timeout must exceed
-it. `open_origin_delivery_manifest_holds_total{outcome}` counts holds.
+segment more per `d`. The hold is at most **1.5·`d` + `chunkDuration`**, past which, with `?nowMS`,
+or beyond 1024 holds, it answers 404; a CDN's origin read timeout and a player's first-byte timeout
+must exceed it. `open_origin_delivery_manifest_holds_total{outcome}` counts holds.
 
 With `segdir` and the same stream back (the grid, reference video, track set and inits, as OUT-8 states) the first `200` already lists the inherited window, the
 restart's seconds as `EXT-X-GAP` (a `timeline.mpd` break; a 404 on `manifest.mpd`), and old URLs serve

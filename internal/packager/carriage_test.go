@@ -11,6 +11,7 @@ import (
 	"github.com/Eyevinn/mp4ff/hevc"
 	"github.com/Eyevinn/mp4ff/mp4"
 
+	"github.com/Eyevinn/open-origin/internal/paramsets"
 	"github.com/Eyevinn/open-origin/internal/testgolden"
 )
 
@@ -236,6 +237,48 @@ func TestInbandParameterSetsRideOnEverySyncSampleAndOnNoOther(t *testing.T) {
 	}
 	if others == 0 {
 		t.Fatal("the segment carries no non-sync sample, so the negative half asserted nothing")
+	}
+}
+
+// TestInbandParameterSetsAreFramedWithAFourByteBigEndianLength reads the framing
+// off the bytes the prepend produced and off the sync sample that carries it,
+// with the width and the byte order written out. nalTypes above walks a sample
+// with nalLengthPrefix, so a width moved in the constant moves the parser with it;
+// the width the packager writes is AppendUint32's, which the constant only sizes a
+// buffer for, so it is the written width that is asserted here (ISO/IEC 14496-15
+// lengthSizeMinusOne = 3, which the init states once for every sample).
+func TestInbandParameterSetsAreFramedWithAFourByteBigEndianLength(t *testing.T) {
+	spec := inbandSpec(videoSpec())
+	sps, pps, err := paramsets.SplitAVC(spec.ParamSets.Records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sps) != 1 || len(pps) != 1 {
+		t.Fatalf("the fixture carries %d SPS and %d PPS, want one each", len(sps), len(pps))
+	}
+	// Each set is shorter than 64 kB, so a length is two zero bytes and two more.
+	var want []byte
+	for _, record := range [][]byte{sps[0], pps[0]} {
+		want = append(want, 0x00, 0x00, byte(len(record)>>8), byte(len(record)))
+		want = append(want, record...)
+	}
+
+	got, err := inbandParamSetNALs(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("the prepend is %x, want %x", got, want)
+	}
+
+	data, complete := packageFramedVideo(t, spec).segment("v720", firstSegment)
+	if !complete {
+		t.Fatal("the first video segment was never completed")
+	}
+	for _, sample := range videoSamples(t, data) {
+		if sample.Flags == mp4.SyncSampleFlags && !bytes.HasPrefix(sample.Data, want) {
+			t.Errorf("a sync sample opens with %x, want the prepend %x", sample.Data[:len(want)], want)
+		}
 	}
 }
 

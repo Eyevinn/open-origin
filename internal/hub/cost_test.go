@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -125,13 +126,6 @@ func TestWeighPricesOneTermAtATime(t *testing.T) {
 			want: weightChannelBase + weightInputUDP + weightVideoSmall,
 		},
 		{
-			// A kind the schema does not permit today. It costs something for
-			// the reason an unknown transport does.
-			name: "a track of an unknown kind is not free",
-			cfg:  channelOf(input("udp", track("sub-en", "subtitle", 0))),
-			want: weightChannelBase + weightInputUDP + weightTrackOther,
-		},
-		{
 			// The three-input ABR ladder in examples/abr-ladder.cue, priced
 			// term by term: floor, three UDP inputs, a 6 Mbit/s and two
 			// sub-2.5 Mbit/s renditions, one audio track.
@@ -164,6 +158,30 @@ func TestWeighPricesOneTermAtATime(t *testing.T) {
 				t.Errorf("Weigh = %d, want %d", got, c.want)
 			}
 		})
+	}
+}
+
+// TestTheVideoBucketsSwitchAtTheirStatedBitrates holds both floors from either
+// side with the bitrates written out. The table above names its boundary cases
+// with videoMediumFloorBits and videoLargeFloorBits, so a floor moved up or down
+// moves both of a case's sides and the cases still agree with it; and a rendition
+// well inside a bucket, like the 6 Mbit/s one in the ladder, holds the large floor
+// from below only. The floors are the ratified hub weights' (the bucket boundaries
+// of cost.go): 2.5 Mbit/s and 9 Mbit/s, inclusive.
+func TestTheVideoBucketsSwitchAtTheirStatedBitrates(t *testing.T) {
+	for _, c := range []struct {
+		bandwidth int
+		want      int
+	}{
+		{2_499_999, weightVideoSmall},
+		{2_500_000, weightVideoMedium},
+		{8_999_999, weightVideoMedium},
+		{9_000_000, weightVideoLarge},
+	} {
+		got := Weigh(channelOf(input("udp", track("v", "video", c.bandwidth))))
+		if want := weightChannelBase + weightInputUDP + c.want; got != want {
+			t.Errorf("a %d bit/s video track makes the channel weigh %d, want %d", c.bandwidth, got, want)
+		}
 	}
 }
 
@@ -371,11 +389,10 @@ type weightRow struct {
 func weightTable() string {
 	rows := []weightRow{
 		{"Every channel, before any track or input", "weightChannelBase", weightChannelBase},
-		{"Video track under 2.5 Mbit/s", "weightVideoSmall", weightVideoSmall},
-		{"Video track from 2.5 up to 9 Mbit/s", "weightVideoMedium", weightVideoMedium},
-		{"Video track at 9 Mbit/s and above", "weightVideoLarge", weightVideoLarge},
+		{"Video track under " + mbit(videoMediumFloorBits) + " Mbit/s", "weightVideoSmall", weightVideoSmall},
+		{"Video track from " + mbit(videoMediumFloorBits) + " up to " + mbit(videoLargeFloorBits) + " Mbit/s", "weightVideoMedium", weightVideoMedium},
+		{"Video track at " + mbit(videoLargeFloorBits) + " Mbit/s and above", "weightVideoLarge", weightVideoLarge},
 		{"Audio track", "weightAudio", weightAudio},
-		{"Track of any other kind", "weightTrackOther", weightTrackOther},
 		{"Channel with `thumbnails: true` — measured 2026-10-14 (`make calibrate-weights`)", "weightThumbnails", weightThumbnails},
 		{"Input over UDP", "weightInputUDP", weightInputUDP},
 		{"Input over RTP", "weightInputRTP", weightInputRTP},
@@ -394,6 +411,12 @@ func weightTable() string {
 		fmt.Fprintf(&out, "| %s | `%s` | %d |\n", row.term, row.constant, row.units)
 	}
 	return out.String()
+}
+
+// mbit renders a bucket floor in bits per second as the table's Mbit/s label,
+// with no trailing zeros, so a moved floor moves its row's words (#2677).
+func mbit(bits int) string {
+	return strconv.FormatFloat(float64(bits)/1e6, 'f', -1, 64)
 }
 
 // --- fixtures -------------------------------------------------------------

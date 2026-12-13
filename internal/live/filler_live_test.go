@@ -1179,8 +1179,12 @@ func probeSegment(t *testing.T, h *Harness, ffprobe string, position Position) s
 func TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "filler")
-	h.expectsFillerReturnDiscards(requiredAtEvents, "the audio stream comes back into positions the fill wrote: 60 to 71 units in the run that "+
-		"first counted it")
+	// Bounded, not required: the audio returns on the anchor's timeline, so
+	// whether its first media lands in a position the fill already wrote or in
+	// one the fill's tick has not reached turns on its phase against the tick
+	// (#2741, #2744).
+	h.expectsFillerReturnDiscards(boundedByEvents, "the audio stream comes back into a position the fill wrote or one it "+
+		"has not reached: 39 to 165 units in 62 of 68 archived runs, 0 in the other 6 (#2744)")
 	waitForLive(t, h, "v720", "a-main")
 	waitForPublishedHLSPlaylists(t, h)
 	waitForCompletedSegments(t, h, "v720", "a-main")
@@ -1446,8 +1450,15 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 	t.Run("an audio-only outage never reaches the deadline", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t, "filler-deadline")
-		h.expectsFillerReturnDiscards(requiredAtEvents, "the audio rendition returns from its outage into filled positions: 102 to 117 units in the "+
-			"run that first counted it")
+		// Bounded, not required: the audio returns on the anchor's timeline, so
+		// whether its first media falls in a position the fill already wrote
+		// (about a position dropped, live-wins) or in one the fill has not
+		// reached (live takes it, and only the few frames touching the boundary
+		// are dropped, or none) turns on its phase against the fill's tick, and
+		// so on load (#2741).
+		h.expectsFillerReturnDiscards(boundedByEvents, "the audio rendition returns from its outage, into a position the fill "+
+			"wrote or one it has not reached: 85 to 117 units in 34 of 50 archived gate runs, 0 to 24 in the other 16, "+
+			"0 twice, alone and beside the suite (#2741)")
 		waitForLive(t, h, "v720", "a-main")
 		waitForPublishedHLSPlaylists(t, h)
 		waitForCompletedSegments(t, h, "v720", "a-main")

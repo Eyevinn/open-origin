@@ -26,11 +26,12 @@ import (
 // player_live_test.go composes the Phase 4 live harness with hack/player's
 // pinned Chrome driver (drive.mjs, see hack/player/README.md): it starts a
 // real "ladder" channel with newHarness, serves it and hack/player's page
-// through serve.py on one loopback origin ("Why a proxy" in README.md),
+// through serve.py on a loopback origin of its own, the players reading the
+// harness's public listener straight ("Why no proxy" in README.md),
 // answers drive.mjs's --control protocol against this harness's own
 // cutLeg/restoreLeg, stopFeed/restartFeed and startFeedWithSizes, runs
 // drive.mjs as a child process, and persists its JSON result next to origin
-// metrics and serve.py's proxied-request log through h.persistReport.
+// metrics through h.persistReport.
 //
 // Not part of default `make live`. Two reasons, both deliberate:
 //
@@ -444,15 +445,23 @@ func waitForTrackMissingNonFatal(h *Harness, timeout time.Duration, track string
 	})
 }
 
-// --- serve.py: the player page and proxy --------------------------------
+// --- serve.py: the player page -------------------------------------------
 
-// startPlayerProxy starts hack/player/serve.py as a child process (the same
+// playerPage is hack/player/serve.py's page and the delivery origin its
+// players fetch from, straight: the origin's answers carry CORS headers
+// (#2690), so nothing proxies between them.
+type playerPage struct {
+	base, origin string
+	proc         *Process
+}
+
+// startPlayerPage starts hack/player/serve.py as a child process (the same
 // startProcess/stopProcess/processText plumbing the harness itself uses for
-// ffmpeg and open-origin) pointed at the harness's public listener, on a port
-// reserved the same way reservePorts reserves the harness's own ports:
-// probe-then-close, then hand the number to the child. It is ready when it
-// actually answers an HTTP request -- never after a fixed sleep.
-func startPlayerProxy(t *testing.T, h *Harness) (string, *Process) {
+// ffmpeg and open-origin) on a port reserved the same way reservePorts reserves
+// the harness's own ports: probe-then-close, then hand the number to the
+// child. It is ready when it actually answers an HTTP request -- never after
+// a fixed sleep.
+func startPlayerPage(t *testing.T, h *Harness) *playerPage {
 	t.Helper()
 	python, err := exec.LookPath("python3")
 	if err != nil {
@@ -465,7 +474,7 @@ func startPlayerProxy(t *testing.T, h *Harness) (string, *Process) {
 	port := probe.Addr().(*net.TCPAddr).Port
 	_ = probe.Close()
 	servePy := filepath.Join(playerDir(t), "serve.py")
-	proc := startProcess(t, "serve.py", python, servePy, "--origin", h.publicBase, "--port", strconv.Itoa(port), "--verbose")
+	proc := startProcess(t, "serve.py", python, servePy, "--port", strconv.Itoa(port))
 	t.Cleanup(func() { stopProcess(proc) })
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
 	client := &http.Client{Timeout: 2 * time.Second}
@@ -477,7 +486,7 @@ func startPlayerProxy(t *testing.T, h *Harness) (string, *Process) {
 		defer func() { _ = resp.Body.Close() }()
 		return true, fmt.Sprintf("status=%d", resp.StatusCode), nil
 	})
-	return base, proc
+	return &playerPage{base: base, origin: h.publicBase, proc: proc}
 }
 
 // --- drive.mjs as a child process ----------------------------------------
@@ -488,6 +497,10 @@ type driverRun struct {
 	Report   json.RawMessage `json:"report"`
 	Stderr   string          `json:"stderr"`
 	Overall  string          `json:"overall"`
+	// Requests are what the page asked for, "METHOD path status" each, which
+	// drive.mjs --log-requests puts in its report: the players read the origin
+	// straight, so no proxy's log has them.
+	Requests []string `json:"-"`
 }
 
 // runDriver runs hack/player/drive.mjs to completion and parses its one
@@ -524,17 +537,19 @@ func runDriver(t *testing.T, timeout time.Duration, args []string) driverRun {
 	}
 	run.Report = json.RawMessage(trimmed)
 	var parsed struct {
-		Overall string `json:"overall"`
+		Overall  string   `json:"overall"`
+		Requests []string `json:"requests"`
 	}
 	if err := json.Unmarshal(trimmed, &parsed); err != nil {
 		t.Fatalf("drive.mjs stdout was not valid JSON: %v\nargs=%v\nstdout:\n%s\nstderr:\n%s", err, args, stdout.String(), stderr.String())
 	}
 	run.Overall = parsed.Overall
+	run.Requests = parsed.Requests
 	return run
 }
 
-func driveArgs(baseURL, scenario string, extra ...string) []string {
-	args := []string{"--base-url", baseURL, "--channel", "ladder", "--scenario", scenario, "--repeat", "3"}
+func driveArgs(page *playerPage, scenario string, extra ...string) []string {
+	args := []string{"--base-url", page.base, "--origin", page.origin, "--channel", "ladder", "--scenario", scenario, "--repeat", "3", "--log-requests"}
 	return append(args, extra...)
 }
 
@@ -597,18 +612,18 @@ func TestPlayersSettleAndSwitchWithoutNewStalls(t *testing.T) {
 	h := newIntervalHarness(t, "ladder")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 	waitForPlayableWindow(t, h, "v1080", "v720", "v540", "a-main")
-	proxyBase, proxy := startPlayerProxy(t, h)
+	page := startPlayerPage(t, h)
 
 	evidence := map[string]driverRun{}
 	for _, scenario := range []string{"abr-settle", "forced-switch"} {
-		run := runDriver(t, 6*time.Minute, driveArgs(proxyBase, scenario))
+		run := runDriver(t, 6*time.Minute, driveArgs(page, scenario))
 		evidence[scenario] = run
 		if run.Overall != "passed" {
-			dir := h.persistReport("player-"+scenario, map[string]any{"driver": run, "proxyLog": processText(proxy)})
+			dir := h.persistReport("player-"+scenario, map[string]any{"driver": run})
 			t.Fatalf("%s: overall verdict %q, want passed; evidence in %s\nstderr:\n%s", scenario, run.Overall, dir, run.Stderr)
 		}
 	}
-	dir := h.persistReport("players-settle-and-switch", map[string]any{"scenarios": evidence, "proxyLog": processText(proxy)})
+	dir := h.persistReport("players-settle-and-switch", map[string]any{"scenarios": evidence})
 	t.Logf("abr-settle and forced-switch both passed x3; evidence in %s", dir)
 	h.Close()
 }
@@ -618,7 +633,7 @@ func TestPlayersSettleAndSwitchWithoutNewStalls(t *testing.T) {
 // "using player.seek() plus observed requests must retire the
 // inconclusive-harness state one way or the other." dvr-seek needs no
 // --control (it is not in assertions.mjs's CONTROL_SCENARIOS), so this only
-// needs the harness and the proxy, matching
+// needs the harness and the page, matching
 // TestPlayersSettleAndSwitchWithoutNewStalls's shape.
 func TestPlayersDvrSeekRetiresInconclusiveHarness(t *testing.T) {
 	t.Parallel()
@@ -626,10 +641,10 @@ func TestPlayersDvrSeekRetiresInconclusiveHarness(t *testing.T) {
 	h := newIntervalHarness(t, "ladder")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 	waitForPlayableWindow(t, h, "v1080", "v720", "v540", "a-main")
-	proxyBase, proxy := startPlayerProxy(t, h)
+	page := startPlayerPage(t, h)
 
-	run := runDriver(t, 6*time.Minute, driveArgs(proxyBase, "dvr-seek"))
-	dir := h.persistReport("player-dvr-seek", map[string]any{"driver": run, "proxyLog": processText(proxy)})
+	run := runDriver(t, 6*time.Minute, driveArgs(page, "dvr-seek"))
+	dir := h.persistReport("player-dvr-seek", map[string]any{"driver": run})
 	if run.Overall != "passed" {
 		t.Fatalf("dvr-seek: overall verdict %q, want passed; evidence in %s\nstderr:\n%s", run.Overall, dir, run.Stderr)
 	}
@@ -676,10 +691,10 @@ func TestPlayersSurviveEncoderRestartAndReconfiguration(t *testing.T) {
 			waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 			waitForPlayableWindow(t, h, "v1080", "v720", "v540", "a-main")
 			pc := startPlayerControl(t, h)
-			proxyBase, proxy := startPlayerProxy(t, h)
+			page := startPlayerPage(t, h)
 
-			run := runDriver(t, 8*time.Minute, driveArgs(proxyBase, scenario, "--control", pc.base))
-			dir := h.persistReport("player-"+scenario, map[string]any{"driver": run, "proxyLog": processText(proxy)})
+			run := runDriver(t, 8*time.Minute, driveArgs(page, scenario, "--control", pc.base))
+			dir := h.persistReport("player-"+scenario, map[string]any{"driver": run})
 			if run.Overall != "passed" {
 				t.Fatalf("%s: overall verdict %q, want passed; evidence in %s\nstderr:\n%s", scenario, run.Overall, dir, run.Stderr)
 			}
@@ -725,15 +740,15 @@ func TestPlayersStayContinuousAcrossAFillerSpan(t *testing.T) {
 	waitForLive(t, h, "v720", "a-main")
 	waitForPlayableWindow(t, h, "v720", "a-main")
 	pc := startPlayerControlFor(t, h, "v720", "a-main")
-	proxyBase, proxy := startPlayerProxy(t, h)
+	page := startPlayerPage(t, h)
 
-	run := runDriver(t, 8*time.Minute, driveArgs(proxyBase, "encoder-restart", "--control", pc.base))
+	run := runDriver(t, 8*time.Minute, driveArgs(page, "encoder-restart", "--control", pc.base))
 	records := timelineRecords(t, h)
 	opened := recordsOfType(withoutFillerJoins(records), "filler.opened")
 	closed := recordsOfType(withoutFillerJoins(records), "filler.closed")
 	into, outOf, states := fillerTransitions(records)
 	dir := h.persistReport("player-filler-span", map[string]any{
-		"driver": run, "proxyLog": processText(proxy),
+		"driver":       run,
 		"fillerOpened": len(opened), "fillerClosed": len(closed),
 		"intoFiller": into, "outOfFiller": outOf, "states": states,
 	})
@@ -780,34 +795,40 @@ func TestPlayersAnswerThumbnailsBesideTheLadder(t *testing.T) {
 		"on, and the units of the new session that no Interval can place are discarded")
 	h.expectsDiscards("ingest-demux", feedRestartedOnItsSession)
 	pc := startPlayerControl(t, h)
-	proxyBase, proxy := startPlayerProxy(t, h)
+	page := startPlayerPage(t, h)
 
 	evidence := map[string]driverRun{}
 	for _, scenario := range []string{"abr-settle", "forced-switch"} {
-		run := runDriver(t, 6*time.Minute, driveArgs(proxyBase, scenario))
+		run := runDriver(t, 6*time.Minute, driveArgs(page, scenario))
 		evidence[scenario] = run
 		if run.Overall != "passed" {
-			dir := h.persistReport("player-thumbnails-"+scenario, map[string]any{"driver": run, "proxyLog": processText(proxy)})
+			dir := h.persistReport("player-thumbnails-"+scenario, map[string]any{"driver": run})
 			t.Fatalf("%s beside an image stream: overall verdict %q, want passed; evidence in %s\nstderr:\n%s",
 				scenario, run.Overall, dir, run.Stderr)
 		}
 	}
 	requireTheConfiguredWindow(t, h)
-	run := runDriver(t, 15*time.Minute, driveArgs(proxyBase, "thumbnails", "--control", pc.base, "--player", "dash"))
+	run := runDriver(t, 15*time.Minute, driveArgs(page, "thumbnails", "--control", pc.base, "--player", "dash"))
 	evidence["thumbnails"] = run
 	// #994: whether either player reads the image playlist at all, which is
 	// what would make its discontinuity count matter to it.
-	imagePlaylistRequests := strings.Count(processText(proxy), thumbnailTrack+".m3u8")
+	imagePlaylistRequests := 0
+	for _, r := range evidence {
+		imagePlaylistRequests += countRequests(r.Requests, imagePlaylistGet)
+	}
 	dir := h.persistReport("player-thumbnails", map[string]any{
-		"scenarios": evidence, "proxyLog": processText(proxy), "imagePlaylistRequests": imagePlaylistRequests,
+		"scenarios": evidence, "imagePlaylistRequests": imagePlaylistRequests,
 	})
 	if run.Overall != "passed" {
 		t.Fatalf("thumbnails: overall verdict %q, want passed; evidence in %s\nstderr:\n%s", run.Overall, dir, run.Stderr)
 	}
 	t.Logf("abr-settle, forced-switch and thumbnails passed x3 beside an image stream; %s.m3u8 requested %d times "+
-		"through the proxy; evidence in %s", thumbnailTrack, imagePlaylistRequests, dir)
+		"by the page; evidence in %s", thumbnailTrack, imagePlaylistRequests, dir)
 	h.Close()
 }
+
+// imagePlaylistGet is how a recorded request for the image stream's playlist begins.
+const imagePlaylistGet = "GET /channels/ladder/hls/" + thumbnailTrack + ".m3u8"
 
 // requireTheConfiguredWindow is the precondition the thumbnails driver's three
 // points stand on (#1127): drive.mjs spreads them over the DVR window, a sheet
@@ -868,7 +889,7 @@ func TestPlayersKillRenditionAgainstTheKnownFinding(t *testing.T) {
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 	waitForPlayableWindow(t, h, "v1080", "v720", "v540", "a-main")
 	pc := startPlayerControl(t, h)
-	proxyBase, proxy := startPlayerProxy(t, h)
+	page := startPlayerPage(t, h)
 
 	// 8 minutes rather than 6, matching the other control-scenario driver
 	// above, because each of the three repeats got longer for two deliberate
@@ -877,9 +898,9 @@ func TestPlayersKillRenditionAgainstTheKnownFinding(t *testing.T) {
 	// (drive.mjs's maxOnsetSeconds). A window long enough to outlast a
 	// player coasting on buffer costs wall clock; that is the price of it
 	// meaning anything.
-	run := runDriver(t, 8*time.Minute, driveArgs(proxyBase, "kill-rendition", "--control", pc.base, "--expect-verdict", "measured-not-passed"))
+	run := runDriver(t, 8*time.Minute, driveArgs(page, "kill-rendition", "--control", pc.base, "--expect-verdict", "measured-not-passed"))
 
-	dir := h.persistReport("player-kill-rendition-diagnostic", map[string]any{"driver": run, "proxyLog": processText(proxy)})
+	dir := h.persistReport("player-kill-rendition-diagnostic", map[string]any{"driver": run})
 	if run.Overall == "measured-not-passed" {
 		t.Logf("kill-rendition measured measured-not-passed, matching the ledger; evidence in %s", dir)
 		h.Close()

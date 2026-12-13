@@ -166,7 +166,7 @@ func TestAnUninterruptedInputIsNeverTornHoweverFastItIsReplayed(t *testing.T) {
 		{"at the capture's own rate", packetsPerDatagram * capturePacketRate},
 		{"at socket speed", time.Microsecond},
 		{"with every packet at one instant", 0},
-		{"slower than any real feed, inside the bound", maxArrivalSilence - maxArrivalSilence/10},
+		{"slower than any real feed, inside the bound", MaxArrivalSilence - MaxArrivalSilence/10},
 	} {
 		t.Run(replay.name, func(t *testing.T) {
 			session := newCaptureSession(t)

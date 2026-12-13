@@ -2,8 +2,11 @@ package timeline
 
 import (
 	"cmp"
+	"errors"
+	"log/slog"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -504,5 +507,76 @@ func TestWriteUnkeptNeverWritesOneRowOfASpan(t *testing.T) {
 	if got := missingFrom(allRecords(openFile(t, path))); !slices.Equal(got, [][2]int64{{7, 8}, {7, 8}}) {
 		t.Errorf("the file holds missing rows %v, want the whole span alone: none of the one split by the write",
 			got)
+	}
+}
+
+// TestTheSurvivorOfATakeoverWarnsOnceThatTheOtherProcessMarkedTheFile is
+// #2686: a failed write in either process marks the one file both hold, and
+// the next start sets it aside, the survivor's rows with it. The survivor says
+// so once at its release, which the taker's ReleaseServing and the running
+// node's take-back, Release(nil), both are; writes nothing more to the file;
+// and goes on in memory.
+func TestTheSurvivorOfATakeoverWarnsOnceThatTheOtherProcessMarkedTheFile(t *testing.T) {
+	var logged strings.Builder
+	path := filepath.Join(t.TempDir(), "timeline.db")
+	survivor, err := Open(path, slog.New(slog.NewTextHandler(&logged, nil)))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = survivor.Close() })
+	other := openFile(t, path)
+	survivor.Hold()
+	openRows(t, survivor, channelA, epoch)
+	other.mu.Lock()
+	other.file.failed(errors.New("a write failed in the other process"))
+	other.file = nil
+	other.mu.Unlock()
+
+	if err := survivor.Release(nil); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	openRows(t, survivor, "ch-b", epoch.Add(time.Minute))
+	survivor.Hold()
+	if err := survivor.Release(nil); err != nil {
+		t.Fatalf("the second Release: %v", err)
+	}
+	warned := strings.Count(logged.String(), `level=WARN msg="another process sharing the timeline database`)
+	if warned != 1 || strings.Count(logged.String(), "level=WARN") != 1 {
+		t.Errorf("the survivor logged %d WARN lines naming the other process's marker, want 1 and no other:\n%s",
+			warned, logged.String())
+	}
+	survivor.mu.Lock()
+	writing := survivor.file != nil
+	survivor.mu.Unlock()
+	if writing {
+		t.Error("the survivor still writes to the file the next start sets aside")
+	}
+	if got := len(allRecords(survivor)); got != 4 {
+		t.Errorf("the survivor holds %d rows in memory, want its 4", got)
+	}
+}
+
+// TestATakerStillAdoptsTheUnkeptSpansOfAFileTheRunningNodeMarked is #2686 with
+// D-2576-2: the marker says the next start sets the file aside, not that its
+// rows no longer read. The running node's unkept span, written before its
+// write failed, is adopted into the taker's view as from an unmarked file, so
+// the taker lists those positions with their gap mark for the rest of its run.
+func TestATakerStillAdoptsTheUnkeptSpansOfAFileTheRunningNodeMarked(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "timeline.db")
+	running := openFile(t, path)
+	openRows(t, running, channelA, epoch)
+	taker := openFile(t, path)
+	taker.Hold()
+	unkeptSpan(t, running, 4, 8)
+	running.mu.Lock()
+	running.file.failed(errors.New("a write failed in the running node"))
+	running.file = nil
+	running.mu.Unlock()
+
+	if err := taker.ReleaseServing(func(api.TrackRef, int64) bool { return false }, nil); err != nil {
+		t.Fatalf("ReleaseServing: %v", err)
+	}
+	if got := queriedMissing(t, taker); !slices.Equal(got, [][2]int64{{4, 8}, {4, 8}}) {
+		t.Errorf("the taker's view holds missing rows %v, want the running node's unkept span", got)
 	}
 }

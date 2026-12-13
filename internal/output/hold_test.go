@@ -178,7 +178,7 @@ func TestAHeldManifestAnswers404AtItsBound(t *testing.T) {
 		if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "nothing is complete yet") {
 			t.Errorf("GET %s at its bound = %d, want the nothing-listed 404:\n%s", path, response.Code, response.Body)
 		}
-		if want := 3*time.Second + holdMargin; held != want {
+		if want := 3*time.Second + defaultChunk; held != want {
 			t.Errorf("GET %s was held %s, want its bound, %s", path, held, want)
 		}
 		if got := holds(t, metrics, "expired"); got != 1 {
@@ -187,6 +187,66 @@ func TestAHeldManifestAnswers404AtItsBound(t *testing.T) {
 		if clock.Tickers() != 0 {
 			t.Errorf("GET %s left its hold's ticker running", path)
 		}
+	}
+}
+
+// TestTheHoldBoundFollowsTheRunsChunkDuration: the margin a hold allows past
+// 1.5·d is the chunkDuration the run in force states on its ConfigurationOpened
+// row, not a constant (#2677 row 2). Off the 500 ms default, at 1 s and at
+// 200 ms, a document that never lists is held 1.5·d plus that chunk, so the
+// bound moves with what an operator configured.
+func TestTheHoldBoundFollowsTheRunsChunkDuration(t *testing.T) {
+	for _, chunk := range []time.Duration{time.Second, 200 * time.Millisecond} {
+		_, written := chunkedFixture(t, chunk)
+		path := "/channels/ch-a/hls/v720.m3u8"
+		origin, clock, _ := heldOrigin(t, written, floorPastTheEdge{written.segments}, originEpoch.Add(10*time.Second))
+		done := serveInBackground(t.Context(), origin, path)
+		awaitHold(t, clock, path)
+
+		response, held := stepUntilAnswered(t, clock, path, done)
+		if response.Code != http.StatusNotFound {
+			t.Errorf("chunk %s: GET %s at its bound = %d, want the nothing-listed 404", chunk, path, response.Code)
+		}
+		if want := 3*time.Second + chunk; held != want {
+			t.Errorf("chunk %s: GET %s was held %s, want 1.5·d + chunkDuration, %s", chunk, path, held, want)
+		}
+	}
+}
+
+// TestTheHoldBoundFollowsTheLatestRunsChunkDuration: a chunkDuration change
+// resumes the same Configuration and the resumed run writes a row of its own
+// (#499), so the run in force is the latest row, not the first. A run at the
+// default 500 ms, resumed at 1 s before the request, holds it 1.5·d + 1 s.
+func TestTheHoldBoundFollowsTheLatestRunsChunkDuration(t *testing.T) {
+	_, written := fixture(t)
+	events, err := written.events.QueryChannel("ch-a", time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatalf("QueryChannel: %v", err)
+	}
+	resumed, found := events[0].(api.ConfigurationOpened)
+	if !found || resumed.ChunkDuration != defaultChunk {
+		t.Fatalf("the fixture's first event is %#v, want its run's row at %s", events[0], defaultChunk)
+	}
+	resumed.ChunkDuration, resumed.Opened = time.Second, originEpoch.Add(8*time.Second)
+	appender, err := written.events.OpenAppend(t.Context(), api.WriteScope{Channel: "ch-a", ConfigID: resumed.ConfigID})
+	if err != nil {
+		t.Fatalf("OpenAppend: %v", err)
+	}
+	if err := appender.Append(resumed); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+
+	path := "/channels/ch-a/hls/v720.m3u8"
+	origin, clock, _ := heldOrigin(t, written, floorPastTheEdge{written.segments}, originEpoch.Add(10*time.Second))
+	done := serveInBackground(t.Context(), origin, path)
+	awaitHold(t, clock, path)
+
+	response, held := stepUntilAnswered(t, clock, path, done)
+	if response.Code != http.StatusNotFound {
+		t.Errorf("GET %s at its bound = %d, want the nothing-listed 404", path, response.Code)
+	}
+	if want := 3*time.Second + time.Second; held != want {
+		t.Errorf("GET %s was held %s, want 1.5·d + the resumed run's 1 s, %s", path, held, want)
 	}
 }
 

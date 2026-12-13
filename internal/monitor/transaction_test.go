@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1480,6 +1481,55 @@ func TestADrainingNodeRefusesAReload(t *testing.T) {
 	}
 	if _, generation := node.store.Current(); generation != 1 {
 		t.Errorf("a refused reload moved the generation to %d", generation)
+	}
+}
+
+// TestATakeoverRefusesEveryTransactionUntilItEnds is #2684. The taker runs the
+// configuration it loaded at its start, so a transaction this node applied
+// during a takeover was undone at the hand-over, or answered 200 and never
+// applied. While Options.TakingOver says one is under way a transaction is
+// refused with the drain's 503 and a reason of its own, and changes nothing; once
+// the takeover ends with this node running on, the same request applies. A
+// reload is not refused here: the SIGHUP's refusal is the composition root's,
+// because a first read's re-apply, which changes nothing the file holds, runs
+// through Reload too.
+func TestATakeoverRefusesEveryTransactionUntilItEnds(t *testing.T) {
+	node := newMutableNode(t, operatorDocument)
+	var takingOver atomic.Bool
+	node.options.TakingOver = takingOver.Load
+	tag := node.etag(t)
+	change := []byte(`{template: "fast", window: "60s", segmentDuration: "4s"}`)
+
+	takingOver.Store(true)
+	response := node.send(t, http.MethodPut, "/api/config/channels/news", change, "If-Match", tag)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("a PUT during a takeover = %d, want %d: %s", response.Code, http.StatusServiceUnavailable, response.Body)
+	}
+	if refusal := result(t, response).Refusal; !strings.HasPrefix(refusal, TakeoverRefusal) {
+		t.Errorf("the refusal does not say a takeover is under way: %q", refusal)
+	}
+	if got := node.reconciles(); got != 0 {
+		t.Errorf("a refused transaction reconciled %d times", got)
+	}
+	if string(node.file(t)) != operatorDocument {
+		t.Errorf("a refused transaction changed the document:\n%s", node.file(t))
+	}
+	if _, generation := node.store.Current(); generation != 1 {
+		t.Errorf("a refused transaction moved the generation to %d", generation)
+	}
+	if lines := transactionLines(node.log.String()); len(lines) != 1 ||
+		!strings.Contains(lines[0], "outcome=refused") || !strings.Contains(lines[0], "status=503") {
+		t.Errorf("the refusal's audit line is not one refused 503:\n%s", node.log)
+	}
+	var ran int
+	node.plane(t).Reload(func(func(*config.Document, error)) ([]config.FieldError, []string) { ran++; return nil, nil })
+	if ran != 1 {
+		t.Errorf("a reload during a takeover ran %d times, want once: the plane does not refuse it", ran)
+	}
+
+	takingOver.Store(false)
+	if response := node.send(t, http.MethodPut, "/api/config/channels/news", change, "If-Match", tag); response.Code != http.StatusOK {
+		t.Fatalf("a PUT once the takeover was taken back = %d, want %d: %s", response.Code, http.StatusOK, response.Body)
 	}
 }
 

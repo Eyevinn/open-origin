@@ -23,7 +23,6 @@ listeners: {
 		port:              6000
 		latency:           "120ms"
 		readHeaderTimeout: "10s"
-		readTimeout:       "30s"
 		writeTimeout:      "0s"
 		idleTimeout:       "5s"
 		limits: {

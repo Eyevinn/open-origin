@@ -294,7 +294,8 @@ func TestTheChannelsGridReachesADoorInTheTimescaleItDeliversIn(t *testing.T) {
 // with a 2 s grid, driven the way a POST drives it: through deliver, which is
 // where the grid reaches the track.
 func inheritedSession() *cmafSession {
-	return videoSession(CompositeOptions{SegmentDuration: 2 * time.Second, Timescale: timing.VideoTimescale})
+	return videoSession(CompositeOptions{SegmentDuration: 2 * time.Second, Timescale: timing.VideoTimescale,
+		DeadlineBackstop: testBackstop})
 }
 
 // videoSession is one bound video track, v1080, on a channel with options.
@@ -373,14 +374,14 @@ func TestTheDoorsGridIsInTheTicksItChecksAtEveryEncoderTimescale(t *testing.T) {
 				t.Errorf("a fragment half a segment off the grid gave %q, want %q", reason, RefusedOffGrid)
 			}
 
-			// The wall-clock bound is maxWallclockPositions positions of d: a
-			// first fragment just inside it is taken and one just past it is not.
+			// The wall-clock bound is the backstop's positions of d: a first
+			// fragment just inside it is taken and one just past it is not.
 			for _, row := range []struct {
 				positions int64
 				want      string
 			}{
-				{maxWallclockPositions - 1, ""},
-				{maxWallclockPositions + 1, RefusedTfdtNotWallclock},
+				{testBackstop - 1, ""},
+				{testBackstop + 1, RefusedTfdtNotWallclock},
 			} {
 				session := inheritedSession()
 				body := encodeInit(t, testAVCInit(t, uint32(timescale)))
@@ -782,6 +783,10 @@ func TestAFeedFurtherBehindThanTheDeadlineGraceIsNamedOnceOnTheInheritedAnchor(t
 		want      string
 	}{
 		{"three segments behind", 6 * time.Second, true, true, 2, "lagMs=6000 boundMs=4000"},
+		// The first fragment's position ends 2 s after its tfdt, so a 6.5 s delivery
+		// delay is 4.5 s past it, and the arrival's half second is the fraction the
+		// whole-second rows leave at zero.
+		{"a sub-second arrival past the grace", 6500 * time.Millisecond, true, true, 2, "lagMs=4500 boundMs=4000"},
 		{"exactly at the grace", 4 * time.Second, true, false, 2, ""},
 		{"an arrival-anchored channel three segments behind", 6 * time.Second, false, false, 2, ""},
 		{"a whole segment 2·d after its end", 6 * time.Second, true, false, 50, ""},

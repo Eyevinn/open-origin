@@ -49,11 +49,6 @@ import (
 // paramset change is always definitive, so the inband-absorbed class never
 // fires in M1.
 
-// aacLC is MPEG-4 audio object type 2 — AAC-LC. HE-AAC and its SBR signalling are
-// out of the MVP (TIME-4), so an AudioSpecificConfig naming anything else is
-// reported rather than approximated.
-const aacLC byte = 2
-
 // TrackSpec is everything the packager needs about one track: what it carries,
 // what timescale its samples are counted in, and the parameter sets its init
 // segment is built from.
@@ -315,14 +310,17 @@ func describeAAC(trak *mp4.TrakBox, sets api.ParamSets) error {
 	if err != nil {
 		return fmt.Errorf("decoding the AudioSpecificConfig: %w", err)
 	}
-	if config.ObjectType != aacLC {
+	// HE-AAC and its SBR signalling are out of the MVP (TIME-4), so an
+	// AudioSpecificConfig naming anything but AAC-LC is reported rather than
+	// approximated.
+	if config.ObjectType != paramsets.AACLCObjectType {
 		return fmt.Errorf("aac object type %d is not AAC-LC; HE-AAC and SBR are out of the MVP (TIME-4)",
 			config.ObjectType)
 	}
 	// The sample entry's rate field is 16 bits, so a rate it cannot hold has to be
 	// refused rather than truncated into a different stream's description. The ADTS
 	// table reaches 96 kHz, so this is reachable from a real feed.
-	if config.SamplingFrequency > maxSampleRate {
+	if config.SamplingFrequency > paramsets.MaxAACSampleEntryRate {
 		return fmt.Errorf("a sampling frequency of %d Hz does not fit an mp4a sample entry",
 			config.SamplingFrequency)
 	}
@@ -375,9 +373,6 @@ const (
 	// and not the coded audio — AAC is not PCM — and 16 is what every packager
 	// writes there, mp4ff included.
 	audioSampleSize = 16
-
-	// maxSampleRate is what the sample entry's 16-bit rate field can hold.
-	maxSampleRate = 1<<16 - 1
 )
 
 // inbandParamSetNALs is the samples' half of inband carriage: the

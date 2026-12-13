@@ -215,6 +215,14 @@ type CompositeOptions struct {
 	// Zero is the same "no grid stated" a zero SegmentDuration is.
 	Timescale int64
 
+	// DeadlineBackstop is how many overdue positions the channel's packager
+	// resolves at once before it fails the channel
+	// (packager.DeadlineBackstop). The CMAF-Ingest door's wall-clock bound on
+	// an inherited timeline is derived from it, so the door's refusal fires
+	// before the packager's restart loop (wallclockPositions). Zero bounds
+	// nothing, so validate refuses it beside a SegmentDuration.
+	DeadlineBackstop int64
+
 	// Resumptions is told about every unit a datagram session stamped as the
 	// first of its track after a lost session (#471), so the timing stage can
 	// tell that stamp from every other discontinuity. Nil tells nothing.
@@ -530,6 +538,12 @@ func (o CompositeOptions) validate() error {
 		if _, err := o.gridTicks(input.Timescale); err != nil {
 			return fmt.Errorf("ingest: input %s: %w", input.Name, err)
 		}
+	}
+	// A zero backstop bounds no first fragment (wallclockPositions), which a
+	// started channel must never mean: the channel states its grid and leaves
+	// this unset only by a wiring mistake.
+	if o.SegmentDuration > 0 && o.DeadlineBackstop <= 0 {
+		return errors.New("ingest: a composite source with a grid needs the packager's deadline backstop")
 	}
 	return nil
 }

@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
-"""Serve the player page and the delivery origin from one HTTP origin.
+"""Serve the player page and the pinned players it loads.
 
-hls.js and dash.js fetch manifests and segments with XHR, so the browser applies
-the same-origin policy to them, and open-origin's delivery listener sends no
-Access-Control-* headers — nothing in M1 asks it to, and it serves no static
-files either, so there is no page it could send them to. Proxying /channels
-through the port that serves the page removes the question entirely, which is
-better than a browser started with its security switched off: the bytes under
-test are unmodified, and the run is one somebody else can repeat.
+The delivery listener serves media routes and no static files, so there is no page it
+could serve a player from. Since #2690 every answer it sends carries
+Access-Control-Allow-Origin: * and Access-Control-Expose-Headers: Date, so hls.js and
+dash.js fetch it, and read the Date of a UTCTiming HEAD, from this page on another
+origin. This server therefore does nothing with a channel: it serves the page and
+/vendor/, and the page's origin= names the delivery listener it reads, straight.
 
-Safari's native HLS engine needs none of this — a media element loads a media
-resource without a CORS check — so item 1's Safari half can point straight at
-the origin. The JS players cannot.
+  ./hack/player/serve.py --port 8000
+  open 'http://127.0.0.1:8000/?channel=ladder&origin=http://127.0.0.1:8081'
 
-  ./hack/player/serve.py --origin http://127.0.0.1:8081 --port 8000
-  open 'http://127.0.0.1:8000/?channel=ladder'
+origin= defaults to the node's default public listener, http://127.0.0.1:8081.
+Safari's native HLS engine loads a media resource with no CORS check, so native.html
+points at the origin the same way.
 
 hls.js and dash.js themselves come from /vendor/..., served straight out of
 `npm ci --prefix hack/player`'s node_modules rather than a CDN — see
@@ -22,8 +21,9 @@ README.md for why a pinned local copy replaced jsDelivr.
 
 Static files go through http.server.SimpleHTTPRequestHandler — path
 traversal guarding, MIME types and Content-Length are its job, not this
-file's. Only the /channels/ proxy is hand-written, because the live edge
-needs its length-less-body framing handled deliberately.
+file's. Handler.proxy is not this server's: hack/fieldtrial/serve.py and
+hack/viewer/serve.py subclass Handler and forward /channels with it, since a page
+of theirs cannot reach a delivery listener bound to loopback, or wants one origin.
 
 Python 3 only — no packages, no virtualenv.
 """
@@ -51,15 +51,12 @@ SKIP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer",
 
 class Handler(SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "open-origin-player-proxy"
+    server_version = "open-origin-player"
     # The page's probe.mjs is a module script, which a browser runs only when it is
     # served as JavaScript, whatever this Python's mimetypes says.
     extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".mjs": "text/javascript"}
 
     def do_GET(self):
-        if self.path.startswith("/channels/"):
-            self.proxy()
-            return
         if self.path.startswith("/vendor/"):
             # A missing node_modules is not "the file is not here" — it is
             # "the dependency was never installed", and a bare 404 would read
@@ -73,24 +70,16 @@ class Handler(SimpleHTTPRequestHandler):
             self.path = "/index.html"
         super().do_GET()
 
-    def do_HEAD(self):
-        # dash.js times itself by a HEAD of the MPD (its UTCTiming http-head
-        # source, #2626), so /channels/ answers HEAD as the node does.
-        if self.path.startswith("/channels/"):
-            self.proxy(method="HEAD")
-            return
-        super().do_HEAD()
-
     def end_headers(self):
-        # The page and vendor bundles must never go stale mid-iteration; the
+        # The page and vendor bundles must never go stale mid-iteration; a subclass's
         # proxied /channels responses carry the origin's own headers instead.
         if not self.path.startswith("/channels/"):
             self.send_header("Cache-Control", "no-store")
         super().end_headers()
 
-    def proxy(self, origin=None, method="GET"):
-        # origin is the listener to fetch from; the player's own is the server's.
-        url = (origin if origin is not None else self.server.origin) + self.path
+    def proxy(self, origin, method="GET"):
+        # origin is the listener to fetch from; the subclass passes its own.
+        url = origin + self.path
         request = urllib.request.Request(url, method=method)
         # Range matters for a byte-range playlist and costs nothing otherwise.
         for header in ("range", "accept", "accept-encoding", "user-agent"):
@@ -155,21 +144,17 @@ class Handler(SimpleHTTPRequestHandler):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--origin", default="http://127.0.0.1:8081",
-                    help="the delivery listener to proxy /channels to")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--verbose", action="store_true",
-                    help="log every proxied request")
+                    help="log every request")
     args = ap.parse_args()
 
     server = ThreadingHTTPServer(
         ("127.0.0.1", args.port), functools.partial(Handler, directory=HERE)
     )
-    server.origin = args.origin.rstrip("/")
     server.verbose = args.verbose
     server.daemon_threads = True
-    print(f"player page  http://127.0.0.1:{args.port}/?channel=ladder", flush=True)
-    print(f"proxying     /channels/* -> {server.origin}", flush=True)
+    print(f"player page  http://127.0.0.1:{args.port}/?channel=ladder&origin=http://127.0.0.1:8081", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

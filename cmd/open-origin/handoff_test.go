@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -92,6 +93,7 @@ type heldTier struct {
 	sealErr  error
 	bound    time.Duration
 	sealing  func()              // what happens while the node seals; nil is nothing
+	releases func()              // what happens as the node releases, before it does; nil is nothing
 	terms    *timeline.InProcess // where its terms are taken, the database both processes share; nil takes none
 	observed chan struct{}       // closed at the first observer installed
 
@@ -142,8 +144,14 @@ func (h *heldTier) SealBound(floor time.Duration) (time.Duration, time.Duration,
 	return max(floor, h.bound), 0, 0
 }
 
-func (h *heldTier) Release() ([]store.Unwritten, error) { h.ask("release"); return nil, nil }
-func (h *heldTier) Drop()                               { h.ask("drop") }
+func (h *heldTier) Release() ([]store.Unwritten, error) {
+	if h.releases != nil {
+		h.releases()
+	}
+	h.ask("release")
+	return nil, nil
+}
+func (h *heldTier) Drop() { h.ask("drop") }
 
 // Unwritten hands over h.unwritten once, as store.Spill's does.
 func (h *heldTier) Unwritten() []store.Unwritten {
@@ -910,6 +918,141 @@ func TestATakerThatNeverAnswersTheSealIsEndedAtTheDrainTimeout(t *testing.T) {
 	}
 }
 
+// TestARunningNodeStoppedBeforeTheAnswerWritesWhatItHeld is #2662 (the user,
+// 2026-12-10, "Release + WARN"): a running node stopped (SIGTERM, SIGINT)
+// after it sealed and before the taker answered returned with its writes still
+// held, so the rows and Puts its drain made after the seal never reached the
+// volume, and nothing said so. Its stop now ends the takeover as a take-back
+// does, with one WARN, and returns only once what it held is written, so the
+// log is closed after the release.
+func TestARunningNodeStoppedBeforeTheAnswerWritesWhatItHeld(t *testing.T) {
+	cfg := handoffConfig(t, "news")
+	// The configured input is not the one carrying, so the gate has no track
+	// to compare and agrees at once (#2313).
+	health := monitor.NewHealth(timing.SystemClock{})
+	health.Open("news", []api.TrackID{newsTrack.Track}, []string{"in", "backup"}, false).InputActive("in", false)
+	path := filepath.Join(cfg.Node.SegDir, "timeline.db")
+	events, err := timeline.Open(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tier := newHeldTier()
+	logs := &lockedLog{}
+	listeners, served := bindAnswering(t, cfg, "running")
+	defer stopServing(t, listeners, served)
+	stop := serveHandoff(cfg, slog.New(slog.NewTextHandler(logs, nil)), listeners, events, config.NewStore(cfg),
+		timing.SystemClock{}, health, nil, tier, make(chan answeredTakeover), nil)
+	taker := stoppedTaker(t, cfg) // never answers
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); !strings.Contains(logs.String(),
+		"sealed for the process taking this node over"); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the running node never sealed:\n%s", logs)
+		}
+	}
+	// A row the drain writes after the seal, which the log holds.
+	appender, err := events.OpenAppend(t.Context(), api.WriteScope{Channel: "news", ConfigID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := appender.Append(api.ConfigurationOpened{ConfigID: 1, Grid: api.GridConfig{
+		Timescale: timing.VideoTimescale, SegmentDuration: 2 * timing.VideoTimescale},
+		Tracks: []api.TrackID{newsTrack.Track}, Opened: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+
+	// runServe's deferred stop, then its deferred close of the log. The
+	// release is held up until the test has seen it begin, so a stop that
+	// does not wait for it has closed the log first.
+	releasing, letGo := make(chan struct{}), make(chan struct{})
+	tier.releases = func() { close(releasing); <-letGo }
+	returned := make(chan struct{})
+	go func() { stop(); _ = events.Close(); close(returned) }()
+	select {
+	case <-releasing:
+	case <-returned:
+		t.Fatalf("stop returned, and the log closed, before the running node released what it held:\n%s", logs)
+	case <-time.After(testsupport.WaitCap(t)):
+		t.Fatalf("the running node never released what it held once stopped:\n%s", logs)
+	}
+	select { // an absence window: a stop that does not wait returns within it
+	case <-returned:
+		t.Fatalf("stop returned, and the log closed, while the running node was releasing what it held:\n%s", logs)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(letGo)
+	<-returned
+	if got := tier.askedFor(); !slices.Equal(got, []string{"seal", "term", "release"}) {
+		t.Errorf("the running node asked its tier %v by the time its stop returned, want to seal, take its "+
+			"term back and release", got)
+	}
+	const line = "this node was stopped before the process taking it over answered; it ends the takeover"
+	if text := logs.String(); warnings(text) != 1 || !strings.Contains(text, `level=WARN msg="`+line) ||
+		strings.Contains(text, "level=ERROR") {
+		t.Errorf("want the one WARN %q and no ERROR:\n%s", line, text)
+	}
+	ended(t, taker)
+	reader, err := timeline.Open(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reader.Close() }()
+	if rows, err := reader.QueryChannel("news", time.Time{}, time.Time{}); err != nil || len(rows) != 1 {
+		t.Errorf("the log's file holds %d rows of news (%v), want the one written after the seal", len(rows), err)
+	}
+}
+
+// TestARunningNodeStoppedWhileItSealsNeverTellsTheTaker is #2662's review
+// (r1 B3, N1): a running node stopped while its tier seals does not tell the
+// taker it sealed, so the taker takes no writer term, and its refusal names
+// the stop, which the taker's line carries.
+func TestARunningNodeStoppedWhileItSealsNeverTellsTheTaker(t *testing.T) {
+	cfg := handoffConfig(t, "news")
+	health := monitor.NewHealth(timing.SystemClock{})
+	health.Open("news", []api.TrackID{newsTrack.Track}, []string{"in", "backup"}, false).InputActive("in", false)
+	tier := newHeldTier()
+	listeners, served := bindAnswering(t, cfg, "running")
+	defer stopServing(t, listeners, served)
+	stop := serveHandoff(cfg, slog.New(slog.DiscardHandler), listeners, timeline.New(), config.NewStore(cfg),
+		timing.SystemClock{}, health, nil, tier, make(chan answeredTakeover), nil)
+	returned := make(chan struct{})
+	defer func() {
+		select {
+		case <-returned:
+		case <-time.After(testsupport.WaitCap(t)):
+			t.Error("the running node's stop never returned, or the node never sealed to be stopped")
+		}
+	}()
+	socket := &net.UnixAddr{Name: store.HandoffSocket(cfg.Node.SegDir), Net: "unix"}
+	// The stop lands while the tier seals: the seal returns once the hand-off
+	// socket, closed just after quit, refuses a connection.
+	tier.sealing = func() {
+		go func() { stop(); close(returned) }()
+		for deadline := time.Now().Add(testsupport.WaitCap(t)); ; time.Sleep(time.Millisecond) {
+			conn, err := net.DialUnix("unix", nil, socket)
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+			if time.Now().After(deadline) {
+				t.Error("the hand-off socket still accepts after the stop")
+				return
+			}
+		}
+	}
+	taking, err := takeOver(t.Context(), cfg, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("takeOver: %v", err)
+	}
+	defer taking.Close()
+	takerSockets()
+	if err := sealOutcome(t, taking); err == nil {
+		t.Error("the running node told the taker it sealed after it was stopped")
+	}
+	if refused := taking.Refused(); refused == nil || !strings.Contains(refused.Error(), errStoppedBeforeAnswer.Error()) {
+		t.Errorf("the taker read the refusal %v, want one naming the stop", refused)
+	}
+}
+
 // TestATakerThatResumesAfterTheDrainTimeoutTakesNothing is review-2343-r1 B1
 // (the user, 2026-11-24): a taker frozen past the drain timeout resumes, reads
 // the seal, and took a newer writer term than the one the running node took
@@ -1007,6 +1150,60 @@ func TestATakeoverOfANodeFedOverAConnectionSealsWithNoCutToCompare(t *testing.T)
 	}
 	if err := loopResult(t, done); err != nil {
 		t.Fatalf("the running node's loop returned %v after the taker answered, want nil", err)
+	}
+}
+
+// TestATakerWhoseSRTDoorCannotBindSaysItServesOnWithNone is #2665 (4) (the
+// user, 2026-12-10): a taker whose deferred SRT bind fails does not retry it,
+// and its ERROR says it serves on with no srt door.
+func TestATakerWhoseSRTDoorCannotBindSaysItServesOnWithNone(t *testing.T) {
+	cfg := handoffConfig(t, "news")
+	tier := newHeldTier()
+	_, done := runningNode(t, cfg, tier)
+	held, err := ingest.NewSRTDoor(ingest.SRTDoorOptions{Host: "127.0.0.1", Clock: timing.SystemClock{}})
+	if err != nil {
+		t.Fatalf("holding a port: %v", err)
+	}
+	defer func() { _ = held.Close() }()
+	_, port, _ := net.SplitHostPort(held.Addr())
+	p, _ := strconv.Atoi(port)
+	door, err := ingest.NewSRTDoor(ingest.SRTDoorOptions{Host: "127.0.0.1", Port: p, Clock: timing.SystemClock{},
+		BindLater: true})
+	if err != nil {
+		t.Fatalf("building the taker's door: %v", err)
+	}
+	defer func() { _ = door.Close() }()
+
+	taking, err := takeOver(t.Context(), cfg, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("takeOver: %v", err)
+	}
+	defer taking.Close()
+	takerSockets()
+	start := watchStart(make(chan os.Signal), &monitor.Readiness{})
+	defer start.end()
+	events := timeline.New()
+	events.Hold()
+	logs := &lockedLog{}
+	wrote := make(chan error, 1)
+	go func() {
+		wrote <- takeOverWrites(start, taking, cfg, slog.New(slog.NewTextHandler(logs, nil)), newHeldTier(),
+			ringless(), events, &atomic.Bool{}, door)
+	}()
+	cutAlike(t, tier, taking, "pack", "pack")
+	if err := sealOutcome(t, taking); err != nil {
+		t.Fatalf("the running node ended the takeover rather than sealing: %v", err)
+	}
+	if err := loopResult(t, done); err != nil {
+		t.Fatalf("the running node's loop returned %v after the taker answered, want nil", err)
+	}
+	if err := <-wrote; err != nil {
+		t.Errorf("takeOverWrites returned %v, want nil: the taker serves on", err)
+	}
+	const line = `level=ERROR msg="the srt door could not take the running node's port; this node serves on ` +
+		`with no srt door, and does not retry the bind" error=`
+	if logged := logs.String(); strings.Count(logged, line) != 1 {
+		t.Errorf("a failed deferred srt bind did not say once that the taker serves on with no srt door:\n%s", logged)
 	}
 }
 
@@ -1751,6 +1948,54 @@ func TestATakerThatStopsReadingBeforeTheGateAgreesIsTakenBackFrom(t *testing.T) 
 	}
 }
 
+// TestATakeBackBeforeTheSealWarnsOnceThatTheTakerMarkedTheTimeline is #2686's
+// pre-seal take-back: a taker whose Open failed marks the timeline file both
+// share (openTimeline) and goes away before the gate agrees. The running node
+// held nothing, so no Release reads the marker; its take-back says once that
+// the next start sets the file aside, and its later rows go on in memory.
+func TestATakeBackBeforeTheSealWarnsOnceThatTheTakerMarkedTheTimeline(t *testing.T) {
+	cfg := handoffConfig(t, "news")
+	listeners, served := bindAnswering(t, cfg, "running")
+	t.Cleanup(func() { stopServing(t, listeners, served) })
+	logs := &lockedLog{}
+	logger := slog.New(slog.NewTextHandler(logs, nil))
+	path := store.TimelineDatabase(cfg.Node.SegDir)
+	events, err := timeline.Open(path, logger)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = events.Close() })
+	t.Cleanup(serveHandoff(cfg, logger, listeners, events, config.NewStore(cfg), timing.SystemClock{}, nil, nil,
+		newHeldTier(), make(chan answeredTakeover), nil))
+	taking, err := takeOver(t.Context(), cfg, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("takeOver: %v", err)
+	}
+	takerSockets()
+	if err := timeline.MarkUntrusted(path); err != nil { // the taker's failed Open
+		t.Fatal(err)
+	}
+	taking.Close()
+
+	const gone = "went away before it sealed; this node runs on"
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); !strings.Contains(logs.String(), gone); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the running node never took back a takeover whose taker went away:\n%s", logs)
+		}
+	}
+	const marker = `level=WARN msg="another process sharing the timeline database`
+	if got := strings.Count(logs.String(), marker); got != 1 || warnings(logs.String()) != 2 {
+		t.Errorf("the take-back logged %d WARN lines naming the taker's marker, want 1 beside its own:\n%s", got, logs)
+	}
+	events.Hold() // a later takeover's seal and take-back: the file is gone, so it says nothing more
+	if err := events.Release(nil); err != nil {
+		t.Fatalf("a later Release: %v", err)
+	}
+	if got := strings.Count(logs.String(), marker); got != 1 {
+		t.Errorf("after a later Release the node logged the taker's marker %d times, want once:\n%s", got, logs)
+	}
+}
+
 // queuedOn is how many bytes conn has received and not read, peeked into
 // buffer, which holds more than conn can.
 func queuedOn(t *testing.T, conn *net.UnixConn, buffer []byte) int {
@@ -1922,11 +2167,16 @@ func TestATakerThatStopsReadingAfterItAnswersIsSaidOnceAndTheNodeExits(t *testin
 		t.Fatalf("the running node's loop returned %v after the taker answered, want nil:\n%s", err, logs)
 	}
 	const untakeable = "answered but had not read what this node forwarded"
-	if got := strings.Count(logs.String(), "level=ERROR"); got != 1 ||
-		!strings.Contains(logs.String(), `level=ERROR msg="the process taking this node over `+untakeable) ||
-		warnings(logs.String()) != 0 {
+	// The pause is told as it starts and as End ends it (#2665 (2), the user
+	// 2026-12-10), and nothing else warns.
+	const paused = `level=WARN msg="the process taking this node over stopped reading what this node forwards after the seal`
+	const ends = `level=WARN msg="this node's udp socket reads, paused since a stall after the seal, end here`
+	logged := logs.String()
+	if got := strings.Count(logged, "level=ERROR"); got != 1 ||
+		!strings.Contains(logged, `level=ERROR msg="the process taking this node over `+untakeable) ||
+		warnings(logged) != 2 || strings.Count(logged, paused) != 1 || strings.Count(logged, ends) != 1 {
 		t.Errorf("want the running node's one ERROR saying the taker that answered could not take its end, "+
-			"and no WARN; got %d ERROR:\n%s", got, logs)
+			"and only the pause's two WARNs; got %d ERROR:\n%s", got, logged)
 	}
 	ended(t, taker)
 }

@@ -284,6 +284,10 @@ type Transactions struct {
 	// Reload (#606). Nil is a fixture with no drain.
 	readiness *Readiness
 
+	// takingOver is Options.TakingOver, read under mu by Apply (#2684). Nil is
+	// a fixture nobody takes over.
+	takingOver func() bool
+
 	// bound is the generation this node's listeners were bound from: the one
 	// the store holds when the control plane is built, which the composition
 	// root does before it binds a listener and does once. Every later
@@ -352,6 +356,7 @@ func newTransactions(o Options) *Transactions {
 		readiness: o.Readiness,
 		write:     config.WriteDocument,
 	}
+	t.takingOver = o.TakingOver
 	if o.Store != nil {
 		t.bound, _ = o.Store.Current()
 		// The generation the node started on has no restart list and no
@@ -474,6 +479,12 @@ const KeyRotatedWouldClose = "key rotated: applying this would close the session
 // transaction's 503 and in a refused reload's log line, one sentence so the two
 // cannot drift into two vocabularies (#573, #606).
 const drainingRefusal = "this node is draining and takes no configuration change on its way out"
+
+// TakeoverRefusal is what a node a takeover is under way on says to a
+// configuration change (#2684): in a transaction's 503 here, and in the WARN the
+// composition root logs for a SIGHUP it refuses then, one sentence for drainingRefusal's
+// reason. The restart route's 409 says it too.
+const TakeoverRefusal = "a takeover of this node is under way"
 
 // draining is the check Apply and Reload begin with, one expression so the two
 // cannot disagree about what a drain is. The caller holds mu: read under it, the
@@ -709,6 +720,15 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 	if t.draining() {
 		result.Status = http.StatusServiceUnavailable
 		result.Refusal = drainingRefusal + "; send the change to a node that is not shutting down"
+		return result
+	}
+	// A takeover is checked here for the drain's reason: under the mutex, so a
+	// transaction holding it when the takeover begins finishes first, and one
+	// that takes it after is refused rather than undone at the hand-over or
+	// answered and never applied (#2684).
+	if t.takingOver != nil && t.takingOver() {
+		result.Status = http.StatusServiceUnavailable
+		result.Refusal = TakeoverRefusal + "; send the change again once it has ended"
 		return result
 	}
 	if status, refusal := checkIfMatch(req.IfMatch, result.ETag, generation); status != 0 {

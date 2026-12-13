@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/open-origin/internal/packager"
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
@@ -72,7 +73,8 @@ func TestOnThePDTAnchorAnOriginBehindTheNodesClockByLessThanTheCapIsDelivered(t 
 			defer cancel()
 			units, _, err := Composite(CompositeOptions{Channel: "pulled", Clock: timing.SystemClock{},
 				Heartbeat: time.Hour, Report: reporter, Inputs: []InputSpec{pulledInput(server.URL)},
-				SegmentDuration: time.Second, Timescale: timing.VideoTimescale, Frontier: row.frontier})(ctx)
+				SegmentDuration: time.Second, Timescale: timing.VideoTimescale, Frontier: row.frontier,
+				DeadlineBackstop: packager.DeadlineBackstop(60*time.Second, time.Second)})(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}

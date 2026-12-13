@@ -725,6 +725,44 @@ func TestAnUndecidedRunWaitsForItsTracksNextUnitAcrossAGap(t *testing.T) {
 	}
 }
 
+// TestAnOwedStepCarriesTheMiddleOfItsNewestThreeOffsets is SM13.M2 and M3 of
+// the machines audit (#2667), the owed step #2138's rows leave unpinned
+// (stepOn). The reference steps two frames forward, arriving a frame after the
+// unit before it, so the step is owed. A unit 10 ms late on its slot moves the
+// follow to the newest offset (lag) but not the carry (kept), which is the
+// middle of the newest three offsets, none before the step (review r2 on
+// #2145). A unit that steps back the two frames leaves 10 ms, within half a
+// frame of none, and nothing is owed.
+func TestAnOwedStepCarriesTheMiddleOfItsNewestThreeOffsets(t *testing.T) {
+	t.Parallel()
+	const late = 900 // 10 ms on the source clock
+	s := &stage{reference: "v720", grid: mustGrid(t, 25, 1), options: StageOptions{SourceTimescale: MPEG2TSTimescale}}
+	s.stepOn(videoUnit(0, true))
+	dts, frames := int64(0), 0
+	// advance sends the next unit a frame after the last, its decode time by
+	// more.
+	advance := func(by int64) {
+		frames++
+		dts += videoStep + by
+		unit := api.MediaUnit{TrackID: "v720", PTS: dts, DTS: dts,
+			ArrivalTS: stageEpoch.Add(ticksDuration(int64(frames)*videoStep, MPEG2TSTimescale))}
+		s.stepOn(unit)
+	}
+	advance(2 * videoStep)
+	if owed := s.stepped["v720"]; owed.lag != 2*videoStep || owed.kept != 2*videoStep {
+		t.Fatalf("a two-frame step owes lag %d and kept %d, want both %d", owed.lag, owed.kept, 2*videoStep)
+	}
+	advance(late)
+	if owed := s.stepped["v720"]; owed.lag != 2*videoStep+late || owed.kept != 2*videoStep {
+		t.Errorf("a unit 10 ms late owes lag %d and kept %d, want %d and %d, the middle of 0, %d and %d",
+			owed.lag, owed.kept, 2*videoStep+late, 2*videoStep, 2*videoStep, 2*videoStep+late)
+	}
+	advance(-2 * videoStep)
+	if owed, open := s.stepped["v720"]; open {
+		t.Errorf("a step taken back to within half a frame is still owed: lag %d, kept %d", owed.lag, owed.kept)
+	}
+}
+
 // TestAnAudioRunHeldAcrossAMisplacedRealignIsCarriedOnTheReplacedAnchor is
 // #2106: the video steps ten seconds on an IDR off the GOP lattice and the
 // feed stalls past it, so the step is broken on its IDR and then realigned

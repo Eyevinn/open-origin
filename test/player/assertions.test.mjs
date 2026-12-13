@@ -1618,6 +1618,24 @@ test("node-restart with a programme holds it to its end across the press", () =>
   assert.match(watched.reason, /no press fell/);
 });
 
+test("node-restart on a programme the channel joined late is blocked, not failed, and keeps the press (#2552, #2495)", () => {
+  // Step 4b's dash.js across a press: the channel holds the airing programme
+  // from 210 s, so the player rightly first played there, past the programme's start.
+  const programme = { state: "airing", lengthSeconds: 300 };
+  const late = { firstPlayingTime: 210.338, startedLive: true, seekable: { start: 210, end: 216.5 } };
+  const base = { ...pressBaseline, ...late, currentTime: 210.418 };
+  const samples = pressSamples(3).map((s) => ({ ...s, currentTime: 210.418 + s.at / 1000 }));
+  const handed = { state: "handed-over", decidedAt: 1 };
+  const r = evaluateNodeRestart({ baseline: base, samples, press: handed, programme });
+  assert.equal(r.verdict, "blocked-not-failed", r.reason);
+  assert.match(r.reason, /holds the programme from 210s, not its start/);
+  assert.deepEqual(r.evidence.press, handed);
+  // The same play on a document that lists the start within a segment is the player's late first play.
+  const listed = evaluateNodeRestart({ baseline: { ...base, seekable: { start: 1, end: 216.5 } }, samples, press: handed, programme });
+  assert.equal(listed.verdict, "measured-not-passed");
+  assert.match(listed.reason, /first played at 210.338s/);
+});
+
 // The first live node-restart run (#2486, 2486-observe): the driver samples
 // at once after the start-up baseline, within one frame, so the first sample's
 // frame count equals the baseline's. That is not a stall; frames must rise

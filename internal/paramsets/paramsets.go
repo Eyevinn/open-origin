@@ -75,6 +75,14 @@ func KindOf(sets api.ParamSets) TrackKind {
 	}
 }
 
+// MaxRecord is the longest parameter-set record (a VPS, SPS or PPS) an init can
+// carry: avcC and hvcC write each one's length in 16 bits (ISO/IEC 14496-15
+// 5.3.3.1, 8.3.3.1), and mp4ff writes it as uint16(len), so a longer record
+// would leave an init whose decoder configuration misstates it, silently. It is
+// the one bound a parameter set is held to on every path that opens an epoch,
+// whatever carried it (#2677).
+const MaxRecord = 1<<16 - 1
+
 // SplitAVC sorts the epoch's records into SPS and PPS by NAL unit type.
 //
 // The records arrive in the order the bitstream carried them and the order is
@@ -495,12 +503,12 @@ func VideoColour(sets api.ParamSets) (Colour, error) {
 	}
 }
 
-// transferPQ and transferHLG are the two transfer_characteristics code points
+// TransferPQ and TransferHLG are the two transfer_characteristics code points
 // (ISO/IEC 23091-2 Table 3) that make a stream HDR: SMPTE ST 2084 and ARIB
-// STD-B67.
+// STD-B67. internal/hls names a variant's VIDEO-RANGE by them.
 const (
-	transferPQ  = 16
-	transferHLG = 18
+	TransferPQ  = 16
+	TransferHLG = 18
 )
 
 // HDRTransfer reports whether a video epoch's sequence parameter set names PQ
@@ -512,7 +520,7 @@ const (
 // SPS the colour reader refuses is not HDR either.
 func HDRTransfer(sets api.ParamSets) bool {
 	colour, err := VideoColour(sets)
-	return err == nil && colour.Present && (colour.Transfer == transferPQ || colour.Transfer == transferHLG)
+	return err == nil && colour.Present && (colour.Transfer == TransferPQ || colour.Transfer == TransferHLG)
 }
 
 // Sampling is what a video track's sequence parameter set says about its sample
@@ -1254,13 +1262,10 @@ func skipScalingList(r *bits.EBSPReader, size int) {
 }
 
 // The three bounds an AudioSpecificConfig has to pass to become an mp4a sample
-// entry. They are `internal/demux/es`'s validateADTSForM1 bounds, by value and
-// by reason, and the duplication is deliberate rather than a missing import:
-// this package must not import the demux (a parse-half wrap importing a stage
-// would invert the dependency), and the two rules are cited at each other so a
-// change to one is visibly a change to both.
+// entry. `internal/demux/es`'s validateADTSForM1 holds an ADTS header to these
+// same constants, imported from here.
 //
-// Why they are needed twice: validateADTSForM1 guards the *transport-stream*
+// Why they are applied twice: validateADTSForM1 guards the *transport-stream*
 // path, where an ADTS header becomes an epoch. Every other door builds the
 // epoch without ever crossing the demux — an eRTMP sequence header is a parsed
 // AudioSpecificConfig gortmplib hands over (internal/ingest's ertmpAACEpoch),
@@ -1270,19 +1275,22 @@ func skipScalingList(r *bits.EBSPReader, size int) {
 // internal/packager's describeAudio asks it for the entry name and the two
 // numbers before it builds the box (#177, ING-12).
 const (
-	// aacLCObjectType is AAC-LC, the only AAC object type M1 packages. mp4ff's
+	// AACLCObjectType is AAC-LC, the only AAC object type M1 packages. mp4ff's
 	// aac.AAClc, spelt as this package's own integer for NFR-10's reason: an
 	// mp4ff type never leaves here, and a constant is not worth an exception.
-	aacLCObjectType = 2
+	// internal/packager, internal/slate and internal/demux/es recognise AAC-LC
+	// by it.
+	AACLCObjectType = 2
 
-	// maxAACSampleEntryRate is the largest sample rate M1's mp4a sample entry
-	// can state, because internal/packager writes it as a uint16.
-	maxAACSampleEntryRate = 1<<16 - 1
+	// MaxAACSampleEntryRate is the largest sample rate M1's mp4a sample entry
+	// can state, because internal/packager writes it as a uint16 and refuses
+	// a rate past it by this constant.
+	MaxAACSampleEntryRate = 1<<16 - 1
 
-	// minAACChannelConfiguration and maxAACChannelConfiguration are mono and
+	// MinAACChannelConfiguration and MaxAACChannelConfiguration are mono and
 	// stereo, the only two M1 packages and the only two internal/slate can fill.
-	minAACChannelConfiguration = 1
-	maxAACChannelConfiguration = 2
+	MinAACChannelConfiguration = 1
+	MaxAACChannelConfiguration = 2
 )
 
 // boundedAACConfig is the check mp4ff's AudioSpecificConfig decoder does not
@@ -1319,15 +1327,15 @@ const (
 // the record can do something about it.
 func boundedAACConfig(objectType, samplingFrequency, channels int) error {
 	switch {
-	case objectType != aacLCObjectType:
+	case objectType != AACLCObjectType:
 		return fmt.Errorf(
 			"paramsets: AAC object type %d is not AAC-LC, which is the only one M1 packages",
 			objectType)
-	case samplingFrequency <= 0 || samplingFrequency > maxAACSampleEntryRate:
+	case samplingFrequency <= 0 || samplingFrequency > MaxAACSampleEntryRate:
 		return fmt.Errorf(
 			"paramsets: an AAC sampling frequency of %d Hz does not fit M1's mp4a sample entry",
 			samplingFrequency)
-	case channels < minAACChannelConfiguration || channels > maxAACChannelConfiguration:
+	case channels < MinAACChannelConfiguration || channels > MaxAACChannelConfiguration:
 		return fmt.Errorf(
 			"paramsets: an AAC channel_configuration of %d is neither mono nor stereo, which are "+
 				"the only two M1 packages and the only two its slate can fill", channels)

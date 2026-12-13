@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -152,6 +153,11 @@ func TestATrackTheSweepDidNotReadWholeIsAnsweredFromTheVolume(t *testing.T) {
 		}
 	}
 
+	// writing holds v1/2.pack's lock only while it is reachable: a collection
+	// closes the pack's descriptor and with it the flock, and the sweep rightly
+	// reads a pack nobody holds (#2659, as #2329). One is forced here so that the
+	// KeepAlive below, and not the scheduler, decides it.
+	runtime.GC()
 	reads := countIndexReads(t)
 	sweepAsTaker(t, taker)
 	if _, err := ring.Yield(); err != nil {
@@ -169,6 +175,7 @@ func TestATrackTheSweepDidNotReadWholeIsAnsweredFromTheVolume(t *testing.T) {
 		t.Errorf("after the seal the taker read the indexes %v, want %v: the track with a pack the sweep "+
 			"left unread from the volume, the other once", reads, want)
 	}
+	runtime.KeepAlive(writing)
 }
 
 // TestReleaseWritesPastTheTopOfATrackOfElevenPartitions: a pack's name orders

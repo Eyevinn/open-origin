@@ -20,11 +20,14 @@ import (
 // once the taker answered.
 //
 // A held write is kept in RAM, in order, and written by Release; a dropped tier
-// keeps nothing. Every write path goes through unlessHeld: a pack Put and a
-// configuration's or a programme's record. EvictPartition, ageKept (#2570) and
-// dropIdleKept (#2575) unlink nothing while held, since the process the tier is
-// held for may still serve the pack. The states are internal/held's; the gate
-// and Release are this tier's.
+// keeps nothing. Every write path goes through unlessHeld: a pack Put, a
+// configuration's or a programme's record, and EvictPartition. EvictPartition,
+// ageKept (#2570), dropIdleKept (#2575) and the start-up sweep (#2683) unlink
+// nothing while held, since the process the tier is held for may still serve
+// the pack: an eviction is kept, and the sweep books its removals and
+// recoveries, for Release to make and Drop to discard (#2688). ageKept's and
+// dropIdleKept's are not kept, since the first roll after the release makes them.
+// The states are internal/held's; the gate and Release are this tier's.
 type hold struct {
 	// gate is read-held by every write for the whole write, so Hold returns
 	// only once no write is running and Release writes before any later one.
@@ -38,12 +41,14 @@ type hold struct {
 }
 
 // heldWrite is a write kept while the tier is held: a pack position when write
-// is nil, else a record whose write is the closure.
+// is nil, else a record whose write is the closure, or a partition's eviction,
+// seg, when evict is set.
 type heldWrite struct {
 	track api.TrackRef
 	seg   int64
 	data  []byte
 	write func() error
+	evict bool
 }
 
 // unlessHeld runs write, or keeps w when the tier is held.
@@ -106,10 +111,15 @@ func (s *Spill) Drop() {
 	s.hold.mu.Lock()
 	s.hold.writes.Drop()
 	s.hold.mu.Unlock()
+	s.mu.Lock()
+	s.booked = nil
+	s.mu.Unlock()
 	s.hold.gate.Unlock()
 }
 
-// Release writes what the tier held, in order, and lets later writes through.
+// Release makes the removals and recoveries a held sweep booked (#2683), for
+// Reclaimed to say, then writes what the tier held, in order, makes the
+// evictions it held, and lets later writes through. The sweep's first, so a removal finds each file as the sweep did.
 // A held position at or below the newest one the volume has committed for its
 // track is not written: the process that sealed the volume wrote it already,
 // and the taker skips positions up to the seal (#2264). One of those the volume
@@ -129,11 +139,19 @@ func (s *Spill) Release() ([]Unwritten, error) {
 	s.hold.mu.Lock()
 	writes := s.hold.writes.Release()
 	s.hold.mu.Unlock()
+	s.mu.Lock()
+	s.reclaimBookedLocked()
+	s.mu.Unlock()
 
 	committed := map[api.TrackRef][]int64{}
 	held := map[api.TrackRef][2]int64{}
 	var errs []error
+	var evictions []heldWrite
 	for _, w := range writes {
+		if w.evict {
+			evictions = append(evictions, w)
+			continue
+		}
 		if w.write != nil {
 			errs = append(errs, w.write())
 			continue
@@ -167,6 +185,12 @@ func (s *Spill) Release() ([]Unwritten, error) {
 			s.unwrittenLocked(keyOf(w.track), w.seg)
 			s.mu.Unlock()
 		}
+	}
+	// The janitor hands each partition over once, so a held eviction is made
+	// here or never (#2688). Its error is dropped as the janitor drops it
+	// (Memory.unlinkPartitions).
+	for _, w := range evictions {
+		_ = s.evictPartition(w.track, w.seg)
 	}
 	s.mu.Lock()
 	s.swept = nil
@@ -215,11 +239,12 @@ func sortRuns(runs []Unwritten) {
 var ErrUnreadVolume = errors.New("store: the volume's committed positions did not read")
 
 // Seal holds the tier and commits every open pack, answering an error unless
-// each one committed within ctx: a refused pack, one the deadline cut short and
-// one whose footer failed all count. It is the running node's seal before it
-// tells a taker 'S' (#2264, user, 2026-11-24): a takeover goes on
-// only over a volume whose every position is readable. On an error the tier
-// stays held, and the caller releases it to run on.
+// each one committed within ctx: one the deadline cut short and one whose
+// footer failed both count. A refused pack does not (the user, 2026-12-10,
+// #2685): its positions are booked unwritten already and marked at this node's
+// last commit, so a full volume does not refuse a takeover. It is the running
+// node's seal before it tells a taker 'S' (#2264). On an error the tier stays
+// held, and the caller releases it to run on.
 func (s *Spill) Seal(ctx context.Context) error {
 	s.Hold()
 	sealed, attempted, err := s.commitOpenPacks(ctx)

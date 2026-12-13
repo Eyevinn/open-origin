@@ -35,6 +35,11 @@ import (
 // absorbed rather than adopted (#77).
 const declaredRestartSize = "640x360"
 
+// declaredRestartSegment is the position length the template declares,
+// restated to number the positions the restart lands in and to count a whole
+// one's samples.
+const declaredRestartSegment = 2 * time.Second
+
 // TestAnEncoderRestartOnADeclaredChannelPadsWhatTheDecoderCanRead is #371.
 func TestAnEncoderRestartOnADeclaredChannelPadsWhatTheDecoderCanRead(t *testing.T) {
 	t.Parallel()
@@ -88,49 +93,81 @@ func TestAnEncoderRestartOnADeclaredChannelPadsWhatTheDecoderCanRead(t *testing.
 
 	// --- the restart -----------------------------------------------------------
 	//
-	// Stopped and started again at once, which is #360's 0.02-0.4 s gap: the new
-	// encoder comes back inside the cell its predecessor's tail is still open
-	// in, and the rest of that position is the pad.
+	// Stopped and started again at once, which is #360's 0.02-0.4 s gap. The
+	// re-anchor places the new encoder's first IDR on a position start, and the
+	// predecessor's tail ends in that position or the one before it, mostly
+	// short of its end, and the rest of that position is the pad. A tail that
+	// ends on the boundary leaves nothing cut and nothing padded (#2719). So the lane reads both positions' served bytes,
+	// whichever was cut: whole, and decoding, is the pad covering the cut, and
+	// a cut left short has fewer samples whether or not a row says so.
 	padsBefore := len(padRows(timelineRecords(t, h), "v720"))
+	intervalsBefore := len(recordsOfType(timelineRecords(t, h), "interval.opened"))
 	h.expectsDiscards("ingest-demux", feedRestartedOnItsSession)
 	h.stopFeed()
 	h.startColdStartFeed(declaredRestartSize, feedVideoFrameRate)
-	var rows []timelineRecord
-	h.WaitFor(20*time.Second, "a v720 position concealed with a pad after the restart", func() (bool, string, error) {
-		rows = padRows(timelineRecords(t, h), "v720")
-		return len(rows) > padsBefore, fmt.Sprintf("pad rows before=%d now=%d", padsBefore, len(rows)), nil
+	var reanchor timelineRecord
+	h.WaitFor(20*time.Second, "the restarted encoder re-anchored", func() (bool, string, error) {
+		opened := recordsOfType(timelineRecords(t, h), "interval.opened")
+		if len(opened) > intervalsBefore {
+			reanchor = opened[intervalsBefore]
+		}
+		return len(opened) > intervalsBefore, fmt.Sprintf("interval.opened rows before=%d now=%d", intervalsBefore, len(opened)), nil
+	})
+	anchor, _ := reanchor.Payload["anchor"].(map[string]any)
+	at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(anchor["at"]))
+	if err != nil {
+		t.Fatalf("interval.opened carries no anchor instant (%v): %v", err, reanchor.Payload)
+	}
+	first := at.UnixNano() / int64(declaredRestartSegment)
+	numbers := []int64{first - 1, first}
+	var positions []Position
+	var playlist string
+	h.WaitFor(20*time.Second, "v720 publishes the positions either side of the re-anchor", func() (bool, string, error) {
+		positions, playlist, err = mediaPositions(h, "v720")
+		_, before := positionNumbered(positions, numbers[0])
+		_, after := positionNumbered(positions, numbers[1])
+		return before && after, playlist, err
 	})
 	waitForLive(t, h, tracks...)
 
-	positions, playlist, err := mediaPositions(h, "v720")
-	if err != nil {
-		t.Fatalf("reading the v720 playlist: %v\n%s", err, playlist)
-	}
-	decoded := 0
+	rows := padRows(timelineRecords(t, h), "v720")
+	padded := map[int64]bool{}
 	for _, row := range rows[padsBefore:] {
 		number, _ := row.Payload["position"].(float64)
-		position, listed := positionNumbered(positions, int64(number))
+		padded[int64(number)] = true
+	}
+	decoded, whole := 0, true
+	for _, number := range numbers {
+		position, listed := positionNumbered(positions, number)
 		if !listed || !stillServed(h, position) {
-			t.Fatalf("the padded position %d is not served, so the lane read nothing:\n%s", int64(number), playlist)
+			t.Fatalf("position %d is not served, so the lane read nothing:\n%s", number, playlist)
 		}
 		probe := probeSegment(t, h, ffprobe, position)
-		if want := int(2 * feedVideoFrameRate); probe.samples != want {
-			t.Errorf("padded position %d holds %d samples, want %d: the pad did not cover the cut",
-				position.Number, probe.samples, want)
+		passed := true
+		if want := int(declaredRestartSegment.Seconds() * feedVideoFrameRate); probe.samples != want {
+			passed, whole = false, false
+			t.Errorf("position %d holds %d samples, want %d: the restart cut it and no pad covered the cut "+
+				"(padded per the timeline: %v)", number, probe.samples, want, padded[number])
 		}
 		if complaint := decodeServed(t, h, ffmpeg, position); complaint != "" {
-			t.Errorf("ffmpeg decoding padded position %d from its init (%s) complained — the pad is coded "+
-				"against a parameter set the decoder is not using (#371):\n%s",
-				position.Number, position.Init, complaint)
+			passed = false
+			t.Errorf("ffmpeg decoding position %d (padded per the timeline: %v) from its init (%s) complained — "+
+				"a pad is coded against a parameter set the decoder is not using (#371):\n%s",
+				number, padded[number], position.Init, complaint)
 		}
-		decoded++
-		t.Logf("padded position %d: %d samples, decoded cleanly from %s", position.Number, probe.samples, position.Init)
+		if passed {
+			decoded++
+			t.Logf("position %d (padded: %v): %d samples, decoded cleanly from %s", number, padded[number], probe.samples, position.Init)
+		}
+	}
+	if whole && len(rows) == padsBefore {
+		t.Logf("the predecessor's tail ended on position %d's start: nothing was cut, and nothing padded (#2719)", first)
 	}
 
 	dir := h.persistReport("declared-restart", map[string]any{
 		"padRowsBefore": padsBefore, "padRowsAfter": len(rows), "decodedPositions": decoded,
 	})
-	t.Logf("declared channel → libx264 absorbed → restart → %d padded position(s) decoded; evidence in %s", decoded, dir)
+	t.Logf("declared channel → libx264 absorbed → restart → %d position(s) either side of the re-anchor decoded; evidence in %s", decoded, dir)
 	h.Close()
 }
 

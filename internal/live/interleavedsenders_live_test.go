@@ -17,7 +17,7 @@ import (
 // segment starts in a row had missed (the channel's sapMissesForDefect), the
 // channel failed on misalignedSegmentStart and stayed off air for as long as it
 // was watched (4 of 6 runs in #732). Now the program the demux follows keeps
-// the input until its PMT has been silent for maxArrivalSilence (1 s), and a
+// the input until its PMT has been silent for MaxArrivalSilence (1 s), and a
 // clean swap to another muxer is followed after that.
 
 const (
@@ -139,7 +139,7 @@ func overlapArm(program func(sender string) interleavedProgram) func(t *testing.
 // is followed, at the cost of at most one EXT-X-GAP position, as before #737.
 //
 // One position because the demux follows the new program once the old PMT has
-// been silent for maxArrivalSilence (1 s, under d), and the new sender's media
+// been silent for MaxArrivalSilence (1 s, under d), and the new sender's media
 // then opens a Configuration at its first IDR, which -g 50 puts within d.
 //
 // The ts-same-pmt-pid arm is #846's: the new muxer announces the cell's own PMT

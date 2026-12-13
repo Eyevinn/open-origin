@@ -354,7 +354,7 @@ func (s *Spill) ReclaimPreviousRunsKeeping(configured, pending []api.ChannelID) 
 		live[pathComponent(string(id))] = id
 	}
 
-	run := &sweep{}
+	run := &sweep{booking: taker, live: live}
 	for _, entry := range entries {
 		if entry.Name() == segDirMarker || entry.Name() == segDirLock {
 			continue
@@ -372,6 +372,7 @@ func (s *Spill) ReclaimPreviousRunsKeeping(configured, pending []api.ChannelID) 
 	}
 	s.adoptLocked(run.kept)
 	if taker {
+		s.booked = run
 		s.swept = map[string][]int64{}
 		for track, positions := range run.positions {
 			if positions != nil {
@@ -385,6 +386,49 @@ func (s *Spill) ReclaimPreviousRunsKeeping(configured, pending []api.ChannelID) 
 	}
 	if counter, counts := s.reporter.(RecoveryReporter); counts && run.result.Recovered > 0 {
 		counter.SpillSegmentsRecovered(run.result.Recovered)
+	}
+	return run.result, errors.Join(run.failures...)
+}
+
+// reclaimBookedLocked makes the removals and recoveries a held sweep booked,
+// in the order it booked them, once the tier releases (#2683). Nothing writes
+// the volume between the sweep and the release (the running node sealed and
+// holds), so each file is as the sweep found it; the lock the sweep took on a
+// pack was let go with the sweep, and nothing else writes it now. What they
+// did is kept on s.booked for Reclaimed.
+func (s *Spill) reclaimBookedLocked() {
+	run := s.booked
+	if run == nil {
+		return
+	}
+	booked := run.booked
+	run.booked, run.kept, run.failures, run.result = nil, nil, nil, Reclamation{}
+	for _, do := range booked {
+		do()
+	}
+	s.adoptLocked(run.kept)
+	for _, p := range run.kept {
+		s.keptOwner[p.channel] = run.live[p.channel]
+	}
+	if counter, counts := s.reporter.(RecoveryReporter); counts && run.result.Recovered > 0 {
+		counter.SpillSegmentsRecovered(run.result.Recovered)
+	}
+}
+
+// Reclaimed hands over, once, what Release made of a held sweep's bookings
+// (#2683): the Reclamation a sweep of a tier not held answers, of the removals
+// and recoveries alone, and their failures. It answers nothing while the tier
+// is held or when nothing was booked.
+func (s *Spill) Reclaimed() (Reclamation, error) {
+	if s.holds() {
+		return Reclamation{}, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	run := s.booked
+	s.booked = nil
+	if run == nil {
+		return Reclamation{}, nil
 	}
 	return run.result, errors.Join(run.failures...)
 }
@@ -471,6 +515,13 @@ type sweep struct {
 
 	kept     []keptPack
 	failures []error
+	// booking is that the tier is held: each removal and recovery is booked
+	// in booked rather than made, for Release to make (act, #2683).
+	booking bool
+	booked  []func() bool
+	// live is the configured channels by directory name, for the owners of
+	// the packs a booked recovery keeps.
+	live map[string]api.ChannelID
 	// positions is each track directory's committed positions, from the
 	// indexes this walk read; nil where a pack it left is one it did not read.
 	positions map[string][]int64
@@ -631,7 +682,7 @@ func (w *sweep) pack(path string, entry os.DirEntry, partition int64) (gone bool
 	// statement about the previous process, and only a channel this node still
 	// has configured can make it: under a removed channel every pack is unlinked
 	// whatever its footer says, so a footerless one there says nothing.
-	unfinished := false
+	size := info.Size()
 	if w.keepCommitted {
 		read, committed, commitErr := packCommitted(path)
 		if commitErr != nil {
@@ -644,38 +695,70 @@ func (w *sweep) pack(path string, entry os.DirEntry, partition int64) (gone bool
 		}
 		if committed {
 			index = read
-			w.keep(path, partition, info.Size())
-			return false
-		}
-		unfinished = true
-		w.result.Unfinished++
-		w.result.UnfinishedBytes += info.Size()
-		segments, media, size, recoverErr := recoverPack(path)
-		if recoverErr != nil {
-			// The footer read's answer, for its reason: the file is left as it
-			// is, and the failure is loud.
-			w.fail(fmt.Errorf("store: recovering %s: %w", path, recoverErr))
-			return false
-		}
-		if segments > 0 {
-			w.result.Recovered += segments
-			w.result.Dropped += info.Size() - media
 			w.keep(path, partition, size)
-			w.kept[len(w.kept)-1].unfinished = true
 			return false
 		}
+		// Booked, it is still on the volume, and so is its directory: one it
+		// then unlinks at Release leaves that directory empty, which reads as no
+		// packs, and the next start's sweep removes it. A booked recovery runs
+		// once the walk has moved on, so it keeps the pack under the channel and
+		// Configuration it was found under (#2697 review B1).
+		channel, configID := w.channel, w.configID
+		return w.act(func() bool {
+			w.channel, w.configID = channel, configID
+			return w.recover(path, partition, size)
+		}, false)
 	}
+	return w.act(func() bool { return w.unlink(path, size, false) }, true)
+}
 
-	if err = os.Remove(path); err != nil {
+// recover commits a footerless pack's whole segments and keeps it, or unlinks
+// a pack holding none, and reports whether the file is gone.
+func (w *sweep) recover(path string, partition, size int64) bool {
+	w.result.Unfinished++
+	w.result.UnfinishedBytes += size
+	segments, media, recovered, err := recoverPack(path)
+	if err != nil {
+		// The footer read's answer, for its reason: the file is left as it
+		// is, and the failure is loud.
+		w.fail(fmt.Errorf("store: recovering %s: %w", path, err))
+		return false
+	}
+	if segments > 0 {
+		w.result.Recovered += segments
+		w.result.Dropped += size - media
+		w.keep(path, partition, recovered)
+		w.kept[len(w.kept)-1].unfinished = true
+		return false
+	}
+	return w.unlink(path, size, true)
+}
+
+// unlink removes one pack the sweep does not keep and reports whether it is gone.
+func (w *sweep) unlink(path string, size int64, unfinished bool) bool {
+	if err := os.Remove(path); err != nil {
 		w.fail(fmt.Errorf("store: reclaiming %s: %w", path, err))
 		return false
 	}
 	w.result.Packs++
-	w.result.Bytes += info.Size()
+	w.result.Bytes += size
 	if unfinished {
-		w.result.Dropped += info.Size()
+		w.result.Dropped += size
 	}
 	return true
+}
+
+// act runs one removal or recovery and reports whether its file is gone, or,
+// on a held tier, books it for Release and reports booked (#2683, user
+// 2026-12-10): the process the tier is held for may still serve the file, and
+// a take-back finds it in place. A walk books in the order it would act, so a
+// directory's removal comes after its files'.
+func (w *sweep) act(do func() bool, booked bool) bool {
+	if w.booking {
+		w.booked = append(w.booked, do)
+		return booked
+	}
+	return do()
 }
 
 // recoverPack commits a footerless pack's whole segments where it lies: the file
@@ -743,11 +826,13 @@ func (w *sweep) record(path string) bool {
 	if w.keepCommitted {
 		return false
 	}
-	if err := os.Remove(path); err != nil {
-		w.fail(fmt.Errorf("store: reclaiming the resumption record %s: %w", path, err))
-		return false
-	}
-	return true
+	return w.act(func() bool {
+		if err := os.Remove(path); err != nil {
+			w.fail(fmt.Errorf("store: reclaiming the resumption record %s: %w", path, err))
+			return false
+		}
+		return true
+	}, true)
 }
 
 // abandonedRecord unlinks the half-written side of a resumption record whose
@@ -763,11 +848,13 @@ func (w *sweep) record(path string) bool {
 // every start for ever, and a deconfigured channel's directory pinned on the
 // volume because os.Remove refuses a directory holding one.
 func (w *sweep) abandonedRecord(path string) bool {
-	if err := os.Remove(path); err != nil {
-		w.fail(fmt.Errorf("store: reclaiming the abandoned resumption record %s: %w", path, err))
-		return false
-	}
-	return true
+	return w.act(func() bool {
+		if err := os.Remove(path); err != nil {
+			w.fail(fmt.Errorf("store: reclaiming the abandoned resumption record %s: %w", path, err))
+			return false
+		}
+		return true
+	}, true)
 }
 
 // removeDir drops a directory the sweep has just emptied. os.Remove and not
@@ -775,11 +862,13 @@ func (w *sweep) abandonedRecord(path string) bool {
 // the "leave anything I did not write" rule is enforced by the system call
 // rather than by this walk remembering to.
 func (w *sweep) removeDir(path string) bool {
-	if err := os.Remove(path); err != nil {
-		w.fail(fmt.Errorf("store: reclaiming the empty directory %s: %w", path, err))
-		return false
-	}
-	return true
+	return w.act(func() bool {
+		if err := os.Remove(path); err != nil {
+			w.fail(fmt.Errorf("store: reclaiming the empty directory %s: %w", path, err))
+			return false
+		}
+		return true
+	}, true)
 }
 
 // book adds what one pack left on the volume tells of its track: the positions

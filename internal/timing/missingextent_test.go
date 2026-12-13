@@ -67,3 +67,41 @@ func TestIsMissingAnswersOnePositionWithoutAWindow(t *testing.T) {
 		}
 	}
 }
+
+// TestALoneUnkeptRowIsReadAtItsOwnExtent is #2664: an unkept span is written
+// closed, as two identical rows, so a lone row is one whose second append was
+// refused (a closed log, a moved term) and not a span still open. Every
+// renderer reads it at its own [From, To), and the media produced after it is
+// not marked missing. A lone row the packager wrote is still extended, as
+// MissingSegments states.
+func TestALoneUnkeptRowIsReadAtItsOwnExtent(t *testing.T) {
+	t.Parallel()
+	grid := api.GridConfig{SegmentDuration: 2 * VideoTimescale, Timescale: VideoTimescale, AvailabilityStart: Epoch()}
+	now := Epoch().Add(200 * 2 * time.Second)
+	edge := SegmentAt(grid, now) - 1
+	for _, c := range []struct {
+		name   string
+		unkept bool
+		wantTo int64
+	}{
+		{"unkept", true, 15},
+		{"packager", false, min(edge+1, SegmentAt(grid, now)-DeadlineGraceSegments)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			row := api.SegmentsMissing{ConfigID: 1, Track: "v", From: 10, To: 15, Detected: now, Unkept: c.unkept}
+			in := api.ManifestInput{Grid: grid, Events: []api.TimelineEvent{row}, NowMS: now.UnixMilli()}
+			gaps := MissingSegments(in, 1, grid, "v", SegmentRun{First: 0, Last: edge})
+			for seg := int64(0); seg <= edge; seg++ {
+				want := 10 <= seg && seg < c.wantTo
+				if gaps[seg] != want {
+					t.Errorf("MissingSegments marks %d %v, want %v: the lone row reads as [10,%d)",
+						seg, gaps[seg], want, c.wantTo)
+				}
+				if got := IsMissing(in, 1, grid, "v", edge, seg); got != want {
+					t.Errorf("IsMissing(%d) = %v, want %v", seg, got, want)
+				}
+			}
+		})
+	}
+}

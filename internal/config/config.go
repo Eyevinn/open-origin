@@ -141,6 +141,14 @@ type SRTListenerConfig struct {
 	// input's dial, applied to the other direction; the schema defaults both to
 	// the protocol's own 120 ms.
 	Latency Duration `json:"latency"`
+
+	// ReadTimeout is the door-wide override of each connection's payload
+	// clock, and nil when the document wrote none: each connection then takes
+	// the lossTimeout of the channel its route admits it to (#2677 row 11).
+	// "0s" still switches the clock off. It shadows ListenerConfig's field,
+	// which is never decoded for this door, because an absent value and "0s"
+	// mean different things here and nowhere else.
+	ReadTimeout *Duration `json:"readTimeout,omitempty"`
 }
 
 // RTMPListenerConfig is the Enhanced RTMP door (ING-5). RTMPS is the same TLS

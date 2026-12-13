@@ -77,6 +77,70 @@ func TestRenditionsMovedOtherwiseAtOnePositionAreRefused(t *testing.T) {
 	}
 }
 
+// TestRenditionsAtTwoTimescalesAreBothPlacedUnderOnePDT is #2681's criterion
+// 1: one PDT 1 ms before a 2 s grid line, printed to the millisecond, is rounded
+// by place to each rendition's own ticks, 90 at 90 kHz and 15 (0.977 ms) at
+// 15360 Hz. The two moves are one within that rounding, so the rendition placed
+// second is placed too, at every other timescale and with the PDT on the grid.
+func TestRenditionsAtTwoTimescalesAreBothPlacedUnderOnePDT(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		pdt   time.Duration // past a whole even second, printed to the millisecond
+		scale int64
+	}{
+		{"1ms-before-grid-15360", 1999 * time.Millisecond, 15360},
+		{"1ms-after-grid-15360", 2001 * time.Millisecond, 15360},
+		{"1ms-before-grid-12800", 1999 * time.Millisecond, 12800},
+		{"1ms-before-grid-48000", 1999 * time.Millisecond, 48000},
+		{"on-grid-15360", 0, 15360},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := newPDTSession(t)
+			p.f.s.branch.options.SegmentDuration = 2 * time.Second
+			other := &follower{s: p.f.s, track: "w"}
+			seg := pulled{sequence: 7, pdt: p.base.Truncate(2 * time.Second).Add(c.pdt), pdtDigits: 3}
+			p.f.s.writing.Lock()
+			defer p.f.s.writing.Unlock()
+			if _, err := p.f.place(0, 90000, true, seg); err != nil {
+				t.Fatalf("the 90 kHz rendition was refused: %v", err)
+			}
+			if _, err := other.place(0, c.scale, true, seg); err != nil {
+				t.Errorf("the %d Hz rendition under the same PDT was refused: %v", c.scale, err)
+			}
+		})
+	}
+}
+
+// TestRenditionsMovedBeyondTheirRoundingAreRefused is #2681's criterion 2: the
+// agreement is no wider than place's rounding, which takes a fraction in
+// [k − ½, k + ½) of a tick to k, so two moves from one PDT differ by less than
+// half a tick of each scale. Against a 90 kHz move of 90 ticks (1 ms), a 15360 Hz
+// move of 15 ticks (0.977 ms) is placed, and one a tick either side (0.911 ms,
+// 1.042 ms) is refused as moved otherwise; at one timescale, where one PDT
+// rounds alike, a move one tick apart (91 at 90 kHz) is refused too.
+func TestRenditionsMovedBeyondTheirRoundingAreRefused(t *testing.T) {
+	for _, c := range []struct {
+		ticks, scale int64
+		agrees       bool
+	}{{14, 15360, false}, {15, 15360, true}, {16, 15360, false}, {90, 90000, true}, {91, 90000, false}} {
+		p := newPDTSession(t)
+		other := &follower{s: p.f.s, track: "w"}
+		p.f.s.writing.Lock()
+		if err := p.f.placedVideo(videoMove{track: "v", position: 3, ticks: 90, scale: 90000}, pulled{}); err != nil {
+			t.Fatalf("the first rendition was refused: %v", err)
+		}
+		err := other.placedVideo(videoMove{track: "w", position: 3, ticks: c.ticks, scale: c.scale}, pulled{})
+		p.f.s.writing.Unlock()
+		switch {
+		case c.agrees && err != nil:
+			t.Errorf("a %d Hz move of %d ticks against 90 of 90 kHz was refused: %v", c.scale, c.ticks, err)
+		case !c.agrees && (err == nil || !strings.Contains(err.Error(), "renditions must agree")):
+			t.Errorf("a %d Hz move of %d ticks against 90 of 90 kHz gave %v, want it refused as moved otherwise",
+				c.scale, c.ticks, err)
+		}
+	}
+}
+
 // productionEntries is the PlaylistEntries a channel at the schema's default
 // 60 s window gives an hls-pull input on s's d, as channel.playlistEntries
 // derives it: the window over d, plus three.

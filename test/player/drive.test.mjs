@@ -10,7 +10,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { VIEWER_SCENARIOS, pageScenarioRefusal, pageUrl, viewerHash, viewerCapBps, nextLoad, runOneAttempt } from "./drive.mjs";
+import { VIEWER_SCENARIOS, pageScenarioRefusal, pageUrl, deliveryBase, viewerHash, viewerCapBps, nextLoad, runOneAttempt } from "./drive.mjs";
 import { SCENARIOS, attemptOfLoads, NOT_STARTED_WINDOW_OVER } from "./assertions.mjs";
 
 const ladder = [
@@ -49,8 +49,19 @@ test("pageUrl and viewerHash address each page", () => {
   assert.equal(viewerHash("c1"), "#c1");
   assert.equal(viewerHash("c1", prog), "#c1/2026-01-01T00:00:00Z");
   const p = { ...v, page: "player" };
-  assert.equal(pageUrl(p, prog), "http://h:1/?channel=c1&mpd=manifest&programme=2026-01-01T00%3A00%3A00Z");
-  assert.equal(pageUrl({ ...p, dashMpd: "timeline" }), "http://h:1/?channel=c1");
+  assert.equal(pageUrl(p, prog), "http://h:1/?channel=c1&origin=http%3A%2F%2F127.0.0.1%3A8081&mpd=manifest&programme=2026-01-01T00%3A00%3A00Z");
+  assert.equal(pageUrl({ ...p, dashMpd: "timeline" }), "http://h:1/?channel=c1&origin=http%3A%2F%2F127.0.0.1%3A8081");
+});
+
+// The player page's players fetch the origin straight (#2750): the page is told it by origin=, and the
+// driver reads the channel's documents from it too. The viewer page proxies its own, so its base is the page's.
+test("the player page is given the origin, and the driver reads the channel from it", () => {
+  const p = { page: "player", baseUrl: "http://h:1/", channel: "c1", dashMpd: "timeline", origin: "http://o:2/" };
+  assert.equal(pageUrl(p), "http://h:1/?channel=c1&origin=http%3A%2F%2Fo%3A2");
+  assert.equal(deliveryBase(p), "http://o:2");
+  assert.equal(deliveryBase({ ...p, origin: null }), "http://127.0.0.1:8081");
+  assert.equal(deliveryBase({ ...p, page: "viewer" }), "http://h:1");
+  assert.equal(pageUrl({ ...p, page: "viewer" }), "http://h:1/?harness");
 });
 
 // The CLI itself: both refusals come before any page load or browser.
@@ -227,7 +238,7 @@ test("node-restart presses POST /api/node/restart as JSON mid-playback, and ride
   };
   const browser = { newContext: async () => ({ newPage: async () => page, close: async () => {} }) };
   const args = { scenario: "node-restart", page: "player", player: "hls", observe: false, programme: null,
-    soakDeadline: null, baseUrl: at, channel: "c", nodeControl: at };
+    soakDeadline: null, baseUrl: at, origin: at, channel: "c", nodeControl: at };
   const attempt = await runOneAttempt(browser, args, 1);
   assert.equal(presses.length, 1, `want one press, got ${JSON.stringify(presses)}`);
   assert.deepEqual(presses[0], { type: "application/json", body: "{}", afterSample: 2 });
@@ -264,4 +275,92 @@ run({ launch: async () => browser }, 200);
   const report = JSON.parse(stdout);
   assert.equal(report.scenario, "abr-settle");
   assert.equal(report.attempts[0].harnessError.includes("fake browser"), true);
+});
+
+// #2552: a programme viewer (hack/fieldtrial/viewers.py's, no --soak-seconds)
+// whose page closed mid-attempt wrote no report, so what it had seen across
+// the press was lost. It now reports the samples it took: blocked-not-failed
+// when the run was sent SIGTERM (the launcher's stop, on which Playwright
+// closes the browser), inconclusive-harness when the page closed on its own.
+// A soak run's raise is kept as before, and a SIGTERM once Playwright's handler
+// is gone (Chrome exited) still ends the run. A fake node hands a press over
+// after the second /api/streams read; the fake page closes at its fifth
+// sample. PW_HANDLER stands for Playwright's SIGTERM handler, installed at launch.
+test("a programme run whose page closes mid-attempt still reports its samples, blocked when SIGTERMed (#2552)", async (t) => {
+  let streams = 0;
+  const node = createServer((req, res) => {
+    const json = (value) => { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(value)); };
+    const now = Date.now();
+    if (req.url === "/api/streams") return json({ node: { pid: ++streams > 2 ? 2 : 1, restart: null } });
+    if (req.url === "/api/config") return json({ effective: { listeners: { drainTimeout: "1s" } } });
+    if (req.url === "/channels/c/programmes") {
+      return json([{ from: new Date(now - 10_000).toISOString(), to: new Date(now + 600_000).toISOString(),
+        state: "airing", playable: true, title: "p" }]);
+    }
+    if (req.url === "/channels/c/hls/index.m3u8") return res.end("#EXTM3U\nv.m3u8\n");
+    if (req.url === "/channels/c/hls/v.m3u8") return res.end("#EXTM3U\n#EXTINF:1.000,\n0.m4s\n");
+    if (req.url.startsWith("/?")) return res.end("window.openOriginHarness");
+    res.statusCode = 404;
+    res.end();
+  });
+  await new Promise((resolve) => node.listen(0, "127.0.0.1", resolve));
+  const dir = mkdtempSync(join(tmpdir(), "drive-closed-"));
+  t.after(() => { node.close(); rmSync(dir, { recursive: true, force: true }); });
+  const child = join(dir, "child.mjs");
+  writeFileSync(child, `import { run } from ${JSON.stringify(pathToFileURL(fileURLToPath(new URL("./drive.mjs", import.meta.url))).href)};
+let samples = 0;
+const page = {
+  on() {}, goto: async () => {}, waitForFunction: async () => {},
+  evaluate: async () => {
+    if (++samples === 5) {
+      if (process.env.TERM_SELF) {
+        process.kill(process.pid, "SIGTERM");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      throw new Error("page.evaluate: Target page, context or browser has been closed");
+    }
+    return { at: samples * 1000, dash: { unsupported: true },
+      hls: { readyState: 4, currentTime: samples / 10, framesPresented: 25 * samples, bufferAhead: 0, fatalErrors: 0,
+        waiting: 0, stalled: 0, error: 0, startedLive: true, firstPlayingTime: 0, ended: false } };
+  },
+};
+if (process.env.PW_HANDLER) process.on("SIGTERM", () => {});
+run({ launch: async () => ({ newContext: async () => ({ newPage: async () => page, close: async () => {} }), close: async () => {} }) }, 200);
+`);
+  const at = `http://127.0.0.1:${node.address().port}`;
+  const drive = async (env, run = ["--programme", "start-over"], want = { signal: null }) => {
+    streams = 0;
+    const proc = spawn(process.execPath, [child, "--base-url", `${at}/`, "--origin", at, "--channel", "c", "--scenario", "node-restart",
+      "--node-control", at, "--observe", ...run, "--player", "hls", "--repeat", "1"],
+    { env: { ...process.env, ...env } });
+    let stdout = "", stderr = "";
+    proc.stdout.on("data", (d) => { stdout += d; });
+    proc.stderr.on("data", (d) => { stderr += d; });
+    const killer = setTimeout(() => proc.kill("SIGKILL"), 15_000);
+    const [code, signal] = await new Promise((resolve) => proc.on("close", (c, s) => resolve([c, s])));
+    clearTimeout(killer);
+    assert.equal(signal, want.signal, `the run was ended by ${signal}; stderr:\n${stderr}`);
+    if (want.signal) return null;
+    assert.equal(code, 1, stderr);
+    assert.notEqual(stdout, "", `no report; stderr:\n${stderr}`);
+    return JSON.parse(stdout);
+  };
+  for (const [env, want] of [[{ PW_HANDLER: "1", TERM_SELF: "1" }, "blocked-not-failed"], [{ PW_HANDLER: "1" }, "inconclusive-harness"]]) {
+    const report = await drive(env);
+    assert.equal(report.overall, want);
+    const hls = report.attempts[0].outcome.hls;
+    assert.equal(hls.verdict, want);
+    assert.match(hls.reason, /Target page, context or browser has been closed/);
+    assert.equal(/sent SIGTERM/.test(hls.reason), want === "blocked-not-failed", hls.reason);
+    assert.deepEqual(hls.samples.map((s) => s.framesPresented), [50, 75, 100]);
+    assert.equal(hls.evidence.press.state, "handed-over");
+  }
+  // A soak run's raise, SIGTERMed or not, is kept as at origin/main: inconclusive-harness, no press, no samples.
+  for (const env of [{ PW_HANDLER: "1", TERM_SELF: "1" }, { PW_HANDLER: "1" }]) {
+    const hls = (await drive(env, ["--soak-seconds", "2"])).attempts[0].outcome.hls;
+    assert.deepEqual({ ...hls, reason: undefined }, { verdict: "inconclusive-harness", status: "failed", reason: undefined, evidence: {} });
+    assert.doesNotMatch(hls.reason, /SIGTERM/);
+  }
+  // Playwright's handler gone (Chrome exited): SIGTERM ends a programme run, with no report, as at origin/main.
+  await drive({ TERM_SELF: "1" }, undefined, { signal: "SIGTERM" });
 });

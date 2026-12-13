@@ -384,3 +384,46 @@ type permanentDefect struct{ msg string }
 
 func (e permanentDefect) Error() string { return e.msg }
 func (e permanentDefect) Unwrap() error { return ErrPermanentDefect }
+
+// TestAChannelWhoseContextEndsIsStoppedNotRestarted: a channel's context can
+// end with no stop asked, and a sink may answer that with the context's own
+// error rather than nil. That is still a stop: the run leaves through
+// supervise's first case, with no restarting line in front of the stopped one
+// (SM1.L10, the context half).
+func TestAChannelWhoseContextEndsIsStoppedNotRestarted(t *testing.T) {
+	recorder := newTraceRecorder()
+	stages := func(o StageOptions) (Source, Sink) {
+		source, _ := NullStages(o)
+		return source, func(ctx context.Context, _ <-chan api.MediaUnit, _ <-chan api.SourceEvent) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+	}
+	channels := New(Options{
+		Config: mustLoad(t, `channels: "ch-a": heartbeatInterval: "1h"`),
+		Clock:  scriptedClock(),
+		Logger: discardLogger(),
+		Stages: stages,
+		Trace:  recorder.record,
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	channels.Start(ctx)
+	// admitted, running.
+	recorder.await(t, 2)
+	cancel()
+
+	deadline := time.After(testsupport.WaitCap(t))
+	for stopped := false; !stopped; {
+		select {
+		case event := <-recorder.arrivals:
+			stopped = event.Kind == traceLifecycle && event.Detail == string(LifecycleStopped)
+		case <-deadline:
+			t.Fatalf("the channel never stopped after its context ended:\n%s", recorder.rendered())
+		}
+	}
+	if got := strings.Count(string(recorder.rendered()), "lifecycle restarting"); got != 0 {
+		t.Errorf("a channel whose context ended was traced restarting:\n%s", recorder.rendered())
+	}
+}

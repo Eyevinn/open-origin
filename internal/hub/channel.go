@@ -186,7 +186,7 @@ type Channel struct {
 	// would answer a question nobody asked.
 	budget *Budget
 
-	cancel context.CancelFunc
+	cancel context.CancelCauseFunc
 	done   chan struct{}
 
 	// graceful is closed once, by Stop, to ask the running chain to finish what
@@ -283,7 +283,7 @@ func (c *Channel) Start(ctx context.Context) bool {
 		c.mu.Unlock()
 		return false
 	}
-	runCtx, cancel := context.WithCancel(ctx)
+	runCtx, cancel := context.WithCancelCause(ctx)
 	done := make(chan struct{})
 	up := make(chan struct{})
 	c.cancel = cancel
@@ -323,7 +323,7 @@ func (c *Channel) Start(ctx context.Context) bool {
 // A deadline overrun is returned as its own outcome rather than swallowed:
 // NFR-13's whole value is the distinction between "everything finished" and
 // "time ran out".
-func (c *Channel) Stop(ctx context.Context) error { return c.stop(ctx, true) }
+func (c *Channel) Stop(ctx context.Context) error { return c.stop(ctx, true, nil) }
 
 // StopAtOnce cancels the channel and waits for it, bounded by ctx, without
 // asking it to finish the position it is writing. It is reconcile's stop, and
@@ -337,12 +337,13 @@ func (c *Channel) Stop(ctx context.Context) error { return c.stop(ctx, true) }
 // drain budget a reapply has, so a boundary wait here would hold every rebuilt
 // channel of a SIGHUP back by up to a segment duration, and fail by deadline any
 // channel whose segment is longer than that budget.
-func (c *Channel) StopAtOnce(ctx context.Context) error { return c.stop(ctx, false) }
+func (c *Channel) StopAtOnce(ctx context.Context) error { return c.stop(ctx, false, nil) }
 
 // stop is both, and the flag is which request it raises first. Either way the
 // channel is marked stopping before anything else happens, so supervise can tell
-// a chain that ended because it was asked from one that failed.
-func (c *Channel) stop(ctx context.Context, atBoundary bool) error {
+// a chain that ended because it was asked from one that failed. cause is what a
+// stop at once cancels with: ErrTakenOver for Hub.StopAtOnce, nil for the rest.
+func (c *Channel) stop(ctx context.Context, atBoundary bool, cause error) error {
 	c.mu.Lock()
 	cancel, done, settled := c.cancel, c.done, c.terminal
 	graceful, asked := c.graceful, c.stopping
@@ -356,7 +357,7 @@ func (c *Channel) stop(ctx context.Context, atBoundary bool) error {
 		// releases the context; rewriting the lifecycle would erase the reason
 		// an operator is about to go looking for.
 		if cancel != nil {
-			cancel()
+			cancel(nil)
 		}
 		return nil
 	}
@@ -371,27 +372,28 @@ func (c *Channel) stop(ctx context.Context, atBoundary bool) error {
 	if atBoundary && !asked && graceful != nil {
 		close(graceful)
 	} else if !atBoundary {
-		cancel()
+		cancel(cause)
 	}
 
 	select {
 	case <-done:
 		// Cancelled for hygiene rather than for effect: everything has already
 		// stopped, and what is left is the context's own resources.
-		cancel()
+		cancel(nil)
 		return nil
 	case <-ctx.Done():
 		// The deadline the graceful request is bounded by. Cancelling here is
 		// the stop this method used to begin with, and it still ends every
 		// stage — what the channel loses is the position it had not finished.
-		cancel()
+		cancel(nil)
 		return fmt.Errorf("hub: channel %s did not finish draining: %w", c.id, ctx.Err())
 	}
 }
 
 // ended is closed when the channel's supervisor has returned, so no stage of it
 // is running any more. It is nil, and so never ready, for a channel that never
-// started; the hub asks it only of one whose stop timed out, which had started.
+// started. The hub waits on it only for one whose stop timed out, which had
+// started; Snapshot asks it of every channel, and reads nil as never started.
 func (c *Channel) ended() <-chan struct{} {
 	c.mu.Lock()
 	defer c.mu.Unlock()

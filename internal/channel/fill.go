@@ -287,7 +287,7 @@ func (s *Sink) holdFillerSpan(now time.Time) error {
 	at := max(edge+1, s.current.handover)
 	start := int64(math.MaxInt64)
 	for _, track := range s.awaitingTracks("", math.MaxInt64) {
-		first := at
+		first := max(at, s.current.held[track])
 		if produced, written := s.slate.produced[track]; written && produced >= first {
 			first = produced + 1
 		}
@@ -811,6 +811,12 @@ func (s *Sink) fillFrom(track api.TrackID, edge int64) int64 {
 	if handover := s.current.handover; from > handover && (!produced || at < handover) {
 		from = handover
 	}
+	// And never below the track's held mark: a restart's earlier process packaged
+	// and served those positions, and a URL keeps its bytes (OUT-8), so the
+	// slate leaves them to the pack as push leaves them for media (#2271, #2682).
+	if held := s.current.held[track]; from < held {
+		from = held
+	}
 	// And never below an open span's start (#603). A read counts every track's
 	// overlay clock from the first row the log holds, sorted by From, so a row
 	// dated below the start moves it for every track already filled, and a
@@ -939,6 +945,12 @@ func (s *Sink) awaitingTracks(track api.TrackID, at int64) []api.TrackID {
 			continue
 		}
 		if produced, written := s.slate.produced[id]; written && produced >= at {
+			continue
+		}
+		if at < s.current.held[id] {
+			// Below its held mark, which a restart's earlier process served: its
+			// fill starts at the mark (fillFrom), and joins there by its own row
+			// (OUT-8, #2682).
 			continue
 		}
 		tracks = append(tracks, id)

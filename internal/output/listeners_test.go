@@ -21,6 +21,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 	"github.com/Eyevinn/open-origin/internal/timeline"
 	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // SEC-1 is the negative test that has to exist from the first commit. Added
@@ -623,6 +624,7 @@ func mediaRoutes(t *testing.T) http.Handler {
 		Store:    store.NewMemory(store.Options{}),
 		Timeline: events,
 		Clock:    timing.NewScriptedClock(time.Date(2026, time.August, 14, 11, 0, 0, 0, time.UTC)),
+		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
 	})
 	if err != nil {
 		t.Fatalf("NewOrigin: %v", err)

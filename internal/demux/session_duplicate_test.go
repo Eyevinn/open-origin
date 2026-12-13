@@ -92,7 +92,7 @@ func TestADuplicatePSIPacketIsDroppedAndASilenceForgetsIt(t *testing.T) {
 	if !session.pmtArrival.Equal(t0) {
 		t.Fatalf("a duplicate PMT packet was fed: pmtArrival %v, want %v", session.pmtArrival, t0)
 	}
-	later := t0.Add(10 * maxArrivalSilence)
+	later := t0.Add(10 * MaxArrivalSilence)
 	feed(pat, later)
 	feed(pmt, later)
 	if !session.pmtArrival.Equal(later) {

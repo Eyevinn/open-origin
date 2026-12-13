@@ -10,11 +10,12 @@ package demux
 // enough to be treated as impossible: multicast has no session, so anyone who can
 // reach the group can say any of them.
 //
-// The values are threaded in from configuration rather than hard-coded so a fuzz
-// target can set them to a few kilobytes. That is the difference between a test
-// that proves a lying length field is refused and a test that proves it is refused
-// eventually, after tens of megabytes: the first one fails loudly on a machine
-// with plenty of memory, the second one only fails in production.
+// The values are fields of Limits rather than hard-coded so a fuzz target can set
+// them to a few kilobytes. That is the difference between a test that proves a
+// lying length field is refused and a test that proves it is refused eventually,
+// after tens of megabytes: the first one fails loudly on a machine with plenty
+// of memory, the second one only fails in production. Nothing configures them
+// in production: the channel passes DefaultLimits.
 type Limits struct {
 	// MaxSectionLen bounds one reassembled PAT, PMT or SDT section. 1021 is the
 	// spec's own ceiling for those tables (section_length is ten meaningful

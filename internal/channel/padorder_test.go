@@ -82,7 +82,7 @@ func TestAPadAfterAReorderedTailOrdersAfterIt(t *testing.T) {
 					}
 					count := max(frames-(shown[latest]+1), 1)
 
-					sink := NewSink(SinkOptions{})
+					sink := NewSink(SinkOptions{SegmentDuration: sinkSegment})
 					sink.observed.sets["v720"] = sets
 					units := sink.padded(packager.Concealment{
 						Track:  "v720",
@@ -254,7 +254,7 @@ func TestAnAVCPadHoldsThePictureShownLast(t *testing.T) {
 			}
 			count := max(frames-(gop[latest].shown+1), 1)
 
-			sink := NewSink(SinkOptions{})
+			sink := NewSink(SinkOptions{SegmentDuration: sinkSegment})
 			sink.observed.sets["v720"] = sets
 			units := sink.padded(packager.Concealment{
 				Track:  "v720",

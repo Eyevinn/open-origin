@@ -190,6 +190,40 @@ func TestANALOverItsBoundIsRefused(t *testing.T) {
 	}
 }
 
+// TestATransportStreamParameterSetIsBoundByWhatAnAvcCCanCarry is #2677's group
+// D: a parameter set in an AVC or HEVC access unit is held to
+// paramsets.MaxRecord, the bound eRTMP holds one to, far under the NAL bound a
+// slice gets. At the bound the epoch opens; one byte past it the access unit is
+// refused and no unit is produced. Each set is one the readers take, padded with
+// 0xFF so the annex-B splitter keeps every byte, so only the bound decides.
+func TestATransportStreamParameterSetIsBoundByWhatAnAvcCCanCarry(t *testing.T) {
+	padded := func(record []byte, size int) []byte {
+		return append(bytes.Clone(record), bytes.Repeat([]byte{0xFF}, size-len(record))...)
+	}
+	for _, size := range []int{paramsets.MaxRecord, paramsets.MaxRecord + 1} {
+		taken := size <= paramsets.MaxRecord
+		for _, each := range []struct {
+			what   string
+			parser interface {
+				Parse(pes.Frame, *[]api.MediaUnit) (*api.ParamSets, error)
+			}
+			payload []byte
+		}{
+			{"an AVC SPS", NewAVC(1 << 20), annexB(aud, padded(sps, size), pps, idr)},
+			{"an AVC PPS", NewAVC(1 << 20), annexB(aud, sps, padded(pps, size), idr)},
+			{"an HEVC VPS", NewHEVC(1 << 20), annexB(hevcAUD, padded(hevcVPS, size), hevcSPS, hevcPPS, hevcIDR)},
+			{"an HEVC PPS", NewHEVC(1 << 20), annexB(hevcAUD, hevcVPS, hevcSPS, padded(hevcPPS, size), hevcIDR)},
+		} {
+			var units []api.MediaUnit
+			sets, err := each.parser.Parse(videoFrame(each.payload), &units)
+			if got := err == nil && sets != nil && len(units) == 1; got != taken {
+				t.Errorf("%s of %d bytes: opened an epoch %t (%v, %d units), want %t under the %d-byte bound",
+					each.what, size, got, err, len(units), taken, paramsets.MaxRecord)
+			}
+		}
+	}
+}
+
 // adtsFrame builds one ADTS frame: AAC-LC, 48 kHz, stereo, no CRC.
 func adtsFrame(payload []byte) []byte {
 	length := 7 + len(payload)
@@ -822,5 +856,49 @@ func TestAnADTSObjectTypeThatIsNotAACLCIsRefusedByNameBeforeOpeningAnEpoch(t *te
 		Payload: adtsFrameObjectType(bytes.Repeat([]byte{0x11}, 20), 2),
 	}, &units); err != nil || len(units) != 1 {
 		t.Errorf("an AAC-LC ADTS frame: err = %v, %d units", err, len(units))
+	}
+}
+
+// TestAPictureOrderCycleOf255IsTakenAndOf256IsRefused pins
+// maxRefFramesInPicOrderCntCycle at ISO/IEC 14496-10 Section 7.4.2.1.1's [0, 255].
+// Each set is Baseline (profile_idc 0x42, so no chroma or scaling fields) with
+// pic_order_cnt_type 1, written bit by bit after the 0x67 NAL header:
+//
+//	0x42 0x00 0x1F  profile_idc 66, no constraint flags, level_idc 31
+//	0xD3            1 seq_parameter_set_id 0, 1 log2_max_frame_num_minus4 0, 010 pic_order_cnt_type 1,
+//	                0 delta_pic_order_always_zero_flag, 1 offset_for_non_ref_pic 0, 1 offset_for_top_to_bottom_field 0
+//	0x00 0x80 0x40  num_ref_frames_in_pic_order_cnt_cycle as exp-Golomb: 255 is codeNum+1 = 256 =
+//	                eight zeros, a one, 00000000; 256 is eight zeros, a one, 00000001 (0xC0 ends it)
+func TestAPictureOrderCycleOf255IsTakenAndOf256IsRefused(t *testing.T) {
+	at255 := []byte{0x67, 0x42, 0x00, 0x1F, 0xD3, 0x00, 0x80, 0x40}
+	at256 := []byte{0x67, 0x42, 0x00, 0x1F, 0xD3, 0x00, 0x80, 0xC0}
+
+	if err := checkSPSBounds(at255); err != nil {
+		t.Errorf("a cycle of 255 was refused: %v", err)
+	}
+	err := checkSPSBounds(at256)
+	if err == nil || !strings.Contains(err.Error(), "asks for 256 reference frames") {
+		t.Errorf("a cycle of 256 was refused with %v, want the count named", err)
+	}
+}
+
+// TestAnADTSFrameWithACRCIsStrippedOfNineBytes is ISO/IEC 14496-3
+// Section 1.A.3.2: protection_absent 0 puts a 16-bit crc_check after the 7-byte
+// header, so the raw data block starts at byte 9 and frame_length counts them.
+//
+//	FF F0  sync, MPEG-4, layer 0, protection_absent 0
+//	4C 80  AAC-LC, 48 kHz, stereo
+//	01 A0  frame_length 13 = 9 + 4 payload bytes
+//	FC     one raw data block
+//	AB CD  crc_check
+func TestAnADTSFrameWithACRCIsStrippedOfNineBytes(t *testing.T) {
+	frame := []byte{0xFF, 0xF0, 0x4C, 0x80, 0x01, 0xA0, 0xFC, 0xAB, 0xCD, 0x11, 0x22, 0x33, 0x44}
+
+	var units []api.MediaUnit
+	if _, err := NewADTS(1<<20).Parse(pes.Frame{PTS: 900000, DTS: 900000, HasPTS: true, Payload: frame}, &units); err != nil {
+		t.Fatalf("framing: %v", err)
+	}
+	if len(units) != 1 || !bytes.Equal(units[0].Payload, []byte{0x11, 0x22, 0x33, 0x44}) {
+		t.Errorf("a CRC frame produced %+v, want one unit carrying 11223344", units)
 	}
 }

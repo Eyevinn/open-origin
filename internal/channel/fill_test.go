@@ -1172,8 +1172,9 @@ func TestAnHEVCConfigurationIsFillable(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			sink := NewSink(SinkOptions{
-				Tracks: []trackSpec{{id: track, kind: paramsets.KindVideo}},
-				Slate:  slate.New(slate.Options{}),
+				SegmentDuration: sinkSegment,
+				Tracks:          []trackSpec{{id: track, kind: paramsets.KindVideo}},
+				Slate:           slate.New(slate.Options{}),
 			})
 			sink.current = &generation{grid: grid}
 			sink.observed.sets[track] = api.ParamSets{

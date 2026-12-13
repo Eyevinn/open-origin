@@ -286,22 +286,22 @@ func TestAnArrivalGapCountsTheFrameItDrops(t *testing.T) {
 		{"a silence mid-PES, the counter unbroken", []fed{
 			{pesPacket(craftedVideoPID, 0, true, opening), 0},
 			{pesPacket(craftedVideoPID, 1, false, fill), 0},
-			{pesPacket(craftedVideoPID, 2, false, fill), 2 * maxArrivalSilence},
+			{pesPacket(craftedVideoPID, 2, false, fill), 2 * MaxArrivalSilence},
 			{pesPacket(craftedVideoPID, 3, true, opening), 0},
 		}, 1},
 		{"a silence mid-PES, the counter jumping across it", []fed{
 			{pesPacket(craftedVideoPID, 0, true, opening), 0},
 			{pesPacket(craftedVideoPID, 1, false, fill), 0},
-			{pesPacket(craftedVideoPID, 9, true, opening), 2 * maxArrivalSilence},
+			{pesPacket(craftedVideoPID, 9, true, opening), 2 * MaxArrivalSilence},
 		}, 1},
 		{"control: a silence before any PES start", []fed{
 			{pesPacket(craftedVideoPID, 0, false, fill), 0},
-			{pesPacket(craftedVideoPID, 1, false, fill), 2 * maxArrivalSilence},
+			{pesPacket(craftedVideoPID, 1, false, fill), 2 * MaxArrivalSilence},
 			{pesPacket(craftedVideoPID, 2, true, opening), 0},
 		}, 0},
 		{"control: a pause within the bound", []fed{
 			{pesPacket(craftedVideoPID, 0, true, opening), 0},
-			{pesPacket(craftedVideoPID, 1, false, fill), maxArrivalSilence / 2},
+			{pesPacket(craftedVideoPID, 1, false, fill), MaxArrivalSilence / 2},
 			{pesPacket(craftedVideoPID, 2, true, opening), 0},
 		}, 0},
 	} {

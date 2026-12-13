@@ -179,10 +179,20 @@ func TestAPressWhoseTakerGoesAwayIsRefusedWithTheLineTheNodeLogged(t *testing.T)
 		t.Fatalf("takeOver: %v", err)
 	}
 	takerSockets()
+	// takeOver returns once the offer has arrived, and the running node calls
+	// hand, which begins, only after writing it: wait for began.
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); !r.takingOver(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("a taker on the hand-off socket is not a takeover under way, so a configuration change is not refused (#2684)")
+		}
+	}
 	taking.Close()
 	last := outcomeOf(t, r, monitor.RestartRefused)
 	if !strings.Contains(last.Reason, "went away before it sealed; this node runs on") {
 		t.Errorf("node.restart's reason = %q, want the line the node logged", last.Reason)
+	}
+	if r.takingOver() {
+		t.Error("a takeover taken back is still under way, so this node refuses configuration changes it runs on with (#2684)")
 	}
 	fake.exit <- errors.New("exit status 1") // the successor exits after; its outcome stays
 	for deadline := time.Now().Add(testsupport.WaitCap(t)); ; time.Sleep(time.Millisecond) {
@@ -285,5 +295,58 @@ func TestARestartStartsThisBinaryInASessionOfItsOwn(t *testing.T) {
 	}
 	if groupErr != nil || group != pid {
 		t.Errorf("the successor is in process group %d (%v), want its own session's %d", group, groupErr, pid)
+	}
+}
+
+// A press while a taker no press started is on the hand-off socket (an
+// operator's own serve --takeover) is refused as under way and starts nothing:
+// a successor would meet a segdir already held, and node.restart would read
+// taking-over for a takeover the press did not start (SM15.F6).
+func TestAPressBesideATakerNoPressStartedIsRefused(t *testing.T) {
+	r, fake, _ := pressable(t, handoffConfig(t, "news"))
+	r.opened("")
+	r.began()
+
+	err := r.Restart()
+	if !errors.Is(err, monitor.ErrRestartRefused) || !strings.Contains(err.Error(), "under way") {
+		t.Errorf("a press beside a taker on the socket = %v, want refused as under way", err)
+	}
+	if len(fake.args) != 0 {
+		t.Errorf("the press started a successor beside the taker: %q", fake.args)
+	}
+	if last := r.Last(); last != nil {
+		t.Errorf("node.restart = %+v after a refused press beside a takeover it did not start, want absent", last)
+	}
+}
+
+// A press's successor that exits while it is on the hand-off socket leaves the
+// outcome to the hand-off's end: taking-over until then, and the line the
+// hand-off logs as it ends after, not the successor's exit status (SM15.M3).
+func TestASuccessorThatExitsMidHandOffLeavesTheOutcomeToTheHandOff(t *testing.T) {
+	r, fake, _ := pressable(t, handoffConfig(t, "news"))
+	r.opened("")
+	if err := r.Restart(); err != nil {
+		t.Fatalf("a press = %v, want the successor started", err)
+	}
+	r.began()
+	fake.exit <- errors.New("exit status 1")
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); ; time.Sleep(time.Millisecond) {
+		r.mu.Lock()
+		child := r.child
+		r.mu.Unlock()
+		if !child {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the successor's exit was never waited on")
+		}
+	}
+	if last := r.Last(); last == nil || last.State != monitor.RestartTakingOver {
+		t.Fatalf("node.restart = %+v once the successor exited mid hand-off, want taking-over", last)
+	}
+	const line = "the taker went away before it sealed; this node runs on"
+	r.ranOn(line)
+	if last := r.Last(); last.State != monitor.RestartRefused || last.Reason != line {
+		t.Errorf("node.restart = %+v after the hand-off ended, want refused with %q", last, line)
 	}
 }

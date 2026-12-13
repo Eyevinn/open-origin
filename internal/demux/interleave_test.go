@@ -151,7 +151,7 @@ func TestASameProgramOverlapIsStillFollowedOnceTheSecondSenderStops(t *testing.T
 }
 
 // A clean swap to a muxer with other PSI PIDs is still followed: the first
-// sender's PMT goes quiet, and the next PAT after maxArrivalSilence moves the
+// sender's PMT goes quiet, and the next PAT after MaxArrivalSilence moves the
 // session, so the tracks are on the new PIDs within that bound and one PSI
 // interval of the swap.
 func TestACleanSwapToAnotherMuxerIsFollowedWithinTheSilenceBound(t *testing.T) {
@@ -171,7 +171,7 @@ func TestACleanSwapOnTheSamePMTPIDAndVersionIsFollowedWithinTheSilenceBound(t *t
 
 // assertSwapFollowedWithinTheSilenceBound swaps first for second halfway, with
 // no gap in arrivals, and asserts the tracks are on video and audio within
-// maxArrivalSilence and one PSI interval of the swap.
+// MaxArrivalSilence and one PSI interval of the swap.
 func assertSwapFollowedWithinTheSilenceBound(t *testing.T, first, second [][]byte, video, audio int) {
 	t.Helper()
 
@@ -206,10 +206,10 @@ func assertSwapFollowedWithinTheSilenceBound(t *testing.T, first, second [][]byt
 	if followed.IsZero() {
 		t.Fatal("the tracks never moved to the second muxer's PIDs")
 	}
-	took, bound := followed.Sub(arrivalAt(swap)), maxArrivalSilence+psiInterval
+	took, bound := followed.Sub(arrivalAt(swap)), MaxArrivalSilence+psiInterval
 	t.Logf("followed %s after the swap; the bound is %s", took, bound)
 	if took > bound {
-		t.Errorf("the swap was followed %s after it, past maxArrivalSilence and one PSI interval (%s)", took, bound)
+		t.Errorf("the swap was followed %s after it, past MaxArrivalSilence and one PSI interval (%s)", took, bound)
 	}
 	if after := unitsAfter(units, followed); after[audioTrack] == 0 {
 		t.Error("nothing was published from the second muxer after the session followed it")
@@ -218,7 +218,7 @@ func assertSwapFollowedWithinTheSilenceBound(t *testing.T, first, second [][]byt
 
 // slowPSI is the capture repeated n times with its PAT and PMT thinned to one
 // of each per interval: a sender whose PSI repeats slower than
-// maxArrivalSilence, which TR 101 290 does not allow and an encoder can still do.
+// MaxArrivalSilence, which TR 101 290 does not allow and an encoder can still do.
 func slowPSI(packets [][]byte, n int, interval time.Duration) [][]byte {
 	every := int(interval / capturePacketRate)
 	var out [][]byte
@@ -239,7 +239,7 @@ func slowPSI(packets [][]byte, n int, interval time.Duration) [][]byte {
 }
 
 // A first sender whose PMT repeats every 2 s goes quiet for longer than
-// maxArrivalSilence between repeats, so a second sender's PAT is followed in
+// MaxArrivalSilence between repeats, so a second sender's PAT is followed in
 // that silence and the session moves to its PMT PID. Before #846 that moved the
 // tracks once. Now the second sender's PMT withdraws PIDs the tracks are bound
 // to while the first sender's media is still arriving on them, so it is not
@@ -327,11 +327,11 @@ func TestASecondSenderOnTheSamePMTPIDDoesNotTakeTheTracks(t *testing.T) {
 
 // An encoder restarted onto other elementary PIDs keeps its PMT PID and starts
 // again at version 0. After an outage the old PIDs are silent past
-// maxArrivalSilence already, so the restarted encoder's first PMT is followed.
+// MaxArrivalSilence already, so the restarted encoder's first PMT is followed.
 func TestAnEncoderRestartedOntoOtherPIDsIsFollowedAtItsFirstPMT(t *testing.T) {
 	first := readCaptureAt(t, capturePath)
 	restarted := remuxOnTheSamePMTPID(first, 0, samePMTVideoPID, samePMTAudioPID)
-	outage := 2 * maxArrivalSilence
+	outage := 2 * MaxArrivalSilence
 
 	half := len(first) / 2 / packetsPerDatagram * packetsPerDatagram
 	session := newCaptureSession(t)

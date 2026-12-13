@@ -3,6 +3,7 @@ package ingest
 import (
 	"bytes"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -57,7 +58,7 @@ func TestACatchUpStartsAtTheLatestOfItsThreeBounds(t *testing.T) {
 func TestAResumedChannelsClockFollowsWhatItFetchedUntilEveryTrackCaughtUp(t *testing.T) {
 	now := edgeAt(40)
 	f := NewFrontier(edgeWindow, edgeD)
-	f.Resume(edgeOrigin+20, nil, 0)
+	f.Resume(edgeOrigin+20, nil, 0, nil)
 	view := f.View()
 	for _, track := range []api.TrackID{"v", "a"} {
 		f.Listed(track, now, edgeTarget, now)
@@ -110,7 +111,7 @@ func TestAResumedChannelsClockFollowsWhatItFetchedUntilEveryTrackCaughtUp(t *tes
 // late is the window behind its listing and 61 s behind the wall, and goes on.
 func TestACatchUpAnOriginOutrunsEndsOnceItsFetchIsTheWindowBehindItsListing(t *testing.T) {
 	f := NewFrontier(edgeWindow, edgeD)
-	f.Resume(edgeOrigin+20, nil, 0)
+	f.Resume(edgeOrigin+20, nil, 0, nil)
 	start := edgeAt(40)
 	f.Listed("v", start, edgeTarget, start)
 	if _, ok := f.CatchUp("v", edgeAt(10), start, start); !ok {
@@ -134,7 +135,7 @@ func TestACatchUpAnOriginOutrunsEndsOnceItsFetchIsTheWindowBehindItsListing(t *t
 	}
 
 	late := NewFrontier(edgeWindow, edgeD)
-	late.Resume(edgeOrigin, nil, 0)
+	late.Resume(edgeOrigin, nil, 0, nil)
 	seen := edgeAt(40).Add(time.Second)
 	late.Listed("v", edgeAt(40), edgeTarget, seen)
 	if begin, ok := late.CatchUp("v", edgeAt(5), edgeAt(40), seen); !ok || !begin.Equal(edgeAt(10)) {
@@ -217,7 +218,7 @@ func TestAResumedPDTChannelFetchesALongDowntimeTheOriginStillListsAndCountsNothi
 	clock := timing.NewScriptedClock(time.Unix(0, 0).Add((newest+1)*catchUpD + 500*time.Millisecond))
 	s.branch.options.Clock, s.opened = clock, clock.Now()
 	frontier := NewFrontier(60*time.Second, catchUpD)
-	frontier.Resume(newest-7, nil, 0)
+	frontier.Resume(newest-7, nil, 0, nil)
 	s.branch.options.Frontier = frontier
 	playlist, _ := url.Parse(server.URL + "/v/media.m3u8")
 	f := &follower{s: s, track: "v", playlist: playlist}
@@ -258,7 +259,7 @@ func arrivalListing(oldest, newest int64) (extinfs []time.Duration, loaded time.
 
 func resumedArrivals(window time.Duration, from int64) *Arrivals {
 	a := NewArrivals(window, edgeD)
-	a.Resume(edgeOrigin+from, nil, 0)
+	a.Resume(edgeOrigin+from, nil, 0, nil)
 	return a
 }
 
@@ -417,7 +418,7 @@ func TestAResumedPDTChannelWaitsForAConfiguredTrackUpToItsLossTimeout(t *testing
 	now := edgeAt(40)
 	resumed := func() *Frontier {
 		f := NewFrontier(edgeWindow, edgeD)
-		f.Resume(edgeOrigin+20, []api.TrackID{"v", "a"}, catchUpLoss)
+		f.Resume(edgeOrigin+20, []api.TrackID{"v", "a"}, catchUpLoss, nil)
 		f.Listed("v", now, edgeTarget, now)
 		_, _ = f.CatchUp("v", edgeAt(10), now, now)
 		f.Fetched("v", now, now)
@@ -461,7 +462,7 @@ func TestAResumedArrivalTimeChannelWaitsForAConfiguredTrackUpToItsLossTimeout(t 
 	extinfs, loaded := arrivalListing(50, 119)
 	resumed := func() *Arrivals {
 		a := NewArrivals(edgeWindow, edgeD)
-		a.Resume(edgeOrigin+90, []api.TrackID{"v", "a"}, catchUpLoss)
+		a.Resume(edgeOrigin+90, []api.TrackID{"v", "a"}, catchUpLoss, nil)
 		_, _ = a.CatchUp("v", extinfs, loaded)
 		a.Fetched("v", 0, loaded, loaded)
 		return a
@@ -505,7 +506,7 @@ func TestAResumedArrivalTimeChannelWaitsForAConfiguredTrackUpToItsLossTimeout(t 
 func TestACatchUpNoTrackJoinedBeforeTheChannelOpenedNeverStarts(t *testing.T) {
 	now := edgeAt(40)
 	f := NewFrontier(edgeWindow, edgeD)
-	f.Resume(edgeOrigin+20, nil, 0)
+	f.Resume(edgeOrigin+20, nil, 0, nil)
 	f.Disarm()
 	if _, ok := f.CatchUp("v", edgeAt(10), now, now); ok {
 		t.Error("PDT: a track joining after the channel opened caught up from the resume's seed")
@@ -522,5 +523,102 @@ func TestACatchUpNoTrackJoinedBeforeTheChannelOpenedNeverStarts(t *testing.T) {
 	running.Disarm()
 	if _, ok := running.CatchUp("a", extinfs, loaded); !ok || !running.CatchingUp() {
 		t.Error("the channel opening on a running catch-up's media ended it, or refused a track joining it")
+	}
+}
+
+// TestACatchUpsEndIsLoggedWithItsReason is #2665 (3) (the user, 2026-12-10):
+// each of a catch-up's four ends is one INFO naming it, on either clock, and a
+// Disarm with no catch-up armed, or with one running, tells nothing.
+func TestACatchUpsEndIsLoggedWithItsReason(t *testing.T) {
+	now := edgeAt(40)
+	extinfs, loaded := arrivalListing(50, 119)
+	pdt := func(log *slog.Logger, tracks ...api.TrackID) *Frontier {
+		f := NewFrontier(edgeWindow, edgeD)
+		f.Resume(edgeOrigin+20, tracks, catchUpLoss, log)
+		f.Listed("v", now, edgeTarget, now)
+		return f
+	}
+	arrival := func(log *slog.Logger, tracks ...api.TrackID) *Arrivals {
+		a := NewArrivals(edgeWindow, edgeD)
+		a.Resume(edgeOrigin+90, tracks, catchUpLoss, log)
+		return a
+	}
+	for _, row := range []struct {
+		name, reason string
+		run          func(log *slog.Logger)
+	}{
+		{"PDT, every track fetched its listed edge", "caught-up", func(log *slog.Logger) {
+			f := pdt(log)
+			_, _ = f.CatchUp("v", edgeAt(10), now, now)
+			f.Fetched("v", now, now)
+		}},
+		{"PDT, the origin outran the fetch", "outrun", func(log *slog.Logger) {
+			f := pdt(log)
+			_, _ = f.CatchUp("v", edgeAt(10), now, now)
+			f.Listed("v", edgeAt(62), edgeTarget, edgeAt(62))
+			f.Fetched("v", edgeAt(31), edgeAt(62))
+			f.Lag(edgeAt(62))
+		}},
+		{"PDT, a configured track never joined", "track-never-joined", func(log *slog.Logger) {
+			f := pdt(log, "v", "a")
+			_, _ = f.CatchUp("v", edgeAt(10), now, now)
+			f.Fetched("v", now, now)
+			f.Lag(now.Add(catchUpLoss))
+		}},
+		{"PDT, the channel opened on something else", "disarmed", func(log *slog.Logger) { pdt(log).Disarm() }},
+		{"arrival time, every track fetched its listed edge", "caught-up", func(log *slog.Logger) {
+			a := arrival(log)
+			_, _ = a.CatchUp("v", extinfs, loaded)
+			a.Fetched("v", 0, loaded, loaded)
+		}},
+		{"arrival time, the origin outran the fetch", "outrun", func(log *slog.Logger) {
+			a := arrival(log)
+			_, _ = a.CatchUp("v", extinfs, loaded)
+			a.Fetched("v", edgeWindow+edgeD, loaded.Add(30*time.Second), loaded.Add(30*time.Second))
+		}},
+		{"arrival time, a configured track never joined", "track-never-joined", func(log *slog.Logger) {
+			a := arrival(log, "v", "a")
+			_, _ = a.CatchUp("v", extinfs, loaded)
+			a.Fetched("v", 0, loaded, loaded)
+			a.At(loaded.Add(catchUpLoss))
+		}},
+		{"arrival time, the channel opened on something else", "disarmed", func(log *slog.Logger) {
+			arrival(log).Disarm()
+		}},
+		{"PDT, the channel reopens after its catch-up ended", "caught-up", func(log *slog.Logger) {
+			f := pdt(log)
+			_, _ = f.CatchUp("v", edgeAt(10), now, now)
+			f.Fetched("v", now, now)
+			f.Disarm() // a reconfigure's open (sink.go, openWithHeld)
+		}},
+		{"arrival time, the channel reopens after its catch-up ended", "caught-up", func(log *slog.Logger) {
+			a := arrival(log)
+			_, _ = a.CatchUp("v", extinfs, loaded)
+			a.Fetched("v", 0, loaded, loaded)
+			a.Disarm()
+		}},
+		{"no resume, then the channel opened", "", func(log *slog.Logger) {
+			NewFrontier(edgeWindow, edgeD).Disarm()
+			NewArrivals(edgeWindow, edgeD).Disarm()
+		}},
+		{"the channel opened on a running catch-up", "", func(log *slog.Logger) {
+			f, a := pdt(log), arrival(log)
+			_, _ = f.CatchUp("v", edgeAt(10), now, now)
+			_, _ = a.CatchUp("v", extinfs, loaded)
+			f.Disarm()
+			a.Disarm()
+		}},
+	} {
+		var logged bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&logged, nil))
+		row.run(log)
+		want, lines := 0, strings.Count(logged.String(), "\n")
+		if row.reason != "" {
+			want = 1
+		}
+		line := `level=INFO msg="the resumed channel's catch-up ended" reason=` + row.reason + "\n"
+		if lines != want || want == 1 && !strings.HasSuffix(logged.String(), line) {
+			t.Errorf("%s: logged %d lines, want %d ending %q:\n%s", row.name, lines, want, line, logged.String())
+		}
 	}
 }

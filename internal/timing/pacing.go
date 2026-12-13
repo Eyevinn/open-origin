@@ -153,6 +153,9 @@ func (s *stage) releaseLost(ctx context.Context, now time.Time, out chan<- GridU
 	for _, run := range s.suspect {
 		run.lost = len(run.held)
 	}
+	if !s.remapPastDeadline(ctx, now, out) {
+		return false
+	}
 	// A lost session's epoch has no next unit coming to end its wait (#1864).
 	if s.waits == waitEpoch && !s.endWait(ctx, out) {
 		return false

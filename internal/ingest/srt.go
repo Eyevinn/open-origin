@@ -418,6 +418,7 @@ type srtReader struct {
 	// time and not the injected clock's, for the RTMP door's deadlines' reason:
 	// nothing about media time is decided here.
 	header, read time.Duration
+	readField    string
 	started      bool
 	deadline     *time.Timer
 	expired      atomic.Bool
@@ -427,9 +428,12 @@ type srtReader struct {
 // bound until a first message has arrived, and the read bound after it.
 func (r *srtReader) bound() (time.Duration, string) {
 	if !r.started && r.header > 0 {
-		return r.header, "readHeaderTimeout"
+		return r.header, "the srt door's readHeaderTimeout"
 	}
-	return r.read, "readTimeout"
+	if r.readField != "" {
+		return r.read, r.readField
+	}
+	return r.read, "the srt door's readTimeout"
 }
 
 // srtConn is the slice of gosrt's Conn this reader uses, declared here for the
@@ -478,7 +482,7 @@ func (r *srtReader) ReadDatagram(ctx context.Context) ([]byte, time.Time, error)
 			return nil, time.Time{}, nil
 		}
 		if r.expired.Load() {
-			return nil, time.Time{}, fmt.Errorf("ingest: %s from %s delivered no payload for the srt door's %s of %s",
+			return nil, time.Time{}, fmt.Errorf("ingest: %s from %s delivered no payload for %s of %s",
 				r.input, r.peer, field, bound)
 		}
 		return nil, time.Time{}, fmt.Errorf("ingest: reading %s from %s: %w", r.input, r.peer, err)
@@ -633,17 +637,18 @@ func dialSRT(ctx context.Context, b *branch) (session, error) {
 
 	stop = context.AfterFunc(ctx, func() { _ = taken.conn.Close() })
 	reader := &srtReader{
-		conn:     taken.conn,
-		peer:     taken.peer,
-		buffer:   make([]byte, srt.MAX_PAYLOAD_SIZE),
-		clock:    b.options.Clock,
-		report:   b.report,
-		input:    b.input.Name,
-		edge:     b.options.Edge,
-		admitted: taken.held,
-		release:  stop,
-		header:   taken.header,
-		read:     taken.read,
+		conn:      taken.conn,
+		peer:      taken.peer,
+		buffer:    make([]byte, srt.MAX_PAYLOAD_SIZE),
+		clock:     b.options.Clock,
+		report:    b.report,
+		input:     b.input.Name,
+		edge:      b.options.Edge,
+		admitted:  taken.held,
+		release:   stop,
+		header:    taken.header,
+		read:      taken.read,
+		readField: taken.readField,
 	}
 	// The connection's own statistics are read when they are asked for, at
 	// scrape time (MON-17): handed over here and taken back in Close, which
@@ -662,8 +667,10 @@ type srtConnection struct {
 	held *Connection
 
 	// header and read are the door's payload deadlines (SRTDoorOptions). Zero
-	// on a caller-mode connection, which no door admitted.
+	// on a caller-mode connection, which no door admitted. readField names
+	// where read came from, for the loss that names it.
 	header, read time.Duration
+	readField    string
 }
 
 // dialSRTCaller dials the peer this input names.
@@ -875,7 +882,9 @@ func acceptSRTListener(ctx context.Context, b *branch) (srtConnection, error) {
 			b.input.Name, b.input.Address.StreamID, declared, route)
 	}
 
-	arriving, err := door.register(ctx, route, b.input.Address.AllowSources, b.log)
+	// The channel's lossTimeout is its loss policy's, which internal/channel
+	// hands every channel's composite whether or not it declares a standby.
+	arriving, err := door.register(ctx, route, b.input.Address.AllowSources, b.options.Redundancy.Loss.LossTimeout, b.log)
 	if err != nil {
 		return srtConnection{}, err
 	}
@@ -1009,8 +1018,13 @@ type SRTDoorOptions struct {
 	// which is net/http's reading of the same pair. IdleTimeout is gosrt's
 	// peer-idle timeout, reset by any packet at all; zero takes gosrt's own
 	// five seconds.
+	//
+	// ReadTimeout is the door-wide override, and nil leaves each connection
+	// the read bound its route registered: the lossTimeout of the channel it is
+	// admitted to, so a live stack with no payload is ended when its channel
+	// declares the input lost and not some unrelated time later (#2677 row 11).
 	ReadHeaderTimeout time.Duration
-	ReadTimeout       time.Duration
+	ReadTimeout       *time.Duration
 	IdleTimeout       time.Duration
 
 	// Clock paces the limiter. It is required, for NewLimiter's reason: a bound
@@ -1163,6 +1177,11 @@ type srtRegistration struct {
 	// source-specific join. Here it is a comparison this process makes on the
 	// connection's peer address.
 	allow []string
+
+	// read is the payload clock this route's connections take when the door
+	// sets none of its own (SRTDoorOptions.ReadTimeout): its channel's
+	// lossTimeout, which the branch registered with.
+	read time.Duration
 }
 
 // NewSRTDoor binds the node's SRT listener.
@@ -1453,9 +1472,13 @@ func (d *SRTDoor) admit(request srt.ConnRequest, answered *bool) {
 	if current && !rotated {
 		registration.live, registration.session = held, conn
 		registration.admittedWith = CredentialDigest(passphrase)
+		read, readField := registration.read, "its channel's lossTimeout (the srt door writes no readTimeout)"
+		if d.options.ReadTimeout != nil {
+			read, readField = *d.options.ReadTimeout, ""
+		}
 		select {
 		case registration.arriving <- srtConnection{conn: conn, peer: peer, held: held,
-			header: d.options.ReadHeaderTimeout, read: d.options.ReadTimeout}:
+			header: d.options.ReadHeaderTimeout, read: read, readField: readField}:
 			routed = true
 			handedOver = true
 		default:
@@ -1695,7 +1718,7 @@ func (d *SRTDoor) keyFor(route SRTRoute) []byte {
 // channel's connections are touched** — the door's lock is held for one map
 // delete and nothing else.
 func (d *SRTDoor) register(
-	ctx context.Context, route SRTRoute, allow []string, log *slog.Logger,
+	ctx context.Context, route SRTRoute, allow []string, read time.Duration, log *slog.Logger,
 ) (<-chan srtConnection, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -1729,7 +1752,7 @@ func (d *SRTDoor) register(
 		// deregistration then finds itself no longer current and drains only
 		// its own queue (#495, the eRTMP door's #452).
 	}
-	registration := &srtRegistration{owner: ctx, arriving: make(chan srtConnection, 1), allow: allow}
+	registration := &srtRegistration{owner: ctx, arriving: make(chan srtConnection, 1), allow: allow, read: read}
 	d.routes[route] = registration
 
 	context.AfterFunc(ctx, func() {

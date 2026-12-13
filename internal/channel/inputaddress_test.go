@@ -303,3 +303,63 @@ channels: news: {
 		})
 	}
 }
+
+// TestAPairedTracksStartDeadlineDefectNamesEveryLegActiveFirst is #2754 on the
+// shipped examples/redundant-inputs.cue with neither leg delivering. A track a
+// standby redeclares was waited on at two addresses, and the defect named only
+// the input that sorts first: backup at :5001, never the active main at :5000,
+// which is where an operator looks first. It names both now, the active first.
+//
+// The unpaired arm is the message every other channel reads, held to the byte.
+func TestAPairedTracksStartDeadlineDefectNamesEveryLegActiveFirst(t *testing.T) {
+	t.Parallel()
+	cfg, err := config.Load(config.FromFile("../../examples/redundant-inputs.cue"))
+	if err != nil {
+		t.Fatalf("loading examples/redundant-inputs.cue: %v", err)
+	}
+	tracks := declaredTracks(cfg.Channels["backup-fed"])
+	if len(tracks) == 0 {
+		t.Fatal("examples/redundant-inputs.cue declared no tracks on backup-fed")
+	}
+
+	reasons := strings.Split(absentInputs(tracks, 10*time.Second).Error(), "; ")
+	if len(reasons) != len(tracks) {
+		t.Fatalf("%d declared tracks gave %d reasons: %q", len(tracks), len(reasons), reasons)
+	}
+	for _, reason := range reasons {
+		active := strings.Index(reason, "input main")
+		standby := strings.Index(reason, "input backup")
+		if active < 0 || standby < 0 ||
+			!strings.Contains(reason, "udp://127.0.0.1:5000") || !strings.Contains(reason, "udp://127.0.0.1:5001") {
+			t.Errorf("the reason %q does not name both legs it waited on, main at udp://127.0.0.1:5000 "+
+				"and backup at udp://127.0.0.1:5001", reason)
+			continue
+		}
+		if standby < active {
+			t.Errorf("the reason %q names the standby before the active", reason)
+		}
+	}
+
+	// Two standbys, both sorting before their active: the active leads and the
+	// standbys follow in name order. A standby is said to have given nothing in
+	// time, never nothing at all: one that delivered is switched to a lossTimeout
+	// after its first unit and describes a track at its next IDR, and either can
+	// fall past the grace.
+	threeLegs := declaredTracks(loadedChannel(t, `
+channels: "ch-a": inputs: {
+	"a-spare": {role: "standby", address: {transport: "udp", host: "127.0.0.1", port: 5001}, tracks: [{name: "v720", kind: "video", bandwidth: 3_000_000}]}
+	"b-backup": {role: "standby", address: {transport: "udp", host: "127.0.0.1", port: 5002}, tracks: [{name: "v720", kind: "video", bandwidth: 3_000_000}]}
+	main: {role: "active", address: {transport: "udp", host: "127.0.0.1", port: 5000}, tracks: [{name: "v720", kind: "video", bandwidth: 3_000_000}]}
+}
+`))
+	if got, want := absentInputs(threeLegs, 10*time.Second).Error(),
+		"track v720 on input main: no input at udp://127.0.0.1:5000 after 10s, nor in time from "+
+			"standby input a-spare at udp://127.0.0.1:5001 or standby input b-backup at udp://127.0.0.1:5002"; got != want {
+		t.Errorf("a track on an active and two standbys is rejected with %q, want %q", got, want)
+	}
+
+	unpaired := absentInputs([]trackSpec{{id: "v720", input: "hi", address: "udp://239.1.2.3:5000"}}, 10*time.Second)
+	if want := "track v720 on input hi: no input at udp://239.1.2.3:5000 after 10s"; unpaired.Error() != want {
+		t.Errorf("an unpaired track's defect says %q, want %q", unpaired, want)
+	}
+}

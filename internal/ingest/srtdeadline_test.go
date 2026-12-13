@@ -11,6 +11,7 @@ import (
 	srt "github.com/datarhei/gosrt"
 
 	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/loss"
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/Eyevinn/open-origin/pkg/api"
@@ -132,8 +133,12 @@ func TestTheSRTDoorsIdleTimeoutIsThePeerIdleTimeoutItsConnectionsGet(t *testing.
 }
 
 // srtDeadlineSource starts a listener-mode input on a rig whose door has the
-// given payload bounds, and returns its events and a connected peer.
-func srtDeadlineSource(t *testing.T, header, read time.Duration) (<-chan api.SourceEvent, srt.Conn) {
+// given payload bounds, on a channel whose lossTimeout is lossTimeout, and
+// returns its events and a connected peer. A nil read is a door that wrote no
+// readTimeout.
+func srtDeadlineSource(t *testing.T, header time.Duration, read *time.Duration, lossTimeout time.Duration) (
+	<-chan api.SourceEvent, srt.Conn,
+) {
 	t.Helper()
 	rig := newSRTRig(t, func(o *SRTDoorOptions) { o.ReadHeaderTimeout, o.ReadTimeout = header, read })
 	restore := InstallSRT(&SRTSettings{Door: rig.door})
@@ -149,6 +154,7 @@ func srtDeadlineSource(t *testing.T, header, read time.Duration) (<-chan api.Sou
 			Tracks:    []demux.TrackBinding{{ID: "v1080", Kind: demux.KindVideo}},
 			Timescale: SourceTimescale(TransportSRT),
 		}},
+		Redundancy: Redundancy{Loss: loss.Policy{LossTimeout: lossTimeout}},
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -197,7 +203,7 @@ func awaitLoss(t *testing.T, events <-chan api.SourceEvent, why string) api.Sour
 // the peer's own acknowledgements keep gosrt's peer-idle timeout from ever
 // firing, which is the stalled-capture encoder this bound is for.
 func TestAnSRTPeerThatNeverDeliversAPayloadIsEndedAtReadHeaderTimeout(t *testing.T) {
-	events, _ := srtDeadlineSource(t, srtDeadlineBound, 0)
+	events, _ := srtDeadlineSource(t, srtDeadlineBound, new(time.Duration), 0)
 
 	lost := awaitLoss(t, events, "a peer that sends nothing outlived the door's readHeaderTimeout")
 	if lost.Err == nil || !strings.Contains(lost.Err.Error(), "readHeaderTimeout") {
@@ -211,7 +217,8 @@ func TestAnSRTPeerThatNeverDeliversAPayloadIsEndedAtReadHeaderTimeout(t *testing
 // ceiling, so a reader that never switched to readTimeout would not end the
 // silence either.
 func TestAnSRTPeerIsEndedAtReadTimeoutOnlyOnceItStopsDelivering(t *testing.T) {
-	events, peer := srtDeadlineSource(t, time.Minute, srtDeadlineBound)
+	read := srtDeadlineBound
+	events, peer := srtDeadlineSource(t, time.Minute, &read, 0)
 
 	// Null packets: a whole transport-stream payload the demux reads and
 	// discards, sent for several times the bound.
@@ -238,4 +245,47 @@ func TestAnSRTPeerIsEndedAtReadTimeoutOnlyOnceItStopsDelivering(t *testing.T) {
 		strings.Contains(lost.Err.Error(), "readHeaderTimeout") {
 		t.Errorf("the loss is %v; it must name the door's readTimeout", lost.Err)
 	}
+}
+
+// A door that writes no readTimeout ends a peer that stopped delivering at the
+// lossTimeout of the channel its route admits it to (#2677 row 11), so a live
+// stack with no payload is cut when its channel declares the input lost. The
+// header bound is a minute, so only the route's read bound can end it.
+func TestAnSRTPeerIsEndedAtItsChannelsLossTimeoutWhenTheDoorWritesNoReadTimeout(t *testing.T) {
+	events, peer := srtDeadlineSource(t, time.Minute, nil, srtDeadlineBound)
+	if _, err := peer.Write(nullPayload()); err != nil {
+		t.Fatalf("writing a payload: %v", err)
+	}
+
+	lost := awaitLoss(t, events, "a peer that stopped delivering outlived its channel's lossTimeout")
+	if lost.Err == nil || !strings.Contains(lost.Err.Error(), "its channel's lossTimeout") {
+		t.Errorf("the loss is %v; it must name its channel's lossTimeout, the bound that ended it", lost.Err)
+	}
+}
+
+// A door that writes "0s" keeps the payload clock off whatever its channels'
+// lossTimeout: the override wins over the route's bound (#2677 row 11).
+func TestAnSRTDoorsZeroReadTimeoutOverridesItsChannelsLossTimeout(t *testing.T) {
+	events, peer := srtDeadlineSource(t, time.Minute, new(time.Duration), srtDeadlineBound)
+	if _, err := peer.Write(nullPayload()); err != nil {
+		t.Fatalf("writing a payload: %v", err)
+	}
+	select {
+	case event := <-events:
+		if event.Kind == api.SourceLost {
+			t.Fatalf("a door with readTimeout \"0s\" cut a peer at its channel's %s lossTimeout: %v",
+				srtDeadlineBound, event.Err)
+		}
+	case <-time.After(4 * srtDeadlineBound):
+	}
+}
+
+// nullPayload is a whole transport-stream payload of null packets, which the
+// demux reads and discards.
+func nullPayload() []byte {
+	payload := make([]byte, 7*demux.PacketSize)
+	for off := 0; off < len(payload); off += demux.PacketSize {
+		copy(payload[off:], []byte{0x47, 0x1f, 0xff, 0x10})
+	}
+	return payload
 }

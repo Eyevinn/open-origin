@@ -155,8 +155,9 @@ var errERTMPIdle = errors.New(
 // maxERTMPParamSet bounds one parameter-set record off the wire before
 // internal/paramsets parses it, on internal/demux's rule: the record is
 // attacker-influenced and reaches an SPS parser, a macroblock grid and the
-// MPD's @width.
-const maxERTMPParamSet = 1 << 20
+// MPD's @width. It is paramsets.MaxRecord, the most an avcC or hvcC can carry,
+// the bound a transport stream's parameter set is held to too (#2677).
+const maxERTMPParamSet = paramsets.MaxRecord
 
 // fourCCName renders a FourCC as the four-character string the connect
 // command carries. The constants are integers and the wire is text, so the gate

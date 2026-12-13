@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/packager"
+	"github.com/Eyevinn/open-origin/internal/paramsets"
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/Eyevinn/open-origin/pkg/api"
@@ -191,6 +193,11 @@ func TestACancelledGracefulStopAbandonsTheOpenPosition(t *testing.T) {
 			t.Errorf("a cancelled stop closed Interval %d (%s); it stays open, so the next process holds "+
 				"the position the stop could not finish as missing (#2318)", row.IntervalID, row.Reason)
 		}
+	}
+	// The log's last row stays the open word by design, but the gauge does not:
+	// an abandoned channel reads STOPPED beside lifecycle stopped (SM1.C10).
+	if states := run.states.states; len(states) == 0 || states[len(states)-1] != monitor.ChannelStopped {
+		t.Errorf("the gauge reads %v after an abandoned stop, want it to end %s", states, monitor.ChannelStopped)
 	}
 }
 
@@ -775,5 +782,95 @@ func TestAGracefulStopOverALegWhoseInputDiesConcludesItAsARunningChannelWould(t 
 		if position != boundary {
 			assertPositionIsWhole(t, written, grid, "v540", position)
 		}
+	}
+}
+
+// discardingWriter is the api.OutputWriter a packager writes through when a test
+// asks only what the packager holds open.
+type discardingWriter struct{}
+
+func (discardingWriter) WriteInit(api.TrackID, int, []byte) error { return nil }
+func (discardingWriter) BeginSegment(api.TrackID, int64) (api.SegmentWriter, error) {
+	return discardingSegment{}, nil
+}
+func (discardingWriter) StartInterval(api.IntervalBoundary) error { return nil }
+func (discardingWriter) RemoveSegment(api.TrackID, int64) error   { return nil }
+func (discardingWriter) Close() error                             { return nil }
+func (discardingWriter) Manifest(api.Protocol, int64) ([]byte, string, error) {
+	return nil, "", nil
+}
+
+type discardingSegment struct{}
+
+func (discardingSegment) Append([]byte) error { return nil }
+func (discardingSegment) Complete() error     { return nil }
+
+// TestAStopBoundaryBelowZeroIsAPositionNotTheAbsenceOfOne is noBoundary's own
+// case. Grid positions are signed, so a stream anchored before 1970 has positions
+// below zero, and a stop whose newest open position is -2 owes that position, not
+// the sentinel's: with the sentinel at -1 the boundary stayed at -1 and the unit
+// of position -1 that followed was placed, opening a position the stopping
+// channel was never going to publish.
+func TestAStopBoundaryBelowZeroIsAPositionNotTheAbsenceOfOne(t *testing.T) {
+	grid, err := timing.NewGrid(api.GridConfig{
+		SegmentDuration:   2 * timing.VideoTimescale,
+		Timescale:         timing.VideoTimescale,
+		FrameRate:         api.Rational{Num: 25, Den: 1},
+		AvailabilityStart: timing.Epoch(),
+	}, 500*time.Millisecond)
+	if err != nil {
+		t.Fatalf("the grid: %v", err)
+	}
+	media, err := packager.New(packager.Options{
+		Writer: discardingWriter{},
+		Clock:  timing.NewScriptedClock(sinkEpoch),
+		Tracks: []packager.TrackSpec{{
+			ID:        "a-main",
+			Kind:      paramsets.KindAudio,
+			Timescale: timing.AudioTimescale,
+			ParamSets: api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{{0x11, 0x90}}},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("packager.New: %v", err)
+	}
+	sink := &Sink{
+		current: &generation{grid: grid, packager: media},
+		options: SinkOptions{Tracks: []trackSpec{{id: "a-main"}}},
+	}
+	// Presented at 3 s before the epoch, which is the middle of position -2.
+	unitAt := func(segment int64) timing.GridUnit {
+		return timing.GridUnit{
+			Unit:    api.MediaUnit{TrackID: "a-main", Payload: []byte{0x01}, RandomAccess: true},
+			Grid:    grid,
+			Anchor:  timing.Anchor{PTS: 0, Timescale: timing.MPEG2TSTimescale, At: timing.Epoch().Add(-3 * time.Second)},
+			Segment: segment,
+		}
+	}
+
+	// Nothing open: the boundary is the sentinel, and every position, the
+	// negative ones too, lies above it.
+	if !sink.stopAtBoundary() {
+		t.Fatal("a stop with nothing open was not finished")
+	}
+	if got := sink.stop.position; got != noBoundary {
+		t.Fatalf("a stop with nothing open has boundary %d, want the sentinel %d", got, noBoundary)
+	}
+	if !sink.beyondBoundary(unitAt(-1)) {
+		t.Error("a unit of position -1 was placed by a stop that had nothing open; it is above the sentinel")
+	}
+
+	// Position -2 open: that is the boundary, and the unit of -1 is above it.
+	if err := media.Push(unitAt(-2)); err != nil {
+		t.Fatalf("Push at -2: %v", err)
+	}
+	if sink.stopAtBoundary() {
+		t.Fatal("a stop with position -2 open was finished")
+	}
+	if got := sink.stop.position; got != -2 {
+		t.Fatalf("a stop with position -2 open has boundary %d, want -2", got)
+	}
+	if !sink.beyondBoundary(unitAt(-1)) {
+		t.Error("a unit of position -1 was placed by a stop whose boundary is -2; it is above it")
 	}
 }

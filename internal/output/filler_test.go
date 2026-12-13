@@ -483,6 +483,7 @@ func TestARegenerationWithNoSlateSourceIs404(t *testing.T) {
 		Store:    store.NewMemory(store.Options{}),
 		Timeline: live.events,
 		Clock:    timing.NewScriptedClock(originEpoch.Add(time.Hour)),
+		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
 	})
 	if err != nil {
 		t.Fatalf("NewOrigin: %v", err)

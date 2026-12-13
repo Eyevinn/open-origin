@@ -82,7 +82,7 @@ func TestASplitLadderDeclaresEachTrackOnTheActiveThatCarriesIt(t *testing.T) {
 			{Name: "v1080", Kind: "video"}, {Name: "v540", Kind: "video"}, {Name: "aud", Kind: "audio"},
 		}},
 	}}
-	sink := NewSink(SinkOptions{Channel: "ch-a", Tracks: declaredTracks(cfg)})
+	sink := NewSink(SinkOptions{SegmentDuration: sinkSegment, Channel: "ch-a", Tracks: declaredTracks(cfg)})
 	for input, want := range map[string][]api.TrackID{"hi": {"v1080", "aud"}, "lo": {"v540"}} {
 		got := sink.lostTracks(api.SourceEvent{Kind: api.SourceLost, Input: input})
 		slices.Sort(got)

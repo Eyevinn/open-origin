@@ -328,6 +328,8 @@ func (s *stage) adopt(grid Grid, idr api.MediaUnit) (Anchor, bool) {
 	if left.Anchor.At.IsZero() {
 		return Anchor{}, false
 	}
+	// An IDR with no arrival cannot come through lockGrid, whose snap refuses
+	// it first; the clause keeps adopt whole for its direct test (#2727).
 	if left.Drift == nil || left.Grid != grid.cfg || idr.ArrivalTS.IsZero() {
 		s.note("timing: derived the anchor afresh, since the map the channel's log left is on another grid, "+
 			"records no drift, or meets an IDR with no arrival",

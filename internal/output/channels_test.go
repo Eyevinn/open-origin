@@ -18,6 +18,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/testgolden"
 	"github.com/Eyevinn/open-origin/internal/timeline"
 	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // OUT-13 (#2393): GET /channels on the public listener.
@@ -47,6 +48,7 @@ func channelsOriginCounting(t *testing.T, metrics *monitor.Metrics) *Origin {
 		Store:    store.NewMemory(store.Options{}),
 		Timeline: events,
 		Clock:    timing.NewScriptedClock(originEpoch.Add(20 * time.Minute)),
+		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
 		Metrics:  metrics,
 		Channels: func(at time.Time) []ChannelListing {
 			return []ChannelListing{

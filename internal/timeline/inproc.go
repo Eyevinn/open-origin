@@ -44,9 +44,11 @@ var ErrClosed = errors.New("timeline: the timeline is closed")
 var ErrSessionClosed = errors.New("timeline: the append session is closed")
 
 // watcherBuffer is how many events a watcher may fall behind by before it is
-// disconnected. It is generous relative to M0's event rate — a few rows per
-// channel per day (ADR-0004) — so reaching it means a consumer has stopped
-// reading, not that it is briefly busy.
+// disconnected. It is generous relative to a steady event rate — a few rows per
+// channel per day (ADR-0004) — but a burst reaches it: one resume appended about
+// 65 rows at once (#1686). So a disconnect does not mean the consumer stopped
+// reading, only that it was behind for a burst, and it recovers with
+// WatchRecordsFrom (see the header comment).
 const watcherBuffer = 64
 
 // Record is an appended event together with the scope it was written under. It

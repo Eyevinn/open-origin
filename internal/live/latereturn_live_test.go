@@ -49,8 +49,14 @@ const lateReturnOutage = 3 * matrixSegment
 func TestASourceThatReturnsLateOnItsOwnTimelineReanchors(t *testing.T) {
 	t.Parallel()
 	r := startMatrix(t, scenarioSpec{Transport: "srt", LossTimeout: "10s"}, "ffmpeg")
-	r.expectsFillerReturnDiscards(requiredAtEvents, "the source is away long enough to fill, and its late return lands in filled positions: "+
-		"32 to 176 units in the runs that first counted it")
+	// Bounded here, and required after the return where the fill wrote a
+	// position the return owns (#913, #2744), as on the matrix lanes. Where
+	// the predicate reads false, the audio ahead of the return's first IDR can
+	// still map into the fill's last position and drop (#933): a-main 32, v720
+	// 0, in a head gate of #2744.
+	returnsReason := "the source is away long enough to fill, and its late return lands in filled positions: " +
+		"32 to 176 units in the runs that first counted it"
+	r.expectsFillerReturnDiscards(boundedByEvents, returnsReason)
 	r.expectsTruncationDiscards(boundedByEvents, "the late return's IDR can land inside the position the old session left open: 34 units in "+
 		"the run that first counted it")
 	r.expectsReanchors("ladder", 1, "late return", requiredAtEvents, "the lane's subject, a rebind: one re-anchor in "+
@@ -133,6 +139,12 @@ func TestASourceThatReturnsLateOnItsOwnTimelineReanchors(t *testing.T) {
 	// Settled, so that a counter the seam moves a little later is this lane's.
 	time.Sleep(4 * matrixSegment)
 	after := ParseMetrics(mustScrape(t, r.Harness))
+	if returnLandedInFill(t, r.Harness, priorIntervals) {
+		r.expectsFillerReturnDiscards(requiredAtEvents, returnsReason)
+	} else {
+		t.Logf("the late return re-anchored on the boundary after the fill's last position, so the fill wrote " +
+			"no position it owns and sink is bounded but not required to move")
+	}
 
 	if len(reanchored) == 0 {
 		t.Errorf("no Interval opened after the late return: the node placed it on the anchor it "+

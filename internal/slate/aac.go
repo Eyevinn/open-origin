@@ -8,6 +8,7 @@ import (
 
 	"github.com/Eyevinn/mp4ff/aac"
 
+	"github.com/Eyevinn/open-origin/internal/paramsets"
 	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
@@ -18,11 +19,6 @@ import (
 // to 2048, and HE-AAC is out of the MVP for exactly that reason (TIME-4), so a
 // record naming anything but AAC-LC is refused rather than filled at half rate.
 const samplesPerFrame = 1024
-
-// aacLC is MPEG-4 audio object type 2. The packager holds the same constant for
-// the same reason (internal/packager/init.go): both of them have to recognise
-// the one object type M1 packages, and neither may guess at another.
-const aacLC = 2
 
 // The committed silence access units, one per channel configuration. They are
 // embedded rather than built at init because the bytes are the asset — GEN-3's
@@ -81,7 +77,7 @@ func prepareAAC(target api.SlateTarget) (*aacBackend, error) {
 		return nil, fmt.Errorf("slate: decoding the aac AudioSpecificConfig: %w: %w",
 			err, api.ErrUnsupportedCodec)
 	}
-	if config.ObjectType != aacLC {
+	if config.ObjectType != paramsets.AACLCObjectType {
 		return nil, fmt.Errorf("slate: aac object type %d is not AAC-LC; HE-AAC and SBR are out of the MVP (TIME-4): %w",
 			config.ObjectType, api.ErrUnsupportedCodec)
 	}
@@ -204,7 +200,7 @@ func SynthesiseAAC(sampleRate, channels int) (api.ParamSets, error) {
 	}
 
 	config := aac.AudioSpecificConfig{
-		ObjectType:           aacLC,
+		ObjectType:           paramsets.AACLCObjectType,
 		SamplingFrequency:    sampleRate,
 		ChannelConfiguration: byte(channels),
 	}

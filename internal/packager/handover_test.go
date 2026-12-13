@@ -91,3 +91,43 @@ func TestThePositionsBeforeATracksFirstUnitPastTheHandoverAreMissing(t *testing.
 		})
 	}
 }
+
+// TestAHandoverBelowZeroIsAHandoverNotTheAbsenceOfOne is the noSegment
+// sentinel's own case: grid positions are signed, so -1 is a position a stream
+// anchored before 1970 can be handed over at, and a track whose first unit opens
+// a later one still owes a ruling on the positions from there.
+func TestAHandoverBelowZeroIsAHandoverNotTheAbsenceOfOne(t *testing.T) {
+	placed, seg := firstLostHead(t)
+	const handover = int64(-1)
+
+	written := newRecordingWriter()
+	media, err := New(Options{
+		Writer:    written,
+		Tracks:    []TrackSpec{videoSpec(), audioSpec()},
+		Handover:  map[api.TrackID]int64{"v720": handover},
+		Clock:     frozenClock{at: packagerEpoch},
+		Missing:   written,
+		Concealed: written,
+		GOPPolicy: PolicyShort,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for _, unit := range placed {
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+	if err := media.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	for _, span := range written.missing {
+		if span.Track == "v720" && span.From <= handover && handover < span.To {
+			return
+		}
+	}
+	t.Errorf("no v720 missing span covers the handover %d; video's first unit opened %d, "+
+		"so the positions from %d hold nothing and are listed bare (spans %+v)",
+		handover, seg, handover, written.missing)
+}

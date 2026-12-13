@@ -14,10 +14,6 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// defaultMaxNALU mirrors internal/demux's MaxNALU default, restated because
-// internal/demux imports this package.
-const defaultMaxNALU = 8 << 20
-
 // The NAL unit types this parser has an opinion about. Everything else is copied
 // through untouched: an access unit delimiter, an SEI message and a slice all
 // belong in the mdat, and a parser that dropped what it did not recognize would
@@ -59,9 +55,6 @@ type AVC struct {
 
 // NewAVC returns an AVC parser bounded by maxNALU bytes per NAL unit.
 func NewAVC(maxNALU int) *AVC {
-	if maxNALU <= 0 {
-		maxNALU = defaultMaxNALU
-	}
 	return &AVC{maxNALU: maxNALU}
 }
 
@@ -155,6 +148,10 @@ func (p *AVC) Parse(frame pes.Frame, out *[]api.MediaUnit) (*api.ParamSets, erro
 func (p *AVC) epoch(sps, pps [][]byte, mastering, light []byte) (*api.ParamSets, error) {
 	if len(sps) == 0 && len(pps) == 0 && mastering == nil && light == nil {
 		return nil, nil
+	}
+	// The access unit's own sets: a carried-forward one was bounded when it came.
+	if err := boundRecords(sps, pps); err != nil {
+		return nil, err
 	}
 
 	// A change to one half is still a change, but a first epoch needs both: an
@@ -283,6 +280,21 @@ func hdrRecords(records [][]byte, mastering, light []byte) [][]byte {
 		records = append(records, light)
 	}
 	return records
+}
+
+// boundRecords refuses the first parameter set longer than paramsets.MaxRecord,
+// the most an avcC or hvcC can carry, which eRTMP holds a record to as well
+// (#2677). The NAL bound is a slice's and far above it.
+func boundRecords(kinds ...[][]byte) error {
+	for _, records := range kinds {
+		for _, record := range records {
+			if len(record) > paramsets.MaxRecord {
+				return fmt.Errorf("es: a parameter set of %d bytes exceeds the %d an avcC or hvcC can carry",
+					len(record), paramsets.MaxRecord)
+			}
+		}
+	}
+	return nil
 }
 
 // cloneRecords copies parameter-set records out of the frame they were split

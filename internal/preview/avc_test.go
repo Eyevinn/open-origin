@@ -49,7 +49,7 @@ func TestAnAVCStreamHi264CannotReconstructIsRefusedByNameAndNotAsADecodeError(t 
 	for _, unsupported := range hi264CannotReconstruct {
 		t.Run(unsupported.what, func(t *testing.T) {
 			cells := NewCells()
-			d := New(Options{Cells: cells, Clock: timing.NewScriptedClock(epoch)})
+			d := New(Options{Cells: cells, Clock: timing.NewScriptedClock(epoch), Cadence: defaultCadence, Budget: defaultBudget()})
 			records := [][]byte{unhex(t, unsupported.sps), unhex(t, unsupported.pps)}
 			_, payload := annexBIDR(t, "x264-fake-interlaced-1080p-idr.h264")
 			cells.For("ch-a").Put(api.CodecAVC, records, payload, epoch)
@@ -85,7 +85,7 @@ func TestAFakeInterlacedAVCPictureStillDecodes(t *testing.T) {
 	}
 
 	cells := NewCells()
-	d := New(Options{Cells: cells, Clock: timing.NewScriptedClock(epoch)})
+	d := New(Options{Cells: cells, Clock: timing.NewScriptedClock(epoch), Cadence: defaultCadence, Budget: defaultBudget()})
 	cells.For("ch-a").Put(api.CodecAVC, records, payload, epoch)
 
 	picture, err := d.JPEG(t.Context(), "ch-a")

@@ -13,7 +13,7 @@
 // Usage:
 //
 //   node hack/player/drive.mjs --base-url http://127.0.0.1:8000 \
-//     --channel ladder --scenario abr-settle [--repeat 3] \
+//     --channel ladder --scenario abr-settle [--origin http://127.0.0.1:8081] [--repeat 3] \
 //     [--player hls|dash|both] [--dash-mpd timeline|manifest] [--control URL] \
 //     [--expect-verdict measured-not-passed] [--soak-seconds N] [--page player|viewer]
 //
@@ -163,6 +163,17 @@ function mpdQuery(dashMpd) {
   return dashMpd === "timeline" ? "" : `&mpd=${encodeURIComponent(dashMpd)}`;
 }
 
+// DEFAULT_ORIGIN is the node's default public listener, which index.html reads when
+// the page is given no origin=.
+const DEFAULT_ORIGIN = "http://127.0.0.1:8081";
+
+// deliveryBase is where this run reads the channel's documents itself: the player
+// page's players fetch the origin straight (--origin), the viewer's own proxy is
+// its --base-url.
+function deliveryBase(args) {
+  return (args.page === "viewer" ? args.baseUrl : args.origin ?? DEFAULT_ORIGIN).replace(/\/$/, "");
+}
+
 function viewerPageUrl(baseUrl, dashMpd = "timeline") {
   return `${baseUrl.replace(/\/$/, "")}/?harness${mpdQuery(dashMpd)}`;
 }
@@ -174,21 +185,21 @@ function viewerHash(channel, programme = null) {
 }
 
 function pageUrl(args, programme = null) {
-  return args.page === "viewer" ? viewerPageUrl(args.baseUrl, args.dashMpd) : playerPageUrl(args.baseUrl, args.channel, args.dashMpd, programme);
+  return args.page === "viewer" ? viewerPageUrl(args.baseUrl, args.dashMpd) : playerPageUrl(args.baseUrl, args.channel, args.dashMpd, programme, deliveryBase(args));
 }
 
-function playerPageUrl(baseUrl, channel, dashMpd = "timeline", programme = null) {
+function playerPageUrl(baseUrl, channel, dashMpd = "timeline", programme = null, origin) {
   const from = programme ? `&programme=${encodeURIComponent(programme.from)}` : "";
-  return `${baseUrl.replace(/\/$/, "")}/?channel=${encodeURIComponent(channel)}${mpdQuery(dashMpd)}${from}`;
+  return `${baseUrl.replace(/\/$/, "")}/?channel=${encodeURIComponent(channel)}&origin=${encodeURIComponent(origin)}${mpdQuery(dashMpd)}${from}`;
 }
 
-// chooseProgramme asks the origin's programme list, through the proxy, for the
+// chooseProgramme asks the origin's programme list for the
 // programme a programme scenario plays (assertions.mjs's pickProgramme), and
 // waits as it says until one is due. Asked once per attempt, so each attempt
 // plays a programme inside the window at the time it starts. A list that names
 // none within timeoutMs is a reason, not a throw: the attempt is then blocked.
 async function chooseProgramme(args, kind, timeoutMs = 60000, segmentSeconds = SEGMENT_DURATION_SECONDS) {
-  const url = `${args.baseUrl.replace(/\/$/, "")}/channels/${encodeURIComponent(args.channel)}/programmes`;
+  const url = `${deliveryBase(args)}/channels/${encodeURIComponent(args.channel)}/programmes`;
   const deadline = Date.now() + timeoutMs;
   let reason = "the programme list was never read";
   while (Date.now() < deadline) {
@@ -250,6 +261,12 @@ Required:
   --scenario NAME        one of: ${SCENARIOS.join(", ")}
 
 Options:
+  --log-requests          put every request the page made, as "METHOD path status",
+                          in the report's requests (the page reads the origin
+                          straight, so no proxy's log has them)
+  --origin URL            the delivery listener the player page's players fetch
+                          from, straight (default ${DEFAULT_ORIGIN}); the viewer
+                          page proxies its own, so --page viewer ignores it
   --repeat N              repeat count for race-shaped evidence (default 3)
   --soak-seconds N        keep starting fresh attempts for at least N seconds
   --player hls|dash|both  restrict to one player (default both)
@@ -288,6 +305,8 @@ function parseArgs(argv) {
     control: null,
     expectVerdict: null,
     page: "player",
+    origin: null,
+    logRequests: false,
     nodeControl: null,
     observe: false,
     programme: null,
@@ -303,6 +322,12 @@ function parseArgs(argv) {
         break;
       case "--base-url":
         args.baseUrl = next();
+        break;
+      case "--origin":
+        args.origin = next();
+        break;
+      case "--log-requests":
+        args.logRequests = true;
         break;
       case "--channel":
         args.channel = next();
@@ -1274,7 +1299,7 @@ async function judgeThumbnailsAt(page, times, geometry) {
 }
 
 async function newestImageSheets(ctx) {
-  const url = `${ctx.baseUrl.replace(/\/$/, "")}/channels/${encodeURIComponent(ctx.channel)}/dash/timeline.mpd`;
+  const url = `${ctx.delivery}/channels/${encodeURIComponent(ctx.channel)}/dash/timeline.mpd`;
   const res = await fetch(url, { cache: "no-store" });
   return imageSheetsOfLastPeriod(await res.text());
 }
@@ -1415,12 +1440,12 @@ async function readNodeStreams(node, timeoutMs = 2000) {
   }
 }
 
-// readSegmentSeconds is --channel's d, read through --base-url's proxy off the
+// readSegmentSeconds is --channel's d, read from the delivery base off the
 // channel's first variant playlist (segmentSecondsOf): a channel that takes the
 // source's d, as an hls-pull one does (svt1's 3.2 s), has it in no document but
 // its playlists. Never throws.
 async function readSegmentSeconds(args) {
-  const master = `${args.baseUrl.replace(/\/$/, "")}/channels/${encodeURIComponent(args.channel)}/hls/index.m3u8`;
+  const master = `${deliveryBase(args)}/channels/${encodeURIComponent(args.channel)}/hls/index.m3u8`;
   try {
     const res = await fetch(master, { signal: AbortSignal.timeout(5000) });
     if (!res.ok) return { reason: `GET ${master} answered ${res.status}, so the channel's d is unknown` };
@@ -1495,7 +1520,12 @@ async function runNodeRestart(page, control, ctx) {
   const combined = [];
   const decided = {};
   for (;;) {
-    const snap = await snapshotOf(page);
+    const snap = await snapshotOf(page).catch((err) => {
+      // A page closed mid-attempt (#2552): the attempt's report keeps what each player was seen doing.
+      err.observed = Object.fromEntries(active.map((p) => [p, decided[p] ??
+        { evidence: { press: { ...press } }, samples: combined.map((s) => perPlayer(s, p)) }]));
+      throw err;
+    });
     combined.push(snap);
     const index = combined.length - 1;
     if (press.state === "settling") {
@@ -1617,6 +1647,12 @@ async function runOneAttempt(browser, args, attempt, load = runOneLoad, now = Da
 async function runOneLoad(browser, args, attempt, players) {
   const context = await browser.newContext();
   try {
+    if (args.requestLog) {
+      context.on("response", (res) => {
+        const url = new URL(res.url());
+        args.requestLog.push(`${res.request().method()} ${url.pathname}${url.search} ${res.status()}`);
+      });
+    }
     const page = await context.newPage();
     // pageErrors collects every uncaught page-level exception for the whole
     // attempt, classified by classifyPageError as soon as it fires -- captured
@@ -1680,7 +1716,7 @@ async function runOneLoad(browser, args, attempt, players) {
     }
     if (viewerCap.capBps) await applyBandwidthCap(page, viewerCap.capBps);
     const runner = SCENARIO_RUNNERS[args.scenario];
-    const ctx = { players, baseline, control: args.control, baseUrl: args.baseUrl, channel: args.channel, attempt, programme,
+    const ctx = { players, baseline, control: args.control, delivery: deliveryBase(args), channel: args.channel, attempt, programme,
       nodeControl: args.nodeControl, observe: args.observe, segmentSeconds,
       soakDeadline: args.soakDeadline ?? null };
     const outcome = await runner(page, args.control, ctx);
@@ -1690,11 +1726,20 @@ async function runOneLoad(browser, args, attempt, players) {
   }
 }
 
+// A programme run's raised attempt keeps what its players were seen doing (err.observed, #2552), and
+// one that raised once the run was sent SIGTERM was ended from outside (hack/fieldtrial/viewers.py
+// stops its viewers so): blocked-not-failed. Any other raise is the harness's, and a soak run's is
+// kept as before, with no samples, so the trial's grader judges it as before (trialgrade.judge_report).
+let terminated = false;
 function inconclusiveAttempt(args, attempt, err) {
-  const reason = `attempt ${attempt} raised before producing a scenario verdict: ${err.stack || err}`;
-  const outcome = Object.fromEntries(
-    playersToRun(args.player).map((player) => [player, inconclusiveHarnessVerdict(reason)]),
-  );
+  const { observed, ended } = args.programme ? { observed: err.observed, ended: terminated } : {};
+  const reason = `attempt ${attempt} raised before producing a scenario verdict: ${err.stack || err}` +
+    (ended ? " (after this run was sent SIGTERM)" : "");
+  const verdict = ended ? blockedNotFailedVerdict : inconclusiveHarnessVerdict;
+  const outcome = Object.fromEntries(playersToRun(args.player).map((player) => {
+    const seen = observed?.[player];
+    return [player, seen?.verdict ? seen : { ...verdict(reason, seen?.evidence), ...(seen && { samples: seen.samples }) }];
+  }));
   return { attempt, preNavCapBps: null, baseline: null, outcome, harnessError: reason };
 }
 
@@ -1723,6 +1768,7 @@ async function closeBounded(browser, boundMs) {
 // chromium and closeBoundMs are seams for drive.test.mjs; the CLI passes neither.
 async function main(chromium, closeBoundMs = CLOSE_BOUND_MS) {
   const args = validateArgs(parseArgs(process.argv.slice(2)));
+  if (args.logRequests) args.requestLog = [];
   if (args.help) {
     process.stdout.write(usage());
     process.exitCode = 0;
@@ -1787,6 +1833,16 @@ async function main(chromium, closeBoundMs = CLOSE_BOUND_MS) {
     return;
   }
 
+  // A programme run notes a SIGTERM while Playwright's own handler keeps the process alive and
+  // closes the browser (inconclusiveAttempt, #2552). Once that handler is gone, Chrome having
+  // exited, a SIGTERM ends the run as it would with no listener.
+  const onTerm = () => {
+    terminated = true;
+    if (process.listenerCount("SIGTERM") > 1) return;
+    process.off("SIGTERM", onTerm);
+    process.kill(process.pid, "SIGTERM");
+  };
+  if (args.programme) process.on("SIGTERM", onTerm);
   const attempts = [];
   const startedAt = new Date();
   const soakDeadline = Date.now() + args.soakSeconds * 1000;
@@ -1797,7 +1853,8 @@ async function main(chromium, closeBoundMs = CLOSE_BOUND_MS) {
       try {
         attempts.push(await runOneAttempt(browser, args, attempt));
       } catch (err) {
-        if (args.soakSeconds === 0) throw err;
+        // A programme run (hack/fieldtrial/viewers.py's) has no soak, and still reports what it saw (#2552).
+        if (args.soakSeconds === 0 && !args.programme) throw err;
         attempts.push(inconclusiveAttempt(args, attempt, err));
         // A control scenario may have failed between opposite mutations. Its
         // origin state is then unknown, so preserve the report and stop rather
@@ -1813,6 +1870,7 @@ async function main(chromium, closeBoundMs = CLOSE_BOUND_MS) {
     }
   } finally {
     await closeBounded(browser, closeBoundMs);
+    process.off("SIGTERM", onTerm);
   }
 
   const players = playersToRun(args.player);
@@ -1829,6 +1887,7 @@ async function main(chromium, closeBoundMs = CLOSE_BOUND_MS) {
     scenario: args.scenario,
     page: args.page,
     baseUrl: args.baseUrl,
+    origin: deliveryBase(args),
     channel: args.channel,
     control: args.control || null,
     repeat: args.repeat,
@@ -1842,6 +1901,7 @@ async function main(chromium, closeBoundMs = CLOSE_BOUND_MS) {
     at: finishedAt.toISOString(),
     attempts,
     ...(observed ? { observed } : {}),
+    ...(args.requestLog ? { requests: args.requestLog } : {}),
     overall,
   };
   // process.exitCode (not process.exit()) here is deliberate: process.exit()
@@ -1879,7 +1939,7 @@ async function run(chromium, closeBoundMs) {
   process.exit();
 }
 
-export { run, VIEWER_SCENARIOS, pageScenarioRefusal, pageUrl, viewerHash, viewerCapBps, nextLoad, runOneAttempt };
+export { run, VIEWER_SCENARIOS, pageScenarioRefusal, pageUrl, deliveryBase, viewerHash, viewerCapBps, nextLoad, runOneAttempt };
 
 // Run as a CLI only when started as one, so a test can import the helpers.
 if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) {

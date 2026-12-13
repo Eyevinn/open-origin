@@ -73,8 +73,9 @@ func TestATakersHeldPacksAreWrittenPastWhatTheSealCommitted(t *testing.T) {
 }
 
 // TestASealThatCannotCommitAnOpenPackFails is the user's decision of 2026-11-24:
-// a running node whose open pack is refused at the seal is told so, and stays
-// held for its caller to release and run on.
+// a running node whose open pack's commit fails at the seal (here its footer is
+// fenced) is told so, and stays held for its caller to release and run on. A
+// pack refused before the seal does not fail it (#2685, sealrefused_test.go).
 func TestASealThatCannotCommitAnOpenPackFails(t *testing.T) {
 	dir := t.TempDir()
 	terms := newSharedTerms()
@@ -640,5 +641,181 @@ func TestAHeldTiersIdleChannelKeepsItsPacksAndTheyLeaveOneWindowAfterTheRelease(
 	if total, volume := taker.quotaTotal(), onTheVolume(t, dir); total != 0 || volume != 0 {
 		t.Errorf("one window after the release the quota counts %d and the volume holds %d, want 0 and 0",
 			total, volume)
+	}
+}
+
+// TestAHeldTakersSweepUnlinksNothingAndATakeBackFindsEveryPack is #2683's
+// criterion 1, the self-review's M1: a taker's start-up sweep runs on a held
+// tier, after the running node's seal and before the answer, and its config
+// lacks channel A. The takeover is taken back: the taker drops and the running
+// node releases and runs on, over every pack and record it had (user,
+// 2026-12-10: book only until release).
+func TestAHeldTakersSweepUnlinksNothingAndATakeBackFindsEveryPack(t *testing.T) {
+	dir := t.TempDir()
+	terms := newSharedTerms()
+	running := newSpillWith(t, dir, 40*time.Second, 0, nil)
+	running.FenceWith(terms)
+	if _, err := running.ReclaimPreviousRuns([]api.ChannelID{channelA}); err != nil {
+		t.Fatal(err)
+	}
+	session := openSession(t, memoryOver(running, 40*time.Second), 0)
+	if err := running.RecordConfiguration(channelA, api.ConfigurationOpened{ConfigID: 1,
+		Grid: api.GridConfig{SegmentDuration: 2, Timescale: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	writeSegmentsFrom(t, session, 0, 3*testPartition+2) // partitions 0..2 rolled and committed
+	running.Settle()
+	if err := running.Seal(t.Context()); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+
+	taker := newSpillWith(t, dir, 40*time.Second, 0, nil)
+	taker.FenceWith(terms)
+	taker.Hold()
+	done, err := taker.ReclaimPreviousRuns([]api.ChannelID{channelB}) // the taker's config: A is gone
+	if err != nil {
+		t.Fatalf("the held sweep: %v", err)
+	}
+	if done.Packs != 0 || done.Bytes != 0 {
+		t.Errorf("the held sweep says it unlinked %d packs of %d bytes, want none until the release",
+			done.Packs, done.Bytes)
+	}
+
+	// The take-back: the taker drops what it booked, the running node runs on.
+	taker.Drop()
+	if _, err = taker.Release(); err != nil {
+		t.Fatalf("the taker's Release after its Drop: %v", err)
+	}
+	if _, err = running.Release(); err != nil {
+		t.Fatalf("the running node's Release: %v", err)
+	}
+	ref := refFor(trackV0, 1)
+	for _, seg := range []int64{1, 6, 11} {
+		if _, err = running.Get(ref, seg); err != nil {
+			t.Errorf("after the take-back the running node's Get(%d) = %v, want its committed segment: "+
+				"the held taker's sweep unlinked a pack the running node serves", seg, err)
+		}
+	}
+	if _, found, recErr := running.ConfigurationRecord(channelA); !found || recErr != nil {
+		t.Errorf("after the take-back channel A's record found=%v err=%v, want it there", found, recErr)
+	}
+}
+
+// TestAHeldTakersBookedRemovalsHappenAtItsRelease is #2683's criterion 2: what
+// a held sweep booked, a removed channel's pack, record and directories and a
+// configured channel's footerless pack, is unlinked and recovered by the
+// release, and Reclaimed and the recovery series say so then, not before.
+func TestAHeldTakersBookedRemovalsHappenAtItsRelease(t *testing.T) {
+	order := []int64{5, 6, 7}
+	segments := map[int64][]byte{}
+	for _, seg := range order {
+		segments[seg] = gridSegment(t, seg, 8)
+	}
+	raw, _ := footerlessPack(t, segments, order)
+
+	dir := t.TempDir()
+	markSegDir(t, dir)
+	footerless := packPathIn(dir, order[0]/testPartition)
+	if err := os.MkdirAll(filepath.Dir(footerless), spillDirMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(footerless, raw, spillFileMode); err != nil {
+		t.Fatal(err)
+	}
+	removedBytes := seedCommittedPack(t, dir, string(channelB), "1", string(trackV0), 0, 4)
+	removed := filepath.Join(dir, string(channelB))
+	record := filepath.Join(removed, configurationRecordName)
+	if err := os.WriteFile(record, []byte("{}"), spillFileMode); err != nil {
+		t.Fatal(err)
+	}
+
+	counter := &recoveryCounter{recordingReporter: newRecordingReporter()}
+	taker := newSpillWith(t, dir, time.Minute, 0, counter)
+	taker.Hold()
+	if _, err := taker.ReclaimPreviousRuns([]api.ChannelID{channelA}); err != nil {
+		t.Fatalf("the held sweep: %v", err)
+	}
+	if !exists(t, record) || !exists(t, filepath.Join(removed, "1", string(trackV0), "0"+packSuffix)) {
+		t.Fatal("the held sweep unlinked the removed channel's pack or record before the release")
+	}
+	if now, err := os.ReadFile(footerless); err != nil || !bytes.Equal(now, raw) {
+		t.Fatalf("the held sweep changed the footerless pack before the release (err %v)", err)
+	}
+	if counter.recovered != 0 {
+		t.Fatalf("the recovery series counted %d segments before the release recovered any", counter.recovered)
+	}
+
+	if _, err := taker.Release(); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	done, err := taker.Reclaimed()
+	if err != nil {
+		t.Fatalf("Reclaimed: %v", err)
+	}
+	if done.Packs != 1 || done.Bytes != removedBytes || done.Unfinished != 1 || done.Recovered != len(order) {
+		t.Errorf("Reclaimed = %+v, want 1 pack of %d bytes unlinked and 1 unfinished pack of %d segments recovered",
+			done, removedBytes, len(order))
+	}
+	if counter.recovered != len(order) {
+		t.Errorf("after the release the recovery series counted %d segments, want %d", counter.recovered, len(order))
+	}
+	if exists(t, removed) {
+		t.Error("after the release the removed channel's directory is still on the volume")
+	}
+	assertRecovered(t, taker, footerless, segments, order)
+	// Its own channel's, ch-a's, not the last one the walk entered (#2697 review B1).
+	if !taker.Unfinished(refFor(trackV0, 1)) {
+		t.Error("after the release Unfinished(ch-a/1/v0) = false: the recovered pack is kept under another channel")
+	}
+	if got, want := taker.quotaTotal(), onTheVolume(t, dir); got != want {
+		t.Errorf("the tier counts %d bytes over a volume holding %d", got, want)
+	}
+	if again, _ := taker.Reclaimed(); again != (Reclamation{}) {
+		t.Errorf("a second Reclaimed = %+v, want it handed over once", again)
+	}
+}
+
+// TestAnEvictionAHeldTierPassedOverIsMadeAtTheRelease is #2688: the janitor
+// hands each partition that left the window to EvictPartition once, so one a
+// held tier passes over, a running node's ring rolling between its seal and a
+// take-back, must be unlinked at the release, or it stays on the volume and
+// the quota for the rest of the process's life.
+func TestAnEvictionAHeldTierPassedOverIsMadeAtTheRelease(t *testing.T) {
+	const window = 4 * testPartition * testD
+	run := func(takenBack bool) (*Spill, string) {
+		dir := t.TempDir()
+		running := newSpillWith(t, dir, window, 0, nil)
+		if _, err := running.ReclaimPreviousRuns(nil); err != nil {
+			t.Fatalf("ReclaimPreviousRuns: %v", err)
+		}
+		session := openSession(t, memoryOver(running, window), 0)
+		writeSegmentsFrom(t, session, 0, 4*testPartition)
+		if takenBack {
+			if err := running.Seal(t.Context()); err != nil {
+				t.Fatalf("Seal: %v", err)
+			}
+		}
+		// Two rolls, held in the taken-back run.
+		writeSegmentsFrom(t, session, 4*testPartition, 6*testPartition)
+		running.Settle()
+		if takenBack {
+			if _, err := running.Release(); err != nil {
+				t.Fatalf("Release: %v", err)
+			}
+		}
+		writeSegmentsFrom(t, session, 6*testPartition, 14*testPartition)
+		running.Settle()
+		return running, dir
+	}
+
+	_, neverHeld := run(false)
+	running, dir := run(true)
+	want := packsUnder(t, filepath.Dir(packPathIn(neverHeld, 0)))
+	if got := packsUnder(t, filepath.Dir(packPathIn(dir, 0))); !slices.Equal(got, want) {
+		t.Errorf("after a take-back the volume holds packs %v, want %v as a run never held does: "+
+			"an eviction the held tier passed over was never made", got, want)
+	}
+	if got, want := running.quotaTotal(), onTheVolume(t, dir); got != want {
+		t.Errorf("the tier counts %d bytes over a volume holding %d", got, want)
 	}
 }

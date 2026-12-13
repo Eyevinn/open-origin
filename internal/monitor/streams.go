@@ -344,15 +344,18 @@ type programmeEntry struct {
 const serviceStaleAfter = 30 * time.Second
 
 // rateStaleAfter is how long an input's arrival reading stands before it is
-// served with a stale flag.
+// served with a stale flag: a quarter of the channel's lossTimeout, so the
+// page's account of the input stays ahead of the channel's switch to filler,
+// and never under two of the ingest meter's windows (ingest.RateWindow).
 //
-// It is much shorter than serviceStaleAfter above because the thing being
-// measured repeats far faster: the meter closes a window every second, so five
-// is five consecutive windows with nothing in them — a quarter of the loss
-// timeout a channel switches to filler on, which is what keeps the page's
-// account of the input ahead of the channel's own reaction to it rather than
-// behind it.
-const rateStaleAfter = 5 * time.Second
+// Two and not one, because the meter publishes a window only on the first
+// arrival at least one window after it opened (internal/ingest/rate.go), so a
+// healthy reading ages to one window plus one inter-arrival gap before the next
+// replaces it; a floor of one window flags a live low-rate feed stale between
+// readings (#2677). At the default lossTimeout of 2·d = 4 s this is 2 s.
+func rateStaleAfter(lossTimeout time.Duration) time.Duration {
+	return max(lossTimeout/4, 2*ingest.RateWindow)
+}
 
 func (h *controlHandler) getStreams(w http.ResponseWriter, _ *http.Request) {
 	h.writeJSON(w, http.StatusOK, h.snapshot())
@@ -400,7 +403,8 @@ func (h *controlHandler) snapshot() streamsResponse {
 		}
 	}
 	for _, state := range states {
-		channel := renderChannel(state, contentOf(content, state.ID), cfg.Readiness)
+		channel := renderChannel(state, contentOf(content, state.ID), cfg.Readiness,
+			rateStaleAfter(time.Duration(cfg.Channels[state.ID].Filler.LossTimeout)))
 		carrying := h.health.Carrying(state.ID)
 		for i, input := range channel.Inputs {
 			channel.Inputs[i].Carrying = carrying == nil || carrying[input.Name]
@@ -434,7 +438,9 @@ func (h *controlHandler) reason(state hub.State, channel config.ChannelConfig) s
 	return state.Reason
 }
 
-func renderChannel(state hub.State, content ContentHealth, policy config.ReadinessConfig) channelState {
+func renderChannel(
+	state hub.State, content ContentHealth, policy config.ReadinessConfig, staleAfter time.Duration,
+) channelState {
 	rendered := channelState{
 		ID:         string(state.ID),
 		Lifecycle:  string(state.Lifecycle),
@@ -466,7 +472,7 @@ func renderChannel(state hub.State, content ContentHealth, policy config.Readine
 		rendered.HeartbeatAgeMS = &age
 	}
 	rendered.Tracks = renderTracks(content)
-	rendered.Inputs = renderInputs(state, content)
+	rendered.Inputs = renderInputs(state, content, staleAfter)
 	rendered.Service = renderService(content)
 	return rendered
 }
@@ -523,7 +529,7 @@ func renderTracks(content ContentHealth) []trackState {
 // judged stale against the snapshot's own instant and never against a clock read
 // while the response is being written — the rule goneStale states for the
 // service block, and for the same reason.
-func renderInputs(state hub.State, content ContentHealth) []inputState {
+func renderInputs(state hub.State, content ContentHealth, staleAfter time.Duration) []inputState {
 	if len(state.Inputs) == 0 && len(content.Inputs) == 0 {
 		return nil
 	}
@@ -546,14 +552,14 @@ func renderInputs(state hub.State, content ContentHealth) []inputState {
 			rendered.SRTLatencyMS = &ms
 		}
 		if rate, metered := readings[described.Name]; metered {
-			rendered.arrivalReading = arrival(rate, content.At)
+			rendered.arrivalReading = arrival(rate, content.At, staleAfter)
 			delete(readings, described.Name)
 		}
 		inputs = append(inputs, rendered)
 	}
 	for _, rate := range content.Inputs {
 		if _, undescribed := readings[rate.Name]; undescribed {
-			inputs = append(inputs, inputState{Name: rate.Name, arrivalReading: arrival(rate, content.At)})
+			inputs = append(inputs, inputState{Name: rate.Name, arrivalReading: arrival(rate, content.At, staleAfter)})
 		}
 	}
 	slices.SortFunc(inputs, func(a, b inputState) int { return strings.Compare(a.Name, b.Name) })
@@ -562,12 +568,12 @@ func renderInputs(state hub.State, content ContentHealth) []inputState {
 
 // arrival is one reading on the wire, judged stale against the instant the
 // snapshot was taken.
-func arrival(rate InputRate, at time.Time) *arrivalReading {
+func arrival(rate InputRate, at time.Time, staleAfter time.Duration) *arrivalReading {
 	return &arrivalReading{
 		BitsPerSecond:      rate.Bits,
 		DatagramsPerSecond: rate.Packets,
 		ObservedAt:         rate.At.UTC().Format(time.RFC3339),
-		Stale:              at.Sub(rate.At) > rateStaleAfter,
+		Stale:              at.Sub(rate.At) > staleAfter,
 	}
 }
 

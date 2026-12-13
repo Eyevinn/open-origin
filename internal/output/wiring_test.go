@@ -62,7 +62,7 @@ var mustBeWired = []string{
 var deliberatelyZero = map[string]string{
 	// --- packager.Options (filler.go): one regenerated filler position -------
 	//
-	// Seven entries, and they are one claim said seven ways: this packager serves a
+	// Eight entries, and they are one claim said eight ways: this packager serves a
 	// read. It is built and dropped inside repackage, writing into a
 	// segmentBuffer that is explicitly not a store session and not a timeline.
 
@@ -91,6 +91,9 @@ var deliberatelyZero = map[string]string{
 	"packager.Options.Handover": "nil leaves no position before the one regenerated for the " +
 		"track to rule on (#859): this packager is handed one position's units and no row it " +
 		"could record would be written anyway (Missing is nil).",
+	"packager.Options.Window": "zero bounds the deadline backstop's catch-up by nothing, and there " +
+		"is no catch-up here to bound: CheckDeadlines is the caller's to invoke and this path never " +
+		"does (#2677).",
 
 	// And one that is not about the read, but about what is being read.
 	"packager.Options.InheritedTimeline": "false, and it would change nothing if it were true: it " +

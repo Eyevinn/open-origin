@@ -121,8 +121,10 @@ package schema
 	// neighbour off.
 	readHeaderTimeout: #Duration
 
-	// readTimeout bounds the whole request read.
-	readTimeout: #Duration
+	// readTimeout bounds the whole request read. It is optional here only so
+	// the SRT door can leave it unwritten (#2677): the public and control
+	// listeners take it from defaults.cue, and the other doors default it.
+	readTimeout?: #Duration
 
 	// writeTimeout bounds the whole response write. Zero means unbounded, which
 	// is what a low-latency chunked segment response needs (OUT-3) — a delivery
@@ -301,8 +303,8 @@ package schema
 	writeTimeout:      #Duration | *"0s"
 
 	// readTimeout and idleTimeout carry no default here; each door below sets
-	// its own. See the first bullet above.
-	readTimeout: #Duration
+	// its own, or on SRT none. See the first bullet above.
+	readTimeout?: #Duration
 	idleTimeout: #Duration
 
 	// limits are this door's own bounds (ING-12, m3-contribution AD-9). Per
@@ -423,8 +425,14 @@ package schema
 	// peer-idle timeout is reset by *any* packet, and a live SRT peer sends
 	// acknowledgements and keepalives whether or not it has media, so an
 	// encoder whose capture has stalled keeps its connection alive through it
-	// indefinitely. This is the clock that ends that one. "0s" switches it off.
-	readTimeout: #Duration | *"30s"
+	// indefinitely. This is the clock that ends that one.
+	//
+	// It has no default, because the bound it wants is the channel's and not
+	// the door's (#2677): absent, each connection takes the lossTimeout of the
+	// channel its streamid routes it to, handed over at routing, so a stalled
+	// capture is cut when its channel declares the input lost. Written, it
+	// overrides that for every route on the door, and "0s" switches it off.
+	readTimeout?: #Duration
 
 	// idleTimeout is gosrt's peer-idle timeout: how long this door waits on a
 	// peer that has sent nothing at all — not a payload, not a keepalive —

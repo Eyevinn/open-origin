@@ -555,6 +555,41 @@ func (s *stage) holdingReplay(track api.TrackID) bool {
 	return placed && head.DTS < previous
 }
 
+// awaitsItsRestart reports whether an audio track's held run waits for the
+// verdict on a run the reference video holds from a random-access unit: an
+// encoder begun again, whose IDR breaks the anchor once its run corroborates
+// (#2496).
+//
+// Audio of a timeline begun again (holdingReplay) arriving ahead of that IDR
+// by more than its debounce corroborates while the reference still holds
+// nothing, and waits for that run to open (#2711) until its deadline: its
+// first unit's arrival plus the lead the Interval in force measured of the
+// track over the reference (what breakAnchor keeps as abandonedLead) and one
+// video frame. A reference that arrived since that first unit without
+// stepping, or a run that opens after the deadline, ends the wait, and the run
+// takes its own map as before (remapAwaiting, remapPastDeadline). A track with
+// no lead measured does not wait.
+func (s *stage) awaitsItsRestart(track api.TrackID, run *suspicion) bool {
+	if s.options.Tracks[track].Video {
+		return false
+	}
+	if head, held := s.heldHead(s.reference); held {
+		return head.RandomAccess && (run.deadline.IsZero() || !head.ArrivalTS.After(run.deadline))
+	}
+	first := run.held[0]
+	if last, heard := s.stepBase[s.reference]; !s.holdingReplay(track) || heard && !last.ArrivalTS.Before(first.ArrivalTS) {
+		return false
+	}
+	audio, measured := s.intervalDrift[track]
+	video, reading := s.intervalDrift[s.reference]
+	frame, err := s.grid.frameDuration()
+	if run.deadline.IsZero() && measured && reading && err == nil {
+		lead := ticksDuration(audio, s.tracks[track].Timescale) - ticksDuration(video, s.tracks[s.reference].Timescale)
+		run.deadline = first.ArrivalTS.Add(lead + ticksDuration(frame, s.grid.cfg.Timescale))
+	}
+	return s.arrived.Before(run.deadline)
+}
+
 // holdingRestart reports whether the replay a video track is holding opened
 // on a GOP start and this unit is its next frame: an encoder begun again
 // (#755). Such a run stays held past the old timeline's last timestamp, so
@@ -758,20 +793,31 @@ func (s *stage) suspectBound(track api.TrackID) int {
 		return s.options.maxSuspect()
 	}
 	declared := s.options.Tracks[track]
-	rate := float64(declared.Timescale) / 256
-	if step, known := s.unitStep[track]; known && step > 0 {
-		rate = min(rate, float64(s.options.SourceTimescale)/float64(step))
+	fps := s.grid.Config().FrameRate
+	if declared.Video && fps.Den <= 0 {
+		return defaultMaxSuspect
 	}
-	if declared.Video {
-		fps := s.grid.Config().FrameRate
-		if fps.Den <= 0 {
-			return defaultMaxSuspect
-		}
-		rate = float64(fps.Num) / float64(fps.Den)
+	rate := UnitRate(declared.Video, declared.Timescale, fps)
+	if step, known := s.unitStep[track]; known && step > 0 && !declared.Video {
+		rate = min(rate, float64(s.options.SourceTimescale)/float64(step))
 	}
 	segments := 2 * ticksDuration(s.options.SegmentDuration, s.options.Timescale).Seconds()
 	debounce := max(s.options.Classification.Debounce, 1)
 	return max(defaultMaxSuspect, int(math.Ceil(rate*segments))+debounce)
+}
+
+// UnitRate is the most units a second a track carries: a video track's is the
+// grid's frame rate, and any other track's its timescale over 256 samples, the
+// shortest audio frame a door carries (E-AC-3 with one block per syncframe).
+// suspectBound and internal/channel's observation bound both read it (#2677).
+// A video track on a grid with no frame rate also takes timescale/256, but
+// only the observation bound asks for that one: suspectBound returns
+// defaultMaxSuspect for it first.
+func UnitRate(video bool, timescale int64, frameRate api.Rational) float64 {
+	if video && frameRate.Den > 0 {
+		return float64(frameRate.Num) / float64(frameRate.Den)
+	}
+	return float64(timescale) / 256
 }
 
 // heldTail is the last unit of the run a track is holding.

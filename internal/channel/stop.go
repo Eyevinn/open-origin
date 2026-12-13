@@ -1,6 +1,8 @@
 package channel
 
 import (
+	"math"
+
 	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
@@ -55,10 +57,11 @@ type boundaryStop struct {
 }
 
 // noBoundary is the position sentinel for "no track had anything open". It is
-// not zero, because position 0 is a real one — the first two seconds of 1
-// January 1970 — and it is below every real position so that the comparisons
-// below read the same for it as for any other.
-const noBoundary = int64(-1)
+// the smallest int64 rather than zero or -1, because a grid position is signed
+// (position 0 is the first two seconds of 1 January 1970, and a stream anchored
+// before the epoch sits below it), and it is below every real position so that
+// the comparisons below read the same for it as for any other.
+const noBoundary = int64(math.MinInt64)
 
 // stopAtBoundary records the position the channel has to finish before it stops,
 // and reports whether it is already finished with everything.

@@ -9,7 +9,9 @@ import "time"
 // asks "is anything arriving at all", and a page that could only answer "nothing
 // has been dropped recently" was answering a different question.
 
-// rateWindow is how long the meter accumulates before it publishes.
+// RateWindow is how long the meter accumulates before it publishes. It is
+// exported for the one reader that judges a reading's age by it: the monitor's
+// stale bound on an input's arrival reading, two windows (#2677).
 //
 // One second is chosen so the published number is a rate an operator recognises
 // — megabits per second, packets per second — computed over a window long
@@ -18,7 +20,7 @@ import "time"
 // a knob: a window an operator can lengthen is a window that can be made to hide
 // exactly the stall it exists to reveal, which is the argument serviceStaleAfter
 // is under for the same reason.
-const rateWindow = time.Second
+const RateWindow = time.Second
 
 // rateMeter accumulates one input's arrivals and turns them into a rate once a
 // window has closed.
@@ -56,7 +58,7 @@ func (m *rateMeter) observe(read int, arrival time.Time) (bits, packets float64,
 	m.packets++
 
 	elapsed := arrival.Sub(m.since)
-	if elapsed < rateWindow {
+	if elapsed < RateWindow {
 		return 0, 0, false
 	}
 	seconds := elapsed.Seconds()

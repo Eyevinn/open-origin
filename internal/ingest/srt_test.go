@@ -460,7 +460,7 @@ func (r *srtRig) register(t *testing.T, route string, allow ...string) <-chan sr
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	arriving, err := r.door.register(ctx, parsed, allow, slog.New(slog.DiscardHandler))
+	arriving, err := r.door.register(ctx, parsed, allow, 0, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("registering %s: %v", route, err)
 	}
@@ -970,7 +970,7 @@ func TestAChannelStoppingRemovesItsRouteAndLeavesEveryOtherChannelConnected(t *t
 	})
 
 	stopping, cancel := context.WithCancel(context.Background())
-	if _, err := rig.door.register(stopping, SRTRoute{Channel: "stopping", Input: "hi"}, nil, slog.New(slog.DiscardHandler)); err != nil {
+	if _, err := rig.door.register(stopping, SRTRoute{Channel: "stopping", Input: "hi"}, nil, 0, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
 	staying := rig.register(t, "staying/hi")
@@ -1075,7 +1075,7 @@ func TestAConnectionAdmittedWhileItsChannelStopsIsClosedAndReturnsItsSlot(t *tes
 			route := SRTRoute{Channel: "stopping", Input: "hi"}
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
-			if _, err := door.register(ctx, route, nil, slog.New(slog.DiscardHandler)); err != nil {
+			if _, err := door.register(ctx, route, nil, 0, slog.New(slog.DiscardHandler)); err != nil {
 				t.Fatal(err)
 			}
 

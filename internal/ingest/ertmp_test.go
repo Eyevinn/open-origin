@@ -752,6 +752,34 @@ func TestASequenceHeaderNoReaderCanUseIsRefusedAtTheDoor(t *testing.T) {
 	}
 }
 
+// TestAParameterSetRecordIsBoundByWhatAnAvcCCanCarry is #2677's group D:
+// eRTMP bounds one parameter-set record by paramsets.MaxRecord, the 16-bit
+// length an avcC or hvcC writes, the bound internal/demux/es holds a transport
+// stream's to (TestATransportStreamParameterSetIsBoundByWhatAnAvcCCanCarry). A
+// record at the bound is taken; one past it, and one at the 1 MiB this door held
+// alone until #2677, are refused. Each is an SPS the readers take, padded, so
+// only the bound decides.
+func TestAParameterSetRecordIsBoundByWhatAnAvcCCanCarry(t *testing.T) {
+	if paramsets.MaxRecord != 65535 {
+		t.Fatalf("paramsets.MaxRecord is %d; ISO/IEC 14496-15's 16-bit length field carries 65535", paramsets.MaxRecord)
+	}
+	for _, each := range []struct {
+		size  int
+		taken bool
+	}{
+		{paramsets.MaxRecord, true},
+		{paramsets.MaxRecord + 1, false},
+		{1 << 20, false},
+	} {
+		sps := append(bytes.Clone(ertmpTestSPS), make([]byte, each.size-len(ertmpTestSPS))...)
+		_, err := ertmpVideoEpoch(api.CodecAVC, [][]byte{sps, ertmpTestPPS})
+		if taken := err == nil; taken != each.taken {
+			t.Errorf("an SPS record of %d bytes: taken %t (%v), want %t under the %d-byte bound",
+				each.size, taken, err, each.taken, paramsets.MaxRecord)
+		}
+	}
+}
+
 // An in-band sequence header that repeats the epoch in force opens nothing, and
 // one that changes it opens exactly one new epoch on the next coded picture.
 //

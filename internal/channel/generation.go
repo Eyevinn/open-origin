@@ -440,6 +440,10 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		// The channel's declaration and not the anchor's, so a follower that
 		// rebuilt its anchor from the timeline normalises identically (#317).
 		InheritedTimeline: s.options.InheritedTimeline,
+		// What bounds the deadline backstop's catch-up (#2677): the window the
+		// stage was built with, the one its CMAF-Ingest door derives its
+		// wall-clock bound from (stages.go).
+		Window: s.options.Window,
 	})
 	if err != nil {
 		// The writer already holds the channel's fence and has announced a
@@ -1089,11 +1093,12 @@ func (s *Sink) unsettled(next opening, live int64, specs []packager.TrackSpec) [
 
 	var holes []output.Hole
 	for _, spec := range specs {
-		rows := map[int64]int{}
+		rows, unkept := map[int64]int{}, map[int64]bool{}
 		for _, event := range next.continuing {
 			missing, isMissing := event.(api.SegmentsMissing)
 			if isMissing && missing.ConfigID == next.configID && missing.Track == spec.ID {
 				rows[missing.From]++
+				unkept[missing.From] = unkept[missing.From] || missing.Unkept
 			}
 		}
 
@@ -1104,8 +1109,10 @@ func (s *Sink) unsettled(next opening, live int64, specs []packager.TrackSpec) [
 		for at, recorded := range rows {
 			// One row is a span still open. Anything else the predecessor
 			// already closed at an extent of its own, and a closed span is read
-			// at exactly that extent.
-			if recorded == 1 && at < live && !slices.Contains(from, at) {
+			// at exactly that extent. An unkept span is written closed, so a
+			// lone row of one is a refused second append and closed too, at
+			// its own extent, as timing.MissingSegments reads it (#2664).
+			if recorded == 1 && !unkept[at] && at < live && !slices.Contains(from, at) {
 				from = append(from, at)
 			}
 		}

@@ -575,7 +575,7 @@ func frameDolby(t *testing.T, payload []byte, want int) (api.ParamSets, []api.Me
 	t.Helper()
 
 	var units []api.MediaUnit
-	sets, err := es.NewAC3(0).Parse(pes.Frame{HasPTS: true, Payload: payload}, &units)
+	sets, err := es.NewAC3(1<<20).Parse(pes.Frame{HasPTS: true, Payload: payload}, &units)
 	if err != nil {
 		t.Fatalf("framing %d bytes as syncframes: %v", len(payload), err)
 	}

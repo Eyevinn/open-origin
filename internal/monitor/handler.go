@@ -197,6 +197,13 @@ type Options struct {
 	// restart, and the route says so.
 	Restart Restarter
 
+	// TakingOver is whether a process taking this node over is on its hand-off
+	// socket, from when it reaches it until the takeover ends with this node running
+	// on, or for good once it has answered (#2684). A configuration transaction
+	// is refused while it is true: one applied then would be undone at the
+	// hand-over, or answered and never applied. Nil is a node nobody takes over.
+	TakingOver func() bool
+
 	// PID and StartedAt are the serving process's, which /api/streams
 	// carries (#2397) so a page or a rig can tell a successor from the node
 	// it took over.

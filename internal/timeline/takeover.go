@@ -35,10 +35,26 @@ func (t *InProcess) Drop() {
 	t.held.Drop()
 }
 
+// TakeBack is the running node's take-back before its seal, which held nothing
+// and so runs no Release: a file the taker marked untrusted meanwhile, at a
+// failed Open, is said once, closed and gone on from in memory, as Release
+// does (#2686).
+func (t *InProcess) TakeBack() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.file != nil && t.file.markedElsewhere() {
+		t.file = nil
+	}
+}
+
 // Release writes the rows held, in order, after the newest row the file holds,
 // and lets later rows through. The file's newest row is read back rather than
 // counted here: the process that held the file before wrote rows this one never
-// loaded. Release after Drop writes nothing and the log stays dropped.
+// loaded. Release after Drop writes nothing and the log stays dropped. A file
+// the other process marked untrusted while this one held, at a failed write or
+// a failed Open, is set aside at the next start whatever this one writes: the
+// release adopts the other process's unkept rows from it as below, then says so
+// once, closes it and goes on in memory (#2686).
 //
 // A held segment.concealed row for a position fromVolume names, which the
 // taker serves as the volume holds it, the running node's cut, not as it cut it
@@ -118,6 +134,10 @@ func (t *InProcess) ReleaseServing(fromVolume, serves func(api.TrackRef, int64) 
 		return fmt.Errorf("timeline: reading another process's rows back: %w", err)
 	}
 	t.file.next = newest + 1
+	if t.file.markedElsewhere() {
+		t.file = nil
+		return nil
+	}
 	var errs []error
 	for _, record := range rows {
 		if err := t.file.insert(record); err != nil {

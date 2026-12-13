@@ -1,6 +1,8 @@
 package output
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -220,4 +222,96 @@ func TestARefusedPositionTheRingStillHeldAtTheEndIsAGapToTheNextProcess(t *testi
 		t.Fatalf("the next process's playlist lists no refused position the ring still held:\n%s", body)
 	}
 	t.Logf("the playlist lists %d refused positions the ring still held at the end", listedHeld)
+}
+
+// secondAppendRefused is a timeline whose append sessions refuse their second
+// Append as a moved term does, after the first has landed.
+type secondAppendRefused struct{ api.Timeline }
+
+func (r secondAppendRefused) OpenAppend(ctx context.Context, scope api.WriteScope) (api.TimelineAppender, error) {
+	session, err := r.Timeline.OpenAppend(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	return &refusingSecond{TimelineAppender: session}, nil
+}
+
+type refusingSecond struct {
+	api.TimelineAppender
+	appends int
+}
+
+func (s *refusingSecond) Append(event api.TimelineEvent) error {
+	if s.appends++; s.appends == 2 {
+		return api.ErrStaleTerm
+	}
+	return s.TimelineAppender.Append(event)
+}
+
+// TestAnUnkeptSpanMissingItsSecondRowIsNotExtended is #2664: MarkUnwritten
+// appends an unkept span's two rows separately, so a term that moves between
+// them leaves the span one row. It is closed by construction, and the next
+// process lists exactly its positions under EXT-X-GAP, not every position after
+// it up to the backstop's frontier as it would a span the packager left open.
+func TestAnUnkeptSpanMissingItsSecondRowIsNotExtended(t *testing.T) {
+	const written = 40
+	_, _, writer, events, _ := spilledRun(t, written)
+	if err := writer.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	marked := map[int64]bool{}
+	before := 0
+	for _, event := range records(t, events) {
+		if missing, ok := event.(api.SegmentsMissing); ok {
+			before++
+			for seg := missing.From; seg < missing.To; seg++ {
+				marked[seg] = true
+			}
+		}
+	}
+
+	viewAt := originEpoch.Add(written * 2 * time.Second)
+	from, to := firstSegment+written-15, firstSegment+written-13
+	run := store.Unwritten{Track: api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: "v720"}, From: from, To: to}
+	if err := MarkUnwritten(secondAppendRefused{events}, []store.Unwritten{run}, viewAt); !errors.Is(err, api.ErrStaleTerm) {
+		t.Fatalf("MarkUnwritten = %v, want the refused second row's ErrStaleTerm", err)
+	}
+	after := 0
+	for _, event := range records(t, events) {
+		if _, ok := event.(api.SegmentsMissing); ok {
+			after++
+		}
+	}
+	if after != before+1 {
+		t.Fatalf("the log holds %d missing rows after MarkUnwritten, want %d: the span's first row alone", after, before+1)
+	}
+	for seg := from; seg < to; seg++ {
+		marked[seg] = true
+	}
+
+	origin, err := NewOrigin(OriginOptions{
+		Store:    store.NewMemory(store.Options{}),
+		Timeline: events,
+		Clock:    timing.NewScriptedClock(originEpoch),
+		Window:   func(api.ChannelID) time.Duration { return spillWindow },
+	})
+	if err != nil {
+		t.Fatalf("NewOrigin: %v", err)
+	}
+	body, response := get(t, origin, "/channels/ch-a/hls/v720.m3u8?nowMS="+millis(viewAt))
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET v720.m3u8 = %d: %s", response.Code, body)
+	}
+	listedAfter := 0
+	for seg, gap := range gappedSegments(string(body)) {
+		if seg >= to && !marked[seg] {
+			listedAfter++
+		}
+		if gap != marked[seg] {
+			t.Errorf("position %d is listed with gap=%v, want gap=%v", seg, gap, marked[seg])
+		}
+	}
+	if listedAfter == 0 {
+		t.Fatalf("the playlist lists no unmarked position after the span: this fixture tests nothing:\n%s", body)
+	}
 }

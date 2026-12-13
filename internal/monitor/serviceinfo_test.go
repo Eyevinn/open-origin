@@ -96,6 +96,34 @@ func TestAServiceTheStreamStoppedRepeatingIsMarkedStale(t *testing.T) {
 	testgolden.Assert(t, "stale-service", do(t, handler, http.MethodGet, "/api/streams", nil).Body.Bytes())
 }
 
+// TestAServiceIsStaleJustPastThirtySecondsAndNotBefore pins the bound itself.
+// The golden above reads a service 29 s old as fresh and one 90 s old as stale,
+// so a bound anywhere from 30 s to 89 s passes it. The 30 s is fifteen missed
+// repetitions of an SDT actual, whose maximum interval ETSI TR 101 211 puts at
+// 2 s; it is written out here and not taken from serviceStaleAfter, which a
+// moved constant would agree with. The comparison is strict: a readout exactly
+// 30 s old is still fresh.
+func TestAServiceIsStaleJustPastThirtySecondsAndNotBefore(t *testing.T) {
+	handler, deps := control(t, config.Load, scripted{running("ch-30"), running("ch-31")})
+	announcing(deps, "ch-30", 1, "Kanal Ett", "Eyevinn", 30*time.Second)
+	announcing(deps, "ch-31", 2, "Kanal Två", "Eyevinn", 31*time.Second)
+
+	var body streamsResponse
+	if err := json.Unmarshal(do(t, handler, http.MethodGet, "/api/streams", nil).Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	stale := map[string]bool{}
+	for _, channel := range body.Channels {
+		if channel.Service == nil {
+			t.Fatalf("channel %s serves no service block", channel.ID)
+		}
+		stale[channel.ID] = channel.Service.Stale
+	}
+	if len(stale) != 2 || stale["ch-30"] || !stale["ch-31"] {
+		t.Errorf("stale by channel = %v, want a 30 s readout fresh and a 31 s readout stale", stale)
+	}
+}
+
 // TestTheHourlyDefaultIsNowAndNextWithNoEIT is #1294's criterion 1: a channel
 // that declares no schedule serves the hourly default's now and next, read off
 // nothing its inputs carry — here an SDT and no EIT at all. The default reads

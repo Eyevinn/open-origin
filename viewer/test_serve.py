@@ -103,11 +103,10 @@ class ViewerServer(unittest.TestCase):
                 self.assertEqual((body, r.getheader("Content-Length")), (want, str(len(f"delivery {path}"))))
         self.assertEqual([p for p, _ in self.delivery.seen].count("/channels/svt1/dash/manifest.mpd"), 2)
 
-    def test_an_empty_listener_is_not_replaced_by_the_player_servers_own_origin(self):
-        # hack/player/serve.py's proxy falls back to server.origin only for no
-        # origin at all: an empty one is the viewer's to be wrong about (#1566).
+    def test_an_empty_listener_is_refused_not_proxied_elsewhere(self):
+        # An empty delivery listener is the viewer's to be wrong about (#1566): its
+        # proxy has nowhere to fetch from, so it fetches nothing.
         viewer = _start(serve.make_server("127.0.0.1", 0, ""))
-        viewer.origin = f"http://127.0.0.1:{self.delivery.server_address[1]}"
         viewer.handle_error = lambda *args: None  # the refusal's traceback is not the test's output
         self.addCleanup(viewer.server_close)
         self.addCleanup(viewer.shutdown)

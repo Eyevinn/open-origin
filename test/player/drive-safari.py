@@ -24,7 +24,8 @@ pointed at native.html. It says nothing about ABR switch behavior -- that
 evidence comes from hack/player/drive.mjs against hls.js/dash.js, not from
 here. Do not read a Safari pass in this file as a ladder pass.
 
-    ./hack/player/drive-safari.py --base-url http://127.0.0.1:8000 --channel ladder
+    ./hack/player/drive-safari.py --base-url http://127.0.0.1:8000 --channel ladder \
+        [--origin http://127.0.0.1:8081]
 
 Every session this script opens is torn down on every exit path -- success,
 a WebDriver error, or a signal -- because a leaked Safari Automation session
@@ -296,14 +297,15 @@ class WebDriverClient:
         self._request("DELETE", f"/session/{session_id}")
 
 
-def player_page_url(base_url, channel):
+def player_page_url(base_url, channel, origin=None):
     """The one URL both halves of this script mean by "the player page".
 
     run_check navigates to it and preflight_reason fetches it; a preflight
     that checked a different URL than the one Safari is sent to could pass
     while the run it was supposed to protect fails.
     """
-    return f"{base_url.rstrip('/')}/native.html?channel={channel}"
+    at = f"&origin={urllib.parse.quote(origin, safe='')}" if origin else ""
+    return f"{base_url.rstrip('/')}/native.html?channel={channel}{at}"
 
 
 def is_loopback_url(url):
@@ -325,7 +327,7 @@ def default_opener_for(url):
     failure. That is a worse bug than the unnamed error this preflight
     exists to remove, so loopback goes direct.
 
-    serve.py binds 127.0.0.1 and PLAYER_PROXY defaults to it, so loopback is
+    serve.py binds 127.0.0.1 and PLAYER_PAGE defaults to it, so loopback is
     the case that matters. A non-loopback --base-url keeps the system's own
     proxy settings, the way the browser being driven would.
     """
@@ -487,7 +489,7 @@ def quit_automation_safari(before_pids):
             pass
 
 
-def run_check(client, base_url, channel, wait_seconds=DEFAULT_WAIT_SECONDS, timeout_seconds=DEFAULT_TIMEOUT_SECONDS):
+def run_check(client, base_url, channel, wait_seconds=DEFAULT_WAIT_SECONDS, timeout_seconds=DEFAULT_TIMEOUT_SECONDS, origin=None):
     """Drive one native-HLS run end to end: create a session, navigate to
     native.html, wait for playback to actually start, sample twice
     `wait_seconds` apart, and judge the result.
@@ -500,7 +502,7 @@ def run_check(client, base_url, channel, wait_seconds=DEFAULT_WAIT_SECONDS, time
     before_pids = automation_safari_pids()
     try:
         client.new_session()
-        page_url = player_page_url(base_url, channel)
+        page_url = player_page_url(base_url, channel, origin)
         client.navigate(page_url)
         # Asked once, not polled: WebDriver's default page load strategy
         # returns from navigate() only at document.readyState "complete", and
@@ -581,7 +583,9 @@ def _install_signal_handlers():
 def main(argv=None):
     _install_signal_handlers()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--base-url", required=True, help="hack/player's serve.py origin")
+    parser.add_argument("--base-url", required=True, help="hack/player's serve.py origin, the page")
+    parser.add_argument("--origin", help="the delivery listener the page's video plays from, straight "
+                        "(native.html's default: the node's public listener, http://127.0.0.1:8081)")
     parser.add_argument("--channel", default="ladder")
     parser.add_argument("--timeout-seconds", type=float, default=DEFAULT_TIMEOUT_SECONDS)
     parser.add_argument("--wait-seconds", type=float, default=DEFAULT_WAIT_SECONDS)
@@ -597,7 +601,7 @@ def main(argv=None):
     # Before anything is launched. Resolving safaridriver above only read the
     # filesystem; from here on a failure costs a Safari window that has to be
     # torn down, and twenty seconds of polling a page that was never there.
-    page_url = player_page_url(args.base_url, args.channel)
+    page_url = player_page_url(args.base_url, args.channel, args.origin)
     reason = preflight_reason(page_url)
     if reason is not None:
         print(f"the player page is not loadable: {reason}", file=sys.stderr)
@@ -617,7 +621,7 @@ def main(argv=None):
     client = WebDriverClient(f"http://127.0.0.1:{port}")
     try:
         try:
-            result = run_check(client, args.base_url, args.channel, wait_seconds=args.wait_seconds, timeout_seconds=args.timeout_seconds)
+            result = run_check(client, args.base_url, args.channel, wait_seconds=args.wait_seconds, timeout_seconds=args.timeout_seconds, origin=args.origin)
         except WebDriverError as exc:
             message = str(exc)
             print(f"Safari WebDriver session failed: {message}", file=sys.stderr)

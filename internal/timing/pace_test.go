@@ -418,6 +418,45 @@ func TestOneTracksQueueIsBoundedInUnitsAndNotOnlyInTime(t *testing.T) {
 	}
 }
 
+// TestTheUnitBoundIsDerivedFromTheLeadAtTheFastestLegalRate pins
+// defaultMaxPaced at two settings of its source (#2677 row 4): ceil(maxLead ×
+// 187.5) + 1, E-AC-3's one-block units at 48 kHz being the most a second any
+// paced track carries. At the default 30 s lead that is 5626, past the 5625
+// units a legal E-AC-3 track holds 30 s ahead; at a 10 s lead it is 1876. Both
+// are written out rather than read from defaultMaxPaced, which a moved
+// derivation would agree with. Every unit sent lies inside the lead, so the one
+// refusal is the count's.
+func TestTheUnitBoundIsDerivedFromTheLeadAtTheFastestLegalRate(t *testing.T) {
+	t.Parallel()
+	for _, step := range []struct {
+		lead, configured time.Duration
+		bound            int
+	}{
+		{30 * time.Second, 0, 5626},
+		{10 * time.Second, 10 * time.Second, 1876},
+	} {
+		report := &recordingReporter{}
+		s := pacer(StageOptions{MaxLead: step.configured, Report: report})
+		out := make(chan GridUnit, 1)
+
+		for i := range step.bound + 1 {
+			at := stageEpoch.Add(step.lead * time.Duration(i+1) / time.Duration(step.bound+1))
+			if _, alive := s.emit(t.Context(), pacedFixture("a-ec3", int64(i)), at, out); !alive {
+				t.Fatal("emit gave up mid-send")
+			}
+		}
+
+		if got := len(s.paced["a-ec3"]); got != step.bound {
+			t.Errorf("at a %s lead one track's queue holds %d units, want the derived bound %d",
+				step.lead, got, step.bound)
+		}
+		if got := len(report.implausible); got != 1 {
+			t.Errorf("at a %s lead the stage refused %d of %d units inside the lead, want only the one past %d",
+				step.lead, got, step.bound+1, step.bound)
+		}
+	}
+}
+
 // TestTheQueuesDrainInAStableOrderAcrossTracks is a correctness requirement and
 // not a tidiness one. The queues live in a map, Go randomises map iteration, and
 // the order tracks drain in is the order the packager sees units in — so

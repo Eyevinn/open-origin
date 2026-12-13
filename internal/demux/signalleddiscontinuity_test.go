@@ -235,7 +235,7 @@ func TestADetectedBreakIsNotASignalledOne(t *testing.T) {
 		// from that packet on.
 		{"an arrival gap", func(int) bool { return false }, func(i int) time.Time {
 			if i >= dropped {
-				return arrivalAt(i).Add(2 * maxArrivalSilence)
+				return arrivalAt(i).Add(2 * MaxArrivalSilence)
 			}
 			return arrivalAt(i)
 		}},
