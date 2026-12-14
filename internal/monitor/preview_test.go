@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"image/jpeg"
 	"io"
@@ -49,6 +50,13 @@ func previewControl(t *testing.T, cells *preview.Cells) (http.Handler, *timing.S
 // previewControlLogging is previewControl with the node's log written to log.
 func previewControlLogging(t *testing.T, cells *preview.Cells, log io.Writer) (http.Handler, *timing.ScriptedClock) {
 	t.Helper()
+	return previewControlAnswering(t, cells, log, nil)
+}
+
+// previewControlAnswering is previewControlLogging with previews, when it is not
+// nil, answering /preview.jpg in place of the decoder over cells.
+func previewControlAnswering(t *testing.T, cells *preview.Cells, log io.Writer, previews jpegs) (http.Handler, *timing.ScriptedClock) {
+	t.Helper()
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -74,6 +82,7 @@ func previewControlLogging(t *testing.T, cells *preview.Cells, log io.Writer) (h
 		Channels:  channels,
 		Health:    NewHealth(clock),
 		Preview:   decoder,
+		previews:  previews,
 		Readiness: &Readiness{},
 		Metrics:   metrics,
 		Clock:     clock,
@@ -89,28 +98,21 @@ func previewControlLogging(t *testing.T, cells *preview.Cells, log io.Writer) (h
 // cadence window, and after it while those bytes stay the newest) write none.
 // A new access unit that panics too is a second panic and a second line.
 //
-// The panic is hi265's own (internal/preview's poisonedHEVCIDR): a picture
-// parameter set whose init_qp_minus26 is -27, so hi265 dequantizes at a slice QP
-// of -1 and indexes its level-scale table at -1.
+// The panic is injected. It used to be hi265's own, a picture parameter set
+// whose init_qp_minus26 of -27 indexed hi265's level-scale table at -1; hi265
+// v0.6.2 refuses that QP, and no bitstream is known to panic it since. Which
+// answer is the decoding one is preview's to say (Picture.Decoded, asserted
+// there); what is asserted here is that this route logs that one and no other.
 func TestAPreviewDecodePanicIsLoggedOncePerPanic(t *testing.T) {
-	poisonedPPS := []byte{0x44, 0x01, 0xc0, 0x60, 0xdc, 0x60, 0x29, 0x20}
-	records, payload := monitorTestHEVCIDR(t)
-	for i, record := range records {
-		if hevc.GetNaluType(record[0]) == hevc.NALU_PPS {
-			records[i] = poisonedPPS
-		}
-	}
-
+	previews := &panickingPreviews{}
 	var logged bytes.Buffer
-	cells := preview.NewCells()
-	handler, clock := previewControlLogging(t, cells, &logged)
+	handler, _ := previewControlAnswering(t, preview.NewCells(), &logged, previews)
 	panics := func() int { return bytes.Count(logged.Bytes(), []byte("the preview decoder panicked")) }
 
-	cells.For(previewChannel).Put(api.CodecHEVC, records, payload, clock.Now())
+	previews.put()
 	if response := do(t, handler, http.MethodGet, "/preview.jpg?channel=ch-a", nil); response.Code != http.StatusServiceUnavailable ||
 		!bytes.Contains(response.Body.Bytes(), []byte("panicked")) {
-		t.Fatalf("the poisoned IDR = %d (%s), want a 503 naming the panic: it no longer panics hi265",
-			response.Code, response.Body.String())
+		t.Fatalf("the panicking decode = %d (%s), want a 503 naming the panic", response.Code, response.Body.String())
 	}
 	line := logged.String()
 	for _, want := range []string{"level=ERROR", "channel=ch-a", "codec=hevc", "error=\"the decoder panicked: "} {
@@ -120,17 +122,31 @@ func TestAPreviewDecodePanicIsLoggedOncePerPanic(t *testing.T) {
 	}
 
 	_ = do(t, handler, http.MethodGet, "/preview.jpg?channel=ch-a", nil)
-	clock.Advance(11 * time.Second)
 	_ = do(t, handler, http.MethodGet, "/preview.jpg?channel=ch-a", nil)
 	if got := panics(); got != 1 {
 		t.Fatalf("one panic and three requests wrote %d lines, want 1:\n%s", got, logged.String())
 	}
 
-	cells.For(previewChannel).Put(api.CodecHEVC, records, payload, clock.Now())
-	clock.Advance(11 * time.Second)
+	previews.put()
 	_ = do(t, handler, http.MethodGet, "/preview.jpg?channel=ch-a", nil)
 	if got := panics(); got != 2 {
 		t.Errorf("a second panicking IDR wrote %d lines in all, want 2:\n%s", got, logged.String())
+	}
+}
+
+// panickingPreviews answers every request with a recovered panic, the way
+// preview.Decoder does: the first request after put ran the decode, and every
+// other reads its cached answer.
+type panickingPreviews struct{ fresh bool }
+
+func (p *panickingPreviews) put() { p.fresh = true }
+
+func (p *panickingPreviews) JPEG(context.Context, api.ChannelID) (preview.Picture, error) {
+	decoded := p.fresh
+	p.fresh = false
+	return preview.Picture{Decoded: decoded}, &preview.Failure{
+		Reason: preview.ReasonPanic, Codec: api.CodecHEVC,
+		Detail: "the decoder panicked: runtime error: index out of range [-1]",
 	}
 }
 

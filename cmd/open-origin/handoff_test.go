@@ -1164,17 +1164,20 @@ func TestATakeoverOfANodeFedOverAConnectionSealsWithNoCutToCompare(t *testing.T)
 
 // TestATakerWhoseSRTDoorCannotBindSaysItServesOnWithNone is #2665 (4) (the
 // user, 2026-12-10): a taker whose deferred SRT bind fails does not retry it,
-// and its ERROR says it serves on with no srt door.
+// and its ERROR says it serves on with no srt door. The port is held by a plain
+// UDP socket, not a second door: the door sets SO_REUSEADDR, which on Linux lets
+// two doors share one port, so only a holder without it refuses the bind on
+// every platform (#2808).
 func TestATakerWhoseSRTDoorCannotBindSaysItServesOnWithNone(t *testing.T) {
 	cfg := handoffConfig(t, "news")
 	tier := newHeldTier()
 	_, done := runningNode(t, cfg, tier)
-	held, err := ingest.NewSRTDoor(ingest.SRTDoorOptions{Host: "127.0.0.1", Clock: timing.SystemClock{}})
+	held, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("holding a port: %v", err)
 	}
 	defer func() { _ = held.Close() }()
-	_, port, _ := net.SplitHostPort(held.Addr())
+	_, port, _ := net.SplitHostPort(held.LocalAddr().String())
 	p, _ := strconv.Atoi(port)
 	door, err := ingest.NewSRTDoor(ingest.SRTDoorOptions{Host: "127.0.0.1", Port: p, Clock: timing.SystemClock{},
 		BindLater: true})

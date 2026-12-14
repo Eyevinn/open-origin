@@ -168,6 +168,11 @@ type Options struct {
 	// in-process decoder, and every other control route is unaffected.
 	Preview *preview.Decoder
 
+	// previews stands in for Preview's JPEG in a test. A recovered decoder panic
+	// is the one answer no known bitstream produces since hi265 v0.6.2 refuses an
+	// out-of-range QP, and /preview.jpg's log-once rule is about that answer.
+	previews jpegs
+
 	// Events is the read half of the node's timeline, behind the per-channel
 	// event history MON-3 asks for (events.go). Nil is a node that keeps no
 	// timeline: the events route says so rather than answering an empty list,
@@ -314,11 +319,17 @@ func NewControlHandler(o Options) *ControlPlane {
 			"a transaction that commits without converging is not a shape this package has")
 	}
 
+	// A nil *preview.Decoder stays a nil interface, so the route still answers
+	// 404 on a node that runs no decoder.
+	previews := o.previews
+	if previews == nil && o.Preview != nil {
+		previews = o.Preview
+	}
 	h := &controlHandler{
 		store:        o.Store,
 		channels:     o.Channels,
 		health:       o.Health,
-		preview:      o.Preview,
+		preview:      previews,
 		events:       o.Events,
 		schedules:    o.Schedules,
 		origin:       o.Origin,
@@ -445,11 +456,16 @@ func NewControlHandler(o Options) *ControlPlane {
 	return &ControlPlane{router: router, transactions: h.transactions}
 }
 
+// jpegs is the one method /preview.jpg asks of the preview decoder.
+type jpegs interface {
+	JPEG(ctx context.Context, channel api.ChannelID) (preview.Picture, error)
+}
+
 type controlHandler struct {
 	store     *config.Store
 	channels  ChannelStates
 	health    *Health
-	preview   *preview.Decoder
+	preview   jpegs
 	events    ChannelEvents
 	schedules *schedule.Schedules
 	origin    http.Handler

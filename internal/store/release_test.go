@@ -181,6 +181,9 @@ func retire(t *testing.T, memory *Memory, spill *Spill, oldD, newD, gap time.Dur
 				newHighest = seg
 			}
 		}
+		if spill != nil {
+			settle(spill)
+		}
 		// Before the handover config 1 is the Configuration in force, and its
 		// namespace is live.
 		if !render || now.Before(handover) || now.Sub(start)%(2*time.Second) != 0 ||

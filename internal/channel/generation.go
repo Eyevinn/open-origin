@@ -2208,8 +2208,8 @@ type sliceShape struct {
 	picOrderCntType           uint
 	log2MaxPicOrderCntLsbM4   uint
 	deltaPicOrderAlwaysZero   bool
-	offsetForNonRefPic        uint
-	offsetForTopToBottomField uint
+	offsetForNonRefPic        int
+	offsetForTopToBottomField int
 	picOrderCntCycle          string
 	numRefFrames              uint
 	gapsInFrameNumAllowed     bool

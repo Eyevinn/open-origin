@@ -91,7 +91,7 @@ func TestTwoMulticastInputsOnOnePortHearOnlyTheirOwnGroup(t *testing.T) {
 				port = conn.LocalAddr().(*net.UDPAddr).Port
 				sockets[i] = &datagramSocket{
 					conn: conn, buffer: make([]byte, readBufferSize),
-					clock: timing.NewScriptedClock(time.Unix(0, 0)),
+					clock: timing.NewScriptedClock(time.Unix(0, 0)), wall: time.Now,
 					allow: sourceAllowlist(Address{AllowSources: allow.sources}),
 					input: group,
 				}

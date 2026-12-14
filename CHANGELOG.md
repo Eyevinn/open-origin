@@ -272,6 +272,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Built with the go1.26.11 toolchain, which fixes GO-2026-6859 in `net/http`, a header race in an
   HTTP/1 server whose request body is read through `MaxBytesReader`
+- Built with the go1.26.12 toolchain and `golang.org/x/net` v0.64.0, which fix GO-2026-7037,
+  GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052
+- mp4ff v0.65.0, hi265 v0.6.2 and hi264 v0.12.2: hi265 refuses an HEVC slice whose QP is outside
+  0 to 51, where it panicked, so `/preview.jpg` and thumbnails answer `decode` for it, not `panic`
 
 ## [0.1.0] - 2026-11-06
 

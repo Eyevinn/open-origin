@@ -1292,7 +1292,12 @@ func TestAFilledSheetIsTheSlateItDeliveredAndIsArchived(t *testing.T) {
 	t.Parallel()
 	segments, spill := spillingStore(t, t.TempDir())
 	generator := &slateByPosition{SlateGenerator: slate.New(slate.Options{}), idrs: map[api.TrackID]map[int64][]byte{}}
-	decoder := &countingDecoder{Decoder: preview.New(builtinPreview(t, preview.NewCells())), decoded: map[string]int{}}
+	// The decode deadline on a clock nothing steps (#1433): on the wall clock a
+	// loaded race run let a tile's decode overrun the 2 s budget, and the sheet
+	// was composed without it.
+	options := builtinPreview(t, preview.NewCells())
+	options.Clock = timing.NewScriptedClock(time.Unix(0, 0))
+	decoder := &countingDecoder{Decoder: preview.New(options), decoded: map[string]int{}}
 
 	run := startLadderWith(t, func(o *SinkOptions) {
 		filled(o)

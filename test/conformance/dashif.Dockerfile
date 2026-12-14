@@ -7,6 +7,11 @@ FROM eclipse-temurin:8-jre-jammy@sha256:d53aa7811eba390450721b1037978605992f5d94
 ARG DASHIF_REVISION=4f818a06ea10861e33e2f42ec24ce4026e4d938f
 ENV DEBIAN_FRONTEND=noninteractive
 
+# snapshot.ubuntu.com answers 5xx or times out for minutes at a time: five of
+# the nightly's dashif runs from 2026-11-30 to 12-14 failed on it. apt backs off
+# between retries, up to half a minute each.
+RUN echo 'Acquire::Retries "8";' > /etc/apt/apt.conf.d/80-retries
+
 RUN printf '%s\n' \
         'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20260829T000000Z jammy main universe' \
         'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20260829T000000Z jammy-updates main universe' \

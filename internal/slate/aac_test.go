@@ -377,6 +377,7 @@ func TestAnAudioTrackSlateCannotFillIsRefusedByName(t *testing.T) {
 				ObjectType:           aac.HEAACv1,
 				ChannelConfiguration: 2,
 				SamplingFrequency:    int(timing.AudioTimescale),
+				ExtensionFrequency:   2 * int(timing.AudioTimescale), // SBR's output rate
 			}
 			if err := config.Encode(&record); err != nil {
 				t.Fatalf("encoding an HE-AAC config: %v", err)

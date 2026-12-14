@@ -359,13 +359,21 @@ func AudioCodecString(sets api.ParamSets) (codec string, samplingRate, channels 
 		if len(sets.Records) == 0 {
 			return "", 0, 0, errors.New("paramsets: an aac track needs an AudioSpecificConfig record")
 		}
-		config, err := aac.DecodeAudioSpecificConfig(bytes.NewReader(sets.Records[0]))
+		// The leading fields are bounded before the whole config is decoded:
+		// mp4ff decodes a channel_configuration 0's program config element and
+		// an HE-AAC extension, and a refusal from there would not name why M1
+		// cannot package the track.
+		head, err := aac.DecodeAudioSpecificConfigHeader(bytes.NewReader(sets.Records[0]))
 		if err != nil {
 			return "", 0, 0, fmt.Errorf("paramsets: decoding the AudioSpecificConfig: %w", err)
 		}
-		if err := boundedAACConfig(int(config.ObjectType), config.SamplingFrequency,
-			int(config.ChannelConfiguration)); err != nil {
+		if err := boundedAACConfig(int(head.ObjectType), head.SamplingFrequency,
+			int(head.ChannelConfiguration)); err != nil {
 			return "", 0, 0, err
+		}
+		config, err := aac.DecodeAudioSpecificConfig(bytes.NewReader(sets.Records[0]))
+		if err != nil {
+			return "", 0, 0, fmt.Errorf("paramsets: decoding the AudioSpecificConfig: %w", err)
 		}
 		return fmt.Sprintf("mp4a.40.%d", config.ObjectType),
 			config.SamplingFrequency, int(config.ChannelConfiguration), nil

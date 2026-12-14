@@ -111,6 +111,9 @@ func swap(t *testing.T, memory *Memory, spill *Spill, live *atomic.Int64, oldD, 
 		if now.Sub(start)%(2*time.Second) == 0 {
 			checkAdvertised(now)
 		}
+		if spill != nil {
+			settle(spill)
+		}
 	}
 
 	// Long past the window: config 1 is released from RAM and from the volume.
@@ -147,6 +150,18 @@ func checkSpilled(t *testing.T, spill *Spill, first, highest int64, d time.Durat
 				"does not read it back while the live d is another: %v", seg, err)
 		}
 	}
+}
+
+// settle waits for every rolled pack's commit to land. A live node's commits
+// land within a partition ("one commit later", commitLocked), but swap steps
+// minutes of writes in well under a second, so without this every sweep would
+// meet packs still committing, whose partitions the ring keeps (#2307), and none
+// would be left to sweep them once they land.
+func settle(spill *Spill) {
+	spill.committing.Range(func(_, value any) bool {
+		<-value.(*committingPack).done
+		return true
+	})
 }
 
 // openScope opens a session for one Configuration of channelA.

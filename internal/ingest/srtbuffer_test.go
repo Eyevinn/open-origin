@@ -193,12 +193,18 @@ func TestATakersSRTDoorBindsOnlyOnceTheRunningNodesHasClosed(t *testing.T) {
 	}
 	_, port, _ := net.SplitHostPort(running.Addr())
 	p, _ := strconv.Atoi(port)
-	if _, err := NewSRTDoor(options(p, false)); err == nil {
-		t.Fatal("a second door bound the running node's port: the test cannot tell a later bind from an early one")
-	}
 	taker, err := NewSRTDoor(options(p, true))
 	if err != nil {
 		t.Fatalf("building the taker's door beside the running node's: %v", err)
+	}
+	// Read the listener rather than try a second bind: the door sets
+	// SO_REUSEADDR, so on Linux an early bind would succeed beside the running
+	// node's and could not be told from a later one (#2808).
+	taker.bindMu.Lock()
+	early := taker.listener != nil
+	taker.bindMu.Unlock()
+	if early {
+		t.Fatal("the taker's door bound at construction, while the running node's still held the port")
 	}
 	served := make(chan error, 1)
 	go func() { served <- taker.Serve() }()

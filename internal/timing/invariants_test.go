@@ -488,7 +488,15 @@ const releasesPerField = 3
 // TestViolatedWritesNothingAndReadsOnlyTheStage is criterion 4: on one state,
 // violated and watched each answer the same twice and leave every field of the
 // stage, and of the watch they are given, as they found it.
+//
+// It drives the stage from this goroutine alone (newStage and forward, not
+// Stage), so the race detector has nothing to find in it, and under -race its
+// reflection over every seventh state was two thirds of the package's time,
+// past make race's timeout on a CI runner (#2170). make test still runs it.
 func TestViolatedWritesNothingAndReadsOnlyTheStage(t *testing.T) {
+	if raceDetector {
+		t.Skip("one goroutine: nothing for the race detector, and make test runs it")
+	}
 	t.Parallel()
 	checked := 0
 	for _, f := range timingshapes.Named() {

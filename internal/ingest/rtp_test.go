@@ -216,9 +216,11 @@ func TestTheRTPDoorIgnoresItsSendersRTCP(t *testing.T) {
 					Clock: timing.NewScriptedClock(time.Date(2026, 10, 9, 0, 0, 0, 0, time.UTC)),
 					Edge:  "ingest-demux",
 				},
-				report:                report{to: recorder},
-				log:                   slog.New(slog.NewTextHandler(&logged, nil)),
-				said:                  map[string]bool{},
+				report: report{to: recorder},
+				log:    slog.New(slog.NewTextHandler(&logged, nil)),
+				// The short-buffer WARN a stock Linux rmem_max draws is #2787's,
+				// asserted in udp_test.go; this test counts RTCP's warnings.
+				said:                  map[string]bool{"receive-buffer": true},
 				reportedFormatChanges: map[api.TrackID]int{},
 			}
 			ctx, cancel := context.WithCancel(t.Context())

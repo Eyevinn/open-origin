@@ -181,9 +181,9 @@ func seedPreviewCorpus(f *testing.F) {
 	f.Add(false, []byte(nil), []byte(nil), []byte(nil), []byte(nil))
 
 	// The HEVC seeds, in the three shapes worth starting a mutation from: an
-	// access unit that decodes end to end, the same one with its picture
-	// parameter set poisoned so that the mutator starts from bytes that reach the
-	// recover, and a real 10-bit set so that the named refusal is one flip away
+	// access unit that decodes end to end, the same one with the picture
+	// parameter set that panicked hi265 until v0.6.2 refused its QP, so that the
+	// mutator starts one field from a recover, and a real 10-bit set so that the named refusal is one flip away
 	// from everything around it.
 	//
 	// The 10-bit set is capture-hevc-hdr10.ts's own, so the two sides of that
@@ -192,7 +192,7 @@ func seedPreviewCorpus(f *testing.F) {
 	hevcRecordSet, hevcPayload := generatedHEVCIDR(f, 64, 64)
 	f.Add(true, hevcRecordSet[0], hevcRecordSet[1], hevcRecordSet[2], hevcPayload)
 	f.Add(true, hevcRecordSet[0], hevcRecordSet[1], hevcRecordSet[2], hevcPayload[:len(hevcPayload)/2])
-	poisonedRecordSet, _ := poisonedHEVCIDR(f, 64, 64)
+	poisonedRecordSet := hevcRecords(f, hevcRecordSet, qpBelowRangeHEVCPPS)
 	f.Add(true, poisonedRecordSet[0], poisonedRecordSet[1], poisonedRecordSet[2], hevcPayload)
 	f.Add(true, hevcRecordSet[0], hdr10HEVCSPS, hevcRecordSet[2], hevcPayload)
 
@@ -253,12 +253,14 @@ const refusedDecodes = 10_000
 // this test logs never had a `panic` bucket in it, because no entry could produce
 // one — hi264 refuses hostile input rather than panicking on it — and the vacuity
 // guard below did not insist on the reason it could not have seen. The entry that
-// closed it is poisonedHEVCIDR: a conforming HEVC access unit with one picture
-// parameter set field set so that hi265 dequantizes at a negative QP. It is a
-// real decoder panic over crafted bytes, not an
-// injected one, which matters because an injected panic proves the recover
-// contains what a test hands it and says nothing about whether a bitstream can
-// reach the recover at all.
+// closed it was qpBelowRangeHEVCPPS: a conforming HEVC access unit with one
+// picture parameter set field set so that hi265 dequantized at a negative QP, a
+// real decoder panic over crafted bytes. hi265 v0.6.2 refuses that QP, and no
+// bitstream is known to panic it since, so the `panic` bucket is filled by an
+// injected panic over a conforming 32x32 access unit, and that entry is what
+// shows a recover leaks nothing; whether a bitstream can reach the recover is
+// what this run no longer shows. The QP entry stays, as a refusal from inside
+// hi265.
 //
 // Flat is asserted on the Go heap after a forced collection, plus the goroutine
 // count. In a pure-Go process with no cgo the resident set *is* the runtime's
@@ -291,9 +293,13 @@ func TestTenThousandRefusedDecodesLeaveTheHeapFlat(t *testing.T) {
 
 	// The HEVC half, at the two sizes the budget below sits between, so that the
 	// same corpus carries entries refused on either side of it for both codecs.
-	hevcRecords, hevcPayload := generatedHEVCIDR(t, 64, 64)
+	hevcSets, hevcPayload := generatedHEVCIDR(t, 64, 64)
 	smallHEVCRecords, smallHEVCPayload := generatedHEVCIDR(t, 32, 32)
-	poisonedRecords, poisonedPayload := poisonedHEVCIDR(t, 32, 32)
+	qpRecords := hevcRecords(t, smallHEVCRecords, qpBelowRangeHEVCPPS)
+	// A clean 32x32 access unit, distinct from every other entry by its bytes,
+	// that the work below panics on.
+	panickingHEVC := bytes.Clone(smallHEVCPayload)
+	panickingHEVC = append(panickingHEVC, 0, 0, 0, 0)
 
 	// Truncated rather than corrupted, which is not the arbitrary choice it looks
 	// like: hi265 reconstructs a garbled picture from a garbled slice and returns
@@ -319,15 +325,17 @@ func TestTenThousandRefusedDecodesLeaveTheHeapFlat(t *testing.T) {
 		// differ on both sides of the boundary: this package parses a different
 		// sequence parameter set, and hi265's frame carries a per-sample flag
 		// plane hi264's does not.
-		{Codec: api.CodecHEVC, Records: hevcRecords, Payload: hevcPayload},
-		{Codec: api.CodecHEVC, Records: hevcRecords, Payload: []byte{0xff, 0xff, 0xff, 0xff, 0x26}},
+		{Codec: api.CodecHEVC, Records: hevcSets, Payload: hevcPayload},
+		{Codec: api.CodecHEVC, Records: hevcSets, Payload: []byte{0xff, 0xff, 0xff, 0xff, 0x26}},
 		{Codec: api.CodecHEVC, Payload: hevcPayload},
 		{Codec: api.CodecHEVC, Records: smallHEVCRecords, Payload: truncatedHEVC},
-		// And the one #66 was opened for: admitted at 32x32, and then a panic
-		// inside hi265 rather than an error out of it. This is the entry that
-		// puts a `panic` in the histogram this test logs, and the vacuity guard
-		// below now insists on seeing one.
-		{Codec: api.CodecHEVC, Records: poisonedRecords, Payload: poisonedPayload},
+		// The set #66 was opened for: admitted at 32x32 and refused inside
+		// hi265 at SliceQpY -1, where it used to panic.
+		{Codec: api.CodecHEVC, Records: qpRecords, Payload: smallHEVCPayload},
+		// And the entry that puts a `panic` in the histogram this test logs,
+		// which the vacuity guard below insists on seeing: admitted at 32x32,
+		// and then the work panics.
+		{Codec: api.CodecHEVC, Records: smallHEVCRecords, Payload: panickingHEVC},
 		// A standing refusal that must not take the permit.
 		{Codec: api.CodecAV1, Records: records, Payload: payload},
 	}
@@ -341,6 +349,13 @@ func TestTenThousandRefusedDecodesLeaveTheHeapFlat(t *testing.T) {
 		Budget:  Budget{Deadline: 5 * time.Second, MaxPixels: 32 * 32},
 		Cadence: time.Nanosecond,
 	})
+	decode := decoder.work
+	decoder.work = func(idr *IDR, budget Budget) ([]byte, error) {
+		if bytes.Equal(idr.Payload, panickingHEVC) {
+			panic("runtime error: index out of range [-1]")
+		}
+		return decode(idr, budget)
+	}
 
 	seen := map[Reason]int{}
 	reached := 0

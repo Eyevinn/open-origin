@@ -3,6 +3,7 @@ package preview
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image/jpeg"
 	"strings"
@@ -221,42 +222,19 @@ var fullRangeHEVCSPS = []byte{
 	0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03, 0x21,
 }
 
-// poisonedHEVCIDR is a real HEVC access unit whose picture parameter set has
-// been replaced by one that panics hi265, and it is the corpus entry #66 found
-// missing: the one input that reaches the decoding goroutine's recover with a
-// panic raised by a decoder rather than by a test.
+// qpBelowRangeHEVCPPS is the picture parameter set that used to panic hi265,
+// and #66's corpus entry until hi265 v0.6.2: init_qp_minus26 = -27, one below
+// the -26 ISO/IEC 23008-2 7.4.3.3.1 allows at eight bits, so SliceQpY is -1.
+// hi265 dequantized at that QP without clipping it and indexed LevelScale at
+// -1; v0.6.2 refuses the slice instead, naming the sum. It was hi265's own
+// generator's set at QP -1, which differs from its clean set in that field
+// alone, so the slice header still parses as it was coded and the refusal is
+// the decoder's, after every gate in this package has let it through.
 //
-// The poison is init_qp_minus26 = -27, one below the -26 that ISO/IEC 23008-2
-// 7.4.3.3.1 allows at eight bits, so SliceQpY is -1. hi265 dequantizes at that QP
-// without clipping it, and LevelScale[qp%6] is an index out of range in
-// transform.Dequantize, raised inside DecodeNALUs on the first coded residual.
-// The set is hi265's own generator's at QP -1, which differs from the clean
-// one in that field alone, so the slice header still parses as it was coded.
-//
-// It used to be a coding tree block of 2^64, which divided by zero, and then a
-// picture one sample narrower than its slices, which wrote past hi265's frame;
-// mp4ff v0.61.0 refuses both in the parse, before hi265 sees the set (#1226).
-//
-// Everything else about the access unit conforms, and that is the point of it:
-// the picture it declares is small enough to pass any budget these tests set,
-// the depth is eight, the chroma format 4:2:0 and the set declares no tiles, so
-// nothing before hi265 has a reason to refuse it. The pixel budget cannot catch
-// this and is not supposed to — a panic is what the recover is for, and the
-// allocation bounds are for what a recover cannot save a process from.
-func poisonedHEVCIDR(t testing.TB, width, height int) (records [][]byte, payload []byte) {
-	t.Helper()
-
-	records, payload = generatedHEVCIDR(t, width, height)
-	sets, err := h265.GenerateVPSSPSPPS(h265.EncodeParams{Width: width, Height: height, QP: -1})
-	if err != nil {
-		t.Fatalf("generating the poisoned picture parameter set: %v", err)
-	}
-	poisoned := hevc.ExtractNalusOfTypeFromByteStream(hevc.NALU_PPS, sets, true)
-	if len(poisoned) != 1 {
-		t.Fatalf("the generated triple carries %d picture parameter sets, want 1", len(poisoned))
-	}
-	return hevcRecords(t, records, poisoned[0]), payload
-}
+// No bitstream is known to panic hi265 since, so the recover arm is driven by
+// an injected panic (TestAPanicDecodingHEVCIsCountedNotEscaped). This set stays
+// in the corpus as the access unit a QP check stands between and a panic.
+var qpBelowRangeHEVCPPS = []byte{0x44, 0x01, 0xc0, 0x60, 0xdc, 0x60, 0x29, 0x20}
 
 // hevcRecords replaces one parameter set of a generated HEVC epoch, leaving the
 // other two the picture was coded against in place.
@@ -735,38 +713,46 @@ func TestAnHEVCCodingTreeBlockOutsideAnnexAIsRefusedBeforeHi265(t *testing.T) {
 
 // --- The recover arm, driven by a real decoder ------------------------------
 
-// TestACraftedParameterSetPanicsInsideHi265AndIsCountedNotEscaped is #66's
-// missing measurement at unit scale, and the reason the soak's panic bucket is
-// no longer empty.
+// TestAPanicDecodingHEVCIsCountedNotEscaped is the recover boundary, driven
+// over a real HEVC access unit that passes the codec gate, the framing walk,
+// the depth, chroma and tile checks and the pixel budget, and then panics in
+// the work.
 //
-// Until this existed, every assertion about the recover boundary was driven by a
-// work function that panicked because a test told it to. That proves containment
-// and nothing about reachability: it leaves open the possibility that no
-// bitstream can reach the boundary at all, which is what #66 suspected of hi264
-// and what turns out to be false of hi265. These bytes are a conforming access
-// unit with one picture-parameter-set field poisoned; they pass the codec gate,
-// the framing walk, the depth, chroma and tile checks and the pixel budget, and
-// they raise an index out of range inside hi265's reconstruction.
+// The panic is injected. It was hi265's own for as long as one was known (#66:
+// qpBelowRangeHEVCPPS, until hi265 v0.6.2 refused that QP), and a fuzz run of
+// 18 million inputs against v0.6.2 found none; what this test can no longer
+// say is that a bitstream reaches the boundary at all.
 //
 // What is asserted is the whole boundary: the panic becomes a counted failure
 // under ReasonPanic, no picture comes back, nothing escapes to the caller, and
 // the decode permit is returned — a recover that dropped the permit would leave
 // the channel's /preview.jpg and tiles dead, which is the failure mode MON-4 names as the
 // worst of them because a hang looks exactly like a healthy quiet node.
-func TestACraftedParameterSetPanicsInsideHi265AndIsCountedNotEscaped(t *testing.T) {
-	records, payload := poisonedHEVCIDR(t, 64, 64)
+func TestAPanicDecodingHEVCIsCountedNotEscaped(t *testing.T) {
+	records, payload := generatedHEVCIDR(t, 64, 64)
 
 	cells := NewCells()
 	clock := timing.NewScriptedClock(epoch)
 	d := New(Options{Cells: cells, Clock: clock, Cadence: defaultCadence, Budget: defaultBudget()})
+	decode := d.work
+	d.work = func(idr *IDR, budget Budget) ([]byte, error) {
+		if idr.Codec == api.CodecHEVC {
+			panic("runtime error: index out of range [-1]")
+		}
+		return decode(idr, budget)
+	}
 	cells.For("ch-a").Put(api.CodecHEVC, records, payload, epoch)
 
 	picture, err := d.JPEG(t.Context(), "ch-a")
 	if err == nil {
-		t.Fatal("the poisoned access unit decoded; it can no longer measure the recover boundary")
+		t.Fatal("the panicking decode reported success")
 	}
 	if got := reasonOf(t, err); got != ReasonPanic {
-		t.Fatalf("a panic inside hi265 was reported as %q, want %q: %v", got, ReasonPanic, err)
+		t.Fatalf("a panic decoding HEVC was reported as %q, want %q: %v", got, ReasonPanic, err)
+	}
+	var failure *Failure
+	if errors.As(err, &failure) && failure.Codec != api.CodecHEVC {
+		t.Errorf("the panic names codec %q, want %q for the caller's log line", failure.Codec, api.CodecHEVC)
 	}
 	if picture.Bytes != nil {
 		t.Error("a panicking decode still produced an image")
@@ -788,6 +774,27 @@ func TestACraftedParameterSetPanicsInsideHi265AndIsCountedNotEscaped(t *testing.
 	cells.For("ch-a").Put(api.CodecAVC, avcRecords, avcPayload, clock.Now())
 	if _, err := d.JPEG(t.Context(), "ch-a"); err != nil {
 		t.Fatalf("the decode after a panic failed: %v — the panicking goroutine kept the decode permit", err)
+	}
+}
+
+// TestTheBelowRangeQPIsRefusedByHi265 holds qpBelowRangeHEVCPPS to what its
+// comment says it is now: a slice hi265 refuses by name, after every gate here.
+func TestTheBelowRangeQPIsRefusedByHi265(t *testing.T) {
+	records, payload := generatedHEVCIDR(t, 64, 64)
+	records = hevcRecords(t, records, qpBelowRangeHEVCPPS)
+
+	cells := NewCells()
+	d := New(Options{Cells: cells, Clock: timing.NewScriptedClock(epoch), Cadence: defaultCadence, Budget: defaultBudget()})
+	cells.For("ch-a").Put(api.CodecHEVC, records, payload, epoch)
+	_, err := d.JPEG(t.Context(), "ch-a")
+	if err == nil {
+		t.Fatal("the access unit at SliceQpY -1 decoded")
+	}
+	if got := reasonOf(t, err); got != ReasonDecode {
+		t.Fatalf("SliceQpY -1 was reported as %q, want %q: %v", got, ReasonDecode, err)
+	}
+	if !strings.Contains(err.Error(), "SliceQpY -1") {
+		t.Errorf("the refusal %q does not name the slice QP", err)
 	}
 }
 

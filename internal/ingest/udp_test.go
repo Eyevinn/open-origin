@@ -324,6 +324,7 @@ func TestAMulticastInputDropsAUnicastDatagramFromASourceItsAllowlistDoesNotName(
 				}},
 				options: CompositeOptions{Clock: timing.SystemClock{}, Edge: "ingest-demux"},
 				report:  report{to: recorder},
+				log:     slog.New(slog.DiscardHandler), said: map[string]bool{},
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
