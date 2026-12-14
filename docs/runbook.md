@@ -1162,8 +1162,8 @@ diligence from this file.
 
 Admission decides before any goroutine starts, so a refusal is a channel that never ran (OPS-1). A
 refused channel stays in `/api/streams` with `lifecycle: "rejected"` and a reason, and `/readyz`
-ignores it. While a reapply's old pipeline still runs under its id, it has no row until that pipeline
-ends (#2663). Reasons, checked in this order after `awaiting_first_read`:
+ignores it. While a reapply's old pipeline still runs under its id, it has no row on `/api/streams`
+or `/channels` until that pipeline ends, and nothing bounds when that is (#2663). Reasons, checked in this order after `awaiting_first_read`:
 
 | Token | Means | What to do |
 |---|---|---|

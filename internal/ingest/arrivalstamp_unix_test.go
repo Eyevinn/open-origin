@@ -71,6 +71,43 @@ func TestASocketTheKernelDoesNotStampIsNamedOncePerInput(t *testing.T) {
 	}
 }
 
+// TestAnUnstampedDatagramArrivesAtItsRead is the arrival stamp's fallback (#2787):
+// where the kernel refuses SO_TIMESTAMP a datagram's age is taken from the
+// read instant, so its arrival is the injected clock's reading at the read and
+// not earlier. The refused socket is one bound without the option, as above.
+func TestAnUnstampedDatagramArrivesAtItsRead(t *testing.T) {
+	t.Parallel()
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stamping(raw) {
+		t.Fatal("a socket bound without SO_TIMESTAMP is stamped: the fixture is not a refused socket")
+	}
+	read := time.Unix(1_800_000_000, 0)
+	socket := &datagramSocket{
+		conn: conn, raw: raw, buffer: make([]byte, readBufferSize), oob: make([]byte, stampSpace),
+		clock: timing.NewScriptedClock(read), wall: time.Now, report: report{to: &recordingReporter{}},
+		key: conn.LocalAddr().String(),
+	}
+	sender, err := net.DialUDP("udp4", nil, conn.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sender.Close() }()
+	if _, err := sender.Write(nullPacket()); err != nil {
+		t.Fatal(err)
+	}
+	if _, arrival, err := socket.receive(t.Context()); err != nil || !arrival.Equal(read) {
+		t.Errorf("an unstamped datagram read at %v arrived at %v (%v), want its read instant", read, arrival, err)
+	}
+}
+
 // TestADatagramSocketHoldsItsChannelsClockAtItsQueuesOldestArrival is the
 // socket's half of #2265 on a real loopback socket: datagrams left in the
 // queue hold the channel's Arrivals at least as far back as they have waited,
@@ -84,6 +121,7 @@ func TestASocketTheKernelDoesNotStampIsNamedOncePerInput(t *testing.T) {
 // the wall clock (#2298).
 func TestADatagramSocketHoldsItsChannelsClockAtItsQueuesOldestArrival(t *testing.T) {
 	const held = 200 * time.Millisecond
+	grantReceiveBufferShort(t) // as a stock Linux rmem_max grants, on every host (#2787)
 	wall := func() time.Time { return time.Now().Round(0) }
 	arrivals := NewArrivals(60*time.Second, 2*time.Second)
 	b := &branch{
@@ -92,6 +130,8 @@ func TestADatagramSocketHoldsItsChannelsClockAtItsQueuesOldestArrival(t *testing
 		}},
 		options: CompositeOptions{Clock: timing.SystemClock{}, Edge: "ingest-demux", Arrivals: arrivals},
 		report:  report{to: &recordingReporter{}},
+		log:     slog.New(slog.DiscardHandler),
+		said:    map[string]bool{},
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

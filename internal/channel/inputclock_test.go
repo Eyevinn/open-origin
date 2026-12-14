@@ -12,7 +12,9 @@ import (
 	"github.com/Eyevinn/open-origin/internal/config"
 	"github.com/Eyevinn/open-origin/internal/hub"
 	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/loss"
 	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/slate"
 	"github.com/Eyevinn/open-origin/internal/store"
 	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/Eyevinn/open-origin/pkg/api"
@@ -49,13 +51,16 @@ type pausedRun struct {
 }
 
 // startPausedRun is the run, on the input clock when clocked and on the wall
-// clock, with no Arrivals, when not.
-func startPausedRun(t *testing.T, clocked bool) *pausedRun {
+// clock, with no Arrivals, when not, with each adjust applied to its options.
+func startPausedRun(t *testing.T, clocked bool, adjust ...func(*SinkOptions)) *pausedRun {
 	t.Helper()
 	run := &pausedRun{feed: gopFeed(t, every(int(pausedD/(40*time.Millisecond))))}
 	run.starvedRun = startLadderPhased(t, 0, func(o *SinkOptions) {
 		o.Tracks = declaredFixtureTracks()
 		o.SegmentDuration, o.ChunkDuration = pausedD, pausedD/2
+		for _, adjust := range adjust {
+			adjust(o)
+		}
 		if !clocked {
 			return
 		}
@@ -75,14 +80,17 @@ func startPausedRun(t *testing.T, clocked bool) *pausedRun {
 
 // split is the feed as the sink sees it around a pause of pause at pausedAt:
 // what arrived before it, what waited through it, read and so stamped once it
-// ended (datagramSocket.receive), and what arrived after it.
-func (r *pausedRun) split(pause time.Duration) (before, held, after []api.MediaUnit) {
+// ended (datagramSocket.receive), and what arrived after it. A sender silent
+// for silence at pausedAt never sends what it would have in that span, so the
+// queue holds from pausedAt+silence.
+func (r *pausedRun) split(silence, pause time.Duration) (before, held, after []api.MediaUnit) {
 	resumed := sinkEpoch.Add(pausedAt + pause)
 	for _, unit := range r.feed {
 		media := unit.mediaUnit(sinkEpoch)
 		switch {
 		case unit.arrivalOffset <= pausedAt:
 			before = append(before, media)
+		case unit.arrivalOffset <= pausedAt+silence:
 		case unit.arrivalOffset <= pausedAt+pause:
 			media.ArrivalTS = resumed
 			held = append(held, media)
@@ -111,7 +119,7 @@ func TestAUDPReaderPausedLosesNoPositionOnTheInputsClock(t *testing.T) {
 			t.Run(pause.String()+" "+row.name, func(t *testing.T) {
 				t.Parallel()
 				run := startPausedRun(t, row.clocked)
-				before, held, after := run.split(pause)
+				before, held, after := run.split(0, pause)
 				run.feedUnits(before)
 				run.starve(pausedAt)
 				since := sinkEpoch.Add(pausedAt)
@@ -151,6 +159,67 @@ func TestAUDPReaderPausedLosesNoPositionOnTheInputsClock(t *testing.T) {
 	}
 }
 
+// TestAReaderPausedPastTheLossTimeoutFillsNothingOnTheInputsClock is TIME-11's
+// fill and loss detector (#2786): the instant that decides when a position is
+// due also decides when an input has gone silent. A reader paused 1 s and 3 s,
+// past a loss timeout of two of its segments (the schema's derivation), its
+// input waiting in the socket's queue all the while, neither fills nor reads as
+// lost on the input clock. The base row is the same run on the wall clock,
+// which fills over the media that waits.
+//
+// The detector concludes nothing presence has not said first (lossDetector's
+// evaluate), and presence is on the input clock already, so a pause alone
+// cannot tell the detector's instant from presence's. The sender is first
+// silent for one segment, past the starvation threshold of d − d/2 and short
+// of the loss timeout, and the reader pauses with the next datagram queued:
+// on the input clock presence says starved and the loss timeout has not
+// elapsed, and on the wall clock it has.
+func TestAReaderPausedPastTheLossTimeoutFillsNothingOnTheInputsClock(t *testing.T) {
+	t.Parallel()
+	filler := func(o *SinkOptions) {
+		o.Filler = fillerPolicy{Policy: loss.Policy{LossTimeout: 2 * pausedD, Hysteresis: fillHysteresis}}
+		o.Slate = slate.New(slate.Options{})
+	}
+	for _, pause := range []time.Duration{time.Second, 3 * time.Second} {
+		for _, row := range []struct {
+			name    string
+			clocked bool
+		}{
+			{"on the input clock", true},
+			{"on the wall clock (no Arrivals, the base)", false},
+		} {
+			t.Run(pause.String()+" "+row.name, func(t *testing.T) {
+				t.Parallel()
+				run := startPausedRun(t, row.clocked, filler)
+				before, held, after := run.split(pausedD, pause)
+				run.feedUnits(before)
+				run.starve(pausedAt + pausedD)
+				since := sinkEpoch.Add(pausedAt + pausedD)
+				run.since.Store(&since)
+				run.queued.Store(true)
+				run.starve(pause)
+				run.feedUnits(held)
+				run.queued.Store(false)
+				run.feedUnits(after)
+				run.starve(4 * pausedD)
+				if err := run.stop(); err != nil {
+					t.Fatal(err)
+				}
+
+				lost := run.states.sawState(monitor.ChannelFiller)
+				switch {
+				case row.clocked && (lost || len(run.states.filled) != 0):
+					t.Errorf("a reader paused %v past the loss timeout on the input clock filled %v (FILLER: %v), "+
+						"want nothing filled and no loss", pause, run.states.filled, lost)
+				case !row.clocked && (!lost || len(run.states.filled) == 0):
+					t.Errorf("a reader paused %v past the loss timeout on the wall clock filled %v (FILLER: %v): "+
+						"the case needs it to fill", pause, run.states.filled, lost)
+				}
+			})
+		}
+	}
+}
+
 // TestASilentSenderReachesItsDeadlineAtTheSameInstantOnTheInputsClock is
 // #2265's second criterion: a sender that goes silent leaves nothing queued,
 // so on the input clock its positions are given up at the same instants as on
@@ -164,7 +233,7 @@ func TestASilentSenderReachesItsDeadlineAtTheSameInstantOnTheInputsClock(t *test
 	}
 	silent := func(clocked bool) outcome {
 		run := startPausedRun(t, clocked)
-		before, _, _ := run.split(0)
+		before, _, _ := run.split(0, 0)
 		run.feedUnits(before)
 		run.starve(pausedAt)
 		since := sinkEpoch.Add(pausedAt)
@@ -226,7 +295,7 @@ func TestThroughTheStageBuildAPausedReaderHoldsTheSinksDeadline(t *testing.T) {
 			run.in <- unit
 		}
 	}
-	before, held, after := run.split(pause)
+	before, held, after := run.split(0, pause)
 	send(before)
 	run.starve(pausedAt)
 	since := sinkEpoch.Add(pausedAt)

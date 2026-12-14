@@ -184,7 +184,7 @@ func listen(ctx context.Context, address Address) (*net.UDPConn, error) {
 		_ = listener.Close()
 		return nil, fmt.Errorf("ingest: binding %s produced a %T rather than a UDP connection", address, listener)
 	}
-	if err := conn.SetReadBuffer(socketBuffer); err != nil {
+	if err := setReadBuffer(conn, socketBuffer); err != nil {
 		// A kernel that refuses the size still delivers datagrams, just fewer of
 		// them under load. Failing the input over it would be worse.
 		_ = err
@@ -203,6 +203,11 @@ func listen(ctx context.Context, address Address) (*net.UDPConn, error) {
 	held(address, conn)
 	return conn, nil
 }
+
+// setReadBuffer is listen's ask for a bound socket's receive buffer. It is a
+// variable only so a test can see the size asked, and have the kernel grant
+// less than socketBuffer on any host (#2787).
+var setReadBuffer = (*net.UDPConn).SetReadBuffer
 
 // groupJoiner is the half of *ipv4.PacketConn a join calls, named so a test can
 // see which join was asked for and on which interface.

@@ -150,6 +150,7 @@ var Clauses = []Clause{
 		Shapes: []string{"#1103", "#1121", "#1384", "sub-half-frame step", "IDR 200 alone", "#1472", "#1700", "#1793", "a feed joining mid-GOP"}},
 	{ID: "TIME-9", Laws: []string{"A1"}, Shapes: []string{"#1258"}},
 	{ID: "TIME-10", None: "the host's clock is every shape's Epoch; no shape varies it"},
+	{ID: "TIME-11", None: "the input clock is the wall clock less the input's queued age; no shape has a queue"},
 	{ID: "C1", Laws: []string{"1a", "1b"}, Shapes: []string{"#1103", "IDR 200 alone", "keyframes 2000 ticks late", "#1793"}},
 	{ID: "C2", Laws: []string{"1a", "4"}, Shapes: []string{"RTMP 29.97", "OBS 59.94", "#1106"}},
 	{ID: "C3", Laws: []string{"2", "4"}, Shapes: []string{"#1384", "sub-half-frame step", "#1121", "#1472", "#1700", "#1937", "#1936"}},

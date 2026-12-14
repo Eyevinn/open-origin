@@ -212,20 +212,7 @@ func longEITPackets(tableID byte, first []byte, length int) [][]byte {
 	}
 	body = append(body, filler...)
 	body = append(body, 0x00, 0x00, 0x00, 0x00) // CRC_32
-	payload := append([]byte{0x00}, section(tableID, body)...)
-
-	var packets [][]byte
-	for cc := 0; len(payload) > 0; cc++ {
-		n := min(len(payload), payloadRoom)
-		pkt := transportHeader(eitPID, cc, cc == 0)
-		copy(pkt[headerLen:], payload[:n])
-		for i := headerLen + n; i < PacketSize; i++ {
-			pkt[i] = 0xFF
-		}
-		packets = append(packets, pkt)
-		payload = payload[n:]
-	}
-	return packets
+	return sectionPackets(eitPID, section(tableID, body))
 }
 
 // TestAnEmptyPresentFollowingSectionRetiresTheEventItReplaces. A multiplex says

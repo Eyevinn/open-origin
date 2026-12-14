@@ -36,13 +36,21 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
+// runningOption changes what runningOver binds, or gives its node an SRT door.
+type runningOption func(bind *output.BindOptions, srt **ingest.SRTDoor)
+
 // runningOver is runningNodeWith over any takeover tier and log, with doors
 // bound beside the pair and its channels started on stages (nil starts none).
 func runningOver(t *testing.T, cfg *config.Config, tier takeoverTier, events *timeline.InProcess,
-	stages hub.Stages, doors []output.IngestDoor, logger *slog.Logger) (*output.Listeners, <-chan error) {
+	stages hub.Stages, doors []output.IngestDoor, logger *slog.Logger, with ...runningOption) (*output.Listeners, <-chan error) {
 	t.Helper()
-	listeners, err := output.Bind(output.BindOptions{Listeners: cfg.Listeners, Control: http.NewServeMux(),
-		Public: answering("running"), Ingest: doors})
+	bind := output.BindOptions{Listeners: cfg.Listeners, Control: http.NewServeMux(),
+		Public: answering("running"), Ingest: doors}
+	var srt *ingest.SRTDoor
+	for _, option := range with {
+		option(&bind, &srt)
+	}
+	listeners, err := output.Bind(bind)
 	if err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
@@ -64,7 +72,7 @@ func runningOver(t *testing.T, cfg *config.Config, tier takeoverTier, events *ti
 	node := supervision{
 		logger: logger, clock: timing.SystemClock{}, configs: config.NewStore(cfg),
 		readiness: &monitor.Readiness{}, listeners: listeners, served: served, answers: answers,
-		channels: channels,
+		channels: channels, srt: srt,
 	}
 	signals := make(chan os.Signal, 1)
 	done, returned := make(chan error, 1), make(chan struct{})

@@ -115,6 +115,45 @@ func TestAForeignProgramsPMTOnASharedPIDIsNotFollowed(t *testing.T) {
 	}
 }
 
+// A PMT announcing more elementary streams than MaxPIDsPerProgram is refused
+// whole, before the session allocates per-PID state for any of them (ING-12's
+// PID flood); one announcing exactly the bound is adopted (#2788).
+func TestAPMTOverThePIDBoundIsRefusedBeforeAnyStreamIsHeld(t *testing.T) {
+	bound := DefaultLimits().MaxPIDsPerProgram
+	for _, tc := range []struct {
+		streams int
+		refused bool
+	}{{bound, false}, {bound + 1, true}} {
+		session, err := New(Options{Input: "crafted", Tracks: []TrackBinding{
+			{ID: videoTrack, Kind: KindVideo}, {ID: audioTrack, Kind: KindAudio}}})
+		if err != nil {
+			t.Fatalf("building the session: %v", err)
+		}
+		streams := []craftedStream{{Type: streamTypeAVC, PID: craftedVideoPID}, {Type: streamTypeAACADTS, PID: craftedAudioPID}}
+		for pid := 0x200; len(streams) < tc.streams; pid++ {
+			streams = append(streams, craftedStream{Type: streamTypePrivatePES, PID: pid})
+		}
+
+		var units []api.MediaUnit
+		var fed error
+		packets := append([][]byte{psiPacket(0, 0, patSection(1, craftedPMTPID))},
+			sectionPackets(craftedPMTPID, pmtSection(1, 0, craftedVideoPID, streams))...)
+		for _, pkt := range packets {
+			fed = errors.Join(fed, session.Feed(pkt, time.Unix(0, 0).UTC(), &units))
+		}
+
+		held := len(session.streams)
+		switch {
+		case tc.refused && (fed == nil || held != 0):
+			t.Errorf("a PMT of %d streams against a bound of %d: error %v, %d streams held; want refused, none held",
+				tc.streams, bound, fed, held)
+		case !tc.refused && (fed != nil || held != tc.streams || len(mappedTracks(session)) != 2):
+			t.Errorf("a PMT of %d streams at a bound of %d: error %v, %d streams held, tracks %v; want all adopted",
+				tc.streams, bound, fed, held, mappedTracks(session))
+		}
+	}
+}
+
 // A PMT whose program_number the PAT does not list is a mislabelled
 // single-program encoder's, not a neighbour's on a shared PID: it is adopted.
 func TestAPMTNumberedOutsideThePATIsStillAdopted(t *testing.T) {

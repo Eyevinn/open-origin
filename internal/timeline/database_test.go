@@ -259,6 +259,61 @@ func TestAFileANewerBinaryWroteIsNotOpened(t *testing.T) {
 	}
 }
 
+// TestANewerDatabaseIsLeftAsItIs is HA-10's "leaving its bytes as they are"
+// (#2791): the refusal changes neither the file nor its -wal and -shm. A newer
+// node stopped cleanly leaves the file alone; one killed leaves its newest rows
+// in the -wal, here the newer stamp itself, copied while the writer holds it.
+func TestANewerDatabaseIsLeftAsItIs(t *testing.T) {
+	suffixes := []string{"", "-wal", "-shm"}
+	for _, killed := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "timeline.db")
+		log := openFile(t, path)
+		fixtureRows(t, log)
+		_ = log.Close()
+
+		db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.SetMaxOpenConns(1)
+		if _, err := db.Exec(`UPDATE timeline_event SET schema_version = $1 WHERE seq = 0`, schemaVersion+1); err != nil {
+			t.Fatal(err)
+		}
+		newer := path
+		if killed {
+			newer = filepath.Join(t.TempDir(), "timeline.db")
+			for _, suffix := range suffixes {
+				bytes, err := os.ReadFile(path + suffix)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(newer+suffix, bytes, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		_ = db.Close()
+
+		before := map[string]string{}
+		for _, suffix := range suffixes {
+			bytes, err := os.ReadFile(newer + suffix)
+			if err == nil {
+				before[suffix] = string(bytes)
+			}
+		}
+		if _, err := Open(newer, nil); !errors.Is(err, ErrNewerSchema) {
+			t.Fatalf("killed %v: Open over a newer row: %v, want ErrNewerSchema", killed, err)
+		}
+		for _, suffix := range suffixes {
+			bytes, err := os.ReadFile(newer + suffix)
+			if was, had := before[suffix]; had != (err == nil) || was != string(bytes) {
+				t.Errorf("killed %v: the refusal changed timeline.db%s (there before %v, after %v)",
+					killed, suffix, had, err == nil)
+			}
+		}
+	}
+}
+
 // TestEveryRowThisBinaryWritesIsStampedWithItsSchemaVersion is HA-10's stamp:
 // a row stamped below this binary's version would let an older binary read the
 // file as its own. The rows an append, a TakeTerm and a TakeTermFrom write are

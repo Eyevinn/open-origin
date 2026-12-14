@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `open-origin serve --takeover` replaces a running node on its `node.segdir`: it takes the node's
+  sockets and writer once both cut a position alike, with no gap on UDP, RTP or `hls-pull` input
+- With `node.segdir`, the timeline is kept in `segdir/.state/timeline.db` (SQLite) and a restart
+  projects it, keeping each Configuration, the Interval's anchor when the feed continues, and filler
+- A restarted `hls-pull` channel catches up on the segments its origin still lists before it goes
+  live; one INFO, `the resumed channel's catch-up ended`, gives its `reason`
+- A start after a run that did not finish draining keeps the whole segments of packs left with no
+  commit footer, counted on `open_origin_spill_segments_recovered_total`
+- `open-origin validate -config <file>` runs `serve`'s loader on a document and exits 0 if it is
+  accepted, 1 with the refusal; it needs no running node
+- `GET /channels` on the public listener lists every channel's `id`, `state` and `programme` (now
+  and next), with no credential
+- Every answer on the public listener carries `Access-Control-Allow-Origin: *` and
+  `Access-Control-Expose-Headers: Date`, so a player on any page can read it and its `Date`
+- `/api/streams` gives the serving process (`node.pid`, `node.started_at`), the last Restart's
+  outcome (`node.restart`: `state`, `at`, `reason`) and each input's `carrying`
+- `open_origin_ingest_udp_receive_buffer_bytes{channel,input}`, with one WARN naming the sysctl when a
+  UDP or RTP input is granted less than the 4 MiB it asks for
+- `open_origin_partition_held_by_commit{channel,track}` counts partitions the RAM ring keeps past its
+  hot tail while their pack's commit has not settled
+- `open_origin_track_offset_seconds{channel,track}` reads where the node put each track off the
+  channel's timing reference, charted as the console's `trackoffset` series
+- `hls-pull`'s `allowHosts` takes a domain with one leading dot (`.cdn.example`), which admits its
+  subdomains and not the domain itself
+- `pkg/api`: `IntervalDriftMeasured` (`interval.drift-measured`), `IntervalOpened.Drift`,
+  `IntervalBoundary.Drift`, `SegmentsMissing.Unkept` and `DerivedJudgeFrames`
+
 ### Changed
 
 - **Breaking:** the project is renamed from fluxpackr to open-origin: module `github.com/Eyevinn/open-origin`,
@@ -16,6 +45,85 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `extinf-unequal`, and `playlist-too-large` names the `window` that admits the playlist.
   Upgrading: a channel that relied on the 2 s default writes `segmentDuration: "2s"` (and its
   `window`) to keep its grid and window across the upgrade
+- The console's **Restart** (`POST /api/node/restart`) starts `serve --takeover` and answers 202,
+  where it drained and exited 75; a node that cannot be taken over answers 409 and runs on
+- `listeners.srt.readTimeout` has no default: each SRT connection takes the `filler.lossTimeout` of
+  the channel it routes to, where it was 30 s; a written value still applies to every route
+- A `filler.lossTimeout` of 1 s or less is refused at load on a channel with a UDP, RTP or SRT
+  input, whose demux marks a tear only after 1 s of silence
+- With no spill tier, the window-fit WARN fires when every channel's window together projects past
+  the memory the process can see (RAM or its cgroup limit), where it fired at 1 GiB per channel
+- The seal of the open packs after a drain has a bound of its own, from each track's latest
+  commit, and can run past `listeners.drainTimeout`, where it had what the drain left
+- Every dynamic DASH manifest's `UTCTiming` is an `http-head` on the manifest itself and a
+  `direct` with the document's time, where it named `time.akamai.com`
+- A manifest held for a Configuration's or a programme's first segment waits up to 1.5·`d` plus the
+  channel's `chunkDuration`, where it was 1.5·`d` plus 0.5 s
+- A standby that redeclares a track with another kind, bandwidth, language, codec, resolution or
+  channels, or declares one of them on one side only, is refused at load
+- An input's arrival reading in `/api/streams` is `stale` after a quarter of its channel's
+  `filler.lossTimeout`, at least 2 s, where it was 5 s
+- A transport-stream input counts the frame in progress that a continuity break or a silence over
+  1 s drops, on `open_origin_dropped_units_total{edge="ingest-demux"}`, with one WARN
+- A hole inside a position logs one WARN per track and position, `packager: a hole inside a
+  position; its media ends at the hole`, beside its units on `edge="packager"`
+- A UDP datagram's arrival is the kernel's receive stamp, so a read stall is no longer an arrival
+  gap; the fill also covers a silence ruled on inside the debounce, where it left a gap
+- A parameter set over 65,535 bytes, the most an `avcC` or `hvcC` carries, drops its access unit
+  on TS and is ignored on eRTMP (where the bound was 1 MiB), counted on `edge="ingest-demux"`
+- An `hls-pull` input's requests before its first read are bounded at 8 s, where a declared
+  CMAF-Ingest door's `sourceIdleTimeout` set the bound
+- The CMAF-Ingest door refuses as `too-many-samples` a fragment of more samples than E-AC-3 carries
+  in its `sourceIdleTimeout` (1500 at the default 8 s, at most 4096), where the bound was 4096
+- On `cmaf-ingest-tfdt` a session's first fragment more than ⌈`window` ÷ `d`⌉ positions from the
+  channel's clock is refused `tfdt-not-wallclock`, where the bound was 10,000 positions
+- A channel waiting for every declared track's parameter sets holds its start grace and one
+  segment of units (and its `window` with an `hls-pull` input) before it fails, not 4096 units
+- `/preview.jpg` and thumbnail tiles refuse an HEVC access unit of more than 699 NAL units, and
+  walk an AVC one up to `preview.maxPixels`/256 + 291, where both stopped at 1024
+
+### Fixed
+
+- A restart no longer packages again, with other bytes, a position the volume holds, and a
+  position listed before a `SIGKILL` but in no pack is marked missing
+- A position the volume refused or never wrote is marked missing when the RAM ring lets it go or
+  at the process's last commit, where it stayed listed with no gap mark once gone
+- A drain that overruns abandons the position each channel was building instead of serving it
+  half-built, and a pack commit that lags past the hot tail keeps its partitions in RAM
+- A position's deadline counts on the input's own clock while a datagram waits to be read
+- A segment whose stored read fails partway aborts its response instead of ending as a short
+  `200` a CDN could cache
+- An airing programme's DASH `timeShiftBufferDepth` counts from the start of its first position,
+  so a player starting it from its start no longer skips its first second or so
+- A master playlist that redirects has its renditions read under the URL it redirected to, where
+  the first read failed
+- On `hls-program-date-time`, audio moves by what its video was moved when a PDT printed coarser
+  than the grid moves the video, where it stayed and played out of lip sync
+- On `hls-program-date-time`, a segment listed with no `EXT-X-PROGRAM-DATE-TIME` takes its PDT
+  from the stamp before it in the same read, where it was refused
+- On `hls-program-date-time`, renditions at different timescales are no longer refused
+  `pdt-off-grid` for one PDT, and one listed a segment behind its siblings is no longer missing
+- An arrival-time `hls-pull` channel whose audio arrives before its first video IDR no longer
+  fails at its join, and an audio's first join no longer drops a segment late with a WARN
+- An `hls-pull` audio that waits for its video past three target durations and whose playlist then
+  fails is counted and warned of as idle
+- On `arrival-time`, a video that returns later than the drift tolerance behind on-time audio is
+  placed on the anchor in force, with one INFO, where the audio was left seconds off it
+- An encoder that restarts with its audio ahead of its video keeps the audio on the video's map,
+  where it took a map of its own and stepped inside a position at the break
+- A track's first sample before its cadence is measured, and a lost head's one-unit run, last one
+  declared frame in the `trun`, where they lasted one tick
+- An RTP input measures its dropout edge from the highest sequence number received, as RFC 3550
+  A.1 does
+- A strict-start rejection of a track an active and a standby share names every leg it waited on,
+  the active first, where it named the leg that sorts first
+- During a reload whose stop of the old pipeline overruns, the channel reports that pipeline's
+  state, where a rejected or stopped record could sit beside its LIVE content
+
+### Security
+
+- An `hls-pull` master shows as its host alone in `/api/streams`' `endpoint` (`hls-pull://<host>`)
+  and `reason`, a refused `url` drops its query, and logs name a request by its relative URI
 
 ## [0.2.0] - 2026-11-19
 

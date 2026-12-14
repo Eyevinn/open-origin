@@ -397,6 +397,14 @@ func runningNodeOn(t *testing.T, cfg *config.Config, tier *heldTier, stages hub.
 func runningNodeWith(t *testing.T, cfg *config.Config, tier *heldTier, stages hub.Stages, health *monitor.Health,
 	logger *slog.Logger) (*output.Listeners, <-chan error) {
 	t.Helper()
+	return runningNodeTraced(t, cfg, tier, stages, health, logger, nil)
+}
+
+// runningNodeTraced is runningNodeWith with its hub's trace, each lifecycle
+// transition of its channels, given to trace; nil traces nothing.
+func runningNodeTraced(t *testing.T, cfg *config.Config, tier *heldTier, stages hub.Stages, health *monitor.Health,
+	logger *slog.Logger, trace func(hub.TraceEvent)) (*output.Listeners, <-chan error) {
+	t.Helper()
 	listeners, served := bindAnswering(t, cfg, "running")
 	answers := make(chan answeredTakeover)
 	events := tier.terms // the database the seal reads the terms from
@@ -406,7 +414,8 @@ func runningNodeWith(t *testing.T, cfg *config.Config, tier *heldTier, stages hu
 	channels := hub.New(hub.Options{Config: cfg, Clock: timing.SystemClock{}, Logger: logger, Stages: noStages})
 	var runs func() []hub.State
 	if stages != nil {
-		channels = hub.New(hub.Options{Config: cfg, Clock: timing.SystemClock{}, Logger: logger, Stages: stages})
+		channels = hub.New(hub.Options{Config: cfg, Clock: timing.SystemClock{}, Logger: logger, Stages: stages,
+			Trace: trace})
 		channels.Start(t.Context())
 		runs = channels.Snapshot
 	}
@@ -1326,6 +1335,55 @@ func TestATakeoverOfAUDPActiveFailedOverToAnSRTStandbySeals(t *testing.T) {
 	}
 }
 
+// TestTheGateJudgesTheTracksItsStartForwarded is the close-out audit's gap 13
+// (#2790): the gate judges the tracks the running node forwarded when it
+// started (GateOn, once), and a carrying input that changes while it waits
+// changes none of them. Here the udp active carries news at the gate's start
+// and fails over to the srt standby mid-gate; the taker, forwarded the udp
+// track until then, cuts none of it, and the press is refused at the same-cut
+// bound. Re-judged by the input carrying at the bound, it would seal on
+// nothing compared.
+func TestTheGateJudgesTheTracksItsStartForwarded(t *testing.T) {
+	cfg := handoffConfig(t, "news")
+	const bound = 500 * time.Millisecond
+	sameCutIn(cfg, bound)
+	channel := cfg.Channels["news"]
+	active := channel.Inputs["in"]
+	active.Role = config.InputActive
+	channel.Inputs["in"] = active
+	channel.Inputs["backup"] = config.Input{Role: config.InputStandby, Tracks: active.Tracks,
+		Address: config.Address{Transport: ingest.TransportSRT, Mode: "listener", StreamID: "news"}}
+	health := monitor.NewHealth(timing.SystemClock{})
+	report := health.Open("news", []api.TrackID{newsTrack.Track}, []string{"in", "backup"}, false)
+	report.InputActive("in", true) // the udp active carries news as the gate starts
+	report.InputActive("backup", false)
+	tier := newHeldTier()
+	_, done := runningNodeWith(t, cfg, tier, nil, health, slog.New(slog.DiscardHandler))
+	logger := slog.New(slog.DiscardHandler)
+
+	taking, err := takeOver(t.Context(), cfg, logger)
+	if err != nil {
+		t.Fatalf("takeOver: %v", err)
+	}
+	defer taking.Close()
+	takerSockets()
+	start := watchStart(make(chan os.Signal), &monitor.Readiness{})
+	defer start.end()
+	go func() {
+		_ = takeOverWrites(start, taking, cfg, logger, newHeldTier(), ringless(), timeline.New(), &atomic.Bool{}, nil)
+	}()
+	<-tier.observed                 // the gate started: it observes once it judges
+	report.InputActive("in", false) // the arbiter fails the udp active over mid-gate
+	report.InputActive("backup", true)
+	tier.packaged(newsTrack, 1, []byte("pack")) // the taker cuts nothing
+	const names = "within the same-cut bound of 500ms"
+	if err := sealOutcome(t, taking); err == nil || !strings.Contains(err.Error(), names) {
+		t.Fatalf("the taker's outcome is %v, want a refusal naming %q: the gate judged the tracks carried "+
+			"when it ended, not when it started", err, names)
+	}
+	stillRuns(t, done)
+}
+
 // TestARunningNodeRefusesATakeoverItsGateNeverAgreesOn is the bound of #2313
 // (the user, 2026-11-24): a gate not agreed when its bound passes refuses the
 // takeover with an ERROR, and the running node serves on. Here the taker cuts
@@ -1515,15 +1573,20 @@ func TestAnEmptyNodeIsTakenOverWithNoCutButNotByAnotherVersion(t *testing.T) {
 // way round still refuses the press at the bound (#2402's B4): a declared track
 // of a channel it runs that the taker never cuts, and a whole channel it runs
 // (maxChannels 2 here) that a taker refusing it at its own capacity never cuts
-// a position of, this node having packaged none of it yet either.
+// a position of, this node having packaged none of it yet either. A channel
+// the hub admitted that then failed terminally packages nothing either, so is
+// not gated (the close-out audit's gap 5, #2790): judged, one failed udp
+// channel would have had every press refused.
 func TestTheGateJudgesOnlyTheChannelsTheNodeRuns(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		maxChannels int
 		uncut       bool // news declares a second track the taker never cuts
+		fails       bool // other's source fails it terminally before the press
 		refused     bool // the press is refused at the bound
 	}{
 		{name: "a refused channel is not gated", maxChannels: 1},
+		{name: "a failed channel is not gated", maxChannels: 2, fails: true},
 		{name: "a running channel's uncut track still is", maxChannels: 1, uncut: true, refused: true},
 		{name: "a running channel the taker does not run still is", maxChannels: 2, refused: true},
 	} {
@@ -1537,8 +1600,11 @@ func TestTheGateJudgesOnlyTheChannelsTheNodeRuns(t *testing.T) {
 				in.Tracks = append(slices.Clone(in.Tracks), config.Track{Name: "audio"})
 				cfg.Channels["news"].Inputs["in"] = in
 			}
-			idle := func(hub.StageOptions) (hub.Source, hub.Sink) {
+			idle := func(o hub.StageOptions) (hub.Source, hub.Sink) {
 				source := func(ctx context.Context) (<-chan api.MediaUnit, <-chan api.SourceEvent, error) {
+					if tc.fails && o.ID == "other" {
+						return nil, nil, fmt.Errorf("other cannot be packaged: %w", hub.ErrPermanentDefect)
+					}
 					media, events := make(chan api.MediaUnit), make(chan api.SourceEvent)
 					go func() { <-ctx.Done(); close(media); close(events) }()
 					return media, events, nil
@@ -1551,7 +1617,20 @@ func TestTheGateJudgesOnlyTheChannelsTheNodeRuns(t *testing.T) {
 			}
 			tier := newHeldTier()
 			logs := &lockedLog{}
-			runningNodeWith(t, cfg, tier, idle, nil, slog.New(slog.NewTextHandler(logs, nil)))
+			failed := make(chan struct{}, 1)
+			trace := func(e hub.TraceEvent) {
+				if e.Channel == "other" && e.Fatal {
+					failed <- struct{}{}
+				}
+			}
+			runningNodeTraced(t, cfg, tier, idle, nil, slog.New(slog.NewTextHandler(logs, nil)), trace)
+			if tc.fails {
+				select { // the press after other failed, so the gate's snapshot reads it failed
+				case <-failed:
+				case <-time.After(testsupport.WaitCap(t)):
+					t.Fatal("other never failed, so the test judges nothing")
+				}
+			}
 			const notAdmitted = `msg="channel not admitted" channel=other reason=at_capacity`
 			if runsOther := !strings.Contains(logs.String(), notAdmitted); runsOther != (tc.maxChannels > 1) {
 				t.Fatalf("the running node runs other: %v, want %v, so the test judges nothing:\n%s", runsOther,
@@ -1574,7 +1653,7 @@ func TestTheGateJudgesOnlyTheChannelsTheNodeRuns(t *testing.T) {
 			}
 			if err != nil {
 				t.Errorf("the running node refused (%v) although every channel it runs was cut alike: it "+
-					"gated other, which it refused at capacity", err)
+					"gated other, which it refused at capacity or which failed", err)
 			}
 		})
 	}
@@ -1730,20 +1809,29 @@ func TestASignalToTheTakerAfterTheSealLeavesTheRunningNodeWriting(t *testing.T) 
 // differently, or a running node that could not commit every pack it had
 // open, ends the takeover with a refusal before anything is handed over. The
 // taker's takeOverWrites exits having written nothing; the running node writes
-// again and serves on.
+// again and serves on. A divergent cut's refusal names the track cut
+// differently, on a udp-fed channel and an hls-pull one alike (OUT-8, the
+// close-out audit's gap 13, #2790).
 func TestARunningNodeRefusesATakeoverItCannotSealAlike(t *testing.T) {
 	for _, c := range []struct {
 		name         string
+		transport    string // news's input's; empty is udp
 		theirs       string
 		sealErr      error
 		runningAsked []string
+		names        string // what the refusal names, beside "refused"
 	}{
-		{name: "a divergent cut", theirs: "other", runningAsked: nil},
+		{name: "a divergent cut", theirs: "other", runningAsked: nil, names: string(newsTrack.Track)},
+		{name: "a divergent cut of a pulled track", transport: ingest.TransportHLSPull, theirs: "other",
+			runningAsked: nil, names: string(newsTrack.Track)},
 		{name: "a pack left open", theirs: "pack", sealErr: errors.New("one pack of 2 not committed"),
 			runningAsked: []string{"seal", "release"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cfg := handoffConfig(t, "news")
+			if c.transport != "" {
+				pulled(cfg, c.transport)
+			}
 			tier := newHeldTier()
 			tier.sealErr = c.sealErr
 			// WaitCap is MaxInt64 under -timeout 0, and 2*MaxInt64 overflows.
@@ -1768,8 +1856,9 @@ func TestARunningNodeRefusesATakeoverItCannotSealAlike(t *testing.T) {
 				wrote <- takeOverWrites(start, taking, cfg, logger, taker, ringless(), timeline.New(), &atomic.Bool{}, nil)
 			}()
 			cutAlike(t, tier, taking, "pack", c.theirs)
-			if err := sealOutcome(t, taking); err == nil || !strings.Contains(err.Error(), "refused") {
-				t.Fatalf("the taker's outcome is %v, want a refusal", err)
+			if err := sealOutcome(t, taking); err == nil || !strings.Contains(err.Error(), "refused") ||
+				!strings.Contains(err.Error(), c.names) {
+				t.Fatalf("the taker's outcome is %v, want a refusal naming %q", err, c.names)
 			}
 			select {
 			case err := <-wrote:

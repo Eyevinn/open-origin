@@ -450,8 +450,10 @@ func TestTheRunningNodeSealsOnlyWhenTheTakerCutEveryTrackAsItDid(t *testing.T) {
 			}
 			h.Refuse(h.GateErr())
 			waitFor(t, taking.Sealed(), "the taker reading the refusal")
-			if err := taking.Outcome(); err == nil || !strings.Contains(err.Error(), "refused") {
-				t.Errorf("the refused taker read its outcome as %v", err)
+			// The refusal names the track cut differently (OUT-8, #2790).
+			if err := taking.Outcome(); err == nil || !strings.Contains(err.Error(), "refused") ||
+				!strings.Contains(err.Error(), string(track.Track)) {
+				t.Errorf("the refused taker read its outcome as %v, want a refusal naming %s", err, track.Track)
 			}
 		})
 	}

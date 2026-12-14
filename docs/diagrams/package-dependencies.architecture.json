@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "open-origin package dependencies at acc31ff",
+    "title": "open-origin package dependencies at ac9c447",
     "quality_profile": "showcase",
     "viewBox": [
       1360,
@@ -197,7 +197,7 @@
       "type": "security",
       "label": "pkg/api",
       "sublabel": "frozen, stdlib only",
-      "tag": "52 types",
+      "tag": "53 types",
       "pos": [
         590,
         699
@@ -395,7 +395,7 @@
       "items": [
         "internal/channel needs the down verdict per track, internal/ingest per input",
         "internal/channel imports internal/ingest, so the rule could not live in either",
-        "Fourteen of the twenty-two packages the Mermaid in docs/architecture.md draws; internal/store also imports internal/pathelem"
+        "Fourteen of the Mermaid's twenty-three packages; not drawn: store to pathelem, store and timeline to held, config to demux"
       ]
     }
   ]

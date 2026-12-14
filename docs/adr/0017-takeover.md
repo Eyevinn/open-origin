@@ -58,7 +58,10 @@ says.
   and read by one process at a time: the datagram socket of every `udp` and `rtp` input, and the
   listening TCP sockets of the control, public and contribution listeners
   (`internal/ingest/handoff.go`, `internal/output/listeners.go`, `Sockets`). The SRT door's socket
-  is not passed: its door binds once the running node's has closed.
+  is not passed: its door binds once the running node's has closed. A hand-off frame's length is
+  read uncapped, and its body allocated at the length the peer declares: the peer is a process of
+  the same user behind that 0600 socket under the segdir, and is trusted (ING-12; `readBody`,
+  `internal/ingest/takeover.go`).
 - **Anchors from the log, not the hand-off.** The hand-off carries each channel's anchor, and the
   taker logs how many it was handed and no more (`cmd/open-origin/takeover.go:51`). It keeps the
   anchor because its stage adopts the open Interval from the shared timeline log, the database at

@@ -1310,9 +1310,11 @@ func lastOutTime(t *testing.T, log string) time.Duration {
 //
 // Each arm runs twice: as a restart, and as a takeover (ADR-0017, #2264), where
 // serve --takeover starts beside the running node on a spill directory and the
-// running node hands over and exits. The takeover is graded on the UDP/TS arm,
-// where the feed runs on through it; on a door the encoder's connection ends
-// at the seal and it reconnects to the taker, which is recorded.
+// running node hands over and exits. The takeover is graded on the two udp
+// arms, TS and RTP, where the feed runs on through it: no position a gap and no
+// EXT-X-DISCONTINUITY (#2794). On a door the encoder's connection ends at the
+// seal and it reconnects to the taker, a restart for that encoder (ADR-0017),
+// whose gaps and discontinuities are recorded.
 func TestANodeRestartRepublishesTheSameGridOnEveryTransport(t *testing.T) {
 	t.Parallel()
 	for _, takeover := range []bool{false, true} {
@@ -1390,6 +1392,7 @@ func nodeRestartRepublishesTheSameGrid(t *testing.T, arm matrixArm, sender, how 
 	// And the channel serves again: every position the playlist
 	// advertises after the restart is fetchable.
 	var positions []Position
+	var listed string
 	r.WaitFor(40*time.Second, "positions that serve after the node restart",
 		func() (bool, string, error) {
 			found, playlist, err := mediaPositions(r.Harness, r.video)
@@ -1400,23 +1403,31 @@ func nodeRestartRepublishesTheSameGrid(t *testing.T, arm matrixArm, sender, how 
 			if probeErr != nil || probe.Plain404 != 0 || len(probe.Unexpected) != 0 {
 				return false, fmt.Sprintf("probe=%+v\n%s", probe, playlist), probeErr
 			}
-			positions = found
+			positions, listed = found, playlist
 			return true, "serving", nil
 		})
 
 	gapped := gapNumbers(positions)
-	if takeover && arm.name == "udp" && len(gapped) != 0 {
-		t.Errorf("%s: positions %v are gaps after the takeover; the feed ran on through it and "+
-			"the taker read on from the running node's seal, so none is lost (#2264)",
-			arm.name, gapped)
+	marks := strings.Count(listed, "#EXT-X-DISCONTINUITY\n")
+	if takeover && arm.transport == "udp" {
+		if len(gapped) != 0 {
+			t.Errorf("%s: positions %v are gaps after the takeover; the feed ran on through it and "+
+				"the taker read on from the running node's seal, so none is lost (#2264, #2794)\n%s",
+				arm.name, gapped, listed)
+		}
+		if marks != 0 {
+			t.Errorf("%s: the playlist lists %d EXT-X-DISCONTINUITY after the takeover; the taker carries on "+
+				"the running node's Interval (OUT-8, #2794)\n%s", arm.name, marks, listed)
+		}
 	}
 	dir := r.persistReport("matrix-node-"+how+"-"+arm.name, map[string]any{
 		"transport": arm.transport, "arm": arm.name, "recovered": recovered.String(),
 		"availabilityStartTime": afterAttribute, "positions": len(positions), "gaps": gapped,
+		"discontinuities": marks,
 	})
 	t.Logf("%s: the node's %s left the channel LIVE again %s later on the same "+
-		"grid (%s), serving %d positions, gaps %v; evidence in %s",
-		arm.name, how, recovered, afterAttribute, len(positions), gapped, dir)
+		"grid (%s), serving %d positions, gaps %v, %d EXT-X-DISCONTINUITY; evidence in %s",
+		arm.name, how, recovered, afterAttribute, len(positions), gapped, marks, dir)
 	r.Close()
 }
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"slices"
 	"strconv"
 	"testing"
@@ -411,6 +412,93 @@ func TestBindingAUDPInputReportsTheBufferTheKernelGrantedItsSocket(t *testing.T)
 	}
 	if readBack := receiveBuffer(socket.raw); granted != readBack {
 		t.Errorf("binding reported %d bytes, but the bound socket reads back %d", granted, readBack)
+	}
+}
+
+// grantReceiveBufferShort makes listen's ask record each size asked and ask
+// the kernel for 64 KiB instead, under any host's cap, so a bound socket is
+// granted less than socketBuffer on every host and not only on one whose cap
+// is under 4 MiB, as a stock Linux rmem_max is (#2787). It swaps a package
+// variable, so a test that calls it does not run in parallel.
+func grantReceiveBufferShort(t *testing.T) *[]int {
+	t.Helper()
+	asked, ask := &[]int{}, setReadBuffer
+	setReadBuffer = func(conn *net.UDPConn, size int) error {
+		*asked = append(*asked, size)
+		return conn.SetReadBuffer(64 << 10)
+	}
+	t.Cleanup(func() { setReadBuffer = ask })
+	return asked
+}
+
+// TestAUDPInputAsksForFourMiBAtBind is ING-16's ask (#2787): binding a udp
+// input, which an rtp input binds through too, asks for a 4 MiB receive
+// buffer, and the grant it then reports is what the socket reads back, short
+// or not. The ask is the requirement's number, so it is asserted as one.
+func TestAUDPInputAsksForFourMiBAtBind(t *testing.T) {
+	asked := grantReceiveBufferShort(t)
+	recorder := &recordingReporter{}
+	b := &branch{
+		log: slog.New(slog.DiscardHandler), said: map[string]bool{},
+		input: InputSpec{Name: "main", Address: Address{
+			Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t),
+		}},
+		options: CompositeOptions{Clock: timing.SystemClock{}, Edge: "ingest-demux"},
+		report:  report{to: recorder},
+	}
+	socket, err := dialSocket(t.Context(), b)
+	if err != nil {
+		t.Fatalf("binding the input: %v", err)
+	}
+	defer func() { _ = socket.Close() }()
+	if !slices.Equal(*asked, []int{4 << 20}) {
+		t.Errorf("binding a udp input asked for receive buffers of %v bytes, want one ask of %d", *asked, 4<<20)
+	}
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	if readBack := receiveBuffer(socket.raw); readBack == 0 || recorder.receiveBuffer["main"] != readBack {
+		t.Errorf("a socket granted short reported %v, but reads back %d", recorder.receiveBuffer, readBack)
+	}
+}
+
+// TestAUDPInputReportsTheBufferOfASocketItInherited is ING-16's inherited half
+// (#2787): an input that takes the socket a takeover passed it, rather than
+// binding one, reports that socket's read-back.
+func TestAUDPInputReportsTheBufferOfASocketItInherited(t *testing.T) {
+	t.Parallel()
+	address := Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
+	passed, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: address.Port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := passed.File()
+	_ = passed.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	Inherit(map[string]*os.File{address.String(): file})
+
+	recorder := &recordingReporter{}
+	b := &branch{
+		log: slog.New(slog.DiscardHandler), said: map[string]bool{},
+		input:   InputSpec{Name: "main", Address: address},
+		options: CompositeOptions{Clock: timing.SystemClock{}, Edge: "ingest-demux"},
+		report:  report{to: recorder},
+	}
+	socket, err := dialSocket(t.Context(), b)
+	if err != nil {
+		t.Fatalf("taking the passed socket: %v", err)
+	}
+	defer func() { _ = socket.Close() }()
+	if left := TakeInherited(address.String()); left != nil {
+		_ = left.Close()
+		t.Fatal("the input bound a socket of its own and left the passed one untaken")
+	}
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	if readBack := receiveBuffer(socket.raw); readBack == 0 || recorder.receiveBuffer["main"] != readBack {
+		t.Errorf("an input on an inherited socket reported %v, but the socket reads back %d",
+			recorder.receiveBuffer, readBack)
 	}
 }
 

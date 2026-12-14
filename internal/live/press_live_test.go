@@ -159,15 +159,12 @@ func (h *Harness) startPressRTPSender() *Process {
 // the gate covers every track of every channel a node runs (#2482), and a udp
 // or rtp track that never cut alike would refuse an hls-pull press with it.
 //
-// hls-pull, judged (pressHandsTheNodeOverOnHLSPull): the goal for it is
-// identical bytes in steady state (the user, 2026-11-27).
+// hls-pull (pressHandsTheNodeOverOnHLSPull): the goal for it is identical
+// bytes in steady state (the user, 2026-11-27).
 //
-// udp-rtp, recorded (pressHandsTheNodeOverOnUDPAndRTP): udp and rtp are not a
-// goal of this milestone (the user, 2026-11-27), so their gaps and
-// discontinuities, and a refused press, are notes, never failed on. The
-// availability probe and the quiet sweep still judge that node: a listed
-// position that answers a plain 404, or a WARN line nothing declared, is a
-// broken promise and not a gap.
+// udp-rtp (pressHandsTheNodeOverOnUDPAndRTP): recorded until the milestone #7
+// close-out, now judged as hls-pull is on gaps and discontinuities, and a
+// refused press fails it (the user, 2026-12-14, #2794).
 //
 // Each logs its gate's time to agreement, or to refusal, against its bound.
 func TestAPressHandsTheNodeOverAndEveryChannelServesOn(t *testing.T) {
@@ -194,10 +191,12 @@ func TestAPressHandsTheNodeOverAndEveryChannelServesOn(t *testing.T) {
 // route's segments_concealed is flat. A delivery request under way when the
 // pressed node's delivery drain begins finishes whole, and the drain answers
 // nothing pipelined after it (idleConnection, requireTheDrainReachedTheFetch);
-// the control and public listeners answer throughout,
-// the pressed node exits 0 (Close), and the pdt programme that ended before
-// the press is listed by the successor from the programme journal (DEMUX-12,
-// #2221).
+// the control and public listeners answer throughout; the pressed node's
+// /readyz, asked inside its delivery drain, answers as oldNodeReady says
+// (OUT-8, #2794); the pressed node exits 0 (Close), and the pdt
+// programme that ended before the press is listed by the successor from the
+// programme journal (DEMUX-12, #2221), its playlist listing only positions in
+// its [From, To) (OUT-12, #2794).
 func pressHandsTheNodeOverOnHLSPull(t *testing.T) {
 	master := startHLSOrigin(t)
 	h := newHarnessFromBody(t, "hls-pull-press", pressPullDocument(t, master), feedChoice{})
@@ -263,6 +262,14 @@ func pressHandsTheNodeOverOnHLSPull(t *testing.T) {
 			t.Fatalf("the pressed node's delivery drain did not begin within %v of the answer: an idle "+
 				"connection to it is still open", schemaDrainDefault)
 		}
+		// Only the pressed node accepts here: its channels have stopped, the
+		// held fetch keeps its delivery drain open, and the successor accepts
+		// on none of the passed sockets until it has drained (ADR-0017 (f)).
+		body, status, err := h.get(freshConnection, h.controlBase+"/readyz")
+		if err != nil || !oldNodeReady(status, string(body)) {
+			t.Errorf("the pressed node's /readyz inside its delivery drain = %d %q (%v): the old node never "+
+				"fails readiness by draining on a takeover (OUT-8, #2794)", status, body, err)
+		}
 		whole := fetch.finish(t, opening, reference)
 		requireTheDrainReachedTheFetch(t, whole, fetch.requests)
 		t.Logf("the request under way when the pressed node's drain began finished whole: %d answers of %d "+
@@ -284,6 +291,7 @@ func pressHandsTheNodeOverOnHLSPull(t *testing.T) {
 			}
 			return false, fmt.Sprintf("no programme from %s: %s", aired.From, body), nil
 		})
+	requireProgrammePlaylistInSpan(t, h, "pdt", "v1000", aired)
 
 	both := processText(running) // the pressed node's output, which the successor shares
 	logGateTime(t, both[logged:], pressLaneD)
@@ -387,11 +395,12 @@ func concealedNotWithdrawn(t *testing.T, text, channel string) (rows, withdrawn 
 	return rows, withdrawn
 }
 
-// pressHandsTheNodeOverOnUDPAndRTP is the recorded node: "ladder", a udp
-// ladder, and "rtp". A press handed over is held to the successor serving
-// three positions past it on every track and the pressed node's exit 0
-// (Close); its gaps and discontinuities, and a refused press, are logged as
-// notes (the user, 2026-11-27).
+// pressHandsTheNodeOverOnUDPAndRTP is the udp and rtp node: "ladder", a udp
+// ladder, and "rtp". The press is handed over (pressRestart), and the successor
+// serves three positions past it on every track with no position a gap, no
+// EXT-X-DISCONTINUITY in the playlist and no new Period in the MPD: the taker
+// read on from the running node's seal on the same Interval (OUT-8, #2264;
+// the user, 2026-12-14, #2794). The pressed node exits 0 (Close).
 func pressHandsTheNodeOverOnUDPAndRTP(t *testing.T) {
 	h := newHarnessFromBody(t, "press", pressUDPRTPDocument(), feedChoice{})
 	h.startPressRTPSender()
@@ -402,46 +411,44 @@ func pressHandsTheNodeOverOnUDPAndRTP(t *testing.T) {
 	h.expectsWarning("hand-off send buffer smaller than requested", "the node forwards three udp inputs and "+
 		"one rtp input, so it asks 4 MiB of hand-off send buffer for each, 16 MiB, past what a default macOS "+
 		"or Linux host grants a socket (#2314)")
-	// A refused press on this node is a note (the user, 2026-11-27), and four
-	// of its endings are WARN lines (cmd/open-origin's hand-off, ranOn): the
-	// taker gone before the seal; the taker stalled before the seal, or after
-	// this node sealed and before the taker was told (one pattern takes in
-	// both); and the taker gone after the seal, before it answered.
-	for _, ending := range []string{
-		"the process taking this node over went away before it sealed; this node runs on",
-		"the process taking this node over stopped reading what this node forwards before",
-		"the process taking this node over went away before it answered; this node takes its writer terms back",
-	} {
-		h.expectsWarning(ending, "a refused press on the udp and rtp node is recorded, not judged (the user, "+
-			"2026-11-27), and this is one way the node ends one, running on")
-	}
-	// A taker that stops reading after the seal, on a press refused or not,
-	// pauses this node's udp reads: one WARN as they pause, and one as they end
-	// at the hand-over or resume at a take-back (#2665 (2), the user 2026-12-10).
+	// A taker that stops reading after the seal pauses this node's udp reads:
+	// one WARN as they pause, and one as they end at the hand-over (#2665 (2),
+	// the user 2026-12-10). What arrives meanwhile waits in the sockets'
+	// buffers, so the pause is no gap, which the lane judges below.
 	for _, pause := range []string{
 		"the process taking this node over stopped reading what this node forwards after the seal",
 		"paused since a stall after the seal",
 	} {
-		h.expectsWarning(pause, "a press on the udp and rtp node is recorded, not judged (the user, 2026-11-27), "+
-			"and a taker that stops reading after the seal pauses the node's udp reads, which it says")
+		h.expectsWarning(pause, "a taker that stops reading after the seal pauses the node's udp reads, "+
+			"which it says, and the datagrams wait in the sockets' buffers until the taker reads them (#2665)")
 	}
 
+	periodsBefore := map[string]int{}
+	for channel := range tracks {
+		periodsBefore[channel] = strings.Count(channelMPD(t, h, channel), "<Period")
+	}
 	running := h.node
 	logged := len(processText(running))
-	refused := h.press(pressLaneD, nil)
+	h.pressRestart(pressLaneD, nil)
 	logGateTime(t, processText(running)[logged:], pressLaneD)
-	if refused != "" {
-		t.Logf("note, not judged (udp and rtp are not a goal of this milestone, the user 2026-11-27): the "+
-			"press was refused and the node runs on: %s", refused)
-		return
-	}
 	for channel, names := range tracks {
 		waitForLiveChannel(t, h, channel, names...)
 		for _, track := range names {
 			positions, playlist := servingPastThePress(t, h, channel, track)
-			t.Logf("note, not judged (udp and rtp are not a goal of this milestone, the user 2026-11-27): %s %s "+
-				"across the press lists gaps %v and %d EXT-X-DISCONTINUITY", channel, track,
-				gapNumbers(positions), strings.Count(playlist, "#EXT-X-DISCONTINUITY\n"))
+			if gapped := gapNumbers(positions); len(gapped) != 0 {
+				t.Errorf("%s %s: positions %v are gaps across the press; the feed ran on through it and the "+
+					"taker read on from the running node's seal, so none is lost (OUT-8, #2794)\n%s",
+					channel, track, gapped, playlist)
+			}
+			if marks := strings.Count(playlist, "#EXT-X-DISCONTINUITY\n"); marks != 0 {
+				t.Errorf("%s %s: the playlist lists %d EXT-X-DISCONTINUITY across the press; the taker carries "+
+					"on the running node's Interval (OUT-8, #2794)\n%s", channel, track, marks, playlist)
+			}
+		}
+		if mpd := channelMPD(t, h, channel); strings.Count(mpd, "<Period") > periodsBefore[channel] {
+			t.Errorf("%s: the MPD lists %d Periods after the press and %d before it; the taker carries on the "+
+				"running node's Interval, so it opens none (OUT-8, #2794)\n%s", channel,
+				strings.Count(mpd, "<Period"), periodsBefore[channel], mpd)
 		}
 	}
 	// Close stops the successor and holds the pressed node to exit 0.
@@ -1035,6 +1042,51 @@ func watchSession(op byte, pid int) {
 // positions, so a programme the first node aired has ended within a few
 // seconds of LIVE.
 const restartProgrammeLength = 2 * matrixSegment
+
+// oldNodeReady is what the pressed node's /readyz may answer once its channels
+// have stopped, inside its delivery drain: 200, or 503 for its content, its
+// stopped channels off the grid (MON-14), and never "draining", the drain flag,
+// which a takeover never sets (OUT-8; takenOver; the user, 2026-12-14).
+func oldNodeReady(status int, body string) bool {
+	return status == http.StatusOK || status == http.StatusServiceUnavailable && strings.HasPrefix(body, "not ready")
+}
+
+// requireProgrammePlaylistInSpan holds programme p's own media playlist of
+// channel's track (OUT-12) to listing at least one position, each dated by its
+// EXT-X-PROGRAM-DATE-TIME, or the last one plus the EXTINFs between, inside
+// [From, To) with its EXTINF ending by To.
+func requireProgrammePlaylistInSpan(t *testing.T, h *Harness, channel, track string, p listedProgramme) {
+	t.Helper()
+	from, fromErr := time.Parse(time.RFC3339, p.From)
+	to, toErr := time.Parse(time.RFC3339, p.To)
+	if fromErr != nil || toErr != nil {
+		t.Fatalf("%s: the programme's span %q to %q does not read: %v %v", channel, p.From, p.To, fromErr, toErr)
+	}
+	target := h.publicBase + "/channels/" + channel + "/programmes/" + p.From + "/hls/" + track + ".m3u8"
+	body, status, err := h.get(h.public, target)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("GET %s = %d (%v), want the programme's playlist\n%s", target, status, err, body)
+	}
+	base, _ := url.Parse(target)
+	positions, err := ParseMediaPlaylist(base, body)
+	if err != nil || len(positions) == 0 {
+		t.Fatalf("%s: the programme from %s lists no position (%v)\n%s", target, p.From, err, body)
+	}
+	dated := pdtPerPosition(t, string(body))
+	for _, position := range positions {
+		at, ok := dated[position.Number]
+		if !ok {
+			t.Errorf("%s: position %d carries no date (OUT-12)\n%s", target, position.Number, body)
+			continue
+		}
+		if at.Before(from) || at.Add(position.Duration).After(to) {
+			t.Errorf("%s: position %d dated %v for %v is not inside the programme's [%s, %s) (OUT-12)\n%s",
+				target, position.Number, at, position.Duration, p.From, p.To, body)
+		}
+	}
+	t.Logf("%s: %d positions, %d to %d, inside [%s, %s)", target, len(positions), positions[0].Number,
+		positions[len(positions)-1].Number, p.From, p.To)
+}
 
 // listedProgrammes reads GET /channels/{channel}/programmes.
 func listedProgrammes(h *Harness, channel string) ([]listedProgramme, string, error) {

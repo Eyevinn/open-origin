@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "open-origin deployment at acc31ff: one process, and everything outside it",
+    "title": "open-origin deployment at ac9c447: one process, and everything outside it",
     "quality_profile": "showcase",
     "viewBox": [
       1360,
@@ -145,7 +145,7 @@
       "id": "segdir",
       "type": "database",
       "label": "node.segdir",
-      "sublabel": "disk spill tier",
+      "sublabel": "spill tier; .state: timeline.db",
       "tag": "quota required",
       "pos": [
         820,
@@ -208,6 +208,20 @@
       "pos": [
         1120,
         77
+      ],
+      "size": [
+        190,
+        74
+      ]
+    },
+    {
+      "id": "taker",
+      "type": "external",
+      "label": "Taker",
+      "sublabel": "serve --takeover, same host",
+      "pos": [
+        1120,
+        287
       ],
       "size": [
         190,
@@ -294,6 +308,13 @@
       "to": "origin",
       "label": "playlists, segments",
       "variant": "emphasis"
+    },
+    {
+      "id": "taker-segdir",
+      "from": "taker",
+      "to": "segdir",
+      "label": "handoff.sock",
+      "variant": "dashed"
     }
   ],
   "cards": [
@@ -301,7 +322,7 @@
       "dot": "amber",
       "title": "No deployment descriptor exists",
       "items": [
-        "No Dockerfile, systemd unit, Kubernetes manifest or Terraform for the serving node; after the console's Restart exits 75, only the laptop rig (hack/viewer/rig.py) starts it again; deploy/ holds only the alert rules and their promtool tests",
+        "No Dockerfile, systemd unit, Kubernetes manifest or Terraform for the serving node; the console's Restart starts serve --takeover beside it; deploy/ holds only the alert rules and their promtool tests",
         "The one Dockerfile builds the DASH-IF conformance validator for the nightly lane; the one unit file is a macOS LaunchAgent for the weekly soak",
         "The three doors have no default port: examples/contribution-doors.cue picks 5010-5012, and those are the example's numbers"
       ]
@@ -311,7 +332,7 @@
       "title": "Declared, not exercised",
       "items": [
         "Node roles packager, view and worker are accepted by the schema; this build runs every role as all-in-one",
-        "The HA profile validates and logs configured_inert; go.mod carries no Postgres driver",
+        "The HA profile logs configured_inert; no Postgres driver; the writer term is a row in one node's SQLite file",
         "A listener edit takes effect only on restart, and with HA inert there is no second node to drain onto"
       ]
     }

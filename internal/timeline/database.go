@@ -88,6 +88,9 @@ func Open(path string, logger *slog.Logger) (*InProcess, error) {
 	if err := setAside(path, logger); err != nil {
 		return nil, err
 	}
+	if err := refuseNewer(path); err != nil {
+		return nil, fmt.Errorf("timeline: reading %s: %w", path, err)
+	}
 	// FULL rather than WAL's usual NORMAL: NORMAL loses the newest rows on a
 	// power cut, and a row is a Configuration, an Interval or a programme, a
 	// few per channel per day (ADR-0004).
@@ -114,15 +117,8 @@ func (t *InProcess) load(db *sql.DB) error {
 			return err
 		}
 	}
-	for _, table := range []string{"timeline_event", "timeline_term"} {
-		var newest int
-		if err := db.QueryRow("SELECT COALESCE(MAX(schema_version), 0) FROM " + table).Scan(&newest); err != nil {
-			return err
-		}
-		if newest > schemaVersion {
-			return fmt.Errorf("%s holds version %d and this binary reads up to %d: %w",
-				table, newest, schemaVersion, ErrNewerSchema)
-		}
+	if err := newer(db); err != nil {
+		return err
 	}
 
 	rows, err := db.Query(`SELECT seq, channel, config_id, term, event_type, payload
@@ -156,6 +152,45 @@ func (t *InProcess) load(db *sql.DB) error {
 		return err
 	}
 	t.replayed = len(t.records)
+	return nil
+}
+
+// refuseNewer refuses a file a newer binary wrote before Open writes anything
+// to it (HA-10 leaves its bytes as they are): the connection Open reads through
+// creates the schema, and closing it folds a -wal a killed newer node left into
+// the file and removes the -wal and -shm. This one reads without writing any of
+// the three: with no -wal the file holds every row and immutable opens nothing
+// beside it, and a -wal is read through a read-only -shm. A file this cannot
+// read, or that is not there yet, is left to load, which checks again.
+func refuseNewer(path string) error {
+	query := "?immutable=1"
+	if _, err := os.Lstat(path + "-wal"); err == nil {
+		query = "?mode=ro&readonly_shm=1"
+	}
+	db, err := sql.Open("sqlite", "file:"+path+query)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = db.Close() }()
+	if err := newer(db); errors.Is(err, ErrNewerSchema) {
+		return err
+	}
+	return nil
+}
+
+// newer refuses a database holding a row stamped with a version above this
+// binary's (HA-10).
+func newer(db *sql.DB) error {
+	for _, table := range []string{"timeline_event", "timeline_term"} {
+		var newest int
+		if err := db.QueryRow("SELECT COALESCE(MAX(schema_version), 0) FROM " + table).Scan(&newest); err != nil {
+			return err
+		}
+		if newest > schemaVersion {
+			return fmt.Errorf("%s holds version %d and this binary reads up to %d: %w",
+				table, newest, schemaVersion, ErrNewerSchema)
+		}
+	}
 	return nil
 }
 

@@ -969,6 +969,13 @@ type answeredTakeover struct {
 	stopHandoff func()
 }
 
+// takenOverStep, when set, is told each of takenOver's steps just before it is
+// taken: "srt closed" after the SRT door's close, then "end", "stop",
+// "delivery" and "control" before End, the channels' stop and the two drains.
+// It is a variable only so a test can see their order (#2789); nil in
+// production, and a test that sets it does not run in parallel.
+var takenOverStep func(step string)
+
 // takenOver is the running node's end of a takeover the taker answered (ADR-0017,
 // #2264): the taker writes, and this node's writes are dropped. The doors stop
 // admitting and close, the node stops reading its sockets and tells the taker
@@ -979,6 +986,11 @@ type answeredTakeover struct {
 // answer, and the node exits.
 func (s supervision) takenOver(h answeredTakeover) error {
 	defer close(h.done)
+	step := func(name string) {
+		if takenOverStep != nil {
+			takenOverStep(name)
+		}
+	}
 	h.stopHandoff()
 	cfg, _ := s.configs.Current()
 	begun := s.clock.Now()
@@ -997,7 +1009,9 @@ func (s supervision) takenOver(h answeredTakeover) error {
 	closed := s.listeners.CloseIngest()
 	if s.srt != nil {
 		closed = errors.Join(closed, s.srt.Close())
+		step("srt closed")
 	}
+	step("end")
 	ended := h.End(h.Newest())
 	if errors.Is(ended, ingest.ErrTakerStalled) {
 		// End stopped the reads before it closed the connection, so the taker,
@@ -1011,13 +1025,16 @@ func (s supervision) takenOver(h answeredTakeover) error {
 			"exits", "datagrams", datagrams, "bytes", bytes, "error", ended)
 	}
 	var stopped error
+	step("stop")
 	stop := func() { stopped = s.channels.StopAtOnce(ctx) }
 	if s.control != nil {
 		s.control.Quiesce(ctx, stop)
 	} else {
 		stop()
 	}
+	step("delivery")
 	delivery := s.listeners.DrainDelivery(ctx)
+	step("control")
 	control := s.listeners.DrainControl(ctx)
 	err := errors.Join(delivery, control, <-s.served)
 	// The drain's error and the phase that failed first, as drain's line names

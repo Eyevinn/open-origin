@@ -427,6 +427,24 @@ func psiPacket(pid, cc int, body []byte) []byte {
 	return pkt
 }
 
+// sectionPackets splits one section over as many transport packets as it takes,
+// the pointer field in the first and 0xFF stuffing after the last.
+func sectionPackets(pid int, body []byte) [][]byte {
+	payload := append([]byte{0x00}, body...)
+	var packets [][]byte
+	for cc := 0; len(payload) > 0; cc++ {
+		n := min(len(payload), payloadRoom)
+		pkt := transportHeader(pid, cc, cc == 0)
+		copy(pkt[headerLen:], payload[:n])
+		for i := headerLen + n; i < PacketSize; i++ {
+			pkt[i] = 0xFF
+		}
+		packets = append(packets, pkt)
+		payload = payload[n:]
+	}
+	return packets
+}
+
 // pesPacket wraps arbitrary payload bytes in a transport packet.
 //
 // A short payload is pushed to the end of the packet and the room in front of it
