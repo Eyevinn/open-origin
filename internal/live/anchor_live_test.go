@@ -39,7 +39,7 @@ import (
 // arrival down to a grid boundary (ADR-0002), so two nodes agree only while the
 // anchoring IDR's arrival does not straddle a boundary — and when it does they
 // differ by exactly one segment for the life of the anchor, which is what
-// fluxpackr_channel_anchor_nondeterministic exists to say.
+// open_origin_channel_anchor_nondeterministic exists to say.
 //
 // **Four things could still differ, and they are asserted separately so a
 // failure names which one moved.** The configID, which is projected from the
@@ -430,7 +430,7 @@ func assertAnchorIsDeterministic(t *testing.T, name string, h *Harness) {
 		t.Fatalf("%s node's metrics: %v", name, err)
 	}
 	want := fmt.Sprintf(
-		`fluxpackr_channel_anchor_nondeterministic{channel=%q,source="cmaf-ingest-tfdt"} 0`,
+		`open_origin_channel_anchor_nondeterministic{channel=%q,source="cmaf-ingest-tfdt"} 0`,
 		identityChannel)
 	if !strings.Contains(string(body), want) {
 		t.Fatalf("the %s node does not export %s — the channel declared the deterministic anchor "+
@@ -469,7 +469,7 @@ func assertNoDoorRefusals(t *testing.T, name string, h *Harness) {
 	t.Helper()
 
 	for _, reason := range []string{"off-grid", "not-sync-start"} {
-		metric := fmt.Sprintf(`fluxpackr_ingest_refusals_total{reason=%q,transport="cmaf-ingest"}`, reason)
+		metric := fmt.Sprintf(`open_origin_ingest_refusals_total{reason=%q,transport="cmaf-ingest"}`, reason)
 		value, present, body, err := h.metric(metric)
 		if err != nil {
 			t.Fatalf("%s node's metrics: %v", name, err)

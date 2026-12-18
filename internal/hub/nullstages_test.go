@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync/atomic"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The null topology lives in a test file, and that is the point of it rather than

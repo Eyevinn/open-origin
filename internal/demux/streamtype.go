@@ -1,6 +1,6 @@
 package demux
 
-import "github.com/Eyevinn/fluxpackr/internal/demux/psi"
+import "github.com/Eyevinn/open-origin/internal/demux/psi"
 
 // DEMUX-2's table: a stream type, refined by its descriptor loop where the stream
 // type alone is not enough.

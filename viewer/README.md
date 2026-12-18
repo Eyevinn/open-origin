@@ -12,9 +12,9 @@ open http://127.0.0.1:8001/
 
 The page's layout and words are the user's, approved from five mockups on 2026-11-02 (#1552). On
 2026-11-04 the user asked for a logo, programme thumbnails on the timeline and a shelf of recordings
-under it, which the page calls fluxplayr, and then for a gopher: fluxpackr's (`images/favico.svg`,
+under it, which the page calls fluxplayr, and then for a gopher: open-origin's (`images/favico.svg`,
 adapted from the Go gopher by Renée French, CC BY 4.0) with a play badge for its segment badge, the
-header's mark and the favicon, in the fluxpackr logo's slate, sky and amber.
+header's mark and the favicon, in the open-origin logo's slate, sky and amber.
 
 - **Times of day** are on the viewer's clock, in the browser's language, and 24-hour wherever the
   viewer's time zone is in Europe: a browser exposes its language but not the region set beside it,
@@ -94,7 +94,7 @@ reload that fails asks again a second later.
 
 ## The laptop rig
 
-`rig.py` brings up what the page and the console need on one laptop, from a tree with `./fluxpackr`
+`rig.py` brings up what the page and the console need on one laptop, from a tree with `./open-origin`
 built (`make build`) and `hack/player`'s modules installed (#1601):
 
 ```sh
@@ -111,11 +111,11 @@ open http://127.0.0.1:18592/     # the viewer page; the console is http://127.0.
   schedule through `hack/fieldtrial/svt-eit.py`. `--no-svt1` leaves it out.
 - `--window N` keeps N hours on each channel instead of 2, and sizes `segdirQuota` for them.
 - **Restart** in the console's header starts a new build without stopping the rig: the node drains
-  and exits with status 75, and the rig starts `./fluxpackr` again as it is on disk, so `make build`
+  and exits with status 75, and the rig starts `./open-origin` again as it is on disk, so `make build`
   then Restart runs the new node beside the same feed, page and Prometheus. Any other exit of the
   node stops the rig as before.
 - Both keep a 2 h window on disk, 8,482 MiB at most (`segdirQuota`, the declared bandwidths times
-  the window; 18,031 MiB with `--svt1-all`), under `--out` (default `$TMPDIR/fluxpackr-laptop-rig`).
+  the window; 18,031 MiB with `--svt1-all`), under `--out` (default `$TMPDIR/open-origin-laptop-rig`).
 - With Docker and the console lane's pinned Prometheus image pulled, a Prometheus scrapes the
   control port every 5 s and the console draws trends; without, the rig says so and runs on.
 - Every listener is on 127.0.0.1: ports 18590 (delivery), 18591 (control, the console), 18592 (the

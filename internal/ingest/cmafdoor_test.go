@@ -29,10 +29,10 @@ import (
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // recordingRefusals is the DoorReporter half every door test asserts against.
@@ -1219,7 +1219,7 @@ func corpusBytes(file string) ([]byte, error) {
 
 // A mid-stream timescale change is refused by name *and counted*, which is the
 // half a track-level test cannot show: the reason has to reach
-// fluxpackr_ingest_refusals_total for an operator to see an encoder that
+// open_origin_ingest_refusals_total for an operator to see an encoder that
 // re-declared its clock.
 func TestAMidStreamTimescaleChangeIsCountedAtTheDoor(t *testing.T) {
 	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
@@ -2308,7 +2308,7 @@ func TestTheDoorTellsACutBodyFromACompleteMalformedOne(t *testing.T) {
 		return out.Bytes()
 	}
 	prft := encode(mp4.CreatePrftBox(1, 0, 1, mp4.NTP64(1<<32), 0))
-	emsg := encode(&mp4.EmsgBox{Version: 1, TimeScale: 90000, ID: 1, SchemeIDURI: "urn:fluxpackr:test", Value: "1"})
+	emsg := encode(&mp4.EmsgBox{Version: 1, TimeScale: 90000, ID: 1, SchemeIDURI: "urn:open-origin:test", Value: "1"})
 	concat := func(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
 	stypPrft := concat(init, styp, prft)
 	stypEmsg := concat(init, styp, emsg)

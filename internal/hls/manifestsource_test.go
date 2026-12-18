@@ -28,7 +28,7 @@ import (
 func TestNeitherManifestRendererCanReachTheStore(t *testing.T) {
 	t.Parallel()
 
-	const module = "github.com/Eyevinn/fluxpackr/"
+	const module = "github.com/Eyevinn/open-origin/"
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatalf("locating the repository root: %v", err)

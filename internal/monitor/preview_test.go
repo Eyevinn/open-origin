@@ -17,11 +17,11 @@ import (
 	"github.com/Eyevinn/mp4ff/avc"
 	"github.com/Eyevinn/mp4ff/hevc"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/hub"
-	"github.com/Eyevinn/fluxpackr/internal/preview"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/preview"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // MON-4's HTTP surface. Everything that makes the decode safe lives in

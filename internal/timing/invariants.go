@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The stage's state invariants, groups A to E (epic #1683, tasks #1676 and #1677):

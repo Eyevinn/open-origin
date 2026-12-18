@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/output"
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/output"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The coalescing tests. reconfigure_test.go drives a single-video-track channel
@@ -369,7 +369,7 @@ func TestALadderReferenceRestartingAloneLeavesItsSiblingsOffConfigurationTwo(t *
 				"leaves off the map is missing data (ADR-0012, #1262)", leg, got)
 		}
 		if report.refused[leg] == 0 {
-			t.Errorf("A26 refused none of %s's units: the drop is not visible on fluxpackr_units_unanchorable_total", leg)
+			t.Errorf("A26 refused none of %s's units: the drop is not visible on open_origin_units_unanchorable_total", leg)
 		}
 		if got := strings.Count(logged, "track="+string(leg)+" reference=v1080"); got != 1 {
 			t.Errorf("the log names %s left out of the band %d times, want once:\n%s", leg, got, logged)

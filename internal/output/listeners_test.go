@@ -13,14 +13,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/hub"
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/testroutes"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timeline"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/testroutes"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timeline"
+	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
 // SEC-1 is the negative test that has to exist from the first commit. Added

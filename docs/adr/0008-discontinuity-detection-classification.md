@@ -74,7 +74,7 @@ The classification tree stands: a small timestamp-step fluctuation is still conc
 frame-rate with no boundary, and a discrepancy too large to treat that way is still a re-anchor. What
 changed is how the first branch is carried out. Inside ±1000 ppm the encoder's clock is let lead or
 lag: nothing is dropped and nothing is padded for drift, the grid does not move, and the skew is
-reported on `fluxpackr_ingest_clock_skew_seconds` and `_ppm` (runbook A16). Past ±1000 ppm the
+reported on `open_origin_ingest_clock_skew_seconds` and `_ppm` (runbook A16). Past ±1000 ppm the
 clock is re-anchored periodically, as #169 decided.
 
 The drop/pad correction was removed because it bought nothing and cost content. Positions come from
@@ -147,7 +147,7 @@ periodically, as #169 decided". Those addenda stay as the record of what was bui
 
 The node no longer corrects a drifting source clock at any rate. Removed: the offset bound (#609),
 the re-anchor of a clock measured past ±1000 ppm (#169), the clock-skew estimator both of them read
-with its two series (`fluxpackr_ingest_clock_skew_ppm`, `fluxpackr_ingest_clock_skew_restarts_total`),
+with its two series (`open_origin_ingest_clock_skew_ppm`, `open_origin_ingest_clock_skew_restarts_total`),
 the clock hand-off between ladder legs it fed (#655's offset half, #706), #653's drift correction of
 an audio re-map, and runbook A27. The classification tree above stands: a step past the drift
 tolerance is still a re-anchor, and a steady skew, whose every step is one frame, is concealed at any
@@ -159,7 +159,7 @@ anchor at +1000 ppm, 50 minutes at +1 %. A slow clock's positions pass the `2·d
 lose their late tails: at `d` = 2 s, 11 to 22 h after an anchor at 50 ppm. An audio track re-mapped
 alone (#233) on a drifting clock sits the clock's drift since the anchor off its video. #656's
 choice of one clock per channel holds with no bound behind it: every track rides the channel's one
-map. An operator sees the drift on `fluxpackr_ingest_clock_skew_seconds` (runbook A16: a ticket at
+map. An operator sees the drift on `open_origin_ingest_clock_skew_seconds` (runbook A16: a ticket at
 5 s, a page at 30 s), and the fix is the encoder's clock, then a channel restart to re-anchor it.
 
 What it bought was a smaller anchoring stage. The bound and its estimator were more than fifteen
@@ -198,7 +198,7 @@ corrupted SPS costs two boundaries, the damaged set and the intact one returning
 **The skip at the lead cap (#1045).** The 2026-10-14 correction above files the ~30 s skip of a fast
 clock as a defect. It is accepted for now and noted as to be solved later. The skew gauge is TIME-5's
 detection (REQUIREMENTS.md's TIME-5 note). Trigger to revisit: runbook A16's ticket,
-`fluxpackr_ingest_clock_skew_seconds` past +5 s, fires on the ahead side for a real source.
+`open_origin_ingest_clock_skew_seconds` past +5 s, fires on the ahead side for a real source.
 
 **A run whose IDRs land off their boundaries (#1073, #1077; #1079).** An unflagged step the stage
 conceals, or an off-phase restart after an outage past d/2, leaves every later IDR off its position's

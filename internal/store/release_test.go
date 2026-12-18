@@ -7,9 +7,9 @@ import (
 	"time"
 
 	// The MPD renderer registers itself; the test renders through api.
-	_ "github.com/Eyevinn/fluxpackr/internal/dash"
-	"github.com/Eyevinn/fluxpackr/internal/hls"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	_ "github.com/Eyevinn/open-origin/internal/dash"
+	"github.com/Eyevinn/open-origin/internal/hls"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // A namespace a newer Configuration took over from is released once the window

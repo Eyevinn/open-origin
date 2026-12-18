@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/ingest"
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/output"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/output"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The sink on an hls-program-date-time channel's own clock (#1342): the

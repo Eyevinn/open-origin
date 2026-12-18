@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // What an in-process resume opens its Configuration's timeline with (#1076).

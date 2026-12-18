@@ -3,7 +3,7 @@ package timing
 import (
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // LostAfter is a paced stage's lostAfter (pacing.go) for a segment duration and

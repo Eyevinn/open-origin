@@ -22,9 +22,9 @@ import (
 
 	"github.com/caddyserver/certmagic"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
 // MON-8 (b), asserted against a certificate authority this test makes itself.
@@ -223,8 +223,8 @@ func TestAStaticListenerTakesItsKeyFromEitherBranchOfASecretRef(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading the generated key back: %v", err)
 	}
-	t.Setenv("FLUXPACKR_TEST_TLS_KEY", string(key))
-	termination.KeyRef = &config.SecretRef{Env: "FLUXPACKR_TEST_TLS_KEY"}
+	t.Setenv("OPEN_ORIGIN_TEST_TLS_KEY", string(key))
+	termination.KeyRef = &config.SecretRef{Env: "OPEN_ORIGIN_TEST_TLS_KEY"}
 
 	cfg := loopback(t)
 	cfg.Public.TLS = termination
@@ -334,7 +334,7 @@ func staticTerminationFor(t *testing.T, leafKey crypto.Signer) (*config.TLSConfi
 	}
 	caTemplate := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "fluxpackr test CA"},
+		Subject:               pkix.Name{CommonName: "open-origin test CA"},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(time.Hour),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,

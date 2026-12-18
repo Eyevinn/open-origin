@@ -7,7 +7,7 @@ I-frame playlist — is **not** enough: a scrub-bar needs small **JPEG tiles**.
 
 ## Decision
 
-- **A derived image track.** fluxpackr generates low-res JPEG thumbnails by decoding **one video
+- **A derived image track.** open-origin generates low-res JPEG thumbnails by decoding **one video
   variant's IDRs at a configurable cadence** (default ~10 s), scaled down, and **tiled** into one image
   per configurable grid (to avoid a flood of tiny files). Published as a **DASH-IF tiled-thumbnail**
   AdaptationSet (`EssentialProperty …thumbnail_tile`, `NxM`) and an **HLS image playlist**

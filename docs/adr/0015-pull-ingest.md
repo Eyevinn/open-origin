@@ -87,7 +87,7 @@ writes the playlist chooses where the node sends requests.
   from the Unix epoch, as `cmaf-ingest-tfdt`'s do, and the timeline is an inherited one: the node
   numbers positions from the source's timestamps and never re-cuts a fragment.
 - **Determinism.** Two nodes pulling the same playlist compute the same offsets and so the same
-  positions, with no handshake. `fluxpackr_channel_anchor_nondeterministic` reads 0 on this anchor
+  positions, with no handshake. `open_origin_channel_anchor_nondeterministic` reads 0 on this anchor
   (ADR-0002's deterministic case).
 - **Which channels may use it.** Only a channel whose inputs are all `hls-pull`; anything else is
   refused at config load (PRD F5). The other way round (#1247, lead, auto-accepted): an `hls-pull`
@@ -147,7 +147,7 @@ amendment below). A refusal is never a quiet fallback to arrival time.
   within R of that whole d, and goes out again for the next d / rate. Its return is told as a
   `pdt.offset-changed` of +d. Audio is placed at its own PDT and plays throughout. Each refused
   video position is the packager's gap, filled as any missing position is. The operator's signal is
-  `fluxpackr_ingest_refusals_total{transport="hls-pull",reason="pdt-off-grid"}`, absent until the
+  `open_origin_ingest_refusals_total{transport="hls-pull",reason="pdt-off-grid"}`, absent until the
   first refusal. Deadlines come from the drifted PDT.
 
 **Behaviour 3: a playlist without PDT is refused** (PRD F8): at config load where that can be known,
@@ -190,7 +190,7 @@ refuse nearly all of them.
   segment, which was attempt 1's 16 s flap in the spike.
 - **A segment that cannot be fetched** is retried until its position's deadline, then given up; the
   position goes to concealment or filler (GEN-4, GEN-7). A segment never served is counted on
-  `fluxpackr_pull_fetch_failures_total`, not on the dropped-units edge (#1248, decision 6); that edge
+  `open_origin_pull_fetch_failures_total`, not on the dropped-units edge (#1248, decision 6); that edge
   counts units that were fetched and not offered, among them late and repeated ones. Each fetch has a
   deadline derived from the segment duration, so a slow or hung fetch never blocks the channel and a
   late segment costs only its own position (NFR-3, ING-11). That
@@ -204,7 +204,7 @@ refuse nearly all of them.
 - **A request with no headers after T/2 is hedged** (user, 2026-10-30, after the hls-pull
   pre-trials): an in-time segment's or a playlist's request is sent again on a new connection beside
   the first, which keeps the bound above; the first to succeed is used, the other cancelled, and
-  `fluxpackr_pull_hedges_total{object,outcome}` and an info line name which answered. A failure the
+  `open_origin_pull_hedges_total{object,outcome}` and an info line name which answered. A failure the
   origin answered on the first request stands at once.
   In 4h53m without it, every logged failure was one request waiting for headers on the shared, reused
   HTTP/2 connection while the other tracks on it were served: 7 segments given up, 6 filler events.
@@ -265,7 +265,7 @@ refuse nearly all of them.
 
 ### Names: reasons, series, events
 
-- **Refusals** (PRD Constraints) go on `fluxpackr_ingest_refusals_total{transport="hls-pull",reason}`.
+- **Refusals** (PRD Constraints) go on `open_origin_ingest_refusals_total{transport="hls-pull",reason}`.
   The new reasons are `host-not-allowed`, `pdt-missing`, `pdt-off-grid`, `playlist-too-large`,
   `playlist-malformed`, `no-rendition-under-cap`, and the four first-read reasons above. Segments reuse
   the door's reasons (`fragment-too-large`, `fragment-malformed`, `box-not-allowed`, `not-sync-start`,
@@ -274,7 +274,7 @@ refuse nearly all of them.
     turned away" (`internal/monitor/collectors.go`). An `hls-pull` refusal has no door and no peer that
     pushed, so the help text and the runbook's reason table are amended in the change that first
     counts one.
-- **Fetch failures** go on a new `fluxpackr_pull_fetch_failures_total{channel,input,object,reason}`,
+- **Fetch failures** go on a new `open_origin_pull_fetch_failures_total{channel,input,object,reason}`,
   with `object` `playlist` or `segment` and `reason` the closed set `http-4xx`, `http-5xx`, `timeout`,
   `connect`. It counts what the origin failed to serve, and is never summed with refusals, as SRT
   caller rejections are kept apart (#272). It carries `channel` (lead, auto-accepted on #1246), where
@@ -388,7 +388,7 @@ SourceReconnected, and the audio straddle concealed.
   | 44.1 kHz | 3.2 s | 687 of 137813 | 64 to 65 |
   | 44.1 kHz | 2 s | 188 of 86133 | 28 to 29 |
 
-  No window is empty on the last three shapes, so A28 (`FluxpackrMediaDiscardedContinuously`, five
+  No window is empty on the last three shapes, so A28 (`OpenOriginMediaDiscardedContinuously`, five
   minutes held for 30 minutes) raises a ticket 30 minutes after such a channel starts and stays
   firing. The fixture prints PDT to the nanosecond, so no lane shows it.
 - **A video-only input refused for a whole fault is not reported lost.** Its refusals are served, so

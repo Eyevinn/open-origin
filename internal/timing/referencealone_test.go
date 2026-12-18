@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Concern: a ladder's reference restarting alone, with its audio, while its
@@ -74,7 +74,7 @@ func TestAReferenceRestartingAloneLeavesItsSiblingsRefusedAtEveryArrivalPhase(t 
 							"the reference leaves off the map is missing data (ADR-0012, #1262)", leg, onNewMap[leg])
 					}
 					if refused[leg] == 0 {
-						t.Errorf("A26 refused none of %s's units: the drop is not visible on fluxpackr_units_unanchorable_total", leg)
+						t.Errorf("A26 refused none of %s's units: the drop is not visible on open_origin_units_unanchorable_total", leg)
 					}
 					if got := strings.Count(logged.String(), "track="+string(leg)+" reference="+string(legHi)); got != 1 {
 						t.Errorf("the log names %s left out of the band %d times, want once:\n%s", leg, got, logged.String())
@@ -294,7 +294,7 @@ func TestAReferenceSteppingForwardAloneLeavesItsSiblingsRefused(t *testing.T) {
 					}
 					if all[leg]+refused[leg] != frames {
 						t.Errorf("%s placed %d units and A26 refused %d, want all %d: the rest went uncounted "+
-							"on fluxpackr_units_unanchorable_total", leg, all[leg], refused[leg], frames)
+							"on open_origin_units_unanchorable_total", leg, all[leg], refused[leg], frames)
 					}
 					if got := strings.Count(logged.String(), "track="+string(leg)+" reference="+string(legHi)); got != 1 {
 						t.Errorf("the log names %s left out of the band %d times, want once:\n%s", leg, got, logged.String())

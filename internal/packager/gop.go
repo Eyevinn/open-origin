@@ -7,9 +7,9 @@ import (
 
 	"github.com/Eyevinn/mp4ff/mp4"
 
-	"github.com/Eyevinn/fluxpackr/internal/paramsets"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/paramsets"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // GEN-8 is one rule and three answers to it, and this file is both.

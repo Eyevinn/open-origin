@@ -1,8 +1,8 @@
 package hub
 
 import (
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/ingest"
 )
 
 // The cost model (OPS-1). Admission used to count channels, and a count says
@@ -27,7 +27,7 @@ import (
 //     around it fails when the committed table disagrees with them — so
 //     calibration moves numbers here and pastes what the failure prints, rather
 //     than starting a doc sweep.
-//   - The units are fluxpackr's own and are not seconds, bytes or cores. They
+//   - The units are open-origin's own and are not seconds, bytes or cores. They
 //     are an ordering over channel shapes: what they have to get right is that a
 //     channel costing twice another one weighs about twice as much.
 const (
@@ -73,7 +73,7 @@ const (
 	// Two things stay true whatever the ratios turn out to be, and they are the
 	// properties worth protecting: the terms that exist, and that a channel
 	// costing twice another one should weigh about twice as much. The units are
-	// fluxpackr's own and are not seconds, bytes or cores.
+	// open-origin's own and are not seconds, bytes or cores.
 	//
 	// One measured caution about the anchor: RSS at fifty channels did not
 	// settle inside the lane's budget, where it settled comfortably at twenty,

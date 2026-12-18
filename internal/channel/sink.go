@@ -9,13 +9,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/ingest"
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/output"
-	"github.com/Eyevinn/fluxpackr/internal/paramsets"
-	"github.com/Eyevinn/fluxpackr/internal/preview"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/output"
+	"github.com/Eyevinn/open-origin/internal/paramsets"
+	"github.com/Eyevinn/open-origin/internal/preview"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The sink is the whole of the write chain's composition: it runs the anchoring
@@ -1794,7 +1794,7 @@ func (s *Sink) smallestVideo(observed map[api.TrackID]api.ParamSets) api.TrackID
 //
 // No Interval opens for it: Sink.reanchor returns early when the published
 // anchor already matches the generation's, and the generation this opens was
-// opened with exactly that anchor — so fluxpackr_reanchors_total does not move
+// opened with exactly that anchor — so open_origin_reanchors_total does not move
 // for a rate change, which is the whole point of distinguishing the two.
 func (s *Sink) reconfigureForRate(placed timing.GridUnit) {
 	s.pending = newPendingReconfigure(placed, s.videoTrackNames(s.presentTracks()))

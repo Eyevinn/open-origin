@@ -13,9 +13,9 @@ import (
 
 	"github.com/Eyevinn/mp4ff/mp4"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The CMAF-Ingest door's canary conformance table (#734, OPS-5): a refusal

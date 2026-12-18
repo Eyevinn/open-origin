@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // hls-pull's rules that #1284's review found untested or wrong (#1248): the

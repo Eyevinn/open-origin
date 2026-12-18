@@ -10,9 +10,9 @@ import (
 
 	srt "github.com/datarhei/gosrt"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
 // holeRelay forwards datagrams between one SRT peer and the door, except every

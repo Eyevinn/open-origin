@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux/pes"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux/pes"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // An adaptation field's flags byte exists only when its adaptation_field_length

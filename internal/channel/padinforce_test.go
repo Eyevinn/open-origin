@@ -13,10 +13,10 @@ import (
 	"github.com/Eyevinn/mp4ff/avc"
 	"github.com/Eyevinn/mp4ff/mp4"
 
-	"github.com/Eyevinn/fluxpackr/internal/slate"
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/slate"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The parameter sets libx264 put in band on #371's declared channel, copied out

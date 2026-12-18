@@ -167,7 +167,7 @@ func TestABitrateOnlyParameterSetChangeIsAbsorbedUnderInbandCarriage(t *testing.
 // The change arrives through the same splice on the same continuous feed as the
 // absorbed pair — the second encode is the same source at 480×270 — so every
 // zero-tolerance counter the absorbed lanes assert is asserted here too,
-// `fluxpackr_reanchors_total` included. That is the whole difference from the
+// `open_origin_reanchors_total` included. That is the whole difference from the
 // encoder restart this lane used to perform: a restart re-anchors, and a
 // Configuration opened on a *fresh* anchor never had #172's defect to show.
 func TestAnInitDefiningChangeOpensExactlyOneBoundaryAndRetiresOneWindowLater(t *testing.T) {
@@ -296,7 +296,7 @@ type adoptionExpectation struct {
 	sampleEntry string
 
 	// absorbedAdoptions and adoptedAdoptions are what
-	// fluxpackr_format_adoptions_total must read for the **video** track at the
+	// open_origin_format_adoptions_total must read for the **video** track at the
 	// end of the run. They are the lane's only *positive* evidence that an
 	// absorbed change arrived at all: an absorption is invisible in every
 	// document by construction — same configID, same init bytes, no
@@ -434,7 +434,7 @@ func adoptionLane(t *testing.T, template string, want adoptionExpectation) {
 	// never stopped, so no position from the splice to one window past it may
 	// be slate. Read before the feeder's plan elapses, which is filled.
 	if after := adoptionFilled(t, h); !maps.Equal(after, filledAtSplice) {
-		t.Errorf("%s: fluxpackr_segments_filled_total moved across the splice, %v at it and %v one window"+
+		t.Errorf("%s: open_origin_segments_filled_total moved across the splice, %v at it and %v one window"+
 			" past it; a continuous feed's switch fills nothing", template, filledAtSplice, after)
 	}
 
@@ -452,7 +452,7 @@ func adoptionLane(t *testing.T, template string, want adoptionExpectation) {
 	if err != nil {
 		t.Fatalf("scraping /metrics: %v", err)
 	}
-	series := `fluxpackr_format_changes_total{channel="adoption",track="v1080"}`
+	series := `open_origin_format_changes_total{channel="adoption",track="v1080"}`
 	if changes := ParseMetrics(metrics)[series]; changes < 1 && want.splice != spliceTracks {
 		t.Errorf("%s: %s = %v after the splice, want at least 1: the second encode's parameter sets"+
 			" never reached the ingest edge's counter", template, series, changes)
@@ -467,7 +467,7 @@ func adoptionLane(t *testing.T, template string, want adoptionExpectation) {
 	h.Close()
 }
 
-// adoptionFilled is fluxpackr_segments_filled_total for each of the lane's
+// adoptionFilled is open_origin_segments_filled_total for each of the lane's
 // tracks; a series not yet exported is a track never filled.
 func adoptionFilled(t *testing.T, h *Harness) map[string]float64 {
 	t.Helper()
@@ -478,7 +478,7 @@ func adoptionFilled(t *testing.T, h *Harness) map[string]float64 {
 	values := ParseMetrics(body)
 	filled := map[string]float64{}
 	for _, track := range []string{"v1080", "a-main"} {
-		filled[track] = values[`fluxpackr_segments_filled_total{channel="adoption",track="`+track+`"}`]
+		filled[track] = values[`open_origin_segments_filled_total{channel="adoption",track="`+track+`"}`]
 	}
 	return filled
 }
@@ -713,9 +713,9 @@ func assertAdoptionReading(
 			" `anomalous` needs both halves of its rule", template, got)
 	}
 	for _, name := range []string{
-		`fluxpackr_segments_refused_total{channel="adoption",track="v1080"}`,
-		`fluxpackr_pts_implausible_total{channel="adoption",track="v1080"}`,
-		`fluxpackr_segments_missed_deadline_total{channel="adoption",track="v1080"}`,
+		`open_origin_segments_refused_total{channel="adoption",track="v1080"}`,
+		`open_origin_pts_implausible_total{channel="adoption",track="v1080"}`,
+		`open_origin_segments_missed_deadline_total{channel="adoption",track="v1080"}`,
 	} {
 		if got, present := values[name]; present && got != 0 {
 			t.Errorf("%s: %s = %v across a spliced feed, want flat", template, name, got)
@@ -730,7 +730,7 @@ func assertAdoptionReading(
 		{"rate", want.rateAdoptions},
 	} {
 		series := fmt.Sprintf(
-			`fluxpackr_format_adoptions_total{channel="adoption",outcome=%q,track="v1080"}`, outcome.name)
+			`open_origin_format_adoptions_total{channel="adoption",outcome=%q,track="v1080"}`, outcome.name)
 		got := values[series]
 		t.Logf("%s: %s = %v", template, series, got)
 		if int(got) != outcome.want {
@@ -745,7 +745,7 @@ func assertAdoptionReading(
 	for _, track := range want.unchangedTracks {
 		for _, outcome := range []string{"absorbed", "adopted", "rate"} {
 			series := fmt.Sprintf(
-				`fluxpackr_format_adoptions_total{channel="adoption",outcome=%q,track=%q}`,
+				`open_origin_format_adoptions_total{channel="adoption",outcome=%q,track=%q}`,
 				outcome, track)
 			if got := values[series]; got != 0 {
 				t.Errorf("%s: %s = %v, want 0 — %s's epoch never changed",
@@ -754,7 +754,7 @@ func assertAdoptionReading(
 		}
 	}
 	t.Logf("%s: format changes seen at the ingest edge: %v", template,
-		values[`fluxpackr_format_changes_total{channel="adoption",track="v1080"}`])
+		values[`open_origin_format_changes_total{channel="adoption",track="v1080"}`])
 }
 
 // reportHandoverLag is the lane's own measurement of how far behind a
@@ -939,18 +939,18 @@ func waitForAdoptionStateOn(t *testing.T, h *Harness, state string, tracks ...st
 			if err != nil {
 				return false, text, err
 			}
-			if !strings.Contains(text, `fluxpackr_channel_state{channel="adoption",state="`+state+`"} 1`) {
+			if !strings.Contains(text, `open_origin_channel_state{channel="adoption",state="`+state+`"} 1`) {
 				return false, text, nil
 			}
 			for _, track := range tracks {
 				if !strings.Contains(text,
-					fmt.Sprintf(`fluxpackr_track_missing{channel="adoption",track=%q} 0`, track)) {
+					fmt.Sprintf(`open_origin_track_missing{channel="adoption",track=%q} 0`, track)) {
 					return false, text, nil
 				}
 				// And producing, which is the fact the lane's readings rest on:
 				// track_missing is 0 before the first segment as well as after.
 				value, ok, _, metricErr := h.metric(fmt.Sprintf(
-					`fluxpackr_segments_produced_total{channel="adoption",track=%q}`, track))
+					`open_origin_segments_produced_total{channel="adoption",track=%q}`, track))
 				if metricErr != nil || !ok || value <= 0 {
 					return false, text, metricErr
 				}
@@ -1548,7 +1548,7 @@ func TestACMAFIngestHeaderChangeOpensANewConfigurationWithNoFillerGap(t *testing
 	}
 	after := ParseMetrics(mustScrape(t, r.Harness))
 	for _, track := range r.tracks() {
-		key := fmt.Sprintf(`fluxpackr_segments_filled_total{channel="ladder",track=%q}`, track)
+		key := fmt.Sprintf(`open_origin_segments_filled_total{channel="ladder",track=%q}`, track)
 		if filled := after[key] - before[key]; filled != 0 {
 			t.Errorf("%s filled %.0f segments across the header change; a new Configuration on an "+
 				"unbroken timeline fills nothing", track, filled)

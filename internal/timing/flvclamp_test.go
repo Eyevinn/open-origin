@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Concern: a unit on its track's last placed decode time on the FLV door

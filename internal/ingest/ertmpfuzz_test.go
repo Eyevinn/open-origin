@@ -7,8 +7,8 @@ import (
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 
-	"github.com/Eyevinn/fluxpackr/internal/paramsets"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/paramsets"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The two Enhanced RTMP parsers AD-9 makes a fuzz target before it makes them a

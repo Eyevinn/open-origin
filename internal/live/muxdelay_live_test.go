@@ -28,8 +28,8 @@ func TestEachTransportStreamInputExportsItsMuxDelay(t *testing.T) {
 		ready := true
 		for _, input := range inputs {
 			labels := fmt.Sprintf(`{channel="ladder",input=%q}`, input)
-			count := values["fluxpackr_ingest_mux_delay_seconds_count"+labels]
-			sum := values["fluxpackr_ingest_mux_delay_seconds_sum"+labels]
+			count := values["open_origin_ingest_mux_delay_seconds_count"+labels]
+			sum := values["open_origin_ingest_mux_delay_seconds_sum"+labels]
 			mean := 0.0
 			if count > 0 {
 				mean = sum / count

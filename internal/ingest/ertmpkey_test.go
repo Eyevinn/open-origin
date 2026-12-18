@@ -6,7 +6,7 @@ import (
 	"go/token"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // A concern file: how the eRTMP door compares a stream key, read from the

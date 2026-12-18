@@ -5,10 +5,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/hub"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The store forgets at the source (#572): a channel that opens a Configuration
@@ -72,10 +72,10 @@ func TestASupervisedRebuildKeepsEveryRemainingSeries(t *testing.T) {
 
 	health.Open("ch-a", tracks, inputs, false)
 
-	if got := gauge(t, health, "fluxpackr_segments_produced_total"); got != 2 {
+	if got := gauge(t, health, "open_origin_segments_produced_total"); got != 2 {
 		t.Errorf("segments_produced_total = %v after a rebuild of the same Configuration, want 2", got)
 	}
-	if got := gauge(t, health, "fluxpackr_input_active"); got != 1 {
+	if got := gauge(t, health, "open_origin_input_active"); got != 1 {
 		t.Errorf("input_active = %v after a rebuild of the same Configuration, want 1", got)
 	}
 }

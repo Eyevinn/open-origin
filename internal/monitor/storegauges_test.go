@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The resident ring and spill gauges per {channel, track} through a
@@ -121,8 +121,8 @@ func TestTheResidentGaugesSumATracksNamespacesThroughAReconfiguration(t *testing
 						continue
 					}
 					exported := scrape(t, health)
-					ring, _ := gaugeOf(t, exported, "fluxpackr_partition_resident_segments")
-					disk, _ := gaugeOf(t, exported, "fluxpackr_spill_resident_bytes")
+					ring, _ := gaugeOf(t, exported, "open_origin_partition_resident_segments")
+					disk, _ := gaugeOf(t, exported, "open_origin_spill_resident_bytes")
 					if ring != sum(reporter.ring) || disk != sum(reporter.disk) {
 						wrong++
 						t.Logf("segment %d: ring gauge %d, namespaces %v; disk gauge %d, namespaces %v",
@@ -144,7 +144,7 @@ func TestTheResidentGaugesSumATracksNamespacesThroughAReconfiguration(t *testing
 				t.Fatalf("the store released no namespace, so this proves nothing: %v", reporter.ring)
 			}
 			exported := scrape(t, health)
-			for _, family := range []string{"fluxpackr_partition_resident_segments", "fluxpackr_spill_resident_bytes"} {
+			for _, family := range []string{"open_origin_partition_resident_segments", "open_origin_spill_resident_bytes"} {
 				if value, present := gaugeOf(t, exported, family); present {
 					t.Errorf("%s outlived the release of the track's last namespace at %d", family, value)
 				}

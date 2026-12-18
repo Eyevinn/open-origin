@@ -9,7 +9,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The anchoring stage is the first half of the channel's write chain, and its
@@ -59,7 +59,7 @@ type Reporter interface {
 	// #727), or it sits on the decode time its track placed last and opens no
 	// new parameter-set epoch (#1702, #1715), on any input but Enhanced RTMP,
 	// which passes the repeat on and counts it on
-	// fluxpackr_ingest_dts_repeats_total (#1786). A refused unit is dropped
+	// open_origin_ingest_dts_repeats_total (#1786). A refused unit is dropped
 	// rather than packaged, which is what keeps a single corrupted timestamp
 	// from becoming the store's high-water mark for the life of the
 	// Configuration.
@@ -122,7 +122,7 @@ type Reporter interface {
 	DroppedOn(edge string, track api.TrackID, n int)
 }
 
-// ReanchorEdge is the fluxpackr_dropped_units_total edge this stage counts a
+// ReanchorEdge is the open_origin_dropped_units_total edge this stage counts a
 // re-anchor's discards on (#645): the media the pacer was still holding ahead
 // of the clock for the abandoned anchor, the units of the anchoring run ahead
 // of its IDR, a closed Interval's tail arriving after the new anchor, and
@@ -137,7 +137,7 @@ const ReanchorEdge = "timing-reanchor"
 
 // ReanchorCause is why a re-anchor opened its Interval, as far as this stage
 // can tell at the boundary (#759): the verdict that opened it, not whatever
-// else the stage knew about the run. It labels fluxpackr_reanchors_total, so a
+// else the stage knew about the run. It labels open_origin_reanchors_total, so a
 // rule can read one cause apart from the rest: a session rebinding over and
 // over is a broken path, where one encoder restart is a fact of life.
 type ReanchorCause string
@@ -1327,7 +1327,7 @@ func (s *stage) log(message string, args ...any) {
 // line nobody should act on into every outage lane in the suite and into every
 // operator's alerting, for the one event that means the node handled it. What
 // an operator is warned about here is the *refusal*, and that has a counter and
-// an alert of its own (fluxpackr_units_unanchorable_total, runbook A26).
+// an alert of its own (open_origin_units_unanchorable_total, runbook A26).
 func (s *stage) note(message string, args ...any) {
 	s.options.Logger.Info(message, args...)
 }

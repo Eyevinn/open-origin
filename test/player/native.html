@@ -1,6 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>fluxpackr — Safari native HLS</title>
+<title>open-origin — Safari native HLS</title>
 <style>
   :root { color-scheme: dark light }
   body { font: 13px/1.5 ui-monospace, Menlo, monospace; margin: 1.5rem }
@@ -79,7 +79,7 @@ setInterval(() => {
 // Safari's native engine tells a page only MEDIA_ERR_*, so the name is
 // carried rather than just the numeric code — a stdlib WebDriver client has
 // no console access to decode it itself.
-window.fluxpackrNative = {
+window.openOriginNative = {
   snapshot() {
     const err = video.error;
     return {

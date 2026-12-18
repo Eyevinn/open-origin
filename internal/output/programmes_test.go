@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The programmes below are scripted around fixture's three segments, which
@@ -652,7 +652,7 @@ func TestTheProgrammeListIsCountedUnderItsOwnKind(t *testing.T) {
 	}
 	counted := map[string]float64{}
 	for _, family := range families {
-		if family.GetName() != "fluxpackr_delivery_requests_total" {
+		if family.GetName() != "open_origin_delivery_requests_total" {
 			continue
 		}
 		for _, series := range family.GetMetric() {
@@ -664,6 +664,6 @@ func TestTheProgrammeListIsCountedUnderItsOwnKind(t *testing.T) {
 		}
 	}
 	if want := map[string]float64{"programmes  200": 1, "manifest hls 200": 1}; !maps.Equal(counted, want) {
-		t.Errorf("fluxpackr_delivery_requests_total by kind, protocol and code = %v, want %v", counted, want)
+		t.Errorf("open_origin_delivery_requests_total by kind, protocol and code = %v, want %v", counted, want)
 	}
 }

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // This file holds the stage's half of #471 to the flag it was decided for. A

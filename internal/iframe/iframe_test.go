@@ -3,8 +3,8 @@ package iframe_test
 import (
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/iframe"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/iframe"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // TestATracksDerivedNameRoundTrips. The name is the marker, so the two directions

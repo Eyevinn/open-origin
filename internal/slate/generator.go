@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Pattern is the picture a slate carries under its overlay.

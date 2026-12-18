@@ -1,6 +1,6 @@
 // hack/player/assertions.mjs — pure snapshot logic for the Chrome driver.
 //
-// Everything here is a pure function over `window.fluxpackrHarness.snapshot()`
+// Everything here is a pure function over `window.openOriginHarness.snapshot()`
 // shapes (see index.html) and imports nothing from Playwright, so
 // `assertions.test.mjs` proves the state machine with `node --test` and no
 // browser at all. `drive.mjs` is the only file in this directory that opens a
@@ -755,7 +755,7 @@ export function evaluateReconfigurationRecovery({
 // player.seek() (dash) / setting the native currentTime (hls.js, which has
 // no separate seek call of its own — README.md's control surface only names
 // a seek API for dash) is always reachable through
-// window.fluxpackrHarness, so a DVR seek scenario never reports
+// window.openOriginHarness, so a DVR seek scenario never reports
 // inconclusive-harness: the call either reaches the network (fragmentRequests
 // grows and playback resumes at the target) or it does not, and both are
 // real findings about the player under test, not about the driver.

@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The step re-anchor and the drift margin (ADR-0008's step tolerance): what a

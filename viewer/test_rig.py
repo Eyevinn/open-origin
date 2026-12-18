@@ -30,8 +30,8 @@ class Schedule(unittest.TestCase):
 
     def test_the_xmltv_names_each_programme_in_utc_seconds(self):
         progs = rig.schedule(1_800_000_000, hours=1)
-        doc = rig.xmltv(progs, "test.fluxpackr.test")
-        rows = re.findall(r'<programme channel="test.fluxpackr.test" start="(\d{14}) \+0000" '
+        doc = rig.xmltv(progs, "test.open-origin.test")
+        rows = re.findall(r'<programme channel="test.open-origin.test" start="(\d{14}) \+0000" '
                           r'stop="(\d{14}) \+0000"><title>([^<]+)</title>', doc)
         self.assertEqual(len(rows), 12)
         self.assertEqual(rows[0][2], progs[0]["title"])
@@ -39,7 +39,7 @@ class Schedule(unittest.TestCase):
 
     def test_the_xmltv_gives_each_programme_its_titles_desc_and_category(self):
         progs = rig.schedule(1_800_000_000, hours=1)
-        root = ET.fromstring(rig.xmltv(progs, "test.fluxpackr.test"))
+        root = ET.fromstring(rig.xmltv(progs, "test.open-origin.test"))
         got = {(p.findtext("title"), p.findtext("category"), p.findtext("desc")) for p in root.iter("programme")}
         self.assertEqual(got, {(title, *rig.ABOUT[title]) for title in {p["title"] for p in progs}})
         self.assertTrue(all(category and desc for _, category, desc in got))
@@ -47,7 +47,7 @@ class Schedule(unittest.TestCase):
 
 class Restart(unittest.TestCase):
     def test_only_the_node_exiting_for_a_restart_is_started_again(self):
-        # The console's Restart drains the node and exits it with 75 (cmd/fluxpackr's exitRestart)
+        # The console's Restart drains the node and exits it with 75 (cmd/open-origin's exitRestart)
         self.assertEqual(rig.NODE_RESTART, 75)
         self.assertTrue(rig.restarts("node", 75))
         self.assertFalse(rig.restarts("node", 0))

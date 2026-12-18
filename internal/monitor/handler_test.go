@@ -17,13 +17,13 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/hub"
-	"github.com/Eyevinn/fluxpackr/internal/schedule"
-	"github.com/Eyevinn/fluxpackr/internal/testgolden"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/schedule"
+	"github.com/Eyevinn/open-origin/internal/testgolden"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 func TestHealthzIsProcessLiveness(t *testing.T) {
@@ -311,9 +311,9 @@ func TestMetricsAreServedAndCountRequests(t *testing.T) {
 
 	body := do(t, handler, http.MethodGet, "/metrics", nil).Body.String()
 	for _, series := range []string{
-		`fluxpackr_control_requests_total{code="200"} 1`,
-		`fluxpackr_control_requests_total{code="404"} 1`,
-		"fluxpackr_control_request_duration_milliseconds_bucket",
+		`open_origin_control_requests_total{code="200"} 1`,
+		`open_origin_control_requests_total{code="404"} 1`,
+		"open_origin_control_request_duration_milliseconds_bucket",
 		"go_goroutines",
 	} {
 		if !strings.Contains(body, series) {
@@ -345,10 +345,10 @@ func TestAServerErrorMovesItsOwnStatusSeriesOnBothListeners(t *testing.T) {
 	promhttp.HandlerFor(metrics.Registry(), promhttp.HandlerOpts{}).
 		ServeHTTP(export, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	for _, series := range []string{
-		`fluxpackr_control_requests_total{code="500"} 1`,
-		`fluxpackr_control_requests_total{code="501"} 1`,
-		`fluxpackr_delivery_requests_total{code="500",kind="media",protocol="hls"} 1`,
-		`fluxpackr_delivery_requests_total{code="501",kind="media",protocol="hls"} 1`,
+		`open_origin_control_requests_total{code="500"} 1`,
+		`open_origin_control_requests_total{code="501"} 1`,
+		`open_origin_delivery_requests_total{code="500",kind="media",protocol="hls"} 1`,
+		`open_origin_delivery_requests_total{code="501",kind="media",protocol="hls"} 1`,
 	} {
 		if !strings.Contains(export.Body.String(), series) {
 			t.Errorf("%q is missing from:\n%s", series, export.Body)
@@ -376,8 +376,8 @@ func TestTheRequestHistogramReadsTheInjectedClock(t *testing.T) {
 
 	// 250ms lands above the 200ms bucket and at or below the 500ms one.
 	for _, series := range []string{
-		`fluxpackr_control_request_duration_milliseconds_bucket{code="200",le="200"} 0`,
-		`fluxpackr_control_request_duration_milliseconds_bucket{code="200",le="500"} 1`,
+		`open_origin_control_request_duration_milliseconds_bucket{code="200",le="200"} 0`,
+		`open_origin_control_request_duration_milliseconds_bucket{code="200",le="500"} 1`,
 	} {
 		if !strings.Contains(export.Body.String(), series) {
 			t.Errorf("the histogram did not observe scripted time; %q is missing from:\n%s",

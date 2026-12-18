@@ -628,7 +628,7 @@ func settledSegment(t *testing.T, h *Harness, track string) string {
 // did X happen" off this helper is asserting on an uncontrolled variable.
 //
 // It stays, because naming the position is a real use and the only instrument
-// that carries a grid cell at all: `fluxpackr_segments_produced_total` counts
+// that carries a grid cell at all: `open_origin_segments_produced_total` counts
 // completions and does not number them (MON-12). spill_gap and spill_overrun want
 // the number and not the instant, which is why they still call this.
 func requireTheLiveEdgeJustTurned(t *testing.T, h *Harness, track string) int64 {
@@ -655,7 +655,7 @@ func requireTheLiveEdgeJustTurned(t *testing.T, h *Harness, track string) int64 
 }
 
 // requireThePackagerJustClosedAPosition waits until the node's own
-// `fluxpackr_segments_produced_total` moves for one track, and returns the count
+// `open_origin_segments_produced_total` moves for one track, and returns the count
 // it moved to.
 //
 // **This is the observable requireTheLiveEdgeJustTurned is not** (#192), and the
@@ -693,7 +693,7 @@ func requireTheLiveEdgeJustTurned(t *testing.T, h *Harness, track string) int64 
 func requireThePackagerJustClosedAPosition(t *testing.T, h *Harness, track string) float64 {
 	t.Helper()
 
-	key := fmt.Sprintf(`fluxpackr_segments_produced_total{channel="ladder",track=%q}`, track)
+	key := fmt.Sprintf(`open_origin_segments_produced_total{channel="ladder",track=%q}`, track)
 	var held float64
 	var seen bool
 	var last string
@@ -815,13 +815,13 @@ func mediaRequestsServed(h *Harness) (float64, string, error) {
 	var total float64
 	found := false
 	for key, value := range ParseMetrics(body) {
-		if strings.HasPrefix(key, "fluxpackr_delivery_requests_total{") && strings.Contains(key, `kind="media"`) {
+		if strings.HasPrefix(key, "open_origin_delivery_requests_total{") && strings.Contains(key, `kind="media"`) {
 			total += value
 			found = true
 		}
 	}
 	if !found {
-		return 0, string(body), fmt.Errorf("no fluxpackr_delivery_requests_total series for the media route class")
+		return 0, string(body), fmt.Errorf("no open_origin_delivery_requests_total series for the media route class")
 	}
 	return total, string(body), nil
 }
@@ -1035,7 +1035,7 @@ func TestAControlTransactionDuringTheDrainIsRefusedAndRestartsNothing(t *testing
 	}
 }
 
-// restartExitStatus is cmd/fluxpackr's exitRestart, sysexits' EX_TEMPFAIL.
+// restartExitStatus is cmd/open-origin's exitRestart, sysexits' EX_TEMPFAIL.
 const restartExitStatus = 75
 
 // TestAControlRestartDrainsAsASIGTERMDoesAndExitsForItsSupervisor is the
@@ -1465,7 +1465,7 @@ func (r *matrixRun) connectDuringTheDrain(t *testing.T, feed matrixFeed) string 
 // counter to move, and returns its value. Zero is the finding; it is not
 // fatal, so a node that fails it still drains and says what its channel did.
 func (r *matrixRun) drainRefusals(transport string) float64 {
-	key := fmt.Sprintf(`fluxpackr_ingest_refusals_total{reason="draining",transport=%q}`, transport)
+	key := fmt.Sprintf(`open_origin_ingest_refusals_total{reason="draining",transport=%q}`, transport)
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(waitForPoll) {
 		if value, ok, _, err := r.metric(key); err == nil && ok && value > 0 {
 			return value

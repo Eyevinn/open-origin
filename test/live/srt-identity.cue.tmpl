@@ -29,7 +29,7 @@
 // carries a 120 ms latency buffer the UDP leg does not, so when the shared IDR's
 // arrival straddles a grid boundary the two channels anchor one cell apart and
 // differ by exactly one segment for the life of the anchor, which is precisely
-// what `fluxpackr_channel_anchor_nondeterministic`'s own description warns
+// what `open_origin_channel_anchor_nondeterministic`'s own description warns
 // about. Both still number off the same wall clock, so they list the *same*
 // position numbers over different media; the lane therefore reads the two
 // anchors off the node's own interval.opened rows before it fetches a byte, and

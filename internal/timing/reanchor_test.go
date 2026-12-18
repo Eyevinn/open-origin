@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/testsupport/timingshapes"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/testsupport/timingshapes"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The evidence buffer's tests are written against a fixture that can express
@@ -1516,7 +1516,7 @@ func TestTheUnitAfterAReanchorDroppedAWholeBurstIsStillChecked(t *testing.T) {
 	report := &recordingReporter{}
 	options := ladderTracks()
 	options.Report = report
-	// What a live channel runs (cmd/fluxpackr sets Live), and the pacer is where
+	// What a live channel runs (cmd/open-origin sets Live), and the pacer is where
 	// the cost of a unit placed above the live edge is actually paid.
 	options.PaceToArrival = true
 

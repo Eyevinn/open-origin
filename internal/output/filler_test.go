@@ -7,13 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/packager"
-	"github.com/Eyevinn/fluxpackr/internal/paramsets"
-	"github.com/Eyevinn/fluxpackr/internal/slate"
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/timeline"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/packager"
+	"github.com/Eyevinn/open-origin/internal/paramsets"
+	"github.com/Eyevinn/open-origin/internal/slate"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/timeline"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // This file holds AD-6's read edge to the one standard that means anything: the

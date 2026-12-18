@@ -4,7 +4,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The user guide's clauses Outside cites, by the names its "Input

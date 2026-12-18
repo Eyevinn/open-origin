@@ -63,7 +63,7 @@ test('a chart draws each line at its points and breaks it where Prometheus has n
   assert.match(html, /<ul class="legend"><li class="line-0">a-en<\/li><li class="line-1">v720<\/li><\/ul>/);
   assert.match(html, /<div class="scale"><span>3.25 s<\/span><span>0 s<\/span><\/div>/);
   // The PromQL the route sent is the caption's hover.
-  assert.match(html, /<figcaption title="max by \(track\) \(fluxpackr_segment_freshness_seconds\{channel=&#34;ch-a&#34;\}\)">segment freshness by track<\/figcaption>/);
+  assert.match(html, /<figcaption title="max by \(track\) \(open_origin_segment_freshness_seconds\{channel=&#34;ch-a&#34;\}\)">segment freshness by track<\/figcaption>/);
 });
 
 test('runs splits at a missing step and keeps consecutive steps together', () => {
@@ -117,8 +117,8 @@ const labels = (html) => [...html.matchAll(/<span class="label">([^<]*)<\/span>/
 const zeroLine = /<path class="line-0" d="M0\.0,56\.0(L[\d.]+,56\.0){240}"\/>/;
 
 test('an input the node does not meter has no bitrate sparkline, and the others close up; missed deadlines with no series is zero', async () => {
-  // hls-pull: no fluxpackr_ingest_bitrate_bps series, so the route answers bitrate with no line.
-  // A healthy channel has never missed a deadline: fluxpackr_segments_missed_deadline_total is
+  // hls-pull: no open_origin_ingest_bitrate_bps series, so the route answers bitrate with no line.
+  // A healthy channel has never missed a deadline: open_origin_segments_missed_deadline_total is
   // absent until the first, so the route answers missed with no line either.
   const at = (v) => [[1786701600, v]];
   const series = [

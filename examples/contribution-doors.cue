@@ -1,7 +1,7 @@
 // examples/contribution-doors.cue — the three contribution transports on their
 // three doors, side by side (ING-4, ING-5, ING-14).
 //
-//	fluxpackr serve -config examples/contribution-doors.cue
+//	open-origin serve -config examples/contribution-doors.cue
 //
 // One node, three channels, one door each. It is the example that answers the
 // question every other example leaves open: a contribution feed does not arrive
@@ -27,9 +27,9 @@
 // first.
 //
 //	umask 077
-//	printf '1d670d3fbbc3684c3a0734100580581c' > /tmp/fluxpackr-srt-passphrase
-//	printf '794fadb1dda6cdb161ef1b915b7b4d1c' > /tmp/fluxpackr-rtmp-stream-key
-//	printf 'f3307f8cf644c0da2c1dfb68cc3c5e64' > /tmp/fluxpackr-cmaf-ingest-token
+//	printf '1d670d3fbbc3684c3a0734100580581c' > /tmp/open-origin-srt-passphrase
+//	printf '794fadb1dda6cdb161ef1b915b7b4d1c' > /tmp/open-origin-rtmp-stream-key
+//	printf 'f3307f8cf644c0da2c1dfb68cc3c5e64' > /tmp/open-origin-cmaf-ingest-token
 //
 // Then feed any one of them. SRT, as a caller dialling the door — note
 // `-f mpegts` before an `srt://` output, which ffmpeg cannot infer from a scheme
@@ -51,7 +51,7 @@
 // this repository ships, presenting the door's bearer token:
 //
 //	go run ./hack/cmafposter -url http://127.0.0.1:5012/live/cmaf-in \
-//	  -auth "Bearer $(cat /tmp/fluxpackr-cmaf-ingest-token)" \
+//	  -auth "Bearer $(cat /tmp/open-origin-cmaf-ingest-token)" \
 //	  -fixture ./hack/cmafposter/testdata -wallclock
 //
 // **A 29.97 fps publisher over Enhanced RTMP is worth knowing about before you
@@ -66,7 +66,7 @@
 // must not be a way to break it. The numbers below are a starting point for a
 // door reachable from anything but a private contribution VLAN, and every
 // refusal is counted under a named reason —
-// `fluxpackr_ingest_refusals_total{transport,reason}`, where the limiter's three
+// `open_origin_ingest_refusals_total{transport,reason}`, where the limiter's three
 // reasons are `connections`, `attempts` and `bytes` — so an operator can watch
 // what a bound would have refused before they set it.
 listeners: {
@@ -80,7 +80,7 @@ listeners: {
 		// unencrypted connections. The loader refuses one off loopback unless
 		// every listener input below declares a passphraseRef of its own
 		// (#509), so this door on 0.0.0.0 needs this line or those.
-		passphraseRef: file: "/tmp/fluxpackr-srt-passphrase"
+		passphraseRef: file: "/tmp/open-origin-srt-passphrase"
 		// The TSBPD delay every connection arriving here negotiates — the one
 		// number an SRT deployment is tuned by, and the rule of thumb is about
 		// four times the contribution RTT. 120ms is the protocol's own default
@@ -123,7 +123,7 @@ listeners: {
 		// "basic" compares a "user:password" instead. "none" is refused at
 		// load on any bind but loopback, this one included: anyone who can
 		// reach an unguarded door can POST media into a channel (MON-10).
-		auth: {mode: "bearer", credentialRef: file: "/tmp/fluxpackr-cmaf-ingest-token"}
+		auth: {mode: "bearer", credentialRef: file: "/tmp/open-origin-cmaf-ingest-token"}
 		limits: {connections: 8, attemptsPerMinute: 60, bytesPerSecond: 12_500_000}
 	}
 }
@@ -161,7 +161,7 @@ channels: {
 				// "live" whose keys are one value would both route to the first,
 				// so the node refuses them (#733).
 				transport: "ertmp", app: "live"
-				streamKeyRef: file: "/tmp/fluxpackr-rtmp-stream-key"
+				streamKeyRef: file: "/tmp/open-origin-rtmp-stream-key"
 				// What happens when a second publisher arrives with the same
 				// app and key while the first is live. "refuse" keeps the
 				// incumbent, which is what a contribution feed with one encoder

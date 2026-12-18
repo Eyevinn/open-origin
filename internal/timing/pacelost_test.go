@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // When the paced stage reads a session as lost and what it does then. A lost

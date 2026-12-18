@@ -11,13 +11,13 @@ import (
 	"cuelang.org/go/cue/cuecontext"
 	cueyaml "cuelang.org/go/encoding/yaml"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/dash"
-	"github.com/Eyevinn/fluxpackr/internal/hls"
-	"github.com/Eyevinn/fluxpackr/internal/hub"
-	"github.com/Eyevinn/fluxpackr/internal/preview"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/dash"
+	"github.com/Eyevinn/open-origin/internal/hls"
+	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/preview"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // SH1 (#1713). TestEveryAlertExpressionNamesAMetricTheRegistryExports holds a
@@ -46,7 +46,7 @@ func emittedLabelValues() map[string]map[string][]string {
 	for _, c := range timing.ReanchorCauses() {
 		causes = append(causes, string(c))
 	}
-	// fluxpackr_thumbnail_failures_total exports these four plus queue and no_idr,
+	// open_origin_thumbnail_failures_total exports these four plus queue and no_idr,
 	// which internal/channel keeps unexported and cannot hand to this package (it
 	// imports it). So a thumbnail selector on queue or no_idr is a red here.
 	for _, r := range []preview.Reason{preview.ReasonBudget, preview.ReasonPanic, preview.ReasonDecode, preview.ReasonUnsupported} {
@@ -71,18 +71,18 @@ func emittedLabelValues() map[string]map[string][]string {
 	kinds := []string{string(KindManifest), string(KindInit), string(KindMedia), string(KindImage), string(KindProgrammes)}
 
 	return map[string]map[string][]string{
-		"fluxpackr_channel_state":                   {"state": states},
-		"fluxpackr_channel_state_time_seconds":      {"state": states},
-		"fluxpackr_channel_lifecycle":               {"lifecycle": lifecycles},
-		"fluxpackr_dropped_units_total":             {"edge": edges},
-		"fluxpackr_channel_anchor_nondeterministic": {"source": config.SupportedAnchorSources},
-		"fluxpackr_reanchors_total":                 {"cause": causes},
-		"fluxpackr_units_unanchorable_total":        {"reason": {unanchorableOffMap, unanchorableGOPOffGrid}},
-		"fluxpackr_preview_failures_total":          {"reason": reasons},
-		"fluxpackr_thumbnail_failures_total":        {"reason": reasons},
-		"fluxpackr_ingest_pts_residual_seconds":     {"side": residualSides[:], "le": les},
-		"fluxpackr_delivery_requests_total":         {"kind": kinds, "protocol": protocols, "code": codes},
-		"fluxpackr_control_requests_total":          {"code": codes},
+		"open_origin_channel_state":                   {"state": states},
+		"open_origin_channel_state_time_seconds":      {"state": states},
+		"open_origin_channel_lifecycle":               {"lifecycle": lifecycles},
+		"open_origin_dropped_units_total":             {"edge": edges},
+		"open_origin_channel_anchor_nondeterministic": {"source": config.SupportedAnchorSources},
+		"open_origin_reanchors_total":                 {"cause": causes},
+		"open_origin_units_unanchorable_total":        {"reason": {unanchorableOffMap, unanchorableGOPOffGrid}},
+		"open_origin_preview_failures_total":          {"reason": reasons},
+		"open_origin_thumbnail_failures_total":        {"reason": reasons},
+		"open_origin_ingest_pts_residual_seconds":     {"side": residualSides[:], "le": les},
+		"open_origin_delivery_requests_total":         {"kind": kinds, "protocol": protocols, "code": codes},
+		"open_origin_control_requests_total":          {"code": codes},
 	}
 }
 

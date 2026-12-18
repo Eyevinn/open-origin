@@ -118,7 +118,7 @@ func TestServiceAndProgrammeReachTheStreamsAPI(t *testing.T) {
 		}
 	}
 	// The hourly default reads nothing and is never old (#1294).
-	if age := `fluxpackr_schedule_age_seconds{channel="ladder"} 0`; !strings.Contains(string(metrics), age) {
+	if age := `open_origin_schedule_age_seconds{channel="ladder"} 0`; !strings.Contains(string(metrics), age) {
 		t.Errorf("/metrics does not carry %s", age)
 	}
 }

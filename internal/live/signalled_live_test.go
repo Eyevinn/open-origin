@@ -57,7 +57,7 @@ channels: %s: {
 
 // TestASignalledSpliceReanchors is criterion 5 of #1062: a TS feed whose
 // encoder signals a 100 ms splice with the discontinuity_indicator re-anchors
-// once, fluxpackr_reanchors_total +1 and one EXT-X-DISCONTINUITY in each
+// once, open_origin_reanchors_total +1 and one EXT-X-DISCONTINUITY in each
 // playlist. Before #1062 it was concealed: the indicator was ORed with the
 // loss signals the stage must not re-anchor a small step on.
 //
@@ -172,7 +172,7 @@ func TestASignalledSpliceReanchors(t *testing.T) {
 			// reads its state.
 			readAt := started.Add(signalAfter + 4*timelineSegmentDuration)
 			margin := timelineSegmentDuration
-			liveSeries := `fluxpackr_channel_state{channel="` + arm.channel + `",state="LIVE"}`
+			liveSeries := `open_origin_channel_state{channel="` + arm.channel + `",state="LIVE"}`
 			var notLive []string
 			h.WaitFor(time.Until(readAt)+timelineSegmentDuration+margin, "each playlist listing three segments past "+
 				"the splice's GOP", func() (bool, string, error) {
@@ -202,14 +202,14 @@ func TestASignalledSpliceReanchors(t *testing.T) {
 			}
 
 			if after := readReanchors(t, h, arm.channel); after-before != float64(arm.want) {
-				t.Errorf("the %s splice moved fluxpackr_reanchors_total by %.0f, want %d",
+				t.Errorf("the %s splice moved open_origin_reanchors_total by %.0f, want %d",
 					arm.channel, after-before, arm.want)
 			}
 			// Every arm reads the packager's drops through this one name. The
 			// edge is exported from 0 for every declared track, so an absent
 			// series is a misnamed one, and it fails every arm (#1228).
 			packagerDropped := func(track string) (string, float64) {
-				series := `fluxpackr_dropped_units_total{channel="` + arm.channel + `",edge="packager",track="` + track + `"}`
+				series := `open_origin_dropped_units_total{channel="` + arm.channel + `",edge="packager",track="` + track + `"}`
 				value, present, body, err := h.metric(series)
 				if err != nil {
 					t.Fatalf("reading %s: %v", series, err)

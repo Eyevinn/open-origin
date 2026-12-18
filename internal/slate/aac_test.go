@@ -12,11 +12,11 @@ import (
 	"github.com/Eyevinn/mp4ff/aac"
 	"github.com/Eyevinn/mp4ff/mp4"
 
-	"github.com/Eyevinn/fluxpackr/internal/packager"
-	"github.com/Eyevinn/fluxpackr/internal/paramsets"
-	"github.com/Eyevinn/fluxpackr/internal/testgolden"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/packager"
+	"github.com/Eyevinn/open-origin/internal/paramsets"
+	"github.com/Eyevinn/open-origin/internal/testgolden"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The audio backend's tests are held to the video one's standard next door, and

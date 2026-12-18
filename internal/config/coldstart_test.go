@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/slate"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/slate"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // GEN-5's declaration rule, read as tests against the two functions that hold

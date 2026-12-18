@@ -10,8 +10,8 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/monitor"
 )
 
 // ErrDrainDeadline reports that graceful shutdown ran out of time with
@@ -432,7 +432,7 @@ func terminationConfig(name string, cfg *config.TLSConfig, logger *slog.Logger,
 		return nil, nil, nil
 	case cfg.Mode == config.TLSModeACME:
 		// Background, because the composition root has no context to hand down
-		// at this point in a start: cmd/fluxpackr installs its signal handling
+		// at this point in a start: cmd/open-origin installs its signal handling
 		// after Bind returns. acmeObtainTimeout is what bounds it.
 		return acmeTermination(context.Background(), name, cfg, logger, series)
 	case cfg.Mode != config.TLSModeStatic:
@@ -621,7 +621,7 @@ func (s *boundServer) serve() error {
 // Reordering them breaks nothing loudly — the drain still finishes, the
 // process still exits zero, and the only casualty is anyone's ability to see it
 // happen — which is why TestTheControlPlaneOutlivesDeliveryDuringADrain exists
-// to make the swap fail, and why supervision.drain in cmd/fluxpackr is the one
+// to make the swap fail, and why supervision.drain in cmd/open-origin is the one
 // place that names the order.
 //
 // A contribution door refuses new sessions from the start of the drain and is

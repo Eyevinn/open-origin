@@ -3,5 +3,5 @@
 // the cheapest place to catch that is the config boundary.
 listeners: control: auth: {
 	mode: "bearer"
-	tokenRef: env: "fluxpackr_control_token"
+	tokenRef: env: "open_origin_control_token"
 }

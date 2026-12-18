@@ -102,7 +102,7 @@ func afterTheDeadline(port int, window time.Duration) string {
 
 // udpSenderEnv makes the test binary a sender: it sends a datagram every 200 µs
 // to the port this variable names, until its stdin ends.
-const udpSenderEnv = "FLUXPACKR_LIVE_UDP_SENDER_PORT"
+const udpSenderEnv = "OPEN_ORIGIN_LIVE_UDP_SENDER_PORT"
 
 // TestAPortClosedUnderAFeedBindsAgain is cutLeg's case, the one reclaimUDP
 // serves: a socket another process is feeding is closed while that process

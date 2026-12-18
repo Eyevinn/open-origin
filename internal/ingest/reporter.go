@@ -3,7 +3,7 @@ package ingest
 import (
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Reporter is the slice of monitoring this package needs: how much was dropped on
@@ -78,7 +78,7 @@ type Reporter interface {
 	// before an RTP header is stripped or a reorder window holds anything
 	// back, and an access-unit producer has no datagrams to count at all — its
 	// wire format frames access units and never datagrams of transport
-	// stream. So on such an input fluxpackr_ingest_datagrams_per_second is
+	// stream. So on such an input open_origin_ingest_datagrams_per_second is
 	// **absent** rather than zero, which is the same rule the series already
 	// follows before an input has delivered a full window: a reading nobody
 	// took is an absence, and a zero would read as "no datagrams arriving" on

@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // refusingStore is a real store whose sessions refuse one track's bytes the way
@@ -46,7 +46,7 @@ func (s refusingSession) AppendChunk(track api.TrackID, seg int64, chunk []byte)
 
 // TestAStoreRefusalMovesTheChannelsRefusedCounter is A7's trigger end to end
 // inside a channel (#984 gap 4): the archive refuses a track's span, and
-// fluxpackr_segments_refused_total{channel,track} moves for that track and no
+// open_origin_segments_refused_total{channel,track} moves for that track and no
 // other.
 //
 // The packager reports the refusal and internal/monitor counts it, and both
@@ -72,7 +72,7 @@ func TestAStoreRefusalMovesTheChannelsRefusedCounter(t *testing.T) {
 		t.Fatalf("Drain: %v; a refused span is the end of one segment, not of the channel (ING-12)", err)
 	}
 
-	series := regexp.MustCompile(`(?m)^fluxpackr_segments_refused_total\{channel="([^"]*)",track="([^"]*)"\} (\S+)$`)
+	series := regexp.MustCompile(`(?m)^open_origin_segments_refused_total\{channel="([^"]*)",track="([^"]*)"\} (\S+)$`)
 	scraped := scrapeHealth(t, health)
 	counted := map[api.TrackID]float64{}
 	for _, match := range series.FindAllStringSubmatch(scraped, -1) {
@@ -87,9 +87,9 @@ func TestAStoreRefusalMovesTheChannelsRefusedCounter(t *testing.T) {
 	}
 
 	if counted[refused] < 1 {
-		t.Errorf("the archive refused %s's spans and fluxpackr_segments_refused_total{track=%q} "+
+		t.Errorf("the archive refused %s's spans and open_origin_segments_refused_total{track=%q} "+
 			"did not move — the counter is the only evidence a refusal happened (ING-12)\n%s",
-			refused, refused, grepLines(scraped, "fluxpackr_segments_refused_total"))
+			refused, refused, grepLines(scraped, "open_origin_segments_refused_total"))
 	}
 	for track, n := range counted {
 		if track != refused && n != 0 {

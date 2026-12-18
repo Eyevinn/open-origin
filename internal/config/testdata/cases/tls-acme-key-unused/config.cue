@@ -6,6 +6,6 @@ listeners: public: tls: {
 	mode:    "acme"
 	domains: ["origin.example.com"]
 	email:   "ops@example.com"
-	storage: "/var/lib/fluxpackr/acme"
+	storage: "/var/lib/open-origin/acme"
 	keyRef: file: "/run/secrets/origin-key"
 }

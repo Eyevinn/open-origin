@@ -2,5 +2,5 @@
 // literal DSN is rejected at the config boundary rather than redacted later.
 node: {
 	role: "packager"
-	postgres: dsn: "postgres://fluxpackr:hunter2@db/fluxpackr"
+	postgres: dsn: "postgres://open-origin:hunter2@db/open-origin"
 }

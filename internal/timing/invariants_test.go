@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/testsupport/timingshapes"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/testsupport/timingshapes"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The invariant runner (task #1676): every named shape, the oracle's draw and,

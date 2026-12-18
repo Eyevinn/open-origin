@@ -4,7 +4,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Policy is the three thresholds the machine reads, as a plain struct.

@@ -100,8 +100,8 @@ func assertCMAFIngestServesTheChannel(t *testing.T, h *Harness) {
 
 	waitForLive(t, h, "stream0", "stream1")
 
-	restartKey := `fluxpackr_channel_restarts_total{channel="ladder"}`
-	producedKey := `fluxpackr_segments_produced_total{channel="ladder",track="stream0"}`
+	restartKey := `open_origin_channel_restarts_total{channel="ladder"}`
+	producedKey := `open_origin_segments_produced_total{channel="ladder",track="stream0"}`
 	restartsBefore, _, _, _ := h.metric(restartKey)
 	producedBefore, _, _, _ := h.metric(producedKey)
 
@@ -113,7 +113,7 @@ func assertCMAFIngestServesTheChannel(t *testing.T, h *Harness) {
 			// credential did not match, or a fragment was over the budget —
 			// each of which is a different lane's subject arriving here as a
 			// silence, because the channel would simply never go live.
-			if strings.Contains(string(body), "fluxpackr_ingest_refusals_total") {
+			if strings.Contains(string(body), "open_origin_ingest_refusals_total") {
 				return false, "the door refused something:\n" + string(body), nil
 			}
 			ready := values[producedKey] > producedBefore && values[restartKey] == restartsBefore
@@ -219,7 +219,7 @@ func TestAnOversizeFragmentIsRefusedAndTheChannelKeepsProducing(t *testing.T) {
 	// which is the stronger reading anyway, because it checks the value rather
 	// than the fact that something moved.
 
-	const refusalKey = `fluxpackr_ingest_refusals_total{reason="fragment-too-large",transport="cmaf-ingest"}`
+	const refusalKey = `open_origin_ingest_refusals_total{reason="fragment-too-large",transport="cmaf-ingest"}`
 	before, _, _, _ := h.metric(refusalKey)
 
 	// The oversize fragment is the third the poster sends, so the CMAF header
@@ -247,9 +247,9 @@ func TestAnOversizeFragmentIsRefusedAndTheChannelKeepsProducing(t *testing.T) {
 	// And the channel keeps producing across it. The reading is taken *after*
 	// the refusal so the growth cannot be production that happened before it,
 	// which is the way this assertion is usually got wrong.
-	producedKey := `fluxpackr_segments_produced_total{channel="ladder",track="stream0"}`
+	producedKey := `open_origin_segments_produced_total{channel="ladder",track="stream0"}`
 	producedAfterRefusal, _, _, _ := h.metric(producedKey)
-	restartKey := `fluxpackr_channel_restarts_total{channel="ladder"}`
+	restartKey := `open_origin_channel_restarts_total{channel="ladder"}`
 	restartsAfterRefusal, _, _, _ := h.metric(restartKey)
 
 	h.WaitFor(40*time.Second, "the channel to keep producing after the refusal",
@@ -362,7 +362,7 @@ func TestACMAFIngestChannelRestartedMidPostCountsTheFragmentItDrops(t *testing.T
 	}
 	evidence := map[string]float64{}
 	for name, value := range ParseMetrics(body) {
-		if strings.HasPrefix(name, `fluxpackr_dropped_units_total{channel="ladder",edge="cmaf-ingest",`) {
+		if strings.HasPrefix(name, `open_origin_dropped_units_total{channel="ladder",edge="cmaf-ingest",`) {
 			evidence[name] = value
 		}
 	}
@@ -380,7 +380,7 @@ func TestASegmentPostOverTheFragmentBudgetIsPackaged(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "cmaf-ingest")
 
-	const refusalKey = `fluxpackr_ingest_refusals_total{reason="fragment-too-large",transport="cmaf-ingest"}`
+	const refusalKey = `open_origin_ingest_refusals_total{reason="fragment-too-large",transport="cmaf-ingest"}`
 	h.startCMAFIngestFeed("-shape", "per-fragment", "-per-post", "3", "-pad-bytes", fmt.Sprint(6<<20))
 
 	segmentPost := regexp.MustCompile(`track stream0: a POST of 3 fragments and (\d+) bytes was answered 200`)
@@ -399,7 +399,7 @@ func TestASegmentPostOverTheFragmentBudgetIsPackaged(t *testing.T) {
 		})
 	waitForLive(t, h, "stream0", "stream1")
 
-	producedKey := `fluxpackr_segments_produced_total{channel="ladder",track="stream0"}`
+	producedKey := `open_origin_segments_produced_total{channel="ladder",track="stream0"}`
 	produced, _, _, _ := h.metric(producedKey)
 	h.WaitFor(40*time.Second, "the channel to keep packaging the segment POSTs",
 		func() (bool, string, error) {
@@ -421,7 +421,7 @@ func TestAnInheritedChannelFedAtANon90kVideoTimescaleIsPackaged(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "cmaf-ingest-anchored")
 
-	const refusalKey = `fluxpackr_ingest_refusals_total{reason="off-grid",transport="cmaf-ingest"}`
+	const refusalKey = `open_origin_ingest_refusals_total{reason="off-grid",transport="cmaf-ingest"}`
 	h.startCMAFIngestFeed("-wallclock", "-video-timescale", "12800")
 	h.WaitFor(10*time.Second, "the poster to retime the video track to 12800",
 		func() (bool, string, error) {
@@ -432,7 +432,7 @@ func TestAnInheritedChannelFedAtANon90kVideoTimescaleIsPackaged(t *testing.T) {
 	waitForLiveChannel(t, h, identityChannel, identityTracks...)
 	assertAnchorIsDeterministic(t, "the", h)
 
-	producedKey := `fluxpackr_segments_produced_total{channel="ladder",track="stream0"}`
+	producedKey := `open_origin_segments_produced_total{channel="ladder",track="stream0"}`
 	produced, _, _, _ := h.metric(producedKey)
 	h.WaitFor(40*time.Second, "the channel to keep packaging video",
 		func() (bool, string, error) {

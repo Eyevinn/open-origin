@@ -9,10 +9,10 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/hub"
-	"github.com/Eyevinn/fluxpackr/internal/testgolden"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/testgolden"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The channel states below are scripted rather than produced by a running hub.
@@ -414,14 +414,14 @@ func TestPerChannelSeriesAreExported(t *testing.T) {
 
 	body := do(t, handler, http.MethodGet, "/metrics", nil).Body.String()
 	for _, series := range []string{
-		`fluxpackr_channel_lifecycle{channel="ch-a",lifecycle="running"} 1`,
-		`fluxpackr_channel_lifecycle{channel="ch-a",lifecycle="failed"} 0`,
-		`fluxpackr_channel_lifecycle{channel="ch-z",lifecycle="rejected"} 1`,
-		`fluxpackr_channel_lifecycle{channel="ch-y",lifecycle="failed"} 1`,
-		`fluxpackr_channel_lifecycle{channel="ch-y",lifecycle="running"} 0`,
-		`fluxpackr_channel_heartbeat_age_seconds{channel="ch-a"} 1.5`,
-		`fluxpackr_channel_restarts_total{channel="ch-a"} 4`,
-		`fluxpackr_channel_restarts_total{channel="ch-z"} 0`,
+		`open_origin_channel_lifecycle{channel="ch-a",lifecycle="running"} 1`,
+		`open_origin_channel_lifecycle{channel="ch-a",lifecycle="failed"} 0`,
+		`open_origin_channel_lifecycle{channel="ch-z",lifecycle="rejected"} 1`,
+		`open_origin_channel_lifecycle{channel="ch-y",lifecycle="failed"} 1`,
+		`open_origin_channel_lifecycle{channel="ch-y",lifecycle="running"} 0`,
+		`open_origin_channel_heartbeat_age_seconds{channel="ch-a"} 1.5`,
+		`open_origin_channel_restarts_total{channel="ch-a"} 4`,
+		`open_origin_channel_restarts_total{channel="ch-z"} 0`,
 	} {
 		if !strings.Contains(body, series) {
 			t.Errorf("/metrics does not carry %q", series)
@@ -430,7 +430,7 @@ func TestPerChannelSeriesAreExported(t *testing.T) {
 	// A channel that has never reported gets no age series: "no heartbeat yet"
 	// and "a heartbeat zero seconds ago" are different facts, and a zero here
 	// would make the second one unalertable.
-	if strings.Contains(body, `fluxpackr_channel_heartbeat_age_seconds{channel="ch-z"}`) {
+	if strings.Contains(body, `open_origin_channel_heartbeat_age_seconds{channel="ch-z"}`) {
 		t.Errorf("a channel with no heartbeat exports an age:\n%s", body)
 	}
 }
@@ -508,8 +508,8 @@ func TestTheNodeGaugesAreTheGatesOwnArithmetic(t *testing.T) {
 	// admitted holds what it was admitted with until an operator repairs or
 	// removes it.
 	for _, want := range []string{
-		"fluxpackr_node_units_used 42",
-		"fluxpackr_node_units_budget 700",
+		"open_origin_node_units_used 42",
+		"open_origin_node_units_budget 700",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the export does not carry %q:\n%s", want, body)
@@ -525,11 +525,11 @@ func TestTheNodeGaugesAreTheGatesOwnArithmetic(t *testing.T) {
 	// per-channel one here is that the question an operator asks of this gauge —
 	// can another channel land on this node — is answered by two numbers, and
 	// fifty would answer nothing it does not.
-	if strings.Contains(body, "fluxpackr_node_units_used{") ||
-		strings.Contains(body, "fluxpackr_node_units_budget{") {
+	if strings.Contains(body, "open_origin_node_units_used{") ||
+		strings.Contains(body, "open_origin_node_units_budget{") {
 		t.Errorf("a node gauge carries labels:\n%s", body)
 	}
-	for _, forbidden := range []string{"fluxpackr_channel_units", "fluxpackr_channel_weight"} {
+	for _, forbidden := range []string{"open_origin_channel_units", "open_origin_channel_weight"} {
 		if strings.Contains(body, forbidden) {
 			t.Errorf("%s is exported; per-channel units are deliberately not a series (MON-12)", forbidden)
 		}

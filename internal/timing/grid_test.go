@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/testgolden"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/testgolden"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // TIME-2 chose 240000 for one reason: every broadcast frame rate has an exact

@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
 // This file's one scenario feeds a transport stream whose PTS crosses the
@@ -290,7 +290,7 @@ func TestAPTSWrapKeepsOneInterval(t *testing.T) {
 			reanchored := func() (float64, float64) {
 				total, _, body, err := h.reanchors(arm.channel)
 				if err != nil {
-					t.Fatalf("reading fluxpackr_reanchors_total for %s: %v", arm.channel, err)
+					t.Fatalf("reading open_origin_reanchors_total for %s: %v", arm.channel, err)
 				}
 				return total, reanchorsFor(ParseMetrics([]byte(body)), arm.channel, timing.CauseTimeline)
 			}
@@ -325,8 +325,8 @@ func TestAPTSWrapKeepsOneInterval(t *testing.T) {
 					t.Fatalf("reading the metrics: %v\n%s", err, body)
 				}
 				values := ParseMetrics(body)
-				seen.implausible = values[`fluxpackr_pts_implausible_total{channel="`+arm.channel+`",track="v1080"}`]
-				seen.packagerDrops = values[`fluxpackr_dropped_units_total{channel="`+arm.channel+`",edge="packager",track="v1080"}`]
+				seen.implausible = values[`open_origin_pts_implausible_total{channel="`+arm.channel+`",track="v1080"}`]
+				seen.packagerDrops = values[`open_origin_dropped_units_total{channel="`+arm.channel+`",edge="packager",track="v1080"}`]
 				jittered.Lock()
 				jittered.runs[arm.channel] = seen
 				jittered.Unlock()
@@ -354,7 +354,7 @@ func TestAPTSWrapKeepsOneInterval(t *testing.T) {
 
 			after, timelineAfter := reanchored()
 			if after-before != float64(arm.want) || timelineAfter-timelineBefore != float64(arm.want) {
-				t.Errorf("the %s feed moved fluxpackr_reanchors_total by %.0f, %.0f of it cause=%q, want %d of cause=%q",
+				t.Errorf("the %s feed moved open_origin_reanchors_total by %.0f, %.0f of it cause=%q, want %d of cause=%q",
 					arm.channel, after-before, timelineAfter-timelineBefore, timing.CauseTimeline, arm.want, timing.CauseTimeline)
 			}
 			for track, playlist := range playlists {

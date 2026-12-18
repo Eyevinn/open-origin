@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/open-origin/internal/config"
 )
 
 // The start-deadline defect names an address the operator can find in their own

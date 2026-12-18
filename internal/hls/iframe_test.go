@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/testgolden"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/testgolden"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // PKG-12's second mechanism arrives here as two documents and no new machinery:

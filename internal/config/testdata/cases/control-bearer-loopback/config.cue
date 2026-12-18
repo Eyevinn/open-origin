@@ -6,6 +6,6 @@ listeners: control: {
 	host: "127.0.0.1"
 	auth: {
 		mode: "bearer"
-		tokenRef: file: "/run/secrets/fluxpackr-control-token"
+		tokenRef: file: "/run/secrets/open-origin-control-token"
 	}
 }

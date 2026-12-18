@@ -20,9 +20,9 @@ import xml.etree.ElementTree as ElementTree
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-DEFAULT_IMAGE = "fluxpackr-dashif:v2.4.1-4f818a06"
+DEFAULT_IMAGE = "open-origin-dashif:v2.4.1-4f818a06"
 DEFAULT_EXPECTED = pathlib.Path(__file__).with_name("testdata") / "dashif-offline.json.golden"
-DEFAULT_OUT_DIR = pathlib.Path("/tmp/fluxpackr-dashif")
+DEFAULT_OUT_DIR = pathlib.Path("/tmp/open-origin-dashif")
 # Every committed MPD golden in the tree, not one package's. internal/dash owns
 # most of them, but internal/channel's trunk golden is an MPD too and was never
 # reachable from the narrower root -- which is the same hole #181 closed at the
@@ -54,7 +54,7 @@ REQUIRED_OUTCOMES = {
 # at all, however valid it is -- the document below still passes the XSD and the
 # Schematron in the same run.
 #
-# fluxpackr announces segment/announcedUpdateDivisor around a Configuration
+# open-origin announces segment/announcedUpdateDivisor around a Configuration
 # handover (internal/dash/number.go), which on the 2 s grid the goldens use is
 # PT0.5S, so this is a fact about the validator and not about the document. The
 # outcome is dropped from what the manifest must carry and the reason is

@@ -75,7 +75,7 @@ logging: {handler: "json", level: "debug", utc: false}
 node: {
 	role: "view", maxChannels: 3, maxUnits: 40
 	restart: maxIn: 2
-	segdir: "/var/lib/fluxpackr", segdirQuota: "1GiB"
+	segdir: "/var/lib/open-origin", segdirQuota: "1GiB"
 	postgres: dsn: {env: "PG_DSN"}
 }
 `)

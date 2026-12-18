@@ -6,9 +6,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/timeline"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/timeline"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // A concern file: FR2 of docs/contracts/assumptions.md (#1710), the half the

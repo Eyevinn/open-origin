@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // A manifest request that reads the clock, arriving while its document has
@@ -108,14 +108,14 @@ func stepUntilAnswered(t *testing.T, clock *timing.ScriptedClock, path string,
 	return nil, 0
 }
 
-// holds is the value of fluxpackr_delivery_manifest_holds_total for one outcome,
+// holds is the value of open_origin_delivery_manifest_holds_total for one outcome,
 // summed over protocols.
 func holds(t *testing.T, metrics *monitor.Metrics, outcome string) float64 {
 	t.Helper()
 
 	total := 0.0
 	for _, family := range gather(t, metrics) {
-		if family.GetName() != "fluxpackr_delivery_manifest_holds_total" {
+		if family.GetName() != "open_origin_delivery_manifest_holds_total" {
 			continue
 		}
 		for _, series := range family.GetMetric() {

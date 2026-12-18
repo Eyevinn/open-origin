@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The anchoring stage's discards outside a re-anchor are counted on StageEdge

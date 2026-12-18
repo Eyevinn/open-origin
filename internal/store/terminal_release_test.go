@@ -9,18 +9,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/hub"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // #785 (#748 item 1): a channel that fails and stays configured writes nothing
 // more, and before #785 nothing marked it for #568's release, so its ring, its
 // packs and its quota share stayed until an operator re-admitted it: two hours
 // after the failure the namespace and the quota total were unchanged. The hub
-// now releases it (hub.Options.Release, wired to Forget as cmd/fluxpackr wires
+// now releases it (hub.Options.Release, wired to Forget as cmd/open-origin wires
 // it), and the store ages it out one window after it stopped, with the previous
 // run's kept packs one window after the store found it idle.
 

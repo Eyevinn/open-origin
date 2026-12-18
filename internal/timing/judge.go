@@ -5,7 +5,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // segmentTicks is one segment on the source clock, computed once per grid.

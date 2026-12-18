@@ -11,7 +11,7 @@ import (
 
 	"github.com/Eyevinn/mp4ff/avc"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // FuzzParamSets is ING-12's continuous lane over the mp4ff wrap itself

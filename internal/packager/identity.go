@@ -1,8 +1,8 @@
 package packager
 
 import (
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The output's two identities, checked at runtime as each position completes
@@ -10,7 +10,7 @@ import (
 // an Interval, and a playlist's EXTINF sum matches the media within one frame;
 // Apple HLS authoring 7.3 and 8.1). A position that breaks one with no timeline
 // row recording why is a WARN and an increment of
-// fluxpackr_output_identity_violations_total; nothing is changed, since the
+// open_origin_output_identity_violations_total; nothing is changed, since the
 // bytes are already in the store.
 //
 // Only what no row records is counted (decisions 4 and 5 on #1259). The chain

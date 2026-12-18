@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/hub"
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // These rows are #1258's proof of TIME-9's decided case (REQUIREMENTS.md, the note
@@ -131,7 +131,7 @@ func TestAThreeSecondGOPIntoATwoSecondGridIsRefusedOnItsThirdKeyframe(t *testing
 }
 
 // TestAGOPRefusalIsCountedOnceOnItsTrack is #1640's criterion 1: the refusal is
-// counted on fluxpackr_units_unanchorable_total{reason="gop-off-grid"}, once, on
+// counted on open_origin_units_unanchorable_total{reason="gop-off-grid"}, once, on
 // the channel and track it names, and a cadence that divides d counts nothing.
 func TestAGOPRefusalIsCountedOnceOnItsTrack(t *testing.T) {
 	t.Parallel()
@@ -140,7 +140,7 @@ func TestAGOPRefusalIsCountedOnceOnItsTrack(t *testing.T) {
 		gop  int
 		want []string
 	}{
-		{"3s refused", 75, []string{`fluxpackr_units_unanchorable_total{channel="ch-a",reason="gop-off-grid",track="v720"} 1`}},
+		{"3s refused", 75, []string{`open_origin_units_unanchorable_total{channel="ch-a",reason="gop-off-grid",track="v720"} 1`}},
 		{"2s accepted", 50, nil},
 	} {
 		t.Run(arm.name, func(t *testing.T) {
@@ -156,7 +156,7 @@ func TestAGOPRefusalIsCountedOnceOnItsTrack(t *testing.T) {
 
 			var counted []string
 			for line := range strings.Lines(scrapeHealth(t, health)) {
-				if strings.HasPrefix(line, "fluxpackr_units_unanchorable_total{") && strings.Contains(line, `reason="gop-off-grid"`) {
+				if strings.HasPrefix(line, "open_origin_units_unanchorable_total{") && strings.Contains(line, `reason="gop-off-grid"`) {
 					counted = append(counted, strings.TrimSpace(line))
 				}
 			}

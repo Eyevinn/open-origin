@@ -10,12 +10,12 @@ import (
 
 	"github.com/Eyevinn/mp4ff/mp4"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux/es"
-	"github.com/Eyevinn/fluxpackr/internal/demux/pes"
-	"github.com/Eyevinn/fluxpackr/internal/packager"
-	"github.com/Eyevinn/fluxpackr/internal/paramsets"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux/es"
+	"github.com/Eyevinn/open-origin/internal/demux/pes"
+	"github.com/Eyevinn/open-origin/internal/packager"
+	"github.com/Eyevinn/open-origin/internal/paramsets"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The Dolby backend's tests are held to the AAC backend's standard next door and

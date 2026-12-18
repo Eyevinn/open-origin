@@ -8,7 +8,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The RTP fixed header, in house and not from pion (ING-2).
@@ -299,7 +299,7 @@ func (r *rtpReader) observeJitter(timestamp uint32, arrival time.Time) {
 }
 
 // Depth is how many datagrams the window is holding, which on this transport is
-// the reorder term of fluxpackr_queue_depth.
+// the reorder term of open_origin_queue_depth.
 func (r *rtpReader) Depth() int { return r.window.depth() }
 
 // dialRTP opens one RTP session.

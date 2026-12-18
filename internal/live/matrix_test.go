@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/open-origin/internal/config"
 )
 
 // The transport matrix's document generator.
@@ -163,7 +163,7 @@ type scenarioSpec struct {
 // matrixScheduleRefresh the refresh it declares: an hour, so the programme
 // block is never stale within a run (stale past twice the refresh).
 const (
-	matrixXMLTVChannel    = "ladder.fluxpackr.test"
+	matrixXMLTVChannel    = "ladder.open-origin.test"
 	matrixScheduleRefresh = "1h"
 )
 

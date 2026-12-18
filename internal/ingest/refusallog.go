@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
 // refusalLogEvery is how often a refusal reason that keeps recurring may speak
@@ -19,7 +19,7 @@ const refusalLogEvery = time.Minute
 // route) pair is logged, so a second misconfigured encoder is named even when
 // the first one already spoke; after that a reason speaks at most once a
 // refusalLogEvery, carrying sinceLast (refusals of that reason since its last
-// line, this one included) and total. fluxpackr_ingest_refusals_total carries
+// line, this one included) and total. open_origin_ingest_refusals_total carries
 // every refusal it counts; a line no counter backs (an eRTMP handshake) keeps
 // its count in total.
 //

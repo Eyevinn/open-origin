@@ -11,15 +11,15 @@ import (
 
 	srt "github.com/datarhei/gosrt"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
 // Every door drains the same way (NFR-13, SM3, #1724): from the drain on, a new
 // session is refused as RefusedDraining on the door's own refusal path, and a
 // live one keeps delivering until its channel stops. These are the three
 // doors' halves of that sentence; the node's order of phases is
-// output.Listeners' and cmd/fluxpackr's.
+// output.Listeners' and cmd/open-origin's.
 
 // A draining SRT door refuses a new caller and keeps the connection it holds.
 func TestADrainingSRTDoorRefusesANewCallerAndKeepsItsLiveOne(t *testing.T) {

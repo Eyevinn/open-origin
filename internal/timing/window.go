@@ -3,7 +3,7 @@ package timing
 import (
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // MinimumWindow is the shortest live window a grid of segment duration d may

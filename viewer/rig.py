@@ -3,7 +3,7 @@
 
   ./hack/viewer/rig.py [--out DIR] [--no-svt1] [--svt1-all]
 
-Run it from a tree with ./fluxpackr built (`make build`) and hack/player's modules installed
+Run it from a tree with ./open-origin built (`make build`) and hack/player's modules installed
 (`npm ci --prefix hack/player`). It stays in the foreground; Ctrl-C, SIGTERM or SIGHUP stops
 everything it started. Its own pid is in `<out>/rig.pid` while it runs, so a rig started under
 setsid is stopped with `kill $(cat <out>/rig.pid)`.
@@ -54,7 +54,7 @@ ABOUT = {
 }
 # The console lane's Prometheus and scrape interval (user decisions on #1513).
 PROMETHEUS_IMAGE = "prom/prometheus@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2"
-PROMETHEUS_NAME = "fluxpackr-laptop-rig-prometheus"
+PROMETHEUS_NAME = "open-origin-laptop-rig-prometheus"
 SVT1_MASTER = "https://svt-live-channel.akamaized.net/l4/se/svt1/master-fmp4.m3u8?format=hls-cmaf-live"
 
 TEST_TRACKS = {
@@ -104,8 +104,8 @@ def refuse_held_ports(ports=PORTS):
         raise SystemExit("ports held, nothing started: " + ", ".join(held))
 
 
-# The node's exit status after the console's Restart (cmd/fluxpackr's exitRestart): it drained, and
-# the rig starts ./fluxpackr again, the binary on disk, leaving the feed, the page and Prometheus up.
+# The node's exit status after the console's Restart (cmd/open-origin's exitRestart): it drained, and
+# the rig starts ./open-origin again, the binary on disk, leaving the feed, the page and Prometheus up.
 NODE_RESTART = 75
 
 
@@ -156,7 +156,7 @@ def cue(out, ports=PORTS, prometheus=False, svt1=True, svt1_all=False, hours=WIN
 		window:          "{hours}h"
 		startPolicy:     "strict"
 		thumbnails:      true
-		schedule: xmltv: {{file: "{out}/test.xml", channel: "test.fluxpackr.test", refresh: "1h"}}
+		schedule: xmltv: {{file: "{out}/test.xml", channel: "test.open-origin.test", refresh: "1h"}}
 	}}
 """
     if svt1:
@@ -251,7 +251,7 @@ def start_prometheus(out, ports=PORTS):
         net = ["--network", "host", PROMETHEUS_IMAGE]
         listen = [f"--web.listen-address=127.0.0.1:{ports['prometheus']}"]
     yml = os.path.join(out, "prometheus.yml")
-    write(yml, "global:\n  scrape_interval: 5s\nscrape_configs:\n  - job_name: fluxpackr\n"
+    write(yml, "global:\n  scrape_interval: 5s\nscrape_configs:\n  - job_name: open-origin\n"
                f"    static_configs:\n      - targets: [\"{target}\"]\n")
     subprocess.run(["docker", "create", "--name", PROMETHEUS_NAME, *net,
                     "--config.file=/etc/prometheus/prometheus.yml", *listen], check=True, capture_output=True)
@@ -261,7 +261,7 @@ def start_prometheus(out, ports=PORTS):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "fluxpackr-laptop-rig"),
+    ap.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "open-origin-laptop-rig"),
                     help="run directory: the cue, the logs and the segdir (default under $TMPDIR)")
     ap.add_argument("--no-svt1", action="store_true", help="the test channel alone")
     ap.add_argument("--svt1-all", action="store_true", help="all of svt1-pull.cue's renditions for svt1")
@@ -271,14 +271,14 @@ def main():
     out = os.path.abspath(args.out)
     if "'" in out:
         raise SystemExit("--out: a quote would end the feed's filter graph; pick another directory")
-    node = os.path.join(TREE, "fluxpackr")
+    node = os.path.join(TREE, "open-origin")
     if not os.access(node, os.X_OK):
         raise SystemExit(f"no {node}: run make build first")
     refuse_held_ports()
     os.makedirs(os.path.join(out, "segdir"), exist_ok=True)
 
     progs = schedule(time.time())
-    write(os.path.join(out, "test.xml"), xmltv(progs, "test.fluxpackr.test"))
+    write(os.path.join(out, "test.xml"), xmltv(progs, "test.open-origin.test"))
     title = os.path.join(out, "title.txt")
     write(title, airing(progs, time.time()))
     prometheus = docker_ok()
@@ -347,10 +347,10 @@ def main():
                     continue
                 if not restarts(name, p.returncode):
                     raise SystemExit(f"{name} exited ({p.returncode}); see {out}/{name}.log")
-                # The console's Restart: the same ./fluxpackr path, so a make build since is what starts.
+                # The console's Restart: the same ./open-origin path, so a make build since is what starts.
                 procs.pop(i)
                 spawn("node", serve, mode="a")
-                print("node restarted from the console: ./fluxpackr as it is on disk now", flush=True)
+                print("node restarted from the console: ./open-origin as it is on disk now", flush=True)
                 break
     except KeyboardInterrupt:
         pass

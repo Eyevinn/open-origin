@@ -7,7 +7,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
 // nodeClockCollector exports how fast this host's wall clock is running against
@@ -17,7 +17,7 @@ import (
 // clock and none of them said so in a series. `timing.Grid.TicksSince`
 // differences a unit's `ArrivalTS` against an `AvailabilityStart` that carries
 // no monotonic reading, so Go falls back to wall-clock arithmetic and
-// `fluxpackr_ingest_clock_skew_seconds` walks away from zero at the rate of the
+// `open_origin_ingest_clock_skew_seconds` walks away from zero at the rate of the
 // encoder's clock against *this host's wall clock* — the one `chronyd` or
 // `ntpd` disciplines. An operator watching it walk had no way, from this
 // node's own series, to tell an encoder that needs fixing from a time daemon
@@ -108,8 +108,8 @@ func newNodeClockCollector(clk timing.Clock) *nodeClockCollector {
 		anchor:     anchor,
 		anchorWall: anchor.Round(0),
 		slew: prometheus.NewDesc(
-			"fluxpackr_node_clock_slew_ppm",
-			"How fast this host's wall clock is running against its monotonic clock, in parts per million, fitted over the last ten minutes of scrapes. Signed: positive is a wall clock gaining on monotonic time, which is what a time daemon correcting a slow clock looks like. It is a property of this machine and not of any feed, so it carries no labels (MON-12) — one host has one clock, and a per-channel copy of it would be the same number many times. Read it beside fluxpackr_ingest_clock_skew_seconds, which is measured against this host's wall clock and so walks away from zero at this slew, with the sign flipped, as well as at the encoder's own rate: a seconds gauge walking at this gauge's rate is a node whose own clock is moving — fix chronyd/ntpd here, not the feed — and one walking while this gauge sits near zero is an encoder to fix. Neither reading is small enough to ignore: measured across four 1500 s lanes on one machine, the background slew ran +9 to +27 ppm with hundred-second excursions to +155 and -621, and one lane changed sign inside a single run — the same size as a 50 ppm drift signal. Absent until sixty seconds of scrapes are in hand, because a rate over a shorter span is the last step the time daemon took rather than a slew. Wired into no guard and no re-anchor decision: it is a reading for an operator (#193).",
+			"open_origin_node_clock_slew_ppm",
+			"How fast this host's wall clock is running against its monotonic clock, in parts per million, fitted over the last ten minutes of scrapes. Signed: positive is a wall clock gaining on monotonic time, which is what a time daemon correcting a slow clock looks like. It is a property of this machine and not of any feed, so it carries no labels (MON-12) — one host has one clock, and a per-channel copy of it would be the same number many times. Read it beside open_origin_ingest_clock_skew_seconds, which is measured against this host's wall clock and so walks away from zero at this slew, with the sign flipped, as well as at the encoder's own rate: a seconds gauge walking at this gauge's rate is a node whose own clock is moving — fix chronyd/ntpd here, not the feed — and one walking while this gauge sits near zero is an encoder to fix. Neither reading is small enough to ignore: measured across four 1500 s lanes on one machine, the background slew ran +9 to +27 ppm with hundred-second excursions to +155 and -621, and one lane changed sign inside a single run — the same size as a 50 ppm drift signal. Absent until sixty seconds of scrapes are in hand, because a rate over a shorter span is the last step the time daemon took rather than a slew. Wired into no guard and no re-anchor decision: it is a reading for an operator (#193).",
 			nil, nil,
 		),
 	}

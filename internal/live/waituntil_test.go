@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
 // Concern: waitUntil, the poll of a fact that gives up at the run's own

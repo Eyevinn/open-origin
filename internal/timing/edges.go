@@ -1,6 +1,6 @@
 package timing
 
-// StageEdge is the fluxpackr_dropped_units_total edge this stage counts the
+// StageEdge is the open_origin_dropped_units_total edge this stage counts the
 // media it discards outside a re-anchor on (#658): what it still holds when
 // its pipeline ends, by its input closing or by its context being cancelled
 // at a stop, a reload or a shutdown (abandon); the leading partial GOP ahead
@@ -11,7 +11,7 @@ package timing
 // which the packager would otherwise drop. A step back, whose decode time goes
 // back too, stays the packager's (ADR-0008, #1156). A re-anchor's discards are
 // ReanchorEdge's, and the two are apart because that one moves with
-// fluxpackr_reanchors_total and this one does not.
+// open_origin_reanchors_total and this one does not.
 //
 // internal/monitor names it in its edge vocabulary from here, so the string is
 // spelled once.

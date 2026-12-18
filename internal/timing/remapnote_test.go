@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // remapLine is the fixed text of reanchorTrack's line, which is what a reader

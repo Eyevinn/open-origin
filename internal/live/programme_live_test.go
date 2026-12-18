@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/schedule"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/schedule"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The programme-schedule epic's lane (#1295, PRD programme-schedule SC-1): a
@@ -238,7 +238,7 @@ func everyTrackCompletesAPosition(t *testing.T, h *Harness, tracks []string) {
 	t.Helper()
 	held := map[string]float64{}
 	for _, track := range tracks {
-		key := fmt.Sprintf(`fluxpackr_segments_produced_total{channel="ladder",track=%q}`, track)
+		key := fmt.Sprintf(`open_origin_segments_produced_total{channel="ladder",track=%q}`, track)
 		value, ok, body, err := h.metric(key)
 		if err != nil || !ok {
 			t.Fatalf("reading %s: %v\n%s", key, err, body)
@@ -384,7 +384,7 @@ func TestAnXMLTVFileRewrittenInPlaceIsReadAtTheNextPoll(t *testing.T) {
 // repeat (#1422).
 func TestAnXMLTVFileHoldingOnlyAnotherChannelGivesNoScheduleAndOneWarning(t *testing.T) {
 	t.Parallel()
-	const foreign = "other.fluxpackr.test"
+	const foreign = "other.open-origin.test"
 	const warning = "the channel's schedule file holds no programme for its XMLTV channel"
 	h, _ := xmltvLane(t, xmltvDocument(foreign, "Another Channel's Programme"), matrixScheduleRefresh)
 	h.expectsWarning(warning, "the lane's file holds only another XMLTV channel's programmes, which the node "+

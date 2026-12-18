@@ -19,10 +19,10 @@ import (
 
 	"github.com/prometheus/prometheus/promql/parser"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/hub"
-	"github.com/Eyevinn/fluxpackr/internal/testgolden"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/testgolden"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The series route (operator console FR-6, MON-16, #1510) against a fake
@@ -60,7 +60,7 @@ type fakePrometheus struct {
 	deadlines []time.Duration
 }
 
-// stateSamples is one fluxpackr_channel_state series sampled every interval,
+// stateSamples is one open_origin_channel_state series sampled every interval,
 // three samples ending at end.
 func stateSamples(state string, end time.Time, interval time.Duration) string {
 	values := make([]string, 3)
@@ -68,7 +68,7 @@ func stateSamples(state string, end time.Time, interval time.Duration) string {
 		at := end.Add(time.Duration(i-2) * interval)
 		values[i] = fmt.Sprintf(`[%s,"0"]`, strconv.FormatFloat(float64(at.UnixMilli())/1000, 'f', -1, 64))
 	}
-	return fmt.Sprintf(`{"metric":{"__name__":"fluxpackr_channel_state","state":%q},"values":[%s]}`,
+	return fmt.Sprintf(`{"metric":{"__name__":"open_origin_channel_state","state":%q},"values":[%s]}`,
 		state, strings.Join(values, ","))
 }
 
@@ -207,11 +207,11 @@ func decodeSeries(t *testing.T, response *httptest.ResponseRecorder) seriesRespo
 }
 
 // noControl5xx fails t if handler's /metrics counts any 5xx in
-// fluxpackr_control_requests_total, the series A21 reads.
+// open_origin_control_requests_total, the series A21 reads.
 func noControl5xx(t *testing.T, handler http.Handler) {
 	t.Helper()
 	for line := range strings.SplitSeq(do(t, handler, http.MethodGet, "/metrics", nil).Body.String(), "\n") {
-		if strings.HasPrefix(line, `fluxpackr_control_requests_total{code="5`) {
+		if strings.HasPrefix(line, `open_origin_control_requests_total{code="5`) {
 			t.Errorf("the control listener counted %s, which raises A21", line)
 		}
 	}
@@ -223,41 +223,41 @@ func TestTheSeriesRouteSendsEachNameItsTemplate(t *testing.T) {
 	// tracks per edge first, and a pull input's counters its objects and
 	// inputs. At 1 h the step is the scrape, so a gauge is read as it is.
 	want := []string{
-		`max by (track) (fluxpackr_segment_freshness_seconds{channel="ch-a"})`,
-		`max by (track) (rate(fluxpackr_segments_produced_total{channel="ch-a"}[60s]))`,
-		`max by (track) (rate(fluxpackr_segments_missed_deadline_total{channel="ch-a"}[60s]))`,
-		`max by (track) (rate(fluxpackr_segments_filled_total{channel="ch-a"}[60s]))`,
-		`max by (track) (rate(fluxpackr_segments_refused_total{channel="ch-a"}[60s]))`,
-		`max by (track) (fluxpackr_track_missing{channel="ch-a"})`,
+		`max by (track) (open_origin_segment_freshness_seconds{channel="ch-a"})`,
+		`max by (track) (rate(open_origin_segments_produced_total{channel="ch-a"}[60s]))`,
+		`max by (track) (rate(open_origin_segments_missed_deadline_total{channel="ch-a"}[60s]))`,
+		`max by (track) (rate(open_origin_segments_filled_total{channel="ch-a"}[60s]))`,
+		`max by (track) (rate(open_origin_segments_refused_total{channel="ch-a"}[60s]))`,
+		`max by (track) (open_origin_track_missing{channel="ch-a"})`,
 
-		`max by (input) (fluxpackr_ingest_bitrate_bps{channel="ch-a"})`,
-		`max by (input) (fluxpackr_ingest_datagrams_per_second{channel="ch-a"})`,
-		`max by (input) (fluxpackr_ingest_jitter_seconds{channel="ch-a"})`,
-		`max by (input) (histogram_quantile(0.95, sum by (instance, input, le) (rate(fluxpackr_ingest_mux_delay_seconds_bucket{channel="ch-a"}[60s]))))`,
-		`max by (input) (rate(fluxpackr_ingest_reordered_packets_total{channel="ch-a"}[60s]))`,
-		`max by (input) (fluxpackr_ingest_srt_latency_seconds{channel="ch-a"})`,
-		`max by (input) (fluxpackr_ingest_srt_rtt_seconds{channel="ch-a"})`,
-		`max by (input) (fluxpackr_ingest_oneway_latency_seconds{channel="ch-a"})`,
-		`max by (reason) (sum without (input, object) (rate(fluxpackr_pull_fetch_failures_total{channel="ch-a"}[60s])))`,
-		`max by (outcome) (sum without (input, object) (rate(fluxpackr_pull_hedges_total{channel="ch-a"}[60s])))`,
-		`max by (input) (fluxpackr_input_active{channel="ch-a"})`,
+		`max by (input) (open_origin_ingest_bitrate_bps{channel="ch-a"})`,
+		`max by (input) (open_origin_ingest_datagrams_per_second{channel="ch-a"})`,
+		`max by (input) (open_origin_ingest_jitter_seconds{channel="ch-a"})`,
+		`max by (input) (histogram_quantile(0.95, sum by (instance, input, le) (rate(open_origin_ingest_mux_delay_seconds_bucket{channel="ch-a"}[60s]))))`,
+		`max by (input) (rate(open_origin_ingest_reordered_packets_total{channel="ch-a"}[60s]))`,
+		`max by (input) (open_origin_ingest_srt_latency_seconds{channel="ch-a"})`,
+		`max by (input) (open_origin_ingest_srt_rtt_seconds{channel="ch-a"})`,
+		`max by (input) (open_origin_ingest_oneway_latency_seconds{channel="ch-a"})`,
+		`max by (reason) (sum without (input, object) (rate(open_origin_pull_fetch_failures_total{channel="ch-a"}[60s])))`,
+		`max by (outcome) (sum without (input, object) (rate(open_origin_pull_hedges_total{channel="ch-a"}[60s])))`,
+		`max by (input) (open_origin_input_active{channel="ch-a"})`,
 
-		`60 * max by (cause) (rate(fluxpackr_reanchors_total{channel="ch-a"}[60s]))`,
-		`max(fluxpackr_av_drift_seconds{channel="ch-a"})`,
-		`max by (track) (sum without (reason) (rate(fluxpackr_units_unanchorable_total{channel="ch-a"}[60s])))`,
-		`max by (track) (rate(fluxpackr_pts_implausible_total{channel="ch-a"}[60s]))`,
-		`max by (track) (fluxpackr_ingest_clock_skew_seconds{channel="ch-a"})`,
+		`60 * max by (cause) (rate(open_origin_reanchors_total{channel="ch-a"}[60s]))`,
+		`max(open_origin_av_drift_seconds{channel="ch-a"})`,
+		`max by (track) (sum without (reason) (rate(open_origin_units_unanchorable_total{channel="ch-a"}[60s])))`,
+		`max by (track) (rate(open_origin_pts_implausible_total{channel="ch-a"}[60s]))`,
+		`max by (track) (open_origin_ingest_clock_skew_seconds{channel="ch-a"})`,
 
-		`max by (edge) (sum without (track) (rate(fluxpackr_dropped_units_total{channel="ch-a"}[60s])))`,
-		`max by (edge) (fluxpackr_queue_depth{channel="ch-a"})`,
+		`max by (edge) (sum without (track) (rate(open_origin_dropped_units_total{channel="ch-a"}[60s])))`,
+		`max by (edge) (open_origin_queue_depth{channel="ch-a"})`,
 
-		`max by (track) (fluxpackr_partition_resident_segments{channel="ch-a"})`,
-		`max by (track) (rate(fluxpackr_partition_evictions_total{channel="ch-a"}[60s]))`,
-		`60 * max by (track) (rate(fluxpackr_spill_packs_total{channel="ch-a"}[60s]))`,
-		`60 * max by (track) (rate(fluxpackr_spill_packs_refused_total{channel="ch-a"}[60s]))`,
-		`max by (track) (rate(fluxpackr_spill_read_failures_total{channel="ch-a"}[60s]))`,
-		`max by (track) (fluxpackr_spill_resident_bytes{channel="ch-a"})`,
-		`max(fluxpackr_time_shift_depth_seconds{channel="ch-a"})`,
+		`max by (track) (open_origin_partition_resident_segments{channel="ch-a"})`,
+		`max by (track) (rate(open_origin_partition_evictions_total{channel="ch-a"}[60s]))`,
+		`60 * max by (track) (rate(open_origin_spill_packs_total{channel="ch-a"}[60s]))`,
+		`60 * max by (track) (rate(open_origin_spill_packs_refused_total{channel="ch-a"}[60s]))`,
+		`max by (track) (rate(open_origin_spill_read_failures_total{channel="ch-a"}[60s]))`,
+		`max by (track) (open_origin_spill_resident_bytes{channel="ch-a"})`,
+		`max(open_origin_time_shift_depth_seconds{channel="ch-a"})`,
 	}
 	if len(want) != len(seriesTemplates) {
 		t.Fatalf("the route answers %d names; this test checks %d", len(seriesTemplates), len(want))
@@ -275,7 +275,7 @@ func TestTheSeriesRouteSendsEachNameItsTemplate(t *testing.T) {
 	if len(calls) != 1+len(want) || !strings.HasSuffix(calls[0].Path, "/api/v1/query") {
 		t.Fatalf("one request sent %v, want the scrape interval's call first and then one range per name", calls)
 	}
-	if got := calls[0].Query(); got.Get("query") != `fluxpackr_channel_state{channel="ch-a"}[300s]` ||
+	if got := calls[0].Query(); got.Get("query") != `open_origin_channel_state{channel="ch-a"}[300s]` ||
 		got.Get("time") != strconv.FormatInt(nodeNow.Unix(), 10) {
 		t.Errorf("the scrape interval is learned with %v", got)
 	}
@@ -429,12 +429,12 @@ func TestTheSeriesStepAndRangeFollowTheSpanAndTheScrape(t *testing.T) {
 		step, rate   string
 		gauge        string
 	}{
-		{time.Hour, 15 * time.Second, false, "15", "60s", "fluxpackr_segment_freshness_seconds{channel=\"ch-a\"}"},
-		{15 * time.Minute, 15 * time.Second, true, "15", "60s", "fluxpackr_segment_freshness_seconds{channel=\"ch-a\"}"},
-		{6 * time.Hour, 15 * time.Second, true, "90", "90s", "max_over_time(fluxpackr_segment_freshness_seconds{channel=\"ch-a\"}[90s])"},
-		{24 * time.Hour, 15 * time.Second, true, "360", "360s", "max_over_time(fluxpackr_segment_freshness_seconds{channel=\"ch-a\"}[360s])"},
-		{time.Hour, time.Minute, true, "60", "240s", "fluxpackr_segment_freshness_seconds{channel=\"ch-a\"}"},
-		{time.Hour, 1500 * time.Millisecond, true, "15", "15s", "max_over_time(fluxpackr_segment_freshness_seconds{channel=\"ch-a\"}[15s])"},
+		{time.Hour, 15 * time.Second, false, "15", "60s", "open_origin_segment_freshness_seconds{channel=\"ch-a\"}"},
+		{15 * time.Minute, 15 * time.Second, true, "15", "60s", "open_origin_segment_freshness_seconds{channel=\"ch-a\"}"},
+		{6 * time.Hour, 15 * time.Second, true, "90", "90s", "max_over_time(open_origin_segment_freshness_seconds{channel=\"ch-a\"}[90s])"},
+		{24 * time.Hour, 15 * time.Second, true, "360", "360s", "max_over_time(open_origin_segment_freshness_seconds{channel=\"ch-a\"}[360s])"},
+		{time.Hour, time.Minute, true, "60", "240s", "open_origin_segment_freshness_seconds{channel=\"ch-a\"}"},
+		{time.Hour, 1500 * time.Millisecond, true, "15", "15s", "max_over_time(open_origin_segment_freshness_seconds{channel=\"ch-a\"}[15s])"},
 	} {
 		t.Run(fmt.Sprintf("%s at %s", c.span, c.scrape), func(t *testing.T) {
 			fake := newFakePrometheus(t)
@@ -446,7 +446,7 @@ func TestTheSeriesStepAndRangeFollowTheSpanAndTheScrape(t *testing.T) {
 			}
 			decodeSeries(t, do(t, handler, http.MethodGet, seriesTarget("ch-a", query), nil))
 			sent := ranged(fake.sent())
-			rate := `max by (track) (rate(fluxpackr_segments_filled_total{channel="ch-a"}[` + c.rate + `]))`
+			rate := `max by (track) (rate(open_origin_segments_filled_total{channel="ch-a"}[` + c.rate + `]))`
 			gauge := `max by (track) (` + c.gauge + `)`
 			for _, query := range []string{rate, gauge} {
 				params, found := sent[query]
@@ -471,7 +471,7 @@ func TestTheSeriesStepAndRangeFollowTheSpanAndTheScrape(t *testing.T) {
 func TestTheSeriesRouteSendsNothingForAnUnlistedName(t *testing.T) {
 	fake := newFakePrometheus(t)
 	handler, _ := seriesHandler(t, fake.server.URL+"/prom", fake.client(), "ch-a")
-	for _, name := range []string{"", "up", "freshness)", `fluxpackr_segment_freshness_seconds{channel="ch-a"}`} {
+	for _, name := range []string{"", "up", "freshness)", `open_origin_segment_freshness_seconds{channel="ch-a"}`} {
 		for _, query := range []string{"name=" + url.QueryEscape(name), "name=freshness&name=" + url.QueryEscape(name)} {
 			response := do(t, handler, http.MethodGet, seriesTarget("ch-a", query), nil)
 			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "is not a series this node answers") {
@@ -508,8 +508,8 @@ func TestTheSeriesRouteSendsNothingForAnUnlistedName(t *testing.T) {
 	handler, _ = seriesHandler(t, fake.server.URL+"/prom", fake.client(), hostile)
 	decodeSeries(t, do(t, handler, http.MethodGet, seriesTarget(hostile, "name=freshness"), nil))
 	const label = `{channel="ch\"} or vector(1) or up{x=\"\\"}`
-	for i, want := range []string{"fluxpackr_channel_state" + label + "[300s]",
-		"max by (track) (fluxpackr_segment_freshness_seconds" + label + ")"} {
+	for i, want := range []string{"open_origin_channel_state" + label + "[300s]",
+		"max by (track) (open_origin_segment_freshness_seconds" + label + ")"} {
 		if got := fake.sent()[i].Query().Get("query"); got != want {
 			t.Errorf("channel %q is sent as %q, want %q", hostile, got, want)
 		}
@@ -646,7 +646,7 @@ func TestTheSeriesRouteAnswersWhyThereIsNoTrend(t *testing.T) {
 		fake := newFakePrometheus(t)
 		fake.scrape = matrix()
 		outage(t, serving(t, fake.server.URL+"/prom", fake.client()), context.Background(),
-			`it holds fewer than two samples of fluxpackr_channel_state{channel="ch-a"} in the 5m0s `+
+			`it holds fewer than two samples of open_origin_channel_state{channel="ch-a"} in the 5m0s `+
 				`before 2026-08-14T11:00:00Z: as Prometheus sees channel "ch-a", no node running it is scraped, so there is nothing to chart`)
 		if calls := fake.sent(); len(calls) != 1 {
 			t.Errorf("with no scrape interval the route sent %d calls, want the one that found none", len(calls))
@@ -658,7 +658,7 @@ func TestTheSeriesRouteAnswersWhyThereIsNoTrend(t *testing.T) {
 	t.Run("a series of one sample is no spacing", func(t *testing.T) {
 		fake := newFakePrometheus(t)
 		fake.scrape = matrix(stateSamples("LIVE", nodeNow, 15*time.Second),
-			fmt.Sprintf(`{"metric":{"__name__":"fluxpackr_channel_state","state":"FILLER"},"values":[[%d,"1"]]}`, nodeNow.Unix()))
+			fmt.Sprintf(`{"metric":{"__name__":"open_origin_channel_state","state":"FILLER"},"values":[[%d,"1"]]}`, nodeNow.Unix()))
 		body := decodeSeries(t, get(t, serving(t, fake.server.URL+"/prom", fake.client()), context.Background()))
 		if body.Error != "" || body.Step != 15 {
 			t.Errorf("the answer's step is %v (error %q), want the 15 s scrape interval", body.Step, body.Error)

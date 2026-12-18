@@ -39,7 +39,7 @@ VENDOR = {"/vendor/hls.js/dist/hls.min.js", "/vendor/dashjs/dist/modern/umd/dash
 
 
 class Handler(player.Handler):
-    server_version = "fluxpackr-viewer"
+    server_version = "open-origin-viewer"
     # A module script must be served as JavaScript, whatever this Python's mimetypes says.
     extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".mjs": "text/javascript"}
 

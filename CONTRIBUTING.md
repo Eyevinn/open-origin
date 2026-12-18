@@ -2,7 +2,7 @@
 
 We use GitHub issues to track public bugs. If you are submitting a bug, please provide
 as much info as possible to make it easier to reproduce the issue and update unit tests:
-the output of `fluxpackr version`, the configuration, and what the input feed carries.
+the output of `open-origin version`, the configuration, and what the input feed carries.
 
 # Contributing Code
 

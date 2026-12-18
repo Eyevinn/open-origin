@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // A stop the reapply's deadline cut stays on the hub's books as a leftover
 // (#771, #751 item 1), and a leftover never forgets a channel reinstalled under
-// its id. cmd/fluxpackr's leftover_test.go (same basename) proves the
+// its id. cmd/open-origin's leftover_test.go (same basename) proves the
 // transaction-level half: the edit is answered through a real http.Server, its
 // plan naming the stop that did not finish.
 

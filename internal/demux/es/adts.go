@@ -7,8 +7,8 @@ import (
 
 	"github.com/Eyevinn/mp4ff/aac"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux/pes"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux/pes"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // adtsHeaderLen is the fixed part of an ADTS header; the CRC form adds two more.

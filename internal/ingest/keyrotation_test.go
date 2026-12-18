@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
 // These are #781's door mechanics under a rotated key, at unit level: what the
-// composition root's tests (cmd/fluxpackr/keyrotation_test.go) cannot pin down,
+// composition root's tests (cmd/open-origin/keyrotation_test.go) cannot pin down,
 // because a real peer does not stall its close or leave a connection queued on
 // demand.
 

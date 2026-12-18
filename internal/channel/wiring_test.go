@@ -3,7 +3,7 @@ package channel
 import (
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
 // This file is #205: #188's completeness guard, pointed one level below the
@@ -11,7 +11,7 @@ import (
 //
 // #188 measured the class at the root and closed it there — 78 option fields
 // across 12 structs, 65 of them guarded by nothing — and the guard it added
-// covers `cmd/fluxpackr` and nothing else. This package assembles wires one
+// covers `cmd/open-origin` and nothing else. This package assembles wires one
 // level down, and nothing measured those at all. `Stages` builds the composite
 // source and the sink; the sink builds the anchoring stage; a generation builds
 // the writer and the packager. Five literals, and the whole hermetic gate was

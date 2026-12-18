@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "fluxpackr deployment at acc31ff: one process, and everything outside it",
+    "title": "open-origin deployment at acc31ff: one process, and everything outside it",
     "quality_profile": "showcase",
     "viewBox": [
       1360,
@@ -218,7 +218,7 @@
   "boundaries": [
     {
       "kind": "region",
-      "label": "fluxpackr node — one process, one static binary",
+      "label": "open-origin node — one process, one static binary",
       "wraps": [
         "doors",
         "socket",

@@ -17,12 +17,12 @@ import (
 	cueyaml "cuelang.org/go/encoding/yaml"
 	dto "github.com/prometheus/client_model/go"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/hub"
-	"github.com/Eyevinn/fluxpackr/internal/preview"
-	"github.com/Eyevinn/fluxpackr/internal/schedule"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/preview"
+	"github.com/Eyevinn/open-origin/internal/schedule"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // MON-15's rules file is the one artefact in this repository whose correctness
@@ -34,7 +34,7 @@ import (
 // So the check is deliberately not "the rules file mentions the metrics we
 // expect". A hand-kept list of expected names is the thing that goes stale, and
 // a test built on one would go stale in the same commit as the alarm it was
-// protecting. Instead every fluxpackr_* identifier is lifted out of every
+// protecting. Instead every open_origin_* identifier is lifted out of every
 // expression and resolved against a registry built here, now, from the same
 // collectors the control listener mounts. Rename a series and this test names
 // the rule that still asks for the old one.
@@ -70,10 +70,10 @@ type rulesRow struct {
 	Annotations map[string]string `json:"annotations"`
 }
 
-// metricNamePattern is what a fluxpackr series looks like inside an expression.
-// It matches identifiers only — a label *value* like job="fluxpackr" has no
+// metricNamePattern is what a open-origin series looks like inside an expression.
+// It matches identifiers only — a label *value* like job="open-origin" has no
 // underscore after the prefix and is not one.
-var metricNamePattern = regexp.MustCompile(`fluxpackr_[a-z0-9_]+`)
+var metricNamePattern = regexp.MustCompile(`open_origin_[a-z0-9_]+`)
 
 // exprLinePattern counts the expressions in the raw bytes, which is the guard on
 // the decoder itself. A parser that silently read half the file would pass every
@@ -84,7 +84,7 @@ var metricNamePattern = regexp.MustCompile(`fluxpackr_[a-z0-9_]+`)
 var exprLinePattern = regexp.MustCompile(`(?m)^\s*-?\s*expr:`)
 
 // suffixes Prometheus appends to a histogram's own family name. An expression
-// may legitimately name fluxpackr_delivery_request_duration_milliseconds_bucket;
+// may legitimately name open_origin_delivery_request_duration_milliseconds_bucket;
 // the registry exports the family without the suffix.
 var histogramSuffixes = []string{"_bucket", "_sum", "_count"}
 
@@ -111,7 +111,7 @@ func TestEveryAlertExpressionNamesAMetricTheRegistryExports(t *testing.T) {
 	// the rules we happen to have today — that would be the stale list again —
 	// only that the extraction did any work at all.
 	if seen == 0 {
-		t.Fatalf("no fluxpackr_* identifier was extracted from %s; the expression reader is broken", alertsPath)
+		t.Fatalf("no open_origin_* identifier was extracted from %s; the expression reader is broken", alertsPath)
 	}
 }
 
@@ -584,7 +584,7 @@ func TestEveryExportedFamilyIsNamedByARuleOrByTheRunbook(t *testing.T) {
 		// The Go and process collectors come with client_golang and are the
 		// runtime's series, not decisions this project made. Prometheus's own
 		// documentation is their runbook.
-		if !strings.HasPrefix(family, "fluxpackr_") || named[family] {
+		if !strings.HasPrefix(family, "open_origin_") || named[family] {
 			continue
 		}
 		// A histogram is written in prose and in expressions under any of its
@@ -728,7 +728,7 @@ var (
 	promqlBlockPattern = regexp.MustCompile("(?s)```promql\n(.*?)```")
 	// "`for: 2m`, **page**." and "No `for:`, severity **ticket**.", at a line's start.
 	statedPattern = regexp.MustCompile("(?m)^(?:No `for:`|`for: ([0-9a-z]+)`), (?:severity )?\\*\\*([a-z]+)\\*\\*")
-	// "for: 10m, ticket" and "FluxpackrX: no for:, keep_firing_for: 1h, ticket",
+	// "for: 10m, ticket" and "OpenOriginX: no for:, keep_firing_for: 1h, ticket",
 	// as a comment in the block.
 	commentPattern = regexp.MustCompile(`^(?:(\w+): )?(?:[Nn]o for:|for: ([0-9a-z]+)),.*\b([a-z]+)$`)
 )

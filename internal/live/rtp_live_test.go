@@ -22,11 +22,11 @@ func TestRTPFeedReordersAndAccountsForLoss(t *testing.T) {
 	h.expectsTruncationDiscards(anyAmount, "the feed drops a packet every 503 on purpose, and a lost packet is a hole inside a "+
 		"position: 12 units in the run that first counted it")
 	waitForLive(t, h, "v1080", "a-main")
-	restartKey := `fluxpackr_channel_restarts_total{channel="ladder"}`
-	producedKey := `fluxpackr_segments_produced_total{channel="ladder",track="v1080"}`
-	droppedKey := `fluxpackr_dropped_units_total{channel="ladder",edge="ingest-demux",track=""}`
-	reorderedKey := `fluxpackr_ingest_reordered_packets_total{channel="ladder",input="rtp"}`
-	jitterKey := `fluxpackr_ingest_jitter_seconds{channel="ladder",input="rtp"}`
+	restartKey := `open_origin_channel_restarts_total{channel="ladder"}`
+	producedKey := `open_origin_segments_produced_total{channel="ladder",track="v1080"}`
+	droppedKey := `open_origin_dropped_units_total{channel="ladder",edge="ingest-demux",track=""}`
+	reorderedKey := `open_origin_ingest_reordered_packets_total{channel="ladder",input="rtp"}`
+	jitterKey := `open_origin_ingest_jitter_seconds{channel="ladder",input="rtp"}`
 	restartsBefore, _, _, _ := h.metric(restartKey)
 	producedBefore, _, _, _ := h.metric(producedKey)
 

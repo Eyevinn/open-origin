@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/open-origin/internal/config"
 )
 
 // These are #497: POST /api/config/validate is the pre-flight for a PUT, so it

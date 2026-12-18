@@ -30,13 +30,13 @@ func TestKillingOneRenditionDegradesAndRecoversWithoutRestart(t *testing.T) {
 	h.expectsTruncationDiscards(anyAmount, "the killed rendition's last frames can leave a hole inside its open position: 2 units in "+
 		"the run that first counted it")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
-	restartKey := `fluxpackr_channel_restarts_total{channel="ladder"}`
-	producedKey := `fluxpackr_segments_produced_total{channel="ladder",track="v1080"}`
+	restartKey := `open_origin_channel_restarts_total{channel="ladder"}`
+	producedKey := `open_origin_segments_produced_total{channel="ladder",track="v1080"}`
 	before, ok, metrics, err := h.metric(restartKey)
 	if err != nil || !ok {
 		t.Fatalf("restart baseline: present=%t err=%v\n%s", ok, err, metrics)
 	}
-	freshnessKey := `fluxpackr_segment_freshness_seconds{channel="ladder",track="v1080"}`
+	freshnessKey := `open_origin_segment_freshness_seconds{channel="ladder",track="v1080"}`
 	var producedBefore, freshnessBefore float64
 	h.WaitFor(15*time.Second, "non-vacuous healthy-leg production and freshness baseline", func() (bool, string, error) {
 		body, err := h.metrics()
@@ -62,11 +62,11 @@ func TestKillingOneRenditionDegradesAndRecoversWithoutRestart(t *testing.T) {
 	h.WaitFor(15*time.Second, "only v540 missing in DEGRADED", func() (bool, string, error) {
 		body, err := h.metrics()
 		text := string(body)
-		ok := strings.Contains(text, `fluxpackr_channel_state{channel="ladder",state="DEGRADED"} 1`) &&
-			strings.Contains(text, `fluxpackr_track_missing{channel="ladder",track="v540"} 1`) &&
-			strings.Contains(text, `fluxpackr_track_missing{channel="ladder",track="v1080"} 0`) &&
-			strings.Contains(text, `fluxpackr_track_missing{channel="ladder",track="v720"} 0`) &&
-			strings.Contains(text, `fluxpackr_track_missing{channel="ladder",track="a-main"} 0`)
+		ok := strings.Contains(text, `open_origin_channel_state{channel="ladder",state="DEGRADED"} 1`) &&
+			strings.Contains(text, `open_origin_track_missing{channel="ladder",track="v540"} 1`) &&
+			strings.Contains(text, `open_origin_track_missing{channel="ladder",track="v1080"} 0`) &&
+			strings.Contains(text, `open_origin_track_missing{channel="ladder",track="v720"} 0`) &&
+			strings.Contains(text, `open_origin_track_missing{channel="ladder",track="a-main"} 0`)
 		return ok, text, err
 	})
 	var producedDuring, freshnessDuring float64

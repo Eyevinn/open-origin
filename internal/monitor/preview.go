@@ -4,8 +4,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/Eyevinn/fluxpackr/internal/preview"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/preview"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // previewChannelParameter is the query parameter a channel is named by on the

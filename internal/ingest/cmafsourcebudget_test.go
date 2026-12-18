@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
 // bytesPerSecond on CMAF-Ingest bounds a source's average and not one request

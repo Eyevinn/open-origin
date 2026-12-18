@@ -66,7 +66,7 @@ PREFLIGHT_TIMEOUT_SECONDS = 5.0
 # it in native.html alone and test_drive_safari.py's
 # test_the_committed_native_html_satisfies_preflight fails here, rather than a
 # Safari run failing later with the surface simply missing.
-HARNESS_SURFACE = "window.fluxpackrNative"
+HARNESS_SURFACE = "window.openOriginNative"
 SNAPSHOT_SCRIPT = f"return {HARNESS_SURFACE}.snapshot();"
 
 # Asks whether the page Safari actually ended up on is native.html, in a form
@@ -74,7 +74,7 @@ SNAPSHOT_SCRIPT = f"return {HARNESS_SURFACE}.snapshot();"
 # nothing defined it, so a wrong page answers `present: false` instead of
 # raising. That is the entire difference this script is after: SNAPSHOT_SCRIPT
 # against a page that is not native.html comes back as "undefined is not an
-# object (evaluating 'window.fluxpackrNative.snapshot')", which names the
+# object (evaluating 'window.openOriginNative.snapshot')", which names the
 # JavaScript that failed rather than the condition an operator can act on.
 # `href`/`title` are carried because on the common failure -- nothing serving
 # the page -- they are what says so: Safari's own connection-error page.
@@ -392,7 +392,7 @@ def missing_surface_reason(page_url, probe):
 
 
 def evaluate_snapshot(before, after, min_advance_seconds=0.5):
-    """Pure verdict over two window.fluxpackrNative.snapshot() calls taken
+    """Pure verdict over two window.openOriginNative.snapshot() calls taken
     apart in time. Playback is accepted only at 1.0x, with currentTime
     having advanced, unpaused, and with no named MEDIA_ERR_*.
 

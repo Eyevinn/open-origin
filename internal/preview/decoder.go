@@ -13,8 +13,8 @@ import (
 	hevcdecoder "github.com/Eyevinn/hi265/pkg/decoder"
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // defaultCadence is how often a channel's preview may cost a decode (MON-4,
@@ -218,13 +218,13 @@ func New(o Options) *Decoder {
 		work:    decodeByCodec,
 		picture: pictureByCodec,
 		decodes: prometheus.NewCounter(prometheus.CounterOpts{
-			Namespace: "fluxpackr",
+			Namespace: "open_origin",
 			Subsystem: "preview",
 			Name:      "decodes_total",
 			Help:      "Preview decodes actually run, which is at most one per channel per cadence period.",
 		}),
 		failures: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Namespace: "fluxpackr",
+			Namespace: "open_origin",
 			Subsystem: "preview",
 			Name:      "failures_total",
 			Help:      "Preview decodes refused or failed, by channel and cause.",
@@ -234,7 +234,7 @@ func New(o Options) *Decoder {
 			// other before asking, and Forget drops its series (#1604).
 		}, []string{"channel", "reason"}),
 		duration: prometheus.NewHistogram(prometheus.HistogramOpts{
-			Namespace: "fluxpackr",
+			Namespace: "open_origin",
 			Subsystem: "preview",
 			Name:      "decode_duration_milliseconds",
 			Help:      "Time one preview decode took, whether it succeeded or failed.",
@@ -410,7 +410,7 @@ func (d *Decoder) Status(channel api.ChannelID) error {
 //   - Skip-on-error is the caller's, and it holds by construction: Image never
 //     retries, and the thumbnail stage asks once per position, so a malformed
 //     IDR costs one decode and one blank tile.
-//   - It moves none of the fluxpackr_preview_* series (decided on #479). Those
+//   - It moves none of the open_origin_preview_* series (decided on #479). Those
 //     keep meaning `/preview.jpg`, as their help text says; tile failures are
 //     counted by the thumbnail stage under the same Reason values.
 //
@@ -434,7 +434,7 @@ func (a *attempt) answer(at time.Time, picture Picture, err error) {
 // hardened runs one unit of work under the whole of MON-4's budget, for either
 // entry point: JPEG's work, which produces bytes, and Image's, which produces a
 // picture, behind channel's permit. counted says whether it moves the
-// fluxpackr_preview_* series, which only `/preview.jpg`'s decodes do (see Image).
+// open_origin_preview_* series, which only `/preview.jpg`'s decodes do (see Image).
 //
 // The deadline is a one-shot ticker on the injected clock, as the cadence is
 // (user decision, 2026-11-09, #1433). On the node that clock is the real one, so

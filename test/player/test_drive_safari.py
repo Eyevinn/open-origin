@@ -130,7 +130,7 @@ class FakeClient:
         self.probe = probe if probe is not None else {
             "present": True,
             "href": "http://127.0.0.1:8000/native.html?channel=ladder",
-            "title": "fluxpackr — Safari native HLS",
+            "title": "open-origin — Safari native HLS",
             "hasVideo": True,
         }
 
@@ -406,7 +406,7 @@ class PreflightTest(unittest.TestCase):
     error page -- which WebDriver reports as a *successful* navigation --
     PLAY_SCRIPT's `if (v && v.paused)` guard made it a silent no-op on that
     page, and the first unguarded statement, SNAPSHOT_SCRIPT, came back as
-    `undefined is not an object (evaluating 'window.fluxpackrNative.snapshot')`.
+    `undefined is not an object (evaluating 'window.openOriginNative.snapshot')`.
     That names the JavaScript that failed and not one thing the operator can
     act on. Every test here asserts the condition is named instead.
     """
@@ -475,7 +475,7 @@ class LoopbackProxyTest(unittest.TestCase):
         import http.server
         import threading
 
-        body = b"<html><script>window.fluxpackrNative = {snapshot() {}};</script></html>"
+        body = b"<html><script>window.openOriginNative = {snapshot() {}};</script></html>"
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
@@ -516,7 +516,7 @@ class OriginDownHintTest(unittest.TestCase):
 
     def test_the_shared_hint_names_the_commands_that_start_each_missing_piece(self):
         hint = drive_safari.origin_down_hint()
-        for needle in ("ffmpeg", "fluxpackr serve", "serve.py",
+        for needle in ("ffmpeg", "open-origin serve", "serve.py",
                        "make conformance", "make player-check", "make safari-check"):
             self.assertIn(needle, hint)
 
@@ -602,7 +602,7 @@ class MainPreflightPathTest(unittest.TestCase):
         # The hint has to name the two things an operator starts, or the
         # named reason is still not an action.
         self.assertIn("serve.py", stderr_text)
-        self.assertIn("fluxpackr serve", stderr_text)
+        self.assertIn("open-origin serve", stderr_text)
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // continuity is how a switch between two legs on one clock continues the
@@ -88,7 +88,7 @@ import (
 //
 // DTS equality is a key only while each DTS occurs once per track inside the
 // window. Two readings say it did not, and each is counted on the leg's input
-// and track (fluxpackr_ingest_dts_recurrences_total, #1096) and changes nothing
+// and track (open_origin_ingest_dts_recurrences_total, #1096) and changes nothing
 // the merge does: a unit the trunk forwards at a DTS it already carried inside
 // the window (forwarded), and a leg taking over that holds two copies of the
 // trunk's last unit (takeOver). Neither is a loss. A takeover that changes the

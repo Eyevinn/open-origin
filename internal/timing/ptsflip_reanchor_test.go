@@ -6,13 +6,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // This file is #820: #727's lone timestamp outlier on the release paths #809
 // left unscreened. A re-anchor's releases (breakAnchor, reanchorTrack) placed
 // a held run whole. Each outlier is now counted once on
-// fluxpackr_pts_implausible_total and the unit dropped.
+// open_origin_pts_implausible_total and the unit dropped.
 
 // outlierRun is what one run of a feed with a one-byte-payload outlier came to:
 // whether the outlier reached the output, how many units were counted

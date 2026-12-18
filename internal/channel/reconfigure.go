@@ -3,8 +3,8 @@ package channel
 import (
 	"slices"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // pendingReconfigure is a Configuration change being assembled from one or more

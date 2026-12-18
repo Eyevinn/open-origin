@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/ingest"
-	"github.com/Eyevinn/fluxpackr/internal/output"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/output"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // straddleK is the step the ladder's media takes in these tests: two

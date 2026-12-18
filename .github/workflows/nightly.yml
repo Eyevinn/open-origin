@@ -213,6 +213,6 @@ jobs:
         if: always()
         with:
           name: dashif-conformance
-          path: /tmp/fluxpackr-dashif
+          path: /tmp/open-origin-dashif
           retention-days: 30
           if-no-files-found: error

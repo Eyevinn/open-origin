@@ -13,11 +13,11 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/timeline"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/timeline"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // A frame-rate change is the one Configuration-opening change the bitstream
@@ -35,7 +35,7 @@ import (
 // TestASettledFrameRateMintsAConfigurationAndNoInterval is the criterion: a new
 // ConfigID whose grid carries the new rate, exactly one more
 // ConfigurationOpened row, one format adoption counted as "rate", and
-// fluxpackr_reanchors_total flat.
+// open_origin_reanchors_total flat.
 func TestASettledFrameRateMintsAConfigurationAndNoInterval(t *testing.T) {
 	t.Parallel()
 	assertRerated(t, rerateUnits(sinkEpoch), 3)
@@ -94,7 +94,7 @@ func TestAFrameRateChangeWhoseSetsMovedIsAbsorbedOnceIntoTheNewConfiguration(t *
 			}
 
 			segments, opened, exported := assertRerated(t, units, debounce)
-			if want := `fluxpackr_format_adoptions_total{channel="ch-a",outcome="absorbed",track="v720"} 1`; !strings.Contains(exported, want) {
+			if want := `open_origin_format_adoptions_total{channel="ch-a",outcome="absorbed",track="v720"} 1`; !strings.Contains(exported, want) {
 				t.Errorf("one restated epoch was not counted as one absorption:\nwant %s\ngot:\n%s", want, exported)
 			}
 			init, err := segments.ReadInit(api.TrackRef{Channel: "ch-a", ConfigID: opened[1].ConfigID, Track: "v720"}, firstInitVersion)
@@ -165,7 +165,7 @@ func assertRerated(t *testing.T, units []api.MediaUnit, debounce int) (*store.Me
 	// One Interval per Configuration and not one more. Every Configuration
 	// opens with an Interval — that is what an Interval is — so what a rate
 	// change must not add is a *third*: a broken anchor under the Configuration
-	// it just minted. fluxpackr_reanchors_total below is the same statement
+	// it just minted. open_origin_reanchors_total below is the same statement
 	// from the operator's side, and it is the one the criterion names.
 	if intervals != len(opened) {
 		t.Errorf("a settled rate change left %d Intervals against %d Configurations,"+
@@ -174,12 +174,12 @@ func assertRerated(t *testing.T, units []api.MediaUnit, debounce int) (*store.Me
 	}
 
 	exported := scrapeHealth(t, health)
-	if want := `fluxpackr_format_adoptions_total{channel="ch-a",outcome="rate",track="v720"} 1`; !strings.Contains(exported, want) {
+	if want := `open_origin_format_adoptions_total{channel="ch-a",outcome="rate",track="v720"} 1`; !strings.Contains(exported, want) {
 		t.Errorf("the rate adoption was not counted:\nwant %s\ngot:\n%s", want, exported)
 	}
 	for _, cause := range timing.ReanchorCauses() {
-		if series := `fluxpackr_reanchors_total{cause="` + string(cause) + `",channel="ch-a"} 0`; !strings.Contains(exported, series) {
-			t.Errorf("fluxpackr_reanchors_total moved for a rate change (want %s):\n%s", series, exported)
+		if series := `open_origin_reanchors_total{cause="` + string(cause) + `",channel="ch-a"} 0`; !strings.Contains(exported, series) {
+			t.Errorf("open_origin_reanchors_total moved for a rate change (want %s):\n%s", series, exported)
 		}
 	}
 	return segments, opened, exported

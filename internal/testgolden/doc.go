@@ -1,4 +1,4 @@
-// Package testgolden is the byte-oriented golden-file harness every fluxpackr
+// Package testgolden is the byte-oriented golden-file harness every open-origin
 // test surface asserts through (NFR-5). It owns the fixture layout, the -update
 // discipline, and the diff rendering.
 //

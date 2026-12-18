@@ -6,12 +6,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // TestEveryRestartOfOneGenerationGetsTheWholeDrainDeadline is #493.
 //
-// A reapply has one drain deadline (cmd/fluxpackr's reconcileGeneration), and
+// A reapply has one drain deadline (cmd/open-origin's reconcileGeneration), and
 // Reconcile used to spend it on its stops one after another: the first rebuilt
 // channel had the whole of it, and each later one only what the ones before had
 // left. Three channels that each need most of the deadline to drain are the

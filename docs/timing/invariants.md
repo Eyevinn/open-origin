@@ -46,7 +46,7 @@ CMAF-Ingest on arrival time and on tfdt; hls-pull on PDT; a ladder from two enco
 |---|---|---|---|
 | C1 | `trackAnchors` keys are audio only | `trackAnchors`; its one writer `reanchorTrack` | decision O1 (proved by the checker, not by grep) |
 | C2 | `trackAnchors[t].At − anchor.At` is within lip-sync unless `abandoned[t]` | the override and the anchor | law 5 on state; #1470 |
-| C3 | `bands` keys are video legs other than the reference, and a leg outside for one segment is counted on `fluxpackr_units_unanchorable_total` | `bands`, the counter | C4; #1451, #1459 |
+| C3 | `bands` keys are video legs other than the reference, and a leg outside for one segment is counted on `open_origin_units_unanchorable_total` | `bands`, the counter | C4; #1451, #1459 |
 | C4 | on an inherited timeline `judging`, `baseline`, `lastIDR`, `bands` and `noise` are empty | the arrival-time state | `timing/predicates.md` §2 |
 
 ## D. Conservation
@@ -72,7 +72,7 @@ In tests: a runner calls `violated()` after every `forward` on every named shape
 draw, and fails with the shape, the unit index and the invariant; an invariant red at HEAD on a
 shape is an expected-red entry tied to an issue, beside the oracle's. In production, behind
 `node.timingInvariants` (on in every live lane and trial, off in release): one WARN per invariant
-per Interval and `fluxpackr_timing_invariant_violations_total{channel,invariant}`; nothing else
+per Interval and `open_origin_timing_invariant_violations_total{channel,invariant}`; nothing else
 changes. The teardown sweep holds the counter at zero with no declarations, since invariants hold
 across re-anchors; the field trial's tenth check reads it. *(All of this: the timing-invariants
 epic.)*

@@ -18,17 +18,17 @@ import (
 	"time"
 
 	"github.com/Eyevinn/dash-mpd/mpd"
-	"github.com/Eyevinn/fluxpackr/internal/iframe"
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/output"
-	"github.com/Eyevinn/fluxpackr/internal/packager"
-	"github.com/Eyevinn/fluxpackr/internal/paramsets"
-	"github.com/Eyevinn/fluxpackr/internal/preview"
-	"github.com/Eyevinn/fluxpackr/internal/slate"
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/iframe"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/output"
+	"github.com/Eyevinn/open-origin/internal/packager"
+	"github.com/Eyevinn/open-origin/internal/paramsets"
+	"github.com/Eyevinn/open-origin/internal/preview"
+	"github.com/Eyevinn/open-origin/internal/slate"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The thumbnail stage's criteria (#481). The assembly is driven through handle,
@@ -143,7 +143,7 @@ func (w *sheetSegment) Complete() error {
 	return nil
 }
 
-// failureCounts is a reporter that keeps fluxpackr_thumbnail_failures_total
+// failureCounts is a reporter that keeps open_origin_thumbnail_failures_total
 // and nothing else.
 type failureCounts struct {
 	monitor.Reporter
@@ -331,7 +331,7 @@ func TestAFailedDecodeIsOneBlankTileCountedOnce(t *testing.T) {
 					want = 1
 				}
 				if n, _ := counts.of(reason); n != want {
-					t.Errorf("fluxpackr_thumbnail_failures_total{reason=%q} = %d, want %d", reason, n, want)
+					t.Errorf("open_origin_thumbnail_failures_total{reason=%q} = %d, want %d", reason, n, want)
 				}
 			}
 		})
@@ -493,7 +493,7 @@ func TestABlockedDecoderNeverDelaysDeliver(t *testing.T) {
 		}
 	}
 	if n, _ := counts.of(reasonQueue); n != dropped {
-		t.Errorf("fluxpackr_thumbnail_failures_total{reason=\"queue\"} = %d, want the %d tiles past a full queue", n, dropped)
+		t.Errorf("open_origin_thumbnail_failures_total{reason=\"queue\"} = %d, want the %d tiles past a full queue", n, dropped)
 	}
 }
 
@@ -660,7 +660,7 @@ func TestATilePositionThatDoesNotOpenOnAnIDRIsCounted(t *testing.T) {
 	stage.close()
 
 	if n, _ := counts.of(reasonNoIDR); n != 1 {
-		t.Errorf("fluxpackr_thumbnail_failures_total{reason=%q} = %d, want 1, for position 5 alone", reasonNoIDR, n)
+		t.Errorf("open_origin_thumbnail_failures_total{reason=%q} = %d, want 1, for position 5 alone", reasonNoIDR, n)
 	}
 	if got := decoder.positions(); fmt.Sprint(got) != "[0 10]" {
 		t.Errorf("the decoder was asked for %v, want [0 10]", got)

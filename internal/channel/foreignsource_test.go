@@ -5,8 +5,8 @@ import (
 	"io"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // foreignSource is an api.IngestSource written the way one outside this

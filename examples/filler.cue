@@ -1,7 +1,7 @@
 // examples/filler.cue — the filler block written out in full, every field away
 // from its default (GEN-7, GEN-1, GEN-8).
 //
-//	fluxpackr serve -config examples/filler.cue
+//	open-origin serve -config examples/filler.cue
 //
 // Feed it with the same baseline command examples/single-track.cue names — this
 // file differs in what the channel does when that command *stops*, not in what

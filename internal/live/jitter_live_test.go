@@ -136,16 +136,16 @@ func TestAJitteredFeedLosesNoPosition(t *testing.T) {
 		t.Fatalf("reading the metrics: %v\n%s", err, body)
 	}
 	metrics := ParseMetrics(body)
-	drops := metrics[`fluxpackr_dropped_units_total{channel="jitter",edge="packager",track="v1080"}`]
+	drops := metrics[`open_origin_dropped_units_total{channel="jitter",edge="packager",track="v1080"}`]
 	if drops != 0 {
 		t.Errorf("the packager dropped %.0f v1080 units, want 0", drops)
 	}
 	reanchors := reanchorsOf(metrics, "jitter")
-	if n := metrics[`fluxpackr_dropped_units_total{channel="jitter",edge="timing-reanchor",track="a-main"}`]; n > reanchors {
+	if n := metrics[`open_origin_dropped_units_total{channel="jitter",edge="timing-reanchor",track="a-main"}`]; n > reanchors {
 		t.Errorf("%.0f a-main units discarded on timing-reanchor over %.0f re-anchors, want at most one a jump (decision 36)",
 			n, reanchors)
 	}
-	if n := metrics[`fluxpackr_dropped_units_total{channel="jitter",edge="timing-reanchor",track="v1080"}`]; n != 0 {
+	if n := metrics[`open_origin_dropped_units_total{channel="jitter",edge="timing-reanchor",track="v1080"}`]; n != 0 {
 		t.Errorf("%.0f v1080 units discarded on timing-reanchor, want 0 (decision 36)", n)
 	}
 	t.Logf("--jitter 1 over %s: %d positions listed, %.0f packager drops, %.0f Intervals opened",

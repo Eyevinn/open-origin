@@ -1,5 +1,5 @@
 invalid configuration:
-  listeners.cmafIngest.tls.storage: invalid value "var/lib/fluxpackr/acme" (out of bound =~"^/")
+  listeners.cmafIngest.tls.storage: invalid value "var/lib/open-origin/acme" (out of bound =~"^/")
   listeners.control.tls.email: invalid value "ops.example.com" (out of bound =~"^[^@[:space:]]+@[^@[:space:]]+$")
   listeners.public.tls.domains: must have at least one entry
   listeners.rtmp.tls.challenge: conflicting values "http-01" and "tls-alpn-01"

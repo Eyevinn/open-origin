@@ -5,8 +5,8 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux/pes"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux/pes"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The parameter sets are internal/demux/testdata/capture-hevc.ts's own,
@@ -252,7 +252,7 @@ var (
 // that guards it are this parser's own.
 //
 // Its two malformed-VPS seeds fence a shape no code in this repository reads.
-// hevc.ParseVPSNALUnit is called nowhere in fluxpackr, and nowhere in mp4ff's
+// hevc.ParseVPSNALUnit is called nowhere in open-origin, and nowhere in mp4ff's
 // own library code either — only in its command-line tools — because a video
 // parameter set reaches CreateHEVCDecConfRec as bytes for an hvcC NALU array
 // and no further. So what the seeds hold this parser to is the epoch rule

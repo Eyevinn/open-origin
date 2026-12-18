@@ -7,14 +7,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/hub"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
 var inputActive = regexp.MustCompile(
-	`(?m)^fluxpackr_input_active\{channel="` + ledgerChannel + `",input="([^"]*)"\} (\d+)$`)
+	`(?m)^open_origin_input_active\{channel="` + ledgerChannel + `",input="([^"]*)"\} (\d+)$`)
 
-// live is the leg fluxpackr_input_active names as carrying the channel, read
+// live is the leg open_origin_input_active names as carrying the channel, read
 // off /metrics as an operator reads it; "" if no leg or more than one does.
 func (l *ledger) live() string {
 	var legs []string

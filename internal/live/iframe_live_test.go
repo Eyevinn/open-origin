@@ -128,7 +128,7 @@ func TestTheLaddersIFramePlaylistsAreServedAndAreIFramesOnly(t *testing.T) {
 			metrics = body
 			for _, track := range []string{"v1080", "v720", "v540", "a-main"} {
 				if !strings.Contains(string(body),
-					`fluxpackr_partition_evictions_total{channel="ladder",track="`+track+`"}`) {
+					`open_origin_partition_evictions_total{channel="ladder",track="`+track+`"}`) {
 					return false, string(body), nil
 				}
 			}

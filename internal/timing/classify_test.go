@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/testgolden"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/testgolden"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // classify has no fMP4 in the loop and no clock, so ADR-0008's whole decision

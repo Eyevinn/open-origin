@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/output"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/output"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // hls-pull's lanes (#1248): the node pulls the poster's HLS origin (-serve hls,
@@ -86,7 +86,7 @@ func TestAnHLSPullChannelPackagesTheLadderUnderItsCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if over := `fluxpackr_track_missing{channel="capped",track="v4000"}`; strings.Contains(string(body), over) {
+	if over := `open_origin_track_missing{channel="capped",track="v4000"}`; strings.Contains(string(body), over) {
 		t.Errorf("the capped channel declares the rendition over its cap: %s is exported", over)
 	}
 	assertNoPullRefusals(t, h)
@@ -108,13 +108,13 @@ func TestAnHLSPullChannelPackagesTheLadderUnderItsCap(t *testing.T) {
 			}
 			skews := ParseMetrics(body)
 			for _, track := range tracks {
-				if _, ok := skews[fmt.Sprintf(`fluxpackr_ingest_clock_skew_seconds{channel=%q,track=%q}`, channel, track)]; !ok {
+				if _, ok := skews[fmt.Sprintf(`open_origin_ingest_clock_skew_seconds{channel=%q,track=%q}`, channel, track)]; !ok {
 					return false, string(body), nil
 				}
 			}
 			return true, string(body), nil
 		})
-		series := fmt.Sprintf(`fluxpackr_av_drift_seconds{channel=%q}`, channel)
+		series := fmt.Sprintf(`open_origin_av_drift_seconds{channel=%q}`, channel)
 		if drift, present, _, err := h.metric(series); err != nil {
 			t.Errorf("reading %s: %v", series, err)
 		} else if present {
@@ -128,7 +128,7 @@ func TestAnHLSPullChannelPackagesTheLadderUnderItsCap(t *testing.T) {
 // TestAMissingSegmentCostsOnlyItsPosition is #1248's criterion 2, as the lead's
 // decision 5 rewords it: a segment the origin answers 404 on every rendition is
 // retried every T/2 until its position's deadline and given up, so
-// fluxpackr_pull_fetch_failures_total{object="segment",reason="http-4xx"} moves
+// open_origin_pull_fetch_failures_total{object="segment",reason="http-4xx"} moves
 // by at least one per track and by no more than the attempts the deadline
 // allows; the channel stays up, the input is never reported lost, nothing
 // re-anchors, and the position is the only one each video track fills.
@@ -159,15 +159,15 @@ func TestAMissingSegmentCostsOnlyItsPosition(t *testing.T) {
 	// What each track had lost before the fault: a cold start on slate fills
 	// positions of its own.
 	lost := func(track string) float64 {
-		return pullMetricSum(t, h, fmt.Sprintf(`fluxpackr_segments_filled_total{channel="capped",track=%q}`, track)) +
-			pullMetricSum(t, h, fmt.Sprintf(`fluxpackr_segments_missed_deadline_total{channel="capped",track=%q}`, track))
+		return pullMetricSum(t, h, fmt.Sprintf(`open_origin_segments_filled_total{channel="capped",track=%q}`, track)) +
+			pullMetricSum(t, h, fmt.Sprintf(`open_origin_segments_missed_deadline_total{channel="capped",track=%q}`, track))
 	}
 	before := map[string]float64{}
 	for _, track := range tracks {
 		before[track] = lost(track)
 	}
 
-	failures := `fluxpackr_pull_fetch_failures_total{channel="capped",input="origin",object="segment",reason="http-4xx"}`
+	failures := `open_origin_pull_fetch_failures_total{channel="capped",input="origin",object="segment",reason="http-4xx"}`
 	segment := strings.Replace(master, "master.m3u8", "video1/", 1) + fmt.Sprint(missing) + ".m4s"
 	var given time.Time
 	h.WaitFor(90*time.Second, "every track to give up the missing segment", func() (bool, string, error) {
@@ -187,7 +187,7 @@ func TestAMissingSegmentCostsOnlyItsPosition(t *testing.T) {
 	if limit := float64(7 * len(tracks)); value > limit {
 		t.Errorf("%s = %v for %s, past the %v attempts the deadline allows", failures, value, segment, limit)
 	}
-	if all := pullMetricSum(t, h, `fluxpackr_pull_fetch_failures_total{`); all != value {
+	if all := pullMetricSum(t, h, `open_origin_pull_fetch_failures_total{`); all != value {
 		t.Errorf("fetch failures other than the faulted segment's 404s were counted: %v in all against %v", all, value)
 	}
 	log := processText(h.node)
@@ -302,8 +302,8 @@ func TestAForwardPDTStepLeavesItsLengthFilled(t *testing.T) {
 	}
 	before := map[string][2]float64{}
 	for _, track := range tracks {
-		before[track] = [2]float64{counted("fluxpackr_segments_filled_total", track),
-			counted("fluxpackr_segments_missed_deadline_total", track)}
+		before[track] = [2]float64{counted("open_origin_segments_filled_total", track),
+			counted("open_origin_segments_missed_deadline_total", track)}
 	}
 	if steps := pdtSteps(t, h, "capped"); len(steps) != 0 {
 		t.Fatalf("a step was told before the readings were taken, so they straddle it: %v", steps)
@@ -326,8 +326,8 @@ func TestAForwardPDTStepLeavesItsLengthFilled(t *testing.T) {
 				runs = append(runs, run)
 			}
 		}
-		filled := counted("fluxpackr_segments_filled_total", track) - before[track][0]
-		missed := counted("fluxpackr_segments_missed_deadline_total", track) - before[track][1]
+		filled := counted("open_origin_segments_filled_total", track) - before[track][0]
+		missed := counted("open_origin_segments_missed_deadline_total", track) - before[track][1]
 		if !slices.Contains(video, track) {
 			var short time.Duration
 			for _, event := range events {
@@ -451,13 +451,13 @@ func backwardStepLane(t *testing.T, k int, extra ...string) {
 		return pullMetricSum(t, h, fmt.Sprintf(`%s{channel="capped",track=%q}`, series, track))
 	}
 	edge := func(track string) float64 {
-		return pullMetricSum(t, h, fmt.Sprintf(`fluxpackr_dropped_units_total{channel="capped",edge="hls-pull",track=%q}`,
+		return pullMetricSum(t, h, fmt.Sprintf(`open_origin_dropped_units_total{channel="capped",edge="hls-pull",track=%q}`,
 			track))
 	}
 	before := map[string][3]float64{}
 	for _, track := range tracks {
-		before[track] = [3]float64{edge(track), counted("fluxpackr_segments_filled_total", track),
-			counted("fluxpackr_segments_missed_deadline_total", track)}
+		before[track] = [3]float64{edge(track), counted("open_origin_segments_filled_total", track),
+			counted("open_origin_segments_missed_deadline_total", track)}
 	}
 	if steps := pdtSteps(t, h, "capped"); len(steps) != 0 {
 		t.Fatalf("a step was told before the readings were taken, so they straddle it: %v", steps)
@@ -496,10 +496,10 @@ func backwardStepLane(t *testing.T, k int, extra ...string) {
 			t.Errorf("track %s dropped %v units on the hls-pull edge across a backward step of %d told %d "+
 				"positions after the first, want its overlapping segments' %v", track, got, k, told[track]-first, want)
 		}
-		if filled := counted("fluxpackr_segments_filled_total", track) - before[track][1]; filled != 0 {
+		if filled := counted("open_origin_segments_filled_total", track) - before[track][1]; filled != 0 {
 			t.Errorf("track %s filled %v positions after a backward step of %d, want none", track, filled, k)
 		}
-		if missed := counted("fluxpackr_segments_missed_deadline_total", track) - before[track][2]; missed != 0 {
+		if missed := counted("open_origin_segments_missed_deadline_total", track) - before[track][2]; missed != 0 {
 			t.Errorf("track %s missed %v deadlines after a backward step of %d, want none", track, missed, k)
 		}
 	}
@@ -511,7 +511,7 @@ func backwardStepLane(t *testing.T, k int, extra ...string) {
 			t.Errorf("the channel changed state after the backward step: %v", record.Payload)
 		}
 	}
-	if body := mustScrape(t, h); !strings.Contains(string(body), `fluxpackr_channel_state{channel="capped",state="LIVE"} 1`) {
+	if body := mustScrape(t, h); !strings.Contains(string(body), `open_origin_channel_state{channel="capped",state="LIVE"} 1`) {
 		t.Errorf("the channel is not LIVE after a backward step: %s", channelStates(string(body)))
 	}
 	h.Close()
@@ -545,7 +545,7 @@ func TestAForwardStepAfterABackwardOneLeavesItsLengthFilled(t *testing.T) {
 	}
 	missedBefore := map[string]float64{}
 	for _, track := range tracks {
-		missedBefore[track] = counted("fluxpackr_segments_missed_deadline_total", track)
+		missedBefore[track] = counted("open_origin_segments_missed_deadline_total", track)
 	}
 	var steps map[string][]timelineRecord
 	h.WaitFor(150*time.Second, "every track to tell both PDT steps and four segments after the second",
@@ -569,7 +569,7 @@ func TestAForwardStepAfterABackwardOneLeavesItsLengthFilled(t *testing.T) {
 		if forward.Step != k*d {
 			t.Errorf("track %s's second step is %v, want %v", track, forward.Step, k*d)
 		}
-		if missed := counted("fluxpackr_segments_missed_deadline_total", track) - missedBefore[track]; missed != 0 {
+		if missed := counted("open_origin_segments_missed_deadline_total", track) - missedBefore[track]; missed != 0 {
 			t.Errorf("track %s missed %v deadlines across the two steps, want none", track, missed)
 		}
 		for _, event := range events {
@@ -650,10 +650,10 @@ func TestAnUnreachableOriginFillsAndRecovers(t *testing.T) {
 	tracks := []string{"v2000", "v1000", "a0", "a1"}
 	waitForLiveChannel(t, h, "capped", tracks...)
 	logFrom := len(processText(h.node))
-	before := pullMetricSum(t, h, `fluxpackr_ingest_refusals_total{reason="idle",transport="hls-pull"}`)
+	before := pullMetricSum(t, h, `open_origin_ingest_refusals_total{reason="idle",transport="hls-pull"}`)
 	// The outage starts after the first read and a clean run: nothing failed
 	// or was idle before the cut, so every count below is the outage's.
-	if failed := pullMetricSum(t, h, `fluxpackr_pull_fetch_failures_total{`); failed != 0 || before != 0 {
+	if failed := pullMetricSum(t, h, `open_origin_pull_fetch_failures_total{`); failed != 0 || before != 0 {
 		t.Fatalf("before the outage %v requests failed and %v tracks were idle, want none", failed, before)
 	}
 
@@ -661,7 +661,7 @@ func TestAnUnreachableOriginFillsAndRecovers(t *testing.T) {
 	cut := time.Now()
 	h.WaitFor(outage, "the channel to FILLER with the origin down", func() (bool, string, error) {
 		body := mustScrape(t, h)
-		return strings.Contains(string(body), `fluxpackr_channel_state{channel="capped",state="FILLER"} 1`),
+		return strings.Contains(string(body), `open_origin_channel_state{channel="capped",state="FILLER"} 1`),
 			channelStates(string(body)), nil
 	})
 	h.WaitFor(outage, "the input reported gone", func() (bool, string, error) {
@@ -674,7 +674,7 @@ func TestAnUnreachableOriginFillsAndRecovers(t *testing.T) {
 	origin.down.Store(false)
 	h.WaitFor(60*time.Second, "the channel back to LIVE once the origin answers", func() (bool, string, error) {
 		body := mustScrape(t, h)
-		return strings.Contains(string(body), `fluxpackr_channel_state{channel="capped",state="LIVE"} 1`),
+		return strings.Contains(string(body), `open_origin_channel_state{channel="capped",state="LIVE"} 1`),
 			channelStates(string(body)), nil
 	})
 
@@ -688,7 +688,7 @@ func TestAnUnreachableOriginFillsAndRecovers(t *testing.T) {
 	if strings.Contains(window, "the input went away; rebinding") {
 		t.Error("the outage tore the session down and rebound it")
 	}
-	if got := pullMetricSum(t, h, `fluxpackr_ingest_refusals_total{reason="idle",transport="hls-pull"}`) - before; got != float64(len(tracks)) {
+	if got := pullMetricSum(t, h, `open_origin_ingest_refusals_total{reason="idle",transport="hls-pull"}`) - before; got != float64(len(tracks)) {
 		t.Errorf("%v tracks were counted idle across one outage, want each of the %d once", got, len(tracks))
 	}
 	h.Close()
@@ -745,20 +745,20 @@ func TestASlowButInTimeOriginIsDelivered(t *testing.T) {
 		series := func(name string) float64 {
 			return pullMetricSum(t, h, fmt.Sprintf(`%s{channel="capped",track=%q}`, name, track))
 		}
-		return series("fluxpackr_segments_produced_total"),
-			series("fluxpackr_segments_filled_total") + series("fluxpackr_segments_missed_deadline_total")
+		return series("open_origin_segments_produced_total"),
+			series("open_origin_segments_filled_total") + series("open_origin_segments_missed_deadline_total")
 	}
 	produced, lost := map[string]float64{}, map[string]float64{}
 	for _, track := range tracks {
 		produced[track], lost[track] = counts(track)
 	}
-	failed := pullMetricSum(t, h, `fluxpackr_pull_fetch_failures_total{`)
+	failed := pullMetricSum(t, h, `open_origin_pull_fetch_failures_total{`)
 	logFrom := len(processText(h.node))
 
 	origin.slow.Store(true)
 	time.Sleep(span)
 
-	if after := pullMetricSum(t, h, `fluxpackr_pull_fetch_failures_total{`); after != failed {
+	if after := pullMetricSum(t, h, `open_origin_pull_fetch_failures_total{`); after != failed {
 		t.Errorf("%v requests to an origin that answered every one in time were counted failed", after-failed)
 	}
 	window := processText(h.node)[logFrom:]
@@ -799,11 +799,11 @@ func pullMetricSum(t *testing.T, h *Harness, prefix string) float64 {
 }
 
 // sumByPrefix sums the series whose text starts with prefix. It refuses a
-// prefix on fluxpackr_reanchors_total: the node sorts that series' labels, so
+// prefix on open_origin_reanchors_total: the node sorts that series' labels, so
 // cause comes before channel and a channel-first prefix matches nothing, which
 // reads as zero re-anchors whatever the node did (#1457). Use reanchorsOf.
 func sumByPrefix(values map[string]float64, prefix string) (float64, error) {
-	if strings.HasPrefix(prefix, "fluxpackr_reanchors_total") {
+	if strings.HasPrefix(prefix, "open_origin_reanchors_total") {
 		return 0, fmt.Errorf("prefix %q cannot match the labelled series, use reanchorsOf", prefix)
 	}
 	sum := 0.0
@@ -818,7 +818,7 @@ func sumByPrefix(values map[string]float64, prefix string) (float64, error) {
 // assertNoPullRefusals: a clean origin refuses nothing it serves.
 func assertNoPullRefusals(t *testing.T, h *Harness) {
 	t.Helper()
-	if refused := pullMetricSum(t, h, `fluxpackr_ingest_refusals_total{`); refused != 0 {
+	if refused := pullMetricSum(t, h, `open_origin_ingest_refusals_total{`); refused != 0 {
 		body, _ := h.metrics()
 		t.Fatalf("a clean origin was refused %v times\n%s", refused, body)
 	}

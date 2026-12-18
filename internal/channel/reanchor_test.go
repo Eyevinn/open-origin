@@ -14,11 +14,11 @@ import (
 
 	"github.com/Eyevinn/mp4ff/mp4"
 
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/timeline"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/timeline"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // An encoder restart is the other half of Phase 4's channel-level criterion, and
@@ -912,7 +912,7 @@ func (r *refusalRecorder) refusals() []refusal {
 // opening burst adds its own lead on top. By the third restart the live edge was
 // four seconds into the future and dash.js froze for a whole 40 s window waiting
 // for it. Evidence:
-// /tmp/fluxpackr-live/TestPlayersSurviveEncoderRestartAndReconfiguration-reconfiguration-20260826T211918.794155000Z/
+// /tmp/open-origin-live/TestPlayersSurviveEncoderRestartAndReconfiguration-reconfiguration-20260826T211918.794155000Z/
 //
 // Pacing removes the cause instead of absorbing the consequence, and it cannot
 // ratchet for the same reason: nothing is ever published above the clock, so

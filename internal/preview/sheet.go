@@ -5,7 +5,7 @@ import (
 	"image/color"
 	"image/draw"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
 // SheetTiles is how many tiles one sheet holds, left to right: timing's, which

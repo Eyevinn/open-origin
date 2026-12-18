@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
 	"github.com/Eyevinn/mp4ff/mp4"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The routing table every path test routes against: two channels whose
@@ -306,7 +306,7 @@ func TestAPrftBoxGivesTheCMAFIngestInputsOneWayLatency(t *testing.T) {
 
 // TestAPrftWhoseFlagsAreNot24ExportsNothing is the other half of #1663's
 // decision on prft flags: only flags 24 time the box as it was written, so a
-// prft with any other flags reports nothing. Flags 0 is the prft fluxpackr's
+// prft with any other flags reports nothing. Flags 0 is the prft open-origin's
 // own packager writes (fragment.go), whose time is the grid position, so a
 // node fed by another node's CMAF output would read its segment duration as
 // a latency. Each of the two bits 24 is made of (8 and 16) is tried alone,

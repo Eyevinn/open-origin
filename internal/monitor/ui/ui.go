@@ -10,7 +10,7 @@ import (
 // anywhere but this listener (operator console FR-1). The modules' tests are
 // not embedded.
 //
-// app/favicon.svg is the repository's images/favico.svg, copied: the fluxpackr
+// app/favicon.svg is the repository's images/favico.svg, copied: the open-origin
 // gopher (adapted from the Go gopher by Renée French, CC BY 4.0, as its own
 // comment says) on a segment badge, the tab's icon and the header's mark.
 //

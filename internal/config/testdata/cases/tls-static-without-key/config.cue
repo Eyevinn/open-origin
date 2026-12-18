@@ -5,5 +5,5 @@
 // names the field and then explains nothing.
 listeners: control: tls: {
 	mode: "static"
-	cert: "/etc/fluxpackr/tls/control.pem"
+	cert: "/etc/open-origin/tls/control.pem"
 }

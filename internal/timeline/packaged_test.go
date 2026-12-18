@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/timeline"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/timeline"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The watermark is the one thing this package updates in place, so the properties

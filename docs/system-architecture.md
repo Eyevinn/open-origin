@@ -1,4 +1,4 @@
-# fluxpackr — System Architecture Study: 24/7 + Events + Retrieval + VOD/FAST
+# open-origin — System Architecture Study: 24/7 + Events + Retrieval + VOD/FAST
 
 **This document is in the future tense.** It is an exploratory design study of a system that does
 not exist yet, and it argues between four candidate architectures for it. Its sibling
@@ -162,7 +162,7 @@ retains 24 h instead of minutes, embeds the timeline in SQLite/bbolt, and serves
 catch-up + harvest itself.
 
 ```
-contribution ──▶ [ fluxpackr node ]───────────────▶ CDN ─▶ players
+contribution ──▶ [ open-origin node ]───────────────▶ CDN ─▶ players
                  ingest→demux→packager
                  RAM ring + local 24h spill
                  timeline (embedded db)
@@ -274,7 +274,7 @@ contribution ─▶ [recorder] ─▶ [mezzanine track store + index]
 - Live is just "a window ending now" — no separate live/VOD code paths at all.
 
 **Cons**
-- Rebuilds fluxpackr's core as a stateless per-request function: the wall-clock grid, seamless
+- Rebuilds open-origin's core as a stateless per-request function: the wall-clock grid, seamless
   slate, LL chunk pipeline, and byte-identical multi-node properties all have to be re-achieved
   *at request time* instead of falling out of a single conditioning pass. This discards the most
   worked-out parts of REQUIREMENTS.md (TIME/GEN/OUT-7).
@@ -289,7 +289,7 @@ contribution ─▶ [recorder] ─▶ [mezzanine track store + index]
   so ingest doesn't actually get simpler.
 
 **Verdict:** the right architecture when output diversity is the product (multi-tenant
-package-anything origins). For fluxpackr's goals — one conditioned format, LL, FAST — it's the
+package-anything origins). For open-origin's goals — one conditioned format, LL, FAST — it's the
 wrong trade. **Adopt its one killer idea in miniature:** optionally retain the *top rendition*
 (and/or raw contribution TS) in the archive as retranscode source material (§7.3).
 

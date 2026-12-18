@@ -1,4 +1,4 @@
-// SEC-1 expressed as a type: a fluxpackr node has five listeners — a public
+// SEC-1 expressed as a type: a open-origin node has five listeners — a public
 // delivery listener, a control listener, and the three optional contribution
 // doors — and there is no way to write a configuration that gives any two of
 // them one port on one interface. The loader refuses it (checkListenerPorts):
@@ -78,13 +78,13 @@ package schema
 // are relations between two fields of one struct, which CUE can only state as a
 // hidden assertion that reports its own name instead of the operator's field,
 // and the third is a rule over a parsed address. They live in the loader
-// (checkListeners) and in the startup path (cmd/fluxpackr). What CUE holds is
+// (checkListeners) and in the startup path (cmd/open-origin). What CUE holds is
 // the part it holds well: the *shape* of the reference, which is what keeps a
 // literal credential out of the document at all (OPS-5).
 #Auth: {
 	// mode is "none" or "bearer". "none" is only defensible on a loopback
 	// address, and binding elsewhere without a token is a startup refusal
-	// rather than a warning — see cmd/fluxpackr/serve.go.
+	// rather than a warning — see cmd/open-origin/serve.go.
 	mode: *"none" | "bearer"
 
 	// tokenRef points at the expected bearer token; it never carries it
@@ -494,7 +494,7 @@ package schema
 	// behaviour this door had before the field existed, which is the same
 	// direction every bound under `limits` takes: zero is no bound, not no
 	// patience. A reaping is logged and counted under
-	// `fluxpackr_ingest_refusals_total{transport="ertmp",reason="idle"}`.
+	// `open_origin_ingest_refusals_total{transport="ertmp",reason="idle"}`.
 	idleTimeout: #Duration | *"5s"
 }
 

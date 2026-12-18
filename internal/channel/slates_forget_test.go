@@ -3,7 +3,7 @@ package channel
 import (
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/open-origin/internal/config"
 )
 
 // The slate generator table forgets a removed channel (#785, #747 item 3). The

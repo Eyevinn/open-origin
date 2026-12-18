@@ -7,7 +7,7 @@ import (
 
 // A listener is configured when it binds, and a node binds its listeners once:
 // the delivery origin and the control listener in internal/output, the three
-// contribution doors and the control credential in cmd/fluxpackr's serve. A
+// contribution doors and the control credential in cmd/open-origin's serve. A
 // reload or a control transaction that changes one of those fields validates,
 // applies the rest of the document and answers with a plan, and the listener
 // goes on running with what it bound (#494). RestartRequired is how the node
@@ -26,15 +26,15 @@ import (
 // be a change the node reports and ignores.
 var reloadedFields = map[string]bool{
 	// The reconcile and the drain read it off the generation they run under
-	// (cmd/fluxpackr's reconcileGeneration and drain).
+	// (cmd/open-origin's reconcileGeneration and drain).
 	"listeners.drainTimeout": true,
 
 	// The eRTMP keyring resolves the fallback key for every generation, beside
-	// each input's own (#456, cmd/fluxpackr's ertmpKeys).
+	// each input's own (#456, cmd/open-origin's ertmpKeys).
 	"listeners.rtmp.streamKeyRef": true,
 
 	// The logger's level is a slog.LevelVar, and every generation's install
-	// sets it (#532, cmd/fluxpackr's resolveGeneration).
+	// sets it (#532, cmd/open-origin's resolveGeneration).
 	"logging.level": true,
 
 	// Admission: every reconcile weighs every channel, changed or not, against
@@ -59,9 +59,9 @@ var reloadedFields = map[string]bool{
 // tomorrow included, so a section nobody classified is reported as taking effect
 // on restart (#773), the direction reloadedFields takes inside a section.
 var readLive = map[string]string{
-	// Moved by every generation's install (cmd/fluxpackr's resolveGeneration,
+	// Moved by every generation's install (cmd/open-origin's resolveGeneration,
 	// previewLimits, #534).
-	"preview": "cmd/fluxpackr's resolveGeneration",
+	"preview": "cmd/open-origin's resolveGeneration",
 	// Read per request off the current snapshot (internal/monitor's /readyz and
 	// /api/streams, MON-14).
 	"readiness": "internal/monitor's /readyz",

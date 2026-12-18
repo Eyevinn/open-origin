@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
 // jumpClock is a scripted clock on which every wait ends the instant it is asked
@@ -460,7 +460,7 @@ func TestAWallclockFeedPostsEachFragmentWhenItsLastSampleEnds(t *testing.T) {
 // A sleep of one fragment's duration after every post added that post's cost and
 // the sleep's overshoot to every fragment after it, so a track fell further
 // behind its own decode times each second, and two tracks with different costs
-// drifted apart: fluxpackr_av_drift_seconds ramped past A17's 0.1 s on a healthy
+// drifted apart: open_origin_av_drift_seconds ramped past A17's 0.1 s on a healthy
 // channel, and stayed flat at about 0.02 s with -wallclock's absolute schedule
 // (#1035).
 func TestTheDefaultPaceDoesNotAccumulateEachPostsCost(t *testing.T) {

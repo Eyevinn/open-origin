@@ -16,7 +16,7 @@ import (
 
 	"github.com/Eyevinn/dash-mpd/mpd"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/open-origin/internal/config"
 )
 
 // This file is the live resolution-change boundary scenario, and it is the one

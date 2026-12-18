@@ -45,11 +45,11 @@ func waitForLive(t *testing.T, h *Harness, tracks ...string) {
 		if err != nil {
 			return false, text, err
 		}
-		if !strings.Contains(text, `fluxpackr_channel_state{channel="ladder",state="LIVE"} 1`) {
+		if !strings.Contains(text, `open_origin_channel_state{channel="ladder",state="LIVE"} 1`) {
 			return false, text, nil
 		}
 		for _, track := range tracks {
-			if !strings.Contains(text, `fluxpackr_track_missing{channel="ladder",track="`+track+`"} 0`) {
+			if !strings.Contains(text, `open_origin_track_missing{channel="ladder",track="`+track+`"} 0`) {
 				return false, text, nil
 			}
 		}
@@ -79,7 +79,7 @@ func waitForLive(t *testing.T, h *Harness, tracks ...string) {
 // found v1080/v720/v540 already advertising one position each and a-main.m3u8
 // answering HTTP 200 with none, and recorded "successful playlist is empty" at
 // cycle 1 with only configID 1 open in node.log. The evidence is
-// /tmp/fluxpackr-live/TestAResolutionChangeKeepsBothProtocolsContinuous-20260825T172717.075949000Z/
+// /tmp/open-origin-live/TestAResolutionChangeKeepsBothProtocolsContinuous-20260825T172717.075949000Z/
 // and …-20260825T172826.926946000Z/. It reproduces on unmodified product code,
 // which is what makes it a harness defect: a media playlist that has not yet
 // published its first segment, moments after the channel first went LIVE, is not
@@ -180,7 +180,7 @@ func waitForCompletedSegments(t *testing.T, h *Harness, tracks ...string) {
 		ready := true
 		observed := make([]string, 0, len(tracks))
 		for _, track := range tracks {
-			freshness, present := values[`fluxpackr_segment_freshness_seconds{channel="ladder",track="`+track+`"}`]
+			freshness, present := values[`open_origin_segment_freshness_seconds{channel="ladder",track="`+track+`"}`]
 			ready = ready && present
 			observed = append(observed, fmt.Sprintf("%s present=%t freshness=%.3f", track, present, freshness))
 		}
@@ -370,7 +370,7 @@ func TestWatermarkTracksCompletedPositions(t *testing.T) {
 		before = positions
 		return err == nil && len(positions) > 0, body, err
 	})
-	metricKey := `fluxpackr_segments_produced_total{channel="ladder",track="v1080"}`
+	metricKey := `open_origin_segments_produced_total{channel="ladder",track="v1080"}`
 	var baselineProduced float64
 	h.WaitFor(10*time.Second, "the first segments_produced_total sample", func() (bool, string, error) {
 		metricBody, err := h.metrics()

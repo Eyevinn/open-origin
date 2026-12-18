@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/open-origin/internal/testgolden"
 )
 
 // lockEpoch is the fixture log's origin. The projection is pure, so these tests

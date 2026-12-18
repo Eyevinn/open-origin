@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/schedule"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/schedule"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // A concern file: a node restart in the standalone profile reads back an

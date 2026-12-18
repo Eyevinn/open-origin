@@ -58,7 +58,7 @@ func TestTwoHLSPullNodesPublishIdenticalSegments(t *testing.T) {
 
 	for name, node := range nodes {
 		waitForLiveChannel(t, node, identityChannel, identityTracks...)
-		gauge := fmt.Sprintf(`fluxpackr_channel_anchor_nondeterministic{channel=%q,source="hls-program-date-time"}`,
+		gauge := fmt.Sprintf(`open_origin_channel_anchor_nondeterministic{channel=%q,source="hls-program-date-time"}`,
 			identityChannel)
 		if value, present, body, err := node.metric(gauge); err != nil || !present || value != 0 {
 			t.Fatalf("the %s node does not export %s 0 (err %v)\n%s", name, gauge, err, body)

@@ -14,10 +14,10 @@ import (
 	"github.com/datarhei/gosrt/circular"
 	"github.com/datarhei/gosrt/packet"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // srtEpoch is the instant every scripted clock in this file starts at.
@@ -382,7 +382,7 @@ func TestASRTReaderHoldsNoSecondReorderWindow(t *testing.T) {
 		t.Fatalf("Depth() = %d, want 0", reader.Depth())
 	}
 	// The zero is reported rather than omitted, which is the other half of the
-	// rule: fluxpackr_queue_depth's unit must not change per transport.
+	// rule: open_origin_queue_depth's unit must not change per transport.
 	var _ datagramReader = reader
 }
 

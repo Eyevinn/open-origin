@@ -6,10 +6,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/internal/loss"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/loss"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The two switch-back policies, as the channel document spells them. The
@@ -225,7 +225,7 @@ type arbiter struct {
 // Nil rather than an arbiter that never switches, so that a single-input
 // channel and a ladder of actives reach merge with no arbiter constructed at
 // all: the forward is then the unconditional forward it has always been, and
-// fluxpackr_input_active is absent rather than pinned at 1.
+// open_origin_input_active is absent rather than pinned at 1.
 func newArbiter(o CompositeOptions, events chan<- api.SourceEvent, log *slog.Logger) *arbiter {
 	var actives, standbys, order []string
 	detail := map[string]string{}

@@ -21,7 +21,7 @@ GEN-9), MON-4, NFR-9/10; refines ADR-0004, amends ADR-0010
 
 AV1 already appeared in the requirements as an *ingest* codec (ING-5 eRTMP multitrack) and as an HDR
 correctness path (DEMUX-13), but there was no decision on packaging it, and no AV1 counterpart to the
-hi264/hi265 slate generators — so ING-5's own rule ("never advertise an ingest codec fluxpackr cannot
+hi264/hi265 slate generators — so ING-5's own rule ("never advertise an ingest codec open-origin cannot
 carry into a CMAF track") was unmet for AV1.
 
 Two things changed that. **mp4ff** now ships a complete pure-Go `av1` package — the `av01`/`av1C`
@@ -59,7 +59,7 @@ names rather than hides.
   AV1 without new parsers:
   - **DEMUX-13 / PKG-13 (HDR):** AV1 static HDR metadata rides as `MetadataTypeHDRCLL` /
     `MetadataTypeHDRMDCV` OBUs in the bitstream, feeding the same `colr`/`mdcv`/`clli` boxes and
-    manifest signaling fluxpackr already emits for HEVC.
+    manifest signaling open-origin already emits for HEVC.
   - **DEMUX-9 / SUB-9 (captions):** `av1.CreateCTA608MetadataOBU` / `av1.ExtractCTA608` carry CTA-608
     in an ITU-T T.35 metadata OBU. The `cc_data()` payload is **identical** to the AVC/HEVC SEI one —
     only the envelope differs — so DEMUX-9's caption path extends to AV1 as an envelope switch, not a
@@ -67,7 +67,7 @@ names rather than hides.
     `sei.CTA608*` — a breaking change that lands with this bump on the AVC/HEVC path too.)
   - **GEN-6 (monitoring timecode):** `MetadataTypeTimecode` is the Picture-Timing-SEI analogue for
     frame-accurate monitoring of generated frames. hiav1 lists timecode metadata OBUs as *planned*, but
-    mp4ff can already build them, so fluxpackr can attach them to slate itself.
+    mp4ff can already build them, so open-origin can attach them to slate itself.
 - **Slate/filler via hiav1, behind a new `SlateGenerator` seam.** With a third codec, the slate path
   stops being a pair of special cases: `SlateGenerator` joins `ThumbnailGenerator`/`Transcoder`/
   `OCREngine` in `pkg/api`, with `{hi264, hi265, hiav1}` in-process implementations selected by the
@@ -109,12 +109,12 @@ names rather than hides.
   unaffected and is now concretely supported (HDR CLL/MDCV metadata OBUs above) — the gap is
   **slate-only**, not a hole in the HDR path.
 - **hiav1 is an unreleased dependency.** It has **no tagged release** (it builds against published
-  mp4ff v0.54.0 and hi264 v0.10.0; fluxpackr's own v0.55.0 floor satisfies it). Pin it by
+  mp4ff v0.54.0 and hi264 v0.10.0; open-origin's own v0.55.0 floor satisfies it). Pin it by
   pseudo-version and keep it behind `SlateGenerator` (NFR-10's wrap-volatile-APIs rule); the AV1 slate
   path stays **P2** until a tag exists. License is MIT, consistent with NFR-9.
 - **Conformance oracles (PKG-15).** hiav1 output is byte-verified against dav1d, aomdec and ffmpeg. One
   caveat to carry: hiav1's size-padding uses `OBU_PADDING`, which is spec-conformant and accepted by
-  dav1d/ffmpeg but **rejected by aomdec's front-end** — if fluxpackr ever pads slate to a target
+  dav1d/ffmpeg but **rejected by aomdec's front-end** — if open-origin ever pads slate to a target
   bitrate, dav1d/ffmpeg are the oracles for that path.
 
 ## Consequences
@@ -134,6 +134,6 @@ names rather than hides.
   choice.
 - **Roadmap:** AV1 packaging + GEN-9 land in **M3**, next to eRTMP where AV1 ingest already lives, so
   ING-5's ingest/package consistency rule is satisfied in the same milestone.
-- fluxpackr uses hiav1's `pkg/encode` (`SolidColorKeyFrame`, `FlatGridKeyFrame`, `FlatCellsKeyFrame`,
+- open-origin uses hiav1's `pkg/encode` (`SolidColorKeyFrame`, `FlatGridKeyFrame`, `FlatCellsKeyFrame`,
   `GrayKeyFrame`) for **temporal units**, and its own mp4ff packager to lay them on the grid — not
   hiav1's whole-file `WriteAV1MP4`/`WriteAV1IVF` writers, which are CLI conveniences.

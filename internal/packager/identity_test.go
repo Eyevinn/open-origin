@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/testsupport/timingshapes"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
 	"github.com/Eyevinn/mp4ff/mp4"
+	"github.com/Eyevinn/open-origin/internal/testsupport/timingshapes"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // identityRun packages placed units on one policy with a reporter and a WARN

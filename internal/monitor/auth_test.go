@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/testroutes"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/testroutes"
 )
 
 // theToken is the credential the guarded fixtures below are built with. It is
@@ -377,9 +377,9 @@ func TestNewAuthRefusesANonLoopbackBindWithNoToken(t *testing.T) {
 // to trust TLS.
 func TestNewAuthRefusesANonLoopbackBindWithTLSAndNoToken(t *testing.T) {
 	for _, termination := range []*config.TLSConfig{
-		{Mode: config.TLSModeStatic, Cert: "/etc/fluxpackr/control.pem",
-			KeyRef: &config.SecretRef{File: "/etc/fluxpackr/control.key"}},
-		{Mode: config.TLSModeACME, Domains: []string{"control.example"}, Storage: "/var/lib/fluxpackr/acme"},
+		{Mode: config.TLSModeStatic, Cert: "/etc/open-origin/control.pem",
+			KeyRef: &config.SecretRef{File: "/etc/open-origin/control.key"}},
+		{Mode: config.TLSModeACME, Domains: []string{"control.example"}, Storage: "/var/lib/open-origin/acme"},
 	} {
 		for _, auth := range []*config.AuthConfig{nil, {Mode: "none"}} {
 			cfg := config.ListenerConfig{Host: "0.0.0.0", Port: 8443, Auth: auth, TLS: termination}
@@ -420,7 +420,7 @@ func TestNewAuthAllowsLoopbackWithNoTokenAndSaysSo(t *testing.T) {
 // TestTheBuiltInDefaultsStartUnguarded is #44's decision, asserted against the
 // same constructor that would refuse it.
 //
-// `fluxpackr serve` with no configuration file is the smallest smoke test the
+// `open-origin serve` with no configuration file is the smallest smoke test the
 // binary has, and for a while it exited non-zero: the built-in control bind was
 // every interface, the built-in auth mode was "none", and NewAuth turned the
 // combination away (#43, #44). The fix was the bind, not the rule — so this
@@ -460,10 +460,10 @@ func TestNewAuthResolvesTheReferenceOnce(t *testing.T) {
 	if err := os.WriteFile(path, []byte(theToken+"\n"), 0o600); err != nil {
 		t.Fatalf("writing the token file: %v", err)
 	}
-	t.Setenv("FLUXPACKR_TEST_CONTROL_TOKEN", theToken)
+	t.Setenv("OPEN_ORIGIN_TEST_CONTROL_TOKEN", theToken)
 
 	refs := map[string]config.SecretRef{
-		"env":  {Env: "FLUXPACKR_TEST_CONTROL_TOKEN"},
+		"env":  {Env: "OPEN_ORIGIN_TEST_CONTROL_TOKEN"},
 		"file": {File: path},
 	}
 	for name, ref := range refs {
@@ -490,11 +490,11 @@ func TestNewAuthRefusesAReferenceItCannotResolve(t *testing.T) {
 	if err := os.WriteFile(empty, []byte("\n"), 0o600); err != nil {
 		t.Fatalf("writing the empty token file: %v", err)
 	}
-	t.Setenv("FLUXPACKR_TEST_EMPTY_TOKEN", "")
+	t.Setenv("OPEN_ORIGIN_TEST_EMPTY_TOKEN", "")
 
 	refs := map[string]config.SecretRef{
-		"an unset variable": {Env: "FLUXPACKR_TEST_UNSET_TOKEN"},
-		"an empty variable": {Env: "FLUXPACKR_TEST_EMPTY_TOKEN"},
+		"an unset variable": {Env: "OPEN_ORIGIN_TEST_UNSET_TOKEN"},
+		"an empty variable": {Env: "OPEN_ORIGIN_TEST_EMPTY_TOKEN"},
 		"a missing file":    {File: filepath.Join(t.TempDir(), "absent")},
 		"a whitespace file": {File: empty},
 	}
@@ -537,9 +537,9 @@ func guardedControl(t *testing.T, w io.Writer) (http.Handler, dependencies) {
 // guardedAuth is what a node with theToken configured runs with, logging to w.
 func guardedAuth(t *testing.T, w io.Writer) *Auth {
 	t.Helper()
-	t.Setenv("FLUXPACKR_TEST_CONTROL_TOKEN", theToken)
+	t.Setenv("OPEN_ORIGIN_TEST_CONTROL_TOKEN", theToken)
 
-	auth, err := NewAuth(bearerListener(config.SecretRef{Env: "FLUXPACKR_TEST_CONTROL_TOKEN"}), logger(w))
+	auth, err := NewAuth(bearerListener(config.SecretRef{Env: "OPEN_ORIGIN_TEST_CONTROL_TOKEN"}), logger(w))
 	if err != nil {
 		t.Fatalf("NewAuth: %v", err)
 	}
@@ -606,7 +606,7 @@ func request(t *testing.T, handler http.Handler, route testroutes.Route, token s
 func TestEveryShippedExampleStarts(t *testing.T) {
 	// ha-profile.cue is the example that demonstrates the credential rather than
 	// avoiding it, so resolving it is part of what this test proves.
-	t.Setenv("FLUXPACKR_CONTROL_TOKEN", theToken)
+	t.Setenv("OPEN_ORIGIN_CONTROL_TOKEN", theToken)
 
 	const dir = "../../examples"
 	entries, err := os.ReadDir(dir)

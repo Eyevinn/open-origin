@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // offsetImplausible reports whether a unit's two timestamps disagree about it
@@ -242,7 +242,7 @@ func (s *stage) flvRepeat(unit api.MediaUnit, last int64) bool {
 }
 
 // implausible counts a unit whose own timestamps this stage refuses on
-// fluxpackr_pts_implausible_total and drops it (refusePaced), at the segment
+// open_origin_pts_implausible_total and drops it (refusePaced), at the segment
 // its PTS names.
 func (s *stage) implausible(unit api.MediaUnit, trackGrid TrackGrid) {
 	anchor := s.anchorFor(unit.TrackID)

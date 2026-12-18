@@ -89,14 +89,14 @@ func TestAReorderedFeedSteppedMidGOPOpensNoPositionBack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("metrics: %v", err)
 	}
-	if got := ParseMetrics(body)[`fluxpackr_timing_invariant_violations_total{channel="reorderstep",invariant="E1"}`]; got != 0 {
+	if got := ParseMetrics(body)[`open_origin_timing_invariant_violations_total{channel="reorderstep",invariant="E1"}`]; got != 0 {
 		t.Errorf("the stage broke E1 %v times, want never: the step opens no position back (#2019)", got)
 	}
 	for _, track := range []struct {
 		name    string
 		refused bool
 	}{{"v1080", true}, {"a-main", false}} {
-		series := `fluxpackr_dropped_units_total{channel="reorderstep",edge="timing",track="` + track.name + `"}`
+		series := `open_origin_dropped_units_total{channel="reorderstep",edge="timing",track="` + track.name + `"}`
 		start, published := h.timingAtStart(series)
 		if !published {
 			t.Fatalf("channel reorderstep never published a segment of its own media")

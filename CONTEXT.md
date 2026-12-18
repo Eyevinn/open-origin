@@ -1,6 +1,6 @@
-# fluxpackr — Domain Language
+# open-origin — Domain Language
 
-The canonical ubiquitous language for fluxpackr. Glossary only — no implementation detail. Term IDs
+The canonical ubiquitous language for open-origin. Glossary only — no implementation detail. Term IDs
 like `TIME-1` refer to `REQUIREMENTS.md`; architecture rationale lives in `docs/adr/`. The timeline
 and contribution terms are drawn in `docs/diagrams/domain-diagrams.html`.
 

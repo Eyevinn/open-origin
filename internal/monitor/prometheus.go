@@ -9,10 +9,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/preview"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/preview"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The shape here follows livesim2's chi middleware, which MON-2 names as the
@@ -84,33 +84,33 @@ func NewMetrics() *Metrics {
 	m := &Metrics{
 		registry: prometheus.NewRegistry(),
 		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Namespace: "fluxpackr",
+			Namespace: "open_origin",
 			Subsystem: "control",
 			Name:      "requests_total",
 			Help:      "Requests served on the control listener, by status code.",
 		}, []string{"code"}),
 		duration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Namespace: "fluxpackr",
+			Namespace: "open_origin",
 			Subsystem: "control",
 			Name:      "request_duration_milliseconds",
 			Help:      "Time to serve a control-listener request, by status code.",
 			Buckets:   requestDurationBuckets,
 		}, []string{"code"}),
 		delivery: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Namespace: "fluxpackr",
+			Namespace: "open_origin",
 			Subsystem: "delivery",
 			Name:      "requests_total",
 			Help:      "Requests served on the public delivery listener, by what was asked for, protocol, and status code.",
 		}, []string{"kind", "protocol", "code"}),
 		deliveryDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Namespace: "fluxpackr",
+			Namespace: "open_origin",
 			Subsystem: "delivery",
 			Name:      "request_duration_milliseconds",
 			Help:      "Time to serve a public-listener request, by what was asked for, protocol, and status code.",
 			Buckets:   requestDurationBuckets,
 		}, []string{"kind", "protocol", "code"}),
 		manifestHolds: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Namespace: "fluxpackr",
+			Namespace: "open_origin",
 			Subsystem: "delivery",
 			Name:      "manifest_holds_total",
 			Help:      "Manifest requests the origin held because the document had nothing to list yet, by protocol and how the hold ended.",

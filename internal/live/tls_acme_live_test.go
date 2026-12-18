@@ -101,7 +101,7 @@ func TestAnAcmeListenerObtainsACertificateOnceAndServesTheLadderOverTLS(t *testi
 	expiry := acmeExpiryGauge(t, node)
 	remaining := time.Until(time.Unix(int64(expiry), 0))
 	if remaining <= 0 || remaining > acmeCertificateValidity {
-		t.Fatalf("fluxpackr_tls_certificate_expiry_seconds{listener=\"public\"} is %v from now, "+
+		t.Fatalf("open_origin_tls_certificate_expiry_seconds{listener=\"public\"} is %v from now, "+
 			"outside the (0, %v] pebble issued for", remaining, acmeCertificateValidity)
 	}
 
@@ -256,7 +256,7 @@ func newPebbleCA(t *testing.T, dir string) string {
 	}
 	template := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "fluxpackr live pebble"},
+		Subject:               pkix.Name{CommonName: "open-origin live pebble"},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(24 * time.Hour),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
@@ -302,7 +302,7 @@ func startPebble(t *testing.T, dir, caCert string) *pebbleServer {
     "tlsPort": 0,
     "certificate": %q,
     "privateKey": %q,
-    "profiles": {"default": {"description": "the fluxpackr live lane", "validityPeriod": %d}}
+    "profiles": {"default": {"description": "the open-origin live lane", "validityPeriod": %d}}
   }
 }`, acme, manage, challenge, caCert, strings.TrimSuffix(caCert, ".pem")+".key",
 		int(acmeCertificateValidity/time.Second)))
@@ -351,7 +351,7 @@ func startAcmeNode(t *testing.T, dir string, pebble *pebbleServer, storage strin
 	t.Helper()
 
 	node := &acmeNode{
-		binary:  os.Getenv("FLUXPACKR_BIN"),
+		binary:  os.Getenv("OPEN_ORIGIN_BIN"),
 		config:  filepath.Join(dir, "scenario.cue"),
 		control: freePort(t),
 		public:  freePort(t),
@@ -408,12 +408,12 @@ channels: ladder: {
 func (n *acmeNode) start(t *testing.T) {
 	t.Helper()
 
-	n.process = startProcess(t, "fluxpackr", n.binary, "serve", "-config", n.config)
+	n.process = startProcess(t, "open-origin", n.binary, "serve", "-config", n.config)
 	t.Cleanup(func() { stopProcess(n.process) })
 
 	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
-		if strings.Contains(processText(n.process), "fluxpackr serving") {
+		if strings.Contains(processText(n.process), "open-origin serving") {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -443,7 +443,7 @@ func acmeExpiryGauge(t *testing.T, node *acmeNode) float64 {
 	if err != nil {
 		t.Fatalf("reading %s: %v", target, err)
 	}
-	const series = `fluxpackr_tls_certificate_expiry_seconds{listener="public"} `
+	const series = `open_origin_tls_certificate_expiry_seconds{listener="public"} `
 	for line := range strings.SplitSeq(string(raw), "\n") {
 		value, found := strings.CutPrefix(line, series)
 		if !found {

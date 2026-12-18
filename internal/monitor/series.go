@@ -17,7 +17,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The console's trends (operator console FR-6, MON-16): a channel's named
@@ -43,55 +43,55 @@ type seriesTemplate struct {
 // output, input, timing, pipeline, and storage and retention. The browser names
 // them and never writes PromQL.
 //
-// fluxpackr_ingest_bitrate_bps is a reading held until the next window closes,
+// open_origin_ingest_bitrate_bps is a reading held until the next window closes,
 // not a counter (its help text), so it is plotted as it is, with no rate().
 // Re-anchors and spill packs are a rate per minute rather than an increase over
 // the rate's range, so the axis means the same at every span. A pull input's
 // counters are summed over the objects and inputs of one node before the
 // highest node is taken, so a line is a reason or an outcome.
 var seriesTemplates = map[string]seriesTemplate{
-	"freshness": {"fluxpackr_segment_freshness_seconds", true, `max by (track) (%s)`},
-	"produced":  {"fluxpackr_segments_produced_total", false, `max by (track) (%s)`},
-	"missed":    {"fluxpackr_segments_missed_deadline_total", false, `max by (track) (%s)`},
-	"filled":    {"fluxpackr_segments_filled_total", false, `max by (track) (%s)`},
-	"refused":   {"fluxpackr_segments_refused_total", false, `max by (track) (%s)`},
-	"missing":   {"fluxpackr_track_missing", true, `max by (track) (%s)`},
+	"freshness": {"open_origin_segment_freshness_seconds", true, `max by (track) (%s)`},
+	"produced":  {"open_origin_segments_produced_total", false, `max by (track) (%s)`},
+	"missed":    {"open_origin_segments_missed_deadline_total", false, `max by (track) (%s)`},
+	"filled":    {"open_origin_segments_filled_total", false, `max by (track) (%s)`},
+	"refused":   {"open_origin_segments_refused_total", false, `max by (track) (%s)`},
+	"missing":   {"open_origin_track_missing", true, `max by (track) (%s)`},
 
-	"bitrate":      {"fluxpackr_ingest_bitrate_bps", true, `max by (input) (%s)`},
-	"datagrams":    {"fluxpackr_ingest_datagrams_per_second", true, `max by (input) (%s)`},
-	"jitter":       {"fluxpackr_ingest_jitter_seconds", true, `max by (input) (%s)`},
-	"muxdelayp95":  {"fluxpackr_ingest_mux_delay_seconds_bucket", false, `max by (input) (histogram_quantile(0.95, sum by (instance, input, le) (%s)))`},
-	"reordered":    {"fluxpackr_ingest_reordered_packets_total", false, `max by (input) (%s)`},
-	"srtlatency":   {"fluxpackr_ingest_srt_latency_seconds", true, `max by (input) (%s)`},
-	"srtrtt":       {"fluxpackr_ingest_srt_rtt_seconds", true, `max by (input) (%s)`},
-	"oneway":       {"fluxpackr_ingest_oneway_latency_seconds", true, `max by (input) (%s)`},
-	"pullfailures": {"fluxpackr_pull_fetch_failures_total", false, `max by (reason) (sum without (input, object) (%s))`},
-	"pullhedges":   {"fluxpackr_pull_hedges_total", false, `max by (outcome) (sum without (input, object) (%s))`},
-	"active":       {"fluxpackr_input_active", true, `max by (input) (%s)`},
+	"bitrate":      {"open_origin_ingest_bitrate_bps", true, `max by (input) (%s)`},
+	"datagrams":    {"open_origin_ingest_datagrams_per_second", true, `max by (input) (%s)`},
+	"jitter":       {"open_origin_ingest_jitter_seconds", true, `max by (input) (%s)`},
+	"muxdelayp95":  {"open_origin_ingest_mux_delay_seconds_bucket", false, `max by (input) (histogram_quantile(0.95, sum by (instance, input, le) (%s)))`},
+	"reordered":    {"open_origin_ingest_reordered_packets_total", false, `max by (input) (%s)`},
+	"srtlatency":   {"open_origin_ingest_srt_latency_seconds", true, `max by (input) (%s)`},
+	"srtrtt":       {"open_origin_ingest_srt_rtt_seconds", true, `max by (input) (%s)`},
+	"oneway":       {"open_origin_ingest_oneway_latency_seconds", true, `max by (input) (%s)`},
+	"pullfailures": {"open_origin_pull_fetch_failures_total", false, `max by (reason) (sum without (input, object) (%s))`},
+	"pullhedges":   {"open_origin_pull_hedges_total", false, `max by (outcome) (sum without (input, object) (%s))`},
+	"active":       {"open_origin_input_active", true, `max by (input) (%s)`},
 
-	"reanchors":    {"fluxpackr_reanchors_total", false, `60 * max by (cause) (%s)`},
-	"avdrift":      {"fluxpackr_av_drift_seconds", true, `max(%s)`},
-	"unanchorable": {"fluxpackr_units_unanchorable_total", false, `max by (track) (sum without (reason) (%s))`},
-	"implausible":  {"fluxpackr_pts_implausible_total", false, `max by (track) (%s)`},
-	"clockskew":    {"fluxpackr_ingest_clock_skew_seconds", true, `max by (track) (%s)`},
+	"reanchors":    {"open_origin_reanchors_total", false, `60 * max by (cause) (%s)`},
+	"avdrift":      {"open_origin_av_drift_seconds", true, `max(%s)`},
+	"unanchorable": {"open_origin_units_unanchorable_total", false, `max by (track) (sum without (reason) (%s))`},
+	"implausible":  {"open_origin_pts_implausible_total", false, `max by (track) (%s)`},
+	"clockskew":    {"open_origin_ingest_clock_skew_seconds", true, `max by (track) (%s)`},
 
-	"dropped": {"fluxpackr_dropped_units_total", false, `max by (edge) (sum without (track) (%s))`},
-	"queue":   {"fluxpackr_queue_depth", true, `max by (edge) (%s)`},
+	"dropped": {"open_origin_dropped_units_total", false, `max by (edge) (sum without (track) (%s))`},
+	"queue":   {"open_origin_queue_depth", true, `max by (edge) (%s)`},
 
-	"resident":          {"fluxpackr_partition_resident_segments", true, `max by (track) (%s)`},
-	"evictions":         {"fluxpackr_partition_evictions_total", false, `max by (track) (%s)`},
-	"spillpacks":        {"fluxpackr_spill_packs_total", false, `60 * max by (track) (%s)`},
-	"spillrefused":      {"fluxpackr_spill_packs_refused_total", false, `60 * max by (track) (%s)`},
-	"spillreadfailures": {"fluxpackr_spill_read_failures_total", false, `max by (track) (%s)`},
-	"spillbytes":        {"fluxpackr_spill_resident_bytes", true, `max by (track) (%s)`},
-	"timeshift":         {"fluxpackr_time_shift_depth_seconds", true, `max(%s)`},
+	"resident":          {"open_origin_partition_resident_segments", true, `max by (track) (%s)`},
+	"evictions":         {"open_origin_partition_evictions_total", false, `max by (track) (%s)`},
+	"spillpacks":        {"open_origin_spill_packs_total", false, `60 * max by (track) (%s)`},
+	"spillrefused":      {"open_origin_spill_packs_refused_total", false, `60 * max by (track) (%s)`},
+	"spillreadfailures": {"open_origin_spill_read_failures_total", false, `max by (track) (%s)`},
+	"spillbytes":        {"open_origin_spill_resident_bytes", true, `max by (track) (%s)`},
+	"timeshift":         {"open_origin_time_shift_depth_seconds", true, `max(%s)`},
 }
 
-// fluxpackrNodes keeps a node-wide series to the targets that are fluxpackr
-// nodes: every one exports fluxpackr_node_units_budget from its first scrape
+// openOriginNodes keeps a node-wide series to the targets that are open-origin
+// nodes: every one exports open_origin_node_units_budget from its first scrape
 // (nodeCollector), and the process_* and go_* series every Go program a
 // Prometheus scrapes exports are not this node's.
-const fluxpackrNodes = ` and on (instance) fluxpackr_node_units_budget`
+const openOriginNodes = ` and on (instance) open_origin_node_units_budget`
 
 // nodeSeriesTemplates are the series the node route answers, by name (user
 // decision, #1550's visual spec §12), in its eight groups: capacity, delivery,
@@ -104,33 +104,33 @@ const fluxpackrNodes = ` and on (instance) fluxpackr_node_units_budget`
 // label. The budget is a setting and not a reading: it moves only on a reload,
 // so it is plotted as it is. A certificate's expiry is in days from each step.
 var nodeSeriesTemplates = map[string]seriesTemplate{
-	"units": {"fluxpackr_node_units_used", true, `label_replace(max by (instance) (%s), "line", "used", "", "")` +
-		` or label_replace(max by (instance) (fluxpackr_node_units_budget), "line", "budget", "", "")`},
+	"units": {"open_origin_node_units_used", true, `label_replace(max by (instance) (%s), "line", "used", "", "")` +
+		` or label_replace(max by (instance) (open_origin_node_units_budget), "line", "budget", "", "")`},
 
-	"delivery":    {"fluxpackr_delivery_requests_total", false, `sum by (instance, code) (%s)`},
-	"deliveryp95": {"fluxpackr_delivery_request_duration_milliseconds_bucket", false, `histogram_quantile(0.95, sum by (instance, kind, le) (%s))`},
+	"delivery":    {"open_origin_delivery_requests_total", false, `sum by (instance, code) (%s)`},
+	"deliveryp95": {"open_origin_delivery_request_duration_milliseconds_bucket", false, `histogram_quantile(0.95, sum by (instance, kind, le) (%s))`},
 	// The overview's delivery p95 sparkline: every request's, which the highest
 	// kind's is not (lead decision, #1553).
-	"deliveryp95all": {"fluxpackr_delivery_request_duration_milliseconds_bucket", false, `histogram_quantile(0.95, sum by (instance, le) (%s))`},
-	"holds":          {"fluxpackr_delivery_manifest_holds_total", false, `sum by (instance, outcome) (%s)`},
+	"deliveryp95all": {"open_origin_delivery_request_duration_milliseconds_bucket", false, `histogram_quantile(0.95, sum by (instance, le) (%s))`},
+	"holds":          {"open_origin_delivery_manifest_holds_total", false, `sum by (instance, outcome) (%s)`},
 
-	"control":    {"fluxpackr_control_requests_total", false, `sum by (instance, code) (%s)`},
-	"controlp95": {"fluxpackr_control_request_duration_milliseconds_bucket", false, `histogram_quantile(0.95, sum by (instance, le) (%s))`},
+	"control":    {"open_origin_control_requests_total", false, `sum by (instance, code) (%s)`},
+	"controlp95": {"open_origin_control_request_duration_milliseconds_bucket", false, `histogram_quantile(0.95, sum by (instance, le) (%s))`},
 
-	"refusals": {"fluxpackr_ingest_refusals_total", false, `sum by (instance, reason) (%s)`},
+	"refusals": {"open_origin_ingest_refusals_total", false, `sum by (instance, reason) (%s)`},
 
-	"previews":        {"fluxpackr_preview_decodes_total", false, `sum by (instance) (%s)`},
-	"previewfailures": {"fluxpackr_preview_failures_total", false, `sum by (instance, reason) (%s)`},
-	"previewp95":      {"fluxpackr_preview_decode_duration_milliseconds_bucket", false, `histogram_quantile(0.95, sum by (instance, le) (%s))`},
+	"previews":        {"open_origin_preview_decodes_total", false, `sum by (instance) (%s)`},
+	"previewfailures": {"open_origin_preview_failures_total", false, `sum by (instance, reason) (%s)`},
+	"previewp95":      {"open_origin_preview_decode_duration_milliseconds_bucket", false, `histogram_quantile(0.95, sum by (instance, le) (%s))`},
 
-	"tlsexpiry":   {"fluxpackr_tls_certificate_expiry_seconds", true, `max by (instance, listener) ((%s - time()) / 86400)`},
-	"tlsrenewals": {"fluxpackr_tls_renewal_failures_total", false, `sum by (instance) (%s)`},
+	"tlsexpiry":   {"open_origin_tls_certificate_expiry_seconds", true, `max by (instance, listener) ((%s - time()) / 86400)`},
+	"tlsrenewals": {"open_origin_tls_renewal_failures_total", false, `sum by (instance) (%s)`},
 
-	"slew": {"fluxpackr_node_clock_slew_ppm", true, `max by (instance) (%s)`},
+	"slew": {"open_origin_node_clock_slew_ppm", true, `max by (instance) (%s)`},
 
-	"cpu":        {"process_cpu_seconds_total", false, `max by (instance) (%s)` + fluxpackrNodes},
-	"rss":        {"process_resident_memory_bytes", true, `max by (instance) (%s)` + fluxpackrNodes},
-	"goroutines": {"go_goroutines", true, `max by (instance) (%s)` + fluxpackrNodes},
+	"cpu":        {"process_cpu_seconds_total", false, `max by (instance) (%s)` + openOriginNodes},
+	"rss":        {"process_resident_memory_bytes", true, `max by (instance) (%s)` + openOriginNodes},
+	"goroutines": {"go_goroutines", true, `max by (instance) (%s)` + openOriginNodes},
 }
 
 // query fills the template for a selector: the quoted channel label's, or none
@@ -227,20 +227,20 @@ func (h *controlHandler) seriesRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	label := strconv.Quote(string(channel))
 	h.series(w, r, seriesAsk{route: "series", templates: seriesTemplates, channel: string(channel),
-		selector: "{channel=" + label + "}", scraped: "fluxpackr_channel_state{channel=" + label + "}",
+		selector: "{channel=" + label + "}", scraped: "open_origin_channel_state{channel=" + label + "}",
 		nothing: "as Prometheus sees channel " + label + ", no node running it is scraped, so there is nothing to chart"})
 }
 
 // nodeSeriesRoute is GET /api/node/series?name=&name=…&from=&to=, the node-wide
-// series of every fluxpackr node the Prometheus at prometheus.url scrapes, one
+// series of every open-origin node the Prometheus at prometheus.url scrapes, one
 // line per instance (#1550's visual spec §12). It answers on the channel
 // route's terms: the same span, step, rate range, bound and refusals, with the
-// scrape interval learned from fluxpackr_node_units_budget, which every node
+// scrape interval learned from open_origin_node_units_budget, which every node
 // exports from its first scrape.
 func (h *controlHandler) nodeSeriesRoute(w http.ResponseWriter, r *http.Request) {
 	h.series(w, r, seriesAsk{route: "node series", templates: nodeSeriesTemplates,
-		scraped: "fluxpackr_node_units_budget",
-		nothing: "as Prometheus sees it, no fluxpackr node is scraped, so there is nothing to chart"})
+		scraped: "open_origin_node_units_budget",
+		nothing: "as Prometheus sees it, no open-origin node is scraped, so there is nothing to chart"})
 }
 
 // seriesAsk is what one of the two series routes asks of Prometheus.
@@ -366,9 +366,9 @@ type prometheusAPI struct {
 // scrapeInterval learns how often Prometheus scrapes from the samples it holds
 // of scraped: per series, the smallest spacing between two samples, and the
 // largest of those over the series, so a range spans four scrapes of the
-// slowest node scraped. The channel route asks fluxpackr_channel_state, which
+// slowest node scraped. The channel route asks open_origin_channel_state, which
 // every node exports for every channel it runs and every state, and the node
-// route fluxpackr_node_units_budget. Zero is fewer than two samples in
+// route open_origin_node_units_budget. Zero is fewer than two samples in
 // scrapeLookback.
 func (p prometheusAPI) scrapeInterval(ctx context.Context, scraped string, at time.Time) (time.Duration, error) {
 	query := scraped + "[" + promDuration(scrapeLookback) + "]"

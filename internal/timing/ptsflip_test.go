@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // This file is #727: a timestamp corrupted by less than the 60 s
@@ -15,7 +15,7 @@ import (
 // and released by the next unit onto the anchor it had failed. Either way the
 // unit was placed positions off, uncounted, and a forward one held its track
 // in the pacer behind it. Both shapes are now counted on
-// fluxpackr_pts_implausible_total and the unit dropped.
+// open_origin_pts_implausible_total and the unit dropped.
 
 // flipFeed is 120 s of 25 fps video with a 2 s GOP from a 33-bit-sized base,
 // so a flip of any bit up to 32 either way stays a valid timestamp. twoTimes

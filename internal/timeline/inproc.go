@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The in-process sink is a slice and a set of watchers. What makes it worth its

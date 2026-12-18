@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/testsupport/timingshapes"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/testsupport/timingshapes"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Concern: the state invariants' production call site (task #1678,

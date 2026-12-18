@@ -3,10 +3,10 @@ package channel
 import (
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/open-origin/internal/config"
 
-	"github.com/Eyevinn/fluxpackr/internal/ingest"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
 // The stage holds one SourceTimescale for the whole channel, so what reaches it

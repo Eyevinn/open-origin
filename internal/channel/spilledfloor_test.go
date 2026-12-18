@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/output"
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/timeline"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/output"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/timeline"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The ConfigID a restarted node mints, and the two answers it has to give.
@@ -470,7 +470,7 @@ func TestADeclarationThatChangesAndChangesBackMintsAThirdNamespace(t *testing.T)
 
 // spillingStore is spilledStore as a whole node starts it, which is what the
 // tests below need and the four above do not: the tier chain *and* the startup
-// sweep, in cmd/fluxpackr's own order, with the disk tier handed back so a test
+// sweep, in cmd/open-origin's own order, with the disk tier handed back so a test
 // can also do the thing a node does on the way out — seal the open packs (#57),
 // which is what makes the last partition a run wrote readable by the next
 // process at all.

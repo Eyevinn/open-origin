@@ -8,13 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // These hold the teardown sweep's discard arithmetic (#769) on a synthetic
 // scrape and timeline, without a node.
 
-// timelineLog writes one node log line per event, the way cmd/fluxpackr's
+// timelineLog writes one node log line per event, the way cmd/open-origin's
 // logTimeline does.
 func timelineLog(t *testing.T, channel string, events ...any) string {
 	t.Helper()
@@ -68,11 +68,11 @@ func ladderOpened(segment, timescale, num, den int64, asc []byte) api.Configurat
 var aac48k, aac44k1 = []byte{0x11, 0x90}, []byte{0x12, 0x10}
 
 func sinkSeries(track string) string {
-	return `fluxpackr_dropped_units_total{channel="ladder",edge="sink",track="` + track + `"}`
+	return `open_origin_dropped_units_total{channel="ladder",edge="sink",track="` + track + `"}`
 }
 
 func packagerSeries(track string) string {
-	return `fluxpackr_dropped_units_total{channel="ladder",edge="packager",track="` + track + `"}`
+	return `open_origin_dropped_units_total{channel="ladder",edge="packager",track="` + track + `"}`
 }
 
 func readTimeline(t *testing.T, log string) discardTimeline {
@@ -310,7 +310,7 @@ func TestADiscardDeclaredPerSwitchIsBoundedByTheSwitchesTheNodeLogged(t *testing
 		switched("main", "backup") + switched("backup", "main") + switched("main", "backup") + switched("backup", "main")
 	timeline := readTimeline(t, log)
 	tsIngest := func(track string) string {
-		return `fluxpackr_dropped_units_total{channel="ladder",edge="ts-ingest",track="` + track + `"}`
+		return `open_origin_dropped_units_total{channel="ladder",edge="ts-ingest",track="` + track + `"}`
 	}
 	measured := map[string]float64{tsIngest("v720"): 1, tsIngest("a-main"): 0}
 	perSwitch := []quietDeclaration{{match: discards("ts-ingest"), reason: "a switch-back's hole", per: eachSwitch}}
@@ -333,8 +333,8 @@ func TestADiscardDeclaredPerSwitchIsBoundedByTheSwitchesTheNodeLogged(t *testing
 // is swept under the family's own name, which expectsCounterToMove refuses, so
 // a drop there is red in every lane (#1034).
 func TestADemuxDeclarationPermitsItsEdgeAndNeverTheMergeBelowIt(t *testing.T) {
-	demux := `fluxpackr_dropped_units_total{channel="ladder",edge="ingest-demux",track=""}`
-	trunk := `fluxpackr_dropped_units_total{channel="ladder",edge="demux-trunk",track=""}`
+	demux := `open_origin_dropped_units_total{channel="ladder",edge="ingest-demux",track=""}`
+	trunk := `open_origin_dropped_units_total{channel="ladder",edge="demux-trunk",track=""}`
 	declared := []quietDeclaration{{match: discards("ingest-demux"), reason: "a cut leaves the demux half a PES packet"}}
 	if _, permitted := declarationFor(declared, sweptAs(demux)); !permitted {
 		t.Errorf("%s is swept as %s, which the lane's ingest-demux declaration does not permit", demux, sweptAs(demux))
@@ -342,7 +342,7 @@ func TestADemuxDeclarationPermitsItsEdgeAndNeverTheMergeBelowIt(t *testing.T) {
 	if _, permitted := declarationFor(declared, sweptAs(trunk)); permitted {
 		t.Errorf("%s is permitted by the lane's ingest-demux declaration", trunk)
 	}
-	if got := sweptAs(trunk); got != "fluxpackr_dropped_units_total" {
+	if got := sweptAs(trunk); got != "open_origin_dropped_units_total" {
 		t.Errorf("%s is swept as %s, want the family's own name, which no lane may declare", trunk, got)
 	}
 }
@@ -352,7 +352,7 @@ func TestADemuxDeclarationPermitsItsEdgeAndNeverTheMergeBelowIt(t *testing.T) {
 // declareDiscards refuses it (boundable), and lets every edge with tracks be
 // bounded.
 func TestADemuxDeclarationIsNeverBoundedSinceItsOneSeriesIsNoTracks(t *testing.T) {
-	moved := map[string]float64{`fluxpackr_dropped_units_total{channel="ladder",edge="ingest-demux",track=""}`: 7}
+	moved := map[string]float64{`open_origin_dropped_units_total{channel="ladder",edge="ingest-demux",track=""}`: 7}
 	if _, present := droppedOn(moved, "ladder", "ingest-demux"); present {
 		t.Fatalf("droppedOn reads ingest-demux's track=\"\" series, so a bound there could hold something")
 	}
@@ -368,11 +368,11 @@ func TestADemuxDeclarationIsNeverBoundedSinceItsOneSeriesIsNoTracks(t *testing.T
 // them as their edges' rather than as a drop that lost its track.
 func TestATracklessSeriesIsAFindingOnlyOnAStageEdge(t *testing.T) {
 	for series, want := range map[string]string{
-		`fluxpackr_dropped_units_total{channel="ladder",edge="ingest-demux",track=""}`: "",
-		`fluxpackr_dropped_units_total{channel="ladder",edge="ts-ingest",track=""}`:    "",
-		`fluxpackr_dropped_units_total{channel="ladder",edge="demux-trunk",track=""}`:  "",
-		`fluxpackr_dropped_units_total{channel="ladder",edge="sink",track=""}`:         "sink",
-		`fluxpackr_dropped_units_total{channel="ladder",edge="sink",track="v1080"}`:    "",
+		`open_origin_dropped_units_total{channel="ladder",edge="ingest-demux",track=""}`: "",
+		`open_origin_dropped_units_total{channel="ladder",edge="ts-ingest",track=""}`:    "",
+		`open_origin_dropped_units_total{channel="ladder",edge="demux-trunk",track=""}`:  "",
+		`open_origin_dropped_units_total{channel="ladder",edge="sink",track=""}`:         "sink",
+		`open_origin_dropped_units_total{channel="ladder",edge="sink",track="v1080"}`:    "",
 	} {
 		if got := trackless(series); got != want {
 			t.Errorf("trackless(%s) = %q, want %q", series, got, want)
@@ -386,9 +386,9 @@ func TestATracklessSeriesIsAFindingOnlyOnAStageEdge(t *testing.T) {
 func TestReanchorsAreHeldPerChannelAgainstTheLanesOwnEvents(t *testing.T) {
 	scrape := func(timeline, rebind float64) map[string]float64 {
 		return map[string]float64{
-			`fluxpackr_reanchors_total{cause="timeline",channel="ladder"}`: timeline,
-			`fluxpackr_reanchors_total{cause="rebind",channel="ladder"}`:   rebind,
-			`fluxpackr_reanchors_total{cause="timeline",channel="other"}`:  0,
+			`open_origin_reanchors_total{cause="timeline",channel="ladder"}`: timeline,
+			`open_origin_reanchors_total{cause="rebind",channel="ladder"}`:   rebind,
+			`open_origin_reanchors_total{cause="timeline",channel="other"}`:  0,
 		}
 	}
 	declared := func(times int, per discardEvent, required bool) []quietDeclaration {

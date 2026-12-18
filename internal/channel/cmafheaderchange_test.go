@@ -17,14 +17,14 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/hub"
-	"github.com/Eyevinn/fluxpackr/internal/ingest"
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // DEMUX-10's clean announced switch over CMAF-Ingest (#1173, T-G5): an encoder
@@ -47,16 +47,16 @@ channels: "ch-a": {
 `
 
 var cmafHeaderChangeFilled = regexp.MustCompile(
-	`(?m)^fluxpackr_segments_filled_total\{channel="ch-a",track="v720"\} (\d+)$`)
+	`(?m)^open_origin_segments_filled_total\{channel="ch-a",track="v720"\} (\d+)$`)
 var cmafHeaderChangeReanchors = regexp.MustCompile(
-	`(?m)^fluxpackr_reanchors_total\{[^}]*channel="ch-a"[^}]*\} (\d+)$`)
+	`(?m)^open_origin_reanchors_total\{[^}]*channel="ch-a"[^}]*\} (\d+)$`)
 
 // TestAChangedCMAFIngestHeaderOnAContinuousTfdtOpensOneConfigurationAndFillsNothing
 // posts ten media seconds under the 720p avcC, a header carrying the 1080p one,
 // and ten more seconds whose tfdt continues where the first ten stopped; the
 // change rides on an IDR, as an encoder's re-configured output does. One new
 // Configuration, no re-anchor, the two meeting with no position between them,
-// and fluxpackr_segments_filled_total flat throughout.
+// and open_origin_segments_filled_total flat throughout.
 func TestAChangedCMAFIngestHeaderOnAContinuousTfdtOpensOneConfigurationAndFillsNothing(t *testing.T) {
 	t.Parallel()
 	const (
@@ -198,7 +198,7 @@ func TestAChangedCMAFIngestHeaderOnAContinuousTfdtOpensOneConfigurationAndFillsN
 
 	// The series is absent until the track's first fill, so absent is flat.
 	if filled := cmafHeaderChangeFilled.FindStringSubmatch(metrics); filled != nil && filled[1] != "0" {
-		t.Errorf("fluxpackr_segments_filled_total{track=\"v720\"} = %s across a clean CMAF-Ingest switch, want 0",
+		t.Errorf("open_origin_segments_filled_total{track=\"v720\"} = %s across a clean CMAF-Ingest switch, want 0",
 			filled[1])
 	}
 	for _, match := range cmafHeaderChangeReanchors.FindAllStringSubmatch(metrics, -1) {

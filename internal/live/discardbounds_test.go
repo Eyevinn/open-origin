@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/paramsets"
-	"github.com/Eyevinn/fluxpackr/internal/slate"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/paramsets"
+	"github.com/Eyevinn/open-origin/internal/slate"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // This file is the teardown sweep's arithmetic for the discard edges, untagged
@@ -33,7 +33,7 @@ import (
 // the event is on the timeline, the edge must have moved, and a run with the
 // event nowhere on it fails the requirement (D9 on #955).
 
-// discardEdges are fluxpackr_dropped_units_total's edges a lane may declare:
+// discardEdges are open_origin_dropped_units_total's edges a lane may declare:
 // the ones that count one stage's deliberate discard, a re-anchor's (#645), and
 // the anchoring stage's own, the sink's, the packager's, the CMAF-Ingest door's
 // (#658), and the eRTMP and transport-stream doors' (#827); and one transport
@@ -52,7 +52,7 @@ var discardEdges = []string{
 
 // discards is the sweep's name for one of discardEdges.
 func discards(edge string) string {
-	return `fluxpackr_dropped_units_total{edge="` + edge + `"}`
+	return `open_origin_dropped_units_total{edge="` + edge + `"}`
 }
 
 // sweptAs is the name the sweep holds a scraped series under, and so the name a
@@ -78,14 +78,14 @@ func boundable(edge string) bool {
 	return edge != "ingest-demux"
 }
 
-// trackless is the discard edge a fluxpackr_dropped_units_total series under
+// trackless is the discard edge a open_origin_dropped_units_total series under
 // track="" is on, or "" for any other series. Every stage's discard edge is
 // counted per track, and has no track="" series (#768). ts-ingest's track=""
 // series is the datagrams an input's allowSources refused (#826), and
 // ingest-demux has only that series, a transport's loss that belongs to no
 // track; both are swept as their edge's, declared or not.
 func trackless(name string) string {
-	if !strings.HasPrefix(name, "fluxpackr_dropped_units_total{") || !strings.Contains(name, `track=""`) {
+	if !strings.HasPrefix(name, "open_origin_dropped_units_total{") || !strings.Contains(name, `track=""`) {
 		return ""
 	}
 	for _, edge := range discardEdges {
@@ -111,7 +111,7 @@ func declarationFor(declarations []quietDeclaration, name string) (quietDeclarat
 // declared track from the moment a Configuration opens, so a scrape with none
 // is a label set this reader no longer matches, never a zero.
 func droppedOn(values map[string]float64, channel, edge string) (float64, bool) {
-	prefix := `fluxpackr_dropped_units_total{channel="` + channel + `",edge="` + edge + `",track="`
+	prefix := `open_origin_dropped_units_total{channel="` + channel + `",edge="` + edge + `",track="`
 	total, present := 0.0, false
 	for name, value := range values {
 		// track="" is no track's: on ts-ingest it is the allowlist's count
@@ -124,7 +124,7 @@ func droppedOn(values map[string]float64, channel, edge string) (float64, bool) 
 }
 
 // discardSeries reads one discard edge's per-track series name.
-var discardSeries = regexp.MustCompile(`^fluxpackr_dropped_units_total\{channel="([^"]*)",edge="([^"]*)",track="([^"]+)"\}$`)
+var discardSeries = regexp.MustCompile(`^open_origin_dropped_units_total\{channel="([^"]*)",edge="([^"]*)",track="([^"]+)"\}$`)
 
 // discardEvent is a timeline event a declaration bounds its edge by.
 type discardEvent string
@@ -483,7 +483,7 @@ func discardBoundFindings(values map[string]float64, timeline discardTimeline, d
 // reanchorsFamily is held per channel, summed over cause, against the
 // scenario's expectsReanchors: one re-anchor at each of the lane's own events,
 // which the lane counts (#1674).
-const reanchorsFamily = "fluxpackr_reanchors_total"
+const reanchorsFamily = "open_origin_reanchors_total"
 
 var channelLabel = regexp.MustCompile(`channel="([^"]+)"`)
 

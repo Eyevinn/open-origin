@@ -14,17 +14,17 @@ import (
 
 	"github.com/Eyevinn/mp4ff/mp4"
 
-	_ "github.com/Eyevinn/fluxpackr/internal/dash" // registers the DASH renderer
-	_ "github.com/Eyevinn/fluxpackr/internal/hls"  // registers both HLS renderers
+	_ "github.com/Eyevinn/open-origin/internal/dash" // registers the DASH renderer
+	_ "github.com/Eyevinn/open-origin/internal/hls"  // registers both HLS renderers
 
-	"github.com/Eyevinn/fluxpackr/internal/iframe"
-	"github.com/Eyevinn/fluxpackr/internal/output"
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/testgolden"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timeline"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/iframe"
+	"github.com/Eyevinn/open-origin/internal/output"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/testgolden"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timeline"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // This is the trunk's golden surface: real units in, segments in the store and

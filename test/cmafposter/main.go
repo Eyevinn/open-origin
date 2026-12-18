@@ -66,7 +66,7 @@ import (
 
 	"github.com/Eyevinn/mp4ff/mp4"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
 // destinations is a repeatable -url: one publishing point per node.
@@ -960,7 +960,7 @@ func (f feeder) each(from int, post func([]byte) error) (int, error) {
 	// wait runs to a deadline its own duration moves forward, so a post's cost
 	// and a sleep's overshoot are absorbed rather than added to every fragment
 	// after it. A sleep per fragment fell behind the fixture's own clock at a
-	// different rate per track, and fluxpackr_av_drift_seconds ramped past A17's
+	// different rate per track, and open_origin_av_drift_seconds ramped past A17's
 	// threshold on a healthy channel (#1035).
 	deadline := f.clock.Now()
 	for index := from; f.loops == 0 || index < f.loops*count; index++ {

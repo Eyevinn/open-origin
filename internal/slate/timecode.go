@@ -7,7 +7,7 @@ import (
 	h265 "github.com/Eyevinn/hi265/pkg/encode"
 	"github.com/Eyevinn/hi265/pkg/timecode"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // maxNFrames is the largest value HEVC's n_frames field can carry: it is nine

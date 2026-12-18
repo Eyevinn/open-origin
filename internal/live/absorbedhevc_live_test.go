@@ -168,7 +168,7 @@ func assertHEVCRestarts(t *testing.T, transport, sender string, files map[string
 	}
 
 	for outcome, want := range map[string]float64{"absorbed": 1, "adopted": 1} {
-		name := fmt.Sprintf(`fluxpackr_format_adoptions_total{channel="ladder",outcome=%q,track=%q}`, outcome, r.video)
+		name := fmt.Sprintf(`open_origin_format_adoptions_total{channel="ladder",outcome=%q,track=%q}`, outcome, r.video)
 		if value, present, body, err := r.metric(name); err != nil || !present || value != want {
 			t.Errorf("%s = %v (present=%t, err=%v), want %v: the bitrate-only restart is absorbed and the "+
 				"sao=1 one adopted (#377)\n%s", name, value, present, err, want, body)

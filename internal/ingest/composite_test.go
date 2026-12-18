@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/internal/demux/psi"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/demux/psi"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // epoch is the scripted instant every ingest test starts its clock at.
@@ -240,7 +240,7 @@ func TestALoopbackRTPInputFollowsASenderThatRestarts(t *testing.T) {
 
 // TestALoopbackUDPInputCannotAccountForTheDatagramItDidNotGet is the negative
 // half of the test above, and it exists because that asymmetry is documented to
-// operators. fluxpackr_dropped_units_total's help text tells whoever reads
+// operators. open_origin_dropped_units_total's help text tells whoever reads
 // /metrics that on a plain-UDP input this series does not see wire loss —
 // ING-1 buys no sequence number, so depacketize has nothing to count by and
 // returns the datagram untouched. Nothing else would notice if that stopped
@@ -279,7 +279,7 @@ func TestALoopbackUDPInputCannotAccountForTheDatagramItDidNotGet(t *testing.T) {
 	}
 	if dropped := reporter.dropped(edge); dropped != 0 {
 		t.Errorf("the edge reports %d dropped over a plain-UDP gap, want 0: plain UDP carries no "+
-			"sequence number, and fluxpackr_dropped_units_total's help text says so", dropped)
+			"sequence number, and open_origin_dropped_units_total's help text says so", dropped)
 	}
 	if reordered := reporter.reordered("main"); reordered != 0 {
 		t.Errorf("the input reports %d recovered by reordering on a transport with nothing to "+
@@ -498,7 +498,7 @@ type recordingReporter struct {
 	formats  map[api.TrackID]int
 	reorders map[string]int
 
-	// recurrences is fluxpackr_ingest_dts_recurrences_total per input and track
+	// recurrences is open_origin_ingest_dts_recurrences_total per input and track
 	// (#1096).
 	recurrences map[string]map[api.TrackID]int
 
@@ -571,7 +571,7 @@ func (r *recordingReporter) QueueDepth(edge string, depth int) {
 	}
 }
 
-// active is the last fluxpackr_input_active reading per input, which is how the
+// active is the last open_origin_input_active reading per input, which is how the
 // redundancy tests read the gauge without a registry.
 func (r *recordingReporter) InputActive(input string, active bool) {
 	r.mu.Lock()
@@ -1189,7 +1189,7 @@ type scriptedUnsupported struct{ dropped int }
 func (s *scriptedUnsupported) UnsupportedCodecs() int { return s.dropped }
 
 // TestACodecTheDemuxCannotPackageIsCountedOnItsOwnTransport is #191: the
-// transport-stream doors move fluxpackr_ingest_refusals_total for the fact the
+// transport-stream doors move open_origin_ingest_refusals_total for the fact the
 // eRTMP and CMAF-Ingest doors already counted, under the label #180 settled for
 // it — unsupported-codec is "a codec this build does not package", at every
 // door.

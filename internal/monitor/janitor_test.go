@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/iframe"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/iframe"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // These tests exercise store.Reporter's shape rather than monitor.Reporter's:
@@ -25,14 +25,14 @@ func TestResidentIsAbsentBeforeTheFirstSweep(t *testing.T) {
 	health := NewHealth(clock)
 	health.Channel("ch-a")
 
-	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_partition_resident_segments") {
+	if exported := scrape(t, health); strings.Contains(exported, "open_origin_partition_resident_segments") {
 		t.Errorf("a channel the janitor has not swept exports a resident series:\n%s", exported)
 	}
 
 	health.Resident(api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: "v720"}, 0)
 
 	exported := scrape(t, health)
-	if !strings.Contains(exported, `fluxpackr_partition_resident_segments{channel="ch-a",track="v720"} 0`) {
+	if !strings.Contains(exported, `open_origin_partition_resident_segments{channel="ch-a",track="v720"} 0`) {
 		t.Errorf("a swept track holding zero segments has no series — zero is a fact once the janitor has run:\n%s",
 			exported)
 	}
@@ -49,7 +49,7 @@ func TestEvictionsAreAbsentUntilTheFirstNonEmptyEviction(t *testing.T) {
 
 	ref := api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: "v720"}
 	health.PartitionEvicted(ref, 3, 0)
-	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_partition_evictions_total") {
+	if exported := scrape(t, health); strings.Contains(exported, "open_origin_partition_evictions_total") {
 		t.Errorf("a zero-segment eviction grew a series:\n%s", exported)
 	}
 
@@ -57,7 +57,7 @@ func TestEvictionsAreAbsentUntilTheFirstNonEmptyEviction(t *testing.T) {
 	health.PartitionEvicted(ref, 5, 3)
 
 	exported := scrape(t, health)
-	if !strings.Contains(exported, `fluxpackr_partition_evictions_total{channel="ch-a",track="v720"} 18`) {
+	if !strings.Contains(exported, `open_origin_partition_evictions_total{channel="ch-a",track="v720"} 18`) {
 		t.Errorf("the eviction counter did not accumulate across sweeps:\n%s", exported)
 	}
 }
@@ -71,14 +71,14 @@ func TestTimeShiftDepthIsAbsentUntilTheJanitorHasRun(t *testing.T) {
 	health := NewHealth(clock)
 	health.Channel("ch-a")
 
-	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_time_shift_depth_seconds") {
+	if exported := scrape(t, health); strings.Contains(exported, "open_origin_time_shift_depth_seconds") {
 		t.Errorf("a channel with eviction unconfigured exports a depth series:\n%s", exported)
 	}
 
 	health.TimeShiftDepth("ch-a", 62*time.Second)
 
 	exported := scrape(t, health)
-	if !strings.Contains(exported, `fluxpackr_time_shift_depth_seconds{channel="ch-a"} 62`) {
+	if !strings.Contains(exported, `open_origin_time_shift_depth_seconds{channel="ch-a"} 62`) {
 		t.Errorf("the depth series did not report the janitor's figure:\n%s", exported)
 	}
 }
@@ -112,14 +112,14 @@ func TestSpillResidentIsAZeroOnceTheTierHasLookedAtTheTrack(t *testing.T) {
 	health := NewHealth(clock)
 	health.Channel("ch-a")
 
-	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_spill_resident_bytes") {
+	if exported := scrape(t, health); strings.Contains(exported, "open_origin_spill_resident_bytes") {
 		t.Errorf("a channel with no spill tier exports a resident-bytes series:\n%s", exported)
 	}
 
 	ref := api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: "v720"}
 	health.SpillResident(ref, 0)
 	if exported := scrape(t, health); !strings.Contains(exported,
-		`fluxpackr_spill_resident_bytes{channel="ch-a",track="v720"} 0`) {
+		`open_origin_spill_resident_bytes{channel="ch-a",track="v720"} 0`) {
 		t.Errorf("a tier holding nothing for a track it has looked at has no series:\n%s", exported)
 	}
 
@@ -129,7 +129,7 @@ func TestSpillResidentIsAZeroOnceTheTierHasLookedAtTheTrack(t *testing.T) {
 	health.SpillResident(ref, 4096)
 	health.SpillResident(ref, 2048)
 	if exported := scrape(t, health); !strings.Contains(exported,
-		`fluxpackr_spill_resident_bytes{channel="ch-a",track="v720"} 2048`) {
+		`open_origin_spill_resident_bytes{channel="ch-a",track="v720"} 2048`) {
 		t.Errorf("the resident gauge accumulated instead of replacing:\n%s", exported)
 	}
 }
@@ -145,8 +145,8 @@ func TestPackSeriesFollowTheRefusedRule(t *testing.T) {
 	health.Channel("ch-a")
 
 	exported := scrape(t, health)
-	if strings.Contains(exported, "fluxpackr_spill_packs_total") ||
-		strings.Contains(exported, "fluxpackr_spill_packs_refused_total") {
+	if strings.Contains(exported, "open_origin_spill_packs_total") ||
+		strings.Contains(exported, "open_origin_spill_packs_refused_total") {
 		t.Errorf("a channel with no spill tier exports a pack counter:\n%s", exported)
 	}
 
@@ -155,16 +155,16 @@ func TestPackSeriesFollowTheRefusedRule(t *testing.T) {
 	health.PackWritten(ref, 12, 4096)
 
 	exported = scrape(t, health)
-	if !strings.Contains(exported, `fluxpackr_spill_packs_total{channel="ch-a",track="v720"} 2`) {
+	if !strings.Contains(exported, `open_origin_spill_packs_total{channel="ch-a",track="v720"} 2`) {
 		t.Errorf("the committed-pack counter did not accumulate across rolls:\n%s", exported)
 	}
-	if strings.Contains(exported, "fluxpackr_spill_packs_refused_total") {
+	if strings.Contains(exported, "open_origin_spill_packs_refused_total") {
 		t.Errorf("a tier that has refused nothing exports a refusal counter:\n%s", exported)
 	}
 
 	health.PackRefused(ref, 13)
 	if exported = scrape(t, health); !strings.Contains(exported,
-		`fluxpackr_spill_packs_refused_total{channel="ch-a",track="v720"} 1`) {
+		`open_origin_spill_packs_refused_total{channel="ch-a",track="v720"} 1`) {
 		t.Errorf("the refusal counter did not appear:\n%s", exported)
 	}
 }
@@ -230,11 +230,11 @@ func TestTheStoresPerTrackSeriesWithholdADerivedTrack(t *testing.T) {
 
 	exported := scrape(t, health)
 	for _, want := range []string{
-		`fluxpackr_partition_resident_segments{channel="ch-a",track="v720"} 2`,
-		`fluxpackr_partition_evictions_total{channel="ch-a",track="v720"} 15`,
-		`fluxpackr_spill_resident_bytes{channel="ch-a",track="v720"} 4096`,
-		`fluxpackr_spill_packs_total{channel="ch-a",track="v720"} 1`,
-		`fluxpackr_spill_packs_refused_total{channel="ch-a",track="v720"} 1`,
+		`open_origin_partition_resident_segments{channel="ch-a",track="v720"} 2`,
+		`open_origin_partition_evictions_total{channel="ch-a",track="v720"} 15`,
+		`open_origin_spill_resident_bytes{channel="ch-a",track="v720"} 4096`,
+		`open_origin_spill_packs_total{channel="ch-a",track="v720"} 1`,
+		`open_origin_spill_packs_refused_total{channel="ch-a",track="v720"} 1`,
 	} {
 		if !strings.Contains(exported, want) {
 			t.Errorf("the declared track lost its series %q:\n%s", want, exported)
@@ -276,12 +276,12 @@ func TestAReleasedNamespaceTakesItsStoreSeriesWithItUnlessTheTrackIsStillDeclare
 		}
 	}
 	for _, family := range []string{
-		`fluxpackr_partition_resident_segments{channel="ch-a",track="v720"} 4` + "\n",
-		`fluxpackr_partition_evictions_total{channel="ch-a",track="v720"}`,
-		`fluxpackr_spill_resident_bytes{channel="ch-a",track="v720"} 200` + "\n",
-		`fluxpackr_spill_packs_total{channel="ch-a",track="v720"}`,
-		`fluxpackr_spill_packs_refused_total{channel="ch-a",track="v720"}`,
-		`fluxpackr_spill_read_failures_total{channel="ch-a",track="v720"}`,
+		`open_origin_partition_resident_segments{channel="ch-a",track="v720"} 4` + "\n",
+		`open_origin_partition_evictions_total{channel="ch-a",track="v720"}`,
+		`open_origin_spill_resident_bytes{channel="ch-a",track="v720"} 200` + "\n",
+		`open_origin_spill_packs_total{channel="ch-a",track="v720"}`,
+		`open_origin_spill_packs_refused_total{channel="ch-a",track="v720"}`,
+		`open_origin_spill_read_failures_total{channel="ch-a",track="v720"}`,
 	} {
 		if !strings.Contains(exported, family) {
 			t.Errorf("the release of a retired namespace took %s for a track the live Configuration still declares:\n%s",
@@ -313,14 +313,14 @@ func TestOpenCutsEveryNamespaceOfADroppedTracksResidentGauges(t *testing.T) {
 func TestSpillReadFailuresAreAbsentUntilTheFirst(t *testing.T) {
 	health := NewHealth(timing.NewScriptedClock(healthEpoch))
 	health.Channel("ch-a")
-	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_spill_read_failures_total") {
+	if exported := scrape(t, health); strings.Contains(exported, "open_origin_spill_read_failures_total") {
 		t.Errorf("a track with no failed read exports the series:\n%s", exported)
 	}
 	ref := api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: "v720"}
 	health.SpillReadFailed(ref)
 	health.SpillReadFailed(ref)
 	if exported := scrape(t, health); !strings.Contains(exported,
-		`fluxpackr_spill_read_failures_total{channel="ch-a",track="v720"} 2`) {
+		`open_origin_spill_read_failures_total{channel="ch-a",track="v720"} 2`) {
 		t.Errorf("two failed reads are not counted:\n%s", exported)
 	}
 }

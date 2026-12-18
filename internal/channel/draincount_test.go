@@ -7,17 +7,17 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/hub"
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The count for units the hub's pipeline drains after the sink has returned
 // (#885). This package's stage builder registers that count, and it lands on
-// fluxpackr_dropped_units_total's sink edge with each unit's own track, read back
+// open_origin_dropped_units_total's sink edge with each unit's own track, read back
 // off /metrics. The hub's balance test registers a count of its own; this file
 // checks the builder's registration, with a scripted source and sink around the
 // real builder.
@@ -25,7 +25,7 @@ import (
 // TestWhatAPipelineDrainsAfterTheSinkReturnsIsCountedOnSink is #885's wiring:
 // the stages this package builds register the count the hub's pipeline calls
 // for each unit it drains from the sink's input once the sink has returned, and
-// that count lands on fluxpackr_dropped_units_total's sink edge with the unit's
+// that count lands on open_origin_dropped_units_total's sink edge with the unit's
 // own track. The hub's own balance test registers a count of its own; this one
 // is the builder's registration, read back off /metrics.
 //
@@ -98,7 +98,7 @@ func TestWhatAPipelineDrainsAfterTheSinkReturnsIsCountedOnSink(t *testing.T) {
 
 	scraped := scrapeHealth(t, health)
 	for track, want := range map[api.TrackID]int{"v720": 3, "a-main": 2} {
-		series := fmt.Sprintf(`fluxpackr_dropped_units_total{channel="ch-a",edge="sink",track=%q} %d`, track, want)
+		series := fmt.Sprintf(`open_origin_dropped_units_total{channel="ch-a",edge="sink",track=%q} %d`, track, want)
 		if !strings.Contains(scraped, series+"\n") {
 			t.Errorf("want %s: the units the pipeline drained after the sink returned are not counted on "+
 				"the sink edge with their track (#885)\n%s", series, grepLines(scraped, `edge="sink"`))

@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The recover boundary is per channel (NFR-4), and recovery rebuilds the entire

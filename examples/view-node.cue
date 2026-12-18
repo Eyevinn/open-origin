@@ -1,6 +1,6 @@
 // examples/view-node.cue — a node in the view role (ADR-0013).
 //
-//	fluxpackr serve -config examples/view-node.cue
+//	open-origin serve -config examples/view-node.cue
 //
 // The same binary, the same configuration file a packager node could run, and
 // not one channel starts:

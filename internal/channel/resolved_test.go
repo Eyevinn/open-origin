@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/ingest"
 )
 
 // The resolved-through checkpoint as a channel publishes it. Three other

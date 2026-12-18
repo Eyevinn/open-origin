@@ -330,7 +330,7 @@ func TestTwoNodesFedByATwoEncoderLadderInOpposingArrivalOrdersServeAnIdenticalRe
 		// reference's are held at zero by the lane itself, below.
 		const held = "; it permits every track's, and the lane holds the reference's at zero itself (#1454)"
 		for _, h := range []*Harness{left, right} {
-			h.expectsCounterToMove("fluxpackr_units_unanchorable_total", "the sibling's units are refused on one "+
+			h.expectsCounterToMove("open_origin_units_unanchorable_total", "the sibling's units are refused on one "+
 				"node and not the other where its keyframe falls on the other side of the reference's IDR (#1449)"+held)
 			for _, edge := range []string{"timing", "timing-reanchor", "packager"} {
 				h.expectsDiscards(edge, "the sibling's units are dropped on one node and not the other where its "+
@@ -415,7 +415,7 @@ func TestTwoNodesFedByATwoEncoderLadderInOpposingArrivalOrdersServeAnIdenticalRe
 // ADR-0002's straddle (#1479 gap 19): two nodes anchoring on arrival time
 // agree unless their arrival of the same anchoring IDR falls either side of a
 // grid boundary, and then they differ by exactly one segment for the life of
-// the anchor, which fluxpackr_channel_anchor_nondeterministic = 1 says. The
+// the anchor, which open_origin_channel_anchor_nondeterministic = 1 says. The
 // copier holds every datagram of both legs to the right node by d, the
 // channel's segment duration, so its arrival of each IDR is the left's plus d
 // and floor((a+d)/d) is floor(a/d)+1 wherever a falls: the straddle is the
@@ -455,7 +455,7 @@ func TestTwoNodesWhoseArrivalsStraddleABoundaryAnchorExactlyOneSegmentApart(t *t
 		}
 		return number, body, err
 	}
-	gauge := fmt.Sprintf(`fluxpackr_channel_anchor_nondeterministic{channel=%q,source="arrival-time"}`, channel)
+	gauge := fmt.Sprintf(`open_origin_channel_anchor_nondeterministic{channel=%q,source="arrival-time"}`, channel)
 	oneApart := func(when string) {
 		for name, h := range nodes {
 			if value, present, body, err := h.metric(gauge); err != nil || !present || value != 1 {

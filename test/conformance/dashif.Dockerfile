@@ -41,8 +41,8 @@ RUN printf '%s\n' \
 LABEL org.opencontainers.image.source="https://github.com/Dash-Industry-Forum/DASH-IF-Conformance" \
       org.opencontainers.image.revision="$DASHIF_REVISION" \
       org.opencontainers.image.version="v2.4.1" \
-      org.fluxpackr.base-image="eclipse-temurin:8-jre-jammy@sha256:d53aa7811eba390450721b1037978605992f5d9467c4af629384f23a49f78436" \
-      org.fluxpackr.ubuntu-snapshot="20260829T000000Z"
+      org.open-origin.base-image="eclipse-temurin:8-jre-jammy@sha256:d53aa7811eba390450721b1037978605992f5d9467c4af629384f23a49f78436" \
+      org.open-origin.ubuntu-snapshot="20260829T000000Z"
 
 WORKDIR /opt/dashif
 ENTRYPOINT ["php", "/opt/dashif/Utils/Process_cli.php"]

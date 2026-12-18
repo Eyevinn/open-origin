@@ -9,8 +9,8 @@ import (
 
 	"github.com/Eyevinn/dash-mpd/mpd"
 
-	"github.com/Eyevinn/fluxpackr/internal/testgolden"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/testgolden"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The periodPolicy tests (#1063). A channel whose Intervals open under

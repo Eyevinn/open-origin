@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The grid is arithmetic, not state. Everything in this file is a pure function

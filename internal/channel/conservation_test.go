@@ -9,14 +9,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The conservation balance (#729 item 1, #764): every unit that enters a channel
 // either reaches a published segment or is dropped on purpose and counted on
-// fluxpackr_dropped_units_total under the edge of the stage that dropped it.
+// open_origin_dropped_units_total under the edge of the stage that dropped it.
 //
 //	fed = published + Σ dropped_units over every edge
 //
@@ -309,7 +309,7 @@ func TestEveryFedUnitIsPublishedOrCounted(t *testing.T) {
 				fedAbsent, onSink, monitor.EdgeSink)
 		}
 		// The runbook's reading of the sink count: it climbs beside
-		// fluxpackr_track_missing = 1 for the track it is dropping.
+		// open_origin_track_missing = 1 for the track it is dropping.
 		var flags []bool
 		for _, flag := range run.states.missing {
 			if flag.track == "a-main" {

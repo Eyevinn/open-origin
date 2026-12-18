@@ -21,16 +21,16 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/Eyevinn/fluxpackr/internal/channel"
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/hub"
-	"github.com/Eyevinn/fluxpackr/internal/ingest"
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timeline"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/channel"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timeline"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The door-to-segment ledger (#894, retro wave 3's R8). internal/channel's
@@ -49,7 +49,7 @@ import (
 // refuses delivered none. So the fed set is the samples of every POST answered
 // 200, and, per track:
 //
-//	fed − published = Σ fluxpackr_dropped_units_total{edge, track} over every edge
+//	fed − published = Σ open_origin_dropped_units_total{edge, track} over every edge
 //
 // and every tag a segment holds was fed and is held once. The two legs of a
 // redundant pair carry one piece of content, so they carry one tag per sample:
@@ -521,10 +521,10 @@ func (l *ledger) published() map[uint32]int {
 }
 
 var droppedSeries = regexp.MustCompile(
-	`(?m)^fluxpackr_dropped_units_total\{channel="` + ledgerChannel + `",edge="([^"]*)",track="([^"]*)"\} (\d+)$`)
+	`(?m)^open_origin_dropped_units_total\{channel="` + ledgerChannel + `",edge="([^"]*)",track="([^"]*)"\} (\d+)$`)
 
 var trunkDepth = regexp.MustCompile(
-	`(?m)^fluxpackr_queue_depth\{channel="` + ledgerChannel + `",edge="demux-trunk"\} (\d+)$`)
+	`(?m)^open_origin_queue_depth\{channel="` + ledgerChannel + `",edge="demux-trunk"\} (\d+)$`)
 
 // scrape is /metrics as a node serves it.
 func (l *ledger) scrape() string {
@@ -556,7 +556,7 @@ func (l *ledger) caughtUp() {
 	}
 }
 
-// dropped is fluxpackr_dropped_units_total as /metrics serves it, by track and
+// dropped is open_origin_dropped_units_total as /metrics serves it, by track and
 // edge.
 func (l *ledger) dropped() map[api.TrackID]map[string]int {
 	out := map[api.TrackID]map[string]int{}

@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Policy is ADR-0008's threshold set for the feed's d, as internal/channel's

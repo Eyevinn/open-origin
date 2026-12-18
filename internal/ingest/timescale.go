@@ -1,6 +1,6 @@
 package ingest
 
-import "github.com/Eyevinn/fluxpackr/internal/timing"
+import "github.com/Eyevinn/open-origin/internal/timing"
 
 // The timescale an input's timestamps arrive counted in — a static property of
 // the transport, not of the stream.

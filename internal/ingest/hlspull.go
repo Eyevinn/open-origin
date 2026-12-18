@@ -21,9 +21,9 @@ import (
 	"github.com/Eyevinn/hls-m3u8/m3u8"
 	"github.com/Eyevinn/mp4ff/mp4"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // hls-pull: the one input the node pulls rather than is pushed (ING-15,
@@ -68,7 +68,7 @@ import (
 //     deadline passed before its first request is requested once, its
 //     headers within T/2 and the whole within T, after the load's segments still in time, and counted
 //     there too (#1286). One the origin never
-//     served is counted on fluxpackr_pull_fetch_failures_total per failed
+//     served is counted on open_origin_pull_fetch_failures_total per failed
 //     request (decision 5) and costs its position, which concealment or the
 //     filler covers. Nothing here re-anchors. A segment lying wholly on media
 //     the track already offered, a backward step's overlap, given up at its
@@ -123,13 +123,13 @@ import (
 // #Address disjunction).
 const TransportHLSPull = "hls-pull"
 
-// HLSPullEdge is the fluxpackr_dropped_units_total edge an hls-pull input
+// HLSPullEdge is the open_origin_dropped_units_total edge an hls-pull input
 // counts on: a segment that completed after its position's deadline, decoded
 // and never offered, and what a closing session still held. A segment never
 // fetched has no units and is not counted here (decision 6 on #1248).
 const HLSPullEdge = TransportHLSPull
 
-// The refusals an hls-pull input adds to fluxpackr_ingest_refusals_total
+// The refusals an hls-pull input adds to open_origin_ingest_refusals_total
 // {transport="hls-pull"} (ADR-0015, "Names"). Its segments reuse the door's
 // reasons.
 const (
@@ -260,7 +260,7 @@ func (p *PDTFacts) Take() []PDTFact {
 	return held
 }
 
-// What fluxpackr_pull_fetch_failures_total counts a failed request under: its
+// What open_origin_pull_fetch_failures_total counts a failed request under: its
 // object, and why the origin did not serve it, closed sets both (ADR-0015).
 const (
 	FetchedPlaylist = "playlist" // a master or a media playlist
@@ -272,10 +272,10 @@ const (
 	FetchConnect  = "connect" // no answer: DNS, refused, reset, TLS
 	maxRedirects  = 10        // Go's own default, kept with the rule applied at each hop
 	hlsPullNamed  = "an hls-pull"
-	pullUserAgent = "fluxpackr"
+	pullUserAgent = "open-origin"
 )
 
-// What fluxpackr_pull_hedges_total counts a hedged request under, its outcome:
+// What open_origin_pull_hedges_total counts a hedged request under, its outcome:
 // which of its two requests answered, a closed set (ADR-0015).
 const (
 	HedgeFresh   = "fresh"   // the one sent again on a new connection
@@ -1105,8 +1105,8 @@ func (s *hlsSession) offer(unit api.MediaUnit) bool {
 }
 
 // failed counts and names one thing that went wrong on a track: a failed
-// request on fluxpackr_pull_fetch_failures_total, a refusal on
-// fluxpackr_ingest_refusals_total, each logged under the door's rate limit.
+// request on open_origin_pull_fetch_failures_total, a refusal on
+// open_origin_ingest_refusals_total, each logged under the door's rate limit.
 func (s *hlsSession) failed(track api.TrackID, err error) {
 	b := s.branch
 	route := b.input.Name + "/" + string(track)
@@ -1199,7 +1199,7 @@ func (f *follower) retry() time.Duration {
 }
 
 // hedgeSaid counts a request sent again on a new connection on
-// fluxpackr_pull_hedges_total and logs which one answered and how long after:
+// open_origin_pull_hedges_total and logs which one answered and how long after:
 // whether a hung request is its connection's or its object's.
 func (f *follower) hedgeSaid(h hedge, target *url.URL, object string) {
 	if !h.sent {

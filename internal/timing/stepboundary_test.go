@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/testsupport/timingshapes"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/testsupport/timingshapes"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // A run whose IDRs the anchor in force no longer lands on position boundaries
@@ -1925,7 +1925,7 @@ func TestASteadyOffNominalRateLosesNothing(t *testing.T) {
 // TestAnInheritedTimelinesSkewIsItsDeliveryLatency is the user guide's
 // inherited-timeline row (runbook A16): on cmaf-ingest-tfdt and
 // hls-program-date-time the encoder's own timestamps, on the Unix epoch, are
-// the positions, so fluxpackr_ingest_clock_skew_seconds, grid time minus
+// the positions, so open_origin_ingest_clock_skew_seconds, grid time minus
 // arrival, reads how long after its own instant each unit arrived: the delivery
 // latency, as a negative skew, on every track.
 func TestAnInheritedTimelinesSkewIsItsDeliveryLatency(t *testing.T) {

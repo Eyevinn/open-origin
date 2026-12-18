@@ -9,11 +9,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Eyevinn/fluxpackr/internal/iframe"
-	"github.com/Eyevinn/fluxpackr/internal/ingest"
-	"github.com/Eyevinn/fluxpackr/internal/packager"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/iframe"
+	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/packager"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // MON-11 exists because request histograms show green while a channel is dead, so
@@ -188,7 +188,7 @@ func StageEdges() []Edge {
 }
 
 // Adoption is what a channel did about a format change, and it is the closed
-// label vocabulary of fluxpackr_format_adoptions_total (MON-12, ADR-0008's
+// label vocabulary of open_origin_format_adoptions_total (MON-12, ADR-0008's
 // response set).
 //
 // This type, the series and its help text are the one signature tasks #160 and
@@ -292,7 +292,7 @@ type Reporter interface {
 	// neighbours' timeline (#727), or it repeated the decode time its track
 	// placed last without opening a new parameter-set epoch (any input but
 	// Enhanced RTMP, which counts the repeat on
-	// fluxpackr_ingest_dts_repeats_total instead; #1702, #1715, #1786).
+	// open_origin_ingest_dts_repeats_total instead; #1702, #1715, #1786).
 	// Non-zero means a track is receiving corrupt timestamps — upstream, not a
 	// fault here — the same reading SegmentRefused gives for a corruption the
 	// store caught one layer later.
@@ -447,7 +447,7 @@ type Reporter interface {
 	//
 	// Per track and a counter, because both halves answer a question the channel
 	// state cannot. FILLER says every track is on slate right now; DEGRADED says
-	// some are, and this says which — the same division fluxpackr_track_missing
+	// some are, and this says which — the same division open_origin_track_missing
 	// draws for the same reason. And a count rather than a gauge because "how
 	// much of what this channel published today was slate" is what an operator
 	// reconciles an outage against afterwards, when nothing is filled any more.
@@ -536,7 +536,7 @@ type Health struct {
 	doorRefusals map[doorRefusal]int64
 }
 
-// doorRefusal is one cell of fluxpackr_ingest_refusals_total: which door, and
+// doorRefusal is one cell of open_origin_ingest_refusals_total: which door, and
 // which of the reasons that door may refuse for.
 //
 // A struct key rather than two nested maps, because every use of it walks the
@@ -1129,7 +1129,7 @@ func (c *channelHealth) residualOf(track api.TrackID) *residualHistogram {
 	return h
 }
 
-// ResidualBuckets are fluxpackr_ingest_pts_residual_seconds's upper bounds, in
+// ResidualBuckets are open_origin_ingest_pts_residual_seconds's upper bounds, in
 // seconds (the user's decision of 2026-10-21 on #1259): the contract's 1 ms
 // (RTMP's millisecond stamps) and half a frame (10 ms at 50 fps, 20 ms at 25),
 // one frame at 25 fps (40 ms), and the edges between. The residual is the
@@ -1182,7 +1182,7 @@ func (r channelReporter) IngestJitter(input string, jitter time.Duration) {
 	r.edit(func(c *channelHealth) { c.ingestJitter[input] = jitter })
 }
 
-// muxDelayBuckets are fluxpackr_ingest_mux_delay_seconds's upper bounds, in
+// muxDelayBuckets are open_origin_ingest_mux_delay_seconds's upper bounds, in
 // seconds: 0.05 s steps from 0.1 to 2 s, the user's decision on #1662
 // (2026-11-12). Each is a count of twentieths divided once, so 0.15 is the
 // float 0.15 and not 3 × 0.05.
@@ -1262,7 +1262,7 @@ func (r channelReporter) DialRejected(input, reason string) {
 	})
 }
 
-// fetchFailure is one series of fluxpackr_pull_fetch_failures_total under its
+// fetchFailure is one series of open_origin_pull_fetch_failures_total under its
 // input: the object and the reason.
 type fetchFailure struct{ object, reason string }
 
@@ -1275,7 +1275,7 @@ func (r channelReporter) FetchFailed(input, object, reason string) {
 	})
 }
 
-// hedgeOutcome is one series of fluxpackr_pull_hedges_total under its input:
+// hedgeOutcome is one series of open_origin_pull_hedges_total under its input:
 // the object and which request answered.
 type hedgeOutcome struct{ object, outcome string }
 
@@ -1534,7 +1534,7 @@ func (h *Health) Released(ref api.TrackRef) {
 //     unknown channel, so routing this through it would silently discard
 //     exactly the refusals that matter most.
 //   - The composition root is the caller. All three doors are bound in
-//     cmd/fluxpackr, which already holds this object and already asserts that
+//     cmd/open-origin, which already holds this object and already asserts that
 //     it satisfies store.Reporter in the same way — one more narrow interface
 //     resolving to this type is the pattern and not an exception.
 //   - Adding it to the Reporter interface would break every implementation of

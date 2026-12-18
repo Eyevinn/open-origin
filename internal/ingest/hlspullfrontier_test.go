@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
 // TestAFollowersListedEdgeIsTheNewestPDTPlusItsEXTINF is the audit's gap 1 on

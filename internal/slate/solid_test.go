@@ -9,7 +9,7 @@ import (
 	"github.com/Eyevinn/hi264/pkg/decoder"
 	"github.com/Eyevinn/hi264/pkg/yuv"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // solidTolerance is how far, in 8-bit code values, a decoded sample of a solid

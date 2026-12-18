@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 func TestChannelsAreLoadedAndTemplated(t *testing.T) {
@@ -224,7 +224,7 @@ func inputLeaves() []string {
 }
 
 // testPassphraseEnv is the variable distinctInput's passphraseRef names.
-const testPassphraseEnv = "FLUXPACKR_TEST_HASH_PASSPHRASE"
+const testPassphraseEnv = "OPEN_ORIGIN_TEST_HASH_PASSPHRASE"
 
 // distinctInput is a fully-populated input: every optional field set, so a leaf
 // the hash forgot is a leaf this test can see.
@@ -518,7 +518,7 @@ func TestPeriodPolicyIsAVocabularyTheEffectiveDocumentShows(t *testing.T) {
 // leaves out is one TestTheConfigHashCoversEveryScheduleLeaf can see.
 func distinctSchedule() *Schedule {
 	return &Schedule{XMLTV: XMLTVSchedule{
-		File:    "/var/lib/fluxpackr/epg/svt1.xml",
+		File:    "/var/lib/open-origin/epg/svt1.xml",
 		Channel: "svt1.svt.se",
 		Refresh: Duration(5 * time.Minute),
 	}}
@@ -530,7 +530,7 @@ func distinctSchedule() *Schedule {
 func TestTheConfigHashCoversEveryScheduleLeaf(t *testing.T) {
 	reference := ChannelConfig{Schedule: distinctSchedule()}.Hash()
 	variations := map[string]func(*XMLTVSchedule){
-		"file":    func(x *XMLTVSchedule) { x.File = "/var/lib/fluxpackr/epg/svt2.xml" },
+		"file":    func(x *XMLTVSchedule) { x.File = "/var/lib/open-origin/epg/svt2.xml" },
 		"channel": func(x *XMLTVSchedule) { x.Channel = "svt2.svt.se" },
 		"refresh": func(x *XMLTVSchedule) { x.Refresh = Duration(time.Minute) },
 	}
@@ -553,7 +553,7 @@ func TestTheConfigHashCoversEveryScheduleLeaf(t *testing.T) {
 // user, 2026-10-27).
 func TestAScheduleEditIsAnUpdateAndNotARestart(t *testing.T) {
 	moved := distinctSchedule()
-	moved.XMLTV.File = "/var/lib/fluxpackr/epg/svt2.xml"
+	moved.XMLTV.File = "/var/lib/open-origin/epg/svt2.xml"
 	edits := []struct {
 		name          string
 		before, after *Schedule
@@ -582,7 +582,7 @@ func TestAScheduleEditIsAnUpdateAndNotARestart(t *testing.T) {
 // required: left out, the refusal names it. A relative file, a refresh that is
 // not positive and a block naming no source are refused too (#1292).
 func TestAScheduleLoadsAndEachOfItsLeavesIsRequired(t *testing.T) {
-	leaves := []string{`file: "/var/lib/fluxpackr/epg/svt1.xml"`, `channel: "svt1.svt.se"`, `refresh: "5m"`}
+	leaves := []string{`file: "/var/lib/open-origin/epg/svt1.xml"`, `channel: "svt1.svt.se"`, `refresh: "5m"`}
 	document := func(fields []string) string {
 		return "channels: svt1: schedule: xmltv: {" + strings.Join(fields, ", ") + "}"
 	}

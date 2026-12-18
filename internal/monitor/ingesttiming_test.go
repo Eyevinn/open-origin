@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/ingest"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // TestAnSRTInputsStatisticsAreReadAtEachScrapeAndItsCountersOnlyRise is
@@ -20,9 +20,9 @@ func TestAnSRTInputsStatisticsAreReadAtEachScrapeAndItsCountersOnlyRise(t *testi
 	health := NewHealth(timing.NewScriptedClock(healthEpoch))
 	reporter := health.Channel("ch-a")
 	const (
-		rtt     = `fluxpackr_ingest_srt_rtt_seconds{channel="ch-a",input="hi"}`
-		dropped = `fluxpackr_ingest_srt_recv_dropped_total{channel="ch-a",input="hi"}`
-		lost    = `fluxpackr_ingest_srt_recv_lost_total{channel="ch-a",input="hi"}`
+		rtt     = `open_origin_ingest_srt_rtt_seconds{channel="ch-a",input="hi"}`
+		dropped = `open_origin_ingest_srt_recv_dropped_total{channel="ch-a",input="hi"}`
+		lost    = `open_origin_ingest_srt_recv_lost_total{channel="ch-a",input="hi"}`
 	)
 	expect := func(step string, want ...string) {
 		t.Helper()
@@ -72,9 +72,9 @@ func TestAClosedSRTConnectionTakesBackOnlyItsOwnRead(t *testing.T) {
 
 	exported := scrape(t, health)
 	for _, want := range []string{
-		`fluxpackr_ingest_srt_rtt_seconds{channel="ch-a",input="hi"} 0.03`,
-		`fluxpackr_ingest_srt_recv_dropped_total{channel="ch-a",input="hi"} 3`,
-		`fluxpackr_ingest_srt_recv_lost_total{channel="ch-a",input="hi"} 6`,
+		`open_origin_ingest_srt_rtt_seconds{channel="ch-a",input="hi"} 0.03`,
+		`open_origin_ingest_srt_recv_dropped_total{channel="ch-a",input="hi"} 3`,
+		`open_origin_ingest_srt_recv_lost_total{channel="ch-a",input="hi"} 6`,
 	} {
 		if !strings.Contains(exported, want+"\n") {
 			t.Errorf("after the older connection's late close, missing %s:\n%s", want, exported)
@@ -96,8 +96,8 @@ func TestAOneWayLatencyIsExportedPerInputAndSource(t *testing.T) {
 
 	exported := scrape(t, health)
 	for _, want := range []string{
-		`fluxpackr_ingest_oneway_latency_seconds{channel="ch-a",input="hi",source="rtcp-sr"} 0.03`,
-		`fluxpackr_ingest_oneway_latency_seconds{channel="ch-a",input="mid",source="prft"} 0.25`,
+		`open_origin_ingest_oneway_latency_seconds{channel="ch-a",input="hi",source="rtcp-sr"} 0.03`,
+		`open_origin_ingest_oneway_latency_seconds{channel="ch-a",input="mid",source="prft"} 0.25`,
 	} {
 		if !strings.Contains(exported, want+"\n") {
 			t.Errorf("missing %s:\n%s", want, exported)
@@ -109,7 +109,7 @@ func TestAOneWayLatencyIsExportedPerInputAndSource(t *testing.T) {
 	if strings.Contains(exported, `input="hi"`) {
 		t.Errorf("the dropped input's timing series are still exported:\n%s", exported)
 	}
-	if !strings.Contains(exported, `fluxpackr_ingest_oneway_latency_seconds{channel="ch-a",input="mid",source="prft"} 0.25`) {
+	if !strings.Contains(exported, `open_origin_ingest_oneway_latency_seconds{channel="ch-a",input="mid",source="prft"} 0.25`) {
 		t.Errorf("the kept input's one-way latency was not kept across the reopen:\n%s", exported)
 	}
 }

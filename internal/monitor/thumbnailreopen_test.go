@@ -4,15 +4,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The thumbnail-failures family describes an optional feature, so a restart
 // onto a Configuration without thumbnails drops it, and one that keeps them
 // keeps its counts, as the per-track counters do (#1140, decision CC-Q2).
 func TestThumbnailFailuresFollowTheOpenedConfiguration(t *testing.T) {
-	const family = `fluxpackr_thumbnail_failures_total{channel="ch-a",`
+	const family = `open_origin_thumbnail_failures_total{channel="ch-a",`
 	tracks, inputs := []api.TrackID{"v720"}, []string{"primary"}
 	reasons := []string{"budget", "panic", "decode", "unsupported", "queue", "no_idr"}
 

@@ -25,13 +25,13 @@ import (
 	"github.com/bluenviron/gortmplib/pkg/message"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/internal/demux/es"
-	"github.com/Eyevinn/fluxpackr/internal/demux/pes"
-	"github.com/Eyevinn/fluxpackr/internal/paramsets"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/demux/es"
+	"github.com/Eyevinn/open-origin/internal/demux/pes"
+	"github.com/Eyevinn/open-origin/internal/paramsets"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // ertmpRig is a door, a router and one branch, wired the way a node wires them.
@@ -1657,7 +1657,7 @@ func ertmpUncarriableASC() *mpeg4audio.AudioSpecificConfig {
 // The connection was always closed correctly: the error travelled bind →
 // newERTMPProducer, which hangs up and releases the route.
 // What was missing is the accounting — publisher.refuse is the only path that
-// moves fluxpackr_ingest_refusals_total, and none of these three returns called
+// moves open_origin_ingest_refusals_total, and none of these three returns called
 // it. An operator whose encoder sent HE-AAC saw the publish drop with no counter
 // and no line saying why, which is the failure mode a door refusing by name
 // exists to prevent.

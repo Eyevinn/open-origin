@@ -8,7 +8,7 @@ metrics, and HTTP responses rather than fixed sleeps.
 
 `make live-diagnose` is not a green product gate. It preserves the raw evidence
 for the known every-position-marked observation so a changed signature cannot be
-mistaken for a pass. Reports default to `/tmp/fluxpackr-live`.
+mistaken for a pass. Reports default to `/tmp/open-origin-live`.
 
 `rtp.cue.tmpl` pairs with `TestRTPFeedReordersAndAccountsForLoss`. It uses RTP PT=33 and requires
 feeder-side loss/reorder evidence, ingest loss accounting, continued media production, a fetchable

@@ -17,7 +17,7 @@ import (
 // that package's non-test source, finds every option struct the package
 // assembles, and requires each literal to name every field the struct declares.
 //
-// It started life as cmd/fluxpackr/wiring_test.go, written for #188 after that
+// It started life as cmd/open-origin/wiring_test.go, written for #188 after that
 // issue measured the exposure: at the composition root, 78 option fields across
 // 12 structs, 65 of them guarded by nothing at all. The argument for a
 // completeness guard rather than a third round of decomposition is written up
@@ -102,7 +102,7 @@ const (
 	// option structs from the standard library's. slog.HandlerOptions is
 	// assembled in more than one of these packages and is none of this guard's
 	// business: what a hermetic gate cannot see is our own wiring, not Go's.
-	wiringModule = "github.com/Eyevinn/fluxpackr/"
+	wiringModule = "github.com/Eyevinn/open-origin/"
 )
 
 type Wiring struct {

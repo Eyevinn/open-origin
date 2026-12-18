@@ -6,8 +6,8 @@ import (
 
 	"github.com/Eyevinn/hi264/pkg/yuv"
 
-	"github.com/Eyevinn/fluxpackr/internal/paramsets"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/paramsets"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // textBlock is the 8-pixel grid hi264's 2x font is drawn on. It is finer than

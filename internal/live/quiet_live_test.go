@@ -11,13 +11,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/open-origin/internal/config"
 )
 
 // This file is the teardown sweep every `//go:build live` scenario reaches, and
 // it owns no test of its own.
 //
-// It exists because of #79. `fluxpackr_segments_refused_total` is the counter
+// It exists because of #79. `open_origin_segments_refused_total` is the counter
 // runbook A7 tickets on; it was non-zero in every filler scenario for five days
 // and no lane read it. The corruption lane permits refusals and requires only
 // its drops and implausible timestamps to rise, so nothing held refusals to
@@ -53,20 +53,20 @@ import (
 // invariant, which every lane counts with node.timingInvariants on and none
 // may declare: the invariants hold across re-anchors (#1678).
 var quietCounters = []string{
-	"fluxpackr_segments_refused_total",
-	"fluxpackr_pts_implausible_total",
-	"fluxpackr_units_unanchorable_total",
-	"fluxpackr_dropped_units_total",
-	"fluxpackr_spill_packs_refused_total",
-	"fluxpackr_ingest_dts_recurrences_total",
-	"fluxpackr_output_identity_violations_total",
+	"open_origin_segments_refused_total",
+	"open_origin_pts_implausible_total",
+	"open_origin_units_unanchorable_total",
+	"open_origin_dropped_units_total",
+	"open_origin_spill_packs_refused_total",
+	"open_origin_ingest_dts_recurrences_total",
+	"open_origin_output_identity_violations_total",
 	reanchorsFamily,
 	timingInvariantsFamily,
 }
 
 // timingInvariantsFamily is the invariant counter (#1678), named apart for
 // expectsCounterToMove's refusal.
-const timingInvariantsFamily = "fluxpackr_timing_invariant_violations_total"
+const timingInvariantsFamily = "open_origin_timing_invariant_violations_total"
 
 // timingInvariantsOn matches a document that sets node.timingInvariants: true,
 // inside node: {…} as a template writes it or on one line as a document built
@@ -106,7 +106,7 @@ func silentInvariantChannels(values map[string]float64) []string {
 	var findings []string
 	for name, value := range values {
 		channel := labelOf(name, "channel")
-		if value == 1 && strings.HasPrefix(name, "fluxpackr_channel_lifecycle{") &&
+		if value == 1 && strings.HasPrefix(name, "open_origin_channel_lifecycle{") &&
 			labelOf(name, "lifecycle") == "running" && !judged[channel] {
 			findings = append(findings, fmt.Sprintf("channel %q is running on a node with node.timingInvariants on "+
 				"and exports no %s series: its timing stage judges nothing (#1755)", channel, timingInvariantsFamily))
@@ -223,8 +223,8 @@ func (h *Harness) watchChannelStarts() {
 			values := ParseMetrics(body)
 			h.timingStartMu.Lock()
 			for name, value := range values {
-				filled := "fluxpackr_segments_filled_total" + strings.TrimPrefix(name, "fluxpackr_segments_produced_total")
-				if !strings.HasPrefix(name, "fluxpackr_segments_produced_total{") || value <= values[filled] {
+				filled := "open_origin_segments_filled_total" + strings.TrimPrefix(name, "open_origin_segments_produced_total")
+				if !strings.HasPrefix(name, "open_origin_segments_produced_total{") || value <= values[filled] {
 					continue
 				}
 				m := channel.FindStringSubmatch(name)
@@ -237,7 +237,7 @@ func (h *Harness) watchChannelStarts() {
 				if _, seen := h.timingStart[m[1]]; !seen {
 					// Per track (#768): the sweep reads each track's series
 					// against its own value here.
-					prefix := `fluxpackr_dropped_units_total{channel="` + m[1] + `",edge="timing",`
+					prefix := `open_origin_dropped_units_total{channel="` + m[1] + `",edge="timing",`
 					start := map[string]float64{}
 					for series, value := range values {
 						if strings.HasPrefix(series, prefix) {
@@ -334,7 +334,7 @@ func (h *Harness) expectsCounterToMove(name, reason string) {
 	if name == timingInvariantsFamily {
 		h.t.Fatalf("%s is declared by no lane: an invariant broken is a defect wherever it happens (#1678)", name)
 	}
-	if name == "fluxpackr_dropped_units_total" {
+	if name == "open_origin_dropped_units_total" {
 		// The family is swept one edge at a time (sweptAs), and what its name
 		// alone still matches is demux-trunk, which no lane may move (#1034).
 		h.t.Fatalf("%s is declared one edge at a time, with expectsDiscards: by its family name it would permit "+
@@ -493,13 +493,13 @@ func (h *Harness) unexpectedWarnings() []string {
 	return findings
 }
 
-// nodeProcesses is every fluxpackr this harness started, the retired ones first.
+// nodeProcesses is every open-origin this harness started, the retired ones first.
 // A scenario that restarts its node retires the first one, and a warning logged
 // before the restart is as much this scenario's as one logged after it.
 func (h *Harness) nodeProcesses() []*Process {
 	processes := make([]*Process, 0, len(h.retired)+1)
 	for _, process := range h.retired {
-		if process != nil && process.name == "fluxpackr" {
+		if process != nil && process.name == "open-origin" {
 			processes = append(processes, process)
 		}
 	}

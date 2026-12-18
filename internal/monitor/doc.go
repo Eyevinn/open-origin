@@ -24,7 +24,7 @@
 // A21 (MON-16). /origin/* (origin.go) mounts the delivery origin's own handler
 // on the control listener, behind the same guard, for the console's player;
 // its requests count in the delivery metrics like any viewer's and, being
-// control requests too, in fluxpackr_control_requests_total.
+// control requests too, in open_origin_control_requests_total.
 //
 // It does not own any state it reports, and it owns no state it changes. It
 // reads the hub's channel snapshots and never writes them; the configuration it

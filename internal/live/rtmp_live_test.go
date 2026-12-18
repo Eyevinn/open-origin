@@ -64,8 +64,8 @@ func assertRTMPPublishServesTheChannel(t *testing.T, h *Harness) {
 	h.startRTMPFeed()
 	waitForLive(t, h, "v1080", "a-main")
 
-	restartKey := `fluxpackr_channel_restarts_total{channel="ladder"}`
-	producedKey := `fluxpackr_segments_produced_total{channel="ladder",track="v1080"}`
+	restartKey := `open_origin_channel_restarts_total{channel="ladder"}`
+	producedKey := `open_origin_segments_produced_total{channel="ladder",track="v1080"}`
 	restartsBefore, _, _, _ := h.metric(restartKey)
 	producedBefore, _, _, _ := h.metric(producedKey)
 
@@ -76,7 +76,7 @@ func assertRTMPPublishServesTheChannel(t *testing.T, h *Harness) {
 			// A refusal on this door would mean the routing pair did not match
 			// or a gate fired, which is a different lane's failure arriving
 			// here as a silence: the channel would simply never go live.
-			if strings.Contains(string(body), "fluxpackr_ingest_refusals_total") {
+			if strings.Contains(string(body), "open_origin_ingest_refusals_total") {
 				return false, "the door refused something:\n" + string(body), nil
 			}
 			ready := values[producedKey] > producedBefore && values[restartKey] == restartsBefore
@@ -165,7 +165,7 @@ func TestAPublishOfACodecThisBuildCannotCarryIsRefusedByName(t *testing.T) {
 	// harness's own choice must not get in the way of it. -an, because one
 	// refused track is the whole assertion and an audio track would only add a
 	// second thing that could go wrong.
-	before, _, _, _ := h.metric(`fluxpackr_ingest_refusals_total{reason="unsupported-codec",transport="ertmp"}`)
+	before, _, _, _ := h.metric(`open_origin_ingest_refusals_total{reason="unsupported-codec",transport="ertmp"}`)
 	h.feed = startProcess(h.t, "ffmpeg rtmp-publish-av1", "ffmpeg",
 		append([]string{"-hide_banner", "-loglevel", "error", "-re",
 			"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25",
@@ -187,7 +187,7 @@ func TestAPublishOfACodecThisBuildCannotCarryIsRefusedByName(t *testing.T) {
 	h.WaitFor(20*time.Second, "the refusal counter to advance by one", func() (bool, string, error) {
 		body, err := h.metrics()
 		values := ParseMetrics(body)
-		got := values[`fluxpackr_ingest_refusals_total{reason="unsupported-codec",transport="ertmp"}`]
+		got := values[`open_origin_ingest_refusals_total{reason="unsupported-codec",transport="ertmp"}`]
 		return got >= before+1, fmt.Sprintf("refusals=%.0f->%.0f\n%s", before, got, body), err
 	})
 

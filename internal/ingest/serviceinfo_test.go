@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/demux"
 )
 
 // The branch's half of DEMUX-6: what it forwards off a demux session, and how

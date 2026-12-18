@@ -7,7 +7,7 @@ import (
 
 	gots "github.com/Comcast/gots/v3"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // TestTheCapturesMuxDelaySeparatesTheIDRFromTheFramesAfterIt is MON-17's

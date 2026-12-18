@@ -12,11 +12,11 @@ import (
 	"github.com/Eyevinn/dash-mpd/mpd"
 	"github.com/Eyevinn/mp4ff/mp4"
 
-	"github.com/Eyevinn/fluxpackr/internal/output"
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/timeline"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/output"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/timeline"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The trunk on an inherited timeline (ING-14, m3-contribution AD-6): the whole
@@ -192,7 +192,7 @@ func TestAReconnectingEncoderThatContinuesItsTfdtOpensNoInterval(t *testing.T) {
 			"nothing broke the anchor", intervals)
 	}
 	if report.reanchors != 0 {
-		t.Errorf("fluxpackr_reanchors_total advanced by %d, want 0", report.reanchors)
+		t.Errorf("open_origin_reanchors_total advanced by %d, want 0", report.reanchors)
 	}
 
 	// The gap is a SegmentsMissing span over the positions nothing arrived for,

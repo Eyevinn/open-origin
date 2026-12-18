@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
 // This file is #559's lane: a running channel reloaded onto a larger

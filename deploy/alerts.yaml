@@ -1,4 +1,4 @@
-# fluxpackr's alarmable-condition set as Prometheus rules (MON-15).
+# open-origin's alarmable-condition set as Prometheus rules (MON-15).
 #
 # Every rule here is argued in docs/runbook.md, and the `runbook_url` annotation
 # names the section that argues it. That pairing is not decoration: a threshold
@@ -9,7 +9,7 @@
 # Four things this file is checked for on every `make check`, the first three by
 # internal/monitor/alerts_test.go:
 #
-#   - every fluxpackr_* identifier in every expression exists in a freshly built
+#   - every open_origin_* identifier in every expression exists in a freshly built
 #     registry, so renaming a series breaks the build instead of quietly
 #     disarming an alarm;
 #   - every rule carries a runbook_url whose fragment is a real heading in
@@ -52,25 +52,25 @@ groups:
   # it must be the same arithmetic; two spellings of one number is how a
   # dashboard and a page come to disagree about whether last night was an
   # incident.
-  - name: fluxpackr-sli
+  - name: open-origin-sli
     interval: 1m
     rules:
-      - record: channel_track:fluxpackr_segment_late_seconds:max5m
-        expr: max_over_time(fluxpackr_segment_freshness_seconds[5m])
+      - record: channel_track:open_origin_segment_late_seconds:max5m
+        expr: max_over_time(open_origin_segment_freshness_seconds[5m])
 
-      - record: channel:fluxpackr_available:min5m
-        expr: min by (channel) (max_over_time(fluxpackr_segment_freshness_seconds[5m]) < bool 12)
+      - record: channel:open_origin_available:min5m
+        expr: min by (channel) (max_over_time(open_origin_segment_freshness_seconds[5m]) < bool 12)
 
   # -------------------------------------------------------------------- node
-  - name: fluxpackr-node
+  - name: open-origin-node
     rules:
-      - alert: FluxpackrNodeDown
-        expr: up{job="fluxpackr"} == 0
+      - alert: OpenOriginNodeDown
+        expr: up{job="open-origin"} == 0
         for: 2m
         labels:
           severity: page
         annotations:
-          summary: "fluxpackr node {{ $labels.instance }} has not answered a scrape for two minutes"
+          summary: "open-origin node {{ $labels.instance }} has not answered a scrape for two minutes"
           description: >-
             Every other rule in this file is a statement about a series this node
             exports. A node that stops exporting fires none of them, so this is
@@ -78,10 +78,10 @@ groups:
           runbook_url: "docs/runbook.md#a0-node-not-scraped"
 
   # ---------------------------------------------------------------- liveness
-  - name: fluxpackr-liveness
+  - name: open-origin-liveness
     rules:
-      - alert: FluxpackrChannelWhollyOnFiller
-        expr: fluxpackr_channel_state{state="FILLER"} == 1
+      - alert: OpenOriginChannelWhollyOnFiller
+        expr: open_origin_channel_state{state="FILLER"} == 1
         for: 2m
         labels:
           severity: page
@@ -93,10 +93,10 @@ groups:
             and a restart drops the DVR window.
           runbook_url: "docs/runbook.md#a1-channel-wholly-on-filler"
 
-      - alert: FluxpackrRenditionOnFiller
+      - alert: OpenOriginRenditionOnFiller
         expr: >-
-          sum by (channel, track) (rate(fluxpackr_segments_filled_total[5m])) > 0
-          unless on (channel) fluxpackr_channel_state{state="FILLER"} == 1
+          sum by (channel, track) (rate(open_origin_segments_filled_total[5m])) > 0
+          unless on (channel) open_origin_channel_state{state="FILLER"} == 1
         for: 10m
         labels:
           severity: ticket
@@ -108,8 +108,8 @@ groups:
             deadline will ever fire on it.
           runbook_url: "docs/runbook.md#a2-one-rendition-on-filler"
 
-      - alert: FluxpackrChannelDeclaredDead
-        expr: fluxpackr_filler_max_duration_exceeded == 1
+      - alert: OpenOriginChannelDeclaredDead
+        expr: open_origin_filler_max_duration_exceeded == 1
         labels:
           severity: page
         annotations:
@@ -119,10 +119,10 @@ groups:
             enough to be a dead channel, and it has. Slate does not stop.
           runbook_url: "docs/runbook.md#a3-channel-declared-dead"
 
-      - alert: FluxpackrChannelOnFillerWithNoDeadline
+      - alert: OpenOriginChannelOnFillerWithNoDeadline
         expr: >-
-          fluxpackr_channel_state_time_seconds{state="FILLER"} > 3600
-          unless on (channel) fluxpackr_filler_max_duration_exceeded == 1
+          open_origin_channel_state_time_seconds{state="FILLER"} > 3600
+          unless on (channel) open_origin_filler_max_duration_exceeded == 1
         labels:
           severity: page
         annotations:
@@ -132,8 +132,8 @@ groups:
             has no dead-channel declaration of its own. This is the fallback.
           runbook_url: "docs/runbook.md#a4-on-filler-with-no-deadline"
 
-      - alert: FluxpackrTrackNotProducing
-        expr: fluxpackr_segment_freshness_seconds > 12
+      - alert: OpenOriginTrackNotProducing
+        expr: open_origin_segment_freshness_seconds > 12
         for: 1m
         labels:
           severity: page
@@ -147,34 +147,34 @@ groups:
           runbook_url: "docs/runbook.md#a5-a-track-stopped-producing"
 
   # ------------------------------------------------------------------- holes
-  - name: fluxpackr-holes
+  - name: open-origin-holes
     rules:
-      - alert: FluxpackrUnfillableDeadlineMisses
+      - alert: OpenOriginUnfillableDeadlineMisses
         expr: >-
-          increase(fluxpackr_segments_missed_deadline_total[10m]) >= 2
+          increase(open_origin_segments_missed_deadline_total[10m]) >= 2
           or
-          fluxpackr_segments_missed_deadline_total >= 2
-          and count_over_time(fluxpackr_segments_missed_deadline_total[10m])
+          open_origin_segments_missed_deadline_total >= 2
+          and count_over_time(open_origin_segments_missed_deadline_total[10m])
             < on (instance, job) group_left sum_over_time(up[10m])
           or
           (
             (
-              increase(fluxpackr_segments_missed_deadline_total[10m]) > 0
+              increase(open_origin_segments_missed_deadline_total[10m]) > 0
               or
-              fluxpackr_segments_missed_deadline_total
-              and count_over_time(fluxpackr_segments_missed_deadline_total[10m])
+              open_origin_segments_missed_deadline_total
+              and count_over_time(open_origin_segments_missed_deadline_total[10m])
                 < on (instance, job) group_left sum_over_time(up[10m])
             )
             unless
             (
               (
-                increase(fluxpackr_segments_filled_total[10m]) > 0
+                increase(open_origin_segments_filled_total[10m]) > 0
                 or
-                fluxpackr_segments_filled_total
-                and count_over_time(fluxpackr_segments_filled_total[10m])
+                open_origin_segments_filled_total
+                and count_over_time(open_origin_segments_filled_total[10m])
                   < on (instance, job) group_left sum_over_time(up[10m])
               )
-              unless increase(fluxpackr_segments_filled_total[1m] offset 10m) > 0
+              unless increase(open_origin_segments_filled_total[1m] offset 10m) > 0
             )
           )
         for: 1m
@@ -195,12 +195,12 @@ groups:
             acting: on a channel that cannot be filled this is the outage alarm.
           runbook_url: "docs/runbook.md#a6-unfillable-deadline-misses"
 
-      - alert: FluxpackrSpansRefused
+      - alert: OpenOriginSpansRefused
         expr: >-
-          increase(fluxpackr_segments_refused_total[15m]) > 0
+          increase(open_origin_segments_refused_total[15m]) > 0
           or
-          fluxpackr_segments_refused_total > 0
-          and count_over_time(fluxpackr_segments_refused_total[15m])
+          open_origin_segments_refused_total > 0
+          and count_over_time(open_origin_segments_refused_total[15m])
             < on (instance, job) group_left sum_over_time(up[15m])
         labels:
           severity: ticket
@@ -214,12 +214,12 @@ groups:
             reads that first one too (#391).
           runbook_url: "docs/runbook.md#a7-spans-the-archive-refused"
 
-      - alert: FluxpackrImplausibleTimestamps
+      - alert: OpenOriginImplausibleTimestamps
         expr: >-
-          increase(fluxpackr_pts_implausible_total[15m]) >= 11
+          increase(open_origin_pts_implausible_total[15m]) >= 11
           or
-          fluxpackr_pts_implausible_total >= 11
-          and count_over_time(fluxpackr_pts_implausible_total[15m])
+          open_origin_pts_implausible_total >= 11
+          and count_over_time(open_origin_pts_implausible_total[15m])
             < on (instance, job) group_left sum_over_time(up[15m])
         labels:
           severity: ticket
@@ -236,12 +236,12 @@ groups:
             reads that first one too (#391).
           runbook_url: "docs/runbook.md#a8-implausible-timestamps"
 
-      - alert: FluxpackrUnanchorableMedia
+      - alert: OpenOriginUnanchorableMedia
         expr: >-
-          increase(fluxpackr_units_unanchorable_total{reason!="gop-off-grid"}[5m]) > 0
+          increase(open_origin_units_unanchorable_total{reason!="gop-off-grid"}[5m]) > 0
           or
-          fluxpackr_units_unanchorable_total{reason!="gop-off-grid"} > 0
-          and count_over_time(fluxpackr_units_unanchorable_total{reason!="gop-off-grid"}[5m])
+          open_origin_units_unanchorable_total{reason!="gop-off-grid"} > 0
+          and count_over_time(open_origin_units_unanchorable_total{reason!="gop-off-grid"}[5m])
             < on (instance, job) group_left sum_over_time(up[5m])
         labels:
           severity: ticket
@@ -264,10 +264,10 @@ groups:
           runbook_url: "docs/runbook.md#a26-media-this-node-could-not-anchor"
 
   # ------------------------------------------------------------------- edges
-  - name: fluxpackr-edges
+  - name: open-origin-edges
     rules:
-      - alert: FluxpackrIngestLossSustained
-        expr: rate(fluxpackr_dropped_units_total{edge="ingest-demux"}[5m]) > 3
+      - alert: OpenOriginIngestLossSustained
+        expr: rate(open_origin_dropped_units_total{edge="ingest-demux"}[5m]) > 3
         for: 15m
         labels:
           severity: ticket
@@ -281,10 +281,10 @@ groups:
             plain-UDP input it is close to blind; retune it per deployment.
           runbook_url: "docs/runbook.md#a10-sustained-ingest-loss"
 
-      - alert: FluxpackrMediaDiscardedContinuously
+      - alert: OpenOriginMediaDiscardedContinuously
         expr: >-
           sum without (track) (
-            increase(fluxpackr_dropped_units_total{edge=~"timing-reanchor|timing|sink|packager|cmaf-ingest|ertmp-ingest|ts-ingest|hls-pull"}[5m])
+            increase(open_origin_dropped_units_total{edge=~"timing-reanchor|timing|sink|packager|cmaf-ingest|ertmp-ingest|ts-ingest|hls-pull"}[5m])
           ) > 0
         for: 30m
         labels:
@@ -300,14 +300,14 @@ groups:
           runbook_url: "docs/runbook.md#a28-media-discarded-continuously"
 
   # ----------------------------------------------------------------- storage
-  - name: fluxpackr-storage
+  - name: open-origin-storage
     rules:
-      - alert: FluxpackrSpillRefusingPacks
+      - alert: OpenOriginSpillRefusingPacks
         expr: >-
-          increase(fluxpackr_spill_packs_refused_total[30m]) > 0
+          increase(open_origin_spill_packs_refused_total[30m]) > 0
           or
-          fluxpackr_spill_packs_refused_total > 0
-          and count_over_time(fluxpackr_spill_packs_refused_total[30m])
+          open_origin_spill_packs_refused_total > 0
+          and count_over_time(open_origin_spill_packs_refused_total[30m])
             < on (instance, job) group_left sum_over_time(up[30m])
         labels:
           severity: ticket
@@ -321,8 +321,8 @@ groups:
             reads that first one too (#391).
           runbook_url: "docs/runbook.md#a11-spill-tier-refusing-packs"
 
-      - alert: FluxpackrTimeShiftDepthShort
-        expr: fluxpackr_time_shift_depth_seconds < 60
+      - alert: OpenOriginTimeShiftDepthShort
+        expr: open_origin_time_shift_depth_seconds < 60
         for: 15m
         labels:
           severity: ticket
@@ -337,10 +337,10 @@ groups:
           runbook_url: "docs/runbook.md#a12-time-shift-depth-below-the-window"
 
   # ------------------------------------------------------------- supervision
-  - name: fluxpackr-supervision
+  - name: open-origin-supervision
     rules:
-      - alert: FluxpackrChannelRestartStorm
-        expr: increase(fluxpackr_channel_restarts_total[10m]) >= 3
+      - alert: OpenOriginChannelRestartStorm
+        expr: increase(open_origin_channel_restarts_total[10m]) >= 3
         labels:
           severity: ticket
         annotations:
@@ -350,8 +350,8 @@ groups:
             that arrives while the channel is still retrying.
           runbook_url: "docs/runbook.md#a13-restart-storm"
 
-      - alert: FluxpackrChannelFailed
-        expr: fluxpackr_channel_lifecycle{lifecycle="failed"} == 1
+      - alert: OpenOriginChannelFailed
+        expr: open_origin_channel_lifecycle{lifecycle="failed"} == 1
         labels:
           severity: page
         annotations:
@@ -362,8 +362,8 @@ groups:
             recovery is a SIGHUP reapply.
           runbook_url: "docs/runbook.md#a14-channel-given-up"
 
-      - alert: FluxpackrReadinessFlapping
-        expr: changes((max by (instance) (fluxpackr_channel_state{state="LIVE"}))[30m:1m]) > 4
+      - alert: OpenOriginReadinessFlapping
+        expr: changes((max by (instance) (open_origin_channel_state{state="LIVE"}))[30m:1m]) > 4
         labels:
           severity: ticket
         annotations:
@@ -379,10 +379,10 @@ groups:
           runbook_url: "docs/runbook.md#a15-readiness-flapping"
 
   # ---------------------------------------------------------------- capacity
-  - name: fluxpackr-capacity
+  - name: open-origin-capacity
     rules:
-      - alert: FluxpackrNodeNearlyOutOfUnits
-        expr: fluxpackr_node_units_used / fluxpackr_node_units_budget > 0.95
+      - alert: OpenOriginNodeNearlyOutOfUnits
+        expr: open_origin_node_units_used / open_origin_node_units_budget > 0.95
         for: 15m
         labels:
           severity: ticket
@@ -398,10 +398,10 @@ groups:
           runbook_url: "docs/runbook.md#a23-node-nearly-out-of-units"
 
   # ------------------------------------------------------------------ timing
-  - name: fluxpackr-timing
+  - name: open-origin-timing
     rules:
-      - alert: FluxpackrIngestClockSkew
-        expr: abs(fluxpackr_ingest_clock_skew_seconds) > 5
+      - alert: OpenOriginIngestClockSkew
+        expr: abs(open_origin_ingest_clock_skew_seconds) > 5
         for: 10m
         labels:
           severity: ticket
@@ -416,8 +416,8 @@ groups:
             1 %. Fix the encoder's clock (NTP) before it reaches 30 s.
           runbook_url: "docs/runbook.md#a16-ingest-clock-skew"
 
-      - alert: FluxpackrIngestClockSkewNearClamp
-        expr: fluxpackr_ingest_clock_skew_seconds < -30
+      - alert: OpenOriginIngestClockSkewNearClamp
+        expr: open_origin_ingest_clock_skew_seconds < -30
         for: 2m
         labels:
           severity: page
@@ -437,8 +437,8 @@ groups:
             the channel re-anchors it.
           runbook_url: "docs/runbook.md#a16-ingest-clock-skew"
 
-      - alert: FluxpackrAVDriftHigh
-        expr: fluxpackr_av_drift_seconds > 0.1
+      - alert: OpenOriginAVDriftHigh
+        expr: open_origin_av_drift_seconds > 0.1
         for: 10m
         labels:
           severity: ticket
@@ -454,8 +454,8 @@ groups:
             phase between the audio and video objects, not lipsync.
           runbook_url: "docs/runbook.md#a17-audio-video-drift"
 
-      - alert: FluxpackrReanchorChurn
-        expr: sum without (cause) (increase(fluxpackr_reanchors_total[1h])) >= 7
+      - alert: OpenOriginReanchorChurn
+        expr: sum without (cause) (increase(open_origin_reanchors_total[1h])) >= 7
         labels:
           severity: ticket
         annotations:
@@ -466,8 +466,8 @@ groups:
             contribution path that is restarting.
           runbook_url: "docs/runbook.md#a18-re-anchor-churn"
 
-      - alert: FluxpackrAnchorNotDeterministic
-        expr: max_over_time(fluxpackr_channel_anchor_nondeterministic{source="cmaf-ingest-tfdt"}[5m]) > 0
+      - alert: OpenOriginAnchorNotDeterministic
+        expr: max_over_time(open_origin_channel_anchor_nondeterministic{source="cmaf-ingest-tfdt"}[5m]) > 0
         labels:
           severity: ticket
         annotations:
@@ -480,12 +480,12 @@ groups:
             anchor and nothing built on byte-identity holds.
           runbook_url: "docs/runbook.md#a25-anchor-not-deterministic"
 
-      - alert: FluxpackrFormatChurn
+      - alert: OpenOriginFormatChurn
         expr: >-
-          increase(fluxpackr_format_changes_total[1h]) >= 4
+          increase(open_origin_format_changes_total[1h]) >= 4
           or
-          fluxpackr_format_changes_total >= 4
-          and count_over_time(fluxpackr_format_changes_total[1h])
+          open_origin_format_changes_total >= 4
+          and count_over_time(open_origin_format_changes_total[1h])
             < on (instance, job) group_left sum_over_time(up[1h])
         labels:
           severity: ticket
@@ -498,10 +498,10 @@ groups:
             reads that first one too (#397).
           runbook_url: "docs/runbook.md#a19-format-churn"
 
-      - alert: FluxpackrIngestResidualPastTwoMilliseconds
+      - alert: OpenOriginIngestResidualPastTwoMilliseconds
         expr: >-
-          1 - sum without (side, le) (rate(fluxpackr_ingest_pts_residual_seconds_bucket{le="0.002"}[10m]))
-            / sum without (side) (rate(fluxpackr_ingest_pts_residual_seconds_count[10m]))
+          1 - sum without (side, le) (rate(open_origin_ingest_pts_residual_seconds_bucket{le="0.002"}[10m]))
+            / sum without (side) (rate(open_origin_ingest_pts_residual_seconds_count[10m]))
           > 0
         for: 10m
         labels:
@@ -519,13 +519,13 @@ groups:
           runbook_url: "docs/runbook.md#a29-pts-residual-past-2-ms"
 
   # ---------------------------------------------------------------- delivery
-  - name: fluxpackr-delivery
+  - name: open-origin-delivery
     rules:
-      - alert: FluxpackrDeliveryServerErrors
+      - alert: OpenOriginDeliveryServerErrors
         expr: >-
-          sum by (instance) (rate(fluxpackr_delivery_requests_total{code=~"5.."}[5m]))
+          sum by (instance) (rate(open_origin_delivery_requests_total{code=~"5.."}[5m]))
           /
-          sum by (instance) (rate(fluxpackr_delivery_requests_total[5m]))
+          sum by (instance) (rate(open_origin_delivery_requests_total[5m]))
           > 0.01
         for: 10m
         labels:
@@ -538,13 +538,13 @@ groups:
             gap answers 404 by design.
           runbook_url: "docs/runbook.md#a20-delivery-server-errors"
 
-      - alert: FluxpackrControlServerErrors
+      - alert: OpenOriginControlServerErrors
         expr: >-
           sum by (instance) (
-            rate(fluxpackr_control_requests_total{code=~"5..", code!="503"}[15m]) > 0
+            rate(open_origin_control_requests_total{code=~"5..", code!="503"}[15m]) > 0
             or
-            fluxpackr_control_requests_total{code=~"5..", code!="503"} > 0
-            and count_over_time(fluxpackr_control_requests_total{code=~"5..", code!="503"}[15m])
+            open_origin_control_requests_total{code=~"5..", code!="503"} > 0
+            and count_over_time(open_origin_control_requests_total{code=~"5..", code!="503"}[15m])
               < on (instance, job) group_left sum_over_time(up[15m])
           ) > 0
         labels:
@@ -559,18 +559,18 @@ groups:
             too (#404).
           runbook_url: "docs/runbook.md#a21-control-listener-errors"
 
-      - alert: FluxpackrPreviewDecoderPanicked
+      - alert: OpenOriginPreviewDecoderPanicked
         expr: >-
-          increase(fluxpackr_preview_failures_total{reason="panic"}[1h]) > 0
+          increase(open_origin_preview_failures_total{reason="panic"}[1h]) > 0
           or
-          fluxpackr_preview_failures_total{reason="panic"} > 0
-          and count_over_time(fluxpackr_preview_failures_total{reason="panic"}[1h])
+          open_origin_preview_failures_total{reason="panic"} > 0
+          and count_over_time(open_origin_preview_failures_total{reason="panic"}[1h])
             < on (instance, job) group_left sum_over_time(up[1h])
           or
-          increase(fluxpackr_thumbnail_failures_total{reason="panic"}[1h]) > 0
+          increase(open_origin_thumbnail_failures_total{reason="panic"}[1h]) > 0
           or
-          fluxpackr_thumbnail_failures_total{reason="panic"} > 0
-          and count_over_time(fluxpackr_thumbnail_failures_total{reason="panic"}[1h])
+          open_origin_thumbnail_failures_total{reason="panic"} > 0
+          and count_over_time(open_origin_thumbnail_failures_total{reason="panic"}[1h])
             < on (instance, job) group_left sum_over_time(up[1h])
         labels:
           severity: ticket
@@ -598,10 +598,10 @@ groups:
   # and is deliberately not a rule of its own: certmagic retries, so a single
   # failure is noise, and a sustained one arrives here anyway as a certificate
   # nobody replaced. Section 7 records that decision.
-  - name: fluxpackr-tls
+  - name: open-origin-tls
     rules:
-      - alert: FluxpackrCertificateCloseToExpiry
-        expr: fluxpackr_tls_certificate_expiry_seconds - time() < 7 * 86400
+      - alert: OpenOriginCertificateCloseToExpiry
+        expr: open_origin_tls_certificate_expiry_seconds - time() < 7 * 86400
         for: 1h
         labels:
           severity: page
@@ -611,7 +611,7 @@ groups:
             certmagic renews at a third of the lifetime remaining, so a 90-day
             certificate this close to expiry is one whose renewal has been
             failing for three weeks. Read
-            fluxpackr_tls_renewal_failures_total{listener} first: non-zero means
+            open_origin_tls_renewal_failures_total{listener} first: non-zero means
             the CA is refusing, zero means nothing is asking. Lower the
             threshold for certificates shorter than about three weeks.
           runbook_url: "docs/runbook.md#a24-certificate-close-to-expiry"

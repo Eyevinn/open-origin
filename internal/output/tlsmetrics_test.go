@@ -21,8 +21,8 @@ import (
 	"github.com/caddyserver/certmagic"
 	dto "github.com/prometheus/client_model/go"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/monitor"
 )
 
 // TestTwoTerminatingListenersRegisterOneCollectorAndNotTwo is the crash this
@@ -58,7 +58,7 @@ func TestTwoTerminatingListenersRegisterOneCollectorAndNotTwo(t *testing.T) {
 
 	labels := expiryListeners(t, metrics)
 	if len(labels) != 2 || labels["public"] == 0 || labels["control"] == 0 {
-		t.Fatalf("fluxpackr_tls_certificate_expiry_seconds reported %v, want one sample per listener", labels)
+		t.Fatalf("open_origin_tls_certificate_expiry_seconds reported %v, want one sample per listener", labels)
 	}
 }
 
@@ -95,7 +95,7 @@ func TestAStaticListenerReportsTheExpiryOfTheCertificateItLoaded(t *testing.T) {
 
 	got := expiryListeners(t, metrics)["public"]
 	if want := float64(pair.Leaf.NotAfter.Unix()); got != want {
-		t.Errorf("fluxpackr_tls_certificate_expiry_seconds{listener=\"public\"} = %v, want the leaf's NotAfter %v", got, want)
+		t.Errorf("open_origin_tls_certificate_expiry_seconds{listener=\"public\"} = %v, want the leaf's NotAfter %v", got, want)
 	}
 }
 
@@ -117,7 +117,7 @@ func TestAPlaintextNodeExportsNoTLSSeries(t *testing.T) {
 	t.Cleanup(func() { _ = listeners.close() })
 
 	for _, family := range gather(t, metrics) {
-		if strings.HasPrefix(family.GetName(), "fluxpackr_tls_") {
+		if strings.HasPrefix(family.GetName(), "open_origin_tls_") {
 			t.Errorf("a node that terminates nothing exported %s", family.GetName())
 		}
 	}
@@ -155,7 +155,7 @@ func expiryListeners(t *testing.T, metrics *monitor.Metrics) map[string]float64 
 
 	out := map[string]float64{}
 	for _, family := range gather(t, metrics) {
-		if family.GetName() != "fluxpackr_tls_certificate_expiry_seconds" {
+		if family.GetName() != "open_origin_tls_certificate_expiry_seconds" {
 			continue
 		}
 		for _, metric := range family.GetMetric() {
@@ -190,7 +190,7 @@ func mustRead(t *testing.T, path string) []byte {
 }
 
 // TestAnAcmeListenerCountsACertificateItCouldNotGet is the only wiring
-// fluxpackr_tls_renewal_failures_total has, and nothing else reaches it: the
+// open_origin_tls_renewal_failures_total has, and nothing else reaches it: the
 // bind above fails on trustedRoots before certmagic is constructed, and
 // alerts_test.go feeds the counter directly to materialise the family. So a
 // certmagic release that renamed its cert_failed event would take this counter
@@ -223,8 +223,8 @@ func TestAnAcmeListenerCountsACertificateItCouldNotGet(t *testing.T) {
 	if err == nil {
 		t.Fatal("acmeTermination succeeded against a directory nothing is serving")
 	}
-	if got := counterValue(t, metrics, "fluxpackr_tls_renewal_failures_total", "public"); got < 1 {
-		t.Errorf("fluxpackr_tls_renewal_failures_total{listener=\"public\"} = %v after a failed obtain, want at least 1.\n"+
+	if got := counterValue(t, metrics, "open_origin_tls_renewal_failures_total", "public"); got < 1 {
+		t.Errorf("open_origin_tls_renewal_failures_total{listener=\"public\"} = %v after a failed obtain, want at least 1.\n"+
 			"certmagic's event is wired in acmeTermination's OnEvent; if it was renamed, this counter is now silent.", got)
 	}
 }

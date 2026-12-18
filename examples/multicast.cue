@@ -2,7 +2,7 @@
 // multicast instead of unicast. This is the shape a broadcast facility delivers:
 // one sender on a group address, any number of receivers joining it.
 //
-//	fluxpackr serve -config examples/multicast.cue
+//	open-origin serve -config examples/multicast.cue
 //
 // Only the input's address block differs from examples/single-track.cue. Everything
 // downstream — the grid, the tracks, the window, both listeners — is unchanged,

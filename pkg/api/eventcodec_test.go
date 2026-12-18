@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/open-origin/internal/testgolden"
 )
 
 // codecEpoch is every fixture's instant. It is deliberately not midnight and not

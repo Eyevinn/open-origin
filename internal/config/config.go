@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Config is one validated, immutable snapshot of the whole configuration
@@ -245,7 +245,7 @@ func (l ListenerConfig) Loopback() bool {
 
 // AuthModeBearer requires a bearer token on every control route but /healthz,
 // and on /readyz for its reason only: its status answers anyone (#798).
-// It is named here so that internal/monitor, cmd/fluxpackr and this package's
+// It is named here so that internal/monitor, cmd/open-origin and this package's
 // own loader compare against a constant rather than against a string literal
 // repeated in three places. The other mode #Auth permits, "none", needs no
 // constant: every check is written as a comparison against this one.
@@ -359,7 +359,7 @@ type NodeConfig struct {
 	Postgres *PostgresConfig `json:"postgres,omitempty"`
 
 	// TimingInvariants turns on the timing stage's invariant check on every
-	// channel (#1678): fluxpackr_timing_invariant_violations_total and one WARN
+	// channel (#1678): open_origin_timing_invariant_violations_total and one WARN
 	// per invariant per Interval, and nothing else changes. On in every live
 	// lane and field trial; off by default, in release and in the demo.
 	TimingInvariants bool `json:"timingInvariants"`

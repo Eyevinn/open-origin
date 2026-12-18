@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Concern: a break onto an anchor equal in value to the one in force (#1821,

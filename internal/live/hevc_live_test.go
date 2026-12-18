@@ -168,7 +168,7 @@ func assertTheFeedUsesWeightedPrediction(t *testing.T, h *Harness, configID, tra
 	t.Logf("the feed's PPS is %x — weighted_pred_flag set, so the filler codes #111's P-skip", ppsNALUs[0])
 }
 
-// refusalCount reads fluxpackr_segments_refused_total for the whole channel.
+// refusalCount reads open_origin_segments_refused_total for the whole channel.
 //
 // The teardown sweep already holds this counter at zero and would fail the
 // scenario if it moved, so reading it here is not the assertion — it is the
@@ -185,7 +185,7 @@ func refusalCount(t *testing.T, h *Harness) float64 {
 	}
 	total := 0.0
 	for name, value := range ParseMetrics(body) {
-		if strings.HasPrefix(name, "fluxpackr_segments_refused_total") {
+		if strings.HasPrefix(name, "open_origin_segments_refused_total") {
 			total += value
 		}
 	}
@@ -202,7 +202,7 @@ func filledCounts(t *testing.T, h *Harness, tracks ...string) map[string]float64
 	values := ParseMetrics(body)
 	counts := make(map[string]float64, len(tracks))
 	for _, track := range tracks {
-		counts[track] = values[`fluxpackr_segments_filled_total{channel="ladder",track="`+track+`"}`]
+		counts[track] = values[`open_origin_segments_filled_total{channel="ladder",track="`+track+`"}`]
 	}
 	return counts
 }
@@ -235,7 +235,7 @@ func waitForFillToAdvance(t *testing.T, h *Harness, before map[string]float64, t
 		ready := true
 		observed := make([]string, 0, len(tracks))
 		for _, track := range tracks {
-			filled := values[`fluxpackr_segments_filled_total{channel="ladder",track="`+track+`"}`]
+			filled := values[`open_origin_segments_filled_total{channel="ladder",track="`+track+`"}`]
 			ready = ready && filled > before[track]
 			observed = append(observed, fmt.Sprintf("%s filled=%.0f (was %.0f)", track, filled, before[track]))
 		}
@@ -475,7 +475,7 @@ func TestAnHEVCChannelFillsAndRecoversTwentyTimes(t *testing.T) {
 			hevcCycles, len(opened), len(closed), hevcCycles, dir)
 	}
 	if last := refusals[len(refusals)-1]; last != 0 {
-		t.Fatalf("fluxpackr_segments_refused_total reached %.0f over %d HEVC transits; samples %v; evidence in %s",
+		t.Fatalf("open_origin_segments_refused_total reached %.0f over %d HEVC transits; samples %v; evidence in %s",
 			last, hevcCycles, refusals, dir)
 	}
 

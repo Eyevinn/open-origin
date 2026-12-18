@@ -18,11 +18,11 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/Eyevinn/fluxpackr/internal/iframe"
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/iframe"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The origin is a stateless projection. ARC-3 fixes the read side by invariant — a
@@ -711,7 +711,7 @@ func gzipped(body []byte) ([]byte, error) {
 // manifestFailed names a manifest this origin answered 500 for: the channel,
 // the document asked for, and the projection's or the renderer's own error.
 // The renderer's half is #660's: a document that could not be rendered was
-// once a 500 counted on fluxpackr_delivery_requests_total with no channel and
+// once a 500 counted on open_origin_delivery_requests_total with no channel and
 // no cause anywhere.
 //
 // Once a minute per channel, and a minute rather than once: a player polls a

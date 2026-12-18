@@ -8,7 +8,7 @@ import (
 // unit's PTS has bit 32 flipped and its DTS is intact, so its step is one
 // frame and anomalous lets it through to place. Flipped forward it lands
 // thirteen hours ahead of its arrival and the plausibility clamp refuses it,
-// counted on fluxpackr_pts_implausible_total. Flipped backward it lands as far
+// counted on open_origin_pts_implausible_total. Flipped backward it lands as far
 // behind — and below the Interval's own start, which place tested first: on a
 // fresh channel the unit was dropped on no series at all, and on a channel
 // that had once re-anchored it was counted as a re-anchor's discard with no

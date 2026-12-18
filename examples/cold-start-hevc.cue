@@ -1,7 +1,7 @@
 // examples/cold-start-hevc.cue — cold-start.cue's HEVC sibling: a channel that
 // goes on air on slate before its first packet ever arrives, coded HEVC (GEN-5).
 //
-//	fluxpackr serve -config examples/cold-start-hevc.cue
+//	open-origin serve -config examples/cold-start-hevc.cue
 //
 // Read cold-start.cue first. Everything it says about *why* a channel may open a
 // Configuration before its first ingest — the declaration is the whole of it,

@@ -12,9 +12,9 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // MON-11 exists because request histograms show green while a channel is dead, so
@@ -31,7 +31,7 @@ func TestFreshnessIsAbsentBeforeATracksFirstSegment(t *testing.T) {
 	health.Channel("ch-a")
 
 	exported := scrape(t, health)
-	if strings.Contains(exported, "fluxpackr_segment_freshness_seconds") {
+	if strings.Contains(exported, "open_origin_segment_freshness_seconds") {
 		t.Errorf("a channel that has produced nothing exports a freshness series:\n%s", exported)
 	}
 	// The state series is the opposite rule: every value gets one, so "is anything
@@ -54,20 +54,20 @@ func TestFreshnessIsMeasuredAgainstTheInjectedClock(t *testing.T) {
 
 	// Immediately after a completion the freshness is zero, on the scripted clock
 	// rather than on however long the test took to get here.
-	if got := gauge(t, health, "fluxpackr_segment_freshness_seconds"); got != 0 {
+	if got := gauge(t, health, "open_origin_segment_freshness_seconds"); got != 0 {
 		t.Errorf("freshness immediately after a segment = %v, want 0", got)
 	}
 
 	clock.Advance(3 * time.Second)
-	if got := gauge(t, health, "fluxpackr_segment_freshness_seconds"); got != 3 {
+	if got := gauge(t, health, "open_origin_segment_freshness_seconds"); got != 3 {
 		t.Errorf("freshness three scripted seconds later = %v, want 3", got)
 	}
 
 	exported := scrape(t, health)
-	if !strings.Contains(exported, `fluxpackr_channel_state{channel="ch-a",state="LIVE"} 1`) {
+	if !strings.Contains(exported, `open_origin_channel_state{channel="ch-a",state="LIVE"} 1`) {
 		t.Errorf("the channel does not report LIVE:\n%s", exported)
 	}
-	if !strings.Contains(exported, `fluxpackr_segments_produced_total{channel="ch-a",track="v720"} 1`) {
+	if !strings.Contains(exported, `open_origin_segments_produced_total{channel="ch-a",track="v720"} 1`) {
 		t.Errorf("the production counter did not move:\n%s", exported)
 	}
 }
@@ -82,7 +82,7 @@ func TestAReporterSurvivesARestart(t *testing.T) {
 	health.Channel("ch-a").SegmentProduced("v720", 2, healthEpoch)
 
 	exported := scrape(t, health)
-	if !strings.Contains(exported, `fluxpackr_segments_produced_total{channel="ch-a",track="v720"} 2`) {
+	if !strings.Contains(exported, `open_origin_segments_produced_total{channel="ch-a",track="v720"} 2`) {
 		t.Errorf("the counter reset across a rebuild:\n%s", exported)
 	}
 }
@@ -100,7 +100,7 @@ func TestTheDeliveryMiddlewareLabelsByRouteClass(t *testing.T) {
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/manifest.mpd", nil))
 
 	exported := exposition(t, metrics)
-	if !strings.Contains(exported, `fluxpackr_delivery_requests_total{code="200",kind="manifest",protocol="dash"}`) {
+	if !strings.Contains(exported, `open_origin_delivery_requests_total{code="200",kind="manifest",protocol="dash"}`) {
 		t.Errorf("the delivery counter is not labelled by route class:\n%s", exported)
 	}
 }
@@ -166,7 +166,7 @@ func TestARefusedSpanIsCountedPerTrack(t *testing.T) {
 	health := NewHealth(clock)
 
 	reporter := health.Channel("ch-a")
-	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_segments_refused_total") {
+	if exported := scrape(t, health); strings.Contains(exported, "open_origin_segments_refused_total") {
 		t.Errorf("a channel that has refused nothing exports a refusal series:\n%s", exported)
 	}
 
@@ -175,10 +175,10 @@ func TestARefusedSpanIsCountedPerTrack(t *testing.T) {
 	reporter.SegmentProduced("a-main", 893352601, healthEpoch)
 
 	exported := scrape(t, health)
-	if !strings.Contains(exported, `fluxpackr_segments_refused_total{channel="ch-a",track="v720"} 2`) {
+	if !strings.Contains(exported, `open_origin_segments_refused_total{channel="ch-a",track="v720"} 2`) {
 		t.Errorf("the refusal counter did not move for v720:\n%s", exported)
 	}
-	if strings.Contains(exported, `fluxpackr_segments_refused_total{channel="ch-a",track="a-main"}`) {
+	if strings.Contains(exported, `open_origin_segments_refused_total{channel="ch-a",track="a-main"}`) {
 		t.Errorf("a healthy track grew a refusal series:\n%s", exported)
 	}
 }
@@ -200,7 +200,7 @@ func TestAMissingTrackIsNamedRatherThanImplied(t *testing.T) {
 	// node" must not be a query that depends on whether one ever was.
 	exported := scrape(t, health)
 	for _, track := range []string{"v1080", "v540", "a-main"} {
-		if !strings.Contains(exported, `fluxpackr_track_missing{channel="ch-a",track="`+track+`"} 0`) {
+		if !strings.Contains(exported, `open_origin_track_missing{channel="ch-a",track="`+track+`"} 0`) {
 			t.Errorf("track %s has no series while it is producing:\n%s", track, exported)
 		}
 	}
@@ -209,13 +209,13 @@ func TestAMissingTrackIsNamedRatherThanImplied(t *testing.T) {
 	reporter.State(ChannelDegraded)
 
 	exported = scrape(t, health)
-	if !strings.Contains(exported, `fluxpackr_track_missing{channel="ch-a",track="v540"} 1`) {
+	if !strings.Contains(exported, `open_origin_track_missing{channel="ch-a",track="v540"} 1`) {
 		t.Errorf("the lost rendition is not flagged:\n%s", exported)
 	}
-	if !strings.Contains(exported, `fluxpackr_track_missing{channel="ch-a",track="v1080"} 0`) {
+	if !strings.Contains(exported, `open_origin_track_missing{channel="ch-a",track="v1080"} 0`) {
 		t.Errorf("a healthy rendition was flagged with its neighbour:\n%s", exported)
 	}
-	if !strings.Contains(exported, `fluxpackr_channel_state{channel="ch-a",state="DEGRADED"} 1`) {
+	if !strings.Contains(exported, `open_origin_channel_state{channel="ch-a",state="DEGRADED"} 1`) {
 		t.Errorf("the channel does not report DEGRADED:\n%s", exported)
 	}
 
@@ -224,7 +224,7 @@ func TestAMissingTrackIsNamedRatherThanImplied(t *testing.T) {
 	reporter.TrackMissing("v540", false)
 	reporter.State(ChannelLive)
 	if exported = scrape(t, health); !strings.Contains(
-		exported, `fluxpackr_track_missing{channel="ch-a",track="v540"} 0`) {
+		exported, `open_origin_track_missing{channel="ch-a",track="v540"} 0`) {
 		t.Errorf("a resumed rendition stayed flagged:\n%s", exported)
 	}
 }
@@ -251,7 +251,7 @@ func TestArrivalTimeAnchoringIsFlaggedAsNonDeterministic(t *testing.T) {
 	// would claim the channel's numbering is reproducible before any numbering has
 	// happened.
 	if exported := scrape(t, health); strings.Contains(
-		exported, "fluxpackr_channel_anchor_nondeterministic") {
+		exported, "open_origin_channel_anchor_nondeterministic") {
 		t.Errorf("a channel with no anchor exports an anchor series:\n%s", exported)
 	}
 
@@ -272,7 +272,7 @@ func TestArrivalTimeAnchoringIsFlaggedAsNonDeterministic(t *testing.T) {
 		// *is* expressible: a channel reporting the deterministic word with
 		// determinism off reads 1 under that label (docs/runbook.md A25).
 		line := fmt.Sprintf(
-			`fluxpackr_channel_anchor_nondeterministic{channel=%q,source=%q} %s`,
+			`open_origin_channel_anchor_nondeterministic{channel=%q,source=%q} %s`,
 			row.channel, row.source, row.want)
 		if !strings.Contains(exported, line) {
 			t.Errorf("%s is missing; the series must be present for both sources, and %q is the "+
@@ -291,7 +291,7 @@ func TestAnImplausiblePTSIsCountedPerTrack(t *testing.T) {
 	health := NewHealth(clock)
 
 	reporter := health.Channel("ch-a")
-	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_pts_implausible_total") {
+	if exported := scrape(t, health); strings.Contains(exported, "open_origin_pts_implausible_total") {
 		t.Errorf("a channel that has refused nothing exports an implausibility series:\n%s", exported)
 	}
 
@@ -300,10 +300,10 @@ func TestAnImplausiblePTSIsCountedPerTrack(t *testing.T) {
 	reporter.SegmentProduced("a-main", 1, healthEpoch)
 
 	exported := scrape(t, health)
-	if !strings.Contains(exported, `fluxpackr_pts_implausible_total{channel="ch-a",track="v720"} 2`) {
+	if !strings.Contains(exported, `open_origin_pts_implausible_total{channel="ch-a",track="v720"} 2`) {
 		t.Errorf("the implausibility counter did not move for v720:\n%s", exported)
 	}
-	if strings.Contains(exported, `fluxpackr_pts_implausible_total{channel="ch-a",track="a-main"}`) {
+	if strings.Contains(exported, `open_origin_pts_implausible_total{channel="ch-a",track="a-main"}`) {
 		t.Errorf("a healthy track grew an implausibility series:\n%s", exported)
 	}
 }
@@ -319,7 +319,7 @@ func TestUnanchorableMediaIsCountedApartFromImplausibleTimestamps(t *testing.T) 
 	health := NewHealth(clock)
 
 	reporter := health.Channel("ch-a")
-	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_units_unanchorable_total") {
+	if exported := scrape(t, health); strings.Contains(exported, "open_origin_units_unanchorable_total") {
 		t.Errorf("a channel that has refused nothing exports an unanchorable series:\n%s", exported)
 	}
 
@@ -328,17 +328,17 @@ func TestUnanchorableMediaIsCountedApartFromImplausibleTimestamps(t *testing.T) 
 	reporter.PTSImplausible("v720", 893627961)
 
 	exported := scrape(t, health)
-	if !strings.Contains(exported, `fluxpackr_units_unanchorable_total{channel="ch-a",reason="off-map",track="a-main"} 2`) {
+	if !strings.Contains(exported, `open_origin_units_unanchorable_total{channel="ch-a",reason="off-map",track="a-main"} 2`) {
 		t.Errorf("the unanchorable counter did not move for a-main:\n%s", exported)
 	}
-	if strings.Contains(exported, `fluxpackr_units_unanchorable_total{channel="ch-a",reason="gop-off-grid"`) {
+	if strings.Contains(exported, `open_origin_units_unanchorable_total{channel="ch-a",reason="gop-off-grid"`) {
 		t.Errorf("a unit dropped off the map was also counted as a GOP refusal:\n%s", exported)
 	}
-	if strings.Contains(exported, `fluxpackr_pts_implausible_total{channel="ch-a",track="a-main"}`) {
+	if strings.Contains(exported, `open_origin_pts_implausible_total{channel="ch-a",track="a-main"}`) {
 		t.Errorf("media this node could not anchor was also counted as an implausible "+
 			"timestamp, which sends an operator to look at a working encoder:\n%s", exported)
 	}
-	if strings.Contains(exported, `fluxpackr_units_unanchorable_total{channel="ch-a",reason="off-map",track="v720"}`) {
+	if strings.Contains(exported, `open_origin_units_unanchorable_total{channel="ch-a",reason="off-map",track="v720"}`) {
 		t.Errorf("an implausible timestamp was also counted as unanchorable media:\n%s", exported)
 	}
 }
@@ -355,8 +355,8 @@ func TestAGOPRefusalIsCountedUnderItsOwnReason(t *testing.T) {
 
 	exported := scrape(t, health)
 	for _, want := range []string{
-		`fluxpackr_units_unanchorable_total{channel="ch-a",reason="gop-off-grid",track="v720"} 1`,
-		`fluxpackr_units_unanchorable_total{channel="ch-a",reason="off-map",track="a-main"} 1`,
+		`open_origin_units_unanchorable_total{channel="ch-a",reason="gop-off-grid",track="v720"} 1`,
+		`open_origin_units_unanchorable_total{channel="ch-a",reason="off-map",track="a-main"} 1`,
 		`reason="gop-off-grid" is another refusal`,
 	} {
 		if !strings.Contains(exported, want) {
@@ -364,8 +364,8 @@ func TestAGOPRefusalIsCountedUnderItsOwnReason(t *testing.T) {
 		}
 	}
 	for _, unwanted := range []string{
-		`fluxpackr_units_unanchorable_total{channel="ch-a",reason="off-map",track="v720"}`,
-		`fluxpackr_units_unanchorable_total{channel="ch-a",reason="gop-off-grid",track="a-main"}`,
+		`open_origin_units_unanchorable_total{channel="ch-a",reason="off-map",track="v720"}`,
+		`open_origin_units_unanchorable_total{channel="ch-a",reason="gop-off-grid",track="a-main"}`,
 	} {
 		if strings.Contains(exported, unwanted) {
 			t.Errorf("one reason was counted as the other: %s is in the scrape:\n%s", unwanted, exported)
@@ -384,7 +384,7 @@ func TestASegmentMissedByDeadlineIsCountedPerTrack(t *testing.T) {
 	reporter.SegmentMissed("v540", 42)
 
 	exported := scrape(t, health)
-	if !strings.Contains(exported, `fluxpackr_segments_missed_deadline_total{channel="ch-a",track="v540"} 1`) {
+	if !strings.Contains(exported, `open_origin_segments_missed_deadline_total{channel="ch-a",track="v540"} 1`) {
 		t.Errorf("the missed-deadline counter did not move for v540:\n%s", exported)
 	}
 }
@@ -396,14 +396,14 @@ func TestTheReanchorHelpNamesNoPTSWrap(t *testing.T) {
 	health.Channel("ch-a")
 	exported := scrape(t, health)
 	for _, line := range strings.Split(exported, "\n") {
-		if strings.HasPrefix(line, "# HELP fluxpackr_reanchors_total") {
+		if strings.HasPrefix(line, "# HELP open_origin_reanchors_total") {
 			if strings.Contains(line, "PTS wrap") {
 				t.Errorf("the re-anchor HELP lists a PTS wrap as a cause: %s", line)
 			}
 			return
 		}
 	}
-	t.Fatalf("no HELP line for fluxpackr_reanchors_total:\n%s", exported)
+	t.Fatalf("no HELP line for open_origin_reanchors_total:\n%s", exported)
 }
 
 // TestAReanchorMovesTheChannelScopedCounter: a re-anchor is the channel's
@@ -417,7 +417,7 @@ func TestAReanchorMovesTheChannelScopedCounter(t *testing.T) {
 	reporter := health.Channel("ch-a")
 	exported := scrape(t, health)
 	for _, cause := range timing.ReanchorCauses() {
-		series := `fluxpackr_reanchors_total{cause="` + string(cause) + `",channel="ch-a"} 0`
+		series := `open_origin_reanchors_total{cause="` + string(cause) + `",channel="ch-a"} 0`
 		if !strings.Contains(exported, series) {
 			t.Errorf("a channel that has never re-anchored does not export %s:\n%s", series, exported)
 		}
@@ -432,8 +432,8 @@ func TestAReanchorMovesTheChannelScopedCounter(t *testing.T) {
 
 	exported = scrape(t, health)
 	for series, want := range map[string]string{
-		`fluxpackr_reanchors_total{cause="rebind",channel="ch-a"}`:   "2",
-		`fluxpackr_reanchors_total{cause="timeline",channel="ch-a"}`: "1",
+		`open_origin_reanchors_total{cause="rebind",channel="ch-a"}`:   "2",
+		`open_origin_reanchors_total{cause="timeline",channel="ch-a"}`: "1",
 	} {
 		if !strings.Contains(exported, series+" "+want) {
 			t.Errorf("want %s %s:\n%s", series, want, exported)
@@ -447,7 +447,7 @@ func TestAReanchorMovesTheChannelScopedCounter(t *testing.T) {
 func TestABlankThumbnailTileIsExportedUnderItsReason(t *testing.T) {
 	health := NewHealth(timing.NewScriptedClock(healthEpoch))
 	reporter := health.Channel("ch-a")
-	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_thumbnail_failures_total{") {
+	if exported := scrape(t, health); strings.Contains(exported, "open_origin_thumbnail_failures_total{") {
 		t.Errorf("a channel no thumbnail stage reported on exports a thumbnail series:\n%s", exported)
 	}
 
@@ -464,7 +464,7 @@ func TestABlankThumbnailTileIsExportedUnderItsReason(t *testing.T) {
 		if want == "" {
 			want = "0"
 		}
-		series := `fluxpackr_thumbnail_failures_total{channel="ch-a",reason="` + reason + `"} ` + want
+		series := `open_origin_thumbnail_failures_total{channel="ch-a",reason="` + reason + `"} ` + want
 		if !strings.Contains(exported, series) {
 			t.Errorf("want %s:\n%s", series, exported)
 		}
@@ -482,7 +482,7 @@ func TestAReanchorWithNoCauseIsCountedAsTimeline(t *testing.T) {
 	health.Channel("ch-a").Reanchored(2, "")
 
 	exported := scrape(t, health)
-	if want := `fluxpackr_reanchors_total{cause="timeline",channel="ch-a"} 1`; !strings.Contains(exported, want) {
+	if want := `open_origin_reanchors_total{cause="timeline",channel="ch-a"} 1`; !strings.Contains(exported, want) {
 		t.Errorf("a re-anchor with no cause: want %s:\n%s", want, exported)
 	}
 	for _, label := range []string{`cause="unknown"`, `cause=""`} {
@@ -504,11 +504,11 @@ func TestTimingAndFormatHealthAreExportedAtTheirOwningScopes(t *testing.T) {
 
 	exported := scrape(t, health)
 	wants := []string{
-		`fluxpackr_ingest_clock_skew_seconds{channel="ch-a",track="v720"} 0.125`,
-		`fluxpackr_av_drift_seconds{channel="ch-a"} 0.042`,
-		`fluxpackr_ingest_jitter_seconds{channel="ch-a",input="hi"} 0.007`,
-		`fluxpackr_ingest_reordered_packets_total{channel="ch-a",input="hi"} 3`,
-		`fluxpackr_format_changes_total{channel="ch-a",track="v720"} 2`,
+		`open_origin_ingest_clock_skew_seconds{channel="ch-a",track="v720"} 0.125`,
+		`open_origin_av_drift_seconds{channel="ch-a"} 0.042`,
+		`open_origin_ingest_jitter_seconds{channel="ch-a",input="hi"} 0.007`,
+		`open_origin_ingest_reordered_packets_total{channel="ch-a",input="hi"} 3`,
+		`open_origin_format_changes_total{channel="ch-a",track="v720"} 2`,
 	}
 	for _, want := range wants {
 		if !strings.Contains(exported, want) {
@@ -523,7 +523,7 @@ func TestTimingAndFormatHealthAreExportedAtTheirOwningScopes(t *testing.T) {
 // frozen at its last arrival-time value, until the process ends, and would
 // fire A17 on a channel whose runbook entry says it has no series.
 func TestAStageBuildDropsTheLastAVDriftReading(t *testing.T) {
-	const series = `fluxpackr_av_drift_seconds{channel="ch-a"}`
+	const series = `open_origin_av_drift_seconds{channel="ch-a"}`
 	tracks, inputs := []api.TrackID{"v720", "a-main"}, []string{"primary"}
 	health := NewHealth(timing.NewScriptedClock(healthEpoch))
 
@@ -558,9 +558,9 @@ func TestAnSRTCallersRejectedDialsAndNegotiatedLatencyAreExportedPerInput(t *tes
 
 	exported := scrape(t, health)
 	for _, want := range []string{
-		`fluxpackr_ingest_dial_rejections_total{channel="ch-a",input="hi",reason="encryption"} 2`,
-		`fluxpackr_ingest_dial_rejections_total{channel="ch-a",input="hi",reason="passphrase"} 1`,
-		`fluxpackr_ingest_srt_latency_seconds{channel="ch-a",input="hi"} 0.5`,
+		`open_origin_ingest_dial_rejections_total{channel="ch-a",input="hi",reason="encryption"} 2`,
+		`open_origin_ingest_dial_rejections_total{channel="ch-a",input="hi",reason="passphrase"} 1`,
+		`open_origin_ingest_srt_latency_seconds{channel="ch-a",input="hi"} 0.5`,
 	} {
 		if !strings.Contains(exported, want) {
 			t.Errorf("missing %q:\n%s", want, exported)
@@ -575,7 +575,7 @@ func TestAnHLSPullInputsHedgedRequestsAreExportedPerObjectAndOutcome(t *testing.
 	health := NewHealth(timing.NewScriptedClock(healthEpoch))
 	reporter := health.Channel("ch-a")
 
-	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_pull_hedges_total") {
+	if exported := scrape(t, health); strings.Contains(exported, "open_origin_pull_hedges_total") {
 		t.Fatalf("the series is exported before any hedge:\n%s", exported)
 	}
 	reporter.Hedged("main", "segment", "fresh")
@@ -584,8 +584,8 @@ func TestAnHLSPullInputsHedgedRequestsAreExportedPerObjectAndOutcome(t *testing.
 
 	exported := scrape(t, health)
 	for _, want := range []string{
-		`fluxpackr_pull_hedges_total{channel="ch-a",input="main",object="segment",outcome="fresh"} 2`,
-		`fluxpackr_pull_hedges_total{channel="ch-a",input="main",object="playlist",outcome="neither"} 1`,
+		`open_origin_pull_hedges_total{channel="ch-a",input="main",object="segment",outcome="fresh"} 2`,
+		`open_origin_pull_hedges_total{channel="ch-a",input="main",object="playlist",outcome="neither"} 1`,
 	} {
 		if !strings.Contains(exported, want) {
 			t.Errorf("missing %q:\n%s", want, exported)
@@ -602,7 +602,7 @@ func TestADTSRecurrenceIsCountedPerInputAndTrackAndAbsentUntilTheFirst(t *testin
 	reporter := health.Channel("ch-a")
 	reporter.InputActive("backup", true)
 
-	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_ingest_dts_recurrences_total") {
+	if exported := scrape(t, health); strings.Contains(exported, "open_origin_ingest_dts_recurrences_total") {
 		t.Fatalf("the series is exported before any recurrence:\n%s", exported)
 	}
 
@@ -612,8 +612,8 @@ func TestADTSRecurrenceIsCountedPerInputAndTrackAndAbsentUntilTheFirst(t *testin
 
 	exported := scrape(t, health)
 	for _, want := range []string{
-		`fluxpackr_ingest_dts_recurrences_total{channel="ch-a",input="backup",track="v720"} 2`,
-		`fluxpackr_ingest_dts_recurrences_total{channel="ch-a",input="main",track="a-main"} 1`,
+		`open_origin_ingest_dts_recurrences_total{channel="ch-a",input="backup",track="v720"} 2`,
+		`open_origin_ingest_dts_recurrences_total{channel="ch-a",input="main",track="a-main"} 1`,
 		"an assumption under stress and not a loss",
 	} {
 		if !strings.Contains(exported, want) {
@@ -629,16 +629,16 @@ func TestChannelStateTimeUsesTheInjectedClockAndResetsOnTransition(t *testing.T)
 
 	reporter.State(ChannelLive)
 	clock.Advance(3 * time.Second)
-	if got := labelledGauge(t, health, "fluxpackr_channel_state_time_seconds", `state="LIVE"`); got != 3 {
+	if got := labelledGauge(t, health, "open_origin_channel_state_time_seconds", `state="LIVE"`); got != 3 {
 		t.Fatalf("LIVE time = %v, want 3", got)
 	}
 
 	reporter.State(ChannelDegraded)
 	clock.Advance(2 * time.Second)
-	if got := labelledGauge(t, health, "fluxpackr_channel_state_time_seconds", `state="DEGRADED"`); got != 2 {
+	if got := labelledGauge(t, health, "open_origin_channel_state_time_seconds", `state="DEGRADED"`); got != 2 {
 		t.Fatalf("DEGRADED time = %v, want 2", got)
 	}
-	if got := labelledGauge(t, health, "fluxpackr_channel_state_time_seconds", `state="LIVE"`); got != 0 {
+	if got := labelledGauge(t, health, "open_origin_channel_state_time_seconds", `state="LIVE"`); got != 0 {
 		t.Fatalf("inactive LIVE time = %v, want 0", got)
 	}
 }
@@ -657,7 +657,7 @@ func TestChannelStateTimeKeepsClimbingWhenTheSameStateIsReportedAgain(t *testing
 	clock.Advance(2 * time.Second)
 	reporter.State(ChannelFiller)
 	clock.Advance(3 * time.Second)
-	if got := labelledGauge(t, health, "fluxpackr_channel_state_time_seconds", `state="FILLER"`); got != 5 {
+	if got := labelledGauge(t, health, "open_origin_channel_state_time_seconds", `state="FILLER"`); got != 5 {
 		t.Fatalf("FILLER time after a re-announce = %v, want 5: the repeat restarted the clock", got)
 	}
 }

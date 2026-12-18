@@ -11,8 +11,8 @@ import (
 
 	srt "github.com/datarhei/gosrt"
 
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
 // One rule for the refusal lines of the SRT, eRTMP and CMAF-Ingest doors

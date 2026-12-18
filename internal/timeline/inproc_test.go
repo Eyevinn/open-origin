@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 var epoch = time.Date(2026, time.August, 14, 13, 0, 0, 0, time.UTC)

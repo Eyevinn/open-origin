@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Concern: where the stage stops for want of a rate name (#1873): heldToName's

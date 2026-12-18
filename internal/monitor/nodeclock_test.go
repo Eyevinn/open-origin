@@ -74,13 +74,13 @@ func scrapeSlew(t *testing.T, metrics *Metrics) (float64, bool) {
 
 	exported := exposition(t, metrics)
 	for _, line := range strings.Split(exported, "\n") {
-		if !strings.HasPrefix(line, "fluxpackr_node_clock_slew_ppm") {
+		if !strings.HasPrefix(line, "open_origin_node_clock_slew_ppm") {
 			continue
 		}
 		// No labels at all is the MON-12 half of this assertion: the family name
 		// is followed by a space and the value, never by a brace.
 		name, value, found := strings.Cut(line, " ")
-		if !found || name != "fluxpackr_node_clock_slew_ppm" {
+		if !found || name != "open_origin_node_clock_slew_ppm" {
 			t.Fatalf("the host-slew gauge is labelled, and a host has one clock (MON-12): %q", line)
 		}
 		var ppm float64
@@ -98,7 +98,7 @@ func scrapeSlew(t *testing.T, metrics *Metrics) (float64, bool) {
 // million rather than in seconds per second.
 //
 // The scale arm is not decoration. The reading an operator adds to the rate of
-// fluxpackr_ingest_clock_skew_seconds has to be in ppm, the units the runbook
+// open_origin_ingest_clock_skew_seconds has to be in ppm, the units the runbook
 // reads that rate in, and a
 // collector that forgot the 1e6 exports 5e-5 for the same host — a number that
 // looks like a node whose clock is perfect.

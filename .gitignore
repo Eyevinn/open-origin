@@ -2,7 +2,7 @@
 .humanlayer/tasks/
 
 # The binary `make build` produces at the repository root.
-/fluxpackr
+/open-origin
 
 # Test and coverage output.
 coverage.out

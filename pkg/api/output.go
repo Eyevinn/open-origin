@@ -30,7 +30,7 @@ import "time"
 // protocol), MOQ-1 (a third protocol joins the set without a signature change).
 type Protocol string
 
-// The protocols fluxpackr renders.
+// The protocols open-origin renders.
 const (
 	ProtocolDASH Protocol = "dash"
 	ProtocolHLS  Protocol = "hls"

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // withPCR returns a copy of a packet whose stuffing adaptation field (at least

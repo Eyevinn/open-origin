@@ -33,7 +33,7 @@ const tsfeedPeriod = 7 * 188 * 8 / 1_500_000.0
 // addendum): no Interval opens, and the skew gauge walks at the source's rate
 // against this host's wall clock, which is the rate tsfeed realised on the
 // host's monotonic clock less the wall clock's own slew on it
-// (fluxpackr_node_clock_slew_ppm, +9 to +27 ppm on this kind of machine, the
+// (open_origin_node_clock_slew_ppm, +9 to +27 ppm on this kind of machine, the
 // size of the signal).
 //
 // The gauge is the last unit placed, unsmoothed, and a unit's arrival against
@@ -55,7 +55,7 @@ const tsfeedPeriod = 7 * 188 * 8 / 1_500_000.0
 // An arm whose expected slope is within twice that of 0 cannot tell a reported
 // clock from a corrected one, and does not decide. Twice 9 is under 30, so one of
 // the two arms always decides, whatever this host's slew. Reading the gauge once
-// a frame fills fluxpackr_node_clock_slew_ppm's 4096 samples in 164 s, so the
+// a frame fills open_origin_node_clock_slew_ppm's 4096 samples in 164 s, so the
 // lane fits its own clocks' slew over the run beside it; where the two differ by
 // more than the accuracy the slew moved during the run, and the arm does not
 // decide either. A16's 5 s ticket stays quiet: 30 ppm reaches it in 46 h.
@@ -95,7 +95,7 @@ func TestAThirtyPpmFeedIsReportedNotCorrected(t *testing.T) {
 				waitForLiveChannel(t, h, arm.channel, "v1080", "a-main")
 				before := readReanchors(t, h, arm.channel)
 
-				series := fmt.Sprintf(`fluxpackr_ingest_clock_skew_seconds{channel=%q,track="v1080"}`, arm.channel)
+				series := fmt.Sprintf(`open_origin_ingest_clock_skew_seconds{channel=%q,track="v1080"}`, arm.channel)
 				start := time.Now()
 				startWall := start.Round(0)
 				var at, divergence []float64
@@ -119,7 +119,7 @@ func TestAThirtyPpmFeedIsReportedNotCorrected(t *testing.T) {
 					window := int(mono / segment.Seconds())
 					peaks[window] = append(peaks[window], value)
 					worst = math.Max(worst, math.Abs(value))
-					if s, ok := metrics["fluxpackr_node_clock_slew_ppm"]; ok {
+					if s, ok := metrics["open_origin_node_clock_slew_ppm"]; ok {
 						slew = s
 					}
 				}
@@ -157,7 +157,7 @@ func TestAThirtyPpmFeedIsReportedNotCorrected(t *testing.T) {
 					arm.ppm, realised, slew, ownPPM, want, slopePPM, stderrPPM, len(mid), len(peaks), worst, reanchors, tolerance)
 
 				if math.IsNaN(slew) {
-					t.Fatal("fluxpackr_node_clock_slew_ppm was never exported; the slope cannot be corrected for this host's clock")
+					t.Fatal("open_origin_node_clock_slew_ppm was never exported; the slope cannot be corrected for this host's clock")
 				}
 				if len(mid) < int(feedFor/segment)*9/10 {
 					t.Fatalf("only %d of %d segments were read at 80 %% of their frames", len(mid), int(feedFor/segment))

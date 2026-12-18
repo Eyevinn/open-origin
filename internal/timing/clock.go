@@ -25,7 +25,7 @@ type Clock interface {
 	Since(t time.Time) time.Duration
 }
 
-// SystemClock is the real clock. cmd/fluxpackr constructs exactly one; no
+// SystemClock is the real clock. cmd/open-origin constructs exactly one; no
 // package under internal/ may construct another (see the package charter).
 type SystemClock struct{}
 

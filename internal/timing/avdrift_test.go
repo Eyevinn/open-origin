@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // driftSeries is recordingReporter with every A/V drift reading kept in order,
@@ -20,7 +20,7 @@ func (r *driftSeries) AVDrift(drift time.Duration) {
 }
 
 // TestTheAVDriftGaugeFollowsAnAudioClockThatDriftsAfterTheAnchor is A17's
-// trigger (#984 gap 8): fluxpackr_av_drift_seconds is the distance between the
+// trigger (#984 gap 8): open_origin_av_drift_seconds is the distance between the
 // reference video's and the reference audio's latest timestamp-to-arrival skew,
 // so an audio clock that runs away from its arrivals after the anchor is in
 // force must move it, reading by reading.

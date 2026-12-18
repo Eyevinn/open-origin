@@ -3,7 +3,7 @@ package hub
 import (
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
 // OPS-3 asks for a multi-day soak with zero goroutine growth, and a leak that

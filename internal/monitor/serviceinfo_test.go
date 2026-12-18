@@ -15,12 +15,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/hub"
-	"github.com/Eyevinn/fluxpackr/internal/schedule"
-	"github.com/Eyevinn/fluxpackr/internal/testgolden"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/schedule"
+	"github.com/Eyevinn/open-origin/internal/testgolden"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // MON-5's surfacing half, asserted the way the rest of this surface is: against
@@ -133,7 +133,7 @@ func TestPastTheSchedulesLastEntryTheBlockHasNoNowAndNoNext(t *testing.T) {
 
 // TestAScheduleReadOlderThanTwiceItsRefreshIsStale is criterion 4: a file the
 // node last read good more than 2 × refresh ago is served stale, and
-// fluxpackr_schedule_age_seconds says how old it is (decision, user,
+// open_origin_schedule_age_seconds says how old it is (decision, user,
 // 2026-10-22). One missed rewrite is not stale; the bound is exclusive, as
 // goneStale's is. The hourly default is 0 and never stale, and an XMLTV file
 // never read good has neither a block nor a series.
@@ -169,14 +169,14 @@ func TestAScheduleReadOlderThanTwiceItsRefreshIsStale(t *testing.T) {
 
 	exported := exposition(t, deps.Metrics)
 	for _, line := range []string{
-		`fluxpackr_schedule_age_seconds{channel="svt1"} 1801`,
-		`fluxpackr_schedule_age_seconds{channel="hourly"} 0`,
+		`open_origin_schedule_age_seconds{channel="svt1"} 1801`,
+		`open_origin_schedule_age_seconds{channel="hourly"} 0`,
 	} {
 		if !strings.Contains(exported, line+"\n") {
 			t.Errorf("/metrics does not carry %s:\n%s", line, exported)
 		}
 	}
-	if strings.Contains(exported, `fluxpackr_schedule_age_seconds{channel="unread"}`) {
+	if strings.Contains(exported, `open_origin_schedule_age_seconds{channel="unread"}`) {
 		t.Errorf("an XMLTV file never read good has an age series:\n%s", exported)
 	}
 }
@@ -184,7 +184,7 @@ func TestAScheduleReadOlderThanTwiceItsRefreshIsStale(t *testing.T) {
 // TestABrokenScheduleKeepsNowAndNextWhileItsAgeRisesToStale is SC-4 as one
 // scenario (#1404 criterion 5): the file is read good, then rewritten broken;
 // the failed read keeps now and next on /api/streams while the clock moves on,
-// fluxpackr_schedule_age_seconds rises from the good read, and past twice
+// open_origin_schedule_age_seconds rises from the good read, and past twice
 // refresh the same block turns stale, still serving the last good read.
 func TestABrokenScheduleKeepsNowAndNextWhileItsAgeRisesToStale(t *testing.T) {
 	var logged lockedBuffer
@@ -228,7 +228,7 @@ func TestABrokenScheduleKeepsNowAndNextWhileItsAgeRisesToStale(t *testing.T) {
 			t.Errorf("%s after the good read: programme = %s, want Rapport now, Sportnytt next, observed at "+
 				"11:00:00Z, stale %t", step.age, render(got), step.stale)
 		}
-		if line := `fluxpackr_schedule_age_seconds{channel="svt1"} ` + step.age; !strings.Contains(exposition(t, deps.Metrics), line+"\n") {
+		if line := `open_origin_schedule_age_seconds{channel="svt1"} ` + step.age; !strings.Contains(exposition(t, deps.Metrics), line+"\n") {
 			t.Errorf("/metrics does not carry %s", line)
 		}
 	}
@@ -285,7 +285,7 @@ func TestOnlyAChannelThatHasRunServesItsSchedule(t *testing.T) {
 		if got := programmeOf(t, handler, id); got != nil {
 			t.Errorf("channel %s, which never ran, serves %s, want no block", id, render(got))
 		}
-		if series := fmt.Sprintf(`fluxpackr_schedule_age_seconds{channel=%q}`, id); strings.Contains(exported, series) {
+		if series := fmt.Sprintf(`open_origin_schedule_age_seconds{channel=%q}`, id); strings.Contains(exported, series) {
 			t.Errorf("channel %s, which never ran, has %s:\n%s", id, series, exported)
 		}
 	}

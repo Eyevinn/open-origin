@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"github.com/Eyevinn/fluxpackr/internal/demux/psi"
+	"github.com/Eyevinn/open-origin/internal/demux/psi"
 	"log/slog"
 	"slices"
 	"strings"
@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux/pes"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux/pes"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Two fixtures ffmpeg cannot produce, per docs/internal/ffmpeg-references.md: a stream

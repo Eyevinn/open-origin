@@ -8,8 +8,8 @@ import (
 
 	"github.com/Eyevinn/mp4ff/aac"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // samplesPerFrame is AAC-LC's frame length, and the one number this whole file

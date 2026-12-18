@@ -6,13 +6,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // TestEveryEdgeIsReadInTheRunbookAndInTheHelp holds AllEdges, the runbook and
 // the series help to one vocabulary (#658). TestEveryExportedFamilyIsNamedByARule
-// OrByTheRunbook asks it of a family, and fluxpackr_dropped_units_total is one
+// OrByTheRunbook asks it of a family, and open_origin_dropped_units_total is one
 // family whose edges mean different things — a bug on demux-trunk, a lossy
 // network on ingest-demux, the cost of a stop on sink — so an edge added without
 // a row would be a series an operator reads with no way to tell which.
@@ -23,11 +23,11 @@ func TestEveryEdgeIsReadInTheRunbookAndInTheHelp(t *testing.T) {
 	}
 	help := newHealthCollector(NewHealth(nil)).dropped.String()
 	for _, edge := range AllEdges() {
-		if series := `fluxpackr_dropped_units_total{edge="` + edge + `"}`; !strings.Contains(string(runbook), series) {
+		if series := `open_origin_dropped_units_total{edge="` + edge + `"}`; !strings.Contains(string(runbook), series) {
 			t.Errorf("%s names no %s; every edge needs a rule or a row saying how to read it", runbookPath, series)
 		}
 		if !strings.Contains(help, " "+edge+" ") {
-			t.Errorf("fluxpackr_dropped_units_total's help never names the %s edge", edge)
+			t.Errorf("open_origin_dropped_units_total's help never names the %s edge", edge)
 		}
 	}
 }
@@ -46,7 +46,7 @@ func TestTheReanchorEdgeNamesTheLateReturn(t *testing.T) {
 	}
 	var row string
 	for _, line := range strings.Split(string(runbook), "\n") {
-		if strings.HasPrefix(line, "| `fluxpackr_dropped_units_total{edge=\"timing-reanchor\"}`") {
+		if strings.HasPrefix(line, "| `open_origin_dropped_units_total{edge=\"timing-reanchor\"}`") {
 			row = line
 		}
 	}
@@ -63,7 +63,7 @@ func TestTheReanchorEdgeNamesTheLateReturn(t *testing.T) {
 	}
 }
 
-// TestAStageDropLandsOnItsTrack holds fluxpackr_dropped_units_total's label set
+// TestAStageDropLandsOnItsTrack holds open_origin_dropped_units_total's label set
 // (#768). A stage edge's count is in units of one track — a 40 ms frame, a
 // 16.7 ms one, a 21.3 ms AAC frame — so it is only convertible to seconds per
 // track: each stage edge has a series per declared track, at zero until
@@ -79,7 +79,7 @@ func TestAStageDropLandsOnItsTrack(t *testing.T) {
 	exported := scrape(t, health)
 	has := func(edge, track string, want int) {
 		t.Helper()
-		series := fmt.Sprintf(`fluxpackr_dropped_units_total{channel="ch",edge="%s",track="%s"} %d`, edge, track, want)
+		series := fmt.Sprintf(`open_origin_dropped_units_total{channel="ch",edge="%s",track="%s"} %d`, edge, track, want)
 		if !strings.Contains(exported, series+"\n") {
 			t.Errorf("no %s in the scrape", series)
 		}
@@ -119,9 +119,9 @@ func TestAnAllowlistDropIsCountedOnTheDoorEdgeAndSurvivesAReopen(t *testing.T) {
 
 	exported := scrape(t, health)
 	for _, series := range []string{
-		`fluxpackr_dropped_units_total{channel="ch",edge="ts-ingest",track=""} 2`,
-		`fluxpackr_dropped_units_total{channel="ch",edge="ts-ingest",track="v"} 0`,
-		`fluxpackr_dropped_units_total{channel="ch",edge="ingest-demux",track=""} 0`,
+		`open_origin_dropped_units_total{channel="ch",edge="ts-ingest",track=""} 2`,
+		`open_origin_dropped_units_total{channel="ch",edge="ts-ingest",track="v"} 0`,
+		`open_origin_dropped_units_total{channel="ch",edge="ingest-demux",track=""} 0`,
 	} {
 		if !strings.Contains(exported, series+"\n") {
 			t.Errorf("no %s in the scrape after a reopen", series)
@@ -135,7 +135,7 @@ func TestAnAllowlistDropIsCountedOnTheDoorEdgeAndSurvivesAReopen(t *testing.T) {
 // is what a door edge added to the vocabulary and not to the rule would be
 // (#827).
 func TestTheDiscardRuleWatchesEveryStageEdge(t *testing.T) {
-	selector := `fluxpackr_dropped_units_total{edge=~"` + strings.Join(StageEdges(), "|") + `"}`
+	selector := `open_origin_dropped_units_total{edge=~"` + strings.Join(StageEdges(), "|") + `"}`
 	for _, path := range []string{alertsPath, runbookPath} {
 		document, err := os.ReadFile(path)
 		if err != nil {

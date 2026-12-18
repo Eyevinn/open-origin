@@ -41,7 +41,7 @@ package iframe
 import (
 	"strings"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Kind is which derived track a name is spelt as.

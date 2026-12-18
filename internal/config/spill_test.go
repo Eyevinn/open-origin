@@ -106,7 +106,7 @@ func TestSegdirAndItsQuotaAreOneDecision(t *testing.T) {
 		wantPath string
 	}{
 		"a directory with no ceiling": {
-			document: "node: segdir: \"/var/lib/fluxpackr/segments\"\n",
+			document: "node: segdir: \"/var/lib/open-origin/segments\"\n",
 			wantPath: "node.segdirQuota",
 		},
 		"a ceiling with nothing to bound": {
@@ -138,7 +138,7 @@ func TestSegdirAndItsQuotaAreOneDecision(t *testing.T) {
 // a spill directory configured.
 func TestBothTogetherLoadAndReportSpilling(t *testing.T) {
 	cfg, err := Load(FromBytes("config.cue", []byte(
-		"node: {\n\tsegdir: \"/var/lib/fluxpackr/segments\"\n\tsegdirQuota: \"50GiB\"\n}\n")))
+		"node: {\n\tsegdir: \"/var/lib/open-origin/segments\"\n\tsegdirQuota: \"50GiB\"\n}\n")))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}

@@ -62,7 +62,7 @@ deliberately half-done.
 channel — and declaring one this build does not implement is a validation error rather than a silent
 fallback. `cmaf-ingest-tfdt` is implemented: a fragment's grid position is its own `tfdt` over `d`
 against a grid whose origin is the epoch, so the encoder owns the timeline and the ±1 this ADR is
-about does not arise. The flagging metric is `fluxpackr_channel_anchor_nondeterministic{channel,
+about does not arise. The flagging metric is `open_origin_channel_anchor_nondeterministic{channel,
 source}`, where the label is what the channel *declared* and the value is what the build is running
 on — so a 1 under `cmaf-ingest-tfdt` is a channel that asked for determinism and did not get it.
 That reading is alarmed as **A25** in `docs/runbook.md`, with a rule in `deploy/alerts.yaml`; the
@@ -98,7 +98,7 @@ CMAF-Ingest's `tfdt`:
 - **What it is.** A pulled HLS segment's position is its `tfdt` shifted by the playlist's
   `EXT-X-PROGRAM-DATE-TIME`: `(tfdt + offset·timescale) / d`, with `offset = PDT − tfdt/timescale`
   recomputed for every segment. Two nodes pulling the same playlist compute the same offsets, so the
-  same positions, with no handshake, and `fluxpackr_channel_anchor_nondeterministic` reads 0 under it.
+  same positions, with no handshake, and `open_origin_channel_anchor_nondeterministic` reads 0 under it.
 - **Where it applies.** Only on a channel whose inputs are all `hls-pull`; anything else is refused at
   config load. `cmaf-ingest-tfdt` keeps its meaning, a CMAF-Ingest door's inherited `tfdt`, and an
   `hls-pull` input is refused under it. Under `arrival-time` an `hls-pull` input is admitted, and is

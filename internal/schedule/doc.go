@@ -19,7 +19,7 @@
 // and internal/monitor read one poll loop's last good read and agree on it
 // (Observed). Appending the Programme on air to the timeline, once and fenced,
 // is the producer's (internal/output's writer, with the read-back of the rows a
-// channel's log already holds in internal/channel; cmd/fluxpackr builds the
+// channel's log already holds in internal/channel; cmd/open-origin builds the
 // Schedules table), and serving now/next and the schedule's age is
 // internal/monitor's. It reads no in-band programme data: the TS EIT readout is
 // internal/demux's and is not a schedule source (DEMUX-12 as amended for epic

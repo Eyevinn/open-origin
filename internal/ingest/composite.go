@@ -9,9 +9,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The composite source: one ingest-and-demux branch per input, merged into the
@@ -152,7 +152,7 @@ type CompositeOptions struct {
 	// Refusals receives the one fact a transport-stream input shares with the
 	// doors that answer a connection: a codec this build does not package
 	// (#191). It is the node-level counter and not Report, because
-	// fluxpackr_ingest_refusals_total is a door's series rather than a
+	// open_origin_ingest_refusals_total is a door's series rather than a
 	// channel's — the reason monitor.Health carries DoorRefused and
 	// monitor.Reporter does not.
 	//
@@ -939,7 +939,7 @@ func doorEdge(transport string) string {
 	}
 }
 
-// TSIngestEdge is the fluxpackr_dropped_units_total edge the transport-stream
+// TSIngestEdge is the open_origin_dropped_units_total edge the transport-stream
 // doors (UDP, RTP and SRT, which share tsSession) count on (#827): the tail of a
 // batch a stopping branch demuxed and never forwarded, counted per track, and,
 // under track="", a UDP or RTP datagram from an address the input's
@@ -1163,11 +1163,11 @@ func (b *branch) emit(event api.SourceEvent) {
 //
 // The consequence is a rule and not a preference: a discarded standby unit is
 // counted on a series of its own or on none, and **never** on
-// fluxpackr_dropped_units_total{edge="demux-trunk"}. NFR-3 forbids dropping on
+// open_origin_dropped_units_total{edge="demux-trunk"}. NFR-3 forbids dropping on
 // that edge, so a non-zero reading there is a defect by definition, and
 // counting a healthy failover there would report the redundancy working as one.
 // It is counted on none: the fact worth reporting is which leg is live, and
-// fluxpackr_input_active says that in one series per input with nothing per
+// open_origin_input_active says that in one series per input with nothing per
 // unit and nothing per switch (MON-12). The trunk's zero is asserted after a
 // switch by TestAStandbysDiscardedUnitsAreNeverCountedOnTheTrunk. The one
 // exception is media and not the redundancy working: what a leg held that the

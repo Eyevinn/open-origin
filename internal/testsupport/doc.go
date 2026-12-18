@@ -9,7 +9,7 @@
 // It owns five things, and the second arrived because the first's reason is
 // general. Wiring (#205) is the completeness guard over a package's own
 // composition root — every field of every option struct it assembles — written
-// for cmd/fluxpackr by #188 and moved here when internal/channel needed the
+// for cmd/open-origin by #188 and moved here when internal/channel needed the
 // same walk over the wires it builds one level below. It reads source text
 // through go/ast and nothing else, so pointing it at a third package is four
 // lines and cannot close an import cycle in that package's test binary either.
@@ -46,7 +46,7 @@
 // for an observed fact may block, taken from the run's own -timeout deadline so
 // that a slow machine makes a wait slow rather than red. The firstread wait and
 // the wait helpers in internal/channel, internal/ingest, internal/monitor,
-// internal/output and cmd/fluxpackr take their cap from it.
+// internal/output and cmd/open-origin take their cap from it.
 //
 // Governed by: OPS-3, NFR-13, NFR-7; the M1 test-improvements proposal
 // (28-proposal-test-improvements.md, Phase 9.1). OPS-3 is the soak gate this

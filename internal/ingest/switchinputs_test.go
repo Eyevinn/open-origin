@@ -3,7 +3,7 @@ package ingest
 import (
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // TestASwitchNamesBothInputsInItsFields is #510's switch half: the inputs a

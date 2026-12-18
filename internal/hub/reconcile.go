@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Reconcile is where ADR-0011's isolation promise stops being a claim.
@@ -447,7 +447,7 @@ func (h *Hub) stopChannel(ctx context.Context, id api.ChannelID, forget bool) (u
 // put and start its channel between the two, and Forget would erase the new
 // channel's health, preview cell and store namespaces (#771). Calling Forget
 // under h.mu is safe: each of its targets takes only its own lock and calls
-// nothing in this package (cmd/fluxpackr's hub.Options.Forget).
+// nothing in this package (cmd/open-origin's hub.Options.Forget).
 func (h *Hub) awaitLeftover(channel *Channel, forget bool) {
 	<-channel.ended()
 	if h.betweenLeftoverEndAndForget != nil {

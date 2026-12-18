@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // This file is the crash-recovery sweep itself: what a footer-less
@@ -21,7 +21,7 @@ import (
 // segdir — gets kept and re-credited against the quota, that a kept pack
 // still ages out under the ordinary window/eviction policy rather than
 // pinning bytes forever, and that a second sweep of the same volume refuses
-// instead of double-counting. cmd/fluxpackr's reclaim_test.go (same
+// instead of double-counting. cmd/open-origin's reclaim_test.go (same
 // basename) is the composition root's half: the startup log sentence each of
 // these outcomes must produce, so an operator reading one line knows which
 // of "reclaimed", "kept", or "left alone" actually happened.
@@ -91,7 +91,7 @@ func seedCommittedPack(t *testing.T, dir, channel, configID, track string, parti
 	return int64(len(whole))
 }
 
-// markSegDir writes the marker a previous fluxpackr run would have left.
+// markSegDir writes the marker a previous open-origin run would have left.
 func markSegDir(t *testing.T, dir string) {
 	t.Helper()
 
@@ -590,7 +590,7 @@ func TestReclamationLeavesWhatItDidNotWriteStrictlyAlone(t *testing.T) {
 
 // TestASegDirWithNoMarkerIsAdoptedRatherThanEmptied is the conservative half,
 // and the cost is in the test: one run's orphans survive the first start on a
-// directory fluxpackr has used but not marked. What it buys is that the first
+// directory open-origin has used but not marked. What it buys is that the first
 // act on an unfamiliar directory — a shared volume, a wrong path in a config —
 // is never a delete.
 func TestASegDirWithNoMarkerIsAdoptedRatherThanEmptied(t *testing.T) {
@@ -776,7 +776,7 @@ func TestASegDirThatWillNotBeReadIsNotAFloor(t *testing.T) {
 }
 
 // TestOnlyAConfiguredChannelsFooterlessPackIsCountedAsUnfinished is the
-// crash-parity half of #57 (cmd/fluxpackr's reclaimSegDir is where it is said
+// crash-parity half of #57 (cmd/open-origin's reclaimSegDir is where it is said
 // out loud).
 //
 // Since a draining process seals its own open packs, a footerless pack under a
@@ -935,7 +935,7 @@ func TestARunResumingIntoAKeptPartitionWritesABesidePackAndLeavesTheKeptOneWhole
 //
 // A segdir with no marker is *adopted* rather than swept — nothing is kept,
 // nothing is counted (adoptUnmarkedLocked) — and that is the first start of this
-// build on a volume fluxpackr has used before. But the two readers that decide
+// build on a volume open-origin has used before. But the two readers that decide
 // what a resumed run advertises do not consult the kept books at all:
 // CommittedPositions reads the track directory, and the resumption record is
 // matched off `.configuration`. So on exactly that volume the run advertises the

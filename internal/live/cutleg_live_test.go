@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // TestCuttingALegUnderARunningFeedOnlyDropsDatagrams is #429's reading of the

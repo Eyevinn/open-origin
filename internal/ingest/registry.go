@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The transport registry: "declared, not built" as a lookup rather than a shared

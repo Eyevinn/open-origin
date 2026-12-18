@@ -1,6 +1,6 @@
 package timing
 
-import "github.com/Eyevinn/fluxpackr/pkg/api"
+import "github.com/Eyevinn/open-origin/pkg/api"
 
 // classify is ADR-0008's whole decision table, as a pure function: the same
 // held run and the same adopted policy always yield the same verdict, which is

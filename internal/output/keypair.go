@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/open-origin/internal/config"
 )
 
 // StaticKeyPair loads a static-TLS listener's certificate and private key into

@@ -18,7 +18,7 @@ deadline before the encoder has produced a single frame:
       -f mpegts "udp://127.0.0.1:5000?pkt_size=1316"
 
     # 2. the origin, :8081
-    fluxpackr serve -config examples/single-track.cue
+    open-origin serve -config examples/single-track.cue
 
     # 3. the player-page proxy, :8000 -- browser lanes only.
     #    `make conformance` reads the origin directly and does not need it.

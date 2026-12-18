@@ -126,7 +126,7 @@ const ladderStartGrace = 5 * 2 * time.Second
 // channel failed lo absent (#2126). Together, the grace holds the longer
 // start-up and hi's placement. The placement is waited for only that long,
 // from this call. The harness returns within a 50 ms poll of the node printing
-// "fluxpackr serving", which it prints just before it starts its channels, so
+// "open-origin serving", which it prints just before it starts its channels, so
 // the call and the channel's start are milliseconds apart, either way round.
 // The node checks its deadline on a d/2 tick, so a lo released up to one tick
 // past the grace can still arrive: the bound fails a run up to that tick early.
@@ -149,7 +149,7 @@ func (h *Harness) waitForHiPlaced(within time.Duration, what string) {
 		if err != nil {
 			return false, err.Error(), nil
 		}
-		_, placed := ParseMetrics(body)[`fluxpackr_ingest_clock_skew_seconds{channel="twoencoders",track="v1080"}`]
+		_, placed := ParseMetrics(body)[`open_origin_ingest_clock_skew_seconds{channel="twoencoders",track="v1080"}`]
 		return placed, string(body), nil
 	})
 }

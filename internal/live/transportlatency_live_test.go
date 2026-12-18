@@ -37,17 +37,17 @@ func TestTransportLatencyIsExportedWhereTheTransportCarriesIt(t *testing.T) {
 		absent                   string   // the family that must not be exported
 	}{
 		{name: "srt", transport: "srt",
-			want:     []string{"fluxpackr_ingest_srt_rtt_seconds"},
-			counters: []string{"fluxpackr_ingest_srt_recv_dropped_total", "fluxpackr_ingest_srt_recv_lost_total"},
-			absent:   "fluxpackr_ingest_oneway_latency_seconds"},
+			want:     []string{"open_origin_ingest_srt_rtt_seconds"},
+			counters: []string{"open_origin_ingest_srt_recv_dropped_total", "open_origin_ingest_srt_recv_lost_total"},
+			absent:   "open_origin_ingest_oneway_latency_seconds"},
 		{name: "udp-rtp-sr", transport: "udp", framing: "rtp", stamped: true,
-			want: []string{`fluxpackr_ingest_oneway_latency_seconds{source="rtcp-sr"}`}},
+			want: []string{`open_origin_ingest_oneway_latency_seconds{source="rtcp-sr"}`}},
 		{name: "udp-rtp", transport: "udp", framing: "rtp",
-			absent: "fluxpackr_ingest_oneway_latency_seconds"},
+			absent: "open_origin_ingest_oneway_latency_seconds"},
 		{name: "cmaf-ingest-prft", transport: "cmaf-ingest", stamped: true,
-			want: []string{`fluxpackr_ingest_oneway_latency_seconds{source="prft"}`}},
+			want: []string{`open_origin_ingest_oneway_latency_seconds{source="prft"}`}},
 		{name: "cmaf-ingest", transport: "cmaf-ingest",
-			absent: "fluxpackr_ingest_oneway_latency_seconds"},
+			absent: "open_origin_ingest_oneway_latency_seconds"},
 	} {
 		t.Run(arm.name, func(t *testing.T) {
 			t.Parallel()

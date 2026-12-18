@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Named are the shapes the oracle runs every law over by name: each fixing

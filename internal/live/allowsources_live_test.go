@@ -78,10 +78,10 @@ func TestAnInputsAllowlistDropsAnInjectorFromAnotherAddress(t *testing.T) {
 				name          string
 				before, after float64
 			}{
-				{"fluxpackr_format_changes_total", before.Formats, after.Formats},
-				{"fluxpackr_segments_filled_total", before.Filled, after.Filled},
-				{"fluxpackr_reanchors_total", before.Reanchors, after.Reanchors},
-				{"fluxpackr_channel_restarts_total", before.Restarts, after.Restarts},
+				{"open_origin_format_changes_total", before.Formats, after.Formats},
+				{"open_origin_segments_filled_total", before.Filled, after.Filled},
+				{"open_origin_reanchors_total", before.Reanchors, after.Reanchors},
+				{"open_origin_channel_restarts_total", before.Restarts, after.Restarts},
 			} {
 				if moved.after != moved.before {
 					t.Errorf("%s moved %.0f -> %.0f while the injector sent from %s: its datagrams reached the channel",
@@ -147,12 +147,12 @@ func ladderTotals(body []byte) ladderSeries {
 		return total
 	}
 	return ladderSeries{
-		Produced:  sum("fluxpackr_segments_produced_total", `track="v720"`),
-		Dropped:   sum("fluxpackr_dropped_units_total", `edge="ts-ingest",track=""`),
-		Formats:   sum("fluxpackr_format_changes_total", ""),
-		Filled:    sum("fluxpackr_segments_filled_total", ""),
-		Reanchors: sum("fluxpackr_reanchors_total", ""),
-		Restarts:  sum("fluxpackr_channel_restarts_total", ""),
+		Produced:  sum("open_origin_segments_produced_total", `track="v720"`),
+		Dropped:   sum("open_origin_dropped_units_total", `edge="ts-ingest",track=""`),
+		Formats:   sum("open_origin_format_changes_total", ""),
+		Filled:    sum("open_origin_segments_filled_total", ""),
+		Reanchors: sum("open_origin_reanchors_total", ""),
+		Restarts:  sum("open_origin_channel_restarts_total", ""),
 	}
 }
 

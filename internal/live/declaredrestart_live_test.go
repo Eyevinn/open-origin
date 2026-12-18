@@ -67,7 +67,7 @@ func TestAnEncoderRestartOnADeclaredChannelPadsWhatTheDecoderCanRead(t *testing.
 	// --- the join, absorbed ----------------------------------------------------
 	h.startColdStartFeed(declaredRestartSize, feedVideoFrameRate)
 	waitForLive(t, h, tracks...)
-	absorbed := `fluxpackr_format_adoptions_total{channel="ladder",outcome="absorbed",track="v720"}`
+	absorbed := `open_origin_format_adoptions_total{channel="ladder",outcome="absorbed",track="v720"}`
 	h.WaitFor(15*time.Second, "libx264's video sets absorbed into the declared Configuration",
 		func() (bool, string, error) {
 			value, present, body, err := h.metric(absorbed)

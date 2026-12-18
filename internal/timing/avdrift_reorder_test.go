@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Concern: the A/V drift gauge over reordered video (#2116): it reads an
@@ -16,7 +16,7 @@ import (
 // by the frame's reorder delay (PTS - DTS) and its ingest clock skew carries it,
 // while audio's does not. A gauge that differences the two skews read a synced
 // 25 fps feed with four frames of reorder as 0.160 s of A/V drift, past
-// FluxpackrAVDriftHigh's 0.1 s (deploy/alerts.yaml), and hid an audio offset of
+// OpenOriginAVDriftHigh's 0.1 s (deploy/alerts.yaml), and hid an audio offset of
 // the same sign under it. The synced rows must read no drift whatever the depth;
 // the offset rows must read the audio's offset, so A17 still fires on one.
 //

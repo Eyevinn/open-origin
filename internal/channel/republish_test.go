@@ -4,11 +4,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/timeline"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/timeline"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // A republish is a re-anchor, and this is the measurement that says the event
@@ -20,7 +20,7 @@ import (
 // media that follows is a *different encoder's clock*. #157's criterion is what
 // the channel then does with it: exactly one new Interval, the same ConfigID, no
 // segment number reused, availabilityStartTime unmoved, and
-// fluxpackr_reanchors_total advanced by one.
+// open_origin_reanchors_total advanced by one.
 //
 // **The finding this file records is that nothing had to be built for that.**
 // The four events are delivered here, through the same channel a running node

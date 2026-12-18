@@ -5,9 +5,9 @@ import (
 	"maps"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/loss"
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/loss"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // GEN-7 is the decision that presence.go stops one step short of. presence

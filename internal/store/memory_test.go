@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // This file is the ring tier's own contract, in four groups that correspond to

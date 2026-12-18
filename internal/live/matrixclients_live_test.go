@@ -306,7 +306,7 @@ func waitForFreshness(t *testing.T, h *Harness, tracks ...string) {
 			}
 			values := ParseMetrics(body)
 			for _, track := range tracks {
-				key := fmt.Sprintf(`fluxpackr_segment_freshness_seconds{channel="ladder",track=%q}`, track)
+				key := fmt.Sprintf(`open_origin_segment_freshness_seconds{channel="ladder",track=%q}`, track)
 				if _, present := values[key]; !present {
 					return false, "no freshness for " + track, nil
 				}

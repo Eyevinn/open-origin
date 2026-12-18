@@ -38,7 +38,7 @@ byte-identical cross-node output kept only as a documented *affordance*. It is n
   **coordinated key rotation** — both nodes rotate at the same grid-aligned key-period boundary,
   driven by the shared key-period history (DRM-13), or output diverges.
 - **Coordination substrate = the configured Postgres.** HA is *gated on Postgres being configured*;
-  without it fluxpackr runs standalone (ADR-0002 semantics). Postgres's own availability is the
+  without it open-origin runs standalone (ADR-0002 semantics). Postgres's own availability is the
   operator's responsibility, documented as a deployment requirement (cf. MON-8 TLS modes). The leader
   writes while it holds a valid lease and **self-fences when the lease TTL expires without renewal**,
   so a Postgres blip shorter than the remaining lease is a non-event; failover time ≈ lease TTL

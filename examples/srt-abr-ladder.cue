@@ -1,7 +1,7 @@
 // examples/srt-abr-ladder.cue — one channel, three renditions, all three arriving
 // at one SRT door (ING-4, PKG-6).
 //
-//	fluxpackr serve -config examples/srt-abr-ladder.cue
+//	open-origin serve -config examples/srt-abr-ladder.cue
 //
 // This is examples/abr-ladder.cue's channel over a contribution door instead of
 // three UDP ports. The difference is the whole point of a door: the three legs
@@ -20,7 +20,7 @@
 // rather than a late success:
 //
 //	umask 077
-//	printf '1d670d3fbbc3684c3a0734100580581c' > /tmp/fluxpackr-srt-passphrase
+//	printf '1d670d3fbbc3684c3a0734100580581c' > /tmp/open-origin-srt-passphrase
 //
 // **Feed all three legs from one ffmpeg.** One process and one source, so the
 // IDRs are aligned across the renditions — the encoder contract this channel
@@ -87,7 +87,7 @@ listeners: {
 		// unencrypted connections. The loader refuses one off loopback unless
 		// every listener input below declares a passphraseRef of its own
 		// (#509), so this door on 0.0.0.0 needs this line or those.
-		passphraseRef: file: "/tmp/fluxpackr-srt-passphrase"
+		passphraseRef: file: "/tmp/open-origin-srt-passphrase"
 		// Three legs, so the connection bound is three and not one. Zero would
 		// mean no limit rather than "refuse everything" — declaring a door must
 		// not be a way to break it — and every refusal is counted under a named

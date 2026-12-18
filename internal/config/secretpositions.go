@@ -8,7 +8,7 @@ import "strings"
 //
 // It is exported for the composition root's guard (#641): a node reads some of
 // these at start and refuses to start over one it cannot read, and a running
-// node has to refuse a generation over the same ones, so cmd/fluxpackr's test
+// node has to refuse a generation over the same ones, so cmd/open-origin's test
 // classifies every position this returns. A #SecretRef added to the schema
 // appears here and fails that test until someone says what a start and a live
 // generation do with it.

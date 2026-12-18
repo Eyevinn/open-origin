@@ -32,8 +32,8 @@ func TestResolveSecretReadsBothBranches(t *testing.T) {
 	})
 
 	t.Run("an environment reference keeps every byte", func(t *testing.T) {
-		t.Setenv("FLUXPACKR_TEST_SECRET", " spaced \n")
-		got, err := ResolveSecret(SecretRef{Env: "FLUXPACKR_TEST_SECRET"})
+		t.Setenv("OPEN_ORIGIN_TEST_SECRET", " spaced \n")
+		got, err := ResolveSecret(SecretRef{Env: "OPEN_ORIGIN_TEST_SECRET"})
 		if err != nil {
 			t.Fatalf("ResolveSecret = %v", err)
 		}
@@ -44,8 +44,8 @@ func TestResolveSecretReadsBothBranches(t *testing.T) {
 	})
 
 	t.Run("an empty value resolves rather than being refused", func(t *testing.T) {
-		t.Setenv("FLUXPACKR_TEST_SECRET", "")
-		got, err := ResolveSecret(SecretRef{Env: "FLUXPACKR_TEST_SECRET"})
+		t.Setenv("OPEN_ORIGIN_TEST_SECRET", "")
+		got, err := ResolveSecret(SecretRef{Env: "OPEN_ORIGIN_TEST_SECRET"})
 		if err != nil || len(got) != 0 {
 			t.Errorf("ResolveSecret(empty env) = %q, %v; what an empty credential means is the "+
 				"caller's decision, not this function's", got, err)

@@ -304,8 +304,8 @@ func runHostileLane(t *testing.T, lane hostileLane) {
 	// The baseline: every reading the lane compares against, taken while the
 	// channel is live on its legitimate feed and before the first hostile
 	// connect.
-	restartKey := fmt.Sprintf(`fluxpackr_channel_restarts_total{channel=%q}`, "ladder")
-	producedKey := fmt.Sprintf(`fluxpackr_segments_produced_total{channel=%q,track=%q}`,
+	restartKey := fmt.Sprintf(`open_origin_channel_restarts_total{channel=%q}`, "ladder")
+	producedKey := fmt.Sprintf(`open_origin_segments_produced_total{channel=%q,track=%q}`,
 		"ladder", lane.tracks[0])
 	// A channel is LIVE before it has produced anything: waitForLive reads the
 	// state and the declared tracks, and the produced counter does not exist
@@ -546,7 +546,7 @@ func runHostileLane(t *testing.T, lane hostileLane) {
 	// double-counting and that is exactly what #158's own limiter fix was
 	// about.
 	if advanced := refusalTotal(after) - refusalsBefore; int(advanced) != int(refused.Load()) {
-		t.Errorf("fluxpackr_ingest_refusals_total advanced by %.0f and %d connects were refused at "+
+		t.Errorf("open_origin_ingest_refusals_total advanced by %.0f and %d connects were refused at "+
 			"the door; a door that refused twice per connect would be double-counting, which is "+
 			"what one of #158's own fixes was about; evidence in %s",
 			advanced, refused.Load(), dir)
@@ -555,7 +555,7 @@ func runHostileLane(t *testing.T, lane hostileLane) {
 	// the reasons this lane's shape earns — the closed label set MON-12 asks
 	// for, read off a series ten thousand distinct hostile inputs moved.
 	for series, value := range after {
-		if !strings.HasPrefix(series, "fluxpackr_ingest_refusals_total{") {
+		if !strings.HasPrefix(series, "open_origin_ingest_refusals_total{") {
 			continue
 		}
 		if value <= baseline[series] {
@@ -775,8 +775,8 @@ func postOversizeFragment(t *testing.T, h *Harness) hostileOutcome {
 func refusalTotal(values map[string]float64) float64 {
 	var total float64
 	for series, value := range values {
-		if strings.HasPrefix(series, "fluxpackr_ingest_refusals_total{") ||
-			series == "fluxpackr_ingest_refusals_total" {
+		if strings.HasPrefix(series, "open_origin_ingest_refusals_total{") ||
+			series == "open_origin_ingest_refusals_total" {
 			total += value
 		}
 	}
@@ -786,7 +786,7 @@ func refusalTotal(values map[string]float64) float64 {
 // admissionEvidence is what an admitted source would move, gathered as one
 // reading so the lane can compare it before and after.
 //
-// There is no `fluxpackr_sources_admitted_total`, and asserting the absence of a
+// There is no `open_origin_sources_admitted_total`, and asserting the absence of a
 // SourceConnected *log line* would be exactly the mistake the analysis warned
 // about: a refused connect logs a refusal, and an admitted one might log
 // nothing. So this is the set of things a source that actually got in would have
@@ -867,21 +867,21 @@ func admissionEvidenceOf(values map[string]float64, channel string) admissionEvi
 	inputs := map[string]bool{}
 	for series, value := range values {
 		switch {
-		case series == fmt.Sprintf(`fluxpackr_channel_state{channel=%q,state="LIVE"}`, channel):
+		case series == fmt.Sprintf(`open_origin_channel_state{channel=%q,state="LIVE"}`, channel):
 			evidence.Live = value
-		case series == fmt.Sprintf(`fluxpackr_channel_state{channel=%q,state="DEGRADED"}`, channel):
+		case series == fmt.Sprintf(`open_origin_channel_state{channel=%q,state="DEGRADED"}`, channel):
 			evidence.Degraded = value
-		case series == fmt.Sprintf(`fluxpackr_channel_state{channel=%q,state="FILLER"}`, channel):
+		case series == fmt.Sprintf(`open_origin_channel_state{channel=%q,state="FILLER"}`, channel):
 			evidence.Filler = value
-		case series == fmt.Sprintf(`fluxpackr_channel_state{channel=%q,state="STOPPED"}`, channel):
+		case series == fmt.Sprintf(`open_origin_channel_state{channel=%q,state="STOPPED"}`, channel):
 			evidence.Stopped = value
-		case strings.HasPrefix(series, "fluxpackr_format_changes_total{"):
+		case strings.HasPrefix(series, "open_origin_format_changes_total{"):
 			evidence.FormatChanges += value
-		case strings.HasPrefix(series, "fluxpackr_format_adoptions_total{"):
+		case strings.HasPrefix(series, "open_origin_format_adoptions_total{"):
 			evidence.FormatAdoptions += value
-		case strings.HasPrefix(series, "fluxpackr_ingest_bitrate_bps{"),
-			strings.HasPrefix(series, "fluxpackr_ingest_datagrams_per_second{"),
-			strings.HasPrefix(series, "fluxpackr_ingest_rate_age_seconds{"):
+		case strings.HasPrefix(series, "open_origin_ingest_bitrate_bps{"),
+			strings.HasPrefix(series, "open_origin_ingest_datagrams_per_second{"),
+			strings.HasPrefix(series, "open_origin_ingest_rate_age_seconds{"):
 			if labelOf(series, "channel") == channel {
 				if input := labelOf(series, "input"); input != "" {
 					inputs[input] = true

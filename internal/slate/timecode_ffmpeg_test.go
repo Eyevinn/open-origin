@@ -27,7 +27,7 @@ import (
 
 	"github.com/Eyevinn/mp4ff/sei"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // TestFFprobeReadsTheTimeCodeOffAGeneratedSpan is GEN-6's acceptance criterion

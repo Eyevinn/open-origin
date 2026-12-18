@@ -4,11 +4,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/hub"
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/timeline"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/timeline"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Pacing, at the seam where a node decides a channel is live: the composition
@@ -39,7 +39,7 @@ import (
 // (TestABurstDeliveredFeedIsNotADiscontinuity).
 //
 // So it is stated by whatever constructs the ingest, which is the composition
-// root: cmd/fluxpackr binds sockets to a live encoder's output and says so, and
+// root: cmd/open-origin binds sockets to a live encoder's output and says so, and
 // every harness that replays a fixture through these same stages says nothing and
 // gets the behaviour it has always had. The trade accepted is that the flag can
 // be wrong — a node configured to read a file-driven feed still calls itself live

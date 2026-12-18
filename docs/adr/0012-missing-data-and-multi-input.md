@@ -11,11 +11,11 @@ ABR ladder may arrive as **N separate TS streams, one per video bitrate** (as we
 on their own streams) — distinct from one MPTS carrying everything and from *redundant* feeds for the
 same content, which `m3-contribution` implemented as hot/standby input redundancy: `#Input.role`,
 one arbiter per redundant group inside `internal/ingest`'s merge that discards the inactive leg's
-units, `SourceSwitched` as a re-anchor, `fluxpackr_input_active`, and `switchBack` (ING-13, and
+units, `SourceSwitched` as a re-anchor, `open_origin_input_active`, and `switchBack` (ING-13, and
 `m3-contribution` AD-5 for the shape). A redundant pair is still not a ladder and the distinction
 this paragraph draws is unchanged: the legs of a ladder are all live at once and must be aligned to
 each other, and the legs of a redundant pair are never both live, which is why one of them may
-carry a different clock at all. Because fluxpackr **does not transcode or re-time**, the separate inputs must be
+carry a different clock at all. Because open-origin **does not transcode or re-time**, the separate inputs must be
 **GOP/IDR/timestamp-aligned** to form one coherent ladder on the **one per-channel grid** (PKG-6);
 each input has its own jitter/reorder buffer (ING-6); misalignment is **alarmed/rejected**, not
 resampled.
@@ -26,7 +26,7 @@ resampled.
   `SegmentTimeline` MPD (and HLS playlists) advance in lockstep.
 - **A missing segment is not served.** DASH: absent → the client gets a 404; HLS: **signal
   `EXT-X-GAP`** on that segment. Either way **ABR clients fall back to another rendition/track.**
-  fluxpackr does **not** server-side alias a missing *live* segment to another rendition — client
+  open-origin does **not** server-side alias a missing *live* segment to another rendition — client
   fallback is the mechanism. (Aliasing/slot-filling, ADR-0006, is only for *planned structural*
   track-set variation across configurations/assets, not transient live misses.)
 - **Bounded wait, fast down-signal.** A late segment is waited for a bounded time; **no traffic
@@ -118,7 +118,7 @@ sibling check at all. Decided by the user on #1262 (2026-10-28):
 - **Missing data.** A leg other than ReferenceVideo that was placed inside the band (one of its
   keyframes opened its position, with the leg's frame before it in the position before) and is then
   outside it for one segment duration is refused: its units counted on
-  `fluxpackr_units_unanchorable_total` (A26), one WARN naming it as it leaves, with its offset, and
+  `open_origin_units_unanchorable_total` (A26), one WARN naming it as it leaves, with its offset, and
   one INFO as it returns, its positions covered by the filler, no other leg's touched. An encoder
   restarted alone, its corroborated run refused, is named by the same WARN with no offset. What
   the leg places before the keyframe that shows the departure is dropped once on the packager's
@@ -272,7 +272,7 @@ legs' PTS run on, only the reference moves the map and Configuration 2 opens on 
 that did not restart sits ahead of the new map by the time elapsed before the restart. Its
 corroborated run cannot move the map, so it is held; once the run has outgrown the evidence
 buffer's bound (256 units, `defaultMaxSuspect`, about 10 s at 25 fps) it is refused and the leg is
-missing data: its units are counted on `fluxpackr_units_unanchorable_total` (A26) and one WARN names
+missing data: its units are counted on `open_origin_units_unanchorable_total` (A26) and one WARN names
 it with the reference. It places nothing under Configuration 2 until its own keyframes open their
 positions again. A per-rendition map for such a leg
 (#1107's parked prototype) is not built: it would reverse #1262 for this shape and change the common
@@ -299,7 +299,7 @@ within 256 units of a reference's lone restart has `flush` conceal the siblings'
 Configuration 2, uncounted on A26 and unnamed, and that this is #2090. #2112 closed #2090 and makes
 that sentence untrue: `flush` now calls `refuseHeld` for a run already judged refused, as the evidence
 buffer's bound would have. The run is dropped, its units are counted on
-`fluxpackr_units_unanchorable_total` (A26), and the one leaveBand WARN names the leg with the
+`open_origin_units_unanchorable_total` (A26), and the one leaveBand WARN names the leg with the
 reference. Configuration 2 holds none of its segments, the same as when the feed runs past the bound.
 A run not judged refused when the input closes, one still being judged (which never corroborated)
 among them, is concealed as before.

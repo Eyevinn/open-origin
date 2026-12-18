@@ -13,8 +13,8 @@ import (
 	"github.com/bluenviron/gortmplib"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
 // The eRTMP door's context registrations: the route's withdraw when a branch's

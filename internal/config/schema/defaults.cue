@@ -7,7 +7,7 @@
 // "invalid value 70000 (out of bound <=65535)" rather than as a failed
 // disjunction against the default the operator was replacing.
 //
-// Every field #Config requires appears here, so `fluxpackr serve` with no
+// Every field #Config requires appears here, so `open-origin serve` with no
 // configuration file at all is a valid run.
 
 listeners: {
@@ -39,7 +39,7 @@ listeners: {
 		// nothing is not. The price is that an operator who did mean every
 		// interface meets the refusal when they set the bind rather than when
 		// they keep the default — later, but also the moment they are thinking
-		// about it. `fluxpackr serve` with no arguments starts, which is the
+		// about it. `open-origin serve` with no arguments starts, which is the
 		// smallest smoke test there is (#43, #44).
 		host: "127.0.0.1"
 		port: 8080

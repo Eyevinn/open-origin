@@ -208,7 +208,7 @@ func TestARestartedChannelAdmitsItsReconnectingEncoderOnEveryTransport(t *testin
 				if strings.Contains(name, `reason="no-init"`) && strings.Contains(name, `transport="cmaf-ingest"`) {
 					value -= float64(strays)
 				}
-				if strings.HasPrefix(name, "fluxpackr_ingest_refusals_total{") && value > 0 {
+				if strings.HasPrefix(name, "open_origin_ingest_refusals_total{") && value > 0 {
 					t.Errorf("%s: the door refused across the restart: %v", arm.name, refusalSeries(scrape))
 					break
 				}

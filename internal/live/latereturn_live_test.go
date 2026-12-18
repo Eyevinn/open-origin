@@ -138,13 +138,13 @@ func TestASourceThatReturnsLateOnItsOwnTimelineReanchors(t *testing.T) {
 		t.Errorf("no Interval opened after the late return: the node placed it on the anchor it "+
 			"left, %s behind its arrival (#471)", seam.delay)
 	}
-	for track, refused := range seamLoss(after, before, "fluxpackr_segments_refused_total", r.tracks()) {
+	for track, refused := range seamLoss(after, before, "open_origin_segments_refused_total", r.tracks()) {
 		if refused != 0 {
 			t.Errorf("the archive refused %.0f segments of %s across the late return (runbook A7), "+
 				"want none", refused, track)
 		}
 	}
-	if lost := seamLoss(after, before, "fluxpackr_units_unanchorable_total",
+	if lost := seamLoss(after, before, "open_origin_units_unanchorable_total",
 		[]string{r.video})[r.video]; lost != 0 {
 		t.Errorf("%.0f units of the channel's video were unanchorable across the late return "+
 			"(runbook A26), want none: the video re-anchors", lost)
@@ -170,8 +170,8 @@ func TestASourceThatReturnsLateOnItsOwnTimelineReanchors(t *testing.T) {
 	dir := r.persistReport("late-return", map[string]any{
 		"outage": lateReturnOutage.String(), "delay": seam.delay.String(), "step": seam.step.String(),
 		"lastPTS": seam.lastPTS, "firstPTS": seam.firstPTS, "intervalsAfterReturn": len(reanchored),
-		"refused":      seamLoss(after, before, "fluxpackr_segments_refused_total", r.tracks()),
-		"unanchorable": seamLoss(after, before, "fluxpackr_units_unanchorable_total", r.tracks()),
+		"refused":      seamLoss(after, before, "open_origin_segments_refused_total", r.tracks()),
+		"unanchorable": seamLoss(after, before, "open_origin_units_unanchorable_total", r.tracks()),
 	})
 	t.Logf("a return %s late on its own timeline opened %d Interval(s) and refused nothing; "+
 		"evidence in %s", seam.delay, len(reanchored), dir)

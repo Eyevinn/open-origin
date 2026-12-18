@@ -4,18 +4,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The cause a re-anchor records on the boundary it opens (#759), which
-// fluxpackr_reanchors_total reads: an encoder restart or replay is a timeline
+// open_origin_reanchors_total reads: an encoder restart or replay is a timeline
 // break, a torn session back on the old timeline is a rebind (#471), and a torn
 // session on a timeline of its own is a timeline break, not a rebind (#814).
 // Only a boundary carries a cause. The jumped and rebindUnits fixtures here are
 // shared with other tests in the package.
 
 // TestAReanchorSaysWhyItOpened is #759: every boundary a re-anchor opens
-// carries the cause the stage could tell at it, so fluxpackr_reanchors_total
+// carries the cause the stage could tell at it, so open_origin_reanchors_total
 // can read a rebind apart from an encoder restart.
 func TestAReanchorSaysWhyItOpened(t *testing.T) {
 	t.Parallel()

@@ -4,9 +4,9 @@ import (
 	"io"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/ingest"
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // TestAPairLostFillsEveryTrackOfThePair is #1723 at the sink. A redundant pair

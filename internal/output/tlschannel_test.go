@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/hub"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Concern file: NS NFR-2 (#424), "a TLS handshake failure never touches a
@@ -31,7 +31,7 @@ import (
 // that connection's own goroutine, where a failure is logged and the
 // connection closed. What would break it is a handshake moved into Accept —
 // http.Server.Serve returns on the first non-temporary Accept error, so
-// Listeners.Serve returns, and the composition root (cmd/fluxpackr's
+// Listeners.Serve returns, and the composition root (cmd/open-origin's
 // supervise) ends the node on that return. The test wires the same reaction:
 // a Serve that returns stops the hub.
 

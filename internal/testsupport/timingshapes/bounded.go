@@ -4,7 +4,7 @@ import (
 	"iter"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The bound of the cut rule's exhaustive check (decision 23; the study's

@@ -8,7 +8,7 @@ import "strings"
 // unit runner does, and reports what broke. Nothing else changes: a violation
 // is counted and logged, and the stage carries on as it would have without the
 // check, as the packager's identity counter does
-// (fluxpackr_output_identity_violations_total).
+// (open_origin_output_identity_violations_total).
 //
 // A red invariant is re-evaluated on every unit, so a WARN per unit floods
 // (#1467's 92 lines in 4 s). The invariants are stated per anchor, so the

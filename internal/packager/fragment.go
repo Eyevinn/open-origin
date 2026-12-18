@@ -12,9 +12,9 @@ import (
 	"github.com/Eyevinn/mp4ff/bits"
 	"github.com/Eyevinn/mp4ff/mp4"
 
-	"github.com/Eyevinn/fluxpackr/internal/paramsets"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/paramsets"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // One fragmenter per track, and nothing synchronizing them. TIME-4 puts audio
@@ -80,7 +80,7 @@ type Reporter interface {
 	OutputIdentityViolated(track api.TrackID, identity string)
 }
 
-// StageEdge is the fluxpackr_dropped_units_total edge the packager counts the
+// StageEdge is the open_origin_dropped_units_total edge the packager counts the
 // units it discards on (#658): the rest of a position GEN-8 cut short at a hole
 // or at a re-anchored IDR, and the units of a position whose head was lost.
 // Each is a decision taken with a timeline row or a policy beside it, and the

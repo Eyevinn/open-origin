@@ -18,13 +18,13 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/hub"
-	"github.com/Eyevinn/fluxpackr/internal/monitor/ui"
-	"github.com/Eyevinn/fluxpackr/internal/preview"
-	"github.com/Eyevinn/fluxpackr/internal/schedule"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/monitor/ui"
+	"github.com/Eyevinn/open-origin/internal/preview"
+	"github.com/Eyevinn/open-origin/internal/schedule"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // maxConfigDocument bounds the dry-run body. A control endpoint that reads an
@@ -97,7 +97,7 @@ type Options struct {
 	// Resolve reads what a generation needs from outside the document, and
 	// what the composition root derives from it for the doors, before the
 	// transaction writes anything. What that is, is the composition root's and
-	// is stated beside each part in cmd/fluxpackr/serve.go; the one #SecretRef
+	// is stated beside each part in cmd/open-origin/serve.go; the one #SecretRef
 	// this package reads is the control token, once, in NewAuth. It is the
 	// function the SIGHUP path runs, for Reconcile's reason, and the dry run
 	// calls it too, so a document the transaction would refuse is not reported
@@ -959,7 +959,7 @@ func (h *controlHandler) writeJSON(w http.ResponseWriter, status int, body any) 
 const viewTimeParameter = "nowMS"
 
 // ViewTime reads a request's view instant. This is the only place in
-// fluxpackr where request time is read, and the narrowness is the design: view
+// open-origin where request time is read, and the narrowness is the design: view
 // time leaves here as an int64 on api.ManifestInput, so nothing below a handler
 // learns that request time exists and no caller can supply the clock a channel's
 // grid is anchored to (OUT-6, NFR-5) — there is no clock in the return type. The

@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // FuzzPreviewDecode drives the whole hardened path over attacker-controlled bytes:
@@ -21,7 +21,7 @@ import (
 //
 // It fuzzes Decoder.JPEG and neither decoder, which is the deliberate choice.
 // hi264 and hi265 have their own fuzzing and their own bugs are their own to fix;
-// fluxpackr's claim is that none of them can reach past this boundary — so the
+// open-origin's claim is that none of them can reach past this boundary — so the
 // properties here are the ones MON-4 promises an operator, and every one of them
 // would still have to hold if the decoder underneath were replaced tomorrow:
 //

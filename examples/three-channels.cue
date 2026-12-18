@@ -1,6 +1,6 @@
 // examples/three-channels.cue — reconfiguration in isolation.
 //
-//	fluxpackr serve -config examples/three-channels.cue
+//	open-origin serve -config examples/three-channels.cue
 //
 // This is the file the reconcile behaviour is easiest to watch on. Three
 // supervised channels come up; then, with the process still running:
@@ -12,7 +12,7 @@
 //  2. change *one* channel — give sports a heartbeatInterval of "3s" — and
 //     reapply the file:
 //
-//     kill -HUP $(pgrep -f 'fluxpackr serve')
+//     kill -HUP $(pgrep -f 'open-origin serve')
 //
 //  3. read the log lines tagged "reconcile" and then /api/streams again.
 //

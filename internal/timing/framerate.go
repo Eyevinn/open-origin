@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // maxRateSteps bounds how long the stage waits for a rate it can name before it

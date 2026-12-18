@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // A reconfiguration committed on a unit that is not a sync sample (#719). The

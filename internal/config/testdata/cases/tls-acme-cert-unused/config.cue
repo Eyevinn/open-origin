@@ -10,7 +10,7 @@ listeners: public: tls: {
 	domains:   ["origin.example.com"]
 	email:     "ops@example.com"
 	challenge: "http-01"
-	storage:   "/var/lib/fluxpackr/acme"
+	storage:   "/var/lib/open-origin/acme"
 	directory: "https://acme-staging-v02.api.letsencrypt.org/directory"
-	cert:      "/etc/fluxpackr/tls/origin.pem"
+	cert:      "/etc/open-origin/tls/origin.pem"
 }

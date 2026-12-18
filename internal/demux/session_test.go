@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux/pes"
-	"github.com/Eyevinn/fluxpackr/internal/demux/psi"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux/pes"
+	"github.com/Eyevinn/open-origin/internal/demux/psi"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 func TestASessionNeedsADeclaredTrackSet(t *testing.T) {

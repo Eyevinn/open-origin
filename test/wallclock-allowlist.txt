@@ -14,8 +14,8 @@
 #   #1668: the door's refused-row absence window from #1784 (graded when main reached the epic)
 # A wait for something that should come takes testsupport.WaitCap(t) instead. Entries are
 # compared as a multiset, so a second identical line in a file is a new hit.
-cmd/fluxpackr/drain_test.go: case <-time.After(250 * time.Millisecond):
-cmd/fluxpackr/reapply_test.go: case <-time.After(250 * time.Millisecond):
+cmd/open-origin/drain_test.go: case <-time.After(250 * time.Millisecond):
+cmd/open-origin/reapply_test.go: case <-time.After(250 * time.Millisecond):
 internal/hub/leftover_test.go: case <-time.After(100 * time.Millisecond):
 internal/hub/leftover_test.go: cut, release := context.WithTimeout(t.Context(), 100*time.Millisecond)
 internal/hub/leftover_test.go: reconcile, release := context.WithTimeout(t.Context(), 100*time.Millisecond)

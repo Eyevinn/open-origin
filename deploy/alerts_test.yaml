@@ -23,7 +23,7 @@
 # window holds a successful scrape (up == 1) that did not carry it. A case
 # without `up` would leave that arm silent and test the rule as it was before.
 # The #391 cases and every later one label the node as a real scrape does,
-# instance="n1" and job="fluxpackr", which is what that arm matches on.
+# instance="n1" and job="open-origin", which is what that arm matches on.
 #
 # The four #391, #397 and #404 cases for each rule are the same four shapes: the
 # first event after the node has been scraped without it; an ordinary event on
@@ -36,10 +36,10 @@
 # label set, a subquery's step, a label exclusion, a comparison's bool.
 #
 # ------------------------------------------------------------------------ A6
-# FluxpackrUnfillableDeadlineMisses (#386, PR #393; #391). Two counters,
+# OpenOriginUnfillableDeadlineMisses (#386, PR #393; #391). Two counters,
 # labelled as the node labels them:
-#   fluxpackr_segments_missed_deadline_total{channel, track}
-#   fluxpackr_segments_filled_total{channel, track}
+#   open_origin_segments_missed_deadline_total{channel, track}
+#   open_origin_segments_filled_total{channel, track}
 # In cases 1 to 7 both already exist when the case opens (an earlier outage put
 # them there). Cases 8 to 12 are the ones where they do not.
 
@@ -56,19 +56,19 @@ tests:
     input_series:
       - series: 'up'
         values: '1x200'
-      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="v"}'
+      - series: 'open_origin_segments_missed_deadline_total{channel="ch",track="v"}'
         values: '1x119 2x80'
-      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="a"}'
+      - series: 'open_origin_segments_missed_deadline_total{channel="ch",track="a"}'
         values: '1x119 2x80'
-      - series: 'fluxpackr_segments_filled_total{channel="ch",track="v"}'
+      - series: 'open_origin_segments_filled_total{channel="ch",track="v"}'
         values: '40x119 47+7x7 96x72'
-      - series: 'fluxpackr_segments_filled_total{channel="ch",track="a"}'
+      - series: 'open_origin_segments_filled_total{channel="ch",track="a"}'
         values: '40x119 47+7x7 96x72'
     alert_rule_test:
-      - {eval_time: 31m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
-      - {eval_time: 32m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
-      - {eval_time: 35m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
-      - {eval_time: 39m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 31m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 32m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 35m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 39m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
 
   # 2. A second miss in the same outage: track v is counted again at 31m while
   #    the fill runs. A6 fires on v, and stays silent on a, which stepped once.
@@ -77,19 +77,19 @@ tests:
     input_series:
       - series: 'up'
         values: '1x200'
-      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="v"}'
+      - series: 'open_origin_segments_missed_deadline_total{channel="ch",track="v"}'
         values: '1x119 2x3 3x76'
-      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="a"}'
+      - series: 'open_origin_segments_missed_deadline_total{channel="ch",track="a"}'
         values: '1x119 2x80'
-      - series: 'fluxpackr_segments_filled_total{channel="ch",track="v"}'
+      - series: 'open_origin_segments_filled_total{channel="ch",track="v"}'
         values: '40x119 47+7x7 96x72'
-      - series: 'fluxpackr_segments_filled_total{channel="ch",track="a"}'
+      - series: 'open_origin_segments_filled_total{channel="ch",track="a"}'
         values: '40x119 47+7x7 96x72'
     promql_expr_test:
       - eval_time: 33m
-        expr: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing"}'
+        expr: 'ALERTS{alertname="OpenOriginUnfillableDeadlineMisses",alertstate="firing"}'
         exp_samples:
-          - labels: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing",channel="ch",track="v",severity="ticket"}'
+          - labels: 'ALERTS{alertname="OpenOriginUnfillableDeadlineMisses",alertstate="firing",channel="ch",track="v",severity="ticket"}'
             value: 1
 
   # 3. A miss with no outage beside it: v's fill counter is flat, and a has
@@ -99,19 +99,19 @@ tests:
     input_series:
       - series: 'up'
         values: '1x200'
-      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="v"}'
+      - series: 'open_origin_segments_missed_deadline_total{channel="ch",track="v"}'
         values: '1x119 2x80'
-      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="a"}'
+      - series: 'open_origin_segments_missed_deadline_total{channel="ch",track="a"}'
         values: '1x119 2x80'
-      - series: 'fluxpackr_segments_filled_total{channel="ch",track="v"}'
+      - series: 'open_origin_segments_filled_total{channel="ch",track="v"}'
         values: '40x200'
     promql_expr_test:
       - eval_time: 32m
-        expr: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing"}'
+        expr: 'ALERTS{alertname="OpenOriginUnfillableDeadlineMisses",alertstate="firing"}'
         exp_samples:
-          - labels: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing",channel="ch",track="v",severity="ticket"}'
+          - labels: 'ALERTS{alertname="OpenOriginUnfillableDeadlineMisses",alertstate="firing",channel="ch",track="v",severity="ticket"}'
             value: 1
-          - labels: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing",channel="ch",track="a",severity="ticket"}'
+          - labels: 'ALERTS{alertname="OpenOriginUnfillableDeadlineMisses",alertstate="firing",channel="ch",track="a",severity="ticket"}'
             value: 1
 
   # 4. A lone miss deep inside a long outage: the input goes at 10m and the
@@ -122,18 +122,18 @@ tests:
     input_series:
       - series: 'up'
         values: '1x200'
-      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="v"}'
+      - series: 'open_origin_segments_missed_deadline_total{channel="ch",track="v"}'
         values: '1x39 2x79 3x80'
-      - series: 'fluxpackr_segments_filled_total{channel="ch",track="v"}'
+      - series: 'open_origin_segments_filled_total{channel="ch",track="v"}'
         values: '40x39 43+3x160'
     alert_rule_test:
-      - {eval_time: 12m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
-      - {eval_time: 25m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 12m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 25m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
     promql_expr_test:
       - eval_time: 32m
-        expr: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing"}'
+        expr: 'ALERTS{alertname="OpenOriginUnfillableDeadlineMisses",alertstate="firing"}'
         exp_samples:
-          - labels: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing",channel="ch",track="v",severity="ticket"}'
+          - labels: 'ALERTS{alertname="OpenOriginUnfillableDeadlineMisses",alertstate="firing",channel="ch",track="v",severity="ticket"}'
             value: 1
 
   # 5. The step scraped before the fill: the backstop counts the landed position
@@ -144,14 +144,14 @@ tests:
     input_series:
       - series: 'up'
         values: '1x200'
-      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="v"}'
+      - series: 'open_origin_segments_missed_deadline_total{channel="ch",track="v"}'
         values: '1x119 2x80'
-      - series: 'fluxpackr_segments_filled_total{channel="ch",track="v"}'
+      - series: 'open_origin_segments_filled_total{channel="ch",track="v"}'
         values: '40x120 47+7x7 96x71'
     alert_rule_test:
-      - {eval_time: 30m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
-      - {eval_time: 31m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
-      - {eval_time: 32m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 30m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 31m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 32m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
 
   # 6. The limit, stated rather than hidden: two ordinary outages on one track
   #    five minutes apart read as two misses in one window, and A6 fires.
@@ -160,17 +160,17 @@ tests:
     input_series:
       - series: 'up'
         values: '1x200'
-      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="v"}'
+      - series: 'open_origin_segments_missed_deadline_total{channel="ch",track="v"}'
         values: '1x119 2x19 3x60'
-      - series: 'fluxpackr_segments_filled_total{channel="ch",track="v"}'
+      - series: 'open_origin_segments_filled_total{channel="ch",track="v"}'
         values: '40x119 47+7x7 96x11 103+7x7 152x52'
     alert_rule_test:
-      - {eval_time: 34m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 34m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
     promql_expr_test:
       - eval_time: 37m
-        expr: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing"}'
+        expr: 'ALERTS{alertname="OpenOriginUnfillableDeadlineMisses",alertstate="firing"}'
         exp_samples:
-          - labels: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing",channel="ch",track="v",severity="ticket"}'
+          - labels: 'ALERTS{alertname="OpenOriginUnfillableDeadlineMisses",alertstate="firing",channel="ch",track="v",severity="ticket"}'
             value: 1
 
   # 7. Where that limit ends: both tracks go down at 10m and are filled until
@@ -182,22 +182,22 @@ tests:
     input_series:
       - series: 'up'
         values: '1x200'
-      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="v"}'
+      - series: 'open_origin_segments_missed_deadline_total{channel="ch",track="v"}'
         values: '1x39 2x71 3x88'
-      - series: 'fluxpackr_segments_filled_total{channel="ch",track="v"}'
+      - series: 'open_origin_segments_filled_total{channel="ch",track="v"}'
         values: '40x39 43+3x40 163x30 170+7x7 219x80'
-      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="a"}'
+      - series: 'open_origin_segments_missed_deadline_total{channel="ch",track="a"}'
         values: '1x39 2x91 3x68'
-      - series: 'fluxpackr_segments_filled_total{channel="ch",track="a"}'
+      - series: 'open_origin_segments_filled_total{channel="ch",track="a"}'
         values: '40x39 43+3x40 163x50 170+7x7 219x60'
     alert_rule_test:
-      - {eval_time: 12m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
-      - {eval_time: 35m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 12m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 35m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
     promql_expr_test:
       - eval_time: 30m
-        expr: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing"}'
+        expr: 'ALERTS{alertname="OpenOriginUnfillableDeadlineMisses",alertstate="firing"}'
         exp_samples:
-          - labels: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing",channel="ch",track="v",severity="ticket"}'
+          - labels: 'ALERTS{alertname="OpenOriginUnfillableDeadlineMisses",alertstate="firing",channel="ch",track="v",severity="ticket"}'
             value: 1
 
   # 8. The first miss after the node has been scraped without the counter: it
@@ -206,17 +206,17 @@ tests:
   - name: "A6 8 the first miss after start, with no fill, fires"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_segments_missed_deadline_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_segments_missed_deadline_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '_x80 1x120'
     alert_rule_test:
-      - {eval_time: 30m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 30m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
     promql_expr_test:
       - eval_time: 21m
-        expr: &a6q 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing"}'
+        expr: &a6q 'ALERTS{alertname="OpenOriginUnfillableDeadlineMisses",alertstate="firing"}'
         exp_samples:
-          - labels: &a6n1 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing",instance="n1",job="fluxpackr",channel="ch",track="v",severity="ticket"}'
+          - labels: &a6n1 'ALERTS{alertname="OpenOriginUnfillableDeadlineMisses",alertstate="firing",instance="n1",job="open-origin",channel="ch",track="v",severity="ticket"}'
             value: 1
       - eval_time: 29m
         expr: *a6q
@@ -230,17 +230,17 @@ tests:
   - name: "A6 9 the first miss after start, in a fill that began with it, is forgiven"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_segments_missed_deadline_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_segments_missed_deadline_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '_x80 1x120'
-      - series: 'fluxpackr_segments_filled_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_segments_filled_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '_x80 3x120'
     alert_rule_test:
-      - {eval_time: 20m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
-      - {eval_time: 21m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
-      - {eval_time: 25m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
-      - {eval_time: 29m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 20m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 21m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 25m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 29m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
 
   # 10. Two misses on a fresh counter inside one fill: 1 at 20m, 2 at 21m.
   #     increase() sees one step, the fill forgives one, and so before #391 the
@@ -248,11 +248,11 @@ tests:
   - name: "A6 10 two misses on a fresh counter inside one fill fire"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_segments_missed_deadline_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_segments_missed_deadline_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '_x80 1x3 2x116'
-      - series: 'fluxpackr_segments_filled_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_segments_filled_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '_x80 3+4x8 35x111'
     promql_expr_test:
       - {eval_time: 22m, expr: *a6q, exp_samples: [{labels: *a6n1, value: 1}]}
@@ -267,14 +267,14 @@ tests:
   - name: "A6 11 a restart: the first miss after it fires once, across the handoff"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x80 0 1x119'
-      - series: 'fluxpackr_segments_missed_deadline_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_segments_missed_deadline_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '3x80 stale _x11 1x108'
-      - series: 'fluxpackr_segments_filled_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_segments_filled_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '40x80 stale'
     alert_rule_test:
-      - {eval_time: 34m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 34m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
     promql_expr_test:
       - {eval_time: 25m, expr: *a6q, exp_samples: [{labels: *a6n1, value: 1}]}
       - {eval_time: 29m, expr: *a6q, exp_samples: [{labels: *a6n1, value: 1}]}
@@ -288,39 +288,39 @@ tests:
   - name: "A6 12 a node unreachable for two minutes: its counters do not read as new"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x80 0x7 1x112'
-      - series: 'fluxpackr_segments_missed_deadline_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_segments_missed_deadline_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '3x80 stale _x7 3x112'
-      - series: 'fluxpackr_segments_filled_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_segments_filled_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '40x80 stale _x7 40x112'
     alert_rule_test:
-      - {eval_time: 21m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
-      - {eval_time: 22m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
-      - {eval_time: 25m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
-      - {eval_time: 31m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
-      - {eval_time: 32m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
-      - {eval_time: 33m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 21m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 22m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 25m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 31m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 32m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 33m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
 
   # ------------------------------------------------------------------------ A7
-  # FluxpackrSpansRefused, over fluxpackr_segments_refused_total{channel, track}.
+  # OpenOriginSpansRefused, over open_origin_segments_refused_total{channel, track}.
 
   # 1. The first refused span after the node has been scraped without the
   #    counter: it appears at 1 at 20m.
   - name: "A7 1 the first refused span after start fires"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_segments_refused_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_segments_refused_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '_x80 1x120'
     alert_rule_test:
-      - {eval_time: 35m, alertname: FluxpackrSpansRefused, exp_alerts: []}
+      - {eval_time: 35m, alertname: OpenOriginSpansRefused, exp_alerts: []}
     promql_expr_test:
       - eval_time: 20m
-        expr: &a7q 'ALERTS{alertname="FluxpackrSpansRefused",alertstate="firing"}'
+        expr: &a7q 'ALERTS{alertname="OpenOriginSpansRefused",alertstate="firing"}'
         exp_samples:
-          - labels: &a7n1 'ALERTS{alertname="FluxpackrSpansRefused",alertstate="firing",instance="n1",job="fluxpackr",channel="ch",track="v",severity="ticket"}'
+          - labels: &a7n1 'ALERTS{alertname="OpenOriginSpansRefused",alertstate="firing",instance="n1",job="open-origin",channel="ch",track="v",severity="ticket"}'
             value: 1
       - {eval_time: 34m, expr: *a7q, exp_samples: [{labels: *a7n1, value: 1}]}
 
@@ -329,13 +329,13 @@ tests:
   - name: "A7 2 an ordinary refusal fires for its window and clears"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_segments_refused_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_segments_refused_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '2x80 3x120'
     alert_rule_test:
-      - {eval_time: 20m, alertname: FluxpackrSpansRefused, exp_alerts: []}
-      - {eval_time: 35m, alertname: FluxpackrSpansRefused, exp_alerts: []}
+      - {eval_time: 20m, alertname: OpenOriginSpansRefused, exp_alerts: []}
+      - {eval_time: 35m, alertname: OpenOriginSpansRefused, exp_alerts: []}
     promql_expr_test:
       - {eval_time: 21m, expr: *a7q, exp_samples: [{labels: *a7n1, value: 1}]}
       - {eval_time: 34m, expr: *a7q, exp_samples: [{labels: *a7n1, value: 1}]}
@@ -348,12 +348,12 @@ tests:
   - name: "A7 3 a restart: a counter back at its old value still fires"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x80 0 1x119'
-      - series: 'fluxpackr_segments_refused_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_segments_refused_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '1x80 stale _x11 1x108'
     alert_rule_test:
-      - {eval_time: 39m, alertname: FluxpackrSpansRefused, exp_alerts: []}
+      - {eval_time: 39m, alertname: OpenOriginSpansRefused, exp_alerts: []}
     promql_expr_test:
       - {eval_time: 24m, expr: *a7q, exp_samples: [{labels: *a7n1, value: 1}]}
       - {eval_time: 30m, expr: *a7q, exp_samples: [{labels: *a7n1, value: 1}]}
@@ -366,18 +366,18 @@ tests:
   - name: "A7 4 a node unreachable for two minutes: its counters do not read as new"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x80 0x7 1x112'
-      - series: 'fluxpackr_segments_refused_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_segments_refused_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '2x80 stale _x7 2x112'
     alert_rule_test:
-      - {eval_time: 21m, alertname: FluxpackrSpansRefused, exp_alerts: []}
-      - {eval_time: 23m, alertname: FluxpackrSpansRefused, exp_alerts: []}
-      - {eval_time: 36m, alertname: FluxpackrSpansRefused, exp_alerts: []}
-      - {eval_time: 37m, alertname: FluxpackrSpansRefused, exp_alerts: []}
+      - {eval_time: 21m, alertname: OpenOriginSpansRefused, exp_alerts: []}
+      - {eval_time: 23m, alertname: OpenOriginSpansRefused, exp_alerts: []}
+      - {eval_time: 36m, alertname: OpenOriginSpansRefused, exp_alerts: []}
+      - {eval_time: 37m, alertname: OpenOriginSpansRefused, exp_alerts: []}
 
   # ------------------------------------------------------------------------ A8
-  # FluxpackrImplausibleTimestamps, over fluxpackr_pts_implausible_total, which
+  # OpenOriginImplausibleTimestamps, over open_origin_pts_implausible_total, which
   # fires above 10 in fifteen minutes: at 11, spelled >= 11 (#403).
 
   # 1. A first run of implausible units: v's counter appears at 14 and a's at 3.
@@ -385,19 +385,19 @@ tests:
   - name: "A8 1 a first run after start fires above the threshold, and only above it"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_pts_implausible_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '_x80 14x120'
-      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+      - series: 'open_origin_pts_implausible_total{instance="n1",job="open-origin",channel="ch",track="a"}'
         values: '_x80 3x120'
     alert_rule_test:
-      - {eval_time: 35m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
+      - {eval_time: 35m, alertname: OpenOriginImplausibleTimestamps, exp_alerts: []}
     promql_expr_test:
       - eval_time: 20m
-        expr: &a8q 'ALERTS{alertname="FluxpackrImplausibleTimestamps",alertstate="firing"}'
+        expr: &a8q 'ALERTS{alertname="OpenOriginImplausibleTimestamps",alertstate="firing"}'
         exp_samples:
-          - labels: &a8n1 'ALERTS{alertname="FluxpackrImplausibleTimestamps",alertstate="firing",instance="n1",job="fluxpackr",channel="ch",track="v",severity="ticket"}'
+          - labels: &a8n1 'ALERTS{alertname="OpenOriginImplausibleTimestamps",alertstate="firing",instance="n1",job="open-origin",channel="ch",track="v",severity="ticket"}'
             value: 1
       - {eval_time: 34m, expr: *a8q, exp_samples: [{labels: *a8n1, value: 1}]}
 
@@ -406,15 +406,15 @@ tests:
   - name: "A8 2 an ordinary run fires above the threshold, and only above it"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_pts_implausible_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '20x80 34x120'
-      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+      - series: 'open_origin_pts_implausible_total{instance="n1",job="open-origin",channel="ch",track="a"}'
         values: '20x80 25x120'
     alert_rule_test:
-      - {eval_time: 20m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
-      - {eval_time: 35m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
+      - {eval_time: 20m, alertname: OpenOriginImplausibleTimestamps, exp_alerts: []}
+      - {eval_time: 35m, alertname: OpenOriginImplausibleTimestamps, exp_alerts: []}
     promql_expr_test:
       - {eval_time: 21m, expr: *a8q, exp_samples: [{labels: *a8n1, value: 1}]}
       - {eval_time: 34m, expr: *a8q, exp_samples: [{labels: *a8n1, value: 1}]}
@@ -426,12 +426,12 @@ tests:
   - name: "A8 3 a restart: the run after it fires once, across the handoff"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x80 0 1x119'
-      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_pts_implausible_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '20x80 stale _x11 14x108'
     alert_rule_test:
-      - {eval_time: 39m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
+      - {eval_time: 39m, alertname: OpenOriginImplausibleTimestamps, exp_alerts: []}
     promql_expr_test:
       - {eval_time: 24m, expr: *a8q, exp_samples: [{labels: *a8n1, value: 1}]}
       - {eval_time: 34m, expr: *a8q, exp_samples: [{labels: *a8n1, value: 1}]}
@@ -442,15 +442,15 @@ tests:
   - name: "A8 4 a node unreachable for two minutes: its counters do not read as new"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x80 0x7 1x112'
-      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_pts_implausible_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '20x80 stale _x7 20x112'
     alert_rule_test:
-      - {eval_time: 21m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
-      - {eval_time: 23m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
-      - {eval_time: 36m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
-      - {eval_time: 37m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
+      - {eval_time: 21m, alertname: OpenOriginImplausibleTimestamps, exp_alerts: []}
+      - {eval_time: 23m, alertname: OpenOriginImplausibleTimestamps, exp_alerts: []}
+      - {eval_time: 36m, alertname: OpenOriginImplausibleTimestamps, exp_alerts: []}
+      - {eval_time: 37m, alertname: OpenOriginImplausibleTimestamps, exp_alerts: []}
 
   # 5. The threshold's boundary (#403). On counters that already existed, ch's
   #    v climbs by 11 at 20m15s and fires, and a climbs by exactly 10 and does
@@ -460,23 +460,23 @@ tests:
   - name: "A8 5 exactly ten is silent and eleven fires, on an old counter and on a new one"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_pts_implausible_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '20x80 31x120'
-      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+      - series: 'open_origin_pts_implausible_total{instance="n1",job="open-origin",channel="ch",track="a"}'
         values: '20x80 30x120'
-      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch2",track="v"}'
+      - series: 'open_origin_pts_implausible_total{instance="n1",job="open-origin",channel="ch2",track="v"}'
         values: '_x80 11x120'
-      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch2",track="a"}'
+      - series: 'open_origin_pts_implausible_total{instance="n1",job="open-origin",channel="ch2",track="a"}'
         values: '_x80 10x120'
     alert_rule_test:
-      - {eval_time: 35m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
+      - {eval_time: 35m, alertname: OpenOriginImplausibleTimestamps, exp_alerts: []}
     promql_expr_test:
       - eval_time: 20m
         expr: *a8q
         exp_samples:
-          - labels: &a8n2 'ALERTS{alertname="FluxpackrImplausibleTimestamps",alertstate="firing",instance="n1",job="fluxpackr",channel="ch2",track="v",severity="ticket"}'
+          - labels: &a8n2 'ALERTS{alertname="OpenOriginImplausibleTimestamps",alertstate="firing",instance="n1",job="open-origin",channel="ch2",track="v",severity="ticket"}'
             value: 1
       - {eval_time: 21m, expr: *a8q, exp_samples: [{labels: *a8n1, value: 1}, {labels: *a8n2, value: 1}]}
       - {eval_time: 34m, expr: *a8q, exp_samples: [{labels: *a8n1, value: 1}, {labels: *a8n2, value: 1}]}
@@ -491,17 +491,17 @@ tests:
   - name: "A8 6 exactly ten seen by a Prometheus scraping for ninety seconds is silent"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '_x74 1x125'
-      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_pts_implausible_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '_x74 20 30x124'
     alert_rule_test:
-      - {eval_time: 20m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
-      - {eval_time: 21m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
-      - {eval_time: 30m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
+      - {eval_time: 20m, alertname: OpenOriginImplausibleTimestamps, exp_alerts: []}
+      - {eval_time: 21m, alertname: OpenOriginImplausibleTimestamps, exp_alerts: []}
+      - {eval_time: 30m, alertname: OpenOriginImplausibleTimestamps, exp_alerts: []}
 
   # ----------------------------------------------------------------------- A11
-  # FluxpackrSpillRefusingPacks, over fluxpackr_spill_packs_refused_total, with
+  # OpenOriginSpillRefusingPacks, over open_origin_spill_packs_refused_total, with
   # a thirty-minute window.
 
   # 1. The first refused pack after the node has been scraped without the
@@ -509,17 +509,17 @@ tests:
   - name: "A11 1 the first refused pack after start fires"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x400'
-      - series: 'fluxpackr_spill_packs_refused_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_spill_packs_refused_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '_x160 1x240'
     alert_rule_test:
-      - {eval_time: 70m, alertname: FluxpackrSpillRefusingPacks, exp_alerts: []}
+      - {eval_time: 70m, alertname: OpenOriginSpillRefusingPacks, exp_alerts: []}
     promql_expr_test:
       - eval_time: 40m
-        expr: &a11q 'ALERTS{alertname="FluxpackrSpillRefusingPacks",alertstate="firing"}'
+        expr: &a11q 'ALERTS{alertname="OpenOriginSpillRefusingPacks",alertstate="firing"}'
         exp_samples:
-          - labels: &a11n1 'ALERTS{alertname="FluxpackrSpillRefusingPacks",alertstate="firing",instance="n1",job="fluxpackr",channel="ch",track="v",severity="ticket"}'
+          - labels: &a11n1 'ALERTS{alertname="OpenOriginSpillRefusingPacks",alertstate="firing",instance="n1",job="open-origin",channel="ch",track="v",severity="ticket"}'
             value: 1
       - {eval_time: 69m, expr: *a11q, exp_samples: [{labels: *a11n1, value: 1}]}
 
@@ -527,13 +527,13 @@ tests:
   - name: "A11 2 an ordinary refusal fires for its window and clears"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x400'
-      - series: 'fluxpackr_spill_packs_refused_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_spill_packs_refused_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '2x160 3x240'
     alert_rule_test:
-      - {eval_time: 40m, alertname: FluxpackrSpillRefusingPacks, exp_alerts: []}
-      - {eval_time: 70m, alertname: FluxpackrSpillRefusingPacks, exp_alerts: []}
+      - {eval_time: 40m, alertname: OpenOriginSpillRefusingPacks, exp_alerts: []}
+      - {eval_time: 70m, alertname: OpenOriginSpillRefusingPacks, exp_alerts: []}
     promql_expr_test:
       - {eval_time: 41m, expr: *a11q, exp_samples: [{labels: *a11n1, value: 1}]}
       - {eval_time: 69m, expr: *a11q, exp_samples: [{labels: *a11n1, value: 1}]}
@@ -543,12 +543,12 @@ tests:
   - name: "A11 3 a restart: a counter back at its old value still fires"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x80 0 1x319'
-      - series: 'fluxpackr_spill_packs_refused_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_spill_packs_refused_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '1x80 stale _x11 1x308'
     alert_rule_test:
-      - {eval_time: 54m, alertname: FluxpackrSpillRefusingPacks, exp_alerts: []}
+      - {eval_time: 54m, alertname: OpenOriginSpillRefusingPacks, exp_alerts: []}
     promql_expr_test:
       - {eval_time: 24m, expr: *a11q, exp_samples: [{labels: *a11n1, value: 1}]}
       - {eval_time: 45m, expr: *a11q, exp_samples: [{labels: *a11n1, value: 1}]}
@@ -559,18 +559,18 @@ tests:
   - name: "A11 4 a node unreachable for two minutes: its counters do not read as new"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x80 0x7 1x312'
-      - series: 'fluxpackr_spill_packs_refused_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_spill_packs_refused_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '2x80 stale _x7 2x312'
     alert_rule_test:
-      - {eval_time: 21m, alertname: FluxpackrSpillRefusingPacks, exp_alerts: []}
-      - {eval_time: 23m, alertname: FluxpackrSpillRefusingPacks, exp_alerts: []}
-      - {eval_time: 51m, alertname: FluxpackrSpillRefusingPacks, exp_alerts: []}
-      - {eval_time: 52m, alertname: FluxpackrSpillRefusingPacks, exp_alerts: []}
+      - {eval_time: 21m, alertname: OpenOriginSpillRefusingPacks, exp_alerts: []}
+      - {eval_time: 23m, alertname: OpenOriginSpillRefusingPacks, exp_alerts: []}
+      - {eval_time: 51m, alertname: OpenOriginSpillRefusingPacks, exp_alerts: []}
+      - {eval_time: 52m, alertname: OpenOriginSpillRefusingPacks, exp_alerts: []}
 
   # ----------------------------------------------------------------------- A26
-  # FluxpackrUnanchorableMedia, over fluxpackr_units_unanchorable_total, with a
+  # OpenOriginUnanchorableMedia, over open_origin_units_unanchorable_total, with a
   # five-minute window. Its smallest reading is a whole evidence buffer, 256.
 
   # 1. The first refusal after the node has been scraped without the counter:
@@ -578,17 +578,17 @@ tests:
   - name: "A26 1 the first refusal after start fires"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_units_unanchorable_total{instance="n1",job="fluxpackr",channel="ch",reason="off-map",track="v"}'
+      - series: 'open_origin_units_unanchorable_total{instance="n1",job="open-origin",channel="ch",reason="off-map",track="v"}'
         values: '_x80 256x120'
     alert_rule_test:
-      - {eval_time: 25m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
+      - {eval_time: 25m, alertname: OpenOriginUnanchorableMedia, exp_alerts: []}
     promql_expr_test:
       - eval_time: 20m
-        expr: &a26q 'ALERTS{alertname="FluxpackrUnanchorableMedia",alertstate="firing"}'
+        expr: &a26q 'ALERTS{alertname="OpenOriginUnanchorableMedia",alertstate="firing"}'
         exp_samples:
-          - labels: &a26n1 'ALERTS{alertname="FluxpackrUnanchorableMedia",alertstate="firing",instance="n1",job="fluxpackr",channel="ch",reason="off-map",track="v",severity="ticket"}'
+          - labels: &a26n1 'ALERTS{alertname="OpenOriginUnanchorableMedia",alertstate="firing",instance="n1",job="open-origin",channel="ch",reason="off-map",track="v",severity="ticket"}'
             value: 1
       - {eval_time: 24m, expr: *a26q, exp_samples: [{labels: *a26n1, value: 1}]}
 
@@ -597,13 +597,13 @@ tests:
   - name: "A26 2 an ordinary refusal fires for its window and clears"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_units_unanchorable_total{instance="n1",job="fluxpackr",channel="ch",reason="off-map",track="v"}'
+      - series: 'open_origin_units_unanchorable_total{instance="n1",job="open-origin",channel="ch",reason="off-map",track="v"}'
         values: '256x80 512x120'
     alert_rule_test:
-      - {eval_time: 20m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
-      - {eval_time: 25m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
+      - {eval_time: 20m, alertname: OpenOriginUnanchorableMedia, exp_alerts: []}
+      - {eval_time: 25m, alertname: OpenOriginUnanchorableMedia, exp_alerts: []}
     promql_expr_test:
       - {eval_time: 21m, expr: *a26q, exp_samples: [{labels: *a26n1, value: 1}]}
       - {eval_time: 24m, expr: *a26q, exp_samples: [{labels: *a26n1, value: 1}]}
@@ -613,12 +613,12 @@ tests:
   - name: "A26 3 a restart: a counter back at its old value still fires"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x80 0 1x119'
-      - series: 'fluxpackr_units_unanchorable_total{instance="n1",job="fluxpackr",channel="ch",reason="off-map",track="v"}'
+      - series: 'open_origin_units_unanchorable_total{instance="n1",job="open-origin",channel="ch",reason="off-map",track="v"}'
         values: '256x80 stale _x11 256x108'
     alert_rule_test:
-      - {eval_time: 29m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
+      - {eval_time: 29m, alertname: OpenOriginUnanchorableMedia, exp_alerts: []}
     promql_expr_test:
       - {eval_time: 24m, expr: *a26q, exp_samples: [{labels: *a26n1, value: 1}]}
       - {eval_time: 25m, expr: *a26q, exp_samples: [{labels: *a26n1, value: 1}]}
@@ -629,31 +629,31 @@ tests:
   - name: "A26 4 a node unreachable for two minutes: its counters do not read as new"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x80 0x7 1x112'
-      - series: 'fluxpackr_units_unanchorable_total{instance="n1",job="fluxpackr",channel="ch",reason="off-map",track="v"}'
+      - series: 'open_origin_units_unanchorable_total{instance="n1",job="open-origin",channel="ch",reason="off-map",track="v"}'
         values: '256x80 stale _x7 256x112'
     alert_rule_test:
-      - {eval_time: 21m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
-      - {eval_time: 23m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
-      - {eval_time: 26m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
-      - {eval_time: 27m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
+      - {eval_time: 21m, alertname: OpenOriginUnanchorableMedia, exp_alerts: []}
+      - {eval_time: 23m, alertname: OpenOriginUnanchorableMedia, exp_alerts: []}
+      - {eval_time: 26m, alertname: OpenOriginUnanchorableMedia, exp_alerts: []}
+      - {eval_time: 27m, alertname: OpenOriginUnanchorableMedia, exp_alerts: []}
 
   # 5. A GOP refusal (#1640): the channel fails and pages as A14, and its count
   #    on the same series, 1 at 20m, is not A26's to read.
   - name: "A26 5 a GOP refusal does not fire"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_units_unanchorable_total{instance="n1",job="fluxpackr",channel="ch",reason="gop-off-grid",track="v"}'
+      - series: 'open_origin_units_unanchorable_total{instance="n1",job="open-origin",channel="ch",reason="gop-off-grid",track="v"}'
         values: '_x80 1x120'
     promql_expr_test:
       - {eval_time: 20m, expr: *a26q, exp_samples: []}
       - {eval_time: 24m, expr: *a26q, exp_samples: []}
 
   # ----------------------------------------------------------------------- A18
-  # FluxpackrReanchorChurn, over fluxpackr_reanchors_total{channel, cause}
+  # OpenOriginReanchorChurn, over open_origin_reanchors_total{channel, cause}
   # summed over cause (#759), which fires above 6 in an hour: at 7, spelled
   # >= 7 (#403). Every cause is exported from 0 for every channel, so it has no
   # first-increment arm.
@@ -664,20 +664,20 @@ tests:
   - name: "A18 1 exactly six re-anchors in an hour are silent and seven fire"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x600'
-      - series: 'fluxpackr_reanchors_total{instance="n1",job="fluxpackr",channel="ch",cause="timeline"}'
+      - series: 'open_origin_reanchors_total{instance="n1",job="open-origin",channel="ch",cause="timeline"}'
         values: '2x280 9x320'
-      - series: 'fluxpackr_reanchors_total{instance="n1",job="fluxpackr",channel="ch2",cause="timeline"}'
+      - series: 'open_origin_reanchors_total{instance="n1",job="open-origin",channel="ch2",cause="timeline"}'
         values: '2x280 8x320'
     alert_rule_test:
-      - {eval_time: 70m, alertname: FluxpackrReanchorChurn, exp_alerts: []}
-      - {eval_time: 130m, alertname: FluxpackrReanchorChurn, exp_alerts: []}
+      - {eval_time: 70m, alertname: OpenOriginReanchorChurn, exp_alerts: []}
+      - {eval_time: 130m, alertname: OpenOriginReanchorChurn, exp_alerts: []}
     promql_expr_test:
       - eval_time: 71m
-        expr: &a18q 'ALERTS{alertname="FluxpackrReanchorChurn",alertstate="firing"}'
+        expr: &a18q 'ALERTS{alertname="OpenOriginReanchorChurn",alertstate="firing"}'
         exp_samples:
-          - labels: &a18n1 'ALERTS{alertname="FluxpackrReanchorChurn",alertstate="firing",instance="n1",job="fluxpackr",channel="ch",severity="ticket"}'
+          - labels: &a18n1 'ALERTS{alertname="OpenOriginReanchorChurn",alertstate="firing",instance="n1",job="open-origin",channel="ch",severity="ticket"}'
             value: 1
       - {eval_time: 100m, expr: *a18q, exp_samples: [{labels: *a18n1, value: 1}]}
       - {eval_time: 129m, expr: *a18q, exp_samples: [{labels: *a18n1, value: 1}]}
@@ -688,14 +688,14 @@ tests:
   - name: "A18 2 exactly six seen by a Prometheus scraping for a minute is silent"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '_x276 1x323'
-      - series: 'fluxpackr_reanchors_total{instance="n1",job="fluxpackr",channel="ch",cause="timeline"}'
+      - series: 'open_origin_reanchors_total{instance="n1",job="open-origin",channel="ch",cause="timeline"}'
         values: '_x276 2 8x322'
     alert_rule_test:
-      - {eval_time: 70m, alertname: FluxpackrReanchorChurn, exp_alerts: []}
-      - {eval_time: 71m, alertname: FluxpackrReanchorChurn, exp_alerts: []}
-      - {eval_time: 100m, alertname: FluxpackrReanchorChurn, exp_alerts: []}
+      - {eval_time: 70m, alertname: OpenOriginReanchorChurn, exp_alerts: []}
+      - {eval_time: 71m, alertname: OpenOriginReanchorChurn, exp_alerts: []}
+      - {eval_time: 100m, alertname: OpenOriginReanchorChurn, exp_alerts: []}
 
   # 3. The causes are one count (#759): ch re-anchors four times on a rebind
   #    and three times on its timeline in the same hour, seven in all, and
@@ -703,23 +703,23 @@ tests:
   - name: "A18 3 the count is summed over cause"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x600'
-      - series: 'fluxpackr_reanchors_total{instance="n1",job="fluxpackr",channel="ch",cause="rebind"}'
+      - series: 'open_origin_reanchors_total{instance="n1",job="open-origin",channel="ch",cause="rebind"}'
         values: '0x280 4x320'
-      - series: 'fluxpackr_reanchors_total{instance="n1",job="fluxpackr",channel="ch",cause="timeline"}'
+      - series: 'open_origin_reanchors_total{instance="n1",job="open-origin",channel="ch",cause="timeline"}'
         values: '0x280 3x320'
-      - series: 'fluxpackr_reanchors_total{instance="n1",job="fluxpackr",channel="ch2",cause="rebind"}'
+      - series: 'open_origin_reanchors_total{instance="n1",job="open-origin",channel="ch2",cause="rebind"}'
         values: '0x280 3x320'
-      - series: 'fluxpackr_reanchors_total{instance="n1",job="fluxpackr",channel="ch2",cause="timeline"}'
+      - series: 'open_origin_reanchors_total{instance="n1",job="open-origin",channel="ch2",cause="timeline"}'
         values: '0x280 3x320'
     alert_rule_test:
-      - {eval_time: 70m, alertname: FluxpackrReanchorChurn, exp_alerts: []}
+      - {eval_time: 70m, alertname: OpenOriginReanchorChurn, exp_alerts: []}
     promql_expr_test:
       - {eval_time: 100m, expr: *a18q, exp_samples: [{labels: *a18n1, value: 1}]}
 
   # ----------------------------------------------------------------------- A19
-  # FluxpackrFormatChurn, over fluxpackr_format_changes_total{channel, track},
+  # OpenOriginFormatChurn, over open_origin_format_changes_total{channel, track},
   # which fires above 3 in an hour (#397): at 4, spelled >= 4 (#403). The
   # window is an hour, so these cases run for 150 minutes and their events are
   # at 70m.
@@ -730,19 +730,19 @@ tests:
   - name: "A19 1 a first burst after start fires above the threshold, and only above it"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x600'
-      - series: 'fluxpackr_format_changes_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_format_changes_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '_x280 4x320'
-      - series: 'fluxpackr_format_changes_total{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+      - series: 'open_origin_format_changes_total{instance="n1",job="open-origin",channel="ch",track="a"}'
         values: '_x280 3x320'
     alert_rule_test:
-      - {eval_time: 130m, alertname: FluxpackrFormatChurn, exp_alerts: []}
+      - {eval_time: 130m, alertname: OpenOriginFormatChurn, exp_alerts: []}
     promql_expr_test:
       - eval_time: 70m
-        expr: &a19q 'ALERTS{alertname="FluxpackrFormatChurn",alertstate="firing"}'
+        expr: &a19q 'ALERTS{alertname="OpenOriginFormatChurn",alertstate="firing"}'
         exp_samples:
-          - labels: &a19n1 'ALERTS{alertname="FluxpackrFormatChurn",alertstate="firing",instance="n1",job="fluxpackr",channel="ch",track="v",severity="ticket"}'
+          - labels: &a19n1 'ALERTS{alertname="OpenOriginFormatChurn",alertstate="firing",instance="n1",job="open-origin",channel="ch",track="v",severity="ticket"}'
             value: 1
       - {eval_time: 129m, expr: *a19q, exp_samples: [{labels: *a19n1, value: 1}]}
 
@@ -752,15 +752,15 @@ tests:
   - name: "A19 2 ordinary churn fires above the threshold, and only above it"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x600'
-      - series: 'fluxpackr_format_changes_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_format_changes_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '5x280 9x320'
-      - series: 'fluxpackr_format_changes_total{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+      - series: 'open_origin_format_changes_total{instance="n1",job="open-origin",channel="ch",track="a"}'
         values: '5x280 8x320'
     alert_rule_test:
-      - {eval_time: 70m, alertname: FluxpackrFormatChurn, exp_alerts: []}
-      - {eval_time: 130m, alertname: FluxpackrFormatChurn, exp_alerts: []}
+      - {eval_time: 70m, alertname: OpenOriginFormatChurn, exp_alerts: []}
+      - {eval_time: 130m, alertname: OpenOriginFormatChurn, exp_alerts: []}
     promql_expr_test:
       - {eval_time: 71m, expr: *a19q, exp_samples: [{labels: *a19n1, value: 1}]}
       - {eval_time: 129m, expr: *a19q, exp_samples: [{labels: *a19n1, value: 1}]}
@@ -772,12 +772,12 @@ tests:
   - name: "A19 3 a restart: the churn after it fires once, across the handoff"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x280 0 1x319'
-      - series: 'fluxpackr_format_changes_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_format_changes_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '6x280 stale _x11 4x308'
     alert_rule_test:
-      - {eval_time: 134m, alertname: FluxpackrFormatChurn, exp_alerts: []}
+      - {eval_time: 134m, alertname: OpenOriginFormatChurn, exp_alerts: []}
     promql_expr_test:
       - {eval_time: 74m, expr: *a19q, exp_samples: [{labels: *a19n1, value: 1}]}
       - {eval_time: 129m, expr: *a19q, exp_samples: [{labels: *a19n1, value: 1}]}
@@ -790,15 +790,15 @@ tests:
   - name: "A19 4 a node unreachable for two minutes: its counters do not read as new"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x280 0x7 1x312'
-      - series: 'fluxpackr_format_changes_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_format_changes_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '6x280 stale _x7 6x312'
     alert_rule_test:
-      - {eval_time: 71m, alertname: FluxpackrFormatChurn, exp_alerts: []}
-      - {eval_time: 73m, alertname: FluxpackrFormatChurn, exp_alerts: []}
-      - {eval_time: 131m, alertname: FluxpackrFormatChurn, exp_alerts: []}
-      - {eval_time: 132m, alertname: FluxpackrFormatChurn, exp_alerts: []}
+      - {eval_time: 71m, alertname: OpenOriginFormatChurn, exp_alerts: []}
+      - {eval_time: 73m, alertname: OpenOriginFormatChurn, exp_alerts: []}
+      - {eval_time: 131m, alertname: OpenOriginFormatChurn, exp_alerts: []}
+      - {eval_time: 132m, alertname: OpenOriginFormatChurn, exp_alerts: []}
 
   # 5. Exactly three, seen by a Prometheus that has scraped the node for only
   #    thirty seconds: nothing before 70m30s, and a step from 5 to 8 at
@@ -807,17 +807,17 @@ tests:
   - name: "A19 5 exactly three seen by a Prometheus scraping for thirty seconds is silent"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '_x282 1x317'
-      - series: 'fluxpackr_format_changes_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_format_changes_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '_x282 5 8x316'
     alert_rule_test:
-      - {eval_time: 71m, alertname: FluxpackrFormatChurn, exp_alerts: []}
-      - {eval_time: 72m, alertname: FluxpackrFormatChurn, exp_alerts: []}
-      - {eval_time: 100m, alertname: FluxpackrFormatChurn, exp_alerts: []}
+      - {eval_time: 71m, alertname: OpenOriginFormatChurn, exp_alerts: []}
+      - {eval_time: 72m, alertname: OpenOriginFormatChurn, exp_alerts: []}
+      - {eval_time: 100m, alertname: OpenOriginFormatChurn, exp_alerts: []}
 
   # ----------------------------------------------------------------------- A22
-  # FluxpackrPreviewDecoderPanicked, over fluxpackr_preview_failures_total's
+  # OpenOriginPreviewDecoderPanicked, over open_origin_preview_failures_total's
   # panic child, with an hour's window (#397). The vector is labelled by
   # channel and reason (#1604); the other reasons are here to show the rule
   # reads panic alone.
@@ -827,19 +827,19 @@ tests:
   - name: "A22 1 the first panic after start fires"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x600'
-      - series: 'fluxpackr_preview_failures_total{channel="c1",instance="n1",job="fluxpackr",reason="panic"}'
+      - series: 'open_origin_preview_failures_total{channel="c1",instance="n1",job="open-origin",reason="panic"}'
         values: '_x280 1x320'
-      - series: 'fluxpackr_preview_failures_total{channel="c1",instance="n1",job="fluxpackr",reason="decode"}'
+      - series: 'open_origin_preview_failures_total{channel="c1",instance="n1",job="open-origin",reason="decode"}'
         values: '_x280 5x320'
     alert_rule_test:
-      - {eval_time: 130m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
+      - {eval_time: 130m, alertname: OpenOriginPreviewDecoderPanicked, exp_alerts: []}
     promql_expr_test:
       - eval_time: 70m
-        expr: &a22q 'ALERTS{alertname="FluxpackrPreviewDecoderPanicked",alertstate="firing"}'
+        expr: &a22q 'ALERTS{alertname="OpenOriginPreviewDecoderPanicked",alertstate="firing"}'
         exp_samples:
-          - labels: &a22n1 'ALERTS{alertname="FluxpackrPreviewDecoderPanicked",alertstate="firing",channel="c1",instance="n1",job="fluxpackr",reason="panic",severity="ticket"}'
+          - labels: &a22n1 'ALERTS{alertname="OpenOriginPreviewDecoderPanicked",alertstate="firing",channel="c1",instance="n1",job="open-origin",reason="panic",severity="ticket"}'
             value: 1
       - {eval_time: 129m, expr: *a22q, exp_samples: [{labels: *a22n1, value: 1}]}
 
@@ -848,15 +848,15 @@ tests:
   - name: "A22 2 an ordinary panic fires for its window and clears"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x600'
-      - series: 'fluxpackr_preview_failures_total{channel="c1",instance="n1",job="fluxpackr",reason="panic"}'
+      - series: 'open_origin_preview_failures_total{channel="c1",instance="n1",job="open-origin",reason="panic"}'
         values: '1x280 2x320'
-      - series: 'fluxpackr_preview_failures_total{channel="c1",instance="n1",job="fluxpackr",reason="decode"}'
+      - series: 'open_origin_preview_failures_total{channel="c1",instance="n1",job="open-origin",reason="decode"}'
         values: '3x280 9x320'
     alert_rule_test:
-      - {eval_time: 70m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
-      - {eval_time: 130m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
+      - {eval_time: 70m, alertname: OpenOriginPreviewDecoderPanicked, exp_alerts: []}
+      - {eval_time: 130m, alertname: OpenOriginPreviewDecoderPanicked, exp_alerts: []}
     promql_expr_test:
       - {eval_time: 71m, expr: *a22q, exp_samples: [{labels: *a22n1, value: 1}]}
       - {eval_time: 129m, expr: *a22q, exp_samples: [{labels: *a22n1, value: 1}]}
@@ -866,12 +866,12 @@ tests:
   - name: "A22 3 a restart: a child back at its old value still fires"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x280 0 1x319'
-      - series: 'fluxpackr_preview_failures_total{channel="c1",instance="n1",job="fluxpackr",reason="panic"}'
+      - series: 'open_origin_preview_failures_total{channel="c1",instance="n1",job="open-origin",reason="panic"}'
         values: '1x280 stale _x11 1x308'
     alert_rule_test:
-      - {eval_time: 134m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
+      - {eval_time: 134m, alertname: OpenOriginPreviewDecoderPanicked, exp_alerts: []}
     promql_expr_test:
       - {eval_time: 74m, expr: *a22q, exp_samples: [{labels: *a22n1, value: 1}]}
       - {eval_time: 100m, expr: *a22q, exp_samples: [{labels: *a22n1, value: 1}]}
@@ -882,15 +882,15 @@ tests:
   - name: "A22 4 a node unreachable for two minutes: its counters do not read as new"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x280 0x7 1x312'
-      - series: 'fluxpackr_preview_failures_total{channel="c1",instance="n1",job="fluxpackr",reason="panic"}'
+      - series: 'open_origin_preview_failures_total{channel="c1",instance="n1",job="open-origin",reason="panic"}'
         values: '1x280 stale _x7 1x312'
     alert_rule_test:
-      - {eval_time: 71m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
-      - {eval_time: 73m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
-      - {eval_time: 131m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
-      - {eval_time: 132m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
+      - {eval_time: 71m, alertname: OpenOriginPreviewDecoderPanicked, exp_alerts: []}
+      - {eval_time: 73m, alertname: OpenOriginPreviewDecoderPanicked, exp_alerts: []}
+      - {eval_time: 131m, alertname: OpenOriginPreviewDecoderPanicked, exp_alerts: []}
+      - {eval_time: 132m, alertname: OpenOriginPreviewDecoderPanicked, exp_alerts: []}
 
   # 5. A tile's panic (#996): the thumbnail counter's panic child exists at zero
   #    from the channel's open and goes 0 to 1 at 70m, beside the same channel's
@@ -900,22 +900,22 @@ tests:
   - name: "A22 5 a tile's panic fires for its channel and clears"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x600'
-      - series: 'fluxpackr_thumbnail_failures_total{instance="n1",job="fluxpackr",channel="ch",reason="panic"}'
+      - series: 'open_origin_thumbnail_failures_total{instance="n1",job="open-origin",channel="ch",reason="panic"}'
         values: '0x280 1x320'
-      - series: 'fluxpackr_thumbnail_failures_total{instance="n1",job="fluxpackr",channel="ch",reason="budget"}'
+      - series: 'open_origin_thumbnail_failures_total{instance="n1",job="open-origin",channel="ch",reason="budget"}'
         values: '0x280 5x320'
-      - series: 'fluxpackr_thumbnail_failures_total{instance="n1",job="fluxpackr",channel="other",reason="panic"}'
+      - series: 'open_origin_thumbnail_failures_total{instance="n1",job="open-origin",channel="other",reason="panic"}'
         values: '0x600'
     alert_rule_test:
-      - {eval_time: 60m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
-      - {eval_time: 132m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
+      - {eval_time: 60m, alertname: OpenOriginPreviewDecoderPanicked, exp_alerts: []}
+      - {eval_time: 132m, alertname: OpenOriginPreviewDecoderPanicked, exp_alerts: []}
     promql_expr_test:
       - eval_time: 71m
         expr: *a22q
         exp_samples:
-          - labels: 'ALERTS{alertname="FluxpackrPreviewDecoderPanicked",alertstate="firing",channel="ch",instance="n1",job="fluxpackr",reason="panic",severity="ticket"}'
+          - labels: 'ALERTS{alertname="OpenOriginPreviewDecoderPanicked",alertstate="firing",channel="ch",instance="n1",job="open-origin",reason="panic",severity="ticket"}'
             value: 1
       - {eval_time: 132m, expr: *a22q, exp_samples: []}
 
@@ -926,17 +926,17 @@ tests:
   - name: "A22 6 a tile's panic before its first scrape fires"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x600'
-      - series: 'fluxpackr_thumbnail_failures_total{instance="n1",job="fluxpackr",channel="ch",reason="panic"}'
+      - series: 'open_origin_thumbnail_failures_total{instance="n1",job="open-origin",channel="ch",reason="panic"}'
         values: '_x120 1x480'
     promql_expr_test:
       - eval_time: 31m
         expr: *a22q
         exp_samples:
-          - labels: 'ALERTS{alertname="FluxpackrPreviewDecoderPanicked",alertstate="firing",channel="ch",instance="n1",job="fluxpackr",reason="panic",severity="ticket"}'
+          - labels: 'ALERTS{alertname="OpenOriginPreviewDecoderPanicked",alertstate="firing",channel="ch",instance="n1",job="open-origin",reason="panic",severity="ticket"}'
             value: 1
-      - {eval_time: 45m, expr: *a22q, exp_samples: [{labels: 'ALERTS{alertname="FluxpackrPreviewDecoderPanicked",alertstate="firing",channel="ch",instance="n1",job="fluxpackr",reason="panic",severity="ticket"}', value: 1}]}
+      - {eval_time: 45m, expr: *a22q, exp_samples: [{labels: 'ALERTS{alertname="OpenOriginPreviewDecoderPanicked",alertstate="firing",channel="ch",instance="n1",job="open-origin",reason="panic",severity="ticket"}', value: 1}]}
       - {eval_time: 95m, expr: *a22q, exp_samples: []}
 
   # 7. Tile failures of every other reason alone, the panic child flat at zero:
@@ -944,18 +944,18 @@ tests:
   - name: "A22 7 tile failures other than panic do not fire"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x600'
-      - series: 'fluxpackr_thumbnail_failures_total{instance="n1",job="fluxpackr",channel="ch",reason="panic"}'
+      - series: 'open_origin_thumbnail_failures_total{instance="n1",job="open-origin",channel="ch",reason="panic"}'
         values: '0x600'
-      - series: 'fluxpackr_thumbnail_failures_total{instance="n1",job="fluxpackr",channel="ch",reason="decode"}'
+      - series: 'open_origin_thumbnail_failures_total{instance="n1",job="open-origin",channel="ch",reason="decode"}'
         values: '0x280 4x320'
     promql_expr_test:
       - {eval_time: 71m, expr: *a22q, exp_samples: []}
       - {eval_time: 129m, expr: *a22q, exp_samples: []}
 
   # ------------------------------------------------------------------------ A2
-  # FluxpackrRenditionOnFiller (#398), for: 10m. The fill counter already
+  # OpenOriginRenditionOnFiller (#398), for: 10m. The fill counter already
   # exists (an earlier outage put it there); from 10m15s it climbs one a scrape
   # on the tracks being filled, so its rate is above zero from 11m and the
   # alert fires at 21m.
@@ -965,23 +965,23 @@ tests:
   - name: "A2 1 one rendition on filler fires for that rendition"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_segments_filled_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_segments_filled_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '10x40 11+1x159'
-      - series: 'fluxpackr_segments_filled_total{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+      - series: 'open_origin_segments_filled_total{instance="n1",job="open-origin",channel="ch",track="a"}'
         values: '10x200'
-      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch",state="FILLER"}'
+      - series: 'open_origin_channel_state{instance="n1",job="open-origin",channel="ch",state="FILLER"}'
         values: '0x200'
-      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch",state="DEGRADED"}'
+      - series: 'open_origin_channel_state{instance="n1",job="open-origin",channel="ch",state="DEGRADED"}'
         values: '0x40 1x159'
     alert_rule_test:
-      - {eval_time: 20m, alertname: FluxpackrRenditionOnFiller, exp_alerts: []}
+      - {eval_time: 20m, alertname: OpenOriginRenditionOnFiller, exp_alerts: []}
     promql_expr_test:
       - eval_time: 21m
-        expr: &a2q 'ALERTS{alertname="FluxpackrRenditionOnFiller",alertstate="firing"}'
+        expr: &a2q 'ALERTS{alertname="OpenOriginRenditionOnFiller",alertstate="firing"}'
         exp_samples:
-          - labels: &a2v 'ALERTS{alertname="FluxpackrRenditionOnFiller",alertstate="firing",channel="ch",track="v",severity="ticket"}'
+          - labels: &a2v 'ALERTS{alertname="OpenOriginRenditionOnFiller",alertstate="firing",channel="ch",track="v",severity="ticket"}'
             value: 1
       - {eval_time: 40m, expr: *a2q, exp_samples: [{labels: *a2v, value: 1}]}
 
@@ -990,40 +990,40 @@ tests:
   - name: "A2 2 a wholly-filled channel does not fire per rendition"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_segments_filled_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_segments_filled_total{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '10x40 11+1x159'
-      - series: 'fluxpackr_segments_filled_total{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+      - series: 'open_origin_segments_filled_total{instance="n1",job="open-origin",channel="ch",track="a"}'
         values: '10x40 11+1x159'
-      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch",state="FILLER"}'
+      - series: 'open_origin_channel_state{instance="n1",job="open-origin",channel="ch",state="FILLER"}'
         values: '0x40 1x159'
     alert_rule_test:
-      - {eval_time: 21m, alertname: FluxpackrRenditionOnFiller, exp_alerts: []}
-      - {eval_time: 30m, alertname: FluxpackrRenditionOnFiller, exp_alerts: []}
-      - {eval_time: 40m, alertname: FluxpackrRenditionOnFiller, exp_alerts: []}
+      - {eval_time: 21m, alertname: OpenOriginRenditionOnFiller, exp_alerts: []}
+      - {eval_time: 30m, alertname: OpenOriginRenditionOnFiller, exp_alerts: []}
+      - {eval_time: 40m, alertname: OpenOriginRenditionOnFiller, exp_alerts: []}
 
   # ------------------------------------------------------------------------ A4
-  # FluxpackrChannelOnFillerWithNoDeadline (#398). The FILLER state time climbs
+  # OpenOriginChannelOnFillerWithNoDeadline (#398). The FILLER state time climbs
   # fifteen seconds a scrape from 0, so it passes 3600 after 60m.
 
   # 1. An hour on filler with no deadline configured: fires after the hour.
   - name: "A4 1 an hour on filler with no deadline fires"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x300'
-      - series: 'fluxpackr_channel_state_time_seconds{instance="n1",job="fluxpackr",channel="ch",state="FILLER"}'
+      - series: 'open_origin_channel_state_time_seconds{instance="n1",job="open-origin",channel="ch",state="FILLER"}'
         values: '0+15x300'
-      - series: 'fluxpackr_filler_max_duration_exceeded{instance="n1",job="fluxpackr",channel="ch"}'
+      - series: 'open_origin_filler_max_duration_exceeded{instance="n1",job="open-origin",channel="ch"}'
         values: '0x300'
     alert_rule_test:
-      - {eval_time: 60m, alertname: FluxpackrChannelOnFillerWithNoDeadline, exp_alerts: []}
+      - {eval_time: 60m, alertname: OpenOriginChannelOnFillerWithNoDeadline, exp_alerts: []}
     promql_expr_test:
       - eval_time: 61m
-        expr: &a4q 'ALERTS{alertname="FluxpackrChannelOnFillerWithNoDeadline",alertstate="firing"}'
+        expr: &a4q 'ALERTS{alertname="OpenOriginChannelOnFillerWithNoDeadline",alertstate="firing"}'
         exp_samples:
-          - labels: &a4ch 'ALERTS{alertname="FluxpackrChannelOnFillerWithNoDeadline",alertstate="firing",instance="n1",job="fluxpackr",channel="ch",state="FILLER",severity="page"}'
+          - labels: &a4ch 'ALERTS{alertname="OpenOriginChannelOnFillerWithNoDeadline",alertstate="firing",instance="n1",job="open-origin",channel="ch",state="FILLER",severity="page"}'
             value: 1
       - {eval_time: 70m, expr: *a4q, exp_samples: [{labels: *a4ch, value: 1}]}
 
@@ -1032,18 +1032,18 @@ tests:
   - name: "A4 2 an hour on filler past a configured deadline leaves it to A3"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x300'
-      - series: 'fluxpackr_channel_state_time_seconds{instance="n1",job="fluxpackr",channel="ch",state="FILLER"}'
+      - series: 'open_origin_channel_state_time_seconds{instance="n1",job="open-origin",channel="ch",state="FILLER"}'
         values: '0+15x300'
-      - series: 'fluxpackr_filler_max_duration_exceeded{instance="n1",job="fluxpackr",channel="ch"}'
+      - series: 'open_origin_filler_max_duration_exceeded{instance="n1",job="open-origin",channel="ch"}'
         values: '0x40 1x260'
     alert_rule_test:
-      - {eval_time: 61m, alertname: FluxpackrChannelOnFillerWithNoDeadline, exp_alerts: []}
-      - {eval_time: 70m, alertname: FluxpackrChannelOnFillerWithNoDeadline, exp_alerts: []}
+      - {eval_time: 61m, alertname: OpenOriginChannelOnFillerWithNoDeadline, exp_alerts: []}
+      - {eval_time: 70m, alertname: OpenOriginChannelOnFillerWithNoDeadline, exp_alerts: []}
 
   # ----------------------------------------------------------------------- A15
-  # FluxpackrReadinessFlapping (#398), over a thirty-minute subquery at a
+  # OpenOriginReadinessFlapping (#398), over a thirty-minute subquery at a
   # one-minute step. In cases 1 and 2 each state holds for four scrapes, a
   # minute, so a one-minute step sees every crossing. A dip shorter than a
   # minute that falls between two minute marks is not a crossing (#405): case 3.
@@ -1054,22 +1054,22 @@ tests:
   - name: "A15 1 five crossings in half an hour fire and four do not"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'up{instance="n2",job="fluxpackr"}'
+      - series: 'up{instance="n2",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch",state="LIVE"}'
+      - series: 'open_origin_channel_state{instance="n1",job="open-origin",channel="ch",state="LIVE"}'
         values: '1x40 0x3 1x3 0x3 1x3 0x155'
-      - series: 'fluxpackr_channel_state{instance="n2",job="fluxpackr",channel="ch",state="LIVE"}'
+      - series: 'open_origin_channel_state{instance="n2",job="open-origin",channel="ch",state="LIVE"}'
         values: '1x40 0x3 1x3 0x3 1x159'
     alert_rule_test:
-      - {eval_time: 14m, alertname: FluxpackrReadinessFlapping, exp_alerts: []}
-      - {eval_time: 40m, alertname: FluxpackrReadinessFlapping, exp_alerts: []}
+      - {eval_time: 14m, alertname: OpenOriginReadinessFlapping, exp_alerts: []}
+      - {eval_time: 40m, alertname: OpenOriginReadinessFlapping, exp_alerts: []}
     promql_expr_test:
       - eval_time: 15m
-        expr: &a15q 'ALERTS{alertname="FluxpackrReadinessFlapping",alertstate="firing"}'
+        expr: &a15q 'ALERTS{alertname="OpenOriginReadinessFlapping",alertstate="firing"}'
         exp_samples:
-          - labels: &a15n1 'ALERTS{alertname="FluxpackrReadinessFlapping",alertstate="firing",instance="n1",severity="ticket"}'
+          - labels: &a15n1 'ALERTS{alertname="OpenOriginReadinessFlapping",alertstate="firing",instance="n1",severity="ticket"}'
             value: 1
       - {eval_time: 39m, expr: *a15q, exp_samples: [{labels: *a15n1, value: 1}]}
 
@@ -1078,15 +1078,15 @@ tests:
   - name: "A15 2 a flapping channel beside a live one is not a flapping node"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch-a",state="LIVE"}'
+      - series: 'open_origin_channel_state{instance="n1",job="open-origin",channel="ch-a",state="LIVE"}'
         values: '1x200'
-      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch-b",state="LIVE"}'
+      - series: 'open_origin_channel_state{instance="n1",job="open-origin",channel="ch-b",state="LIVE"}'
         values: '1x40 0x3 1x3 0x3 1x3 0x155'
     alert_rule_test:
-      - {eval_time: 15m, alertname: FluxpackrReadinessFlapping, exp_alerts: []}
-      - {eval_time: 39m, alertname: FluxpackrReadinessFlapping, exp_alerts: []}
+      - {eval_time: 15m, alertname: OpenOriginReadinessFlapping, exp_alerts: []}
+      - {eval_time: 39m, alertname: OpenOriginReadinessFlapping, exp_alerts: []}
 
   # 3. A dip out of LIVE shorter than a minute is not a crossing (#405). n1
   #    crosses four times at 11m to 14m, as in case 1, and then leaves LIVE for
@@ -1096,18 +1096,18 @@ tests:
   - name: "A15 3 a thirty-second dip between two minute marks is not a crossing"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch",state="LIVE"}'
+      - series: 'open_origin_channel_state{instance="n1",job="open-origin",channel="ch",state="LIVE"}'
         values: '1x40 0x3 1x3 0x3 1x7 0x1 1x137'
     alert_rule_test:
-      - {eval_time: 15m, alertname: FluxpackrReadinessFlapping, exp_alerts: []}
-      - {eval_time: 16m, alertname: FluxpackrReadinessFlapping, exp_alerts: []}
-      - {eval_time: 30m, alertname: FluxpackrReadinessFlapping, exp_alerts: []}
-      - {eval_time: 40m, alertname: FluxpackrReadinessFlapping, exp_alerts: []}
+      - {eval_time: 15m, alertname: OpenOriginReadinessFlapping, exp_alerts: []}
+      - {eval_time: 16m, alertname: OpenOriginReadinessFlapping, exp_alerts: []}
+      - {eval_time: 30m, alertname: OpenOriginReadinessFlapping, exp_alerts: []}
+      - {eval_time: 40m, alertname: OpenOriginReadinessFlapping, exp_alerts: []}
 
   # ----------------------------------------------------------------------- A20
-  # FluxpackrDeliveryServerErrors (#398), for: 10m. Every counter climbs from
+  # OpenOriginDeliveryServerErrors (#398), for: 10m. Every counter climbs from
   # 0, so the ratio exists from 1m and the alert fires from 11m. It has no
   # first-increment arm: a child's first scrape is lost to a ten-minute ratio
   # as noise (#404, and the runbook's A20). Cases 3 and 4 (#800) pin the [5m]
@@ -1121,29 +1121,29 @@ tests:
   - name: "A20 1 a node over 1% server errors fires, and one under does not"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'up{instance="n2",job="fluxpackr"}'
+      - series: 'up{instance="n2",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",code="200"}'
+      - series: 'open_origin_delivery_requests_total{instance="n1",job="open-origin",kind="media",code="200"}'
         values: '0+97x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",code="500"}'
+      - series: 'open_origin_delivery_requests_total{instance="n1",job="open-origin",kind="media",code="500"}'
         values: '0+3x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="manifest",protocol="hls",code="200"}'
+      - series: 'open_origin_delivery_requests_total{instance="n2",job="open-origin",kind="manifest",protocol="hls",code="200"}'
         values: '0+95x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="manifest",protocol="hls",code="500"}'
+      - series: 'open_origin_delivery_requests_total{instance="n2",job="open-origin",kind="manifest",protocol="hls",code="500"}'
         values: '0+5x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="media",code="200"}'
+      - series: 'open_origin_delivery_requests_total{instance="n2",job="open-origin",kind="media",code="200"}'
         values: '0+800x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="media",code="404"}'
+      - series: 'open_origin_delivery_requests_total{instance="n2",job="open-origin",kind="media",code="404"}'
         values: '0+100x200'
     alert_rule_test:
-      - {eval_time: 10m, alertname: FluxpackrDeliveryServerErrors, exp_alerts: []}
+      - {eval_time: 10m, alertname: OpenOriginDeliveryServerErrors, exp_alerts: []}
     promql_expr_test:
       - eval_time: 11m
-        expr: &a20q 'ALERTS{alertname="FluxpackrDeliveryServerErrors",alertstate="firing"}'
+        expr: &a20q 'ALERTS{alertname="OpenOriginDeliveryServerErrors",alertstate="firing"}'
         exp_samples:
-          - labels: &a20n1 'ALERTS{alertname="FluxpackrDeliveryServerErrors",alertstate="firing",instance="n1",severity="page"}'
+          - labels: &a20n1 'ALERTS{alertname="OpenOriginDeliveryServerErrors",alertstate="firing",instance="n1",severity="page"}'
             value: 1
       - {eval_time: 30m, expr: *a20q, exp_samples: [{labels: *a20n1, value: 1}]}
 
@@ -1154,22 +1154,22 @@ tests:
   - name: "A20 2 the page's labels and annotations, and 0.9% stays quiet"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'up{instance="n2",job="fluxpackr"}'
+      - series: 'up{instance="n2",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",code="200"}'
+      - series: 'open_origin_delivery_requests_total{instance="n1",job="open-origin",kind="media",code="200"}'
         values: '0+98x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="init",code="503"}'
+      - series: 'open_origin_delivery_requests_total{instance="n1",job="open-origin",kind="init",code="503"}'
         values: '0+2x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="media",code="200"}'
+      - series: 'open_origin_delivery_requests_total{instance="n2",job="open-origin",kind="media",code="200"}'
         values: '0+991x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="media",code="502"}'
+      - series: 'open_origin_delivery_requests_total{instance="n2",job="open-origin",kind="media",code="502"}'
         values: '0+9x200'
     alert_rule_test:
-      - {eval_time: 10m, alertname: FluxpackrDeliveryServerErrors, exp_alerts: []}
+      - {eval_time: 10m, alertname: OpenOriginDeliveryServerErrors, exp_alerts: []}
       - eval_time: 11m
-        alertname: FluxpackrDeliveryServerErrors
+        alertname: OpenOriginDeliveryServerErrors
         exp_alerts: &a20page
           - exp_labels: {instance: n1, severity: page}
             exp_annotations:
@@ -1179,7 +1179,7 @@ tests:
                 that a 404 on a media segment is not necessarily a fault: a marked
                 gap answers 404 by design.
               runbook_url: "docs/runbook.md#a20-delivery-server-errors"
-      - {eval_time: 30m, alertname: FluxpackrDeliveryServerErrors, exp_alerts: *a20page}
+      - {eval_time: 30m, alertname: OpenOriginDeliveryServerErrors, exp_alerts: *a20page}
 
   # 3. (#800) The window, against [10m]. n1 fails 3 in 100 until 20m and then
   #    none. A [5m] window holds 19 sample intervals: at 24m three of them
@@ -1188,15 +1188,15 @@ tests:
   - name: "A20 3 window: errors that stopped five minutes ago stop paging (kills [10m])"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",code="200"}'
+      - series: 'open_origin_delivery_requests_total{instance="n1",job="open-origin",kind="media",code="200"}'
         values: '0+97x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",code="500"}'
+      - series: 'open_origin_delivery_requests_total{instance="n1",job="open-origin",kind="media",code="500"}'
         values: '0+3x80 240x119'
     alert_rule_test:
-      - {eval_time: 24m, alertname: FluxpackrDeliveryServerErrors, exp_alerts: []}
-      - {eval_time: 25m, alertname: FluxpackrDeliveryServerErrors, exp_alerts: []}
+      - {eval_time: 24m, alertname: OpenOriginDeliveryServerErrors, exp_alerts: []}
+      - {eval_time: 25m, alertname: OpenOriginDeliveryServerErrors, exp_alerts: []}
     promql_expr_test:
       - {eval_time: 20m, expr: *a20q, exp_samples: [{labels: *a20n1, value: 1}]}
 
@@ -1208,20 +1208,20 @@ tests:
   - name: "A20 4 window: a burst every four minutes holds the page (kills [2m30s])"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",code="200"}'
+      - series: 'open_origin_delivery_requests_total{instance="n1",job="open-origin",kind="media",code="200"}'
         values: '0+97x200'
-      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",code="500"}'
+      - series: 'open_origin_delivery_requests_total{instance="n1",job="open-origin",kind="media",code="500"}'
         values: '0x7 60x15 120x15 180x15 240x15 300x15 360x15 420x15 480x15 540x15 600x15 660x15 720x15'
     alert_rule_test:
-      - {eval_time: 11m, alertname: FluxpackrDeliveryServerErrors, exp_alerts: []}
+      - {eval_time: 11m, alertname: OpenOriginDeliveryServerErrors, exp_alerts: []}
     promql_expr_test:
       - {eval_time: 12m, expr: *a20q, exp_samples: [{labels: *a20n1, value: 1}]}
       - {eval_time: 30m, expr: *a20q, exp_samples: [{labels: *a20n1, value: 1}]}
 
   # ----------------------------------------------------------------------- A21
-  # FluxpackrControlServerErrors (#398), over fluxpackr_control_requests_total
+  # OpenOriginControlServerErrors (#398), over open_origin_control_requests_total
   # {code}, with a fifteen-minute window. Each code's child is created by the
   # first request answered with it, so the rule carries the first-increment
   # arm inside its sum (#404). Case 2 is the ordinary shape; 3 to 5 are the
@@ -1231,16 +1231,16 @@ tests:
   - name: "A21 1 a node answering 503 while it drains does not fire"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="200"}'
+      - series: 'open_origin_control_requests_total{instance="n1",job="open-origin",code="200"}'
         values: '0+4x200'
-      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="503"}'
+      - series: 'open_origin_control_requests_total{instance="n1",job="open-origin",code="503"}'
         values: '0+2x200'
     alert_rule_test:
-      - {eval_time: 10m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
-      - {eval_time: 20m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
-      - {eval_time: 30m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
+      - {eval_time: 10m, alertname: OpenOriginControlServerErrors, exp_alerts: []}
+      - {eval_time: 20m, alertname: OpenOriginControlServerErrors, exp_alerts: []}
+      - {eval_time: 30m, alertname: OpenOriginControlServerErrors, exp_alerts: []}
 
   # 2. One 500, 1 to 2 at 20m15s, beside the same 503s: it fires, per node,
   #    for the fifteen minutes the step is in the window. The 500 child already
@@ -1248,22 +1248,22 @@ tests:
   - name: "A21 2 a 500 beside the 503s fires for its window and clears"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="200"}'
+      - series: 'open_origin_control_requests_total{instance="n1",job="open-origin",code="200"}'
         values: '0+4x200'
-      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="503"}'
+      - series: 'open_origin_control_requests_total{instance="n1",job="open-origin",code="503"}'
         values: '0+2x200'
-      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="500"}'
+      - series: 'open_origin_control_requests_total{instance="n1",job="open-origin",code="500"}'
         values: '1x80 2x120'
     alert_rule_test:
-      - {eval_time: 20m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
-      - {eval_time: 35m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
+      - {eval_time: 20m, alertname: OpenOriginControlServerErrors, exp_alerts: []}
+      - {eval_time: 35m, alertname: OpenOriginControlServerErrors, exp_alerts: []}
     promql_expr_test:
       - eval_time: 21m
-        expr: &a21q 'ALERTS{alertname="FluxpackrControlServerErrors",alertstate="firing"}'
+        expr: &a21q 'ALERTS{alertname="OpenOriginControlServerErrors",alertstate="firing"}'
         exp_samples:
-          - labels: &a21n1 'ALERTS{alertname="FluxpackrControlServerErrors",alertstate="firing",instance="n1",severity="ticket"}'
+          - labels: &a21n1 'ALERTS{alertname="OpenOriginControlServerErrors",alertstate="firing",instance="n1",severity="ticket"}'
             value: 1
       - {eval_time: 34m, expr: *a21q, exp_samples: [{labels: *a21n1, value: 1}]}
 
@@ -1273,18 +1273,18 @@ tests:
   - name: "A21 3 the first 500 after start fires"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="200"}'
+      - series: 'open_origin_control_requests_total{instance="n1",job="open-origin",code="200"}'
         values: '0+4x200'
-      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="503"}'
+      - series: 'open_origin_control_requests_total{instance="n1",job="open-origin",code="503"}'
         values: '_x40 1+2x160'
-      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="500"}'
+      - series: 'open_origin_control_requests_total{instance="n1",job="open-origin",code="500"}'
         values: '_x80 1x120'
     alert_rule_test:
-      - {eval_time: 10m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
-      - {eval_time: 19m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
-      - {eval_time: 35m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
+      - {eval_time: 10m, alertname: OpenOriginControlServerErrors, exp_alerts: []}
+      - {eval_time: 19m, alertname: OpenOriginControlServerErrors, exp_alerts: []}
+      - {eval_time: 35m, alertname: OpenOriginControlServerErrors, exp_alerts: []}
     promql_expr_test:
       - {eval_time: 20m, expr: *a21q, exp_samples: [{labels: *a21n1, value: 1}]}
       - {eval_time: 21m, expr: *a21q, exp_samples: [{labels: *a21n1, value: 1}]}
@@ -1297,15 +1297,15 @@ tests:
   - name: "A21 4 a restart: a 500 child back at its old value still fires"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x80 0 1x119'
-      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="200"}'
+      - series: 'open_origin_control_requests_total{instance="n1",job="open-origin",code="200"}'
         values: '0+4x80 stale 0+4x118'
-      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="500"}'
+      - series: 'open_origin_control_requests_total{instance="n1",job="open-origin",code="500"}'
         values: '1x80 stale _x11 1x108'
     alert_rule_test:
-      - {eval_time: 10m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
-      - {eval_time: 39m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
+      - {eval_time: 10m, alertname: OpenOriginControlServerErrors, exp_alerts: []}
+      - {eval_time: 39m, alertname: OpenOriginControlServerErrors, exp_alerts: []}
     promql_expr_test:
       - {eval_time: 24m, expr: *a21q, exp_samples: [{labels: *a21n1, value: 1}]}
       - {eval_time: 30m, expr: *a21q, exp_samples: [{labels: *a21n1, value: 1}]}
@@ -1318,20 +1318,20 @@ tests:
   - name: "A21 5 a node unreachable for two minutes: its children do not read as new"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x80 0x7 1x112'
-      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="200"}'
+      - series: 'open_origin_control_requests_total{instance="n1",job="open-origin",code="200"}'
         values: '0+4x80 stale _x7 324+4x112'
-      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="500"}'
+      - series: 'open_origin_control_requests_total{instance="n1",job="open-origin",code="500"}'
         values: '2x80 stale _x7 2x112'
     alert_rule_test:
-      - {eval_time: 21m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
-      - {eval_time: 23m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
-      - {eval_time: 36m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
-      - {eval_time: 37m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
+      - {eval_time: 21m, alertname: OpenOriginControlServerErrors, exp_alerts: []}
+      - {eval_time: 23m, alertname: OpenOriginControlServerErrors, exp_alerts: []}
+      - {eval_time: 36m, alertname: OpenOriginControlServerErrors, exp_alerts: []}
+      - {eval_time: 37m, alertname: OpenOriginControlServerErrors, exp_alerts: []}
 
   # ----------------------------------------------------------------------- SLI
-  # The two recording rules in fluxpackr-sli (#398), over freshness gauges.
+  # The two recording rules in open-origin-sli (#398), over freshness gauges.
   # Every track reads 1 s except for three scrapes, 10m15s to 10m45s, when ch's
   # v reads 12.5, ch2's v reads exactly 12, and ch3's v reads 11.5. The spike
   # is in a five-minute window from 11m to 15m.
@@ -1340,23 +1340,23 @@ tests:
   - name: "SLI 1 the late-seconds rule is each track's worst freshness in five minutes"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_segment_freshness_seconds{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_segment_freshness_seconds{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '1x40 12.5x2 1x157'
-      - series: 'fluxpackr_segment_freshness_seconds{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+      - series: 'open_origin_segment_freshness_seconds{instance="n1",job="open-origin",channel="ch",track="a"}'
         values: '1x200'
     promql_expr_test:
       - eval_time: 15m
-        expr: 'channel_track:fluxpackr_segment_late_seconds:max5m'
+        expr: 'channel_track:open_origin_segment_late_seconds:max5m'
         exp_samples:
-          - {labels: 'channel_track:fluxpackr_segment_late_seconds:max5m{instance="n1",job="fluxpackr",channel="ch",track="v"}', value: 12.5}
-          - {labels: 'channel_track:fluxpackr_segment_late_seconds:max5m{instance="n1",job="fluxpackr",channel="ch",track="a"}', value: 1}
+          - {labels: 'channel_track:open_origin_segment_late_seconds:max5m{instance="n1",job="open-origin",channel="ch",track="v"}', value: 12.5}
+          - {labels: 'channel_track:open_origin_segment_late_seconds:max5m{instance="n1",job="open-origin",channel="ch",track="a"}', value: 1}
       - eval_time: 16m
-        expr: 'channel_track:fluxpackr_segment_late_seconds:max5m'
+        expr: 'channel_track:open_origin_segment_late_seconds:max5m'
         exp_samples:
-          - {labels: 'channel_track:fluxpackr_segment_late_seconds:max5m{instance="n1",job="fluxpackr",channel="ch",track="v"}', value: 1}
-          - {labels: 'channel_track:fluxpackr_segment_late_seconds:max5m{instance="n1",job="fluxpackr",channel="ch",track="a"}', value: 1}
+          - {labels: 'channel_track:open_origin_segment_late_seconds:max5m{instance="n1",job="open-origin",channel="ch",track="v"}', value: 1}
+          - {labels: 'channel_track:open_origin_segment_late_seconds:max5m{instance="n1",job="open-origin",channel="ch",track="a"}', value: 1}
 
   # 2. Availability per channel: 0 while any track's worst freshness in five
   #    minutes is 12 s or more, and 1 otherwise. ch is unavailable although its
@@ -1365,29 +1365,29 @@ tests:
   - name: "SLI 2 availability is 1 per channel only while every track is under 12 s"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_segment_freshness_seconds{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_segment_freshness_seconds{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '1x40 12.5x2 1x157'
-      - series: 'fluxpackr_segment_freshness_seconds{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+      - series: 'open_origin_segment_freshness_seconds{instance="n1",job="open-origin",channel="ch",track="a"}'
         values: '1x200'
-      - series: 'fluxpackr_segment_freshness_seconds{instance="n1",job="fluxpackr",channel="ch2",track="v"}'
+      - series: 'open_origin_segment_freshness_seconds{instance="n1",job="open-origin",channel="ch2",track="v"}'
         values: '1x40 12x2 1x157'
-      - series: 'fluxpackr_segment_freshness_seconds{instance="n1",job="fluxpackr",channel="ch3",track="v"}'
+      - series: 'open_origin_segment_freshness_seconds{instance="n1",job="open-origin",channel="ch3",track="v"}'
         values: '1x40 11.5x2 1x157'
     promql_expr_test:
       - eval_time: 10m
-        expr: &sliq 'channel:fluxpackr_available:min5m'
+        expr: &sliq 'channel:open_origin_available:min5m'
         exp_samples: &sliup
-          - {labels: 'channel:fluxpackr_available:min5m{channel="ch"}', value: 1}
-          - {labels: 'channel:fluxpackr_available:min5m{channel="ch2"}', value: 1}
-          - {labels: 'channel:fluxpackr_available:min5m{channel="ch3"}', value: 1}
+          - {labels: 'channel:open_origin_available:min5m{channel="ch"}', value: 1}
+          - {labels: 'channel:open_origin_available:min5m{channel="ch2"}', value: 1}
+          - {labels: 'channel:open_origin_available:min5m{channel="ch3"}', value: 1}
       - eval_time: 11m
         expr: *sliq
         exp_samples: &slidown
-          - {labels: 'channel:fluxpackr_available:min5m{channel="ch"}', value: 0}
-          - {labels: 'channel:fluxpackr_available:min5m{channel="ch2"}', value: 0}
-          - {labels: 'channel:fluxpackr_available:min5m{channel="ch3"}', value: 1}
+          - {labels: 'channel:open_origin_available:min5m{channel="ch"}', value: 0}
+          - {labels: 'channel:open_origin_available:min5m{channel="ch2"}', value: 0}
+          - {labels: 'channel:open_origin_available:min5m{channel="ch3"}', value: 1}
       - {eval_time: 15m, expr: *sliq, exp_samples: *slidown}
       - {eval_time: 16m, expr: *sliq, exp_samples: *sliup}
 
@@ -1404,24 +1404,24 @@ tests:
   # exactly 12), which is the reading an off-by-one spelling gets wrong.
 
   # ------------------------------------------------------------------------ A0
-  # FluxpackrNodeDown, for: 2m, page.
+  # OpenOriginNodeDown, for: 2m, page.
 
   # 1. n1 stops answering at 10m: pending at 10m and 11m, paging from 12m.
   - name: "A0 1 a node that stops answering for two minutes pages"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x39 0x80'
-      - series: 'up{instance="n2",job="fluxpackr"}'
+      - series: 'up{instance="n2",job="open-origin"}'
         values: '1x120'
     alert_rule_test:
-      - {eval_time: 11m, alertname: FluxpackrNodeDown, exp_alerts: []}
+      - {eval_time: 11m, alertname: OpenOriginNodeDown, exp_alerts: []}
       - eval_time: 12m
-        alertname: FluxpackrNodeDown
+        alertname: OpenOriginNodeDown
         exp_alerts:
-          - exp_labels: {instance: n1, job: fluxpackr, severity: page}
+          - exp_labels: {instance: n1, job: open-origin, severity: page}
             exp_annotations:
-              summary: "fluxpackr node n1 has not answered a scrape for two minutes"
+              summary: "open-origin node n1 has not answered a scrape for two minutes"
               description: >-
                 Every other rule in this file is a statement about a series this node
                 exports. A node that stops exporting fires none of them, so this is
@@ -1433,34 +1433,34 @@ tests:
   - name: "A0 2 seven missed scrapes, and another job's target, stay quiet"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x39 0x6 1x73'
       - series: 'up{instance="x1",job="other"}'
         values: '0x120'
     alert_rule_test:
-      - {eval_time: 11m, alertname: FluxpackrNodeDown, exp_alerts: []}
-      - {eval_time: 12m, alertname: FluxpackrNodeDown, exp_alerts: []}
-      - {eval_time: 20m, alertname: FluxpackrNodeDown, exp_alerts: []}
+      - {eval_time: 11m, alertname: OpenOriginNodeDown, exp_alerts: []}
+      - {eval_time: 12m, alertname: OpenOriginNodeDown, exp_alerts: []}
+      - {eval_time: 20m, alertname: OpenOriginNodeDown, exp_alerts: []}
 
   # ------------------------------------------------------------------------ A1
-  # FluxpackrChannelWhollyOnFiller, for: 2m, page.
+  # OpenOriginChannelWhollyOnFiller, for: 2m, page.
 
   # 1. ch goes to FILLER at 10m and stays: paging from 12m.
   - name: "A1 1 two minutes wholly on filler pages"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch",state="FILLER"}'
+      - series: 'open_origin_channel_state{instance="n1",job="open-origin",channel="ch",state="FILLER"}'
         values: '0x39 1x80'
-      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch",state="LIVE"}'
+      - series: 'open_origin_channel_state{instance="n1",job="open-origin",channel="ch",state="LIVE"}'
         values: '1x39 0x80'
     alert_rule_test:
-      - {eval_time: 11m, alertname: FluxpackrChannelWhollyOnFiller, exp_alerts: []}
+      - {eval_time: 11m, alertname: OpenOriginChannelWhollyOnFiller, exp_alerts: []}
       - eval_time: 12m
-        alertname: FluxpackrChannelWhollyOnFiller
+        alertname: OpenOriginChannelWhollyOnFiller
         exp_alerts:
-          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, state: FILLER, severity: page}
+          - exp_labels: {instance: n1, job: open-origin, channel: ch, state: FILLER, severity: page}
             exp_annotations:
               summary: "ch has been publishing slate for two minutes"
               description: >-
@@ -1473,21 +1473,21 @@ tests:
   - name: "A1 2 a filler span under two minutes, and a live channel, stay quiet"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch",state="FILLER"}'
+      - series: 'open_origin_channel_state{instance="n1",job="open-origin",channel="ch",state="FILLER"}'
         values: '0x39 1x6 0x73'
-      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch2",state="FILLER"}'
+      - series: 'open_origin_channel_state{instance="n1",job="open-origin",channel="ch2",state="FILLER"}'
         values: '0x120'
-      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch2",state="LIVE"}'
+      - series: 'open_origin_channel_state{instance="n1",job="open-origin",channel="ch2",state="LIVE"}'
         values: '1x120'
     alert_rule_test:
-      - {eval_time: 11m, alertname: FluxpackrChannelWhollyOnFiller, exp_alerts: []}
-      - {eval_time: 12m, alertname: FluxpackrChannelWhollyOnFiller, exp_alerts: []}
-      - {eval_time: 20m, alertname: FluxpackrChannelWhollyOnFiller, exp_alerts: []}
+      - {eval_time: 11m, alertname: OpenOriginChannelWhollyOnFiller, exp_alerts: []}
+      - {eval_time: 12m, alertname: OpenOriginChannelWhollyOnFiller, exp_alerts: []}
+      - {eval_time: 20m, alertname: OpenOriginChannelWhollyOnFiller, exp_alerts: []}
 
   # ------------------------------------------------------------------------ A3
-  # FluxpackrChannelDeclaredDead, no for:, page. The gauge is a boolean, so the
+  # OpenOriginChannelDeclaredDead, no for:, page. The gauge is a boolean, so the
   # reading just inside it is 0.
 
   # 1. ch outruns its max-filler duration at 10m: paging at 10m, not a tick
@@ -1495,16 +1495,16 @@ tests:
   - name: "A3 1 a channel past its max-filler duration pages on the tick"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_filler_max_duration_exceeded{instance="n1",job="fluxpackr",channel="ch"}'
+      - series: 'open_origin_filler_max_duration_exceeded{instance="n1",job="open-origin",channel="ch"}'
         values: '0x39 1x80'
     alert_rule_test:
-      - {eval_time: 9m, alertname: FluxpackrChannelDeclaredDead, exp_alerts: []}
+      - {eval_time: 9m, alertname: OpenOriginChannelDeclaredDead, exp_alerts: []}
       - eval_time: 10m
-        alertname: FluxpackrChannelDeclaredDead
+        alertname: OpenOriginChannelDeclaredDead
         exp_alerts:
-          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, severity: page}
+          - exp_labels: {instance: n1, job: open-origin, channel: ch, severity: page}
             exp_annotations:
               summary: "ch has outrun its configured max-filler duration"
               description: >-
@@ -1516,31 +1516,31 @@ tests:
   - name: "A3 2 a channel inside its deadline stays quiet"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_filler_max_duration_exceeded{instance="n1",job="fluxpackr",channel="ch"}'
+      - series: 'open_origin_filler_max_duration_exceeded{instance="n1",job="open-origin",channel="ch"}'
         values: '0x120'
     alert_rule_test:
-      - {eval_time: 10m, alertname: FluxpackrChannelDeclaredDead, exp_alerts: []}
-      - {eval_time: 29m, alertname: FluxpackrChannelDeclaredDead, exp_alerts: []}
+      - {eval_time: 10m, alertname: OpenOriginChannelDeclaredDead, exp_alerts: []}
+      - {eval_time: 29m, alertname: OpenOriginChannelDeclaredDead, exp_alerts: []}
 
   # ------------------------------------------------------------------------ A5
-  # FluxpackrTrackNotProducing, > 12 for: 1m, page.
+  # OpenOriginTrackNotProducing, > 12 for: 1m, page.
 
   # 1. v's freshness reads 12.5 from 10m: pending at 10m, paging from 11m.
   - name: "A5 1 a track over six segment durations for a minute pages"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_segment_freshness_seconds{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_segment_freshness_seconds{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '1x39 12.5x80'
     alert_rule_test:
-      - {eval_time: 10m, alertname: FluxpackrTrackNotProducing, exp_alerts: []}
+      - {eval_time: 10m, alertname: OpenOriginTrackNotProducing, exp_alerts: []}
       - eval_time: 11m
-        alertname: FluxpackrTrackNotProducing
+        alertname: OpenOriginTrackNotProducing
         exp_alerts:
-          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, track: v, severity: page}
+          - exp_labels: {instance: n1, job: open-origin, channel: ch, track: v, severity: page}
             exp_annotations:
               summary: "ch/v has published nothing for six segment durations"
               description: >-
@@ -1555,19 +1555,19 @@ tests:
   - name: "A5 2 exactly 12 s, and 13 s for under a minute, stay quiet"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_segment_freshness_seconds{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_segment_freshness_seconds{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '1x39 12x80'
-      - series: 'fluxpackr_segment_freshness_seconds{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+      - series: 'open_origin_segment_freshness_seconds{instance="n1",job="open-origin",channel="ch",track="a"}'
         values: '1x39 13x2 1x78'
     alert_rule_test:
-      - {eval_time: 10m, alertname: FluxpackrTrackNotProducing, exp_alerts: []}
-      - {eval_time: 11m, alertname: FluxpackrTrackNotProducing, exp_alerts: []}
-      - {eval_time: 29m, alertname: FluxpackrTrackNotProducing, exp_alerts: []}
+      - {eval_time: 10m, alertname: OpenOriginTrackNotProducing, exp_alerts: []}
+      - {eval_time: 11m, alertname: OpenOriginTrackNotProducing, exp_alerts: []}
+      - {eval_time: 29m, alertname: OpenOriginTrackNotProducing, exp_alerts: []}
 
   # ----------------------------------------------------------------------- A10
-  # FluxpackrIngestLossSustained, rate over 5m > 3 for: 15m, ticket. The
+  # OpenOriginIngestLossSustained, rate over 5m > 3 for: 15m, ticket. The
   # counter has been counting since before the case opens, and the loss starts
   # at 10m.
 
@@ -1577,16 +1577,16 @@ tests:
   - name: "A10 1 four units a second for fifteen minutes tickets"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch",edge="ingest-demux"}'
+      - series: 'open_origin_dropped_units_total{instance="n1",job="open-origin",channel="ch",edge="ingest-demux"}'
         values: '5000x39 5000+60x160'
     alert_rule_test:
-      - {eval_time: 28m, alertname: FluxpackrIngestLossSustained, exp_alerts: []}
+      - {eval_time: 28m, alertname: OpenOriginIngestLossSustained, exp_alerts: []}
       - eval_time: 29m
-        alertname: FluxpackrIngestLossSustained
+        alertname: OpenOriginIngestLossSustained
         exp_alerts:
-          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, edge: ingest-demux, severity: ticket}
+          - exp_labels: {instance: n1, job: open-origin, channel: ch, edge: ingest-demux, severity: ticket}
             exp_annotations:
               summary: "ch is losing more than three units a second on the wire"
               description: >-
@@ -1602,33 +1602,33 @@ tests:
   - name: "A10 2 just under three a second, and the trunk edge, stay quiet"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch",edge="ingest-demux"}'
+      - series: 'open_origin_dropped_units_total{instance="n1",job="open-origin",channel="ch",edge="ingest-demux"}'
         values: '5000x39 5000+44x160'
-      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch",edge="demux-trunk"}'
+      - series: 'open_origin_dropped_units_total{instance="n1",job="open-origin",channel="ch",edge="demux-trunk"}'
         values: '0+60x200'
     alert_rule_test:
-      - {eval_time: 29m, alertname: FluxpackrIngestLossSustained, exp_alerts: []}
-      - {eval_time: 49m, alertname: FluxpackrIngestLossSustained, exp_alerts: []}
+      - {eval_time: 29m, alertname: OpenOriginIngestLossSustained, exp_alerts: []}
+      - {eval_time: 49m, alertname: OpenOriginIngestLossSustained, exp_alerts: []}
 
   # ----------------------------------------------------------------------- A12
-  # FluxpackrTimeShiftDepthShort, < 60 for: 15m, ticket.
+  # OpenOriginTimeShiftDepthShort, < 60 for: 15m, ticket.
 
   # 1. ch keeps to 58 s from the start: ticketing from 15m.
   - name: "A12 1 a window under a minute for fifteen minutes tickets"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_time_shift_depth_seconds{instance="n1",job="fluxpackr",channel="ch"}'
+      - series: 'open_origin_time_shift_depth_seconds{instance="n1",job="open-origin",channel="ch"}'
         values: '58x120'
     alert_rule_test:
-      - {eval_time: 14m, alertname: FluxpackrTimeShiftDepthShort, exp_alerts: []}
+      - {eval_time: 14m, alertname: OpenOriginTimeShiftDepthShort, exp_alerts: []}
       - eval_time: 15m
-        alertname: FluxpackrTimeShiftDepthShort
+        alertname: OpenOriginTimeShiftDepthShort
         exp_alerts:
-          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, severity: ticket}
+          - exp_labels: {instance: n1, job: open-origin, channel: ch, severity: ticket}
             exp_annotations:
               summary: "ch is keeping to a live window shorter than a minute"
               description: >-
@@ -1643,16 +1643,16 @@ tests:
   - name: "A12 2 exactly 60 s stays quiet"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_time_shift_depth_seconds{instance="n1",job="fluxpackr",channel="ch"}'
+      - series: 'open_origin_time_shift_depth_seconds{instance="n1",job="open-origin",channel="ch"}'
         values: '60x120'
     alert_rule_test:
-      - {eval_time: 15m, alertname: FluxpackrTimeShiftDepthShort, exp_alerts: []}
-      - {eval_time: 29m, alertname: FluxpackrTimeShiftDepthShort, exp_alerts: []}
+      - {eval_time: 15m, alertname: OpenOriginTimeShiftDepthShort, exp_alerts: []}
+      - {eval_time: 29m, alertname: OpenOriginTimeShiftDepthShort, exp_alerts: []}
 
   # ----------------------------------------------------------------------- A13
-  # FluxpackrChannelRestartStorm, increase over 10m >= 3, no for:, ticket. The
+  # OpenOriginChannelRestartStorm, increase over 10m >= 3, no for:, ticket. The
   # counter exists from admission at 0.
 
   # 1. ch restarts at 10m, 12m and 14m: ticketing at 14m, not at 13m, and
@@ -1660,24 +1660,24 @@ tests:
   - name: "A13 1 three restarts inside ten minutes ticket"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_channel_restarts_total{instance="n1",job="fluxpackr",channel="ch"}'
+      - series: 'open_origin_channel_restarts_total{instance="n1",job="open-origin",channel="ch"}'
         values: '0x39 1x7 2x7 3x64'
     alert_rule_test:
-      - {eval_time: 13m, alertname: FluxpackrChannelRestartStorm, exp_alerts: []}
+      - {eval_time: 13m, alertname: OpenOriginChannelRestartStorm, exp_alerts: []}
       - eval_time: 14m
-        alertname: FluxpackrChannelRestartStorm
+        alertname: OpenOriginChannelRestartStorm
         exp_alerts: &a13ticket
-          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, severity: ticket}
+          - exp_labels: {instance: n1, job: open-origin, channel: ch, severity: ticket}
             exp_annotations:
               summary: "ch has restarted three times inside its storm window"
               description: >-
                 Two more and the supervisor gives up for good. This is the warning
                 that arrives while the channel is still retrying.
               runbook_url: "docs/runbook.md#a13-restart-storm"
-      - {eval_time: 19m, alertname: FluxpackrChannelRestartStorm, exp_alerts: *a13ticket}
-      - {eval_time: 20m, alertname: FluxpackrChannelRestartStorm, exp_alerts: []}
+      - {eval_time: 19m, alertname: OpenOriginChannelRestartStorm, exp_alerts: *a13ticket}
+      - {eval_time: 20m, alertname: OpenOriginChannelRestartStorm, exp_alerts: []}
 
   # 2. ch-two restarts twice in two minutes. ch-spread restarts three times,
   #    at 10m, 15m and 20m30s, ten and a half minutes: no ten-minute window
@@ -1685,38 +1685,38 @@ tests:
   - name: "A13 2 two restarts, and three spread past the window, stay quiet"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_channel_restarts_total{instance="n1",job="fluxpackr",channel="ch-two"}'
+      - series: 'open_origin_channel_restarts_total{instance="n1",job="open-origin",channel="ch-two"}'
         values: '0x39 1x7 2x72'
-      - series: 'fluxpackr_channel_restarts_total{instance="n1",job="fluxpackr",channel="ch-spread"}'
+      - series: 'open_origin_channel_restarts_total{instance="n1",job="open-origin",channel="ch-spread"}'
         values: '0x39 1x19 2x21 3x38'
     alert_rule_test:
-      - {eval_time: 12m, alertname: FluxpackrChannelRestartStorm, exp_alerts: []}
-      - {eval_time: 20m, alertname: FluxpackrChannelRestartStorm, exp_alerts: []}
-      - {eval_time: 21m, alertname: FluxpackrChannelRestartStorm, exp_alerts: []}
-      - {eval_time: 25m, alertname: FluxpackrChannelRestartStorm, exp_alerts: []}
+      - {eval_time: 12m, alertname: OpenOriginChannelRestartStorm, exp_alerts: []}
+      - {eval_time: 20m, alertname: OpenOriginChannelRestartStorm, exp_alerts: []}
+      - {eval_time: 21m, alertname: OpenOriginChannelRestartStorm, exp_alerts: []}
+      - {eval_time: 25m, alertname: OpenOriginChannelRestartStorm, exp_alerts: []}
 
   # ----------------------------------------------------------------------- A14
-  # FluxpackrChannelFailed, no for:, page. Every lifecycle value has a series
+  # OpenOriginChannelFailed, no for:, page. Every lifecycle value has a series
   # (collectors.go), and only the current one reads 1.
 
   # 1. ch reaches failed at 10m: paging at 10m.
   - name: "A14 1 a channel that has given up pages on the tick"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_channel_lifecycle{instance="n1",job="fluxpackr",channel="ch",lifecycle="restarting"}'
+      - series: 'open_origin_channel_lifecycle{instance="n1",job="open-origin",channel="ch",lifecycle="restarting"}'
         values: '1x39 0x80'
-      - series: 'fluxpackr_channel_lifecycle{instance="n1",job="fluxpackr",channel="ch",lifecycle="failed"}'
+      - series: 'open_origin_channel_lifecycle{instance="n1",job="open-origin",channel="ch",lifecycle="failed"}'
         values: '0x39 1x80'
     alert_rule_test:
-      - {eval_time: 9m, alertname: FluxpackrChannelFailed, exp_alerts: []}
+      - {eval_time: 9m, alertname: OpenOriginChannelFailed, exp_alerts: []}
       - eval_time: 10m
-        alertname: FluxpackrChannelFailed
+        alertname: OpenOriginChannelFailed
         exp_alerts:
-          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, lifecycle: failed, severity: page}
+          - exp_labels: {instance: n1, job: open-origin, channel: ch, lifecycle: failed, severity: page}
             exp_annotations:
               summary: "ch has stopped retrying and is off air"
               description: >-
@@ -1730,23 +1730,23 @@ tests:
   - name: "A14 2 running and stopped channels stay quiet"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_channel_lifecycle{instance="n1",job="fluxpackr",channel="ch",lifecycle="running"}'
+      - series: 'open_origin_channel_lifecycle{instance="n1",job="open-origin",channel="ch",lifecycle="running"}'
         values: '1x120'
-      - series: 'fluxpackr_channel_lifecycle{instance="n1",job="fluxpackr",channel="ch",lifecycle="failed"}'
+      - series: 'open_origin_channel_lifecycle{instance="n1",job="open-origin",channel="ch",lifecycle="failed"}'
         values: '0x120'
-      - series: 'fluxpackr_channel_lifecycle{instance="n1",job="fluxpackr",channel="ch2",lifecycle="stopped"}'
+      - series: 'open_origin_channel_lifecycle{instance="n1",job="open-origin",channel="ch2",lifecycle="stopped"}'
         values: '1x120'
-      - series: 'fluxpackr_channel_lifecycle{instance="n1",job="fluxpackr",channel="ch2",lifecycle="failed"}'
+      - series: 'open_origin_channel_lifecycle{instance="n1",job="open-origin",channel="ch2",lifecycle="failed"}'
         values: '0x120'
     alert_rule_test:
-      - {eval_time: 10m, alertname: FluxpackrChannelFailed, exp_alerts: []}
-      - {eval_time: 29m, alertname: FluxpackrChannelFailed, exp_alerts: []}
+      - {eval_time: 10m, alertname: OpenOriginChannelFailed, exp_alerts: []}
+      - {eval_time: 29m, alertname: OpenOriginChannelFailed, exp_alerts: []}
 
   # ----------------------------------------------------------------------- A16
-  # FluxpackrIngestClockSkew (abs > 5 for: 10m, ticket) and
-  # FluxpackrIngestClockSkewNearClamp (< -30 for: 2m, page), both answering to
+  # OpenOriginIngestClockSkew (abs > 5 for: 10m, ticket) and
+  # OpenOriginIngestClockSkewNearClamp (< -30 for: 2m, page), both answering to
   # the one runbook section.
 
   # 1. v runs 6 s behind wall clock from the start: ticketing from 10m, and
@@ -1754,16 +1754,16 @@ tests:
   - name: "A16 1 six seconds of skew for ten minutes tickets"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_ingest_clock_skew_seconds{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_ingest_clock_skew_seconds{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '-6x120'
     alert_rule_test:
-      - {eval_time: 9m, alertname: FluxpackrIngestClockSkew, exp_alerts: []}
+      - {eval_time: 9m, alertname: OpenOriginIngestClockSkew, exp_alerts: []}
       - eval_time: 10m
-        alertname: FluxpackrIngestClockSkew
+        alertname: OpenOriginIngestClockSkew
         exp_alerts: &a16ticket
-          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, track: v, severity: ticket}
+          - exp_labels: {instance: n1, job: open-origin, channel: ch, track: v, severity: ticket}
             exp_annotations:
               summary: "ch/v is more than five seconds off wall clock"
               description: >-
@@ -1774,7 +1774,7 @@ tests:
                 away at its own rate: 5 s is about 28 h at 50 ppm and 8 min at
                 1 %. Fix the encoder's clock (NTP) before it reaches 30 s.
               runbook_url: "docs/runbook.md#a16-ingest-clock-skew"
-      - {eval_time: 10m, alertname: FluxpackrIngestClockSkewNearClamp, exp_alerts: []}
+      - {eval_time: 10m, alertname: OpenOriginIngestClockSkewNearClamp, exp_alerts: []}
 
   # 2. a runs 31 s behind from the start and pages from 2m. v runs 31 s ahead
   #    and does not: the ahead side is the ticket's alone, because the gauge
@@ -1783,18 +1783,18 @@ tests:
   - name: "A16 2 thirty-one seconds behind for two minutes pages, and ahead does not"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_ingest_clock_skew_seconds{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_ingest_clock_skew_seconds{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '31x120'
-      - series: 'fluxpackr_ingest_clock_skew_seconds{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+      - series: 'open_origin_ingest_clock_skew_seconds{instance="n1",job="open-origin",channel="ch",track="a"}'
         values: '-31x120'
     alert_rule_test:
-      - {eval_time: 1m, alertname: FluxpackrIngestClockSkewNearClamp, exp_alerts: []}
+      - {eval_time: 1m, alertname: OpenOriginIngestClockSkewNearClamp, exp_alerts: []}
       - eval_time: 2m
-        alertname: FluxpackrIngestClockSkewNearClamp
+        alertname: OpenOriginIngestClockSkewNearClamp
         exp_alerts: &a16page
-          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, track: a, severity: page}
+          - exp_labels: {instance: n1, job: open-origin, channel: ch, track: a, severity: page}
             exp_annotations:
               summary: "ch/a is more than 30 s behind wall clock, halfway to the clamp"
               description: >-
@@ -1810,7 +1810,7 @@ tests:
                 has been firing long before. Fix the encoder's clock (NTP); restarting
                 the channel re-anchors it.
               runbook_url: "docs/runbook.md#a16-ingest-clock-skew"
-      - {eval_time: 29m, alertname: FluxpackrIngestClockSkewNearClamp, exp_alerts: *a16page}
+      - {eval_time: 29m, alertname: OpenOriginIngestClockSkewNearClamp, exp_alerts: *a16page}
 
   # 3. Exactly 5 s either way holds the ticket off on ch, and exactly 30 s
   #    behind holds the page off on ch2 (30 s ahead is not the page's either).
@@ -1818,22 +1818,22 @@ tests:
   - name: "A16 3 exactly 5 s and exactly 30 s, either way, stay quiet"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_ingest_clock_skew_seconds{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_ingest_clock_skew_seconds{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '5x120'
-      - series: 'fluxpackr_ingest_clock_skew_seconds{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+      - series: 'open_origin_ingest_clock_skew_seconds{instance="n1",job="open-origin",channel="ch",track="a"}'
         values: '-5x120'
-      - series: 'fluxpackr_ingest_clock_skew_seconds{instance="n1",job="fluxpackr",channel="ch2",track="v"}'
+      - series: 'open_origin_ingest_clock_skew_seconds{instance="n1",job="open-origin",channel="ch2",track="v"}'
         values: '30x120'
-      - series: 'fluxpackr_ingest_clock_skew_seconds{instance="n1",job="fluxpackr",channel="ch2",track="a"}'
+      - series: 'open_origin_ingest_clock_skew_seconds{instance="n1",job="open-origin",channel="ch2",track="a"}'
         values: '-30x120'
     alert_rule_test:
-      - {eval_time: 5m, alertname: FluxpackrIngestClockSkewNearClamp, exp_alerts: []}
-      - {eval_time: 29m, alertname: FluxpackrIngestClockSkewNearClamp, exp_alerts: []}
+      - {eval_time: 5m, alertname: OpenOriginIngestClockSkewNearClamp, exp_alerts: []}
+      - {eval_time: 29m, alertname: OpenOriginIngestClockSkewNearClamp, exp_alerts: []}
     promql_expr_test:
       - eval_time: 29m
-        expr: 'ALERTS{alertname="FluxpackrIngestClockSkew",channel="ch"}'
+        expr: 'ALERTS{alertname="OpenOriginIngestClockSkew",channel="ch"}'
         exp_samples: []
 
   # 4. v runs 6 s ahead of wall clock from the start: ticketing from 10m, and
@@ -1842,35 +1842,35 @@ tests:
   - name: "A16 4 six seconds ahead for ten minutes tickets"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_ingest_clock_skew_seconds{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+      - series: 'open_origin_ingest_clock_skew_seconds{instance="n1",job="open-origin",channel="ch",track="v"}'
         values: '6x120'
     alert_rule_test:
-      - {eval_time: 9m, alertname: FluxpackrIngestClockSkew, exp_alerts: []}
+      - {eval_time: 9m, alertname: OpenOriginIngestClockSkew, exp_alerts: []}
       - eval_time: 10m
-        alertname: FluxpackrIngestClockSkew
+        alertname: OpenOriginIngestClockSkew
         exp_alerts: *a16ticket
-      - {eval_time: 10m, alertname: FluxpackrIngestClockSkewNearClamp, exp_alerts: []}
+      - {eval_time: 10m, alertname: OpenOriginIngestClockSkewNearClamp, exp_alerts: []}
 
   # ----------------------------------------------------------------------- A17
-  # FluxpackrAVDriftHigh, > 0.1 for: 10m, ticket.
+  # OpenOriginAVDriftHigh, > 0.1 for: 10m, ticket.
 
   # 1. ch's two anchoring skews are 120 ms apart from the start: ticketing
   #    from 10m.
   - name: "A17 1 120 ms of drift for ten minutes tickets"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_av_drift_seconds{instance="n1",job="fluxpackr",channel="ch"}'
+      - series: 'open_origin_av_drift_seconds{instance="n1",job="open-origin",channel="ch"}'
         values: '0.12x120'
     alert_rule_test:
-      - {eval_time: 9m, alertname: FluxpackrAVDriftHigh, exp_alerts: []}
+      - {eval_time: 9m, alertname: OpenOriginAVDriftHigh, exp_alerts: []}
       - eval_time: 10m
-        alertname: FluxpackrAVDriftHigh
+        alertname: OpenOriginAVDriftHigh
         exp_alerts:
-          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, severity: ticket}
+          - exp_labels: {instance: n1, job: open-origin, channel: ch, severity: ticket}
             exp_annotations:
               summary: "ch has 100 ms between its audio and video anchoring skews"
               description: >-
@@ -1887,34 +1887,34 @@ tests:
   - name: "A17 2 exactly 100 ms stays quiet"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_av_drift_seconds{instance="n1",job="fluxpackr",channel="ch"}'
+      - series: 'open_origin_av_drift_seconds{instance="n1",job="open-origin",channel="ch"}'
         values: '0.1x120'
     alert_rule_test:
-      - {eval_time: 10m, alertname: FluxpackrAVDriftHigh, exp_alerts: []}
-      - {eval_time: 29m, alertname: FluxpackrAVDriftHigh, exp_alerts: []}
+      - {eval_time: 10m, alertname: OpenOriginAVDriftHigh, exp_alerts: []}
+      - {eval_time: 29m, alertname: OpenOriginAVDriftHigh, exp_alerts: []}
 
   # ----------------------------------------------------------------------- A23
-  # FluxpackrNodeNearlyOutOfUnits, used / budget > 0.95 for: 15m, ticket. Both
+  # OpenOriginNodeNearlyOutOfUnits, used / budget > 0.95 for: 15m, ticket. Both
   # series carry no labels of their own, so the alert's are the scrape's.
 
   # 1. 666 of 700 units, 95.1%, from the start: ticketing from 15m.
   - name: "A23 1 a node over 95% of its budget for fifteen minutes tickets"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_node_units_used{instance="n1",job="fluxpackr"}'
+      - series: 'open_origin_node_units_used{instance="n1",job="open-origin"}'
         values: '666x120'
-      - series: 'fluxpackr_node_units_budget{instance="n1",job="fluxpackr"}'
+      - series: 'open_origin_node_units_budget{instance="n1",job="open-origin"}'
         values: '700x120'
     alert_rule_test:
-      - {eval_time: 14m, alertname: FluxpackrNodeNearlyOutOfUnits, exp_alerts: []}
+      - {eval_time: 14m, alertname: OpenOriginNodeNearlyOutOfUnits, exp_alerts: []}
       - eval_time: 15m
-        alertname: FluxpackrNodeNearlyOutOfUnits
+        alertname: OpenOriginNodeNearlyOutOfUnits
         exp_alerts:
-          - exp_labels: {instance: n1, job: fluxpackr, severity: ticket}
+          - exp_labels: {instance: n1, job: open-origin, severity: ticket}
             exp_annotations:
               summary: "n1 has less than a twentieth of its unit budget left"
               description: >-
@@ -1931,18 +1931,18 @@ tests:
   - name: "A23 2 exactly 95% stays quiet"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_node_units_used{instance="n1",job="fluxpackr"}'
+      - series: 'open_origin_node_units_used{instance="n1",job="open-origin"}'
         values: '665x120'
-      - series: 'fluxpackr_node_units_budget{instance="n1",job="fluxpackr"}'
+      - series: 'open_origin_node_units_budget{instance="n1",job="open-origin"}'
         values: '700x120'
     alert_rule_test:
-      - {eval_time: 15m, alertname: FluxpackrNodeNearlyOutOfUnits, exp_alerts: []}
-      - {eval_time: 29m, alertname: FluxpackrNodeNearlyOutOfUnits, exp_alerts: []}
+      - {eval_time: 15m, alertname: OpenOriginNodeNearlyOutOfUnits, exp_alerts: []}
+      - {eval_time: 29m, alertname: OpenOriginNodeNearlyOutOfUnits, exp_alerts: []}
 
   # ----------------------------------------------------------------------- A24
-  # FluxpackrCertificateCloseToExpiry, expiry - time() < 7 days for: 1h, page.
+  # OpenOriginCertificateCloseToExpiry, expiry - time() < 7 days for: 1h, page.
   # promtool's time() is the evaluation's offset from 0, so an expiry of
   # 604800 + s is a certificate that reaches seven days at s. One-minute
   # samples, because the fuse is an hour.
@@ -1952,23 +1952,23 @@ tests:
   - name: "A24 1 a certificate under seven days for an hour pages"
     interval: 1m
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x150'
-      - series: 'fluxpackr_tls_certificate_expiry_seconds{instance="n1",job="fluxpackr",listener="public"}'
+      - series: 'open_origin_tls_certificate_expiry_seconds{instance="n1",job="open-origin",listener="public"}'
         values: '606600x150'
     alert_rule_test:
-      - {eval_time: 90m, alertname: FluxpackrCertificateCloseToExpiry, exp_alerts: []}
+      - {eval_time: 90m, alertname: OpenOriginCertificateCloseToExpiry, exp_alerts: []}
       - eval_time: 91m
-        alertname: FluxpackrCertificateCloseToExpiry
+        alertname: OpenOriginCertificateCloseToExpiry
         exp_alerts:
-          - exp_labels: {instance: n1, job: fluxpackr, listener: public, severity: page}
+          - exp_labels: {instance: n1, job: open-origin, listener: public, severity: page}
             exp_annotations:
               summary: "n1's public certificate expires in under seven days"
               description: >-
                 certmagic renews at a third of the lifetime remaining, so a 90-day
                 certificate this close to expiry is one whose renewal has been
                 failing for three weeks. Read
-                fluxpackr_tls_renewal_failures_total{listener} first: non-zero means
+                open_origin_tls_renewal_failures_total{listener} first: non-zero means
                 the CA is refusing, zero means nothing is asking. Lower the
                 threshold for certificates shorter than about three weeks.
               runbook_url: "docs/runbook.md#a24-certificate-close-to-expiry"
@@ -1979,19 +1979,19 @@ tests:
   - name: "A24 2 seven days exactly, and a renewal inside the hour, stay quiet"
     interval: 1m
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x150'
-      - series: 'fluxpackr_tls_certificate_expiry_seconds{instance="n1",job="fluxpackr",listener="public"}'
+      - series: 'open_origin_tls_certificate_expiry_seconds{instance="n1",job="open-origin",listener="public"}'
         values: '613800x150'
-      - series: 'fluxpackr_tls_certificate_expiry_seconds{instance="n1",job="fluxpackr",listener="control"}'
+      - series: 'open_origin_tls_certificate_expiry_seconds{instance="n1",job="open-origin",listener="control"}'
         values: '606600x89 8382600x60'
     alert_rule_test:
-      - {eval_time: 90m, alertname: FluxpackrCertificateCloseToExpiry, exp_alerts: []}
-      - {eval_time: 91m, alertname: FluxpackrCertificateCloseToExpiry, exp_alerts: []}
-      - {eval_time: 150m, alertname: FluxpackrCertificateCloseToExpiry, exp_alerts: []}
+      - {eval_time: 90m, alertname: OpenOriginCertificateCloseToExpiry, exp_alerts: []}
+      - {eval_time: 91m, alertname: OpenOriginCertificateCloseToExpiry, exp_alerts: []}
+      - {eval_time: 150m, alertname: OpenOriginCertificateCloseToExpiry, exp_alerts: []}
 
   # ----------------------------------------------------------------------- A25
-  # FluxpackrAnchorNotDeterministic, max over 5m > 0 under
+  # OpenOriginAnchorNotDeterministic, max over 5m > 0 under
   # source="cmaf-ingest-tfdt", no for:, ticket. The runbook's section 8 says
   # this rule cannot fire in this build: the node emits the series only once a
   # generation opens, reads constantly 1 under arrival-time by construction,
@@ -2005,18 +2005,18 @@ tests:
   - name: "A25 1 every series this build can emit is quiet"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_channel_anchor_nondeterministic{instance="n1",job="fluxpackr",channel="ch",source="arrival-time"}'
+      - series: 'open_origin_channel_anchor_nondeterministic{instance="n1",job="open-origin",channel="ch",source="arrival-time"}'
         values: '1x120'
-      - series: 'fluxpackr_channel_anchor_nondeterministic{instance="n1",job="fluxpackr",channel="ch2",source="cmaf-ingest-tfdt"}'
+      - series: 'open_origin_channel_anchor_nondeterministic{instance="n1",job="open-origin",channel="ch2",source="cmaf-ingest-tfdt"}'
         values: '0x120'
-      - series: 'fluxpackr_channel_anchor_nondeterministic{instance="n1",job="fluxpackr",channel="ch3",source="cmaf-ingest-tfdt"}'
+      - series: 'open_origin_channel_anchor_nondeterministic{instance="n1",job="open-origin",channel="ch3",source="cmaf-ingest-tfdt"}'
         values: '_x39 0x80'
     alert_rule_test:
-      - {eval_time: 1m, alertname: FluxpackrAnchorNotDeterministic, exp_alerts: []}
-      - {eval_time: 10m, alertname: FluxpackrAnchorNotDeterministic, exp_alerts: []}
-      - {eval_time: 29m, alertname: FluxpackrAnchorNotDeterministic, exp_alerts: []}
+      - {eval_time: 1m, alertname: OpenOriginAnchorNotDeterministic, exp_alerts: []}
+      - {eval_time: 10m, alertname: OpenOriginAnchorNotDeterministic, exp_alerts: []}
+      - {eval_time: 29m, alertname: OpenOriginAnchorNotDeterministic, exp_alerts: []}
 
   # 2. The reading the rule is kept for, which no path in this build produces:
   #    a 1 under cmaf-ingest-tfdt for one scrape at 10m. It tickets at once,
@@ -2026,16 +2026,16 @@ tests:
   - name: "A25 2 a 1 under the deterministic source would ticket for five minutes"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_channel_anchor_nondeterministic{instance="n1",job="fluxpackr",channel="ch",source="cmaf-ingest-tfdt"}'
+      - series: 'open_origin_channel_anchor_nondeterministic{instance="n1",job="open-origin",channel="ch",source="cmaf-ingest-tfdt"}'
         values: '0x39 1 0x80'
     alert_rule_test:
-      - {eval_time: 9m, alertname: FluxpackrAnchorNotDeterministic, exp_alerts: []}
+      - {eval_time: 9m, alertname: OpenOriginAnchorNotDeterministic, exp_alerts: []}
       - eval_time: 10m
-        alertname: FluxpackrAnchorNotDeterministic
+        alertname: OpenOriginAnchorNotDeterministic
         exp_alerts: &a25ticket
-          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, source: cmaf-ingest-tfdt, severity: ticket}
+          - exp_labels: {instance: n1, job: open-origin, channel: ch, source: cmaf-ingest-tfdt, severity: ticket}
             exp_annotations:
               summary: "ch declared the deterministic anchor and is not running on it"
               description: >-
@@ -2045,12 +2045,12 @@ tests:
                 nodes serving it can differ by one segment for the life of the
                 anchor and nothing built on byte-identity holds.
               runbook_url: "docs/runbook.md#a25-anchor-not-deterministic"
-      - {eval_time: 14m, alertname: FluxpackrAnchorNotDeterministic, exp_alerts: *a25ticket}
-      - {eval_time: 15m, alertname: FluxpackrAnchorNotDeterministic, exp_alerts: []}
+      - {eval_time: 14m, alertname: OpenOriginAnchorNotDeterministic, exp_alerts: *a25ticket}
+      - {eval_time: 15m, alertname: OpenOriginAnchorNotDeterministic, exp_alerts: []}
 
   # ----------------------------------------------------------------------- A28
-  # FluxpackrMediaDiscardedContinuously (#768). The stage edges of
-  #   fluxpackr_dropped_units_total{channel, edge, track}
+  # OpenOriginMediaDiscardedContinuously (#768). The stage edges of
+  #   open_origin_dropped_units_total{channel, edge, track}
   # exist from a Configuration's opening, at zero for every declared track, but
   # for one: ts-ingest's track="" series, the datagrams allowSources refused
   # (#826), appears with its first increment. The rule needs no new-series arm
@@ -2067,28 +2067,28 @@ tests:
   - name: "A28 1 one return from filler and one re-anchor are silent"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x280'
-      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch",edge="sink",track="v"}'
+      - series: 'open_origin_dropped_units_total{instance="n1",job="open-origin",channel="ch",edge="sink",track="v"}'
         values: '0x40 50x240'
-      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch",edge="sink",track="a"}'
+      - series: 'open_origin_dropped_units_total{instance="n1",job="open-origin",channel="ch",edge="sink",track="a"}'
         values: '0x40 94x240'
-      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch",edge="timing-reanchor",track="a"}'
+      - series: 'open_origin_dropped_units_total{instance="n1",job="open-origin",channel="ch",edge="timing-reanchor",track="a"}'
         values: '0x120 30x160'
-      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch",edge="packager",track="v"}'
+      - series: 'open_origin_dropped_units_total{instance="n1",job="open-origin",channel="ch",edge="packager",track="v"}'
         values: '0x120 25x160'
-      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch",edge="ingest-demux",track=""}'
+      - series: 'open_origin_dropped_units_total{instance="n1",job="open-origin",channel="ch",edge="ingest-demux",track=""}'
         values: '0+10x280'
     alert_rule_test:
-      - {eval_time: 14m, alertname: FluxpackrMediaDiscardedContinuously, exp_alerts: []}
-      - {eval_time: 34m, alertname: FluxpackrMediaDiscardedContinuously, exp_alerts: []}
-      - {eval_time: 45m, alertname: FluxpackrMediaDiscardedContinuously, exp_alerts: []}
-      - {eval_time: 70m, alertname: FluxpackrMediaDiscardedContinuously, exp_alerts: []}
+      - {eval_time: 14m, alertname: OpenOriginMediaDiscardedContinuously, exp_alerts: []}
+      - {eval_time: 34m, alertname: OpenOriginMediaDiscardedContinuously, exp_alerts: []}
+      - {eval_time: 45m, alertname: OpenOriginMediaDiscardedContinuously, exp_alerts: []}
+      - {eval_time: 70m, alertname: OpenOriginMediaDiscardedContinuously, exp_alerts: []}
     promql_expr_test:
       - eval_time: 12m
-        expr: 'ALERTS{alertname="FluxpackrMediaDiscardedContinuously"}'
+        expr: 'ALERTS{alertname="OpenOriginMediaDiscardedContinuously"}'
         exp_samples:
-          - labels: 'ALERTS{alertname="FluxpackrMediaDiscardedContinuously",alertstate="pending",instance="n1",job="fluxpackr",channel="ch",edge="sink",severity="ticket"}'
+          - labels: 'ALERTS{alertname="OpenOriginMediaDiscardedContinuously",alertstate="pending",instance="n1",job="open-origin",channel="ch",edge="sink",severity="ticket"}'
             value: 1
 
   # 2. A track stuck: audio discarded on sink from the start at its unit rate,
@@ -2097,19 +2097,19 @@ tests:
   - name: "A28 2 a track discarded continuously fires after thirty minutes"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch",edge="sink",track="a"}'
+      - series: 'open_origin_dropped_units_total{instance="n1",job="open-origin",channel="ch",edge="sink",track="a"}'
         values: '0+705x200'
-      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch",edge="sink",track="v"}'
+      - series: 'open_origin_dropped_units_total{instance="n1",job="open-origin",channel="ch",edge="sink",track="v"}'
         values: '0x200'
     alert_rule_test:
-      - {eval_time: 30m, alertname: FluxpackrMediaDiscardedContinuously, exp_alerts: []}
+      - {eval_time: 30m, alertname: OpenOriginMediaDiscardedContinuously, exp_alerts: []}
     promql_expr_test:
       - eval_time: 31m
-        expr: &a28q 'ALERTS{alertname="FluxpackrMediaDiscardedContinuously",alertstate="firing"}'
+        expr: &a28q 'ALERTS{alertname="OpenOriginMediaDiscardedContinuously",alertstate="firing"}'
         exp_samples:
-          - labels: &a28n 'ALERTS{alertname="FluxpackrMediaDiscardedContinuously",alertstate="firing",instance="n1",job="fluxpackr",channel="ch",edge="sink",severity="ticket"}'
+          - labels: &a28n 'ALERTS{alertname="OpenOriginMediaDiscardedContinuously",alertstate="firing",instance="n1",job="open-origin",channel="ch",edge="sink",severity="ticket"}'
             value: 1
       - {eval_time: 45m, expr: *a28q, exp_samples: [{labels: *a28n, value: 1}]}
 
@@ -2119,13 +2119,13 @@ tests:
   - name: "A28 3 a climb that pauses for one window starts the thirty minutes again"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x280'
-      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch",edge="sink",track="a"}'
+      - series: 'open_origin_dropped_units_total{instance="n1",job="open-origin",channel="ch",edge="sink",track="a"}'
         values: '0+705x80 56400x23 56400+705x176'
     alert_rule_test:
-      - {eval_time: 35m, alertname: FluxpackrMediaDiscardedContinuously, exp_alerts: []}
-      - {eval_time: 55m, alertname: FluxpackrMediaDiscardedContinuously, exp_alerts: []}
+      - {eval_time: 35m, alertname: OpenOriginMediaDiscardedContinuously, exp_alerts: []}
+      - {eval_time: 55m, alertname: OpenOriginMediaDiscardedContinuously, exp_alerts: []}
     promql_expr_test:
       - {eval_time: 60m, expr: *a28q, exp_samples: [{labels: *a28n, value: 1}]}
 
@@ -2136,31 +2136,31 @@ tests:
   - name: "A28 4 the door edges ts-ingest, ertmp-ingest and hls-pull are in the rule's edge set"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x200'
-      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch1",edge="ts-ingest",track="v"}'
+      - series: 'open_origin_dropped_units_total{instance="n1",job="open-origin",channel="ch1",edge="ts-ingest",track="v"}'
         values: '0+2x200'
-      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch2",edge="ertmp-ingest",track="a"}'
+      - series: 'open_origin_dropped_units_total{instance="n1",job="open-origin",channel="ch2",edge="ertmp-ingest",track="a"}'
         values: '0+1x200'
-      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch3",edge="ts-ingest",track="v"}'
+      - series: 'open_origin_dropped_units_total{instance="n1",job="open-origin",channel="ch3",edge="ts-ingest",track="v"}'
         values: '0x40 3x160'
-      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch4",edge="hls-pull",track="v"}'
+      - series: 'open_origin_dropped_units_total{instance="n1",job="open-origin",channel="ch4",edge="hls-pull",track="v"}'
         values: '0+1x200'
     alert_rule_test:
-      - {eval_time: 30m, alertname: FluxpackrMediaDiscardedContinuously, exp_alerts: []}
+      - {eval_time: 30m, alertname: OpenOriginMediaDiscardedContinuously, exp_alerts: []}
     promql_expr_test:
       - eval_time: 31m
         expr: *a28q
         exp_samples:
-          - labels: 'ALERTS{alertname="FluxpackrMediaDiscardedContinuously",alertstate="firing",instance="n1",job="fluxpackr",channel="ch1",edge="ts-ingest",severity="ticket"}'
+          - labels: 'ALERTS{alertname="OpenOriginMediaDiscardedContinuously",alertstate="firing",instance="n1",job="open-origin",channel="ch1",edge="ts-ingest",severity="ticket"}'
             value: 1
-          - labels: 'ALERTS{alertname="FluxpackrMediaDiscardedContinuously",alertstate="firing",instance="n1",job="fluxpackr",channel="ch2",edge="ertmp-ingest",severity="ticket"}'
+          - labels: 'ALERTS{alertname="OpenOriginMediaDiscardedContinuously",alertstate="firing",instance="n1",job="open-origin",channel="ch2",edge="ertmp-ingest",severity="ticket"}'
             value: 1
-          - labels: 'ALERTS{alertname="FluxpackrMediaDiscardedContinuously",alertstate="firing",instance="n1",job="fluxpackr",channel="ch4",edge="hls-pull",severity="ticket"}'
+          - labels: 'ALERTS{alertname="OpenOriginMediaDiscardedContinuously",alertstate="firing",instance="n1",job="open-origin",channel="ch4",edge="hls-pull",severity="ticket"}'
             value: 1
 
   # ----------------------------------------------------------------------- A29
-  # FluxpackrIngestResidualPastTwoMilliseconds, any share of residuals past
+  # OpenOriginIngestResidualPastTwoMilliseconds, any share of residuals past
   # le="0.002" over 10m, for: 10m, ticket (#1641). The histogram is per side,
   # and the rule sums the sides. 25 fps is 375 residuals a scrape. A rate needs
   # two samples, so a share that holds from the first one is true from 1m and
@@ -2177,22 +2177,22 @@ tests:
   - name: "A29 1 a share of residuals past 2 ms for ten minutes tickets"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_ingest_pts_residual_seconds_count{instance="n1",job="fluxpackr",channel="ch",track="v",side="late"}'
+      - series: 'open_origin_ingest_pts_residual_seconds_count{instance="n1",job="open-origin",channel="ch",track="v",side="late"}'
         values: '0+300x120'
-      - series: 'fluxpackr_ingest_pts_residual_seconds_bucket{instance="n1",job="fluxpackr",channel="ch",track="v",side="late",le="0.002"}'
+      - series: 'open_origin_ingest_pts_residual_seconds_bucket{instance="n1",job="open-origin",channel="ch",track="v",side="late",le="0.002"}'
         values: '0+290x120'
-      - series: 'fluxpackr_ingest_pts_residual_seconds_count{instance="n1",job="fluxpackr",channel="ch",track="v",side="early"}'
+      - series: 'open_origin_ingest_pts_residual_seconds_count{instance="n1",job="open-origin",channel="ch",track="v",side="early"}'
         values: '0+75x120'
-      - series: 'fluxpackr_ingest_pts_residual_seconds_bucket{instance="n1",job="fluxpackr",channel="ch",track="v",side="early",le="0.002"}'
+      - series: 'open_origin_ingest_pts_residual_seconds_bucket{instance="n1",job="open-origin",channel="ch",track="v",side="early",le="0.002"}'
         values: '0+75x120'
     alert_rule_test:
-      - {eval_time: 10m, alertname: FluxpackrIngestResidualPastTwoMilliseconds, exp_alerts: []}
+      - {eval_time: 10m, alertname: OpenOriginIngestResidualPastTwoMilliseconds, exp_alerts: []}
       - eval_time: 11m
-        alertname: FluxpackrIngestResidualPastTwoMilliseconds
+        alertname: OpenOriginIngestResidualPastTwoMilliseconds
         exp_alerts:
-          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, track: v, severity: ticket}
+          - exp_labels: {instance: n1, job: open-origin, channel: ch, track: v, severity: ticket}
             exp_annotations:
               summary: "ch/v has frames more than 2 ms off their lattice slots"
               description: >-
@@ -2212,35 +2212,35 @@ tests:
   - name: "A29 2 the jitter arm's shape, a clean feed and an idle track stay quiet"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_ingest_pts_residual_seconds_count{instance="n1",job="fluxpackr",channel="jitter",track="v",side="early"}'
+      - series: 'open_origin_ingest_pts_residual_seconds_count{instance="n1",job="open-origin",channel="jitter",track="v",side="early"}'
         values: '0+150x120'
-      - series: 'fluxpackr_ingest_pts_residual_seconds_bucket{instance="n1",job="fluxpackr",channel="jitter",track="v",side="early",le="0.001"}'
+      - series: 'open_origin_ingest_pts_residual_seconds_bucket{instance="n1",job="open-origin",channel="jitter",track="v",side="early",le="0.001"}'
         values: '0+100x120'
-      - series: 'fluxpackr_ingest_pts_residual_seconds_bucket{instance="n1",job="fluxpackr",channel="jitter",track="v",side="early",le="0.002"}'
+      - series: 'open_origin_ingest_pts_residual_seconds_bucket{instance="n1",job="open-origin",channel="jitter",track="v",side="early",le="0.002"}'
         values: '0+150x120'
-      - series: 'fluxpackr_ingest_pts_residual_seconds_count{instance="n1",job="fluxpackr",channel="jitter",track="v",side="late"}'
+      - series: 'open_origin_ingest_pts_residual_seconds_count{instance="n1",job="open-origin",channel="jitter",track="v",side="late"}'
         values: '0+225x120'
-      - series: 'fluxpackr_ingest_pts_residual_seconds_bucket{instance="n1",job="fluxpackr",channel="jitter",track="v",side="late",le="0.001"}'
+      - series: 'open_origin_ingest_pts_residual_seconds_bucket{instance="n1",job="open-origin",channel="jitter",track="v",side="late",le="0.001"}'
         values: '0+205x120'
-      - series: 'fluxpackr_ingest_pts_residual_seconds_bucket{instance="n1",job="fluxpackr",channel="jitter",track="v",side="late",le="0.002"}'
+      - series: 'open_origin_ingest_pts_residual_seconds_bucket{instance="n1",job="open-origin",channel="jitter",track="v",side="late",le="0.002"}'
         values: '0+225x120'
-      - series: 'fluxpackr_ingest_pts_residual_seconds_count{instance="n1",job="fluxpackr",channel="clean",track="v",side="early"}'
+      - series: 'open_origin_ingest_pts_residual_seconds_count{instance="n1",job="open-origin",channel="clean",track="v",side="early"}'
         values: '0x120'
-      - series: 'fluxpackr_ingest_pts_residual_seconds_bucket{instance="n1",job="fluxpackr",channel="clean",track="v",side="early",le="0.002"}'
+      - series: 'open_origin_ingest_pts_residual_seconds_bucket{instance="n1",job="open-origin",channel="clean",track="v",side="early",le="0.002"}'
         values: '0x120'
-      - series: 'fluxpackr_ingest_pts_residual_seconds_count{instance="n1",job="fluxpackr",channel="clean",track="v",side="late"}'
+      - series: 'open_origin_ingest_pts_residual_seconds_count{instance="n1",job="open-origin",channel="clean",track="v",side="late"}'
         values: '0+375x120'
-      - series: 'fluxpackr_ingest_pts_residual_seconds_bucket{instance="n1",job="fluxpackr",channel="clean",track="v",side="late",le="0.002"}'
+      - series: 'open_origin_ingest_pts_residual_seconds_bucket{instance="n1",job="open-origin",channel="clean",track="v",side="late",le="0.002"}'
         values: '0+375x120'
-      - series: 'fluxpackr_ingest_pts_residual_seconds_count{instance="n1",job="fluxpackr",channel="idle",track="v",side="late"}'
+      - series: 'open_origin_ingest_pts_residual_seconds_count{instance="n1",job="open-origin",channel="idle",track="v",side="late"}'
         values: '4550x120'
-      - series: 'fluxpackr_ingest_pts_residual_seconds_bucket{instance="n1",job="fluxpackr",channel="idle",track="v",side="late",le="0.002"}'
+      - series: 'open_origin_ingest_pts_residual_seconds_bucket{instance="n1",job="open-origin",channel="idle",track="v",side="late",le="0.002"}'
         values: '4550x120'
     alert_rule_test:
-      - {eval_time: 11m, alertname: FluxpackrIngestResidualPastTwoMilliseconds, exp_alerts: []}
-      - {eval_time: 29m, alertname: FluxpackrIngestResidualPastTwoMilliseconds, exp_alerts: []}
+      - {eval_time: 11m, alertname: OpenOriginIngestResidualPastTwoMilliseconds, exp_alerts: []}
+      - {eval_time: 29m, alertname: OpenOriginIngestResidualPastTwoMilliseconds, exp_alerts: []}
 
   # 3. One scrape at 5m15s carries 5 residuals past 2 ms on an otherwise clean
   #    feed. The rule sees it (pending at 10m) and holds it for less than its
@@ -2248,18 +2248,18 @@ tests:
   - name: "A29 3 one stray burst past 2 ms does not ticket"
     interval: 15s
     input_series:
-      - series: 'up{instance="n1",job="fluxpackr"}'
+      - series: 'up{instance="n1",job="open-origin"}'
         values: '1x120'
-      - series: 'fluxpackr_ingest_pts_residual_seconds_count{instance="n1",job="fluxpackr",channel="ch",track="v",side="late"}'
+      - series: 'open_origin_ingest_pts_residual_seconds_count{instance="n1",job="open-origin",channel="ch",track="v",side="late"}'
         values: '0+375x120'
-      - series: 'fluxpackr_ingest_pts_residual_seconds_bucket{instance="n1",job="fluxpackr",channel="ch",track="v",side="late",le="0.002"}'
+      - series: 'open_origin_ingest_pts_residual_seconds_bucket{instance="n1",job="open-origin",channel="ch",track="v",side="late",le="0.002"}'
         values: '0+375x20 7870+375x99'
     alert_rule_test:
-      - {eval_time: 15m, alertname: FluxpackrIngestResidualPastTwoMilliseconds, exp_alerts: []}
-      - {eval_time: 29m, alertname: FluxpackrIngestResidualPastTwoMilliseconds, exp_alerts: []}
+      - {eval_time: 15m, alertname: OpenOriginIngestResidualPastTwoMilliseconds, exp_alerts: []}
+      - {eval_time: 29m, alertname: OpenOriginIngestResidualPastTwoMilliseconds, exp_alerts: []}
     promql_expr_test:
       - eval_time: 10m
-        expr: 'ALERTS{alertname="FluxpackrIngestResidualPastTwoMilliseconds"}'
+        expr: 'ALERTS{alertname="OpenOriginIngestResidualPastTwoMilliseconds"}'
         exp_samples:
-          - labels: 'ALERTS{alertname="FluxpackrIngestResidualPastTwoMilliseconds",alertstate="pending",instance="n1",job="fluxpackr",channel="ch",track="v",severity="ticket"}'
+          - labels: 'ALERTS{alertname="OpenOriginIngestResidualPastTwoMilliseconds",alertstate="pending",instance="n1",job="open-origin",channel="ch",track="v",severity="ticket"}'
             value: 1

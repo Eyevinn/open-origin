@@ -8,7 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/Eyevinn/fluxpackr/internal/monitor/ui"
+	"github.com/Eyevinn/open-origin/internal/monitor/ui"
 )
 
 // console serves the operator console's shell at / (operator console FR-1).

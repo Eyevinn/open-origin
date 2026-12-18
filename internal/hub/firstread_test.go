@@ -9,13 +9,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // A channel awaiting its first playlist read, at admission (#1248).
-// cmd/fluxpackr's firstread_test.go (same basename) proves how the node
+// cmd/open-origin's firstread_test.go (same basename) proves how the node
 // applies that read across loads.
 
 // TestAChannelAwaitingItsFirstReadIsHeldOutAndNeverBuiltWithAZeroD is #1248's

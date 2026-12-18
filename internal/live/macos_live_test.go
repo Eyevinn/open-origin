@@ -24,14 +24,14 @@ import (
 	// registry the origin renders through, so the renderer has to be linked
 	// into the test binary. internal/hls registers itself at init and is
 	// imported for that alone.
-	_ "github.com/Eyevinn/fluxpackr/internal/hls"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	_ "github.com/Eyevinn/open-origin/internal/hls"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // macos_live_test.go composes §6.1's seven steps -- the Darwin multicast
 // scenario, the live harness, Apple's mediastreamvalidator, hlsreport, the
 // Chrome and Safari player drivers, and an RSS/goroutine sample -- into one
-// dated report under ~/Library/Logs/fluxpackr-verification/<timestamp>/.
+// dated report under ~/Library/Logs/open-origin-verification/<timestamp>/.
 // hack/macos/run-verification.sh is a prerequisite checker and
 // report-directory wrapper only; TestMacOSVerification and
 // TestTheMacOSSoakRunsTheComposedVerificationForTheRequestedWindow
@@ -45,7 +45,7 @@ import (
 // NEVER invoke `make live`, `make live-player`, `make live-player-diagnose`,
 // `make check`, or `make build` from inside this file or from
 // hack/macos/run-verification.sh while the harness is up: those targets (or
-// their own prerequisites) rebuild ./fluxpackr, and a rebuild underneath a
+// their own prerequisites) rebuild ./open-origin, and a rebuild underneath a
 // running node corrupts the run -- a soak holds that node for hours.
 // `conformance`, `dashif-check`, `safari-check`, `player-check`,
 // `player-diagnose` and `player-driver-check` all have no `build`
@@ -141,7 +141,7 @@ type macosStep struct {
 // 127.0.0.1) -- every one failed, and `netstat -rn -f inet` shows a
 // *reject* route for 224.0.0/4 on this host's active interface. Multicast
 // route availability is a property of the host's network stack (VPN
-// configuration in particular), not of fluxpackr or this test suite, so it
+// configuration in particular), not of open-origin or this test suite, so it
 // is re-measured every run rather than assumed from that one session's
 // finding -- a different Mac, or this one after a network change, may not
 // reproduce it.
@@ -1006,9 +1006,9 @@ func macosReportRoot() string {
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return filepath.Join(os.TempDir(), "fluxpackr-verification")
+		return filepath.Join(os.TempDir(), "open-origin-verification")
 	}
-	return filepath.Join(home, "Library", "Logs", "fluxpackr-verification")
+	return filepath.Join(home, "Library", "Logs", "open-origin-verification")
 }
 
 func macosReportDir(t *testing.T) string {
@@ -1093,7 +1093,7 @@ func allStepsPassed(steps []macosStep) bool {
 
 func renderMacOSReportMarkdown(kind, sha, tree string, at time.Time, msvTimeoutSeconds int, steps []macosStep, tools map[string]string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# fluxpackr macOS verification report -- %s\n\n", kind)
+	fmt.Fprintf(&b, "# open-origin macOS verification report -- %s\n\n", kind)
 	fmt.Fprintf(&b, "- generated: %s\n", at.UTC().Format(time.RFC3339))
 	fmt.Fprintf(&b, "- repo SHA: %s\n", sha)
 	fmt.Fprintf(&b, "- tree state: %s\n", oneLine(tree))

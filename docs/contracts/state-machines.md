@@ -68,7 +68,7 @@ Illegal in the type, never reached by design: every move out of a terminal value
 ### Table C. Content writers
 
 The content word lives in two stores that are meant to agree: the gauge (`channelHealth.state`, which
-`/api/streams`, `/readyz` and `fluxpackr_channel_state` read) and the durable log's `api.StateChange`
+`/api/streams`, `/readyz` and `open_origin_channel_state` read) and the durable log's `api.StateChange`
 rows (which the timeline and the catch-up route read). Eight places write one of them and a ninth defaults it.
 
 | ID | Writes | At | When | Held by |
@@ -160,7 +160,7 @@ standby's loss, is not reached since #1723 (PR #1988), nor a sibling active's on
 
 ## SM3. Node drain
 
-The drain is one deadline spent over ordered phases (`cmd/fluxpackr/serve.go:1098-1193`, `drain`).
+The drain is one deadline spent over ordered phases (`cmd/open-origin/serve.go:1098-1193`, `drain`).
 Every phase runs whatever the one before it did with the deadline.
 
 | ID | Phase | At | What changes |
@@ -184,7 +184,7 @@ Every phase runs whatever the one before it did with the deadline.
 | SM3.F4 | `Hub.closed` (`hub.go:116`) | P4 | `hub.go:312`; `reconcile.go:137`, `:548` |
 | SM3.F5 | `Channel.stopping` (`internal/hub/channel.go:198`) | P4, and any `Stop` | `stopRequested` (`channel.go:204-208`): `supervise`, `backoff`, `Start` (`:277`) |
 | SM3.F6 | `SRTDoor.draining` (`internal/ingest/srt.go:1066`) | P2 | `admit` (`:1254`), at `:1283` |
-| SM3.F7 | `ertmpKeyring.draining` (`cmd/fluxpackr/serve.go:2792`) | P2 | each eRTMP publish after its handshake, through `ERTMPDoorOptions.Draining` (`ertmp.go:798`), at `ertmp.go:970` |
+| SM3.F7 | `ertmpKeyring.draining` (`cmd/open-origin/serve.go:2792`) | P2 | each eRTMP publish after its handshake, through `ERTMPDoorOptions.Draining` (`ertmp.go:798`), at `ertmp.go:970` |
 
 ### What each door does to a live session, and to a new one
 
@@ -201,7 +201,7 @@ yet stopped (inside P4), a contribution door draining and still open (P2 to P8, 
 #1724: each channel finishes its position on its own feed). Illegal, not reached: a channel installed after `Hub.closed`
 (`TestAReconcileAfterStopStartsNothing`, `internal/hub/drain_test.go:250`).
 
-Held by, the phases: `cmd/fluxpackr/drain_test.go:53` (every phase runs when one overran), `:365` (a
+Held by, the phases: `cmd/open-origin/drain_test.go:53` (every phase runs when one overran), `:365` (a
 transaction in flight finishes before the stop), `:444` (a reload queued behind one is refused once
 the drain begins), `:789` (the doors close only after the channels have stopped), `:829` (every door
 is told before delivery drains); `internal/output/listeners_test.go:475` (the control plane outlives

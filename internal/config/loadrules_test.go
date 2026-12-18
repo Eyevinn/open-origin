@@ -180,7 +180,7 @@ channels: c: {template: "t", thumbnails: false}`, time.Minute, "60s"},
 // node.segdir, so a reload that adds a segdir to a RAM-only node keeps "60s",
 // and one that drops it from a spilling node keeps 4h. A written window is kept.
 func TestASpillingNodesUnsetWindowIsFourHours(t *testing.T) {
-	const segdir = `node: {segdir: "/var/lib/fluxpackr/segments", segdirQuota: "64GiB"}` + "\n"
+	const segdir = `node: {segdir: "/var/lib/open-origin/segments", segdirQuota: "64GiB"}` + "\n"
 	ram, spills := false, true
 	for _, each := range []struct {
 		name     string
@@ -647,7 +647,7 @@ func TestACMAFIngestAttemptBoundOfOneIsRefused(t *testing.T) {
 // ACME HTTP-01 solver binds every interface on challengePort, 80 when unset.
 func TestNoTwoListenersShareAPortOnOneInterface(t *testing.T) {
 	const cmaf = `auth: {mode: "bearer", credentialRef: env: "CMAF_TOKEN"}`
-	const acme = `mode: "acme", domains: ["origin.example.com"], email: "ops@example.com", storage: "/var/lib/fluxpackr/acme"`
+	const acme = `mode: "acme", domains: ["origin.example.com"], email: "ops@example.com", storage: "/var/lib/open-origin/acme"`
 	for _, each := range []struct {
 		name     string
 		document string

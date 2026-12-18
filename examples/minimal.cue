@@ -1,8 +1,8 @@
 // examples/minimal.cue — the standalone profile.
 //
-//	fluxpackr serve -config examples/minimal.cue
+//	open-origin serve -config examples/minimal.cue
 //
-// Every field below is also a built-in default, so `fluxpackr serve` with no
+// Every field below is also a built-in default, so `open-origin serve` with no
 // -config runs exactly this. The file exists so the shape of the document is
 // visible, and so the manual verification steps have something to point at.
 //

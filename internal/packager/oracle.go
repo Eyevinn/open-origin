@@ -40,7 +40,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/packager"
+	"github.com/Eyevinn/open-origin/internal/packager"
 )
 
 const oracleDir = "testdata/oracle"

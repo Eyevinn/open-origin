@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // TestTheFillClosesTheLandedPositionOnTheTickItsDeadlineFalls is what the GEN-4
@@ -21,7 +21,7 @@ import (
 // end, the verdict and the deadline come due on one tick. The fill running first
 // delivers into the next position and closes the landed one the ordinary way.
 // The backstop running first gives it up instead, and
-// fluxpackr_segments_missed_deadline_total moves for a position nothing was late
+// open_origin_segments_missed_deadline_total moves for a position nothing was late
 // for.
 //
 // The reach-back (fillBacklog) does not hold this, which is why

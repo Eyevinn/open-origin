@@ -5,15 +5,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // TestADeclaredTfdtAnchorIsNeverAnArrivalSoItsGaugeReadsZero pins why A25
 // cannot fire in this build (docs/runbook.md section 8, #365).
 //
-// fluxpackr_channel_anchor_nondeterministic's value is the boolean the
+// open_origin_channel_anchor_nondeterministic's value is the boolean the
 // anchoring stage's bypass is switched by, and its label is the word that
 // boolean was translated from (stages.go's inheritedTimeline). So the one
 // reading A25 alarms on, a 1 under cmaf-ingest-tfdt, needs a stage built on

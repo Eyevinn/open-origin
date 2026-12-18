@@ -1,4 +1,4 @@
-// Package api is fluxpackr's contract set: the types that cross component
+// Package api is open-origin's contract set: the types that cross component
 // boundaries, and the only surface an external adapter — an archive backend, a
 // view service, a transcode worker — compiles against.
 //
@@ -19,7 +19,7 @@
 // it in our own vocabulary (see CodecID).
 //
 // The corollary an adapter author cares about: `go get
-// github.com/Eyevinn/fluxpackr/pkg/api` pulls no transitive dependency.
+// github.com/Eyevinn/open-origin/pkg/api` pulls no transitive dependency.
 //
 // # Every exported type declares its stability
 //

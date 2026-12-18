@@ -692,7 +692,7 @@ func newHarnessFromBody(t *testing.T, template string, body []byte, choice feedC
 	// already holds the scenario.cue rendered into it.
 	h.expectsWarning("the control plane is unauthenticated",
 		"every template binds the control plane to loopback with no token, which MON-10 allows there and says so once")
-	h.expectsWarning("this spill directory holds files fluxpackr did not mark as its own",
+	h.expectsWarning("this spill directory holds files open-origin did not mark as its own",
 		"SEGDIR is the harness's temporary directory, and the one entry a node with a spill directory finds unmarked is the scenario.cue rendered into it")
 	t.Cleanup(h.Close)
 	configPath := filepath.Join(h.tmp, "scenario.cue")
@@ -796,7 +796,7 @@ func newHarnessFromBody(t *testing.T, template string, body []byte, choice feedC
 		}
 		log := processText(h.node)
 		if !strings.Contains(log, "address already in use") || attempt == 3 {
-			t.Fatalf("fluxpackr did not start on attempt %d\n%s", attempt, h.diagnostics("startup", nil))
+			t.Fatalf("open-origin did not start on attempt %d\n%s", attempt, h.diagnostics("startup", nil))
 		}
 		stopProcess(h.node)
 		stopProcess(h.feed)
@@ -820,7 +820,7 @@ func (h *Harness) startNode(timeout time.Duration) bool {
 		portHandover.RLock()
 		defer portHandover.RUnlock()
 		h.reservation.yield(h.nodePorts...)
-		h.node = startProcess(h.t, "fluxpackr", os.Getenv("FLUXPACKR_BIN"), "serve", "-config", h.configPath)
+		h.node = startProcess(h.t, "open-origin", os.Getenv("OPEN_ORIGIN_BIN"), "serve", "-config", h.configPath)
 	}()
 	h.watchChannelStarts()
 	return h.waitForNodeStartup(timeout)
@@ -830,7 +830,7 @@ func (h *Harness) restartNode() {
 	h.expectsDiscards("timing", "a restart ends every channel's pipeline, so what each still held goes, and "+
 		"every channel starts again, dropping what its first anchor leaves behind")
 	if !h.startNode(10 * time.Second) {
-		h.t.Fatalf("restarted fluxpackr did not become ready\n%s", h.diagnostics("restart", nil))
+		h.t.Fatalf("restarted open-origin did not become ready\n%s", h.diagnostics("restart", nil))
 	}
 }
 
@@ -838,7 +838,7 @@ func (h *Harness) waitForNodeStartup(timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		log := processText(h.node)
-		if strings.Contains(log, "fluxpackr serving") {
+		if strings.Contains(log, "open-origin serving") {
 			return true
 		}
 		if strings.Contains(log, "address already in use") {
@@ -1368,7 +1368,7 @@ func (h *Harness) srtFeedArgs(url string) []string {
 // literal here and a file reference in the template, because a committed
 // document must not carry a credential (OPS-5) — the harness writes it where
 // the document points.
-const rtmpLaneStreamKey = "fluxpackr-rtmp-lane-stream-key"
+const rtmpLaneStreamKey = "open-origin-rtmp-lane-stream-key"
 
 // rtmpLaneApp is the application half of the routing pair, and it is not a
 // secret: it is what the template declares and what ffmpeg puts in the URL.
@@ -1608,7 +1608,7 @@ const srtIdentityStreamID = "srt/hi"
 // (OPS-5), so it has to be distinctive enough that a coincidence is not
 // mistaken for a leak — and at least ten bytes, which is the protocol's own
 // minimum.
-const srtLanePassphrase = "fluxpackr-srt-lane-passphrase"
+const srtLanePassphrase = "open-origin-srt-lane-passphrase"
 
 // cutSRTFeed is the connection-oriented cutLeg: an SRT leg is cut by killing
 // the feeder, because there is no relay socket to close — the node holds the
@@ -1618,7 +1618,7 @@ const srtLanePassphrase = "fluxpackr-srt-lane-passphrase"
 // declarations cutLeg makes are **re-derived here rather than copied**, which is
 // the point of not reusing it:
 //
-//   - `fluxpackr_dropped_units_total` is declared, for cutLeg's own reason and
+//   - `open_origin_dropped_units_total` is declared, for cutLeg's own reason and
 //     with it confirmed for this shape: the cut lands wherever the stream
 //     happens to be, so the last message the node read can be half a PES
 //     packet. SRT does not change that — the cut is on a message boundary, but

@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The resumption record, and why this tier keeps one at all.
@@ -49,7 +49,7 @@ import (
 // configurationRecordName is the record's file name. It sits at the ConfigID
 // level — a sibling of the namespace directories rather than a child of one,
 // because it describes the channel's numbering and not one number's contents —
-// and it is hidden, for the reason .fluxpackr-segdir is: an operator listing
+// and it is hidden, for the reason .open-origin-segdir is: an operator listing
 // segdir is looking for media.
 const configurationRecordName = ".configuration"
 

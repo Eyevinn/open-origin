@@ -3,7 +3,7 @@ package hub
 import (
 	"fmt"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/open-origin/internal/config"
 )
 
 // Every channel passes the admission gate before any goroutine starts, and a

@@ -57,7 +57,7 @@ channels: {
 
 // TestANonDividingGOPIsRefused is #1258's criterion 3: a real encoder at -g 75
 // (3 s at 25 fps) into a 2 s grid fails its channel by name, and A14's series
-// (fluxpackr_channel_lifecycle{lifecycle="failed"} == 1, deploy/alerts.yaml,
+// (open_origin_channel_lifecycle{lifecycle="failed"} == 1, deploy/alerts.yaml,
 // runbook A14) reads 1 for it, while a channel beside it on the same node, fed a
 // 2 s cadence by the same ffmpeg, goes LIVE and reads 0. That A14 fires on that
 // series is promtool's (deploy/alerts_test.yaml, in make check); this lane is that
@@ -74,7 +74,7 @@ func TestANonDividingGOPIsRefused(t *testing.T) {
 	h := newHarnessFromBody(t, "gop", []byte(gopDocument), feedChoice{coldStart: true})
 	h.expectsLifecycleFailure("gop", "a 3 s GOP does not divide its 2 s grid, which is this lane's refusal")
 	h.expectsPipelineEndDiscards("the gop channel's pipeline ends when it fails on its cadence")
-	h.expectsCounterToMove("fluxpackr_units_unanchorable_total", "the gop channel's refusal counts once on v1080 "+
+	h.expectsCounterToMove("open_origin_units_unanchorable_total", "the gop channel's refusal counts once on v1080 "+
 		"under reason=\"gop-off-grid\", read below beside A14's series (#1640)")
 	// The same pipeline end cancels the stage, which counts what it still holds
 	// on its own edge: 3 v1080 units in one run in seventeen (#1443). The
@@ -147,7 +147,7 @@ func TestANonDividingGOPIsRefused(t *testing.T) {
 
 	// A14's series, per channel.
 	for channel, wantFailed := range map[string]float64{"gop": 1, "steady": 0} {
-		series := fmt.Sprintf(`fluxpackr_channel_lifecycle{channel=%q,lifecycle="failed"}`, channel)
+		series := fmt.Sprintf(`open_origin_channel_lifecycle{channel=%q,lifecycle="failed"}`, channel)
 		value, present, scraped, err := h.metric(series)
 		if err != nil || !present {
 			t.Fatalf("%s is not in the scrape (err %v):\n%s", series, err, scraped)
@@ -170,7 +170,7 @@ func TestANonDividingGOPIsRefused(t *testing.T) {
 	for _, channel := range []string{"gop", "steady"} {
 		for _, track := range []string{"v1080", "a-main"} {
 			for _, reason := range []string{"gop-off-grid", "off-map"} {
-				series := fmt.Sprintf(`fluxpackr_units_unanchorable_total{channel=%q,reason=%q,track=%q}`,
+				series := fmt.Sprintf(`open_origin_units_unanchorable_total{channel=%q,reason=%q,track=%q}`,
 					channel, reason, track)
 				want := 0.0
 				if channel == "gop" && track == "v1080" && reason == "gop-off-grid" {
@@ -185,7 +185,7 @@ func TestANonDividingGOPIsRefused(t *testing.T) {
 
 	// The packager declaration above is gop's; steady loses nothing there.
 	for _, track := range []string{"v1080", "a-main"} {
-		series := fmt.Sprintf(`fluxpackr_dropped_units_total{channel="steady",edge="packager",track=%q}`, track)
+		series := fmt.Sprintf(`open_origin_dropped_units_total{channel="steady",edge="packager",track=%q}`, track)
 		value, present, scraped, err := h.metric(series)
 		if err != nil || !present {
 			t.Fatalf("%s is not in the scrape (err %v): every declared track's stage edge has a series:\n%s",

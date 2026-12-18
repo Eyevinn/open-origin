@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Concern: the monitor's half of the PTS-residual signal (#1259). Its basename is
@@ -27,18 +27,18 @@ func TestTheInputsShapeIsExportedFromZero(t *testing.T) {
 
 	exported := scrape(t, health)
 	for _, want := range []string{
-		`fluxpackr_ingest_pts_residual_seconds_count{channel="ch-a",side="early",track="v720"} 0`,
-		`fluxpackr_ingest_pts_residual_seconds_count{channel="ch-a",side="late",track="v720"} 0`,
-		`fluxpackr_ingest_frame_noise_seconds{channel="ch-a",track="v720"} 0`,
-		`fluxpackr_ingest_jumps_within_noise_total{channel="ch-a",track="v720"} 0`,
-		`fluxpackr_output_identity_violations_total{channel="ch-a",identity="tfdt-chain",track="v720"} 0`,
-		`fluxpackr_output_identity_violations_total{channel="ch-a",identity="extinf-sum",track="a-main"} 0`,
+		`open_origin_ingest_pts_residual_seconds_count{channel="ch-a",side="early",track="v720"} 0`,
+		`open_origin_ingest_pts_residual_seconds_count{channel="ch-a",side="late",track="v720"} 0`,
+		`open_origin_ingest_frame_noise_seconds{channel="ch-a",track="v720"} 0`,
+		`open_origin_ingest_jumps_within_noise_total{channel="ch-a",track="v720"} 0`,
+		`open_origin_output_identity_violations_total{channel="ch-a",identity="tfdt-chain",track="v720"} 0`,
+		`open_origin_output_identity_violations_total{channel="ch-a",identity="extinf-sum",track="a-main"} 0`,
 	} {
 		if !strings.Contains(exported, want) {
 			t.Errorf("missing %q:\n%s", want, exported)
 		}
 	}
-	if strings.Contains(exported, `fluxpackr_ingest_pts_residual_seconds_count{channel="ch-a",side="early",track="a-main"}`) {
+	if strings.Contains(exported, `open_origin_ingest_pts_residual_seconds_count{channel="ch-a",side="early",track="a-main"}`) {
 		t.Error("an audio track exports a residual; no source defines its lattice")
 	}
 
@@ -52,15 +52,15 @@ func TestTheInputsShapeIsExportedFromZero(t *testing.T) {
 
 	exported = scrape(t, health)
 	for _, want := range []string{
-		`fluxpackr_ingest_pts_residual_seconds_bucket{channel="ch-a",side="late",track="v720",le="0.0005"} 2`,
-		`fluxpackr_ingest_pts_residual_seconds_bucket{channel="ch-a",side="late",track="v720",le="0.02"} 2`,
-		`fluxpackr_ingest_pts_residual_seconds_bucket{channel="ch-a",side="late",track="v720",le="0.04"} 3`,
-		`fluxpackr_ingest_pts_residual_seconds_count{channel="ch-a",side="late",track="v720"} 3`,
-		`fluxpackr_ingest_pts_residual_seconds_bucket{channel="ch-a",side="early",track="v720",le="0.0005"} 0`,
-		`fluxpackr_ingest_pts_residual_seconds_bucket{channel="ch-a",side="early",track="v720",le="0.001"} 1`,
-		`fluxpackr_ingest_frame_noise_seconds{channel="ch-a",track="v720"} 0.000816`,
-		`fluxpackr_ingest_jumps_within_noise_total{channel="ch-a",track="v720"} 1`,
-		`fluxpackr_output_identity_violations_total{channel="ch-a",identity="extinf-sum",track="a-main"} 1`,
+		`open_origin_ingest_pts_residual_seconds_bucket{channel="ch-a",side="late",track="v720",le="0.0005"} 2`,
+		`open_origin_ingest_pts_residual_seconds_bucket{channel="ch-a",side="late",track="v720",le="0.02"} 2`,
+		`open_origin_ingest_pts_residual_seconds_bucket{channel="ch-a",side="late",track="v720",le="0.04"} 3`,
+		`open_origin_ingest_pts_residual_seconds_count{channel="ch-a",side="late",track="v720"} 3`,
+		`open_origin_ingest_pts_residual_seconds_bucket{channel="ch-a",side="early",track="v720",le="0.0005"} 0`,
+		`open_origin_ingest_pts_residual_seconds_bucket{channel="ch-a",side="early",track="v720",le="0.001"} 1`,
+		`open_origin_ingest_frame_noise_seconds{channel="ch-a",track="v720"} 0.000816`,
+		`open_origin_ingest_jumps_within_noise_total{channel="ch-a",track="v720"} 1`,
+		`open_origin_output_identity_violations_total{channel="ch-a",identity="extinf-sum",track="a-main"} 1`,
 	} {
 		if !strings.Contains(exported, want) {
 			t.Errorf("missing %q:\n%s", want, exported)

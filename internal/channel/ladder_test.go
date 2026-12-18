@@ -10,16 +10,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/hub"
-	"github.com/Eyevinn/fluxpackr/internal/iframe"
-	"github.com/Eyevinn/fluxpackr/internal/ingest"
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/output"
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/timeline"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
 	"github.com/Eyevinn/mp4ff/mp4"
+	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/iframe"
+	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/output"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/timeline"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The ladder tests. Everything here is a fact a one-track channel could not have:
@@ -816,7 +816,7 @@ type recordingStates struct {
 	// and over which positions" is what a partial loss looks like.
 	filled map[api.TrackID][]int64
 
-	// dropped is fluxpackr_dropped_units_total per edge. Under its own lock,
+	// dropped is open_origin_dropped_units_total per edge. Under its own lock,
 	// because the stages report drops from their own goroutines and not only
 	// from the sink's.
 	droppedMu     sync.Mutex

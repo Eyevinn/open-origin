@@ -24,10 +24,10 @@ import (
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/ac3"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/internal/paramsets"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/paramsets"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Enhanced RTMP (ING-5, MEDIA-2, FR-2): the first access-unit producer behind
@@ -75,7 +75,7 @@ import (
 // TransportERTMP is the transport name, as the schema spells it.
 const TransportERTMP = "ertmp"
 
-// ERTMPIngestEdge is the fluxpackr_dropped_units_total edge this door counts on
+// ERTMPIngestEdge is the open_origin_dropped_units_total edge this door counts on
 // (#827): the tail of a batch a stopping branch took off a publish and never
 // forwarded. The branch's own edge is ingest-demux, which A10 pages on, and a
 // stop must never page. internal/monitor names it in its edge vocabulary from
@@ -88,7 +88,7 @@ const ERTMPTimescale = timing.FLVTimescale
 
 // The reasons this transport refuses, beside the limiter's three in limits.go.
 // They are constants here for the reason those are constants there: the label
-// on fluxpackr_ingest_refusals_total is a closed set the code declares and the
+// on open_origin_ingest_refusals_total is a closed set the code declares and the
 // wire cannot widen (MON-12).
 const (
 	// RefusedStreamKey is a publish whose stream key matches no declared
@@ -779,7 +779,7 @@ type ERTMPDoorOptions struct {
 	// NewLimiter.
 	Clock timing.Clock
 
-	// Report counts refusals under fluxpackr_ingest_refusals_total. Nil counts
+	// Report counts refusals under open_origin_ingest_refusals_total. Nil counts
 	// nothing.
 	Report DoorReporter
 
@@ -806,7 +806,7 @@ type ERTMPDoorOptions struct {
 // that listener closes (#155's AcceptLoop contract). The type is a bare
 // func(net.Listener) error rather than output.AcceptLoop because internal/output
 // imports internal/config which imports this package, so naming the type here
-// would close a cycle; cmd/fluxpackr does the conversion, which is where the
+// would close a cycle; cmd/open-origin does the conversion, which is where the
 // two halves are meant to meet.
 func NewERTMPDoor(o ERTMPDoorOptions) (func(net.Listener) error, error) {
 	limiter, err := NewLimiter(TransportERTMP, o.Limits, o.Clock, o.Report)
@@ -1043,7 +1043,7 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 }
 
 // The reasons refusalLog keys this door's uncounted lines by (#1153): no
-// counter reason backs them, so they are not fluxpackr_ingest_refusals_total
+// counter reason backs them, so they are not open_origin_ingest_refusals_total
 // labels, and a line's total is their count.
 const (
 	unrefusedHandshake = "handshake"
@@ -1475,7 +1475,7 @@ func (p *ertmpProducer) bind(tracks []*gortmplib.Track) error {
 		// The four refused by name. This is gate two: on air, because a
 		// publisher's tracks cannot be known any earlier, and counted under the
 		// same reason as gate one so that an operator watching
-		// fluxpackr_ingest_refusals_total sees one number for "a codec I
+		// open_origin_ingest_refusals_total sees one number for "a codec I
 		// cannot carry" however it was declared.
 		case *codecs.AV1:
 			return p.refuseCodec("av01", codec.IsVideo())
@@ -1578,7 +1578,7 @@ func (p *ertmpProducer) claim(held **gortmplib.Track, track *gortmplib.Track, na
 // else. The connection was dropped correctly — the error travels bind →
 // newERTMPProducer, which hangs up and releases the route
 // — but publisher.refuse is the only path that moves
-// fluxpackr_ingest_refusals_total, so an operator whose encoder sent an
+// open_origin_ingest_refusals_total, so an operator whose encoder sent an
 // AudioSpecificConfig with no channel configuration saw the publish drop with no
 // counter and no line saying why. #177 made that refusal reachable by teaching
 // internal/paramsets to bound the config; #163's table found the accounting.

@@ -8,7 +8,7 @@ import (
 	"github.com/Eyevinn/hi264/pkg/encode"
 	"github.com/Eyevinn/mp4ff/avc"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // TestAPadNamesThePictureShownLastAndNothingElse is #342 at the slice header.

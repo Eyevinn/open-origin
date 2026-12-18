@@ -3,7 +3,7 @@ package hub
 import (
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
 // This file is #212 over internal/hub — the supervision layer between the

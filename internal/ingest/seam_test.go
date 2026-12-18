@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // FR-6's negative, as a test: the reorder window belongs to the one transport
@@ -246,7 +246,7 @@ func TestEveryUnitIsStampedFromTheInjectedClockOnBothSeamShapes(t *testing.T) {
 }
 
 // The access-unit shape reports a queue depth of zero rather than no reading at
-// all. fluxpackr_queue_depth's committed description names two terms — datagrams
+// all. open_origin_queue_depth's committed description names two terms — datagrams
 // in a reorder window, bytes in a frame in progress — and a producer that
 // delivers access units has neither, so the honest answer is that the edge holds
 // nothing. A series that was present on some transports and absent on others

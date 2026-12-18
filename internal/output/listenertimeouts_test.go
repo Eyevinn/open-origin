@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
 // The HTTP listeners' timeouts and bind host, from the document to the socket
@@ -42,7 +42,7 @@ func TestAClientThatNeverFinishesItsHeadersIsClosedAtReadHeaderTimeout(t *testin
 		if err != nil {
 			t.Fatalf("dialling the %s listener: %v", name, err)
 		}
-		if _, err := conn.Write([]byte("GET /healthz HTTP/1.1\r\nHost: fluxpackr\r\n")); err != nil {
+		if _, err := conn.Write([]byte("GET /healthz HTTP/1.1\r\nHost: open-origin\r\n")); err != nil {
 			t.Fatalf("writing half a header to the %s listener: %v", name, err)
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(testsupport.WaitCap(t)))

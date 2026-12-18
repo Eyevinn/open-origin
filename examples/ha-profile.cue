@@ -1,6 +1,6 @@
 // examples/ha-profile.cue — the HA profile, accepted and inert (HA-1).
 //
-//	fluxpackr serve -config examples/ha-profile.cue
+//	open-origin serve -config examples/ha-profile.cue
 //
 // This validates and runs today. It also warns, on the first log line, that HA
 // mechanisms land in Milestone HA and that the node is running standalone, and
@@ -26,7 +26,7 @@ listeners: {
 		port: 8080
 		auth: {
 			mode: "bearer"
-			tokenRef: env: "FLUXPACKR_CONTROL_TOKEN"
+			tokenRef: env: "OPEN_ORIGIN_CONTROL_TOKEN"
 		}
 	}
 	drainTimeout: "30s"
@@ -45,7 +45,7 @@ node: {
 	postgres: {
 		// OPS-5: a reference, never a literal. The process does not resolve it at
 		// M0 — it does not connect to anything.
-		dsn: env: "FLUXPACKR_POSTGRES_DSN"
+		dsn: env: "OPEN_ORIGIN_POSTGRES_DSN"
 
 		// HA-2: failover takes about one lease TTL.
 		leaseTTL: "15s"

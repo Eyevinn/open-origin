@@ -1,4 +1,4 @@
-# How fluxpackr knows what it promises is true
+# How open-origin knows what it promises is true
 
 A living guide: the principle behind every verification claim in this repository, the artefacts that
 carry the timing contract's claims, what keeps each one true, and how the picture is re-run when the
@@ -59,7 +59,7 @@ the timing-invariants epic)*.
 | The stream inventory (every feed we have fed the node, with its measured shape) | the dated map record (§10); captures in the evidence repository with a manifest *(timing-invariants epic: `hack/timingreplay` measures the shape; no path enters the tree, rule 21)* | the numbers come from the tool, not from a hand | a new sender, a new capture, an incident |
 | Streams × clauses matrix | the dated map record, generated from the inventory and the predicates | the committed table equals the generated one | either input changes |
 | The defect catalogue by predicate | GitHub issues, each naming its predicate; a snapshot in the dated map record | compiled at each regeneration, never maintained | each regeneration |
-| The layers table (§3) and the tiers | this guide; `developer-guide.md` §4 | the coverage audit's grades (`fluxpackr:coverage`, with the inputs axis) | milestone close |
+| The layers table (§3) and the tiers | this guide; `developer-guide.md` §4 | the coverage audit's grades (`open-origin:coverage`, with the inputs axis) | milestone close |
 
 ## 5. What a green gate means
 
@@ -92,7 +92,7 @@ the timing-invariants epic)*.
 
 The **user** decides: every value no source decides, every accepted limit, every merge. The
 **agent** proves: the premise line, the red/green pair, the counts at both draws. The **reviewer**
-checks the evidence, not the story (`fluxpackr:review`'s evidence axis): is the red real, is the
+checks the evidence, not the story (`open-origin:review`'s evidence axis): is the red real, is the
 lane owed, is the bound derived. A claim that skips a role is reported as owed, in the seven words
 of `AGENTS.md` "Grading words".
 
@@ -122,7 +122,7 @@ with its evidence line and the sender behind every L.
 |---|---|---|---|
 | every PR | the gather test, the generated tables, `prbody.py`, the lanes the diff owes | the agent, then the reviewer | the PR body |
 | every wave close | `make live` on the epic branch from a committed copy under the lock; the sweep | the lead | the epic PR |
-| every milestone close | the coverage audit with the inputs axis (`fluxpackr:coverage`): grades per clause, the inventory, the matrix, the catalogue snapshot | the lead | a dated map record under `internal/archive/verification/` |
+| every milestone close | the coverage audit with the inputs axis (`open-origin:coverage`): grades per clause, the inventory, the matrix, the catalogue snapshot | the lead | a dated map record under `internal/archive/verification/` |
 | an incident | capture → replay through the stage under the door's vector → a named shape → an issue naming its predicate → a fix that removes the entry | whoever holds the capture | the issue; the next map record |
 
 The first map is `internal/archive/verification/2026-11-05-timing-map.md`, written by hand from the

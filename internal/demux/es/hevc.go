@@ -9,8 +9,8 @@ import (
 
 	"github.com/Eyevinn/mp4ff/hevc"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux/pes"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux/pes"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The HEVC NAL unit types this parser has an opinion about. The type sits in

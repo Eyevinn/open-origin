@@ -8,8 +8,8 @@ import (
 
 	"github.com/Eyevinn/dash-mpd/mpd"
 
-	"github.com/Eyevinn/fluxpackr/internal/testgolden"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/testgolden"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The reconfiguration tests. Everything here is a fact a single-Configuration

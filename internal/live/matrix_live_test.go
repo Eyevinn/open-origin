@@ -498,8 +498,8 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 			// rather than the outage's.
 			waitForPublishedHLSPlaylists(t, r.Harness)
 
-			restartKey := `fluxpackr_channel_restarts_total{channel="ladder"}`
-			producedKey := fmt.Sprintf(`fluxpackr_segments_produced_total{channel="ladder",track=%q}`, r.video)
+			restartKey := `open_origin_channel_restarts_total{channel="ladder"}`
+			producedKey := fmt.Sprintf(`open_origin_segments_produced_total{channel="ladder",track=%q}`, r.video)
 			restartsBefore, _, _, _ := r.metric(restartKey)
 
 			// --- the cut ---------------------------------------------------
@@ -567,7 +567,7 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 			if err != nil {
 				t.Fatalf("scraping during the outage: %v", err)
 			}
-			if !strings.Contains(string(body), `fluxpackr_channel_state{channel="ladder",state="FILLER"} 1`) {
+			if !strings.Contains(string(body), `open_origin_channel_state{channel="ladder",state="FILLER"} 1`) {
 				t.Fatalf("%s: the channel is not on filler while its only source is gone:\n%s",
 					transport, body)
 			}
@@ -593,7 +593,7 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 					}
 					values := ParseMetrics(body)
 					live := strings.Contains(string(body),
-						`fluxpackr_channel_state{channel="ladder",state="LIVE"} 1`)
+						`open_origin_channel_state{channel="ladder",state="LIVE"} 1`)
 					return live && values[producedKey] > producedBefore,
 						fmt.Sprintf("produced=%.0f->%.0f live=%t",
 							producedBefore, values[producedKey], live), nil
@@ -804,7 +804,7 @@ func TestAWedgedSourceIsEndedByWhicheverClockIsShortest(t *testing.T) {
 			r.startFeed(arm.feed)
 			waitForLive(t, r.Harness, r.tracks()...)
 			waitForPublishedHLSPlaylists(t, r.Harness)
-			restartKey := `fluxpackr_channel_restarts_total{channel="ladder"}`
+			restartKey := `open_origin_channel_restarts_total{channel="ladder"}`
 			restartsBefore, _, _, _ := r.metric(restartKey)
 
 			frozen := pauseProcess(t, r.feed)
@@ -1028,8 +1028,8 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 			// header describes, which re-anchors.
 			time.Sleep(time.Until(live.Add(1500 * time.Millisecond)))
 
-			restartKey := `fluxpackr_channel_restarts_total{channel="ladder"}`
-			producedKey := fmt.Sprintf(`fluxpackr_segments_produced_total{channel="ladder",track=%q}`, r.video)
+			restartKey := `open_origin_channel_restarts_total{channel="ladder"}`
+			producedKey := fmt.Sprintf(`open_origin_segments_produced_total{channel="ladder",track=%q}`, r.video)
 			restartsBefore, _, _, _ := r.metric(restartKey)
 			beforeAttribute, beforeMPD := publishedGrid(t, r.Harness, arm.name+" before the restart")
 
@@ -1046,7 +1046,7 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 			if arm.rtpRestart != nil {
 				feed.rtp = arm.rtpRestart
 			}
-			droppedKey := `fluxpackr_dropped_units_total{channel="ladder",edge="ingest-demux",track=""}`
+			droppedKey := `open_origin_dropped_units_total{channel="ladder",edge="ingest-demux",track=""}`
 			droppedBefore, _, _, _ := r.metric(droppedKey)
 			if arm.replayBehind > 0 {
 				ran := lastOutTime(t, processText(first))
@@ -1063,7 +1063,7 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 					}
 					values := ParseMetrics(body)
 					live := strings.Contains(string(body),
-						`fluxpackr_channel_state{channel="ladder",state="LIVE"} 1`)
+						`open_origin_channel_state{channel="ladder",state="LIVE"} 1`)
 					return live && values[producedKey] > producedBefore,
 						fmt.Sprintf("produced=%.0f->%.0f live=%t",
 							producedBefore, values[producedKey], live), nil
@@ -1427,7 +1427,7 @@ func mustScrape(t *testing.T, h *Harness) []byte {
 func theIdleBoundEndedTheOutageAndNamedItself(t *testing.T, r *matrixRun, idle, fill time.Duration) {
 	t.Helper()
 	log := processText(r.node)
-	const idleRefusals = `fluxpackr_ingest_refusals_total{reason="idle",transport="cmaf-ingest"}`
+	const idleRefusals = `open_origin_ingest_refusals_total{reason="idle",transport="cmaf-ingest"}`
 	if counted, _, body, err := r.metric(idleRefusals); err != nil {
 		t.Errorf("reading %s: %v", idleRefusals, err)
 	} else if counted < 1 {
@@ -1670,7 +1670,7 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 			r.startFeed(arm.feed)
 			waitForLive(t, r.Harness, r.tracks()...)
 			waitForPublishedHLSPlaylists(t, r.Harness)
-			restartKey := `fluxpackr_channel_restarts_total{channel="ladder"}`
+			restartKey := `open_origin_channel_restarts_total{channel="ladder"}`
 			restartsBefore, _, _, _ := r.metric(restartKey)
 
 			flap := r.flapper(t, arm.feed)
@@ -1723,7 +1723,7 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 						"bound\n%s", arm.name, reasons, body)
 				}
 				counted := ParseMetrics(body)[fmt.Sprintf(
-					`fluxpackr_ingest_refusals_total{reason="attempts",transport=%q}`, arm.transport)]
+					`open_origin_ingest_refusals_total{reason="attempts",transport=%q}`, arm.transport)]
 				t.Logf("%s: the door counted %v refusals under reason=attempts against the %d this "+
 					"side saw rejected", arm.name, counted, flap.refused)
 				if counted <= 0 {
@@ -1969,7 +1969,7 @@ func (r *matrixRun) flapper(t *testing.T, feed matrixFeed) *matrixFlapper {
 		// A refusal is read off the attempt bound's counter moving, and not off
 		// the door's refusal line: the door logs a reason's repeats at most once
 		// a minute (#1153), and the counter counts every one.
-		attempts := fmt.Sprintf(`fluxpackr_ingest_refusals_total{reason="attempts",transport=%q}`, r.transport)
+		attempts := fmt.Sprintf(`open_origin_ingest_refusals_total{reason="attempts",transport=%q}`, r.transport)
 		refusedSince := func(before float64) func() bool {
 			return func() bool {
 				counted, _, _, _ := r.metric(attempts)
@@ -2126,7 +2126,7 @@ func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 				t.Errorf("%s: a declared channel published slate %s after the node started, and "+
 					"GEN-5's bound is %s", transport, toSlate, coldStartBound)
 			}
-			if state, present, body, err := r.metric(`fluxpackr_channel_state{channel="ladder",state="LIVE"}`); err != nil {
+			if state, present, body, err := r.metric(`open_origin_channel_state{channel="ladder",state="LIVE"}`); err != nil {
 				t.Fatalf("%s: scraping channel_state: %v", transport, err)
 			} else if !present || state != 0 {
 				t.Fatalf("%s: channel_state LIVE = %v (present=%t) while the channel is on slate "+
@@ -2161,7 +2161,7 @@ func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 					"deadline; nothing below would be the counter-case this scenario exists for",
 					transport, sinceStart, strictStartDeadline)
 			}
-			if state, present, body, err := r.metric(`fluxpackr_channel_state{channel="ladder",state="STOPPED"}`); err != nil {
+			if state, present, body, err := r.metric(`open_origin_channel_state{channel="ladder",state="STOPPED"}`); err != nil {
 				t.Fatalf("%s: scraping channel_state: %v", transport, err)
 			} else if present && state != 0 {
 				t.Fatalf("%s: the channel is STOPPED %s after the node started. A declared channel "+
@@ -2172,7 +2172,7 @@ func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 				t.Fatalf("%s: the node applied the strict start policy to a channel that declared "+
 					"its format:\n%s", transport, log)
 			}
-			if restarts, _, _, _ := r.metric(`fluxpackr_channel_restarts_total{channel="ladder"}`); restarts != 0 {
+			if restarts, _, _, _ := r.metric(`open_origin_channel_restarts_total{channel="ladder"}`); restarts != 0 {
 				t.Fatalf("%s: channel_restarts_total = %v on a channel that has only ever served "+
 					"slate", transport, restarts)
 			}
@@ -2192,9 +2192,9 @@ func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 			// absorbs). Which kind a sender is, is its encoder's business:
 			// VideoToolbox and the B-frame encode are adopted on every arm.
 			adoptedSeries := fmt.Sprintf(
-				`fluxpackr_format_adoptions_total{channel="ladder",outcome="adopted",track=%q}`, r.video)
+				`open_origin_format_adoptions_total{channel="ladder",outcome="adopted",track=%q}`, r.video)
 			absorbedSeries := fmt.Sprintf(
-				`fluxpackr_format_adoptions_total{channel="ladder",outcome="absorbed",track=%q}`, r.video)
+				`open_origin_format_adoptions_total{channel="ladder",outcome="absorbed",track=%q}`, r.video)
 			joined := r.startFeed(coldStartMatrixFeed())
 			waitForLive(t, r.Harness, r.tracks()...)
 			r.WaitFor(30*time.Second, "the video track's EXT-X-MAP moving to the encoder's own Configuration, "+
@@ -2261,7 +2261,7 @@ func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 			// audio track would be a boundary this scenario says there is not.
 			for _, outcome := range []string{"absorbed", "adopted", "rate"} {
 				series := fmt.Sprintf(
-					`fluxpackr_format_adoptions_total{channel="ladder",outcome=%q,track=%q}`,
+					`open_origin_format_adoptions_total{channel="ladder",outcome=%q,track=%q}`,
 					outcome, r.audio)
 				got := values[series]
 				if outcome == "absorbed" && transport == "cmaf-ingest" {
@@ -2276,7 +2276,7 @@ func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 						"sends", transport, series, got)
 				}
 			}
-			if restarts := values[`fluxpackr_channel_restarts_total{channel="ladder"}`]; restarts != 0 {
+			if restarts := values[`open_origin_channel_restarts_total{channel="ladder"}`]; restarts != 0 {
 				t.Errorf("%s: channel_restarts_total = %v across the join; adoption is a "+
 					"reconfiguration and not a restart", transport, restarts)
 			}
@@ -2329,7 +2329,7 @@ func (r *matrixRun) assertTheRouteIsStillOffered(t *testing.T) {
 		t.Fatalf("scraping metrics for the refusal reading: %v", err)
 	}
 	for name, value := range ParseMetrics(metrics) {
-		if !strings.HasPrefix(name, "fluxpackr_ingest_refusals_total{") || value == 0 {
+		if !strings.HasPrefix(name, "open_origin_ingest_refusals_total{") || value == 0 {
 			continue
 		}
 		t.Fatalf("%s: a door refused something before anything reached it: %s = %v. A cold-started "+

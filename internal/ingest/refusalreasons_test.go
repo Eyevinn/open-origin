@@ -15,7 +15,7 @@ import (
 // The refusal-reason vocabulary as a checked bound rather than a claim
 // (MON-12).
 //
-// fluxpackr_ingest_refusals_total's reason label takes its values from the
+// open_origin_ingest_refusals_total's reason label takes its values from the
 // Refused* constants this package declares, and limits.go used to call them a
 // closed set of three — the limiter's three, written when they were all there
 // were, and wrong by an order of magnitude once the three doors landed (#257).
@@ -136,7 +136,7 @@ func refusalReasonsDeclaredHere(t *testing.T) (map[string]string, []string) {
 // runbook, over the whole vocabulary rather than hls-pull's slice of it. Every
 // Refused* value this package declares is named in backticks in "Reading a
 // door's refusal reasons" or in the hls-pull section, so an operator who
-// reads a value off fluxpackr_ingest_refusals_total's reason label finds it
+// reads a value off open_origin_ingest_refusals_total's reason label finds it
 // there. Only those two sections count: the SRT dial-rejection table is a
 // different metric, and a reason must not pass on its account.
 func TestTheRunbookNamesEveryRefusalReason(t *testing.T) {

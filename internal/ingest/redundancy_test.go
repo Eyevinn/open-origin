@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/internal/loss"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/loss"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The arbiter is four thresholds and one question — which declared input is
@@ -153,7 +153,7 @@ func (g *group) gauge(name string) bool {
 // TestASingleInputChannelBuildsNoArbiter is the negative the whole design rests
 // on: a channel that declared no standby reaches merge with nothing to consult,
 // so the forward is the unconditional forward it has always been and
-// fluxpackr_input_active is absent rather than pinned at 1.
+// open_origin_input_active is absent rather than pinned at 1.
 func TestASingleInputChannelBuildsNoArbiter(t *testing.T) {
 	for _, shape := range []struct {
 		name   string
@@ -179,7 +179,7 @@ func TestASingleInputChannelBuildsNoArbiter(t *testing.T) {
 			reporter.mu.Lock()
 			defer reporter.mu.Unlock()
 			if len(reporter.active) != 0 {
-				t.Fatalf("fluxpackr_input_active has %d series for %s, want none",
+				t.Fatalf("open_origin_input_active has %d series for %s, want none",
 					len(reporter.active), shape.name)
 			}
 		})
@@ -446,7 +446,7 @@ func TestAStandbyThatIsAlreadyDownIsNotSwitchedTo(t *testing.T) {
 // TestAStandbysDiscardedUnitsAreNeverCountedOnTheTrunk is NFR-3's assertion
 // held across a failover, and it is the one this task could most easily have
 // broken: NFR-3 forbids dropping on the trunk edge, so a non-zero
-// fluxpackr_dropped_units_total{edge="demux-trunk"} is a defect by definition,
+// open_origin_dropped_units_total{edge="demux-trunk"} is a defect by definition,
 // and counting a standby's discarded units there would report the redundancy
 // working as one.
 //
@@ -550,7 +550,7 @@ func TestAStandbysDiscardedUnitsAreNeverCountedOnTheTrunk(t *testing.T) {
 	reporter.mu.Lock()
 	defer reporter.mu.Unlock()
 	if dropped := reporter.drops[options.TrunkEdge]; dropped != 0 {
-		t.Fatalf("fluxpackr_dropped_units_total{edge=%q} = %d after a failover; NFR-3 forbids "+
+		t.Fatalf("open_origin_dropped_units_total{edge=%q} = %d after a failover; NFR-3 forbids "+
 			"dropping on this edge, and a healthy switch may not move it", options.TrunkEdge, dropped)
 	}
 	if dropped := reporter.drops[options.Edge]; dropped != 0 {
@@ -1230,7 +1230,7 @@ func failover(t *testing.T, lead int64, codeOrder bool, pts shape) []api.MediaUn
 		t.Fatalf("live leg is %s after the active was lost, want backup", got)
 	}
 	if got := g.recurrences(); len(got) != 0 {
-		t.Errorf("fluxpackr_ingest_dts_recurrences_total read %v on a failover where every DTS occurs once, "+
+		t.Errorf("open_origin_ingest_dts_recurrences_total read %v on a failover where every DTS occurs once, "+
 			"want nothing", got)
 	}
 	return f.carried()
@@ -1395,7 +1395,7 @@ func TestAFailoverThatChangesTheConfigurationOpensItOnTheStandbysIDR(t *testing.
 			"carrying its own sets", got.DTS, got.RandomAccess, got.ParamSets)
 	}
 	if got := g.recurrences(); len(got) != 0 {
-		t.Errorf("fluxpackr_ingest_dts_recurrences_total read %v, want nothing: the IDR at DTS 7 opens the "+
+		t.Errorf("open_origin_ingest_dts_recurrences_total read %v, want nothing: the IDR at DTS 7 opens the "+
 			"standby's Configuration, and its DTS 8 continues it (#1096)", got)
 	}
 }
@@ -1427,7 +1427,7 @@ func TestARecurrenceBelowAConfigurationsOpeningIsCounted(t *testing.T) {
 		t.Fatalf("the trunk carried DTS %v, want %v: the standby opens on its IDR at 5 and restarts to 1", got, want)
 	}
 	if got, want := g.recurrences(), map[string]map[api.TrackID]int{"backup": {"v1": 3}}; !sameRecurrences(got, want) {
-		t.Errorf("fluxpackr_ingest_dts_recurrences_total read %v, want %v: DTS 1 to 3 recur below the opening",
+		t.Errorf("open_origin_ingest_dts_recurrences_total read %v, want %v: DTS 1 to 3 recur below the opening",
 			got, want)
 	}
 }
@@ -1468,7 +1468,7 @@ func switchBack(t *testing.T, lead int64, idrFirst bool, sets map[string]*api.Pa
 		}
 	}
 	if got := g.recurrences(); len(got) != 0 {
-		t.Errorf("fluxpackr_ingest_dts_recurrences_total read %v on a switch-back, want nothing: the IDR a "+
+		t.Errorf("open_origin_ingest_dts_recurrences_total read %v on a switch-back, want nothing: the IDR a "+
 			"switch-back that changes the Configuration opens on, and what follows it, are not recurrences", got)
 	}
 	return fromMain, g.counted("main")
@@ -1879,7 +1879,7 @@ func TestAStandbyAheadOfAnEncoderRestartedTwiceStillHoldsItsCopy(t *testing.T) {
 	// The key was not a key: the trunk carried DTS 1 and 2 of the second life
 	// inside the window, and forwards them again from the third (#1096).
 	if got, want := g.recurrences(), map[string]map[api.TrackID]int{"backup": {"v1": 2}}; !sameRecurrences(got, want) {
-		t.Errorf("fluxpackr_ingest_dts_recurrences_total read %v, want %v: the replayed DTS 1 and 2 recur", got, want)
+		t.Errorf("open_origin_ingest_dts_recurrences_total read %v, want %v: the replayed DTS 1 and 2 recur", got, want)
 	}
 }
 
@@ -1923,12 +1923,12 @@ func TestATakeoverHoldingTwoCopiesOfTheTrunksLastUnitIsCounted(t *testing.T) {
 		t.Fatalf("the standby forwarded %v, want it to continue from its newest copy of DTS 2, at 3", got)
 	}
 	if got, want := g.recurrences(), map[string]map[api.TrackID]int{"backup": {"v1": 1}}; !sameRecurrences(got, want) {
-		t.Errorf("fluxpackr_ingest_dts_recurrences_total read %v, want %v: the standby held two copies of "+
+		t.Errorf("open_origin_ingest_dts_recurrences_total read %v, want %v: the standby held two copies of "+
 			"the trunk's last DTS", got, want)
 	}
 }
 
-// recurrences is what fluxpackr_ingest_dts_recurrences_total read, per input
+// recurrences is what open_origin_ingest_dts_recurrences_total read, per input
 // and track (#1096).
 func (g *group) recurrences() map[string]map[api.TrackID]int {
 	g.reporter.mu.Lock()

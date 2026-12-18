@@ -4,11 +4,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/timeline"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/timeline"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // A redundancy switch is a re-anchor, and this is the measurement that says the
@@ -36,7 +36,7 @@ import (
 // canBreakAnchor returns false while any *other* video track still agreed with
 // the anchor in force at or after the suspect run's first arrival. That is the
 // arm that would refuse a per-leg switch on a ladder, drop every unit in the
-// run and climb fluxpackr_segments_refused_total — one rendition producing
+// run and climb open_origin_segments_refused_total — one rendition producing
 // nothing instead of failing over. It has nothing to refuse here because the
 // pairing rule forbids the shape that would trip it: a standby declares the
 // *whole* video track set the channel's actives declare between them

@@ -7,8 +7,8 @@ import (
 
 	"github.com/Eyevinn/dash-mpd/mpd"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The $Number$ mode is the grid-native one, which is why it is the canonical

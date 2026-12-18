@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/open-origin/internal/config"
 )
 
 // GET /api/config/{channels,templates}/{id}/evaluated, the editor's "Evaluates

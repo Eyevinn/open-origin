@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The producer seam (m3-contribution AD-2).
@@ -65,7 +65,7 @@ type datagramReader interface {
 	// Depth is how many datagrams the reader is holding back — a reorder
 	// window's occupancy, and zero for a reader with nothing to reorder by.
 	//
-	// It is half of fluxpackr_queue_depth on the ingest-demux edge; the other
+	// It is half of open_origin_queue_depth on the ingest-demux edge; the other
 	// half is the demux session's part-built frame. The series' committed
 	// description names both terms, so a reader with no window has to report
 	// the zero rather than leave the term out: a gauge whose unit changes per
@@ -224,7 +224,7 @@ func (r *Resumptions) Resumed(unit api.MediaUnit) bool {
 	return true
 }
 
-// depth is fluxpackr_queue_depth's two terms on this edge: what the reader holds
+// depth is open_origin_queue_depth's two terms on this edge: what the reader holds
 // back and what the demuxer holds part-built.
 func (s *tsSession) depth() int { return s.reader.Depth() + s.demux.Buffered() }
 
@@ -260,7 +260,7 @@ func (s *unitSession) produce(ctx context.Context, units *[]api.MediaUnit) error
 
 // depth is zero and says so deliberately.
 //
-// fluxpackr_queue_depth's unit on this edge is "datagrams in the reorder window
+// open_origin_queue_depth's unit on this edge is "datagrams in the reorder window
 // plus bytes held by a frame in progress on ingest-demux", and an access-unit
 // producer has neither term: there is no window because its transport is ordered
 // by TCP, and there is no part-built frame because the unit is what the producer

@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // FuzzAFailoverOnOneClockCarriesEveryInstantOnce searches the law

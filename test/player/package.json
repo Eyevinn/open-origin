@@ -1,5 +1,5 @@
 {
-  "name": "fluxpackr-player-harness",
+  "name": "open-origin-player-harness",
   "private": true,
   "description": "Pinned browser-side dependencies for hack/player's driven verification. See README.md.",
   "dependencies": {

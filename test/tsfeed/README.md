@@ -122,7 +122,7 @@ The stdlib-only parser/framing/state tests run with `make tsfeed-check` and as p
 ## Watching it
 
 ```bash
-./fluxpackr serve -config examples/single-track.cue > server.log 2>&1 & echo $! > server.pid
+./open-origin serve -config examples/single-track.cue > server.log 2>&1 & echo $! > server.pid
 ./hack/tsfeed/sample.py --pid "$(cat server.pid)" --duration 95 --tracks v720,a-main
 ```
 

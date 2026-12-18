@@ -11,7 +11,7 @@ import (
 	"github.com/Eyevinn/mp4ff/hevc"
 	"github.com/Eyevinn/mp4ff/mp4"
 
-	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/open-origin/internal/testgolden"
 )
 
 // PKG-1's codec-choice policy as bytes. The two questions the init surface is

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux/psi"
+	"github.com/Eyevinn/open-origin/internal/demux/psi"
 )
 
 // The DVB service-information half of a session: what the multiplex publishes

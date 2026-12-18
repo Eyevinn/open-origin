@@ -190,7 +190,7 @@ func waitForEvictedSpillPosition(t *testing.T, h *Harness) (string, Position) {
 		if listErr != nil {
 			return false, playlist, listErr
 		}
-		evicted, present, metrics, metricErr := h.metric(`fluxpackr_partition_evictions_total{channel="ladder",track="v1080"}`)
+		evicted, present, metrics, metricErr := h.metric(`open_origin_partition_evictions_total{channel="ladder",track="v1080"}`)
 		if metricErr != nil || !present || evicted == 0 {
 			return false, metrics, metricErr
 		}
@@ -268,10 +268,10 @@ func TestQuotaBelowWindowReportsReducedDepth(t *testing.T) {
 	h := newHarness(t, "quota")
 	h.expectsWarning("the spill quota is smaller than the window it has to hold",
 		"the quota template configures exactly that, and the reduced depth it warns about is this lane's subject")
-	h.expectsCounterToMove("fluxpackr_spill_packs_refused_total",
+	h.expectsCounterToMove("open_origin_spill_packs_refused_total",
 		"a 1 MiB quota cannot hold the window, so the disk tier refuses packs, and this lane requires that it did")
 	waitForLive(t, h, "v1080", "a-main")
-	key := `fluxpackr_spill_packs_refused_total{channel="ladder",track="v1080"}`
+	key := `open_origin_spill_packs_refused_total{channel="ladder",track="v1080"}`
 	var beforePositions []Position
 	var beforePlaylist string
 	h.WaitFor(10*time.Second, "quota client-visible baseline", func() (bool, string, error) {
@@ -279,7 +279,7 @@ func TestQuotaBelowWindowReportsReducedDepth(t *testing.T) {
 		beforePositions, beforePlaylist, err = mediaPositions(h, "v1080")
 		return len(beforePositions) > 0, beforePlaylist, err
 	})
-	producedKey := `fluxpackr_segments_produced_total{channel="ladder",track="v1080"}`
+	producedKey := `open_origin_segments_produced_total{channel="ladder",track="v1080"}`
 	var baselineProduced float64
 	h.WaitFor(10*time.Second, "quota production baseline", func() (bool, string, error) {
 		produced, present, body, err := h.metric(producedKey)

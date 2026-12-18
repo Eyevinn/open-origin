@@ -3,7 +3,7 @@
 // carries the channel, the standby is connected and metered continuously, and a
 // failover is a decision rather than a connection setup.
 //
-//	fluxpackr serve -config examples/redundant-inputs.cue
+//	open-origin serve -config examples/redundant-inputs.cue
 //
 // Feed it from **two independent encoders**, not one fanned out to two ports.
 // That is the whole of what this example is for, and the reason is worth reading
@@ -30,7 +30,7 @@
 //	curl -s localhost:8080/metrics | grep -E 'input_active|reanchors_total'
 //	curl -s localhost:8080/api/streams | jq '.streams[].sources'
 //
-// fluxpackr_input_active{channel="backup-fed",input="..."} is which leg is live,
+// open_origin_input_active{channel="backup-fed",input="..."} is which leg is live,
 // one series per input. It is watched and not alarmed: the fact worth paging on
 // is the loss that caused the switch, and the freshness and channel-state alarms
 // already carry that.

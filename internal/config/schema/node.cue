@@ -23,7 +23,7 @@ package schema
 	// not uniform (OPS-1). maxChannels counts channels; this prices them — a
 	// four-rung ladder behind three inputs costs several times a single-track
 	// channel behind one, and a node sized only by the count admits either as
-	// one of fifty. The unit is fluxpackr's own: internal/hub/cost.go holds the
+	// one of fifty. The unit is open-origin's own: internal/hub/cost.go holds the
 	// whole vocabulary, and docs/runbook.md's capacity section carries the table
 	// it renders.
 	//
@@ -67,7 +67,7 @@ package schema
 	// Reaching it refuses the pack being written rather than evicting a resident
 	// one — eviction order is window's, and a quota that evicted would be a second
 	// retention policy competing with the first. The cost is seekable depth and
-	// never liveness: fluxpackr_spill_packs_refused_total is the series that says
+	// never liveness: open_origin_spill_packs_refused_total is the series that says
 	// it is happening. It takes effect on restart, as segdir does.
 	segdirQuota?: #Bytes
 
@@ -79,7 +79,7 @@ package schema
 
 	// timingInvariants judges the timing stage's state invariants after every
 	// unit on every channel, as the unit runner does, and reports each that
-	// breaks: fluxpackr_timing_invariant_violations_total{channel,invariant},
+	// breaks: open_origin_timing_invariant_violations_total{channel,invariant},
 	// and one WARN per invariant, not logged again while this anchor is in
 	// force, since a broken invariant is judged again on every unit and a WARN
 	// per unit floods (#1467). Nothing

@@ -24,10 +24,10 @@ import (
 	"github.com/Eyevinn/dash-mpd/mpd"
 	"github.com/Eyevinn/mp4ff/mp4"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/preview"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/preview"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // PKG-12's image track on a running node (ADR-0010, #485). The hermetic tests
@@ -727,7 +727,7 @@ func TestACorruptedIDRCostsOneBlankTileAndNoMedia(t *testing.T) {
 	dropped := droppedUnits(t, h)
 	for reason, before := range thumbnailFailures(t, h) {
 		if before != 0 {
-			t.Fatalf("fluxpackr_thumbnail_failures_total{reason=%q} is %.0f before any damage arrived", reason, before)
+			t.Fatalf("open_origin_thumbnail_failures_total{reason=%q} is %.0f before any damage arrived", reason, before)
 		}
 	}
 
@@ -748,7 +748,7 @@ func TestACorruptedIDRCostsOneBlankTileAndNoMedia(t *testing.T) {
 				return false, string(body), nil
 			}
 			for name, value := range ParseMetrics(body) {
-				if strings.HasPrefix(name, `fluxpackr_channel_state{channel="ladder"`) && value == 1 {
+				if strings.HasPrefix(name, `open_origin_channel_state{channel="ladder"`) && value == 1 {
 					states[name]++
 				}
 			}
@@ -816,11 +816,11 @@ func TestACorruptedIDRCostsOneBlankTileAndNoMedia(t *testing.T) {
 			want = 1
 		}
 		if after != want {
-			t.Errorf("fluxpackr_thumbnail_failures_total{reason=%q} moved by %.0f over %d damaged IDRs of which "+
+			t.Errorf("open_origin_thumbnail_failures_total{reason=%q} moved by %.0f over %d damaged IDRs of which "+
 				"one is a tile, want %.0f", reason, after, k, want)
 		}
 	}
-	if len(states) != 1 || states[`fluxpackr_channel_state{channel="ladder",state="LIVE"}`] == 0 {
+	if len(states) != 1 || states[`open_origin_channel_state{channel="ladder",state="LIVE"}`] == 0 {
 		t.Errorf("the channel's state across the damage was %v, want LIVE throughout", states)
 	}
 
@@ -850,7 +850,7 @@ func TestACorruptedIDRCostsOneBlankTileAndNoMedia(t *testing.T) {
 	h.Close()
 }
 
-// droppedUnits is every fluxpackr_dropped_units_total series the node exports.
+// droppedUnits is every open_origin_dropped_units_total series the node exports.
 func droppedUnits(t *testing.T, h *Harness) map[string]float64 {
 	t.Helper()
 	body, err := h.metrics()
@@ -859,14 +859,14 @@ func droppedUnits(t *testing.T, h *Harness) map[string]float64 {
 	}
 	series := map[string]float64{}
 	for name, value := range ParseMetrics(body) {
-		if strings.HasPrefix(name, "fluxpackr_dropped_units_total{") {
+		if strings.HasPrefix(name, "open_origin_dropped_units_total{") {
 			series[name] = value
 		}
 	}
 	return series
 }
 
-// thumbnailFailures is fluxpackr_thumbnail_failures_total on the lane's
+// thumbnailFailures is open_origin_thumbnail_failures_total on the lane's
 // channel, by reason.
 func thumbnailFailures(t *testing.T, h *Harness) map[string]float64 {
 	t.Helper()
@@ -881,15 +881,15 @@ func thumbnailFailures(t *testing.T, h *Harness) map[string]float64 {
 		}
 	}
 	if _, ok := reasons[string(preview.ReasonDecode)]; !ok {
-		t.Fatalf("no fluxpackr_thumbnail_failures_total{reason=%q} series for the channel, and a channel that "+
+		t.Fatalf("no open_origin_thumbnail_failures_total{reason=%q} series for the channel, and a channel that "+
 			"declares thumbnails exports every reason from zero: %v", preview.ReasonDecode, reasons)
 	}
 	return reasons
 }
 
 // failureReason reads the reason off one of the lane channel's
-// fluxpackr_thumbnail_failures_total series.
-var failureReason = regexp.MustCompile(`^fluxpackr_thumbnail_failures_total\{channel="ladder",reason="([a-z_]+)"\}$`)
+// open_origin_thumbnail_failures_total series.
+var failureReason = regexp.MustCompile(`^open_origin_thumbnail_failures_total\{channel="ladder",reason="([a-z_]+)"\}$`)
 
 // damagedIDREncode is the damaged lane's feed: a 320x180 H.264 encode with a GOP
 // of exactly d, on the adoption lane's recipe (adoptionEncodes) and for its

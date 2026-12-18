@@ -70,7 +70,7 @@ func TestIssue233APlainEncoderRestartIsAbsorbedAtEveryOutageLength(t *testing.T)
 					}
 					values := ParseMetrics(body)
 					live := strings.Contains(string(body),
-						`fluxpackr_channel_state{channel="ladder",state="LIVE"} 1`)
+						`open_origin_channel_state{channel="ladder",state="LIVE"} 1`)
 					key := producedKey(r.video)
 					return live && values[key] > before[key],
 						fmt.Sprintf("produced=%.0f->%.0f live=%t", before[key], values[key], live), nil
@@ -82,7 +82,7 @@ func TestIssue233APlainEncoderRestartIsAbsorbedAtEveryOutageLength(t *testing.T)
 
 			for _, track := range r.tracks() {
 				for _, name := range []string{
-					"fluxpackr_pts_implausible_total", "fluxpackr_units_unanchorable_total",
+					"open_origin_pts_implausible_total", "open_origin_units_unanchorable_total",
 				} {
 					was, now := trackSeries(before, name, "ladder", track), trackSeries(after, name, "ladder", track)
 					if now != was {
@@ -141,7 +141,7 @@ func TestIssue233APlainEncoderRestartIsAbsorbedAtEveryOutageLength(t *testing.T)
 // the sharpest evidence that refusing cost more than the media.
 //
 // **"Is the video half back" is produced minus filled, and the distinction is
-// this lane's own finding.** fluxpackr_segments_produced_total counts every
+// this lane's own finding.** open_origin_segments_produced_total counts every
 // segment the packager closes, filler included, so a video track that has been
 // slate for two minutes reads as producing. The first version of this lane
 // asked it that way, concluded the video was back, and asserted against a
@@ -185,14 +185,14 @@ func TestIssue233ATrackThatReturnsAloneOntoAChannelWithNoVideoKeepsItsMedia(t *t
 	after := ParseMetrics(body)
 
 	videoReturned := realSegments(after, r.video) > realSegments(before, r.video)
-	implausible := seamLoss(after, before, "fluxpackr_pts_implausible_total", r.tracks())
-	unanchorable := seamLoss(after, before, "fluxpackr_units_unanchorable_total", r.tracks())
+	implausible := seamLoss(after, before, "open_origin_pts_implausible_total", r.tracks())
+	unanchorable := seamLoss(after, before, "open_origin_units_unanchorable_total", r.tracks())
 
 	for _, series := range []struct {
 		name string
 		loss map[string]float64
-	}{{"fluxpackr_pts_implausible_total", implausible},
-		{"fluxpackr_units_unanchorable_total", unanchorable}} {
+	}{{"open_origin_pts_implausible_total", implausible},
+		{"open_origin_units_unanchorable_total", unanchorable}} {
 		for track, lost := range series.loss {
 			if lost != 0 {
 				t.Errorf("%s lost %.0f units on %s across the seam; a track whose own timeline "+
@@ -207,7 +207,7 @@ func TestIssue233ATrackThatReturnsAloneOntoAChannelWithNoVideoKeepsItsMedia(t *t
 	// whole loss while holding one of its two tracks is a node whose state is
 	// lying about its own media.
 	if !videoReturned {
-		degraded := fmt.Sprintf(`fluxpackr_channel_state{channel="ladder",state=%q} 1`,
+		degraded := fmt.Sprintf(`open_origin_channel_state{channel="ladder",state=%q} 1`,
 			"DEGRADED")
 		if !strings.Contains(string(body), degraded) {
 			t.Errorf("the video half never came back and the audio half is being placed, and the "+
@@ -240,7 +240,7 @@ func TestIssue233ATrackThatReturnsAloneOntoAChannelWithNoVideoKeepsItsMedia(t *t
 func channelStates(body string) string {
 	var in []string
 	for _, line := range strings.Split(body, "\n") {
-		if strings.HasPrefix(line, `fluxpackr_channel_state{channel="ladder"`) &&
+		if strings.HasPrefix(line, `open_origin_channel_state{channel="ladder"`) &&
 			strings.HasSuffix(strings.TrimSpace(line), " 1") {
 			in = append(in, strings.TrimSpace(line))
 		}
@@ -299,9 +299,9 @@ func TestIssue233ATrackThatReconnectsAloneKeepsItsMedia(t *testing.T) {
 	// An arrival-time channel exports the A/V drift (#1672's other half): the
 	// gauge appears once both reference tracks place, so it is waited for, and
 	// before the reconnect below, which is not this check's to span.
-	r.WaitFor(60*time.Second, "fluxpackr_av_drift_seconds on an arrival-time channel",
+	r.WaitFor(60*time.Second, "open_origin_av_drift_seconds on an arrival-time channel",
 		func() (bool, string, error) {
-			_, present, body, err := r.metric(`fluxpackr_av_drift_seconds{channel="ladder"}`)
+			_, present, body, err := r.metric(`open_origin_av_drift_seconds{channel="ladder"}`)
 			return present, body, err
 		})
 	before := ParseMetrics(mustScrape(t, r.Harness))
@@ -324,7 +324,7 @@ func TestIssue233ATrackThatReconnectsAloneKeepsItsMedia(t *testing.T) {
 			"running, or it is measuring the refusal branch by accident", got)
 	}
 	for _, name := range []string{
-		"fluxpackr_pts_implausible_total", "fluxpackr_units_unanchorable_total",
+		"open_origin_pts_implausible_total", "open_origin_units_unanchorable_total",
 	} {
 		for track, lost := range seamLoss(after, before, name, r.tracks()) {
 			if lost != 0 {
@@ -346,7 +346,7 @@ func TestIssue233ATrackThatReconnectsAloneKeepsItsMedia(t *testing.T) {
 			"that did not happen rather than the repair")
 	}
 
-	// **Alignment is read off the grid and not off fluxpackr_av_drift_seconds.**
+	// **Alignment is read off the grid and not off open_origin_av_drift_seconds.**
 	// That gauge is grid time minus arrival, differenced between the reference
 	// tracks: it says when the two tracks arrived, which moves with the feeder's
 	// pacing, not where they were published. On a healthy channel fed by this
@@ -360,23 +360,23 @@ func TestIssue233ATrackThatReconnectsAloneKeepsItsMedia(t *testing.T) {
 
 	dir := r.persistReport("issue233-single-track-reconnect", map[string]any{
 		"restartAfter": restartAfter.String(),
-		"implausible":  seamLoss(after, before, "fluxpackr_pts_implausible_total", r.tracks()),
-		"unanchorable": seamLoss(after, before, "fluxpackr_units_unanchorable_total", r.tracks()),
-		"avDriftGauge": after[`fluxpackr_av_drift_seconds{channel="ladder"}`],
+		"implausible":  seamLoss(after, before, "open_origin_pts_implausible_total", r.tracks()),
+		"unanchorable": seamLoss(after, before, "open_origin_units_unanchorable_total", r.tracks()),
+		"avDriftGauge": after[`open_origin_av_drift_seconds{channel="ladder"}`],
 		"videoEdge":    videoEdge,
 		"audioEdge":    audioEdge,
 		"reanchors":    reanchorsOf(after, "ladder") - reanchorsOf(before, "ladder"),
 	})
 	t.Logf("the audio track reconnected alone and kept its media; the two edges are %d positions "+
 		"apart and the A/V gauge reads %.4fs; evidence in %s",
-		videoEdge-audioEdge, after[`fluxpackr_av_drift_seconds{channel="ladder"}`], dir)
+		videoEdge-audioEdge, after[`open_origin_av_drift_seconds{channel="ladder"}`], dir)
 	r.Close()
 }
 
 // realSegments is the media a track actually produced: every segment the
 // packager closed, less the ones the generator filled.
 //
-// The subtraction is the point. fluxpackr_segments_produced_total counts what
+// The subtraction is the point. open_origin_segments_produced_total counts what
 // the packager closed whoever wrote the samples, so a track that has been slate
 // for two minutes still climbs — which is not a defect in the series (a filled
 // segment *is* produced, and that is what keeps the timeline unbroken) but it
@@ -384,12 +384,12 @@ func TestIssue233ATrackThatReconnectsAloneKeepsItsMedia(t *testing.T) {
 // how one of these lanes first read a filled channel as a live one.
 func realSegments(values map[string]float64, track string) float64 {
 	return values[producedKey(track)] -
-		values[fmt.Sprintf(`fluxpackr_segments_filled_total{channel="ladder",track=%q}`, track)]
+		values[fmt.Sprintf(`open_origin_segments_filled_total{channel="ladder",track=%q}`, track)]
 }
 
 // producedKey is the ladder's per-track production series.
 func producedKey(track string) string {
-	return fmt.Sprintf(`fluxpackr_segments_produced_total{channel="ladder",track=%q}`, track)
+	return fmt.Sprintf(`open_origin_segments_produced_total{channel="ladder",track=%q}`, track)
 }
 
 // seamLoss is how far one counter family moved on each track across the seam,
@@ -405,7 +405,7 @@ func seamLoss(after, before map[string]float64, name string, tracks []string) ma
 // assertEdgesAligned reads where the two tracks actually are, off the positions
 // they published, and reports the pair.
 //
-// **Alignment is read off the grid and not off fluxpackr_av_drift_seconds.**
+// **Alignment is read off the grid and not off open_origin_av_drift_seconds.**
 // That gauge is grid time minus arrival, differenced between the reference
 // tracks: it says when the two tracks arrived, which moves with the feeder's
 // pacing, not where they were published (#1035; about 0.02 s on a healthy

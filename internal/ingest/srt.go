@@ -20,8 +20,8 @@ import (
 	"github.com/datarhei/gosrt/circular"
 	"github.com/datarhei/gosrt/packet"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // SRT, ING-4: a transport stream over a connection, in both directions.
@@ -75,7 +75,7 @@ import (
 // internal/output binds the listeners a node terminates TLS on, and SRT
 // terminates none: its encryption is AES with a pre-shared key negotiated in the
 // handshake, on a UDP socket (m3-contribution AD-4). There is no net.Listener
-// for that package to hand over, so this file binds the socket and cmd/fluxpackr
+// for that package to hand over, so this file binds the socket and cmd/open-origin
 // starts it — which is stated in ingestDoors' own doc comment rather than left
 // to be noticed.
 
@@ -90,7 +90,7 @@ const (
 	SRTModeCaller   = "caller"
 )
 
-// The reasons an SRT door refuses, which are fluxpackr_ingest_refusals_total's
+// The reasons an SRT door refuses, which are open_origin_ingest_refusals_total's
 // reason label beside the limiter's three (limits.go). A closed set, bounded by
 // this file and never by the wire: every value below is a conclusion this
 // process reached, and none of them is a string the peer supplied (MON-12).
@@ -519,7 +519,7 @@ func (r *srtReader) ReadDatagram(ctx context.Context) ([]byte, time.Time, error)
 // delivered inside its latency window, delivered what it had, and the reader
 // returns to reading. The count is the protocol's own, so it is a measurement
 // rather than an inference — unlike plain UDP, where the same series is close to
-// blind to the wire (fluxpackr_dropped_units_total's own description says so).
+// blind to the wire (open_origin_dropped_units_total's own description says so).
 func (r *srtReader) countDrops(sequence circular.Number) {
 	if r.seen && sequence.Gt(r.next) {
 		r.report.Dropped(r.edge, int(r.next.Distance(sequence)))
@@ -718,7 +718,7 @@ func configuredSRTLatency(b *branch) time.Duration {
 }
 
 // The reasons a peer rejects this node's dial, which are
-// fluxpackr_ingest_dial_rejections_total's reason label (#272). A closed set
+// open_origin_ingest_dial_rejections_total's reason label (#272). A closed set
 // this file maps the protocol's reject codes onto, so the peer's own number
 // never becomes a label (MON-12); the exact code goes in the log line.
 //
@@ -741,7 +741,7 @@ const (
 
 	// RejectedHandshake is SRT_REJ_ROGUE and access control's bad request: the
 	// peer did not accept something this node sent in the handshake. A
-	// fluxpackr door answers it for a streamid it does not route.
+	// open-origin door answers it for a streamid it does not route.
 	RejectedHandshake = "handshake"
 
 	// RejectedResource is access control saying the streamid names nothing the

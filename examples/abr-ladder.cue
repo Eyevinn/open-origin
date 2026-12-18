@@ -1,8 +1,8 @@
 // examples/abr-ladder.cue — one channel, three single-program inputs, one ladder.
 // A pre-encoded ABR ladder is N transport streams and not one: the encoder built
-// them, and fluxpackr packages what it is given (ADR-0012).
+// them, and open-origin packages what it is given (ADR-0012).
 //
-//	fluxpackr serve -config examples/abr-ladder.cue
+//	open-origin serve -config examples/abr-ladder.cue
 //
 // Feed it with the two-rendition command from docs/internal/ffmpeg-references.md, extended
 // to three legs. One process and one source, so the IDRs are aligned across the

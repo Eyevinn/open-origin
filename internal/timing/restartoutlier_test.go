@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // A lone timestamp outlier inside a restart's debounce window (#822). An encoder

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Concern: the discard and re-anchor declarations a lane makes to the teardown
@@ -121,7 +121,7 @@ func (d sweepDeclarations) expectsTheGapLanesDiscards() {
 		"are discarded: 7 units of a-main in the run that first counted it (#1088)")
 	// A late return held as a break whose IDR still lands in the position the
 	// anchor in force maps it to stays on that map and opens no Interval
-	// (#1421), so neither the timeline nor fluxpackr_reanchors_total counts
+	// (#1421), so neither the timeline nor open_origin_reanchors_total counts
 	// it; its video ahead of that IDR is still discarded on timing-reanchor
 	// (breakAnchor's same-map branch into releaseFrom). The return is the one
 	// event on the timeline it comes with, sized at one position (#2057).
@@ -151,7 +151,7 @@ func TestTheGapLaneAdmitsAReturnThatStaysOnItsAnchorsMap(t *testing.T) {
 		api.IntervalClosed{ConfigID: 1, IntervalID: 1, Reason: api.IntervalChannelStopped},
 		api.StateChange{ChannelID: "ladder", State: "STOPPED"}))
 	reanchor := func(track string) string {
-		return `fluxpackr_dropped_units_total{channel="ladder",edge="timing-reanchor",track="` + track + `"}`
+		return `open_origin_dropped_units_total{channel="ladder",edge="timing-reanchor",track="` + track + `"}`
 	}
 	values := map[string]float64{reanchor("v720"): 28, reanchor("a-main"): 0}
 	if findings, _ := discardBoundFindings(values, timeline, declared); len(findings) != 0 {

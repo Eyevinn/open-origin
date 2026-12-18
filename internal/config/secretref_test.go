@@ -32,23 +32,23 @@ func TestACredentialPastedIntoAnySecretRefPositionIsNeverEchoed(t *testing.T) {
 			return `listeners: control: auth: {mode: "bearer", tokenRef: ` + ref + `}`
 		}},
 		{"static TLS keyRef", "listeners.public.tls.keyRef", func(ref string) string {
-			return `listeners: public: tls: {mode: "static", cert: "/etc/fluxpackr/tls/origin.pem", keyRef: ` + ref + `}`
+			return `listeners: public: tls: {mode: "static", cert: "/etc/open-origin/tls/origin.pem", keyRef: ` + ref + `}`
 		}},
 		{"ACME TLS keyRef", "listeners.public.tls.keyRef", func(ref string) string {
 			return `listeners: public: tls: {mode: "acme", domains: ["origin.example.com"], ` +
-				`email: "ops@example.com", storage: "/var/lib/fluxpackr/acme", keyRef: ` + ref + `}`
+				`email: "ops@example.com", storage: "/var/lib/open-origin/acme", keyRef: ` + ref + `}`
 		}},
 		{"control TLS keyRef", "listeners.control.tls.keyRef", func(ref string) string {
-			return `listeners: control: tls: {mode: "static", cert: "/etc/fluxpackr/tls/control.pem", keyRef: ` + ref + `}`
+			return `listeners: control: tls: {mode: "static", cert: "/etc/open-origin/tls/control.pem", keyRef: ` + ref + `}`
 		}},
 		{"SRT door TLS keyRef", "listeners.srt.tls.keyRef", func(ref string) string {
-			return `listeners: srt: {port: 6000, tls: {mode: "static", cert: "/etc/fluxpackr/tls/srt.pem", keyRef: ` + ref + `}}`
+			return `listeners: srt: {port: 6000, tls: {mode: "static", cert: "/etc/open-origin/tls/srt.pem", keyRef: ` + ref + `}}`
 		}},
 		{"RTMP door TLS keyRef", "listeners.rtmp.tls.keyRef", func(ref string) string {
-			return `listeners: rtmp: {port: 1935, tls: {mode: "static", cert: "/etc/fluxpackr/tls/rtmp.pem", keyRef: ` + ref + `}}`
+			return `listeners: rtmp: {port: 1935, tls: {mode: "static", cert: "/etc/open-origin/tls/rtmp.pem", keyRef: ` + ref + `}}`
 		}},
 		{"CMAF-Ingest door TLS keyRef", "listeners.cmafIngest.tls.keyRef", func(ref string) string {
-			return `listeners: cmafIngest: {port: 9000, tls: {mode: "static", cert: "/etc/fluxpackr/tls/ingest.pem", keyRef: ` + ref + `}}`
+			return `listeners: cmafIngest: {port: 9000, tls: {mode: "static", cert: "/etc/open-origin/tls/ingest.pem", keyRef: ` + ref + `}}`
 		}},
 		{"template SRT input passphraseRef", "templates.t.inputs.main.address.passphraseRef", func(ref string) string {
 			return `templates: t: inputs: main: {

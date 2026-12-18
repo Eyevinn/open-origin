@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
 // The contribution doors (m3-contribution AD-4). A door is a node-level ingest
@@ -170,7 +170,7 @@ func TestADoorsCertificateExpiryIsExportedUnderTheDoorsOwnName(t *testing.T) {
 
 	labels := expiryListeners(t, metrics)
 	if labels["rtmp"] == 0 {
-		t.Fatalf("fluxpackr_tls_certificate_expiry_seconds reported %v; the door terminates and "+
+		t.Fatalf("open_origin_tls_certificate_expiry_seconds reported %v; the door terminates and "+
 			"nothing reports when its certificate stops being valid (MON-8, A24)", labels)
 	}
 

@@ -10,7 +10,7 @@ import (
 
 	"github.com/Eyevinn/mp4ff/mp4"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
 // A CMAF header whose avcC or hvcC declares 2-byte NAL unit lengths is refused

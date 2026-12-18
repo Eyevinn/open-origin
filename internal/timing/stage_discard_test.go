@@ -4,13 +4,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // A re-anchor discards media: what the pacer held ahead of the clock for the
 // anchor it abandons, and what maps below the new anchor's boundary. Both are
 // content a viewer never sees, and both are counted on
-// fluxpackr_dropped_units_total{edge="timing-reanchor"} (#645). Each test
+// open_origin_dropped_units_total{edge="timing-reanchor"} (#645). Each test
 // counts the units that went missing itself and holds the edge to that number.
 
 // TestAFastClocksReanchorCountsTheMediaThePacerHeld is discardPaced's path: a

@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/hub"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // TestAClientThatGoesAwayDoesNotCutTheDrainShort is #491.
@@ -30,12 +30,12 @@ import (
 // install-before-reconcile class (#450, #455), triggered by closing a client.
 //
 // The reconcile hook here is the composition root's, spelled out because this
-// package cannot import cmd/fluxpackr: the drain deadline wrapped around the
+// package cannot import cmd/open-origin: the drain deadline wrapped around the
 // hub's Reconcile, as reconcileGeneration does. The channel's pipeline is one
 // that has something to finish, and the test holds it mid-drain while the
 // client disconnects.
 func TestAClientThatGoesAwayDoesNotCutTheDrainShort(t *testing.T) {
-	t.Setenv("FLUXPACKR_TEST_CONTROL_TOKEN", theToken)
+	t.Setenv("OPEN_ORIGIN_TEST_CONTROL_TOKEN", theToken)
 
 	path := filepath.Join(t.TempDir(), "config.cue")
 	if err := os.WriteFile(path, []byte(`channels: slow: heartbeatInterval: "1h"`+"\n"), 0o644); err != nil {
@@ -79,7 +79,7 @@ func TestAClientThatGoesAwayDoesNotCutTheDrainShort(t *testing.T) {
 	channels.Start(lifetime)
 	awaitRunning(t, channels, 1)
 
-	auth, err := NewAuth(bearerListener(config.SecretRef{Env: "FLUXPACKR_TEST_CONTROL_TOKEN"}), discardLogger())
+	auth, err := NewAuth(bearerListener(config.SecretRef{Env: "OPEN_ORIGIN_TEST_CONTROL_TOKEN"}), discardLogger())
 	if err != nil {
 		t.Fatalf("NewAuth: %v", err)
 	}

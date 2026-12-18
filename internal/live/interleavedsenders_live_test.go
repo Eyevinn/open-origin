@@ -93,7 +93,7 @@ func overlapArm(program func(sender string) interleavedProgram) func(t *testing.
 				len(stopped), failedLines(r.Harness))
 		}
 		for _, track := range r.tracks() {
-			key := fmt.Sprintf(`fluxpackr_format_changes_total{channel="ladder",track=%q}`, track)
+			key := fmt.Sprintf(`open_origin_format_changes_total{channel="ladder",track=%q}`, track)
 			if changed := after[key] - before[key]; changed != 0 {
 				t.Errorf("track %s changed format %.0f time(s) across the overlap: the second sender reached it",
 					track, changed)
@@ -267,7 +267,7 @@ func watchNotStopped(t *testing.T, r *matrixRun, span time.Duration) []time.Time
 	t.Helper()
 	var stopped []time.Time
 	for end := time.Now().Add(span); time.Now().Before(end); time.Sleep(time.Second) {
-		state, present, _, err := r.metric(`fluxpackr_channel_state{channel="ladder",state="STOPPED"}`)
+		state, present, _, err := r.metric(`open_origin_channel_state{channel="ladder",state="STOPPED"}`)
 		if err != nil {
 			t.Fatalf("scraping channel_state: %v", err)
 		}

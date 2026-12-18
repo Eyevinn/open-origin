@@ -20,17 +20,17 @@ CHANNEL ?= demo
 # mediastreamvalidator's own --timeout, in seconds: how long it follows a live
 # playlist before reporting. The default is its own; a soak sets it to the soak.
 MSV_TIMEOUT ?= 300
-MSV_OUT     ?= /tmp/fluxpackr-conformance
+MSV_OUT     ?= /tmp/open-origin-conformance
 
 # DASH-IF v2.4.1's public CLI is source-built because upstream's GHCR package
 # is private. The tag includes the immutable source commit prefix and is always
 # rebuilt by dashif-check; it is a local build coordinate, never a moving
 # external image. The Dockerfile pins the base digest and source checksum.
-DASHIF_IMAGE ?= fluxpackr-dashif:v2.4.1-4f818a06
-DASHIF_OUT   ?= /tmp/fluxpackr-dashif
+DASHIF_IMAGE ?= open-origin-dashif:v2.4.1-4f818a06
+DASHIF_OUT   ?= /tmp/open-origin-dashif
 
 LIVE_REPEAT ?= 12
-LIVE_REPORT_DIR ?= /tmp/fluxpackr-live
+LIVE_REPORT_DIR ?= /tmp/open-origin-live
 LIVE_DIAG_DURATION ?= 5m
 LIVE_CORRUPTION_SECONDS ?= 52
 # `make live`'s own Go deadline, and the reason it is here at all is that the
@@ -173,7 +173,7 @@ LIVE_PLAYER_TIMEOUT ?= 45m
 # mediastreamvalidator's --timeout IS the soak duration — so the Go test's own
 # internal deadlines derive from that one number rather than a second
 # hardcoded one. 7200 is the plan's own soak criterion.
-MACOS_REPORT_DIR   ?= $(HOME)/Library/Logs/fluxpackr-verification
+MACOS_REPORT_DIR   ?= $(HOME)/Library/Logs/open-origin-verification
 MACOS_SOAK_SECONDS ?= 7200
 
 # hack/player's standalone driver targets (player-check, player-diagnose,
@@ -203,7 +203,7 @@ check: build test lint vet-tags api-deps api-freeze silence-check conventions do
 ## build: the single static pure-Go binary. Version identity comes from
 ## runtime/debug.ReadBuildInfo inside the binary, so nothing is stamped here.
 build:
-	CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' ./cmd/fluxpackr
+	CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' ./cmd/open-origin
 
 ## test: the whole test suite. ORACLE_SHAPES is the timing oracle's switch
 ## (epic #1254, decisions 10 and 23; #1256): unset, each law draws 1,000 shapes;
@@ -616,7 +616,7 @@ VIEWER_TESTS = $(wildcard hack/viewer/*.test.mjs)
 ## place, so two worktrees running `check` at once never execute half a binary.
 ## Moving PROMTOOL_VERSION moves the path, so a bump builds afresh.
 PROMTOOL_VERSION = v0.315.0
-PROMTOOL = $(firstword $(subst :, ,$(shell go env GOPATH)))/pkg/fluxpackr-tools/promtool-$(PROMTOOL_VERSION)
+PROMTOOL = $(firstword $(subst :, ,$(shell go env GOPATH)))/pkg/open-origin-tools/promtool-$(PROMTOOL_VERSION)
 
 alerts-test:
 	@test -x $(PROMTOOL) || { \
@@ -656,7 +656,7 @@ LIVE_SKIP_SUMMARY_AWK = \
 		for (i = 1; i <= n; i++) printf "  %s: %s\n", who[i], (said[i] == "" ? "(no reason logged)" : said[i]) } }
 define LIVE_WITH_SKIP_SUMMARY
 @printf '%s\n' '$(subst ','\'',$(1))'
-@log=$$(mktemp "$${TMPDIR:-/tmp}/fluxpackr-$@.XXXXXX") || exit 1; \
+@log=$$(mktemp "$${TMPDIR:-/tmp}/open-origin-$@.XXXXXX") || exit 1; \
 	trap 'rm -f "$$log" "$$log.status"' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; \
 	{ $(1) 2>&1; echo $$? >"$$log.status"; } | tee "$$log"; \
 	awk -v target='$@' '$(LIVE_SKIP_SUMMARY_AWK)' "$$log"; \
@@ -669,7 +669,7 @@ live: build
 	@command -v ffmpeg >/dev/null || { echo "make live needs ffmpeg"; exit 1; }
 	@command -v python3 >/dev/null || { echo "make live needs python3"; exit 1; }
 	@case "$(LIVE_TIMEOUT_SECONDS)" in ''|*[!0-9]*|0) echo "LIVE_TIMEOUT_SECONDS must be a positive integer"; exit 2;; esac
-	$(call LIVE_WITH_SKIP_SUMMARY,FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPEAT=$(LIVE_REPEAT) \
+	$(call LIVE_WITH_SKIP_SUMMARY,OPEN_ORIGIN_BIN=$(CURDIR)/open-origin LIVE_REPEAT=$(LIVE_REPEAT) \
 		LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) LIVE_CORRUPTION_SECONDS=$(LIVE_CORRUPTION_SECONDS) \
 		go test -tags live -count=1 -v -timeout $(LIVE_TIMEOUT_SECONDS)s -parallel $(LIVE_PARALLEL) ./internal/live $(GO_TEST_RUN))
 
@@ -690,7 +690,7 @@ live: build
 live-senders: build $(LIVE_SENDER_FEEDS)/feed-640x360.ts $(LIVE_SENDER_FEEDS)/feed-1280x720.ts
 	@command -v ffmpeg >/dev/null || { echo "make live-senders needs ffmpeg"; exit 1; }
 	@mkdir -p $(LIVE_REPORT_DIR) && rm -f $(LIVE_REPORT_DIR)/sender-versions.txt
-	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
+	OPEN_ORIGIN_BIN=$(CURDIR)/open-origin LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
 		LIVE_SENDERS=$(LIVE_SENDERS) LIVE_SENDER_REPEATS=$(LIVE_SENDER_REPEATS) \
 		LIVE_SENDER_FEEDS=$(LIVE_SENDER_FEEDS) \
 		go test -tags live -count=1 -v -timeout $(LIVE_SENDERS_TIMEOUT_SECONDS)s -parallel $(LIVE_PARALLEL) \
@@ -718,7 +718,7 @@ $(LIVE_SENDER_FEEDS)/feed-%.ts:
 ## a lane whose absence from a run is invisible.
 tls-acme-live: build
 	@command -v pebble >/dev/null || { echo "make tls-acme-live needs pebble:"; 		echo "  go install github.com/letsencrypt/pebble/v2/cmd/pebble@latest"; 		echo "  and put $$(go env GOPATH)/bin on PATH"; exit 1; }
-	FLUXPACKR_BIN=$(CURDIR)/fluxpackr TLS_ACME=1 \
+	OPEN_ORIGIN_BIN=$(CURDIR)/open-origin TLS_ACME=1 \
 		go test -tags live -count=1 -v -timeout 300s ./internal/live \
 		-run '^TestAnAcmeListenerObtainsACertificateOnceAndServesTheLadderOverTLS$$'
 
@@ -730,7 +730,7 @@ live-corruption-soak: build
 	@command -v ffmpeg >/dev/null || { echo "make live-corruption-soak needs ffmpeg"; exit 1; }
 	@command -v python3 >/dev/null || { echo "make live-corruption-soak needs python3"; exit 1; }
 	@case "$(LIVE_CORRUPTION_SOAK_SECONDS)" in ''|*[!0-9]*|0) echo "LIVE_CORRUPTION_SOAK_SECONDS must be a positive integer"; exit 2;; esac
-	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
+	OPEN_ORIGIN_BIN=$(CURDIR)/open-origin LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
 		LIVE_CORRUPTION_SECONDS=$(LIVE_CORRUPTION_SOAK_SECONDS) \
 		go test -tags live -count=1 -v -timeout $$(( $(LIVE_CORRUPTION_SOAK_SECONDS) + 300 ))s ./internal/live \
 		-run '^TestACommittedCorruptionPlanNeverRestartsTheChannel$$'
@@ -750,7 +750,7 @@ filler-soak: build
 	@command -v ffmpeg >/dev/null || { echo "make filler-soak needs ffmpeg"; exit 1; }
 	@command -v python3 >/dev/null || { echo "make filler-soak needs python3"; exit 1; }
 	@case "$(FILLER_SOAK_SECONDS)" in ''|*[!0-9]*|0) echo "FILLER_SOAK_SECONDS must be a positive integer"; exit 2;; esac
-	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
+	OPEN_ORIGIN_BIN=$(CURDIR)/open-origin LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
 		FILLER_SOAK=1 FILLER_SOAK_SECONDS=$(FILLER_SOAK_SECONDS) \
 		go test -tags live -count=1 -v -timeout $$(( $(FILLER_SOAK_SECONDS) + 300 ))s ./internal/live \
 		-run '^TestAFillerChannelSoaksThroughPeriodicLoss$$'
@@ -774,7 +774,7 @@ filler-soak: build
 ## own startup and teardown with room.
 contribution-soak: build
 	@case "$(CONTRIBUTION_SOAK_SECONDS)" in ''|*[!0-9]*|0) echo "CONTRIBUTION_SOAK_SECONDS must be a positive integer"; exit 2;; esac
-	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
+	OPEN_ORIGIN_BIN=$(CURDIR)/open-origin LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
 		CONTRIBUTION_SOAK=1 CONTRIBUTION_SOAK_SECONDS=$(CONTRIBUTION_SOAK_SECONDS) \
 		go test -tags live -count=1 -v -parallel 1 \
 		-timeout $$(( $(CONTRIBUTION_SOAK_SECONDS) + 600 ))s ./internal/live \
@@ -798,7 +798,7 @@ scale-soak: build
 	@command -v ffmpeg >/dev/null || { echo "make scale-soak needs ffmpeg"; exit 1; }
 	@command -v python3 >/dev/null || { echo "make scale-soak needs python3"; exit 1; }
 	@case "$(SCALE_SOAK_SECONDS)" in ''|*[!0-9]*|0) echo "SCALE_SOAK_SECONDS must be a positive integer"; exit 2;; esac
-	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
+	OPEN_ORIGIN_BIN=$(CURDIR)/open-origin LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
 		SCALE_SOAK=1 SCALE_SOAK_SECONDS=$(SCALE_SOAK_SECONDS) \
 		go test -tags live -count=1 -v -timeout $$(( $(SCALE_SOAK_SECONDS) + $(SCALE_SOAK_OVERHEAD_SECONDS) ))s ./internal/live \
 		-run '^TestTwentyChannelsSoakThroughChurnAndAFormatAdoption$$'
@@ -817,7 +817,7 @@ scale-soak: build
 scale-load: build
 	@command -v ffmpeg >/dev/null || { echo "make scale-load needs ffmpeg"; exit 1; }
 	@command -v python3 >/dev/null || { echo "make scale-load needs python3"; exit 1; }
-	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
+	OPEN_ORIGIN_BIN=$(CURDIR)/open-origin LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
 		SCALE_LOAD=1 \
 		go test -tags live -count=1 -v -timeout $(SCALE_LOAD_TIMEOUT_SECONDS)s ./internal/live \
 		-run '^TestFiftyChannelsAreAdmittedAndTheFiftyFirstIsRefusedOverBudget$$'
@@ -847,7 +847,7 @@ calibrate-weights: build
 	@case "$(CALIBRATE_CHANNELS)" in ''|*[!0-9]*|0) echo "CALIBRATE_CHANNELS must be a positive integer"; exit 2;; esac
 	@case "$(CALIBRATE_TRANSPORT)" in udp|srt|ertmp|cmaf-ingest|hls-pull) ;; *) echo "CALIBRATE_TRANSPORT must be one of udp srt ertmp cmaf-ingest hls-pull"; exit 2;; esac
 	@case "$(CALIBRATE_THUMBNAILS)" in ''|0|1) ;; *) echo "CALIBRATE_THUMBNAILS must be 0 or 1"; exit 2;; esac
-	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
+	OPEN_ORIGIN_BIN=$(CURDIR)/open-origin LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
 		CALIBRATE=1 CALIBRATE_TRANSPORT=$(CALIBRATE_TRANSPORT) CALIBRATE_CHANNELS=$(CALIBRATE_CHANNELS) \
 		CALIBRATE_THUMBNAILS=$(CALIBRATE_THUMBNAILS) \
 		go test -tags live -count=1 -v -timeout $(CALIBRATE_TIMEOUT_SECONDS)s ./internal/live \
@@ -862,7 +862,7 @@ calibrate-weights: build
 live-diagnose: build
 	@command -v ffmpeg >/dev/null || { echo "make live-diagnose needs ffmpeg"; exit 1; }
 	@command -v python3 >/dev/null || { echo "make live-diagnose needs python3"; exit 1; }
-	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) LIVE_DIAGNOSE=1 \
+	OPEN_ORIGIN_BIN=$(CURDIR)/open-origin LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) LIVE_DIAGNOSE=1 \
 		LIVE_DIAG_DURATION=$(LIVE_DIAG_DURATION) \
 		go test -tags live -count=1 -v ./internal/live \
 		-run '^TestReproducesOpenEveryPositionMarkedFinding$$'
@@ -943,7 +943,7 @@ live-player: build
 	@command -v python3 >/dev/null || { echo "make live-player needs python3"; exit 1; }
 	@command -v node >/dev/null || { echo "make live-player needs Node; see hack/player/README.md"; exit 1; }
 	@test -d hack/player/node_modules || { echo "hack/player/node_modules is missing; run: npm ci --prefix hack/player"; exit 1; }
-	$(call LIVE_WITH_SKIP_SUMMARY,FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) LIVE_PLAYER=1 \
+	$(call LIVE_WITH_SKIP_SUMMARY,OPEN_ORIGIN_BIN=$(CURDIR)/open-origin LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) LIVE_PLAYER=1 \
 		go test -tags live -count=1 -v -parallel $(LIVE_PLAYER_PARALLEL) -timeout $(LIVE_PLAYER_TIMEOUT) ./internal/live \
 		-run '$(LIVE_PLAYER_RUN)')
 
@@ -956,7 +956,7 @@ live-player-diagnose: build
 	@command -v python3 >/dev/null || { echo "make live-player-diagnose needs python3"; exit 1; }
 	@command -v node >/dev/null || { echo "make live-player-diagnose needs Node; see hack/player/README.md"; exit 1; }
 	@test -d hack/player/node_modules || { echo "hack/player/node_modules is missing; run: npm ci --prefix hack/player"; exit 1; }
-	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) LIVE_PLAYER=1 LIVE_PLAYER_DIAGNOSE=1 \
+	OPEN_ORIGIN_BIN=$(CURDIR)/open-origin LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) LIVE_PLAYER=1 LIVE_PLAYER_DIAGNOSE=1 \
 		go test -tags live -count=1 -v -timeout $(LIVE_PLAYER_TIMEOUT) ./internal/live \
 		-run '^TestPlayersKillRenditionAgainstTheKnownFinding$$'
 
@@ -979,7 +979,7 @@ live-player-diagnose: build
 ## checks every one by name. MANUAL: expect a long run.
 macos-check: build
 	./hack/macos/run-verification.sh
-	FLUXPACKR_BIN=$(CURDIR)/fluxpackr MACOS_REPORT_DIR=$(MACOS_REPORT_DIR) MACOS_CHECK=1 \
+	OPEN_ORIGIN_BIN=$(CURDIR)/open-origin MACOS_REPORT_DIR=$(MACOS_REPORT_DIR) MACOS_CHECK=1 \
 		MSV_TIMEOUT=$(MSV_TIMEOUT) \
 		go test -tags 'live darwin' -count=1 -v -timeout 30m ./internal/live \
 		-run '^TestMacOSVerification$$'
@@ -1005,7 +1005,7 @@ macos-soak: build
 		exit 2; \
 	fi
 	./hack/macos/run-verification.sh
-	FLUXPACKR_BIN=$(CURDIR)/fluxpackr MACOS_REPORT_DIR=$(MACOS_REPORT_DIR) MACOS_SOAK=1 \
+	OPEN_ORIGIN_BIN=$(CURDIR)/open-origin MACOS_REPORT_DIR=$(MACOS_REPORT_DIR) MACOS_SOAK=1 \
 		MSV_TIMEOUT=$(MACOS_SOAK_SECONDS) \
 		go test -tags 'live darwin' -count=1 -v -timeout $$(( $(MACOS_SOAK_SECONDS) + 1800 ))s ./internal/live \
 		-run '^TestTheMacOSSoakRunsTheComposedVerificationForTheRequestedWindow$$'
@@ -1059,7 +1059,7 @@ vet-tags:
 ## (NFR-10's boundary discipline as one command, over the transitive graph).
 api-deps:
 	@offenders=$$(go list -deps ./pkg/api \
-		| grep -v '^github.com/Eyevinn/fluxpackr' \
+		| grep -v '^github.com/Eyevinn/open-origin' \
 		| grep '^[^/]*\.' || true); \
 	if [ -n "$$offenders" ]; then \
 		echo "pkg/api must import the standard library only (NFR-10, NFR-11)."; \
@@ -1148,7 +1148,7 @@ timecode-check:
 ## fuzzing.
 fuzz-targets:
 	@go test -list '^Fuzz' ./... 2>/dev/null \
-		| awk '/^Fuzz/ { names[n++] = $$0 } /^ok / { dir = $$2; sub("github.com/Eyevinn/fluxpackr/", "", dir); for (i = 0; i < n; i++) print dir, names[i]; n = 0 }'
+		| awk '/^Fuzz/ { names[n++] = $$0 } /^ok / { dir = $$2; sub("github.com/Eyevinn/open-origin/", "", dir); for (i = 0; i < n; i++) print dir, names[i]; n = 0 }'
 
 ## fuzz: run one native Go fuzz target for FUZZTIME (ING-12's continuous lane).
 ##
@@ -1281,7 +1281,7 @@ hostile-lane:
 	@case "$(HOSTILE_CONNECTS)" in ''|*[!0-9]*|0) echo "HOSTILE_CONNECTS must be a positive integer"; exit 2;; esac
 	@case "$(HOSTILE_WINDOW_SECONDS)" in ''|*[!0-9]*|0) echo "HOSTILE_WINDOW_SECONDS must be a positive integer"; exit 2;; esac
 	@test -n "$(HOSTILE_LANE_TEST)" || { echo "run make hostile-srt, hostile-rtmp or hostile-cmaf-ingest"; exit 2; }
-	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
+	OPEN_ORIGIN_BIN=$(CURDIR)/open-origin LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
 		HOSTILE_LANE=1 HOSTILE_CONNECTS=$(HOSTILE_CONNECTS) \
 		HOSTILE_WINDOW_SECONDS=$(HOSTILE_WINDOW_SECONDS) \
 		go test -tags live -count=1 -v \
@@ -1293,8 +1293,8 @@ hostile-lane:
 ## for it, so a rebuild is uploaded by hand under the repository's settings
 ## ("Social preview"). Needs rsvg-convert and ImageMagick; not in `check`,
 ## because it is a file target that rebuilds only when the logo changes.
-images/social-preview.png: images/fluxpackr-logo.svg
+images/social-preview.png: images/open-origin-logo.svg
 	rsvg-convert -w 1200 $< | magick - -background '#0f172a' -gravity center -extent 1280x640 -strip $@
 
 clean:
-	rm -f fluxpackr coverage.out
+	rm -f open-origin coverage.out

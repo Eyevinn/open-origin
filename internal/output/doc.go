@@ -30,7 +30,7 @@
 // a renderer package names it from an init instead, and this package holds the
 // routes that dispatch through it. Which renderers a build answers for is
 // therefore a property of the composition root's imports rather than of this
-// package, and cmd/fluxpackr goldens the list for that reason.
+// package, and cmd/open-origin goldens the list for that reason.
 //
 // It does not own where bytes live. The writer decides when a segment begins and
 // what a boundary means; internal/store decides keys, tiers, and eviction. The

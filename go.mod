@@ -23,7 +23,7 @@
 // GO-2026-6809 in crypto/x509, reached through the eRTMP door's TLS. It moved to
 // go1.26.11 on 2026-11-19 for GO-2026-6859 in net/http, which govulncheck
 // reaches through the doors' and the control listener's request bodies.
-module github.com/Eyevinn/fluxpackr
+module github.com/Eyevinn/open-origin
 
 go 1.26.0
 

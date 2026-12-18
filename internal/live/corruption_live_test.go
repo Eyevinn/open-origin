@@ -41,7 +41,7 @@ func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 	// the stream, so its drops are the demux's (never the merge's below it), and
 	// the disk tier's refusals are not among them (#1034).
 	const damage = "the committed corruption plan replays a deliberately malformed stream, and this lane asserts the accounting moved"
-	for _, counter := range []string{"fluxpackr_segments_refused_total", "fluxpackr_pts_implausible_total", "fluxpackr_units_unanchorable_total"} {
+	for _, counter := range []string{"open_origin_segments_refused_total", "open_origin_pts_implausible_total", "open_origin_units_unanchorable_total"} {
 		h.expectsCounterToMove(counter, damage)
 	}
 	h.expectsDiscards("ingest-demux", damage)
@@ -71,7 +71,7 @@ func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 	h.expectsWarning("the archive refused this track's segment",
 		"the plan's pts phase steps a PTS back onto a position the store has already completed, and the refusal is segments_refused_total's own log line")
 	waitForLive(t, h, "v1080", "a-main")
-	key := `fluxpackr_channel_restarts_total{channel="ladder"}`
+	key := `open_origin_channel_restarts_total{channel="ladder"}`
 	before, _, _, _ := h.metric(key)
 	h.stopFeed()
 	planBody, err := os.ReadFile(filepath.Join("..", "..", "hack", "tsfeed", "corruption-plan.txt"))
@@ -102,10 +102,10 @@ func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 	waitForLive(t, h, "v1080", "a-main")
 	baselineBody, _ := h.metrics()
 	baseline := ParseMetrics(baselineBody)
-	producedKey := `fluxpackr_segments_produced_total{channel="ladder",track="v1080"}`
-	freshnessKey := `fluxpackr_segment_freshness_seconds{channel="ladder",track="v1080"}`
-	missingKey := `fluxpackr_track_missing{channel="ladder",track="v1080"}`
-	liveKey := `fluxpackr_channel_state{channel="ladder",state="LIVE"}`
+	producedKey := `open_origin_segments_produced_total{channel="ladder",track="v1080"}`
+	freshnessKey := `open_origin_segment_freshness_seconds{channel="ladder",track="v1080"}`
+	missingKey := `open_origin_track_missing{channel="ladder",track="v1080"}`
+	liveKey := `open_origin_channel_state{channel="ladder",state="LIVE"}`
 	type phaseObservation struct {
 		At           time.Time `json:"at"`
 		Produced     float64   `json:"produced"`
@@ -185,7 +185,7 @@ func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 	// lane does not flake on a race. Under the eight wire-shaped phases
 	// alone, drops moved by 1759 and neither downstream counter ever appeared,
 	// and this check — then reading "any" — was green (#223).
-	required := []string{"fluxpackr_dropped_units_total", "fluxpackr_pts_implausible_total"}
+	required := []string{"open_origin_dropped_units_total", "open_origin_pts_implausible_total"}
 	var unmoved []string
 	for _, family := range required {
 		moved := false
@@ -214,7 +214,7 @@ func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 // carrying a DTS as well, which stays intact; on one without, a PES carrying
 // the PTS alone, where the demux makes DTS = PTS and the flip moves both.
 //
-// **The claim:** the flipped unit is counted on fluxpackr_pts_implausible_total
+// **The claim:** the flipped unit is counted on open_origin_pts_implausible_total
 // once, on the video, and dropped, and no position of either track is filled.
 // Before #727 a bit-20 flip (11.7 s) was placed positions off, uncounted:
 // forward it held the video in the pacer behind it and about 6 s of slate went
@@ -230,7 +230,7 @@ func TestAPTSFlippedUnderTheClampIsCountedOnceAndFillsNothing(t *testing.T) {
 
 func ptsFlipLane(t *testing.T, sender string, bit, dir int) {
 	r := startMatrix(t, scenarioSpec{Transport: "udp", LossTimeout: "10s"}, sender)
-	r.expectsCounterToMove("fluxpackr_pts_implausible_total",
+	r.expectsCounterToMove("open_origin_pts_implausible_total",
 		"the lane flips one PTS bit on purpose, and asserts this counter moved by exactly one")
 	r.expectsTruncationDiscards(anyAmount, "the dropped unit is a hole in its position, which the packager cuts short "+
 		"there, dropping the rest of that position's media: the held picture #727 accepts for not "+
@@ -250,12 +250,12 @@ func ptsFlipLane(t *testing.T, sender string, bit, dir int) {
 	time.Sleep(time.Duration(1<<bit)*time.Second/90000 + 4*matrixSegment)
 	after := ParseMetrics(mustScrape(t, r.Harness))
 
-	implausible := seamLoss(after, before, "fluxpackr_pts_implausible_total", r.tracks())
+	implausible := seamLoss(after, before, "open_origin_pts_implausible_total", r.tracks())
 	if implausible[r.video] != 1 || implausible[r.audio] != 0 {
-		t.Errorf("the flip moved fluxpackr_pts_implausible_total by %.0f on the video and %.0f on the audio, "+
+		t.Errorf("the flip moved open_origin_pts_implausible_total by %.0f on the video and %.0f on the audio, "+
 			"want 1 and 0", implausible[r.video], implausible[r.audio])
 	}
-	filled := seamLoss(after, before, "fluxpackr_segments_filled_total", r.tracks())
+	filled := seamLoss(after, before, "open_origin_segments_filled_total", r.tracks())
 	for track, n := range filled {
 		if n != 0 {
 			t.Errorf("%.0f positions of %s were filled after the flip, want none: something held the "+
@@ -265,7 +265,7 @@ func ptsFlipLane(t *testing.T, sender string, bit, dir int) {
 	dir0 := r.persistReport("pts-flip", map[string]any{
 		"sender": sender, "bit": bit, "dir": dir, "from": flipped.from, "to": flipped.to, "dts": flipped.dts,
 		"implausible": implausible, "filled": filled,
-		"missed": seamLoss(after, before, "fluxpackr_segments_missed_deadline_total", r.tracks()),
+		"missed": seamLoss(after, before, "open_origin_segments_missed_deadline_total", r.tracks()),
 	})
 	t.Logf("evidence in %s", dir0)
 	relay.close()

@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // skewTrace is recordingReporter with the order of what it was told kept: every
@@ -47,7 +47,7 @@ func fastClockFeed(frames int, ppm int64) []api.MediaUnit {
 //
 // The skew a track reports is the last unit it *placed*: a unit the pacer refuses
 // returns before the report (emit's carried result) and moves only
-// fluxpackr_pts_implausible_total. A source clock running fast walks the gauge up
+// open_origin_pts_implausible_total. A source clock running fast walks the gauge up
 // to the pacer's bound, defaultMaxLead, and on this one-track feed never past it
 // (the bound is measured from the newest arrival on any track, so on a channel a
 // track whose arrivals trail that one reads past it by the spread). What follows

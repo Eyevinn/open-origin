@@ -2,7 +2,7 @@
 """Serve the player page and the delivery origin from one HTTP origin.
 
 hls.js and dash.js fetch manifests and segments with XHR, so the browser applies
-the same-origin policy to them, and fluxpackr's delivery listener sends no
+the same-origin policy to them, and open-origin's delivery listener sends no
 Access-Control-* headers — nothing in M1 asks it to, and it serves no static
 files either, so there is no page it could send them to. Proxying /channels
 through the port that serves the page removes the question entirely, which is
@@ -51,7 +51,7 @@ SKIP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer",
 
 class Handler(SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "fluxpackr-player-proxy"
+    server_version = "open-origin-player-proxy"
 
     def do_GET(self):
         if self.path.startswith("/channels/"):

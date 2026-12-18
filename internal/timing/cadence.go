@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // maxGOPSteps bounds how long the stage keeps looking for two agreeing IDR

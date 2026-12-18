@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/testgolden"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/testgolden"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The golden in this file is the isolation claim, observed. An edit to channel B
@@ -436,7 +436,7 @@ func TestTheHubReportsTheGenerationItIsRunning(t *testing.T) {
 //
 // The cost of getting it wrong is the reason this is a test rather than a
 // comment: Reconcile stops its channels inside the one drain budget a reapply
-// has (cmd/fluxpackr's serve loop), so a boundary wait here would hold every
+// has (cmd/open-origin's serve loop), so a boundary wait here would hold every
 // rebuilt channel back by up to a segment duration, and fail by deadline any
 // channel whose segment is longer than that budget — a "channel did not finish
 // draining" on a routine SIGHUP.

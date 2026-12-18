@@ -214,7 +214,7 @@ func writeTarget(name string) (string, error) {
 	// removing a temporary file is the only answer that holds on a read-only
 	// mount, where the mode bits describe the file and the mount describes the
 	// truth.
-	probe, err := os.CreateTemp(dir, ".fluxpackr-writable-*")
+	probe, err := os.CreateTemp(dir, ".open-origin-writable-*")
 	if err != nil {
 		return "", fmt.Errorf("config: %s: its directory cannot be written, so no edit could be saved: %w", name, err)
 	}

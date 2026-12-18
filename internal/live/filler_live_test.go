@@ -42,7 +42,7 @@ import (
 // that cannot happen, which is worse than a test that fails.
 
 // timelineRecord is one `timeline event` line out of the node's log. The node
-// logs every timeline event through pkg/api's own codec (cmd/fluxpackr's
+// logs every timeline event through pkg/api's own codec (cmd/open-origin's
 // logTimeline), so the payload here is the same JSON an external timeline
 // adapter would store — which is what makes the log an acceptable observer for
 // a timeline claim and not a stand-in for one.
@@ -200,7 +200,7 @@ func waitForFillerState(t *testing.T, h *Harness) (metricAt time.Time, opened ti
 		if err != nil {
 			return false, string(body), err
 		}
-		if !strings.Contains(string(body), `fluxpackr_channel_state{channel="ladder",state="FILLER"} 1`) {
+		if !strings.Contains(string(body), `open_origin_channel_state{channel="ladder",state="FILLER"} 1`) {
 			return false, "state not yet FILLER", nil
 		}
 		metricAt = time.Now()
@@ -343,7 +343,7 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 			configID := configIDInForce(t, h, "v720")
 			initBefore := fetchInitDigest(t, h, configID, "v720")
 			intervalsBefore := len(recordsOfType(timelineRecords(t, h), "interval.opened"))
-			restartsBefore, ok, metrics, err := h.metric(`fluxpackr_channel_restarts_total{channel="ladder"}`)
+			restartsBefore, ok, metrics, err := h.metric(`open_origin_channel_restarts_total{channel="ladder"}`)
 			if err != nil || !ok {
 				t.Fatalf("restart baseline: present=%t err=%v\n%s", ok, err, metrics)
 			}
@@ -399,8 +399,8 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 			h.WaitFor(20*time.Second, "both declared tracks producing filler", func() (bool, string, error) {
 				body, err := h.metrics()
 				values := ParseMetrics(body)
-				video := values[`fluxpackr_segments_filled_total{channel="ladder",track="v720"}`]
-				audio := values[`fluxpackr_segments_filled_total{channel="ladder",track="a-main"}`]
+				video := values[`open_origin_segments_filled_total{channel="ladder",track="v720"}`]
+				audio := values[`open_origin_segments_filled_total{channel="ladder",track="a-main"}`]
 				return video > 0 && audio > 0, fmt.Sprintf("filled v720=%.0f a-main=%.0f", video, audio), err
 			})
 			var filled []Position
@@ -501,7 +501,7 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 			if after := fetchInitDigest(t, h, configIDInForce(t, h, "v720"), "v720"); after != initBefore {
 				t.Fatalf("the v720 init changed across the filler span: %x -> %x", initBefore, after)
 			}
-			restartsAfter, ok, metrics, err := h.metric(`fluxpackr_channel_restarts_total{channel="ladder"}`)
+			restartsAfter, ok, metrics, err := h.metric(`open_origin_channel_restarts_total{channel="ladder"}`)
 			if err != nil || !ok || restartsAfter != restartsBefore {
 				t.Fatalf("channel restarts moved %.0f -> %.0f (present=%t err=%v)\n%s", restartsBefore, restartsAfter, ok, err, metrics)
 			}
@@ -659,7 +659,7 @@ func waitForFilledSegments(t *testing.T, h *Harness, tracks ...string) {
 		ready := true
 		observed := make([]string, 0, len(tracks))
 		for _, track := range tracks {
-			filled := values[`fluxpackr_segments_filled_total{channel="ladder",track="`+track+`"}`]
+			filled := values[`open_origin_segments_filled_total{channel="ladder",track="`+track+`"}`]
 			ready = ready && filled > 0
 			observed = append(observed, fmt.Sprintf("%s filled=%.0f", track, filled))
 		}
@@ -713,7 +713,7 @@ func observeAcrossSpan(t *testing.T, h *Harness, phase time.Duration, tracks ...
 		}
 		values := ParseMetrics(body)
 		for _, track := range tracks {
-			key := `fluxpackr_segment_freshness_seconds{channel="ladder",track="` + track + `"}`
+			key := `open_origin_segment_freshness_seconds{channel="ladder",track="` + track + `"}`
 			freshness, present := values[key]
 			if !present {
 				t.Fatalf("%s reports no freshness during the span:\n%s", track, body)
@@ -1184,7 +1184,7 @@ func TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive(t *testing.
 	waitForLive(t, h, "v720", "a-main")
 	waitForPublishedHLSPlaylists(t, h)
 	waitForCompletedSegments(t, h, "v720", "a-main")
-	producedKey := `fluxpackr_segments_produced_total{channel="ladder",track="v720"}`
+	producedKey := `open_origin_segments_produced_total{channel="ladder",track="v720"}`
 	// Waited for rather than read once: a first advertised position is not a
 	// first *completed* one, and segments_produced_total is absent until a
 	// segment completes. A single read here was a baseline of zero against a
@@ -1202,9 +1202,9 @@ func TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive(t *testing.
 	h.WaitFor(30*time.Second, "DEGRADED with audio filled and the picture untouched", func() (bool, string, error) {
 		body, err := h.metrics()
 		values := ParseMetrics(body)
-		audioFilled := values[`fluxpackr_segments_filled_total{channel="ladder",track="a-main"}`]
-		videoFilled := values[`fluxpackr_segments_filled_total{channel="ladder",track="v720"}`]
-		degraded := values[`fluxpackr_channel_state{channel="ladder",state="DEGRADED"}`] == 1
+		audioFilled := values[`open_origin_segments_filled_total{channel="ladder",track="a-main"}`]
+		videoFilled := values[`open_origin_segments_filled_total{channel="ladder",track="v720"}`]
+		degraded := values[`open_origin_channel_state{channel="ladder",state="DEGRADED"}`] == 1
 		if !degraded || audioFilled == 0 || videoFilled != 0 {
 			return false, fmt.Sprintf("degraded=%t audioFilled=%.0f videoFilled=%.0f", degraded, audioFilled, videoFilled), err
 		}
@@ -1226,17 +1226,17 @@ func TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive(t *testing.
 		t.Fatal(err)
 	}
 	values := ParseMetrics(body)
-	if state := values[`fluxpackr_channel_state{channel="ladder",state="FILLER"}`]; state != 0 {
+	if state := values[`open_origin_channel_state{channel="ladder",state="FILLER"}`]; state != 0 {
 		t.Fatalf("a channel with live video and filled audio reported FILLER; the state vocabulary calls that DEGRADED")
 	}
-	if filled := values[`fluxpackr_segments_filled_total{channel="ladder",track="v720"}`]; filled != 0 {
+	if filled := values[`open_origin_segments_filled_total{channel="ladder",track="v720"}`]; filled != 0 {
 		t.Fatalf("the live video track was filled %.0f times during an audio-only loss", filled)
 	}
 	if produced := values[producedKey]; produced <= videoProduced {
 		t.Fatalf("video production did not advance during an audio-only loss: %.0f -> %.0f", videoProduced, produced)
 	}
-	if values[`fluxpackr_track_missing{channel="ladder",track="v720"}`] != 0 ||
-		values[`fluxpackr_track_missing{channel="ladder",track="a-main"}`] != 1 {
+	if values[`open_origin_track_missing{channel="ladder",track="v720"}`] != 0 ||
+		values[`open_origin_track_missing{channel="ladder",track="a-main"}`] != 1 {
 		t.Fatalf("track_missing does not name audio alone:\n%s", body)
 	}
 	assertFreshnessHeld(t, observation, 2*time.Second, "an audio-only loss", "v720", "a-main")
@@ -1326,7 +1326,7 @@ func TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive(t *testing.
 // it is a failing test rather than a silently different product.
 func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 	t.Parallel()
-	alarmKey := `fluxpackr_filler_max_duration_exceeded{channel="ladder"}`
+	alarmKey := `open_origin_filler_max_duration_exceeded{channel="ladder"}`
 	deadline := 30 * time.Second
 	segment := 2 * time.Second
 
@@ -1414,7 +1414,7 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(body), `fluxpackr_channel_state{channel="ladder",state="FILLER"} 1`) {
+		if !strings.Contains(string(body), `open_origin_channel_state{channel="ladder",state="FILLER"} 1`) {
 			t.Fatalf("a channel past its filler deadline left FILLER:\n%s", body)
 		}
 		for _, state := range []string{"DEAD", "OFFAIR"} {
@@ -1425,10 +1425,10 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 		// The slate does not stop at the deadline. Reaching maxDuration alarms
 		// and changes nothing else, and a channel that went quiet here would be
 		// the alarm having taken the channel off air.
-		filledBefore := ParseMetrics(body)[`fluxpackr_segments_filled_total{channel="ladder",track="v720"}`]
+		filledBefore := ParseMetrics(body)[`open_origin_segments_filled_total{channel="ladder",track="v720"}`]
 		h.WaitFor(3*segment, "slate still going out past the deadline", func() (bool, string, error) {
 			later, err := h.metrics()
-			filled := ParseMetrics(later)[`fluxpackr_segments_filled_total{channel="ladder",track="v720"}`]
+			filled := ParseMetrics(later)[`open_origin_segments_filled_total{channel="ladder",track="v720"}`]
 			return filled > filledBefore, fmt.Sprintf("filled %.0f -> %.0f", filledBefore, filled), err
 		})
 
@@ -1456,8 +1456,8 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 		h.WaitFor(30*time.Second, "audio filled while the picture stays live", func() (bool, string, error) {
 			body, err := h.metrics()
 			values := ParseMetrics(body)
-			if values[`fluxpackr_segments_filled_total{channel="ladder",track="a-main"}`] == 0 ||
-				values[`fluxpackr_channel_state{channel="ladder",state="DEGRADED"}`] != 1 {
+			if values[`open_origin_segments_filled_total{channel="ladder",track="a-main"}`] == 0 ||
+				values[`open_origin_channel_state{channel="ladder",state="DEGRADED"}`] != 1 {
 				return false, string(body), err
 			}
 			records := recordsOfType(withoutFillerJoins(timelineRecords(t, h)), "filler.opened")
@@ -1476,7 +1476,7 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 			t.Fatalf("a channel with live video and %s of filled audio alarmed: %.0f present=%t err=%v\n%s",
 				deadline+deadline/2, alarm, ok, err, metrics)
 		}
-		if !strings.Contains(metrics, `fluxpackr_channel_state{channel="ladder",state="DEGRADED"} 1`) {
+		if !strings.Contains(metrics, `open_origin_channel_state{channel="ladder",state="DEGRADED"} 1`) {
 			t.Fatalf("an audio-only outage past the deadline left DEGRADED:\n%s", metrics)
 		}
 		judgeGaps(t, h, observed, deadlineSpanFrom, segment)

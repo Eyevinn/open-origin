@@ -5,6 +5,6 @@
 // from without the process ever having to redact one (OPS-5).
 listeners: public: tls: {
 	mode:   "static"
-	cert:   "/etc/fluxpackr/tls/origin.pem"
-	keyRef: file: "/run/secrets/fluxpackr-origin-key"
+	cert:   "/etc/open-origin/tls/origin.pem"
+	keyRef: file: "/run/secrets/open-origin-origin-key"
 }

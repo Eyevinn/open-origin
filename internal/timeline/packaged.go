@@ -1,7 +1,7 @@
 package timeline
 
 import (
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The packaged-through watermark closes the window between predictive listing

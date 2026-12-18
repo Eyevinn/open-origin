@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** the project is renamed from fluxpackr to open-origin: module `github.com/Eyevinn/open-origin`,
+  binary `open-origin`, metrics `open_origin_*`, alerts `OpenOrigin*`, variables `OPEN_ORIGIN_*`
+
 ## [0.2.0] - 2026-11-19
 
 ### Added
@@ -22,20 +27,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an Interval and which moves the timing map in place of the first declared video track; it is
   refused on more than one track and on audio, and setting or moving it is a new Configuration
 - `node.timingInvariants: true` checks the timing stage's state after every unit and counts a
-  broken invariant on `fluxpackr_timing_invariant_violations_total{channel,invariant}`, with one
+  broken invariant on `open_origin_timing_invariant_violations_total{channel,invariant}`, with one
   WARN; it is off by default and takes effect on restart
-- `FluxpackrIngestResidualPastTwoMilliseconds` raises a ticket when a track's frames sit more than
+- `OpenOriginIngestResidualPastTwoMilliseconds` raises a ticket when a track's frames sit more than
   2 ms off their lattice slots for ten minutes
 - Per-input transport readings, charted by the operator console:
-  `fluxpackr_ingest_mux_delay_seconds` (a TS input's PTS less PCR),
-  `fluxpackr_ingest_srt_rtt_seconds`, `fluxpackr_ingest_srt_recv_lost_total`,
-  `fluxpackr_ingest_srt_recv_dropped_total` (the packets the receiver gave up on, the holes TSBPD
+  `open_origin_ingest_mux_delay_seconds` (a TS input's PTS less PCR),
+  `open_origin_ingest_srt_rtt_seconds`, `open_origin_ingest_srt_recv_lost_total`,
+  `open_origin_ingest_srt_recv_dropped_total` (the packets the receiver gave up on, the holes TSBPD
   skipped, #2239), and
-  `fluxpackr_ingest_oneway_latency_seconds` from an RTCP sender report on RTP or a `prft` on
+  `open_origin_ingest_oneway_latency_seconds` from an RTCP sender report on RTP or a `prft` on
   CMAF-Ingest
-- `fluxpackr_ingest_dts_repeats_total` counts the units an eRTMP input sends on its track's last
+- `open_origin_ingest_dts_repeats_total` counts the units an eRTMP input sends on its track's last
   decode time; the stage passes them on, and the packager drops an audio repeat, counted on
-  `fluxpackr_dropped_units_total{edge="packager"}`, while a video repeat ends its position early
+  `open_origin_dropped_units_total{edge="packager"}`, while a video repeat ends its position early
 - `POST /api/config/validate` warns, on a channel that leaves `segmentDuration` to its `hls-pull`
   source, of the rules only the first playlist read checks; `/api/streams`' reason for a channel
   held as `awaiting_first_read` carries the read's last failure
@@ -44,22 +49,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `fluxpackr_units_unanchorable_total` carries a `reason` label: `off-map` for the media it counted
+- `open_origin_units_unanchorable_total` carries a `reason` label: `off-map` for the media it counted
   before, and `gop-off-grid`, once per track, for a channel failed on a keyframe interval that does
-  not divide `segmentDuration`; `FluxpackrUnanchorableMedia` reads every reason but `gop-off-grid`.
+  not divide `segmentDuration`; `OpenOriginUnanchorableMedia` reads every reason but `gop-off-grid`.
   From the upgrade on, a query that does not sum over `reason` sees a new series, and a track still
   dropping media then fires the alert again under `reason="off-map"`, beside the old alert until
   that one resolves within five minutes
 - During a drain every contribution door refuses a new session as `draining` (503 on CMAF-Ingest)
   and keeps its live ones, CMAF POSTs in flight included, until their channel stops
 - `/preview.jpg` and thumbnail tiles decode under one permit per channel rather than one per node,
-  and `fluxpackr_preview_failures_total` carries a `channel` label
+  and `open_origin_preview_failures_total` carries a `channel` label
 - A declared `frameRate` below 20 fps, or one whose numbers overflow int64, is refused at load
 - The SRT door asks for a 12,288,000-byte UDP receive buffer before it binds, takes the largest the
   OS grants, and logs both at INFO
 - A unit on the decode time its track placed last, unless it opens new parameter sets, is refused
-  and counted on `fluxpackr_pts_implausible_total` instead of reaching the packager as a sample of no
-  duration; on eRTMP it is passed on and counted on `fluxpackr_ingest_dts_repeats_total`
+  and counted on `open_origin_pts_implausible_total` instead of reaching the packager as a sample of no
+  duration; on eRTMP it is passed on and counted on `open_origin_ingest_dts_repeats_total`
 - A channel on a millisecond clock with no declared `frameRate` is refused at load as
   `rate-naming-past-held` when its tracks would hold more units than the stage's 512 while it names
   the rate (three renditions and four AAC tracks at 29.97 fps), where it never started; declaring
@@ -77,7 +82,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after a `moof`, or after a `styp` with at most a `prft` or `emsg`, an HTTP/2 reset or dropped
   connection inside a fragment, and a POST cut or closed by the node's own drain are refused
   `fragment-malformed`
-- `fluxpackr_av_drift_seconds` is not reported on a channel anchored on `cmaf-ingest-tfdt` or
+- `open_origin_av_drift_seconds` is not reported on a channel anchored on `cmaf-ingest-tfdt` or
   `hls-program-date-time`, where a unit's arrival is its whole object's and the reading was the
   fetch phase, not lip-sync
 - On a programme path a request at or past the programme's end is held from that end and answered
@@ -88,8 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - On the eRTMP door a keyframe that opens new parameter sets on a held IDR's decode time opens the
   new Interval itself, as on every other door, instead of the IDR opening it under the old sets
-- `fluxpackr_av_drift_seconds` reads the video's skew on its decode time, so a synced feed with
-  B-frames no longer reads its reorder delay as drift and fires `FluxpackrAVDriftHigh`
+- `open_origin_av_drift_seconds` reads the video's skew on its decode time, so a synced feed with
+  B-frames no longer reads its reorder delay as drift and fires `OpenOriginAVDriftHigh`
 - Audio stays on its video, and ladder renditions on their reference, after a timestamp step, a
   stall, a lost gap or a re-anchor, and at a start where the audio arrives ahead, where it could sit
   from a fraction of a second to the whole step off until the next re-anchor (#1109, #1465, #1470,
@@ -127,7 +132,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   could overlap it by up to a frame on a ladder, a double-rate leg or a millisecond clock
 - On a millisecond clock a lawful AAC head is no longer recorded concealed every 64th position
 - Five or more Intervals opening inside one position no longer count a seam on
-  `fluxpackr_output_identity_violations_total`
+  `open_origin_output_identity_violations_total`
 - An `hls-pull` channel that leaves `segmentDuration` to its source keeps its packs and resumption
   record across a graceful restart, where the startup sweep deleted them and it came back with an
   empty window
@@ -159,8 +164,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- fluxpackr is released under the MIT License (`LICENSE`)
-- `fluxpackr` ingests a UDP/RTP MPEG-TS feed onto a wall-clock grid and serves DASH and HLS
+- open-origin is released under the MIT License (`LICENSE`)
+- `open-origin` ingests a UDP/RTP MPEG-TS feed onto a wall-clock grid and serves DASH and HLS
   from one shared CMAF segment set, configured by a CUE-validated file
 - SRT, eRTMP and CMAF-Ingest doors (`listeners.srt`, `listeners.rtmp`, `listeners.cmafIngest`)
   route by an input's `streamid`, `app` and `streamKeyRef`, or `path`; a rotated SRT or eRTMP
@@ -189,17 +194,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `hls-pull` input pulls an HLS CMAF origin's ladder itself (`url`, `maxBandwidth`,
   `allowHosts`, a track's `rendition`), at most one per channel; the channel is held out as
   `awaiting_first_read` until its first read of the origin is applied, and fetch failures count on
-  `fluxpackr_pull_fetch_failures_total`
+  `open_origin_pull_fetch_failures_total`
 - `anchorSource: "hls-program-date-time"` places each segment by its `EXT-X-PROGRAM-DATE-TIME`, so
   two nodes pulling one origin publish the same positions; `segmentDuration` may be left to the
   source, and an off-grid or missing PDT is a gap (`pdt-off-grid`, `pdt-missing`)
 - `schedule: xmltv: {file, channel, refresh}` gives a channel a planned programme schedule, by
   default hourly (`<channel> HH:00`); each programme is recorded on the timeline at its start,
-  `fluxpackr_schedule_age_seconds` reports the last read's age, and an edit restarts no channel
-- Know-your-input readings per video track: `fluxpackr_ingest_pts_residual_seconds`,
-  `fluxpackr_ingest_frame_noise_seconds` and `fluxpackr_ingest_jumps_within_noise_total`; a broken
-  tfdt chain or EXTINF sum logs a WARN and counts on `fluxpackr_output_identity_violations_total`
-- `fluxpackr_ingest_dts_recurrences_total` counts a DTS that recurs inside the redundancy merge's
+  `open_origin_schedule_age_seconds` reports the last read's age, and an edit restarts no channel
+- Know-your-input readings per video track: `open_origin_ingest_pts_residual_seconds`,
+  `open_origin_ingest_frame_noise_seconds` and `open_origin_ingest_jumps_within_noise_total`; a broken
+  tfdt chain or EXTINF sum logs a WARN and counts on `open_origin_output_identity_violations_total`
+- `open_origin_ingest_dts_recurrences_total` counts a DTS that recurs inside the redundancy merge's
   window
 - `GET /channels/{channel}/programmes` lists a channel's recorded, airing and next programmes within
   its `window`, and `/channels/{channel}/programmes/{from}/…` serves the channel's DASH and HLS
@@ -217,7 +222,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Console routes under `/api`: `/channels/{id}/events`, `/channels/{id}/schedule`,
   `/channels/{id}/catchup`, `/channels/{id}/series` and `/node/series` (trends, queried from
   `prometheus.url`)
-- `fluxpackr_pull_hedges_total{channel,input,object,outcome}` counts an `hls-pull` request sent
+- `open_origin_pull_hedges_total{channel,input,object,outcome}` counts an `hls-pull` request sent
   again on a new connection when the first has no response headers after half the target
   duration; a failed fetch's log line names its stage and its connection
 - `pkg/api`: the `PDTOffsetChanged` and `PDTMissing` events, `Classification.JudgeFrames`,
@@ -240,10 +245,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A keyframe up to half a frame off its segment boundary opens that segment instead of losing the
   position; source timestamps are not rewritten
 - Only the first declared video track moves the channel's timing map; a leg that leaves it mid-run
-  is refused, filled as missing, counted on `fluxpackr_units_unanchorable_total` and logged once,
+  is refused, filled as missing, counted on `open_origin_units_unanchorable_total` and logged once,
   and the channel goes DEGRADED
 - A CMAF-Ingest channel weighs 1 against the node's admission budget, not 2
-- On SRT, `fluxpackr_dropped_units_total{edge="ingest-demux"}` counts sequence gaps, not duplicates
+- On SRT, `open_origin_dropped_units_total{edge="ingest-demux"}` counts sequence gaps, not duplicates
 - An HEVC input whose SPS declares a coding tree block outside 16 to 64, or a picture size that is
   not a multiple of its minimum coding block, is refused at ingest like any SPS that does not parse
 - A `segdir` spill pack ends in an `mfra` listing each fragment's first sync sample, so standard MP4
@@ -279,6 +284,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Built with the go1.26.10 toolchain, which fixes standard-library CVEs in `net/http`,
   `net/textproto`, `crypto/tls`, `crypto/x509` and `html/template`; `golang.org/x/net` is v0.61.0
 
-[Unreleased]: https://github.com/Eyevinn/fluxpackr/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/Eyevinn/fluxpackr/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/Eyevinn/fluxpackr/releases/tag/v0.1.0
+[Unreleased]: https://github.com/Eyevinn/open-origin/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Eyevinn/open-origin/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/Eyevinn/open-origin/releases/tag/v0.1.0

@@ -4,8 +4,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // #859 at the packager: a track whose first unit opens a position past the

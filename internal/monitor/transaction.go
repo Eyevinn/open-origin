@@ -14,8 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/hub"
 )
 
 // This file is the mutating half of the control plane, and it is one function.
@@ -389,7 +389,7 @@ func newTransactions(o Options) *Transactions {
 // that root's two values — config.OpenDocument's document and its refusal,
 // passed straight through — because which source of the precedence chain is
 // writable is its knowledge and not this package's (ADR-0011,
-// cmd/fluxpackr/serve.go). A reload that config.Load refused does not call
+// cmd/open-origin/serve.go). A reload that config.Load refused does not call
 // adopt, which is the validate-then-swap discipline the generation follows: an
 // invalid file leaves the node running what it was running, document included.
 // A document that can no longer be opened — the file replaced by a symlink, its
@@ -854,7 +854,7 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 	// its generation swapped in, and cutting the drains short would install
 	// replacements and settle while the old pipelines are still finishing
 	// (#491). The drain deadline still bounds it: the reconcile supplies that
-	// itself (cmd/fluxpackr's reconcileGeneration), so the answer may outlive
+	// itself (cmd/open-origin's reconcileGeneration), so the answer may outlive
 	// the client, which is harmless.
 	result.Generation = t.store.Swap(next)
 	for _, warning := range warnings {

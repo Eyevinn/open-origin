@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // A channel a reapply removes writes nothing more, and a namespace sweeps itself

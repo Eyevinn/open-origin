@@ -12,12 +12,12 @@ import (
 	"github.com/bluenviron/gortmplib"
 	"github.com/bluenviron/gortmplib/pkg/codecs"
 
-	"github.com/Eyevinn/fluxpackr/internal/testroutes"
+	"github.com/Eyevinn/open-origin/internal/testroutes"
 )
 
 // SEC-1 on the one contribution door that is HTTP (m3-contribution AD-4).
 //
-// `listeners.cue`'s doc comment says a fluxpackr node's listeners are split and
+// `listeners.cue`'s doc comment says a open-origin node's listeners are split and
 // that "there is no way to write a configuration that gives them one port". Two
 // of the five are asserted in internal/output, which owns the sockets. The third
 // half is here, because the CMAF-Ingest door is the only ingest listener that

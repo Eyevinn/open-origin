@@ -15,19 +15,19 @@ import (
 	"time"
 
 	"github.com/Eyevinn/dash-mpd/mpd"
-	"github.com/Eyevinn/fluxpackr/internal/dash" // registers both DASH renderers
-	"github.com/Eyevinn/fluxpackr/internal/hls"  // registers both HLS renderers
-	"github.com/Eyevinn/fluxpackr/internal/iframe"
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/preview"
-	"github.com/Eyevinn/fluxpackr/internal/slate"
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/testgolden"
-	"github.com/Eyevinn/fluxpackr/internal/testroutes"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timeline"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/dash" // registers both DASH renderers
+	"github.com/Eyevinn/open-origin/internal/hls"  // registers both HLS renderers
+	"github.com/Eyevinn/open-origin/internal/iframe"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/preview"
+	"github.com/Eyevinn/open-origin/internal/slate"
+	"github.com/Eyevinn/open-origin/internal/store"
+	"github.com/Eyevinn/open-origin/internal/testgolden"
+	"github.com/Eyevinn/open-origin/internal/testroutes"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timeline"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The origin's whole claim is that it is a projection: given a store, a timeline
@@ -1594,7 +1594,7 @@ func TestASheetIsCountedUnderItsOwnKind(t *testing.T) {
 	}
 	counted := map[string]float64{}
 	for _, family := range families {
-		if family.GetName() != "fluxpackr_delivery_requests_total" {
+		if family.GetName() != "open_origin_delivery_requests_total" {
 			continue
 		}
 		for _, series := range family.GetMetric() {
@@ -1606,7 +1606,7 @@ func TestASheetIsCountedUnderItsOwnKind(t *testing.T) {
 		}
 	}
 	if want := map[string]float64{"image 200": 1, "init 404": 1}; !maps.Equal(counted, want) {
-		t.Errorf("fluxpackr_delivery_requests_total by kind and code = %v, want %v", counted, want)
+		t.Errorf("open_origin_delivery_requests_total by kind and code = %v, want %v", counted, want)
 	}
 }
 

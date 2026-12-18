@@ -4,10 +4,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
-// fluxpackr_ingest_refusals_total is the one refusal counter the three
+// open_origin_ingest_refusals_total is the one refusal counter the three
 // contribution doors share (ING-12, m3-contribution AD-9), and these are the
 // three facts about it that a later transport must not quietly change: it is
 // absent until something is refused, it is node-level rather than per-channel,
@@ -16,7 +16,7 @@ import (
 //
 // These tests go straight to Health's method rather than through Channel(id),
 // for janitor_test.go's reason: *Health satisfies ingest.DoorReporter directly,
-// which is how cmd/fluxpackr hands it to the door limiter.
+// which is how cmd/open-origin hands it to the door limiter.
 
 // TestADoorThatHasRefusedNothingExportsNoRefusalSeries: absent beats zero here,
 // and the reason is the label set rather than the usual one. The reason
@@ -27,7 +27,7 @@ func TestADoorThatHasRefusedNothingExportsNoRefusalSeries(t *testing.T) {
 	health := NewHealth(timing.NewScriptedClock(healthEpoch))
 	health.Channel("ch-a")
 
-	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_ingest_refusals_total") {
+	if exported := scrape(t, health); strings.Contains(exported, "open_origin_ingest_refusals_total") {
 		t.Errorf("a node that has refused nothing exports a refusal series:\n%s", exported)
 	}
 }
@@ -44,9 +44,9 @@ func TestEachDoorRefusalIsCountedUnderItsTransportAndReason(t *testing.T) {
 
 	exported := scrape(t, health)
 	for _, want := range []string{
-		`fluxpackr_ingest_refusals_total{reason="connections",transport="srt"} 2`,
-		`fluxpackr_ingest_refusals_total{reason="streamid",transport="srt"} 1`,
-		`fluxpackr_ingest_refusals_total{reason="attempts",transport="ertmp"} 1`,
+		`open_origin_ingest_refusals_total{reason="connections",transport="srt"} 2`,
+		`open_origin_ingest_refusals_total{reason="streamid",transport="srt"} 1`,
+		`open_origin_ingest_refusals_total{reason="attempts",transport="ertmp"} 1`,
 	} {
 		if !strings.Contains(exported, want) {
 			t.Errorf("missing %s\n%s", want, exported)
@@ -66,11 +66,11 @@ func TestADoorRefusalIsCountedWithNoChannelOnTheNode(t *testing.T) {
 	health.DoorRefused("srt", "channel")
 
 	exported := scrape(t, health)
-	want := `fluxpackr_ingest_refusals_total{reason="channel",transport="srt"} 1`
+	want := `open_origin_ingest_refusals_total{reason="channel",transport="srt"} 1`
 	if !strings.Contains(exported, want) {
 		t.Errorf("a refusal on a node with no channels at all was not counted; want %s\n%s", want, exported)
 	}
-	if strings.Contains(exported, `fluxpackr_ingest_refusals_total{channel=`) {
+	if strings.Contains(exported, `open_origin_ingest_refusals_total{channel=`) {
 		t.Errorf("the refusal series carries a channel label; it is a node fact:\n%s", exported)
 	}
 }
@@ -87,7 +87,7 @@ func TestTheRefusalHelpTextNamesTheLimitersThreeReasonsAndSaysTheSetIsClosed(t *
 	exported := scrape(t, health)
 	help := ""
 	for _, line := range strings.Split(exported, "\n") {
-		if strings.HasPrefix(line, "# HELP fluxpackr_ingest_refusals_total") {
+		if strings.HasPrefix(line, "# HELP open_origin_ingest_refusals_total") {
 			help = line
 		}
 	}

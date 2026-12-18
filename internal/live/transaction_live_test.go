@@ -188,7 +188,7 @@ func TestARemovedRenditionOrChannelLeavesNoSeriesBehind(t *testing.T) {
 		}
 		for _, line := range strings.Split(string(scraped), "\n") {
 			switch {
-			case strings.HasPrefix(line, `fluxpackr_segment_freshness_seconds{channel="ladder",track="v540"}`):
+			case strings.HasPrefix(line, `open_origin_segment_freshness_seconds{channel="ladder",track="v540"}`):
 				t.Fatalf("the dropped rendition still has a freshness series: %s", line)
 			case strings.Contains(line, `channel="ladder"`) && strings.Contains(line, `input="lo"`):
 				t.Fatalf("the dropped input still has a series: %s", line)

@@ -7,12 +7,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/testroutes"
+	"github.com/Eyevinn/open-origin/internal/testroutes"
 )
 
 // SEC-1 over five listeners (m3-contribution AD-4, #163).
 //
-// `listeners.cue` opens with "SEC-1 expressed as a type: a fluxpackr node has a
+// `listeners.cue` opens with "SEC-1 expressed as a type: a open-origin node has a
 // public delivery listener and a control listener, and there is no way to write
 // a configuration that gives them one port." Three contribution doors arrived
 // with this epic, and the sentence has to stay true of five.

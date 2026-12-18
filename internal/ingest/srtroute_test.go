@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
 
 	srt "github.com/datarhei/gosrt"
 	"github.com/datarhei/gosrt/packet"

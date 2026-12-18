@@ -6,7 +6,7 @@
 // cut, then runs this once.
 //
 // It is beside drive.mjs and not a mode of it: drive.mjs drives hack/player's
-// own page through window.fluxpackrHarness, and the console has no such
+// own page through window.openOriginHarness, and the console has no such
 // surface, so all the two share is the Chrome launch and node_modules.
 //
 // Usage:

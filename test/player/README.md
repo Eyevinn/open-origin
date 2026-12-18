@@ -85,7 +85,7 @@ multivariant playlist during live playback and dash.js's representation list is 
 a reconfiguration it goes on naming a rung that no longer exists. `decoded 1280x720` is
 `videoWidth × videoHeight`, what the decoder is producing now, and the log gets a `decoded size ->`
 line at the instant it changes (#224). The same two fields are on
-`window.fluxpackrHarness.snapshot()` as `decodedWidth`/`decodedHeight`, and `drive.mjs`'s
+`window.openOriginHarness.snapshot()` as `decodedWidth`/`decodedHeight`, and `drive.mjs`'s
 reconfiguration verdict reads them for the same reason (below).
 
 **After a packager restart, hard-reload the page before the next scenario.** The origin comes back
@@ -123,7 +123,7 @@ shape that drifts until they disagree about which port `serve.py` listens on; `t
 asserts its side prints the committed file rather than a copy of its words.
 
 Both browser lanes also check the page for the surface their driver depends on —
-`window.fluxpackrHarness` for `index.html`, `window.fluxpackrNative` for `native.html` — so a
+`window.openOriginHarness` for `index.html`, `window.openOriginNative` for `native.html` — so a
 different server answering `200` on the same port is named as what it is rather than failing later
 inside the driver. Each driver builds that check and its own script from one constant, and a test
 asserts the committed page satisfies it: rename the surface in only one of the two files and a test
@@ -135,7 +135,7 @@ What this replaces, measured before the change:
 # make safari-check
 Safari WebDriver session failed: WebDriver error (status 500): {"value":{"error":"javascript error",
 "message":"A JavaScript exception occured: undefined is not an object
-(evaluating 'window.fluxpackrNative.snapshot')"}}
+(evaluating 'window.openOriginNative.snapshot')"}}
 
 # make player-check   (after launching Chrome for nothing)
 page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:8000/?channel=demo
@@ -159,12 +159,12 @@ await page.goto('http://127.0.0.1:8000/?channel=ladder');
 // #log-hls / #log-dash carry every switch and every error.
 ```
 
-`index.html` also exposes `window.fluxpackrHarness`, a structured surface next to those DOM
+`index.html` also exposes `window.openOriginHarness`, a structured surface next to those DOM
 lines — not instead of them, both read the same counters so a driven run and a hand-read screen
 cannot disagree:
 
 ```js
-await page.evaluate(() => window.fluxpackrHarness.snapshot());
+await page.evaluate(() => window.openOriginHarness.snapshot());
 // { hls: { level, levelHeight, levels, auto, currentTime, playbackRate, bufferAhead,
 //          readyState, networkState, waiting, stalled, error, fatalErrors,
 //          fragmentRequests, lastFragmentRequestAt, seekable,
@@ -210,22 +210,22 @@ merely ask the player to? A snapshot taken right after startup is also the basel
 diffs against — dash.js fires its own `waiting` once during initial buffering, and reading that as
 a switch stall would misjudge a healthy player.
 
-`window.fluxpackrHarness.hls`/`.dash` switch and seek through the players' own APIs, never the
+`window.openOriginHarness.hls`/`.dash` switch and seek through the players' own APIs, never the
 video element:
 
 ```js
-fluxpackrHarness.hls.nextLevel(1);   // switches at the next segment boundary, no flush
-fluxpackrHarness.hls.auto();         // hls.nextLevel = -1
-fluxpackrHarness.dash.quality(1);    // ABR must be off first, or the ABR rule fights it
-fluxpackrHarness.dash.auto(true);
-fluxpackrHarness.dash.seek(120);     // player.seek(), not video.currentTime — resolves against
+openOriginHarness.hls.nextLevel(1);   // switches at the next segment boundary, no flush
+openOriginHarness.hls.auto();         // hls.nextLevel = -1
+openOriginHarness.dash.quality(1);    // ABR must be off first, or the ABR rule fights it
+openOriginHarness.dash.auto(true);
+openOriginHarness.dash.seek(120);     // player.seek(), not video.currentTime — resolves against
                                       // the manifest's timeline, not the element's own seekable
 ```
 
 `native.html` exposes the equivalent for Safari's native engine:
 
 ```js
-window.fluxpackrNative.snapshot();
+window.openOriginNative.snapshot();
 // { currentTime, playbackRate, paused, bufferAhead, readyState, networkState,
 //   waiting, stalled, error, mediaError, mediaErrorMessage, at }
 ```
@@ -302,7 +302,7 @@ to unchanged stall counters (`evaluatePDTStepRecovery`). The origin steps once, 
 `--repeat 1` (`TestPlayersRideABackwardPDTStepOnTheSegmentTimeline`).
 
 `thumbnails` (#485) asks dash.js 5.2.1's `provideThumbnail(time, cb)` — through the page's
-`fluxpackrHarness.dash.thumbnailAt(presentationTime)`, which hands dash.js the DVR-relative offset
+`openOriginHarness.dash.thumbnailAt(presentationTime)`, which hands dash.js the DVR-relative offset
 it takes — at three points across the Period being played, and holds each answer to the tile the point's
 presentation time owes on the node's absolute sheet grid, within one cadence, with the sheet served
 as `image/jpeg`. With `--control` it then reconfigures the encoder and measures, before and after a
@@ -318,7 +318,7 @@ hls.js has no thumbnail API and is reported
 blocked-not-failed here; that it plays beside an `EXT-X-IMAGE-STREAM-INF` is `abr-settle`'s and
 `forced-switch`'s to show, on the same channel (`TestPlayersAnswerThumbnailsBesideTheLadder`).
 
-All switch/seek control goes through `window.fluxpackrHarness`'s own APIs, exactly as documented
+All switch/seek control goes through `window.openOriginHarness`'s own APIs, exactly as documented
 above — `drive.mjs` never sets `video.currentTime` to force a rendition, and its DVR-seek scenario
 uses `dash.seek()` for dash.js. (hls.js has no separate seek call of its own: the native element's
 `currentTime` *is* its seek mechanism, resolved against hls.js's own `seekable` range — the
@@ -468,11 +468,11 @@ otherwise log `"Waiting for … ms before playback can start"` and schedule a re
 `AST_IN_FUTURE` — so this is a genuine dash.js robustness gap: `getCurrentDVRInfo()` can legitimately be
 unpopulated the first few times `de` runs (before dash.js has processed enough of the manifest/UTCTiming
 sequence to compute it), and `de` does not guard for that case. It is external to this repository —
-dash.js's own code, pinned exactly, never modified — not a fluxpackr defect and not a driver bug in the
+dash.js's own code, pinned exactly, never modified — not a open-origin defect and not a driver bug in the
 sense of something this repository's own logic got wrong.
 
 **Contention conditions it was observed under.** It did not reproduce against a lightly loaded standalone
-origin (`fluxpackr serve` + `ffmpeg` + `serve.py`, nothing else) across eight consecutive attempts. It
+origin (`open-origin serve` + `ffmpeg` + `serve.py`, nothing else) across eight consecutive attempts. It
 reproduced repeatedly against `internal/live/player_live_test.go`'s composed harness — the same origin
 plus three additional UDP PTS-tap relay goroutines (`Harness.startTaps`) and the `--control` server, all
 running concurrently with headless Chrome on the same machine. The working theory is real resource
@@ -511,7 +511,7 @@ then the two locations verified on this machine — `/System/Cryptexes/App/usr/b
 which `/usr/bin/safaridriver` is a symlink — since a minimal PATH, such as a launchd job's, will not
 reliably carry either), starts it on an allocated loopback port, creates a Safari session over the
 W3C WebDriver protocol, navigates to `native.html`, polls
-`window.fluxpackrNative.snapshot()` until playback actually starts, samples again after a settle
+`window.openOriginNative.snapshot()` until playback actually starts, samples again after a settle
 wait, and requires playback at 1.0×, advancing, unpaused, with no named `MEDIA_ERR_*`.
 
 **Safari has no rendition-switch API**, so this script's claim is deliberately narrow: native HLS
@@ -530,7 +530,7 @@ direct instruction: run `safaridriver --enable` once.
 driven lanes share" above. Because that check runs before the browser exists, it cannot see a
 redirect or `native.html`'s own script throwing, so `run_check` additionally asks the loaded page
 once, through `PROBE_SCRIPT` (which cannot itself throw, since `window.x` is a plain property read),
-and reports a missing `window.fluxpackrNative` as a named verdict carrying where Safari actually
+and reports a missing `window.openOriginNative` as a named verdict carrying where Safari actually
 ended up.
 
 **This side bypasses the system proxy for a loopback `--base-url`.** Measured on a machine with a
@@ -561,12 +561,12 @@ held to the sheet URL and offset the image playlist under `/origin/` gives, #186
 timeline's filler span; and the edit drawer opened by `#/edit/{id}` with the player playing on under
 it unremounted, the evaluated value of the cut channel's `window` (an expression of a hidden
 `_windowSeconds`), an edit applied, one refused as stale (412, showing what the node holds now) and one refused with its field errors. It is a file of its own and not a `drive.mjs`
-scenario because the console has no `window.fluxpackrHarness`: only the Chrome launch is shared.
+scenario because the console has no `window.openOriginHarness`: only the Chrome launch is shared.
 
 The lane skips, with the command that fixes it, when Docker is missing, its daemon is down, or the
 pinned image (`consolePrometheusImage` in `console_live_test.go`) is not pulled. On Docker Desktop
 the container reaches the node's loopback control port through `host.docker.internal`; elsewhere it
-runs on the host's network. The container is named `fluxpackr-live-prometheus-<pid>-<port>` and
+runs on the host's network. The container is named `open-origin-live-prometheus-<pid>-<port>` and
 removed at teardown. `--out` keeps a screenshot of each view, which the lane copies into its report.
 
 ## Testing the drivers without a browser
@@ -577,7 +577,7 @@ python3 -m unittest discover -s hack/player -p 'test_*.py'
 ```
 
 `assertions.mjs` holds every pass/fail decision `drive.mjs` makes, as pure functions over
-`window.fluxpackrHarness.snapshot()` shapes — no import from `playwright`, so
+`window.openOriginHarness.snapshot()` shapes — no import from `playwright`, so
 `assertions.test.mjs` proves the state machine with `node --test` and no browser launched at all.
 `index.test.mjs` takes the slate signature's declarations out of the committed `index.html` and
 checks them against the calibration measured in #331.
@@ -588,7 +588,7 @@ treats its argument as a module to run, not a directory to search.
 `test_drive_safari.py` proves `drive-safari.py`'s snapshot verdict logic,
 session-teardown-on-error, the not-enabled error path, and every branch of the
 preflight and missing-surface reporting above — including that the committed `native.html` satisfies
-the check, so renaming `window.fluxpackrNative` in only one of the two files fails a test here
+the check, so renaming `window.openOriginNative` in only one of the two files fails a test here
 rather than a Safari run later. Against fabricated responses via `unittest.mock`: no Safari, no
 `safaridriver`, no network beyond one loopback server the proxy-bypass regression starts for itself.
 

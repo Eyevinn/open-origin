@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/ingest"
 )
 
 // The three contribution doors are optional and absent by default, which is

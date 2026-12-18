@@ -1,4 +1,4 @@
-# fluxpackr — The documents
+# open-origin — The documents
 
 Every document the repository owns, with the question it answers, the question it **refuses**, and
 who is asking. A refusal is not a gap: it is a claim that the question has a better home, and it
@@ -159,7 +159,7 @@ entries and code it is drawn from.
 - **Audience:** whoever is on call, at the moment a pager goes off.
 - **Two mechanical constraints, before editing it at all.** `internal/monitor/alerts_test.go` fails
   `make check` if a rule's `runbook_url` points at a heading that no longer exists, or if an exported
-  `fluxpackr_*` family is named by no rule and nowhere on that page — so renaming an alarm heading is
+  `open_origin_*` family is named by no rule and nowhere on that page — so renaming an alarm heading is
   a code change, and trimming § 7 can turn the gate red. The weight table between the
   `BEGIN GENERATED` / `END GENERATED` markers is written by `internal/hub/cost_test.go` — never
   hand-edited.

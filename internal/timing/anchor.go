@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // ADR-0002 and nothing more. The anchor is one formula —

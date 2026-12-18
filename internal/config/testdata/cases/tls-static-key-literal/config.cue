@@ -10,7 +10,7 @@
 // its mode selects (#300, selectBranches).
 listeners: public: tls: {
 	mode: "static"
-	cert: "/etc/fluxpackr/tls/origin.pem"
+	cert: "/etc/open-origin/tls/origin.pem"
 	keyRef: """
 		-----BEGIN PRIVATE KEY-----
 		MIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7AgEAAkEA0ntBcFfLlHMwqEUt

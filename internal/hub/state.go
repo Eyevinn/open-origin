@@ -3,7 +3,7 @@ package hub
 import (
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Lifecycle is supervision's axis. Content health (LIVE/FILLER/DEGRADED, ADR-0012)

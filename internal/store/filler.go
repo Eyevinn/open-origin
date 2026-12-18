@@ -1,6 +1,6 @@
 package store
 
-import "github.com/Eyevinn/fluxpackr/pkg/api"
+import "github.com/Eyevinn/open-origin/pkg/api"
 
 // AD-6 in one sentence: the durable tiers hold real content only, so a position
 // the channel generated rather than received is written to the ring and to

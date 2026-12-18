@@ -36,7 +36,7 @@ node: {
 		maxIn:     5
 		window:    "10m"
 	}
-	segdir:      "/var/lib/fluxpackr/segments"
+	segdir:      "/var/lib/open-origin/segments"
 	segdirQuota: "64GiB"
 }
 readiness: {

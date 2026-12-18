@@ -178,7 +178,7 @@ func read(dir string) (pkgDoc, error) {
 		files = append(files, file)
 	}
 
-	docPkg, err := doc.NewFromFiles(fset, files, "github.com/Eyevinn/fluxpackr/pkg/api")
+	docPkg, err := doc.NewFromFiles(fset, files, "github.com/Eyevinn/open-origin/pkg/api")
 	if err != nil {
 		return pkgDoc{}, err
 	}
@@ -375,9 +375,9 @@ func preamble(out *strings.Builder, pkg pkgDoc) {
 	out.WriteString("# The interface freeze\n\n" +
 		"Generated from the doc comments in `pkg/api` by `go generate ./pkg/api`.\n" +
 		"Do not edit it: run `make generate` and commit the result.\n\n" +
-		"This is fluxpackr's contract set — every type that crosses a component boundary, and\n" +
+		"This is open-origin's contract set — every type that crosses a component boundary, and\n" +
 		"the only surface an external adapter compiles against. It imports the standard library\n" +
-		"and nothing else, so `go get github.com/Eyevinn/fluxpackr/pkg/api` pulls no transitive\n" +
+		"and nothing else, so `go get github.com/Eyevinn/open-origin/pkg/api` pulls no transitive\n" +
 		"dependency.\n\n" +
 		"Every type here declares its stability, and `pkg/api/freeze_test.go` fails the build if\n" +
 		"one does not. A **frozen** type is designed against the full downstream load rather than\n" +

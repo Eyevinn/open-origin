@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/open-origin/internal/config"
 )
 
 // Auth is the control plane's resolved credential (MON-10).
@@ -249,7 +249,7 @@ func (a *Auth) rejected(r *http.Request, reason string) {
 // and an instruction, and it is the same dead end for everyone.
 const unauthorized = "401 Unauthorized\n" +
 	"\n" +
-	"This is a fluxpackr control listener. It authenticates with a bearer token, which is a\n" +
+	"This is a open-origin control listener. It authenticates with a bearer token, which is a\n" +
 	"machine credential: no browser prompts for one and this node has no login page.\n" +
 	"\n" +
 	"To open the operator UI in a browser, either put a proxy in front that authenticates you\n" +

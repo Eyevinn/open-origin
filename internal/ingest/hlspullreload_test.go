@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
 // TestTheNextReloadAimsAtTheNextSegmentsEndAndIsClampedToT is ADR-0015's reload

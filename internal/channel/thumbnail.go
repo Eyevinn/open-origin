@@ -7,13 +7,13 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/iframe"
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/output"
-	"github.com/Eyevinn/fluxpackr/internal/paramsets"
-	"github.com/Eyevinn/fluxpackr/internal/preview"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/iframe"
+	"github.com/Eyevinn/open-origin/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/output"
+	"github.com/Eyevinn/open-origin/internal/paramsets"
+	"github.com/Eyevinn/open-origin/internal/preview"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The thumbnail stage is PKG-12's image track (ADR-0010, epic #477): on a
@@ -29,7 +29,7 @@ import (
 // goroutine: deliver hands it one message per position of the tile track,
 // through a bounded queue it never waits on, so no media segment waits for a
 // thumbnail. A tile the queue had no room for, or whose decode failed, is blank
-// and counted by reason on fluxpackr_thumbnail_failures_total; a position that
+// and counted by reason on open_origin_thumbnail_failures_total; a position that
 // was never packaged is blank and counted by nothing, since nothing failed
 // (decided on #481).
 //

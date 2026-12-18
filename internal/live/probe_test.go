@@ -702,12 +702,12 @@ type diagnosticHealth struct {
 
 func parseHealthSample(sample string) healthSampleFacts {
 	const (
-		liveKey       = `fluxpackr_channel_state{channel="ladder",state="LIVE"}`
-		degradedKey   = `fluxpackr_channel_state{channel="ladder",state="DEGRADED"}`
-		freshnessKey  = `fluxpackr_segment_freshness_seconds{channel="ladder",track="a-main"}`
-		productionKey = `fluxpackr_segments_produced_total{channel="ladder",track="a-main"}`
-		deadlineKey   = `fluxpackr_segments_missed_deadline_total{channel="ladder",track="a-main"}`
-		restartKey    = `fluxpackr_channel_restarts_total{channel="ladder"}`
+		liveKey       = `open_origin_channel_state{channel="ladder",state="LIVE"}`
+		degradedKey   = `open_origin_channel_state{channel="ladder",state="DEGRADED"}`
+		freshnessKey  = `open_origin_segment_freshness_seconds{channel="ladder",track="a-main"}`
+		productionKey = `open_origin_segments_produced_total{channel="ladder",track="a-main"}`
+		deadlineKey   = `open_origin_segments_missed_deadline_total{channel="ladder",track="a-main"}`
+		restartKey    = `open_origin_channel_restarts_total{channel="ladder"}`
 	)
 	metrics := ParseMetrics([]byte(sample))
 	facts := healthSampleFacts{Live: metrics[liveKey] == 1, Degraded: metrics[degradedKey] == 1}
@@ -824,16 +824,16 @@ func TestACleanPlaylistReportsItsRowsRatherThanThousandsOfDefects(t *testing.T) 
 }
 
 func TestMetricsKeepLabelsAsPartOfTheEvidenceKey(t *testing.T) {
-	got := ParseMetrics([]byte("# HELP x x\nfluxpackr_channel_state{channel=\"ladder\",state=\"LIVE\"} 1\n"))
-	if got[`fluxpackr_channel_state{channel="ladder",state="LIVE"}`] != 1 {
+	got := ParseMetrics([]byte("# HELP x x\nopen_origin_channel_state{channel=\"ladder\",state=\"LIVE\"} 1\n"))
+	if got[`open_origin_channel_state{channel="ladder",state="LIVE"}`] != 1 {
 		t.Fatalf("metrics = %#v", got)
 	}
 }
 
 func TestDiagnosticHealthRequiresContinuousLiveEvidenceAndProductionProgress(t *testing.T) {
 	samples := []string{
-		"fluxpackr_channel_state{channel=\"ladder\",state=\"LIVE\"} 1\nfluxpackr_channel_state{channel=\"ladder\",state=\"DEGRADED\"} 0\nfluxpackr_segment_freshness_seconds{channel=\"ladder\",track=\"a-main\"} 0.2\nfluxpackr_segments_produced_total{channel=\"ladder\",track=\"a-main\"} 10\nfluxpackr_channel_restarts_total{channel=\"ladder\"} 0\n",
-		"fluxpackr_channel_state{channel=\"ladder\",state=\"LIVE\"} 1\nfluxpackr_channel_state{channel=\"ladder\",state=\"DEGRADED\"} 0\nfluxpackr_segment_freshness_seconds{channel=\"ladder\",track=\"a-main\"} 0.4\nfluxpackr_segments_produced_total{channel=\"ladder\",track=\"a-main\"} 11\nfluxpackr_channel_restarts_total{channel=\"ladder\"} 0\n",
+		"open_origin_channel_state{channel=\"ladder\",state=\"LIVE\"} 1\nopen_origin_channel_state{channel=\"ladder\",state=\"DEGRADED\"} 0\nopen_origin_segment_freshness_seconds{channel=\"ladder\",track=\"a-main\"} 0.2\nopen_origin_segments_produced_total{channel=\"ladder\",track=\"a-main\"} 10\nopen_origin_channel_restarts_total{channel=\"ladder\"} 0\n",
+		"open_origin_channel_state{channel=\"ladder\",state=\"LIVE\"} 1\nopen_origin_channel_state{channel=\"ladder\",state=\"DEGRADED\"} 0\nopen_origin_segment_freshness_seconds{channel=\"ladder\",track=\"a-main\"} 0.4\nopen_origin_segments_produced_total{channel=\"ladder\",track=\"a-main\"} 11\nopen_origin_channel_restarts_total{channel=\"ladder\"} 0\n",
 	}
 	health := diagnosticHealthEvidence(samples, 4*time.Second)
 	if !health.Healthy || health.AudioProducedEnd-health.AudioProducedStart != 1 || health.MaximumAudioFreshnessSeconds != 0.4 {
@@ -850,7 +850,7 @@ func TestDiagnosticHealthRequiresContinuousLiveEvidenceAndProductionProgress(t *
 }
 
 func TestHealthSampleParserRecordsDeadlineRestartAndDegradationFacts(t *testing.T) {
-	facts := parseHealthSample("fluxpackr_channel_state{channel=\"ladder\",state=\"LIVE\"} 0\nfluxpackr_channel_state{channel=\"ladder\",state=\"DEGRADED\"} 1\nfluxpackr_segments_missed_deadline_total{channel=\"ladder\",track=\"a-main\"} 3\nfluxpackr_channel_restarts_total{channel=\"ladder\"} 2\n")
+	facts := parseHealthSample("open_origin_channel_state{channel=\"ladder\",state=\"LIVE\"} 0\nopen_origin_channel_state{channel=\"ladder\",state=\"DEGRADED\"} 1\nopen_origin_segments_missed_deadline_total{channel=\"ladder\",track=\"a-main\"} 3\nopen_origin_channel_restarts_total{channel=\"ladder\"} 2\n")
 	if facts.Live || !facts.Degraded || !facts.DeadlineCounterPresent || facts.DeadlineCounter != 3 || !facts.RestartCounterPresent || facts.RestartCounter != 2 {
 		t.Fatalf("parsed health facts = %#v", facts)
 	}
@@ -858,8 +858,8 @@ func TestHealthSampleParserRecordsDeadlineRestartAndDegradationFacts(t *testing.
 
 func TestDiagnosticHealthRejectsFreshnessPastConfiguredDeadlineAndRestarts(t *testing.T) {
 	samples := []string{
-		"fluxpackr_channel_state{channel=\"ladder\",state=\"LIVE\"} 1\nfluxpackr_segment_freshness_seconds{channel=\"ladder\",track=\"a-main\"} 1\nfluxpackr_segments_produced_total{channel=\"ladder\",track=\"a-main\"} 10\nfluxpackr_channel_restarts_total{channel=\"ladder\"} 0\n",
-		"fluxpackr_channel_state{channel=\"ladder\",state=\"LIVE\"} 1\nfluxpackr_segment_freshness_seconds{channel=\"ladder\",track=\"a-main\"} 5\nfluxpackr_segments_produced_total{channel=\"ladder\",track=\"a-main\"} 11\nfluxpackr_channel_restarts_total{channel=\"ladder\"} 1\n",
+		"open_origin_channel_state{channel=\"ladder\",state=\"LIVE\"} 1\nopen_origin_segment_freshness_seconds{channel=\"ladder\",track=\"a-main\"} 1\nopen_origin_segments_produced_total{channel=\"ladder\",track=\"a-main\"} 10\nopen_origin_channel_restarts_total{channel=\"ladder\"} 0\n",
+		"open_origin_channel_state{channel=\"ladder\",state=\"LIVE\"} 1\nopen_origin_segment_freshness_seconds{channel=\"ladder\",track=\"a-main\"} 5\nopen_origin_segments_produced_total{channel=\"ladder\",track=\"a-main\"} 11\nopen_origin_channel_restarts_total{channel=\"ladder\"} 1\n",
 	}
 	health := diagnosticHealthEvidence(samples, 4*time.Second)
 	if health.Healthy || health.FreshnessWithinDeadline || !health.Restarted {

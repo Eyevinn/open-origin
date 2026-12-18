@@ -1,4 +1,4 @@
-# Agents working in fluxpackr
+# Agents working in open-origin
 
 The rules an agent in a worktree must know that no gate enforces and no other document states.
 `CLAUDE.md` imports this file. A rule the tree already holds is pointed at, not restated. Each rule
@@ -51,7 +51,7 @@ Other agents and sessions often share this clone and this machine. Most of these
     `git init -q && git add -A && git commit -qm base` in the copy first. (harvest 16; `Makefile:209-211`)
 17. Before parallel agents, list the files each fix touches and pair by disjoint files. One agent owns
     a shared prerequisite (`go.mod`, a harness struct, a metric) and lands it first. (harvest 17)
-18. An upstream PR is pushed to `Eyevinn/fluxpackr` and opened there: the fork is not a GitHub fork,
+18. An upstream PR is pushed to `Eyevinn/open-origin` and opened there: the fork is not a GitHub fork,
     and upstream takes rebase and squash merges only. (harvest 18; `CLAUDE.md` names the remotes)
 19. After `git switch -c`, check `git branch --show-current`, and push only as `git push -u origin
     HEAD:refs/heads/<branch>`: a bare push once published a branch holding only `main`. (harvest 21)

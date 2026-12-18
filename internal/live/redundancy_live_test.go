@@ -43,7 +43,7 @@ import (
 // count beside it. h.expectsCounterToMove is the harness's way of saying so,
 // and it cannot be used here: it accepts only the zero-tolerance counters
 // the teardown sweep holds at zero (quiet_live_test.go's quietCounters), and
-// fluxpackr_reanchors_total is not one of them — deliberately, since half a
+// open_origin_reanchors_total is not one of them — deliberately, since half a
 // dozen existing lanes re-anchor on purpose. Adding it to that list would
 // change the sweep for every one of them. So the declaration is this paragraph
 // and the assertion below, which is the stronger statement anyway: not "this
@@ -147,7 +147,7 @@ func TestTwentyFailoverCyclesSwitchAndReturnWithNoRefusedSegment(t *testing.T) {
 	}
 
 	// **Twenty switches and twenty switch-backs**, counted off the arbiter's own
-	// log line rather than off the gauge: fluxpackr_input_active is a gauge and
+	// log line rather than off the gauge: open_origin_input_active is a gauge and
 	// says which leg is live, never how many times the channel moved, which is
 	// MON-12's bound working as intended.
 	away, back := countSwitches(t, h)
@@ -170,7 +170,7 @@ func TestTwentyFailoverCyclesSwitchAndReturnWithNoRefusedSegment(t *testing.T) {
 	// purpose; see the header.
 	reanchors := readReanchors(t, h, "ladder")
 	if got, want := reanchors-reanchorsBefore, float64(2*cycles); got != want {
-		t.Errorf("fluxpackr_reanchors_total moved by %.0f across %d cycles, want %.0f", got, cycles, want)
+		t.Errorf("open_origin_reanchors_total moved by %.0f across %d cycles, want %.0f", got, cycles, want)
 	}
 	t.Logf("%d cycles: %d switches away, %d back, %d Intervals, %.0f re-anchors — A18's bound of 6 "+
 		"per hour is crossed by design", cycles, away, back, opened-intervalsBefore, reanchors-reanchorsBefore)
@@ -179,10 +179,10 @@ func TestTwentyFailoverCyclesSwitchAndReturnWithNoRefusedSegment(t *testing.T) {
 	// for: a switch that reused a number would have the store refuse the
 	// rewrite, and every segment after it. It is read here as well as swept at
 	// teardown, so the failure names this lane rather than the sweep.
-	if refused, present, body, err := h.metric(`fluxpackr_segments_refused_total{channel="ladder"}`); err != nil {
+	if refused, present, body, err := h.metric(`open_origin_segments_refused_total{channel="ladder"}`); err != nil {
 		t.Errorf("reading the refusal counter: %v", err)
 	} else if present && refused != 0 {
-		t.Errorf("fluxpackr_segments_refused_total = %.0f after %d switches; a re-anchor that reused "+
+		t.Errorf("open_origin_segments_refused_total = %.0f after %d switches; a re-anchor that reused "+
 			"a number is refused per segment for the life of the channel:\n%s", refused, 2*cycles, body)
 	}
 
@@ -334,7 +334,7 @@ func TestAnActiveThatNeverArrivesBringsTheChannelUpOnItsStandby(t *testing.T) {
 	h.Close()
 }
 
-// liveLegIs reads fluxpackr_input_active and reports whether exactly the named
+// liveLegIs reads open_origin_input_active and reports whether exactly the named
 // leg is carrying the channel.
 //
 // Exactly, and not merely "this one reads 1": the gauge is published for every
@@ -347,8 +347,8 @@ func liveLegIs(h *Harness, leg string) (bool, string, error) {
 		return false, "", err
 	}
 	values := ParseMetrics(body)
-	main := values[`fluxpackr_input_active{channel="ladder",input="main"}`]
-	backup := values[`fluxpackr_input_active{channel="ladder",input="backup"}`]
+	main := values[`open_origin_input_active{channel="ladder",input="main"}`]
+	backup := values[`open_origin_input_active{channel="ladder",input="backup"}`]
 	observation := fmt.Sprintf("input_active main=%.0f backup=%.0f", main, backup)
 	switch leg {
 	case "main":

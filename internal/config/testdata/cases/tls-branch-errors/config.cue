@@ -8,7 +8,7 @@
 listeners: {
 	public: tls: {
 		mode:    "static"
-		cert:    "/etc/fluxpackr/tls/origin.pem"
+		cert:    "/etc/open-origin/tls/origin.pem"
 		keyRef:  file: "/run/secrets/origin-key"
 		domains: ["origin.example.com"]
 	}
@@ -16,6 +16,6 @@ listeners: {
 		mode:    "acme"
 		domains: "control.example.com"
 		email:   "ops@example.com"
-		storage: "/var/lib/fluxpackr/acme"
+		storage: "/var/lib/open-origin/acme"
 	}
 }

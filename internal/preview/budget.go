@@ -11,7 +11,7 @@ import (
 	"github.com/Eyevinn/mp4ff/bits"
 	"github.com/Eyevinn/mp4ff/hevc"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Reason is a failed decode's cause, and the only label any preview metric
@@ -146,7 +146,7 @@ type Budget struct {
 //     when the next tick would start another.
 //
 //   - defaultMaxPixels is 4096x2176 = 8,912,896 luma samples: DCI 4K rounded up to
-//     whole macroblocks, which covers every channel fluxpackr packages today with
+//     whole macroblocks, which covers every channel open-origin packages today with
 //     room above UHD and refuses everything past it. The number that matters is
 //     what it costs to hold: a frame is 1.5 bytes per luma sample across the three
 //     planes, so the ceiling is a 12.75 MiB allocation, and the SPS field it

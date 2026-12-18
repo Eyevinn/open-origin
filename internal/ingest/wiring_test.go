@@ -3,7 +3,7 @@ package ingest
 import (
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
 // This file is #212 at the package the issue named first: the four doors, and
@@ -109,7 +109,7 @@ var deliberatelyZero = map[string]string{
 	"arbiter.mu": "a sync.Mutex's zero value is an unlocked mutex.",
 	"arbiter.onStandby": "the empty string is \"the actives are carrying the channel\", which the " +
 		"field's own doc calls the whole of the arbiter's state. An arbiter constructed onto a " +
-		"standby would report a switch that never happened on fluxpackr_input_active.",
+		"standby would report a switch that never happened on open_origin_input_active.",
 	"arbiter.silent": "empty is \"the pair has told the channel no active is lost\", which is true of a " +
 		"new arbiter: it has said nothing, and only voice sets it (#1723, #1992).",
 	"arbiter.back": "false is \"the last switch was not a switch-back made on an opening unit\", " +

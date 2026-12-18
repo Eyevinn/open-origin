@@ -153,7 +153,7 @@ func TestAMillisecondTimestampedPublishLocksTheBroadcastRateItIsNearest(t *testi
 			return false, body, err
 		}
 		lifecycle = streams["ladder"].Lifecycle
-		produced, _, _, err = h.metric(`fluxpackr_segments_produced_total{channel="ladder",track="v1080"}`)
+		produced, _, _, err = h.metric(`open_origin_segments_produced_total{channel="ladder",track="v1080"}`)
 		return produced >= 3 || lifecycle == "failed", fmt.Sprintf("v1080 produced %v, lifecycle %q", produced, lifecycle), err
 	})
 	if lifecycle != "running" {
@@ -219,9 +219,9 @@ func TestAMillisecondTimestampedPublishLocksTheBroadcastRateItIsNearest(t *testi
 	// refusals and as a restart, and a rate that disagrees with the feed shows
 	// up as concealment.
 	for _, quiet := range []string{
-		`fluxpackr_segments_refused_total{channel="ladder"}`,
-		`fluxpackr_pts_implausible_total{channel="ladder",track="v1080"}`,
-		`fluxpackr_channel_restarts_total{channel="ladder"}`,
+		`open_origin_segments_refused_total{channel="ladder"}`,
+		`open_origin_pts_implausible_total{channel="ladder",track="v1080"}`,
+		`open_origin_channel_restarts_total{channel="ladder"}`,
 	} {
 		if value, _, _, _ := h.metric(quiet); value != 0 {
 			t.Errorf("%s = %v after locking %s; the rate is published and the channel is not keeping it",

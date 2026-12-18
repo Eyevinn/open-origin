@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/open-origin/internal/testgolden"
 )
 
 // TestEachConfigCaseProducesItsExpectedEffectiveDocumentOrError is the
@@ -256,7 +256,7 @@ func TestChannelIDsThatFoldToOnePathElementAreRefused(t *testing.T) {
 }
 
 // TestAReloadAddingAFoldingChannelIDIsRefused: a reload is a Load of the same
-// sources (cmd/fluxpackr/serve.go), so the file that loaded with one id is
+// sources (cmd/open-origin/serve.go), so the file that loaded with one id is
 // refused once an edit adds the id that folds onto it.
 func TestAReloadAddingAFoldingChannelIDIsRefused(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.cue")

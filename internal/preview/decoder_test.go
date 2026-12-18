@@ -14,9 +14,9 @@ import (
 	"github.com/Eyevinn/hi264/pkg/yuv"
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // MON-4 names four hardening properties, and this file is one assertion per
@@ -555,7 +555,7 @@ func gatheredReasons(t *testing.T, d *Decoder, channel api.ChannelID) []string {
 
 	var labels []string
 	for _, family := range families {
-		if family.GetName() != "fluxpackr_preview_failures_total" {
+		if family.GetName() != "open_origin_preview_failures_total" {
 			continue
 		}
 		for _, metric := range family.GetMetric() {

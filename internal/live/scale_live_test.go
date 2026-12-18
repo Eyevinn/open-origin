@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/hub"
 )
 
 // The two scale lanes (OPS-3, FR-10): `make scale-soak` watches twenty channels
@@ -28,7 +28,7 @@ import (
 // Harness rather than beside it. That is not tidiness: Harness.Close runs the
 // teardown sweep, and assertQuiet scrapes /metrics once with no channel filter
 // over the three zero-tolerance counters (quiet_live_test.go). So the criterion
-// "zero fluxpackr_segments_refused_total node-wide" is answered by building on
+// "zero open_origin_segments_refused_total node-wide" is answered by building on
 // Harness and costs no code here. It could not have been answered from
 // sample.py, whose every metric line is filtered through a single --channel
 // regex: a twenty-channel soak gating on that column would be gating on one
@@ -159,7 +159,7 @@ func startScaleRun(t *testing.T, channels int, ownRelay []int, node scaleNodeFor
 		}
 		log := processText(h.node)
 		if !strings.Contains(log, "address already in use") || attempt == 3 {
-			t.Fatalf("fluxpackr did not start on attempt %d\n%s", attempt, h.diagnostics("startup", nil))
+			t.Fatalf("open-origin did not start on attempt %d\n%s", attempt, h.diagnostics("startup", nil))
 		}
 		stopProcess(h.node)
 		h.node = nil
@@ -279,7 +279,7 @@ func (r *scaleRun) channelStates() (map[string]string, error) {
 	}
 	states := map[string]string{}
 	for name, value := range ParseMetrics(body) {
-		if !strings.HasPrefix(name, `fluxpackr_channel_state{`) || value != 1 {
+		if !strings.HasPrefix(name, `open_origin_channel_state{`) || value != 1 {
 			continue
 		}
 		channel, state := labelOf(name, "channel"), labelOf(name, "state")
@@ -405,7 +405,7 @@ func (r *scaleRun) stopSeries(sampler *Process) growthSeries {
 // measurementContext is what a calibration number means nothing without. Task
 // #147 turns these figures into weight constants, and a per-channel cost is a
 // fact about a machine, an encoder and a channel shape rather than about
-// fluxpackr -- so the three travel with the numbers in the same report.
+// open-origin -- so the three travel with the numbers in the same report.
 //
 // persistReport already records the SHA, the Go version and the ffmpeg banner;
 // this is the half it cannot know.
@@ -604,7 +604,7 @@ func TestTwentyChannelsSoakThroughChurnAndAFormatAdoption(t *testing.T) {
 	run := startScaleRun(t, scaleSoakChannels, relayed, scaleSoakNode)
 	// Both operations move a discard edge by design, and neither re-anchors: the
 	// adoption's new Configuration closes its Interval reconfigured, which the
-	// timing-reanchor edge counts as its event and fluxpackr_reanchors_total does
+	// timing-reanchor edge counts as its event and open_origin_reanchors_total does
 	// not (0 re-anchors on every channel in the run below, #1705).
 	run.expectsFillerReturnDiscards(boundedByEvents, "each churned channel's return lands in positions the fill "+
 		"wrote: 590 units of a-main and 276 of v720 on each of the three over 10 returns in the 900 s run on the trial box "+
@@ -727,7 +727,7 @@ func (r *scaleRun) formatChanges(index int) float64 {
 		return -1
 	}
 	total := 0.0
-	prefix := fmt.Sprintf(`fluxpackr_format_changes_total{channel="%s"`, scaleChannelName(index))
+	prefix := fmt.Sprintf(`open_origin_format_changes_total{channel="%s"`, scaleChannelName(index))
 	for name, value := range ParseMetrics(body) {
 		if strings.HasPrefix(name, prefix) {
 			total += value
@@ -915,7 +915,7 @@ func (r *scaleRun) reserveOneMoreInput() int {
 }
 
 // reconciledLines is every "channels reconciled" line the node has logged, which
-// is where the reapply's plan is summarised (cmd/fluxpackr/serve.go).
+// is where the reapply's plan is summarised (cmd/open-origin/serve.go).
 func (r *scaleRun) reconciledLines() []string {
 	var lines []string
 	for _, line := range strings.Split(processText(r.Harness.node), "\n") {

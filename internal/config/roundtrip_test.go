@@ -30,8 +30,8 @@ listeners: {
 		idleTimeout:       "45s"
 		tls: {
 			mode: "static"
-			cert: "/etc/fluxpackr/tls/cert.pem"
-			keyRef: file: "/run/secrets/fluxpackr-tls-key"
+			cert: "/etc/open-origin/tls/cert.pem"
+			keyRef: file: "/run/secrets/open-origin-tls-key"
 		}
 	}
 	control: {
@@ -48,17 +48,17 @@ listeners: {
 		idleTimeout:       "60s"
 		auth: {
 			mode: "bearer"
-			tokenRef: env: "FLUXPACKR_CONTROL_TOKEN"
+			tokenRef: env: "OPEN_ORIGIN_CONTROL_TOKEN"
 		}
 		tls: {
 			mode:          "acme"
 			domains:       ["control.example.com"]
 			email:         "ops@example.com"
 			challenge:     "http-01"
-			storage:       "/var/lib/fluxpackr/acme"
+			storage:       "/var/lib/open-origin/acme"
 			directory:     "https://acme.example.com/directory"
 			challengePort: 5002
-			trustedRoots:  "/etc/fluxpackr/tls/acme-roots.pem"
+			trustedRoots:  "/etc/open-origin/tls/acme-roots.pem"
 		}
 	}
 	drainTimeout: "17s"
@@ -80,10 +80,10 @@ node: {
 		maxIn:     9
 		window:    "20m"
 	}
-	segdir:      "/var/lib/fluxpackr/segments"
+	segdir:      "/var/lib/open-origin/segments"
 	segdirQuota: "50GiB"
 	postgres: {
-		dsn: file: "/run/secrets/fluxpackr-dsn"
+		dsn: file: "/run/secrets/open-origin-dsn"
 		leaseTTL: "11s"
 	}
 	timingInvariants: true
@@ -142,7 +142,7 @@ channels: {
 			gopPolicy: "splice"
 		}
 		schedule: xmltv: {
-			file:    "/var/lib/fluxpackr/epg/ch-a.xml"
+			file:    "/var/lib/open-origin/epg/ch-a.xml"
 			channel: "ch-a.example.com"
 			refresh: "5m"
 		}

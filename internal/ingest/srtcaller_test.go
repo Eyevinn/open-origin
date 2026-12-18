@@ -12,16 +12,16 @@ import (
 
 	srt "github.com/datarhei/gosrt"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
 // #272: what an SRT caller says about a peer that rejected it, and what either
 // mode says about the latency its connection negotiated.
 
 // dialRejectionReasons is the closed vocabulary of
-// fluxpackr_ingest_dial_rejections_total's reason label.
+// open_origin_ingest_dial_rejections_total's reason label.
 var dialRejectionReasons = []string{
 	RejectedEncryption, RejectedPassphrase, RejectedRefused, RejectedHandshake,
 	RejectedResource, RejectedBusy, RejectedIncompatible, RejectedPeerError, RejectedOther,

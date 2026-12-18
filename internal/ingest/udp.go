@@ -12,9 +12,9 @@ import (
 
 	"golang.org/x/net/ipv4"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The transports, ING-1 through ING-3: plain UDP and RTP, unicast and multicast.
@@ -269,7 +269,7 @@ func packets(datagram []byte) ([][]byte, error) {
 // before an RTP header is stripped or a reorder window holds anything back — so
 // it has to be read at the read and nowhere else. An access-unit producer has no
 // datagrams at all and therefore no meter, which is why
-// fluxpackr_ingest_datagrams_per_second is absent rather than zero on such a
+// open_origin_ingest_datagrams_per_second is absent rather than zero on such a
 // transport (see Reporter.IngestRate).
 type datagramSocket struct {
 	conn   *net.UDPConn

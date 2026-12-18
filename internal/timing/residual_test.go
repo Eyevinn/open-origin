@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Mirror of residual.go. internal/monitor/residual_test.go shares this basename:

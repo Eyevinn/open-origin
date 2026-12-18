@@ -4,8 +4,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // splitLadder is a pair with two actives, each carrying its own renditions,

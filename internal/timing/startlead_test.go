@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/testsupport/timingshapes"
+	"github.com/Eyevinn/open-origin/internal/testsupport/timingshapes"
 )
 
 // Concern: audio leading its video at start (#1465, #1109's start case): it

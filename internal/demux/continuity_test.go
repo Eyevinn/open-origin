@@ -7,7 +7,7 @@ import (
 
 	"github.com/Comcast/gots/v3/packet"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The two halves of DEMUX-10's detector, measured on the committed capture: a

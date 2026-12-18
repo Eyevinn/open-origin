@@ -126,12 +126,12 @@ test('delete is a DELETE with If-Match and no body', async () => {
 });
 
 test('a member there is nothing to edit is its sentence and no textarea', async () => {
-  const sentence = '/etc/fluxpackr.cue does not declare channels.flagged, so there is nothing here to edit';
+  const sentence = '/etc/open-origin.cue does not declare channels.flagged, so there is nothing here to edit';
   const { fetch } = node({ 'GET /api/config/channels/flagged': [404, { generation: 1, refusal: sentence }, '"g1"'] });
   const member = await read(fetch, 'channels', 'flagged');
   const html = editor(member);
   assert.doesNotMatch(html, /<textarea|<button/);
-  assert.match(html, /<p class="empty">\/etc\/fluxpackr\.cue does not declare channels\.flagged/);
+  assert.match(html, /<p class="empty">\/etc\/open-origin\.cue does not declare channels\.flagged/);
 });
 
 test('the banner holds the running generation\'s warnings and restart-only fields, and is empty without', () => {

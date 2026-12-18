@@ -5,7 +5,7 @@
 // Every decision about what counts as passed/failed lives in assertions.mjs
 // and is unit-tested there without a browser (see assertions.test.mjs and
 // `make player-driver-check`). This file only does browser plumbing: launch,
-// navigate, poll `window.fluxpackrHarness.snapshot()`, call the player's own
+// navigate, poll `window.openOriginHarness.snapshot()`, call the player's own
 // switch/seek APIs, optionally call an origin-side --control endpoint, and
 // print the JSON result.
 //
@@ -104,7 +104,7 @@ const PLAYERS = ["hls", "dash"];
 // The structured surface index.html defines and this driver waits for.
 // Checking for it in the fetched HTML is what separates "some other server
 // answered" from "the player page is up": a bare 200 proves neither.
-const HARNESS_SURFACE = "window.fluxpackrHarness";
+const HARNESS_SURFACE = "window.openOriginHarness";
 
 // One operator hint, shared with drive-safari.py and the Makefile's
 // conformance guard, so the wording cannot drift between lanes.
@@ -335,10 +335,10 @@ function sleep(ms) {
 }
 
 async function snapshotOf(page) {
-  return page.evaluate(() => window.fluxpackrHarness.snapshot());
+  return page.evaluate(() => window.openOriginHarness.snapshot());
 }
 
-// window.fluxpackrHarness.snapshot() carries `at` (performance.now()) only
+// window.openOriginHarness.snapshot() carries `at` (performance.now()) only
 // once, at the top level -- hlsSnapshot()/dashSnapshot() in index.html do
 // not repeat it per player. assertions.mjs's elapsedSeconds() reads `.at`
 // off whatever it is given, so every per-player sample handed to it needs
@@ -505,10 +505,10 @@ function levelIndexForHeight(snapshot, player, height) {
 async function pinToLevel(page, player, level, targetHeight, timeoutMs = 5000) {
   await page.evaluate(
     ({ player, level }) => {
-      if (player === "hls") window.fluxpackrHarness.hls.nextLevel(level);
+      if (player === "hls") window.openOriginHarness.hls.nextLevel(level);
       else {
-        window.fluxpackrHarness.dash.auto(false);
-        window.fluxpackrHarness.dash.quality(level);
+        window.openOriginHarness.dash.auto(false);
+        window.openOriginHarness.dash.quality(level);
       }
     },
     { player, level },
@@ -531,8 +531,8 @@ async function pinToLevel(page, player, level, targetHeight, timeoutMs = 5000) {
 // from the same state the first one did.
 async function unpinToAuto(page, player) {
   await page.evaluate((player) => {
-    if (player === "hls") window.fluxpackrHarness.hls.auto();
-    else window.fluxpackrHarness.dash.auto(true);
+    if (player === "hls") window.openOriginHarness.hls.auto();
+    else window.openOriginHarness.dash.auto(true);
   }, player);
 }
 
@@ -581,10 +581,10 @@ async function runForcedSwitch(page, control, ctx) {
     }
     await page.evaluate(
       ({ player, target }) => {
-        if (player === "hls") window.fluxpackrHarness.hls.nextLevel(target);
+        if (player === "hls") window.openOriginHarness.hls.nextLevel(target);
         else {
-          window.fluxpackrHarness.dash.auto(false);
-          window.fluxpackrHarness.dash.quality(target);
+          window.openOriginHarness.dash.auto(false);
+          window.openOriginHarness.dash.quality(target);
         }
       },
       { player, target },
@@ -605,8 +605,8 @@ async function runForcedSwitch(page, control, ctx) {
     });
     // Restore auto mode so the next attempt/scenario starts from a known state.
     await page.evaluate((player) => {
-      if (player === "hls") window.fluxpackrHarness.hls.auto();
-      else window.fluxpackrHarness.dash.auto(true);
+      if (player === "hls") window.openOriginHarness.hls.auto();
+      else window.openOriginHarness.dash.auto(true);
     }, player);
     results[player] = { ...outcome, target, samples: samples.map((s) => perPlayer(s, player)) };
   }
@@ -643,7 +643,7 @@ async function runDvrSeek(page, control, ctx) {
     const targetTime = base.seekable.start + offsetSeconds;
     await page.evaluate(
       ({ player, offsetSeconds, targetTime }) => {
-        if (player === "dash") window.fluxpackrHarness.dash.seek(offsetSeconds);
+        if (player === "dash") window.openOriginHarness.dash.seek(offsetSeconds);
         // hls.js has no separate seek API of its own -- the native element's
         // currentTime *is* its seek mechanism, resolved against hls.js's own
         // seekable range (README.md's "never mutate the video element" rule
@@ -1147,7 +1147,7 @@ async function fetchedFromPage(page, url) {
 async function judgeThumbnailsAt(page, times, geometry) {
   const judged = [];
   for (const time of times) {
-    const answer = await page.evaluate((t) => window.fluxpackrHarness.dash.thumbnailAt(t), time);
+    const answer = await page.evaluate((t) => window.openOriginHarness.dash.thumbnailAt(t), time);
     const thumbnail = answer ? answer.thumbnail : null;
     const fetched = thumbnail ? await fetchedFromPage(page, thumbnail.url) : null;
     judged.push({ asked: time, ...judgeThumbnail({ time: answer ? answer.time : time, thumbnail, fetched }, geometry) });
@@ -1197,7 +1197,7 @@ async function measureWithheldPeriod(page, control, ctx, loaded) {
   const times = tileMidpoints(from, to, geometry.cadenceSeconds);
   const withheld = await judgeThumbnailsAt(page, times, geometry);
   await page.reload({ waitUntil: "domcontentloaded" });
-  await page.waitForFunction(() => Boolean(window.fluxpackrHarness), { timeout: 15000 });
+  await page.waitForFunction(() => Boolean(window.openOriginHarness), { timeout: 15000 });
   if (!(await dashPlaying(page, 20000))) {
     return inconclusiveHarnessVerdict("dash.js did not play again within 20s of the reload", { withheld: thumbnailFraction(withheld) });
   }
@@ -1237,7 +1237,7 @@ async function runThumbnails(page, control, ctx) {
   // so the sheet is listed, and one a sheet behind the window's end (which is
   // already the live delay behind now) is in a sheet whose span has ended (see
   // above).
-  const dvr = await page.evaluate(() => window.fluxpackrHarness.dash.dvr());
+  const dvr = await page.evaluate(() => window.openOriginHarness.dash.dvr());
   const lo = Math.max(dvr.start + 1.5 * cadence, loaded.periodStart, loaded.sheets.firstTime);
   const hi = dvr.end - loaded.sheets.sheetSeconds;
   // Each point is moved to the middle of its cadence, and back inside [lo, hi]
@@ -1345,7 +1345,7 @@ async function runOneAttempt(browser, args, attempt) {
     await page.goto(playerPageUrl(args.baseUrl, args.channel, args.dashMpd, programme), {
       waitUntil: "domcontentloaded",
     });
-    await page.waitForFunction(() => Boolean(window.fluxpackrHarness), { timeout: 15000 });
+    await page.waitForFunction(() => Boolean(window.openOriginHarness), { timeout: 15000 });
 
     const baseline = await captureBaseline(page, pageErrors);
     const players = playersToRun(args.player);

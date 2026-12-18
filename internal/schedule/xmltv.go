@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // tv is the part of an XMLTV document (xmltv.dtd) a schedule reads.

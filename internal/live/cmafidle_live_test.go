@@ -86,14 +86,14 @@ func TestOneQuietCMAFTrackFillsAloneAndTheInputIsNotRebound(t *testing.T) {
 	r.WaitFor(quiet+30*time.Second, "the channel back to LIVE after "+r.audio+" returns",
 		func() (bool, string, error) {
 			body := mustScrape(t, r.Harness)
-			live := strings.Contains(string(body), `fluxpackr_channel_state{channel="ladder",state="LIVE"} 1`)
+			live := strings.Contains(string(body), `open_origin_channel_state{channel="ladder",state="LIVE"} 1`)
 			return live && time.Since(stalled) > quiet, channelStates(string(body)), nil
 		})
 	after := ParseMetrics(mustScrape(t, r.Harness))
 	window := processText(r.node)[logFrom:]
 
 	refusals := func(reason string) float64 {
-		key := fmt.Sprintf(`fluxpackr_ingest_refusals_total{reason=%q,transport="cmaf-ingest"}`, reason)
+		key := fmt.Sprintf(`open_origin_ingest_refusals_total{reason=%q,transport="cmaf-ingest"}`, reason)
 		return after[key] - before[key]
 	}
 	if got := refusals("idle"); got < 1 {
@@ -101,7 +101,7 @@ func TestOneQuietCMAFTrackFillsAloneAndTheInputIsNotRebound(t *testing.T) {
 			"lane measured nothing", quiet, bound)
 	}
 	filled := func(track string) float64 {
-		key := fmt.Sprintf(`fluxpackr_segments_filled_total{channel="ladder",track=%q}`, track)
+		key := fmt.Sprintf(`open_origin_segments_filled_total{channel="ladder",track=%q}`, track)
 		return after[key] - before[key]
 	}
 	if got := filled(r.audio); got < 1 {

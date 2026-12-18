@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // refuse drops a run this Interval's anchor cannot place, counting every unit.
@@ -186,7 +186,7 @@ func (s *stage) remapAwaiting(ctx context.Context, out chan<- GridUnit) bool {
 // (TIME-1); and the run is released with no boundary, so no Interval opens on a
 // track that has no random-access point to open one at (ADR-0002). Nothing is
 // published about it but a log line: an Interval boundary would be a lie and
-// fluxpackr_reanchors_total counts channel-level acts, which this is not.
+// open_origin_reanchors_total counts channel-level acts, which this is not.
 //
 // **How A/V survives a second anchor.** The override is not derived from this
 // track's own arrivals — that would snap it to a grid boundary up to a whole d

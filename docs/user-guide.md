@@ -1,6 +1,6 @@
-# fluxpackr — User Guide
+# open-origin — User Guide
 
-fluxpackr is a live **origin packager**: one Go binary that takes a live feed (MPEG-2 TS over UDP,
+open-origin is a live **origin packager**: one Go binary that takes a live feed (MPEG-2 TS over UDP,
 RTP or SRT, Enhanced RTMP, DASH-IF CMAF-Ingest, or HLS pull) and serves it as **DASH and HLS**. An
 input that stops is replaced by generated slate on the same grid, and a channel that declares its
 format goes on air before its first packet (section 6).
@@ -9,7 +9,7 @@ format goes on air before its first packet (section 6).
 
 ## 1. The one idea that explains everything else
 
-fluxpackr replaces state with arithmetic. Time is a fixed grid of slots since the Unix epoch, and
+open-origin replaces state with arithmetic. Time is a fixed grid of slots since the Unix epoch, and
 **segment N always covers wall-clock time `[d·N, d·(N+1))`**. So restarts recompute "now" instead of
 recovering a counter, a segment's number *is* its time, and manifests are pure functions: add
 `?nowMS=<unix-millis>` to any manifest URL to see it as it was then.
@@ -38,7 +38,7 @@ mid-run, and the channel stays failed until the encoder is fixed and the channel
 - ABR ladders without transcoding, encoder restarts and format changes mid-stream, time-shift backed
   by a RAM ring and a disk spill tier.
 - Validation, live reload, editing over the API or the operator console, graceful drain, health and
-  readiness, and `fluxpackr_segment_freshness_seconds`, the metric that says a channel is alive.
+  readiness, and `open_origin_segment_freshness_seconds`, the metric that says a channel is alive.
 - Slate for AVC, HEVC, AAC and two Dolby shapes (section 6.8), cold start on slate (6.5), and a
   `gopPolicy` for broken GOPs (6.7).
 
@@ -78,7 +78,7 @@ feed.
 
 ```sh
 make check        # the one command CI runs
-make build        # produces ./fluxpackr
+make build        # produces ./open-origin
 ```
 
 **Start the feed first.** A channel has a start deadline of five segments (10 seconds at the
@@ -93,7 +93,7 @@ ffmpeg -re -f lavfi -i "testsrc2=size=1280x720:rate=25" \
   -f lavfi -i "sine=frequency=1000:sample_rate=48000" \
   -c:v libx264 -g 50 -keyint_min 50 -sc_threshold 0 -c:a aac -b:a 128k \
   -f mpegts "udp://127.0.0.1:5000?pkt_size=1316"
-./fluxpackr serve -config examples/single-track.cue          # in a second terminal
+./open-origin serve -config examples/single-track.cue          # in a second terminal
 ```
 
 The control port (8080) and the public port (8081) are separate by design:
@@ -121,7 +121,7 @@ Watch each through the player page (section 4). The always-on cases are in secti
 | Scenario | Do this | You should see |
 |---|---|---|
 | **ABR ladder** | Run the three-leg command in `examples/abr-ladder.cue`'s header; force switches | one DASH and one HLS ladder; switches without a stall |
-| **Encoder restart** | Kill ffmpeg and start it again | `fluxpackr_reanchors_total` +1, one discontinuity, the start time unmoved (developer guide §8.16) |
+| **Encoder restart** | Kill ffmpeg and start it again | `open_origin_reanchors_total` +1, one discontinuity, the start time unmoved (developer guide §8.16) |
 | **Packager restart** | Restart the node, ffmpeg running | the same grid; the DVR window empty unless `node.segdir` is set (section 8) |
 | **Resolution change** | Restart the feed with another `-s:v` | a new Configuration: new inits, a new Period, `EXT-X-DISCONTINUITY` and a second `EXT-X-MAP` |
 | **Time-shift** | `window: "10m"` and scrub back, or add `?nowMS=` | older segments read back from disk byte-identical; after a `SIGKILL` whole packs survive |
@@ -129,7 +129,7 @@ Watch each through the player page (section 4). The always-on cases are in secti
 | **Late return** | Drop and restore a buffering relay before SRT | a new session re-anchors once; a return within one session costs short positions (runbook [A7](runbook.md#a7-spans-the-archive-refused)) |
 | **Corrupted input** | `hack/tsfeed/tsfeed.py` with a corruption plan | logs, concealment, `DEGRADED`, never a restart; a damaged SPS can cost two Configuration boundaries |
 | **RTP loss and reordering** | `tsfeed.py --transport rtp` with loss and reordering | swaps reordered in a 16-datagram window, holes counted as ingest loss |
-| **Drifting clock** | `tsfeed.py --ppm` | nothing corrected; `fluxpackr_ingest_clock_skew_seconds` grows (runbook [A16](runbook.md#a16-ingest-clock-skew)) |
+| **Drifting clock** | `tsfeed.py --ppm` | nothing corrected; `open_origin_ingest_clock_skew_seconds` grows (runbook [A16](runbook.md#a16-ingest-clock-skew)) |
 | **Multicast** | `examples/multicast.cue` (a group address and an `interface`) | consistent playlists; one host does not prove the network half |
 
 ## 4. Watching it in a real browser
@@ -236,7 +236,7 @@ argues each default.
 | `window` | `"60s"`; `"4h"` on a node running with `node.segdir` | the depth the node keeps and DASH advertises (`timeShiftBufferDepth`). The 4h default follows the disk tier the node started with, not the document: a reload that adds `node.segdir` keeps `"60s"` until the restart. At least ⌈3 × target ÷ `segmentDuration`⌉ + 2 segments (RFC 8216 §6.2.2): `"10s"` at `"2s"`. With `thumbnails: true` the floor and default are higher, in whole image sheets: `"94s"` at `"2s"`, `"121.6s"` at `"3.2s"`. A shorter one is refused, naming the figure |
 | `hlsWindow` | 15 × `segmentDuration`, at most `window` | how much of `window` the HLS playlists list; older segments in `window` still serve by URL. A reload applies it. **Raise it in a maintenance window**: the media sequence moves back, which RFC 8216 forbids. Lowering is safe |
 | `presentationDelay` | 2 × `segmentDuration`, plus the playlists' target duration on an `hls-program-date-time` channel | the DASH documents' `suggestedPresentationDelay`: how far behind the live edge a player sits. At least 2 × `segmentDuration`, at most `window` less one `segmentDuration`. A reload applies it to the next manifest; a player picks it up when it next loads |
-| `heartbeatInterval` | `"5s"` | the cadence of `heartbeat_age_ms` and `fluxpackr_channel_heartbeat_age_seconds` |
+| `heartbeatInterval` | `"5s"` | the cadence of `heartbeat_age_ms` and `open_origin_channel_heartbeat_age_seconds` |
 | `anchorSource` | `"arrival-time"` | how the grid is anchored: also `"cmaf-ingest-tfdt"` (fragments within 2·`d` of their position) and `"hls-program-date-time"` (all inputs `hls-pull`); the other schema values are refused as not implemented |
 | `carriage` | see the schema | `"out-of-band"` writes `avc1` with the sets in the sample entry (encrypted, Safari); `"inband"` writes `avc3` with sets in every sync sample (resilient contribution) |
 | `thumbnails` | `false` | scrub-bar thumbnails (below). Adds one unit of weight, raises `window` and so the RAM ring (36.8 MB rather than 23.5 MB for a 3 Mbit/s ladder at 2 s). Editing it restarts the channel |
@@ -246,7 +246,7 @@ argues each default.
 | `inputs.<name>.tracks[].reference` | `false` | marks the channel's reference video, the rendition whose keyframes alone move the map; left out, the first video track declared, inputs in name order. One video track only: a second marked track or a marked audio track is refused. A standby redeclaring it marks the same track. Marking, moving or clearing it opens a new Configuration |
 | `node.role` | `"all-in-one"` | `"packager"` is the same; `"view"` and `"worker"` run no channels |
 | `node.restart` | `base: "1s"`, `factor: 2`, `cap: "60s"`, `stableFor: "5m"`, `maxIn: 5`, `window: "10m"` | a failed channel's backoff; past `maxIn` in `window` it stays `failed` until a SIGHUP (runbook A13, A14) |
-| `node.timingInvariants` | `false` | judges the timing stage's state invariants after every unit on every channel, and once when the channel stops, and counts each that breaks on `fluxpackr_timing_invariant_violations_total`, with one WARN per invariant, not logged again while this anchor is in force; nothing else changes. On in the live lanes and field trials, off in release; restart |
+| `node.timingInvariants` | `false` | judges the timing stage's state invariants after every unit on every channel, and once when the channel stops, and counts each that breaks on `open_origin_timing_invariant_violations_total`, with one WARN per invariant, not logged again while this anchor is in force; nothing else changes. On in the live lanes and field trials, off in release; restart |
 | `readiness.policy` | `"node"` | `/readyz`: some channel `LIVE` and fresh (`node`), every channel (`strict`), or every channel publishing, slate included (`freshness`) |
 | `readiness.freshnessBound` | `"10s"` | how stale a track may be and still count; longer than every `segmentDuration` |
 | `preview.cadence` | `"10s"` | at most one `/preview.jpg` decode per channel per period |
@@ -351,7 +351,7 @@ it is restarted. An SRT caller and UDP/RTP inputs are outside the limiter.
 
 **UDP and RTP `allowSources`** is a list of exact IPv4 addresses checked on every datagram (and the
 source-specific join on a multicast group); others are dropped and counted on
-`fluxpackr_dropped_units_total{edge="ts-ingest", track=""}`. Without it anyone reaching a unicast port
+`open_origin_dropped_units_total{edge="ts-ingest", track=""}`. Without it anyone reaching a unicast port
 feeds the channel, and off loopback that is a startup warning. It stops a mistaken sender, not a
 spoofing or flooding one: protect the port with the network's ACL too. `interface` names a multicast
 join's interface. An RTP sender's RTCP goes to port + 1, so keep that port free of plain-UDP inputs;
@@ -419,7 +419,7 @@ stage are `docs/internal/timing-replay-2026-10-26.md`.
 - Two nodes write identical bytes from one encoder, but from several only on the reference rendition.
 - A rendition arriving later than the gap between two reference re-anchors loses its units from
   before the first of them that arrive after the second, on
-  `fluxpackr_dropped_units_total{edge="timing-reanchor"}`: only the latest replaced map carries a
+  `open_origin_dropped_units_total{edge="timing-reanchor"}`: only the latest replaced map carries a
   late leg (#1458). The threshold is that gap, as short as one GOP, not the drift tolerance the
   record names; so a lag the start band above admits (under two segments, #1459) can still lose
   units when the reference re-anchors twice within it.
@@ -454,7 +454,7 @@ stage are `docs/internal/timing-replay-2026-10-26.md`.
   arrival or until the input closes, so it is released at least the gap late, all of it past its
   deadline at a gap of 10 s. On such a restart or step whose audio did not step with its video, a
   lost stretch after it moves a few of the audio units the break leaves behind from
-  `fluxpackr_dropped_units_total{edge="timing-reanchor"}` to `edge="packager"`, and the same audio
+  `open_origin_dropped_units_total{edge="timing-reanchor"}` to `edge="packager"`, and the same audio
   is lost. Accepted (#2149); the measured sizes are in
   `docs/internal/archive/wave-h-timing-measurements-2026-11-18.md`.
 - Audio that resumes behind its video across a reference re-anchor keeps the offset the encoder
@@ -470,7 +470,7 @@ stage are `docs/internal/timing-replay-2026-10-26.md`.
   stretch (#2142), the audio the follow overlaps is dropped, about the step (up to twice it on a
   half-second step at an IDR), and the next break keeps the follow, decided or still inside its
   debounce (#2141, #2150). The packager drops that audio on
-  `fluxpackr_dropped_units_total{edge="packager"}`: from about 20 to 90 units in the measured rows,
+  `open_origin_dropped_units_total{edge="packager"}`: from about 20 to 90 units in the measured rows,
   more on a longer step. When the follow reaches back into a position already settled, the packager
   also logs at most one `packager: refusing a unit for a position already settled` WARN per audio
   track for the break (#2146); most follows drop silently, and the video's own concealed run can log
@@ -549,7 +549,7 @@ Admission prices it (section 7).
 - The image track is in no readiness verdict or channel state (MON-11). With no AVC or HEVC video,
   or a picture over `preview.maxPixels`, there is no image track and one WARN.
 - A black tile is a position with no picture; failures are counted on
-  `fluxpackr_thumbnail_failures_total`. Filler shows as slate. Sheets are spilled to `node.segdir`
+  `open_origin_thumbnail_failures_total`. Filler shows as slate. Sheets are spilled to `node.segdir`
   and survive a restart.
 - dash.js 4.7.4 shows no thumbnails for a Period after a reconfiguration or within ~30 s of a
   channel's start until reloaded, none for an earlier Period, and requests `NaN.jpg` (answered 400)
@@ -559,7 +559,7 @@ Admission prices it (section 7).
 ### The programme schedule: `schedule`
 
 A channel's Programmes come from its `schedule` alone, never the in-band EIT.
-`schedule: xmltv: {file: "/var/lib/fluxpackr/epg/svt1.xml", channel: "svt1.svt.se", refresh: "5m"}`
+`schedule: xmltv: {file: "/var/lib/open-origin/epg/svt1.xml", channel: "svt1.svt.se", refresh: "5m"}`
 reads that XMLTV channel's `<programme>` entries from an absolute path. `refresh` (required) is how
 often your converter rewrites the file. The node polls it every 30 s and keeps the last good read on
 failure, logging `the channel's schedule file could not be read` (or `… holds no programme for its
@@ -572,7 +572,7 @@ Without a `schedule` the channel has an hourly one (`svt1 14:00`).
 A reload applies a schedule change in place within one poll. Each Programme on air is recorded once
 as a `programme.entry` row at its start; rows are never changed or retracted. `/api/streams` and the
 channel page serve now and next as `programme`, with `observed_at` and `stale` (older than twice
-`refresh`). `fluxpackr_schedule_age_seconds` is the same age. The file is read only while the channel
+`refresh`). `open_origin_schedule_age_seconds` is the same age. The file is read only while the channel
 runs.
 
 ### Colour in the manifests, and what you cannot configure
@@ -655,19 +655,19 @@ A change re-renders past filler too (6.6). Audio is 48 kHz silent AAC at the tra
 
 Every decision is per track.
 
-| `fluxpackr_channel_state` | Means |
+| `open_origin_channel_state` | Means |
 |---|---|
 | `LIVE` | every declared track is producing from its own ingest |
 | `DEGRADED` | at least one track is missing (silent, behind, past its deadline or filled), and not all |
 | `FILLER` | every declared track is fed by the generator |
 
-A filled track counts as missing; `fluxpackr_segments_filled_total` tells a filled track from an
+A filled track counts as missing; `open_origin_segments_filled_total` tells a filled track from an
 unfillable one.
 
 ### 6.4 The dead-channel declaration
 
 `filler.maxDuration` (default never; at least `lossTimeout`) bounds the **wholly**-on-filler span.
-Reaching it raises `fluxpackr_filler_max_duration_exceeded` and nothing else: slate keeps going out
+Reaching it raises `open_origin_filler_max_duration_exceeded` and nothing else: slate keeps going out
 and the state stays `FILLER`. A channel with live video and filled audio is `DEGRADED` and never
 reaches it (GEN-7).
 
@@ -713,7 +713,7 @@ A filler span is a function of the Configuration, so it is never offered to `nod
 filler position is regenerated on read, byte-identical while `filler.appearance` is unchanged, and in
 the appearance the channel has now once it changes (a CDN may hold the old bytes for up to the hour
 `max-age=3600` allows). A node restart keeps no filler row, so past filler becomes `EXT-X-GAP`.
-Thumbnail sheets holding slate are stored like any sheet. `fluxpackr_segments_filled_total` is the
+Thumbnail sheets holding slate are stored like any sheet. `open_origin_segments_filled_total` is the
 archive's expected shortfall, not a fault.
 
 ### 6.7 A GOP that arrived broken: the `gopPolicy` answers
@@ -744,7 +744,7 @@ a `short` one at its real `EXTINF`. Developer guide §8.6.
 
   A Dolby record differing in any field is refused by name, the message listing the committed rows.
   A refused track is unfillable: `DEGRADED`, `EXT-X-GAP`, and
-  `fluxpackr_segments_missed_deadline_total`.
+  `open_origin_segments_missed_deadline_total`.
 - **Not filled:** AV1.
 - **An unfillable track's outage** keeps one DASH Period: `timeline.mpd` stops the track's run,
   `manifest.mpd` implies its numbers and answers 404, HLS marks `EXT-X-GAP` (ADR-0012). dash.js 4.7.4
@@ -763,8 +763,8 @@ Two inputs, one `role: "active"` and one `role: "standby"`, with the same track 
 is connected and metered the whole time, so a failover is a decision, not a connection setup
 (`examples/redundant-inputs.cue`).
 
-**What you see:** one `SourceSwitched` log line, `fluxpackr_input_active` moving on both legs, and,
-when the legs are two encoders, one `interval.opened` with `fluxpackr_reanchors_total` +1. A failover
+**What you see:** one `SourceSwitched` log line, `open_origin_input_active` moving on both legs, and,
+when the legs are two encoders, one `interval.opened` with `open_origin_reanchors_total` +1. A failover
 is decided on the whole leg: a leg losing only its video, or delivering corrupt media, is still up.
 On UDP and RTP the switch waits out the silence first (usually a short filler span); on SRT, eRTMP
 and CMAF-Ingest it happens on the reported close.
@@ -795,7 +795,7 @@ delivered for one `lossTimeout`.
 
 | Port | Purpose | Endpoints |
 |---|---|---|
-| `:8080` (control) | operators only; `/healthz` and `/readyz`'s status to anyone (the `/readyz` reason needs the token) | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/channels/{id}/events?from=&to=&exclude=&limit=` (one channel's timeline events in `[from, to)`, RFC 3339, and what was in force at `from`; by default the channel's `window` ending now; a span over 12 h is a 400; the span bounds the time, not the count: a channel concealing every position of a track writes one `concealed` event per position; `exclude` leaves out the event kinds it names, comma-separated or repeated (`configuration`, `interval`, `filler`, `programme`, `state`, `missing`, `concealed`, `pdt`; another name is a 400), and `limit`, given once, keeps the newest that many and adds `"truncated": true` when it left older ones out; with neither, every event of the span; the console's timeline asks with `exclude=concealed`, its recent-events list with `limit=40`), `/api/channels/{id}/series?name=&name=…&from=&to=` (the console's trends, any of 31 series in five groups: `freshness`, `produced`, `missed`, `filled`, `refused`, `missing`; `bitrate`, `datagrams`, `jitter`, `muxdelayp95`, `reordered`, `srtlatency`, `srtrtt`, `oneway`, `pullfailures`, `pullhedges`, `active`; `reanchors`, `avdrift`, `unanchorable`, `implausible`, `clockskew`; `dropped`, `queue`; `resident`, `evictions`, `spillpacks`, `spillrefused`, `spillreadfailures`, `spillbytes`, `timeshift`; queried from `prometheus.url` across every node it scrapes that runs the channel, each line the highest node's; by default the hour ending now, at 240 points and no finer than the scrape interval; another name, or a span over 24 h, is a 400; with no `prometheus.url` it is a 404; a Prometheus that is unreachable, slower than 5 s or holding fewer than two samples of the channel in the last 5 m is a 200 whose `error` says why, with no series and no `step`, never a 5xx, so an open console raises no [A21](runbook.md#a21-control-listener-errors)), `/api/channels/{id}/schedule?from=&to=` (every entry of the channel's planned schedule that overlaps `[from, to)`, as the feed plans them, of two with the same start the first in the file, one that overlaps another listed beside it, each whole, with its title, from and to; by default the 12 h from now; a span over 12 h is a 400; a schedule file not read yet answers no entries), `/api/channels/{id}/catchup` (each programme `/channels/{id}/programmes` lists as recorded or airing, with the timeline's counts over its span, the airing one's to now: `filler_seconds`, `segments_missing`, `segments_concealed` and `reanchors`; the console's health column), `/api/node/series?name=&name=…&from=&to=` (the overview's node trends, any of `units`, `delivery`, `deliveryp95`, `deliveryp95all`, `holds`, `control`, `controlp95`, `refusals`, `previews`, `previewfailures`, `previewp95`, `tlsexpiry`, `tlsrenewals`, `slew`, `cpu`, `rss` and `goroutines`, from `prometheus.url` with one line per scraped instance, since the node cannot tell which target is itself; otherwise on the channel series route's terms), `/api/config`, `POST /api/config/validate`, `PUT /api/config`, `PUT\|DELETE /api/config/channels/{id}`, `PUT\|DELETE /api/config/templates/{id}`, `POST /api/node/restart` (drain and exit 75 for the supervisor to start the binary again), `GET /api/config/channels/{id}` and `/templates/{id}` (one member's own CUE text and the `ETag` to save it against), `GET /api/config/channels/{id}/evaluated` and `/templates/{id}/evaluated` (each field of the member declared as an expression, the value the node runs for it, and the text declared, under the member read's `ETag`), `/` (the operator console) and `/app/*` (its modules), `/origin/*` (GET and HEAD: the delivery origin's routes, for the console's player; counted in the delivery metrics like any viewer, and also in `fluxpackr_control_requests_total`, so an origin 5xx served there counts toward [A20](runbook.md#a20-delivery-server-errors) and also fires [A21](runbook.md#a21-control-listener-errors)), `/preview.jpg` |
+| `:8080` (control) | operators only; `/healthz` and `/readyz`'s status to anyone (the `/readyz` reason needs the token) | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/channels/{id}/events?from=&to=&exclude=&limit=` (one channel's timeline events in `[from, to)`, RFC 3339, and what was in force at `from`; by default the channel's `window` ending now; a span over 12 h is a 400; the span bounds the time, not the count: a channel concealing every position of a track writes one `concealed` event per position; `exclude` leaves out the event kinds it names, comma-separated or repeated (`configuration`, `interval`, `filler`, `programme`, `state`, `missing`, `concealed`, `pdt`; another name is a 400), and `limit`, given once, keeps the newest that many and adds `"truncated": true` when it left older ones out; with neither, every event of the span; the console's timeline asks with `exclude=concealed`, its recent-events list with `limit=40`), `/api/channels/{id}/series?name=&name=…&from=&to=` (the console's trends, any of 31 series in five groups: `freshness`, `produced`, `missed`, `filled`, `refused`, `missing`; `bitrate`, `datagrams`, `jitter`, `muxdelayp95`, `reordered`, `srtlatency`, `srtrtt`, `oneway`, `pullfailures`, `pullhedges`, `active`; `reanchors`, `avdrift`, `unanchorable`, `implausible`, `clockskew`; `dropped`, `queue`; `resident`, `evictions`, `spillpacks`, `spillrefused`, `spillreadfailures`, `spillbytes`, `timeshift`; queried from `prometheus.url` across every node it scrapes that runs the channel, each line the highest node's; by default the hour ending now, at 240 points and no finer than the scrape interval; another name, or a span over 24 h, is a 400; with no `prometheus.url` it is a 404; a Prometheus that is unreachable, slower than 5 s or holding fewer than two samples of the channel in the last 5 m is a 200 whose `error` says why, with no series and no `step`, never a 5xx, so an open console raises no [A21](runbook.md#a21-control-listener-errors)), `/api/channels/{id}/schedule?from=&to=` (every entry of the channel's planned schedule that overlaps `[from, to)`, as the feed plans them, of two with the same start the first in the file, one that overlaps another listed beside it, each whole, with its title, from and to; by default the 12 h from now; a span over 12 h is a 400; a schedule file not read yet answers no entries), `/api/channels/{id}/catchup` (each programme `/channels/{id}/programmes` lists as recorded or airing, with the timeline's counts over its span, the airing one's to now: `filler_seconds`, `segments_missing`, `segments_concealed` and `reanchors`; the console's health column), `/api/node/series?name=&name=…&from=&to=` (the overview's node trends, any of `units`, `delivery`, `deliveryp95`, `deliveryp95all`, `holds`, `control`, `controlp95`, `refusals`, `previews`, `previewfailures`, `previewp95`, `tlsexpiry`, `tlsrenewals`, `slew`, `cpu`, `rss` and `goroutines`, from `prometheus.url` with one line per scraped instance, since the node cannot tell which target is itself; otherwise on the channel series route's terms), `/api/config`, `POST /api/config/validate`, `PUT /api/config`, `PUT\|DELETE /api/config/channels/{id}`, `PUT\|DELETE /api/config/templates/{id}`, `POST /api/node/restart` (drain and exit 75 for the supervisor to start the binary again), `GET /api/config/channels/{id}` and `/templates/{id}` (one member's own CUE text and the `ETag` to save it against), `GET /api/config/channels/{id}/evaluated` and `/templates/{id}/evaluated` (each field of the member declared as an expression, the value the node runs for it, and the text declared, under the member read's `ETag`), `/` (the operator console) and `/app/*` (its modules), `/origin/*` (GET and HEAD: the delivery origin's routes, for the console's player; counted in the delivery metrics like any viewer, and also in `open_origin_control_requests_total`, so an origin 5xx served there counts toward [A20](runbook.md#a20-delivery-server-errors) and also fires [A21](runbook.md#a21-control-listener-errors)), `/preview.jpg` |
 | `:8081` (public) | players/CDN only | `/channels/{ch}/hls/index.m3u8`, `/channels/{ch}/hls/{track}.m3u8`, `/channels/{ch}/dash/manifest.mpd`, `/channels/{ch}/dash/timeline.mpd`, `/channels/{ch}/{configID}/{track}/init-{v}.mp4`, `…/{number}.m4s`, `…/time/{time}.m4s`, `…/{number}.jpg`, `/channels/{ch}/programmes`, `/channels/{ch}/programmes/{from}/…` (one programme's documents) |
 
 - **Gzip is negotiated for the four documents only** (`Vary: Accept-Encoding`); segments are never
@@ -979,18 +979,18 @@ stamps it:
 
 | Transport | What it exports | What the sender must do |
 |---|---|---|
-| SRT | `fluxpackr_ingest_srt_rtt_seconds` (the round trip), `fluxpackr_ingest_srt_recv_dropped_total`, `fluxpackr_ingest_srt_recv_lost_total` | nothing |
-| RTP | `fluxpackr_ingest_oneway_latency_seconds{source="rtcp-sr"}` | send its RTCP to the media port: ffmpeg `rtp://host:port?rtcpport=port` |
-| CMAF-Ingest | `fluxpackr_ingest_oneway_latency_seconds{source="prft"}` | write a `prft` with flags 24 (stamped as it is written) per fragment: ffmpeg's mp4 muxer with `-write_prft wallclock`, or its dash muxer with `-streaming 1 -write_prft 1 -utc_timing_url <url>`, which writes the same |
+| SRT | `open_origin_ingest_srt_rtt_seconds` (the round trip), `open_origin_ingest_srt_recv_dropped_total`, `open_origin_ingest_srt_recv_lost_total` | nothing |
+| RTP | `open_origin_ingest_oneway_latency_seconds{source="rtcp-sr"}` | send its RTCP to the media port: ffmpeg `rtp://host:port?rtcpport=port` |
+| CMAF-Ingest | `open_origin_ingest_oneway_latency_seconds{source="prft"}` | write a `prft` with flags 24 (stamped as it is written) per fragment: ffmpeg's mp4 muxer with `-write_prft wallclock`, or its dash muxer with `-streaming 1 -write_prft 1 -utc_timing_url <url>`, which writes the same |
 | UDP, eRTMP | nothing | measure glass to glass outside the node |
 
 The one-way latency is the arrival less the sender's own wall clock, so it is only as true as the
 two clocks agree: **both hosts must be NTP-synced**. A sender that stamps nothing exports nothing, and
 a stamp ahead of the arrival is dropped rather than shown as a negative. A `prft` with any flags
-but 24 exports nothing, since its time is not the send: fluxpackr's own CMAF output writes flags 0,
+but 24 exports nothing, since its time is not the send: open-origin's own CMAF output writes flags 0,
 the grid position. ffmpeg's `-write_prft pts` writes flags 24 too but stamps the stream's
-timestamps, so name `wallclock`. `fluxpackr_ingest_oneway_latency_seconds` holds its last reading
-until the input is removed, as `fluxpackr_ingest_srt_latency_seconds` does: a sender that
+timestamps, so name `wallclock`. `open_origin_ingest_oneway_latency_seconds` holds its last reading
+until the input is removed, as `open_origin_ingest_srt_latency_seconds` does: a sender that
 disconnects, stops stamping, or whose stamps fall ahead of the arrival keeps showing its last good
 value. The console's input group charts the round trip and the one-way latency by input.
 
@@ -1006,11 +1006,11 @@ make the token optional.
 listeners: control: {
     host: "0.0.0.0"
     port: 8080
-    auth: {mode: "bearer", tokenRef: {env: "FLUXPACKR_CONTROL_TOKEN"}}
+    auth: {mode: "bearer", tokenRef: {env: "OPEN_ORIGIN_CONTROL_TOKEN"}}
     tls: {
         mode:    "static"
-        cert:    "/etc/fluxpackr/tls/fullchain.pem"
-        keyRef: {file: "/etc/fluxpackr/tls/privkey.pem"}
+        cert:    "/etc/open-origin/tls/fullchain.pem"
+        keyRef: {file: "/etc/open-origin/tls/privkey.pem"}
     }
 }
 ```
@@ -1030,7 +1030,7 @@ node: {
 declared bandwidth, per-input terms by transport, one unit for `thumbnails: true`; the table is
 runbook section 9). A channel that does not fit is refused `at_capacity` or `over_budget`, never
 admitted to degrade. Fifty reference channels (one HD video, one audio, one UDP input, 14 units)
-reach both gates together. Watch `fluxpackr_node_units_used` against `fluxpackr_node_units_budget`.
+reach both gates together. Watch `open_origin_node_units_used` against `open_origin_node_units_budget`.
 
 The budget does not price memory. A redundant pair holds what the standby sent, at most
 max(`lossTimeout`, silence) + silence; two encoders whose timestamps never meet hold the whole
@@ -1038,15 +1038,15 @@ window, about 50 MB at 6 Mbit/s on a 10 s CMAF-Ingest grid (extrapolated).
 
 The metrics to alert on, in order:
 
-- `fluxpackr_segment_freshness_seconds`: **the liveness signal** (runbook A5).
-- `fluxpackr_channel_state`, `fluxpackr_channel_state_time_seconds` (A1, A4).
-- `fluxpackr_segments_filled_total`, `fluxpackr_filler_max_duration_exceeded` (A1 to A3).
-- `fluxpackr_segments_missed_deadline_total`: not an outage signal (runbook [A6](runbook.md#a6-unfillable-deadline-misses)).
-- `fluxpackr_track_missing` (A2).
-- `fluxpackr_reanchors_total`, `fluxpackr_pts_implausible_total` (A18, A8).
-- `fluxpackr_units_unanchorable_total` (A26 for `reason="off-map"`; `reason="gop-off-grid"` counts a
+- `open_origin_segment_freshness_seconds`: **the liveness signal** (runbook A5).
+- `open_origin_channel_state`, `open_origin_channel_state_time_seconds` (A1, A4).
+- `open_origin_segments_filled_total`, `open_origin_filler_max_duration_exceeded` (A1 to A3).
+- `open_origin_segments_missed_deadline_total`: not an outage signal (runbook [A6](runbook.md#a6-unfillable-deadline-misses)).
+- `open_origin_track_missing` (A2).
+- `open_origin_reanchors_total`, `open_origin_pts_implausible_total` (A18, A8).
+- `open_origin_units_unanchorable_total` (A26 for `reason="off-map"`; `reason="gop-off-grid"` counts a
   channel failed on its keyframe interval, A14).
-- `fluxpackr_spill_resident_bytes`, `fluxpackr_time_shift_depth_seconds` (A11, A12).
+- `open_origin_spill_resident_bytes`, `open_origin_time_shift_depth_seconds` (A11, A12).
 
 ## 8. Restarting a node: what survives, what does not
 

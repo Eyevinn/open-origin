@@ -13,8 +13,8 @@ import (
 	"github.com/Eyevinn/mp4ff/avc"
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The decode-to-image half (#479): Image, Tile and Sheet. What is asserted is
@@ -142,7 +142,7 @@ func TestImageKeepsTheSPSPixelBudget(t *testing.T) {
 
 // TestImageMovesNoPreviewSeries is #479's decision: a tile decode, a failed one
 // and a panicking one take the permit, deadline and recover, and move none of
-// the fluxpackr_preview_* series, which keep meaning `/preview.jpg`.
+// the open_origin_preview_* series, which keep meaning `/preview.jpg`.
 func TestImageMovesNoPreviewSeries(t *testing.T) {
 	h := newHarness(t, func(*IDR, Budget) ([]byte, error) { return nil, nil })
 	h.picture = func(idr *IDR, _ Budget) (*image.NRGBA, error) {

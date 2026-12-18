@@ -12,8 +12,8 @@ import (
 
 	"github.com/Eyevinn/mp4ff/avc"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The sequence and picture parameter sets of one x264 (core 165) IDR each, from

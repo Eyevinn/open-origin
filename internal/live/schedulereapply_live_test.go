@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/schedule"
+	"github.com/Eyevinn/open-origin/internal/schedule"
 )
 
 // A concern file: a channel's `schedule` edited on a running node, through the

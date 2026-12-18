@@ -18,7 +18,7 @@ import (
 //
 // **The claim.** A hot/standby pair whose two publishers hand the channel
 // fragments carrying the *same* `tfdt` switches with **zero** new
-// `interval.opened` rows and **zero** movement in `fluxpackr_reanchors_total`,
+// `interval.opened` rows and **zero** movement in `open_origin_reanchors_total`,
 // because the anchor never moved. On `cmaf-ingest-tfdt` a fragment's grid
 // position is its own `tfdt` over `d` against a grid whose origin is the epoch,
 // so there is no arrival-time claim in the placement at all: the standby's first
@@ -216,7 +216,7 @@ func TestACMAFIngestPairWithIdenticalTfdtsSwitchesWithoutOpeningAnInterval(t *te
 	// chance for the failure to appear rather than for the success to.
 	h.WaitFor(25*time.Second, "the standby producing on the grid the anchor already held",
 		func() (bool, string, error) {
-			produced, _, _, err := h.metric(`fluxpackr_segments_produced_total{channel="ladder",track="stream0"}`)
+			produced, _, _, err := h.metric(`open_origin_segments_produced_total{channel="ladder",track="stream0"}`)
 			if err != nil {
 				return false, "", err
 			}
@@ -235,22 +235,22 @@ func TestACMAFIngestPairWithIdenticalTfdtsSwitchesWithoutOpeningAnInterval(t *te
 			"On cmaf-ingest-tfdt the standby's fragments carry the same tfdt as the active's, so the "+
 			"anchor in force still places them and nothing breaks it. A non-zero count here means "+
 			"either the anchor is not the inherited one — check "+
-			"fluxpackr_channel_anchor_nondeterministic, runbook A25 — or the two publishers' tfdts "+
+			"open_origin_channel_anchor_nondeterministic, runbook A25 — or the two publishers' tfdts "+
 			"were not identical after all.", got)
 	}
 	if got := reanchors - reanchorsBefore; got != 0 {
-		t.Errorf("fluxpackr_reanchors_total moved by %.0f across the switch, want 0", got)
+		t.Errorf("open_origin_reanchors_total moved by %.0f across the switch, want 0", got)
 	}
 
 	// The anchor the channel is actually running on, read rather than assumed:
 	// a 1 here is a channel that asked for the inherited anchor and got
 	// arrival-time, which would make the two zeros above an accident.
 	if nondeterministic, present, body, err := h.metric(
-		`fluxpackr_channel_anchor_nondeterministic{channel="ladder",source="cmaf-ingest-tfdt"}`,
+		`open_origin_channel_anchor_nondeterministic{channel="ladder",source="cmaf-ingest-tfdt"}`,
 	); err != nil {
 		t.Errorf("reading the anchor series: %v", err)
 	} else if !present || nondeterministic != 0 {
-		t.Errorf("fluxpackr_channel_anchor_nondeterministic{source=\"cmaf-ingest-tfdt\"} present=%t value=%v, "+
+		t.Errorf("open_origin_channel_anchor_nondeterministic{source=\"cmaf-ingest-tfdt\"} present=%t value=%v, "+
 			"want present and 0 — the two zeros above mean nothing on an arrival-time channel:\n%s",
 			present, nondeterministic, body)
 	}
@@ -258,10 +258,10 @@ func TestACMAFIngestPairWithIdenticalTfdtsSwitchesWithoutOpeningAnInterval(t *te
 	// An inherited timeline's arrivals are object arrivals, so its A/V drift
 	// would read the phase between the two tracks' POSTs: the node exports no
 	// such series there (#1672), and A17 cannot fire on this channel.
-	if drift, present, _, err := h.metric(`fluxpackr_av_drift_seconds{channel="ladder"}`); err != nil {
+	if drift, present, _, err := h.metric(`open_origin_av_drift_seconds{channel="ladder"}`); err != nil {
 		t.Errorf("reading the A/V drift series: %v", err)
 	} else if present {
-		t.Errorf("fluxpackr_av_drift_seconds{channel=\"ladder\"} = %v on a cmaf-ingest-tfdt channel, want "+
+		t.Errorf("open_origin_av_drift_seconds{channel=\"ladder\"} = %v on a cmaf-ingest-tfdt channel, want "+
 			"absent: its arrivals are POSTs, not lip-sync (runbook A17)", drift)
 	}
 
@@ -269,10 +269,10 @@ func TestACMAFIngestPairWithIdenticalTfdtsSwitchesWithoutOpeningAnInterval(t *te
 	// refused per segment for the life of the channel, so this is the reading
 	// that says the zero above is a switch that worked rather than a switch
 	// that did not happen.
-	if refused, present, body, err := h.metric(`fluxpackr_segments_refused_total{channel="ladder"}`); err != nil {
+	if refused, present, body, err := h.metric(`open_origin_segments_refused_total{channel="ladder"}`); err != nil {
 		t.Errorf("reading the refusal counter: %v", err)
 	} else if present && refused != 0 {
-		t.Errorf("fluxpackr_segments_refused_total = %.0f after the switch:\n%s", refused, body)
+		t.Errorf("open_origin_segments_refused_total = %.0f after the switch:\n%s", refused, body)
 	}
 
 	t.Logf("one switch on an inherited anchor: %d interval.opened rows (%d before, %d after) and "+

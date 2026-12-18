@@ -1,4 +1,4 @@
-# fluxpackr — Developer Guide
+# open-origin — Developer Guide
 
 For contributors changing the code. Design authority stays in `REQUIREMENTS.md` and `docs/adr/`;
 which document a new paragraph belongs in is [`docs/README.md`](README.md) § 3.
@@ -7,7 +7,7 @@ which document a new paragraph belongs in is [`docs/README.md`](README.md) § 3.
 
 ## 1. The mental model: a byte's life through the packages
 
-One binary, one composition root: `cmd/fluxpackr/serve.go` loads the config, builds the monitor
+One binary, one composition root: `cmd/open-origin/serve.go` loads the config, builds the monitor
 surfaces, constructs the hub with the channel stage factory, and binds the two listeners. What each
 package owns is the build-unit table in [`docs/architecture.md`](architecture.md), which
 `make conventions` holds to the packages under `internal/`.
@@ -177,7 +177,7 @@ that spans tiers owes the highest.
 
 Three traps. `make golden` **fails by design** — the run that rewrote expectations proves nothing;
 review the diff, then run `make test`. **Never run two live lanes in one worktree** — each lane's
-`build` prerequisite rebuilds `./fluxpackr` underneath the other's running node. And **a run cut
+`build` prerequisite rebuilds `./open-origin` underneath the other's running node. And **a run cut
 short can leave the machine dirty**: the harness stops every process it started through
 `startProcess` (the feeders and nodes) when a run hits its deadline, takes SIGINT or SIGTERM, or
 loses its parent (`go test` or `make` killed), and says so on stderr (`live: <why> — stopping N
@@ -189,7 +189,7 @@ the failure is the cut's effect, not the lane's own. Outside both, stopped only 
 cleanup that a run cut short never reaches: the player driver (`internal/live/player_live_test.go`),
 the console lane's docker container (`internal/live/console_live_test.go`) and the Chrome soak
 driver (`internal/live/macos_live_test.go`); a kill of the whole process tree takes the watchdog
-with it. After either, sweep the machine — `ps -Ao pid,ppid,comm` for `ffmpeg`, `fluxpackr`,
+with it. After either, sweep the machine — `ps -Ao pid,ppid,comm` for `ffmpeg`, `open-origin`,
 `cmafposter`, `tsfeed` with PPID 1 (or your session's subreaper on Linux) — before the next run, and
 the numbers from any lane that followed it are suspect.
 
@@ -238,7 +238,7 @@ states both numbers. The rest are recorded here because nothing in the build fai
 | `dash-mpd` | v0.17.0 | MPD rendering |
 | `hls-m3u8` | v0.6.5 | playlist rendering |
 | `gots` | v3.0.1 | TS demux |
-| fluxpackr workflow plugin | 1.1.0 | the `/fluxpackr:*` Claude Code skills that plan, build and review work here; a private repository, installed as its README says |
+| open-origin workflow plugin | 1.1.0 | the `/open-origin:*` Claude Code skills that plan, build and review work here; a private repository, installed as its README says |
 
 The Go row is a floor and an observation: under `GOTOOLCHAIN=auto` a newer installed toolchain
 runs as-is. GPAC and Shaka are pinned by digest, so an oracle's answer moves only by a deliberate
@@ -282,7 +282,7 @@ Each rule says whether a machine or a reviewer enforces it.
 - **Land a timed signal off the producer** (*review*): `requireThePackagerJustClosedAPosition`, never
   a playlist's live edge; byte-identity lanes skip each side's newest entry (`sharedPositions`).
 - **Two arms through one observer** (*review*) for any absence assertion.
-- **A test origin carries the production seams** (*review*): build it with `cmd/fluxpackr`'s
+- **A test origin carries the production seams** (*review*): build it with `cmd/open-origin`'s
   `newOrigin` and the run's generator.
 - **A feeder must be able to produce the change the lane names** (*review*): ffmpeg cannot announce
   an eRTMP sequence header mid-stream; `internal/live/ertmpadoption_live_test.go` uses its own
@@ -308,12 +308,12 @@ Each rule says whether a machine or a reviewer enforces it.
 
 ## 7. Debugging playbook
 
-- **Is the channel alive?** `/api/streams`, then `fluxpackr_segment_freshness_seconds` and
-  `fluxpackr_channel_state`.
-- **Encoder side:** `fluxpackr_reanchors_total`, `fluxpackr_pts_implausible_total`,
-  `fluxpackr_track_missing`. **Node side:** `fluxpackr_units_unanchorable_total{reason="off-map"}`
+- **Is the channel alive?** `/api/streams`, then `open_origin_segment_freshness_seconds` and
+  `open_origin_channel_state`.
+- **Encoder side:** `open_origin_reanchors_total`, `open_origin_pts_implausible_total`,
+  `open_origin_track_missing`. **Node side:** `open_origin_units_unanchorable_total{reason="off-map"}`
   (`reason="gop-off-grid"` is the encoder's keyframe interval).
-- **A live test failed:** its evidence is under `/tmp/fluxpackr-live/<TestName>-<timestamp>/`,
+- **A live test failed:** its evidence is under `/tmp/open-origin-live/<TestName>-<timestamp>/`,
   written before cleanup.
 - **Reproducing a known finding:** the `*-diagnose` targets succeed on the expected verdict.
 - **Byte-level doubt:** `hack/inspect/mp4.sh`, `docs/internal/ffmpeg-references.md`, `make oracle`,
@@ -415,7 +415,7 @@ restarted node publishes `floor(now / d)`, so the restart lane compares the raw 
 
 Without `segdir` the depth after a restart is what was rebuilt since. With it, a startup sweep keeps
 footered packs of configured channels, credits `segdirQuota`, drops a crash's footerless remains and
-unconfigured channels' packs (`internal/store/reclaim.go`, and the `.fluxpackr-segdir` marker).
+unconfigured channels' packs (`internal/store/reclaim.go`, and the `.open-origin-segdir` marker).
 
 The ConfigID log is in-process, so the volume answers for it: every ConfigID minted is above the
 namespaces `segdir` already holds, and `.configuration` holds the last Configuration, so a restart
@@ -430,7 +430,7 @@ Configuration open with nothing complete, where every document request is **held
 segment lists (a zero-segment answer kills Safari, hls.js and dash.js, and so does a 404); then one
 segment more per `d`. The hold is at most **1.5·`d` + 0.5 s**, past which, with `?nowMS`, or beyond
 1024 holds, it answers 404; a CDN's origin read timeout and a player's first-byte timeout must exceed
-it. `fluxpackr_delivery_manifest_holds_total{outcome}` counts holds.
+it. `open_origin_delivery_manifest_holds_total{outcome}` counts holds.
 
 With `segdir` and the same stream back (the grid, reference video, track set and inits, as OUT-8 states) the first `200` already lists the inherited window, the
 restart's seconds as `EXT-X-GAP` (a `timeline.mpd` break; a 404 on `manifest.mpd`), and old URLs serve

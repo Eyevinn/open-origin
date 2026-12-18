@@ -97,19 +97,19 @@ def main():
             if line.startswith("#") or not mine.search(line):
                 continue
             value = line.rsplit(" ", 1)[1]
-            if line.startswith("fluxpackr_channel_state{") and value == "1":
+            if line.startswith("open_origin_channel_state{") and value == "1":
                 m = re.search(r'state="([^"]+)"', line)
                 if m:
                     state = m.group(1)
-            elif line.startswith("fluxpackr_channel_restarts_total{"):
+            elif line.startswith("open_origin_channel_restarts_total{"):
                 restarts = value
-            elif line.startswith("fluxpackr_segment_freshness_seconds{"):
+            elif line.startswith("open_origin_segment_freshness_seconds{"):
                 m = re.search(r'track="([^"]+)"', line)
                 if m:
                     fresh[m.group(1)] = float(value)
-            elif line.startswith("fluxpackr_dropped_units_total{"):
+            elif line.startswith("open_origin_dropped_units_total{"):
                 dropped += float(value)
-            elif line.startswith("fluxpackr_segments_refused_total{"):
+            elif line.startswith("open_origin_segments_refused_total{"):
                 refused += float(value)
         streams = scrape(args.control + "/api/streams")
         health = ",".join(sorted(set(re.findall(r'"health":\s*"([^"]+)"', streams)))) or "-"

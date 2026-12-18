@@ -3,7 +3,7 @@ package config
 import (
 	"fmt"
 
-	"github.com/Eyevinn/fluxpackr/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/ingest"
 )
 
 // InputsBehindAnUnboundDoor is checkRouting's door-presence rule (#776), run

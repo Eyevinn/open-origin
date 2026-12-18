@@ -4,7 +4,7 @@
 node: {
 	role: "packager"
 	postgres: {
-		dsn: env: "FLUXPACKR_POSTGRES_DSN"
+		dsn: env: "OPEN_ORIGIN_POSTGRES_DSN"
 		leaseTTL: "12s"
 	}
 }

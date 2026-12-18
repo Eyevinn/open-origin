@@ -1,4 +1,4 @@
-# fluxpackr — Alerting Runbook
+# open-origin — Alerting Runbook
 
 What to alarm on, at what number, why, and what to do when it fires (MON-15).
 
@@ -22,27 +22,27 @@ Four facts change what these series mean. Three of them will produce a rule that
 
 ### The missed-deadline trap
 
-**`fluxpackr_segments_missed_deadline_total` counts only the positions the filler could not cover**:
+**`open_origin_segments_missed_deadline_total` counts only the positions the filler could not cover**:
 an unfillable codec, a refused generator, or a position older than the fill's backfill bound. On a
 fillable channel the fill runs before the deadline backstop on the same tick, so an outage moves it
 by at most one per track (the position the loss landed in) and then never again. A ten-second outage
 and a ten-hour one read the same. Watch the ordinary outage on three series together:
 
 ```promql
-rate(fluxpackr_segments_filled_total[5m]) > 0          # per track: on slate
-fluxpackr_channel_state{state="FILLER"} == 1           # per channel: every track on slate
-fluxpackr_filler_max_duration_exceeded == 1            # per channel: the dead-channel threshold passed
+rate(open_origin_segments_filled_total[5m]) > 0          # per track: on slate
+open_origin_channel_state{state="FILLER"} == 1           # per channel: every track on slate
+open_origin_filler_max_duration_exceeded == 1            # per channel: the dead-channel threshold passed
 ```
 
 The missed-deadline counter is a defect signal: [A6](#a6-unfillable-deadline-misses).
 
 ### The eviction trap
 
-`fluxpackr_partition_evictions_total` climbs continuously and harmlessly on any node with a spill
+`open_origin_partition_evictions_total` climbs continuously and harmlessly on any node with a spill
 tier: the RAM ring holds only the hot tail, so every partition roll evicts while the segments stay
-served from disk. Never alarm on it. `fluxpackr_spill_packs_refused_total` is the series that says
+served from disk. Never alarm on it. `open_origin_spill_packs_refused_total` is the series that says
 depth is being lost ([A11](#a11-spill-tier-refusing-packs));
-`fluxpackr_partition_resident_segments` is a memory graph.
+`open_origin_partition_resident_segments` is a memory graph.
 
 ### The 503 trap
 
@@ -54,7 +54,7 @@ is the only control route that does. A rule on `code=~"5.."` fires on every roll
 
 Most per-track counters are absent until their first increment, so they first appear at 1 and
 `increase(x[w])` reads no increase: the first event per track in a process's life is invisible to
-`increase(x[w]) > 0`. `fluxpackr_control_requests_total{code}` has the same shape per code. The
+`increase(x[w]) > 0`. `open_origin_control_requests_total{code}` has the same shape per code. The
 rules that care (A6, A7, A8, A11, A19, A21, A22, A26) add a second reading over the rule's window `w`:
 
 ```promql
@@ -102,7 +102,7 @@ dashboards.
 ### A0 node not scraped
 
 ```promql
-up{job="fluxpackr"} == 0
+up{job="open-origin"} == 0
 ```
 
 `for: 2m`, **page**.
@@ -115,7 +115,7 @@ listener's bind, then the network path. `/healthz` stays 200 through a drain, so
 ### A1 channel wholly on filler
 
 ```promql
-fluxpackr_channel_state{state="FILLER"} == 1
+open_origin_channel_state{state="FILLER"} == 1
 ```
 
 `for: 2m`, **page**.
@@ -145,21 +145,21 @@ change or a node restart, so do not read the screen for the length of the night.
 ### A2 one rendition on filler
 
 ```promql
-sum by (channel, track) (rate(fluxpackr_segments_filled_total[5m])) > 0
-unless on (channel) fluxpackr_channel_state{state="FILLER"} == 1
+sum by (channel, track) (rate(open_origin_segments_filled_total[5m])) > 0
+unless on (channel) open_origin_channel_state{state="FILLER"} == 1
 ```
 
 `for: 10m`, **ticket**.
 
 Partial loss (ADR-0012): a player falls back to another rendition, so this is a quality ticket. The
 `unless` keeps a whole-channel outage from ticketing once per rendition. **What to do:**
-`fluxpackr_track_missing` names the rendition; fix that leg's encoder. `filler.maxDuration` never
+`open_origin_track_missing` names the rendition; fix that leg's encoder. `filler.maxDuration` never
 fires on a partial loss.
 
 ### A3 channel declared dead
 
 ```promql
-fluxpackr_filler_max_duration_exceeded == 1
+open_origin_filler_max_duration_exceeded == 1
 ```
 
 No `for:`, **page**.
@@ -171,8 +171,8 @@ do:** A1's investigation, escalated. Taking the channel off air is an operator a
 ### A4 on filler with no deadline
 
 ```promql
-fluxpackr_channel_state_time_seconds{state="FILLER"} > 3600
-unless on (channel) fluxpackr_filler_max_duration_exceeded == 1
+open_origin_channel_state_time_seconds{state="FILLER"} > 3600
+unless on (channel) open_origin_filler_max_duration_exceeded == 1
 ```
 
 No `for:`, **page**.
@@ -184,7 +184,7 @@ An hour is longer than a junction, a rain fade or a maintenance window, and shor
 ### A5 a track stopped producing
 
 ```promql
-fluxpackr_segment_freshness_seconds > 12
+open_origin_segment_freshness_seconds > 12
 ```
 
 `for: 1m`, **page**.
@@ -202,30 +202,30 @@ fillable: AV1 and interlaced HEVC are not, and on those this rule and
 ### A6 unfillable deadline misses
 
 ```promql
-increase(fluxpackr_segments_missed_deadline_total[10m]) >= 2
+increase(open_origin_segments_missed_deadline_total[10m]) >= 2
 or
-fluxpackr_segments_missed_deadline_total >= 2
-and count_over_time(fluxpackr_segments_missed_deadline_total[10m])
+open_origin_segments_missed_deadline_total >= 2
+and count_over_time(open_origin_segments_missed_deadline_total[10m])
   < on (instance, job) group_left sum_over_time(up[10m])
 or
 (
   (
-    increase(fluxpackr_segments_missed_deadline_total[10m]) > 0
+    increase(open_origin_segments_missed_deadline_total[10m]) > 0
     or
-    fluxpackr_segments_missed_deadline_total
-    and count_over_time(fluxpackr_segments_missed_deadline_total[10m])
+    open_origin_segments_missed_deadline_total
+    and count_over_time(open_origin_segments_missed_deadline_total[10m])
       < on (instance, job) group_left sum_over_time(up[10m])
   )
   unless
   (
     (
-      increase(fluxpackr_segments_filled_total[10m]) > 0
+      increase(open_origin_segments_filled_total[10m]) > 0
       or
-      fluxpackr_segments_filled_total
-      and count_over_time(fluxpackr_segments_filled_total[10m])
+      open_origin_segments_filled_total
+      and count_over_time(open_origin_segments_filled_total[10m])
         < on (instance, job) group_left sum_over_time(up[10m])
     )
-    unless increase(fluxpackr_segments_filled_total[1m] offset 10m) > 0
+    unless increase(open_origin_segments_filled_total[1m] offset 10m) > 0
   )
 )
 ```
@@ -258,10 +258,10 @@ channel, the track and the window.
 ### A7 spans the archive refused
 
 ```promql
-increase(fluxpackr_segments_refused_total[15m]) > 0
+increase(open_origin_segments_refused_total[15m]) > 0
 or
-fluxpackr_segments_refused_total > 0
-and count_over_time(fluxpackr_segments_refused_total[15m])
+open_origin_segments_refused_total > 0
+and count_over_time(open_origin_segments_refused_total[15m])
   < on (instance, job) group_left sum_over_time(up[15m])
 ```
 
@@ -292,10 +292,10 @@ accepted (ADR-0008's addendum of 2026-10-12). A return on a new session re-ancho
 ### A8 implausible timestamps
 
 ```promql
-increase(fluxpackr_pts_implausible_total[15m]) >= 11
+increase(open_origin_pts_implausible_total[15m]) >= 11
 or
-fluxpackr_pts_implausible_total >= 11
-and count_over_time(fluxpackr_pts_implausible_total[15m])
+open_origin_pts_implausible_total >= 11
+and count_over_time(open_origin_pts_implausible_total[15m])
   < on (instance, job) group_left sum_over_time(up[15m])
 ```
 
@@ -309,8 +309,8 @@ or more apart; a lone unit that left its neighbours' timeline by more than half 
 unit on the decode time its track placed last, unless it opens a new parameter-set epoch, as a
 redundancy switch's IDR does (#1702; the user's decision of 2026-11-09 on #1715). Each is dropped,
 and a dropped reference frame holds the picture to the end of its GOP. On an eRTMP input that last
-one is not refused here: it is passed on and counted on `fluxpackr_ingest_dts_repeats_total`, and
-the packager drops an audio repeat on `fluxpackr_dropped_units_total{edge="packager"}` and ends a
+one is not refused here: it is passed on and counted on `open_origin_ingest_dts_repeats_total`, and
+the packager drops an audio repeat on `open_origin_dropped_units_total{edge="packager"}` and ends a
 video repeat's position early, the rest concealed (#1786; the user's decision of 2026-11-10).
 Still placed uncounted: a flip on the first unit after a silence, on the only unit a re-anchor
 releases, or on that track's next unit; duplicates re-delivered from behind the last unit placed
@@ -326,21 +326,21 @@ channel, its encoder clock runs fast enough for `MaxLead` to refuse it ([A16](#a
 ### A10 sustained ingest loss
 
 ```promql
-rate(fluxpackr_dropped_units_total{edge="ingest-demux"}[5m]) > 3
+rate(open_origin_dropped_units_total{edge="ingest-demux"}[5m]) > 3
 ```
 
 `for: 15m`, **ticket**.
 
 The ingest→demux edge drops by policy (ING-11), so a lossy network moves it. The edge below the
-merge, `fluxpackr_dropped_units_total{edge="demux-trunk"}`, blocks instead and always reads 0. Three
+merge, `open_origin_dropped_units_total{edge="demux-trunk"}`, blocks instead and always reads 0. Three
 a second is roughly half a percent of a 6 Mbit/s stream in 7-packet datagrams: recompute it for
 other bitrates. A lost datagram counts once for seven transport packets, so read the value as a
 trend. **On plain UDP this rule is close to blind**: UDP has no sequence number, so network loss shows
 as continuity errors and concealment instead.
 
-**What to do.** The contribution network. `fluxpackr_ingest_jitter_seconds`,
-`fluxpackr_ingest_reordered_packets_total`, `fluxpackr_ingest_bitrate_bps`,
-`fluxpackr_ingest_datagrams_per_second` and `fluxpackr_ingest_rate_age_seconds` say whether the input
+**What to do.** The contribution network. `open_origin_ingest_jitter_seconds`,
+`open_origin_ingest_reordered_packets_total`, `open_origin_ingest_bitrate_bps`,
+`open_origin_ingest_datagrams_per_second` and `open_origin_ingest_rate_age_seconds` say whether the input
 is bursty, reordering or delivering less. One stray 28-byte datagram every 5 s on a UDP input is a
 neighbouring RTP input's RTCP on port + 1: move one input.
 
@@ -363,8 +363,8 @@ count starts at the first delivered packet and undercounts a bad start.
 gosrt's own count of the holes its receiver skipped, `PktRecvLost`, does include that hole: with a
 connection's first data packet withheld it read 1 where `ingest-demux` read 0, in 3 runs of 3
 (#2249; gosrt `congestion/live/receive.go:73`, `:399-401`). So
-`fluxpackr_ingest_srt_recv_dropped_total`, which reads `PktRecvLost`, counts a start hole that
-`fluxpackr_dropped_units_total{edge="ingest-demux"}` does not.
+`open_origin_ingest_srt_recv_dropped_total`, which reads `PktRecvLost`, counts a start hole that
+`open_origin_dropped_units_total{edge="ingest-demux"}` does not.
 
 **SRT latency on a long path.** An SRT input's negotiated latency (`srt_latency_ms` in
 `/api/streams`) is the whole window in which a lost packet can be retransmitted, so it has to cover
@@ -384,7 +384,7 @@ own, towards 4 × RTT: the larger end wins.
 
 ```promql
 sum without (track) (
-  increase(fluxpackr_dropped_units_total{edge=~"timing-reanchor|timing|sink|packager|cmaf-ingest|ertmp-ingest|ts-ingest|hls-pull"}[5m])
+  increase(open_origin_dropped_units_total{edge=~"timing-reanchor|timing|sink|packager|cmaf-ingest|ertmp-ingest|ts-ingest|hls-pull"}[5m])
 ) > 0
 ```
 
@@ -403,17 +403,17 @@ Known shapes:
 `timing-reanchor` too: read them first. An input whose late returns keep staying on the map in force
 (#1421) moves `timing-reanchor` with neither: the metrics table's row for it describes that return.
 
-**What to do.** `sum by (track) (rate(fluxpackr_dropped_units_total{channel="<channel>",edge="<edge>"}[5m]))`
+**What to do.** `sum by (track) (rate(open_origin_dropped_units_total{channel="<channel>",edge="<edge>"}[5m]))`
 names the track. On any other edge, with no other rule firing, file the channel, edge, track and
 window.
 
 ### A11 spill tier refusing packs
 
 ```promql
-increase(fluxpackr_spill_packs_refused_total[30m]) > 0
+increase(open_origin_spill_packs_refused_total[30m]) > 0
 or
-fluxpackr_spill_packs_refused_total > 0
-and count_over_time(fluxpackr_spill_packs_refused_total[30m])
+open_origin_spill_packs_refused_total > 0
+and count_over_time(open_origin_spill_packs_refused_total[30m])
   < on (instance, job) group_left sum_over_time(up[30m])
 ```
 
@@ -428,7 +428,7 @@ does not move when a pack is refused.
 ### A12 time shift depth below the window
 
 ```promql
-fluxpackr_time_shift_depth_seconds < 60
+open_origin_time_shift_depth_seconds < 60
 ```
 
 `for: 15m`, **ticket**.
@@ -444,7 +444,7 @@ correct.
 ### A13 restart storm
 
 ```promql
-increase(fluxpackr_channel_restarts_total[10m]) >= 3
+increase(open_origin_channel_restarts_total[10m]) >= 3
 ```
 
 No `for:`, **ticket**.
@@ -458,7 +458,7 @@ recovery, marked as a gap.
 ### A14 channel given up
 
 ```promql
-fluxpackr_channel_lifecycle{lifecycle="failed"} == 1
+open_origin_channel_lifecycle{lifecycle="failed"} == 1
 ```
 
 No `for:`, **page**.
@@ -466,7 +466,7 @@ No `for:`, **page**.
 `failed` is terminal and the restart counter has stopped, so only the gauge sees it. A channel also
 fails at once, with no restart, on an input it cannot package as configured, such as a keyframe
 interval that does not divide `segmentDuration` (TIME-9; `reason` names the track and both numbers),
-counted once per refused track on `fluxpackr_units_unanchorable_total{reason="gop-off-grid"}`, so a
+counted once per refused track on `open_origin_units_unanchorable_total{reason="gop-off-grid"}`, so a
 GOP refusal can be counted apart from a restart storm. **What to do:** fix the cause, then `SIGHUP`
 to re-admit. A failed or stopped channel's store is released one window after it fails, so a later
 re-admit starts empty.
@@ -474,7 +474,7 @@ re-admit starts empty.
 ### A15 readiness flapping
 
 ```promql
-changes((max by (instance) (fluxpackr_channel_state{state="LIVE"}))[30m:1m]) > 4
+changes((max by (instance) (open_origin_channel_state{state="LIVE"}))[30m:1m]) > 4
 ```
 
 No `for:`, **ticket**.
@@ -490,8 +490,8 @@ minute marks is not counted. **What to do:** find the channel whose production i
 ### A16 ingest clock skew
 
 ```promql
-abs(fluxpackr_ingest_clock_skew_seconds) > 5     # for: 10m, ticket
-fluxpackr_ingest_clock_skew_seconds < -30        # for: 2m,  page
+abs(open_origin_ingest_clock_skew_seconds) > 5     # for: 10m, ticket
+open_origin_ingest_clock_skew_seconds < -30        # for: 2m,  page
 ```
 
 Both numbers come from the timing stage's 60 s plausibility clamp. **5 s** is the first reading
@@ -501,12 +501,12 @@ the clamp on the behind side: a slow clock walks on to −60 s, where units are 
 re-anchors. A slow clock already loses positions' tails at the 2·`d` grace, long before either
 alarm. **Ahead, nothing pages:** the pacer refuses units leading the clock by more than 30 s
 (`defaultMaxLead`, counted on [A8](#a8-implausible-timestamps)), so the gauge stops near 30 s, the
-stage re-anchors (`fluxpackr_reanchors_total{cause="timeline"}`), the held media is discarded on
-`fluxpackr_dropped_units_total{edge="timing-reanchor"}`, and the programme skips about 30 s every
+stage re-anchors (`open_origin_reanchors_total{cause="timeline"}`), the held media is discarded on
+`open_origin_dropped_units_total{edge="timing-reanchor"}`, and the programme skips about 30 s every
 30 s of lead. That skip is accepted (ADR-0008's note of 2026-10-16); the 5 s ticket on the ahead side
 for a real source is the trigger to revisit it.
 
-**What to do.** Read `fluxpackr_node_clock_slew_ppm` to tell the encoder's clock from this node's
+**What to do.** Read `open_origin_node_clock_slew_ppm` to tell the encoder's clock from this node's
 ([Reading the clock series](#reading-the-clock-series)), fix NTP on the one that moves, then restart
 the channel to re-anchor. NTP settles which position the anchoring keyframe opens, not where a frame
 sits within it (that is [Reading the input's shape](#reading-the-inputs-shape)).
@@ -515,8 +515,8 @@ On `anchorSource: cmaf-ingest-tfdt` the clamp does not apply and the gauge reads
 not the clock; `timeline_inherited` in `/api/streams` says which inputs those are. To exclude them:
 
 ```promql
-abs(fluxpackr_ingest_clock_skew_seconds)
-  unless on (channel) fluxpackr_channel_anchor_nondeterministic{source="cmaf-ingest-tfdt"} == 0
+abs(open_origin_ingest_clock_skew_seconds)
+  unless on (channel) open_origin_channel_anchor_nondeterministic{source="cmaf-ingest-tfdt"} == 0
 ```
 
 ### Reading the input's shape
@@ -528,7 +528,7 @@ re-anchor, and on another leg an [A26](#a26-media-this-node-could-not-anchor) re
 half-frame line depends on the frame rate, which no series carries, so scope any rule to channels
 of one rate.
 
-- **`fluxpackr_ingest_pts_residual_seconds{track,side}`**: each frame's distance from the nearest
+- **`open_origin_ingest_pts_residual_seconds{track,side}`**: each frame's distance from the nearest
   lattice slot, at most half a frame; a clean feed fills `side="late"`'s `le="0.0005"` bucket only.
   RTMP's whole-millisecond stamps reach just under 1 ms. The residual is the frame's stamp against
   the anchoring keyframe's, so stamps each up to 1 ms off either way reach 2 ms. Past 2 ms, the
@@ -540,23 +540,23 @@ of one rate.
   clean feed reads 0, filling `side="late"`'s first bucket with one sample per frame (about
   180,000 an hour per track at 50 fps), and a residual there says the stamps are coarse or the
   rate is off the declared one.
-- **`fluxpackr_ingest_frame_noise_seconds{track}`**: σ of the residuals frame to frame. When 3σ
+- **`open_origin_ingest_frame_noise_seconds{track}`**: σ of the residuals frame to frame. When 3σ
   reaches half a frame the node logs `timing: the input's frame-to-frame noise reached half a frame`
   (and `fell back below half a frame`); past it the cut rule cannot tell jitter from a jump. Fix the
   encoder's timestamping. No rule reads it: half a frame is 20 ms at 25 fps and 8.3 ms at 60 fps,
   and without a rate on the series one threshold is wrong for every rate but one. The WARN is the
-  signal; on a fleet of one rate, alarm on `3 * fluxpackr_ingest_frame_noise_seconds` reaching half
+  signal; on a fleet of one rate, alarm on `3 * open_origin_ingest_frame_noise_seconds` reaching half
   its frame.
-- **`fluxpackr_ingest_jumps_within_noise_total{track}`**: jumps the noise band would have absorbed;
+- **`open_origin_ingest_jumps_within_noise_total{track}`**: jumps the noise band would have absorbed;
   each still opened an Interval. Most of A18's count landing here means the re-anchors are jitter.
-- **`fluxpackr_ingest_dts_repeats_total{track}`**: units an eRTMP input sent on the decode time its
+- **`open_origin_ingest_dts_repeats_total{track}`**: units an eRTMP input sent on the decode time its
   track sent last, passed on by the anchoring stage (#1786). The sender's muxer clamped a late
   frame's stamp to the last one it wrote, as GStreamer's `flvmux` does after a re-publish; on another
   transport the unit is refused on [A8](#a8-implausible-timestamps). The packager cannot write two
-  samples at one decode time: an audio repeat is dropped on `fluxpackr_dropped_units_total{edge="packager"}`,
+  samples at one decode time: an audio repeat is dropped on `open_origin_dropped_units_total{edge="packager"}`,
   and a video repeat conceals the rest of its position. The sender is lawful and there is nothing to
   do on the node.
-- **`fluxpackr_output_identity_violations_total{track,identity}`**: positions this node wrote that
+- **`open_origin_output_identity_violations_total{track,identity}`**: positions this node wrote that
   break `tfdt-chain` (TIME-3) or `extinf-sum` (RFC 8216 §4.3.2.1) with no timeline row explaining
   them. Always 0; an increment is a packager defect: file it with the WARN line and the segment.
 
@@ -571,7 +571,7 @@ the rate and a duration that fits, and the channel fails once it holds MaxHeld u
 ### A17 audio video drift
 
 ```promql
-fluxpackr_av_drift_seconds > 0.1
+open_origin_av_drift_seconds > 0.1
 ```
 
 `for: 10m`, **ticket**.
@@ -595,7 +595,7 @@ the channel. If it is in sync, change this number.
 ### A18 re-anchor churn
 
 ```promql
-sum without (cause) (increase(fluxpackr_reanchors_total[1h])) >= 7
+sum without (cause) (increase(open_origin_reanchors_total[1h])) >= 7
 ```
 
 No `for:`, **ticket**.
@@ -618,10 +618,10 @@ look for a `SourceRepublished` or `SourceSwitched` beside it. What a switch cost
 ### A19 format churn
 
 ```promql
-increase(fluxpackr_format_changes_total[1h]) >= 4
+increase(open_origin_format_changes_total[1h]) >= 4
 or
-fluxpackr_format_changes_total >= 4
-and count_over_time(fluxpackr_format_changes_total[1h])
+open_origin_format_changes_total >= 4
+and count_over_time(open_origin_format_changes_total[1h])
   < on (instance, job) group_left sum_over_time(up[1h])
 ```
 
@@ -635,7 +635,7 @@ fire it. **What to do:** pin the encoder's output format.
 ### A25 anchor not deterministic
 
 ```promql
-max_over_time(fluxpackr_channel_anchor_nondeterministic{source="cmaf-ingest-tfdt"}[5m]) > 0
+max_over_time(open_origin_channel_anchor_nondeterministic{source="cmaf-ingest-tfdt"}[5m]) > 0
 ```
 
 No `for:`, **ticket**.
@@ -648,19 +648,19 @@ rules are never renumbered, because every `runbook_url` is built from it.)
 
 **Check the encoder's timeline first.** On this anchor a position is `tfdt / d` from the Unix epoch,
 so an encoder counting from zero is refused at its first fragment with
-`fluxpackr_ingest_refusals_total{transport="cmaf-ingest",reason="tfdt-not-wallclock"}`. Its
+`open_origin_ingest_refusals_total{transport="cmaf-ingest",reason="tfdt-not-wallclock"}`. Its
 companions are `reason="off-grid"` and `reason="not-sync-start"`. On `arrival-time` the same
 encoder shows as a channel restarting with `the deadline backstop did not catch up`. The fix is a
-wall-clock-derived timeline. `fluxpackr_ingest_dts_recurrences_total` is the other series that says
+wall-clock-derived timeline. `open_origin_ingest_dts_recurrences_total` is the other series that says
 a channel runs on an assumption (section 7).
 
 ### A26 media this node could not anchor
 
 ```promql
-increase(fluxpackr_units_unanchorable_total{reason!="gop-off-grid"}[5m]) > 0
+increase(open_origin_units_unanchorable_total{reason!="gop-off-grid"}[5m]) > 0
 or
-fluxpackr_units_unanchorable_total{reason!="gop-off-grid"} > 0
-and count_over_time(fluxpackr_units_unanchorable_total{reason!="gop-off-grid"}[5m])
+open_origin_units_unanchorable_total{reason!="gop-off-grid"} > 0
+and count_over_time(open_origin_units_unanchorable_total{reason!="gop-off-grid"}[5m])
   < on (instance, job) group_left sum_over_time(up[5m])
 ```
 
@@ -697,8 +697,8 @@ window.
 ### A29 PTS residual past 2 ms
 
 ```promql
-1 - sum without (side, le) (rate(fluxpackr_ingest_pts_residual_seconds_bucket{le="0.002"}[10m]))
-  / sum without (side) (rate(fluxpackr_ingest_pts_residual_seconds_count[10m]))
+1 - sum without (side, le) (rate(open_origin_ingest_pts_residual_seconds_bucket{le="0.002"}[10m]))
+  / sum without (side) (rate(open_origin_ingest_pts_residual_seconds_count[10m]))
   > 0
 ```
 
@@ -718,19 +718,19 @@ tuned on a rig. `for: 10m` and the ticket are [A16](#a16-ingest-clock-skew)'s an
 stray frame does not ticket: it holds the share above 0 for less than the 10 m window, and so for
 less than the `for:`.
 
-**What to do.** Read the track's buckets and `fluxpackr_ingest_frame_noise_seconds` to see how far
+**What to do.** Read the track's buckets and `open_origin_ingest_frame_noise_seconds` to see how far
 out the frames sit. Two causes reach here. An encoder or a muxer stamping on a clock coarser than
 1 ms: fix its timestamping. Or a frame rate off the channel's declared one (accepted, TIME-5) over a
 long GOP, whose residual walks away from each keyframe: 29.97 fps into a channel declared 30 reached
 1.97 ms at GOP 60, and by the same arithmetic reaches about 4 ms at GOP 120; declare the rate the
 encoder sends. The re-anchors such a feed causes show on [A18](#a18-re-anchor-churn), and
-`fluxpackr_ingest_jumps_within_noise_total` says how many of them were jitter.
+`open_origin_ingest_jumps_within_noise_total` says how many of them were jitter.
 
 ### A20 delivery server errors
 
 ```promql
-  sum by (instance) (rate(fluxpackr_delivery_requests_total{code=~"5.."}[5m]))
-/ sum by (instance) (rate(fluxpackr_delivery_requests_total[5m]))
+  sum by (instance) (rate(open_origin_delivery_requests_total{code=~"5.."}[5m]))
+/ sum by (instance) (rate(open_origin_delivery_requests_total[5m]))
 > 0.01
 ```
 
@@ -746,10 +746,10 @@ logs, narrowed by `kind` (`manifest`, `init`, `media`, `image`, `programmes`).
 
 ```promql
 sum by (instance) (
-  rate(fluxpackr_control_requests_total{code=~"5..", code!="503"}[15m]) > 0
+  rate(open_origin_control_requests_total{code=~"5..", code!="503"}[15m]) > 0
   or
-  fluxpackr_control_requests_total{code=~"5..", code!="503"} > 0
-  and count_over_time(fluxpackr_control_requests_total{code=~"5..", code!="503"}[15m])
+  open_origin_control_requests_total{code=~"5..", code!="503"} > 0
+  and count_over_time(open_origin_control_requests_total{code=~"5..", code!="503"}[15m])
     < on (instance, job) group_left sum_over_time(up[15m])
 ) > 0
 ```
@@ -772,16 +772,16 @@ rule.
 ### A22 thumbnail decoder panic
 
 ```promql
-increase(fluxpackr_preview_failures_total{reason="panic"}[1h]) > 0
+increase(open_origin_preview_failures_total{reason="panic"}[1h]) > 0
 or
-fluxpackr_preview_failures_total{reason="panic"} > 0
-and count_over_time(fluxpackr_preview_failures_total{reason="panic"}[1h])
+open_origin_preview_failures_total{reason="panic"} > 0
+and count_over_time(open_origin_preview_failures_total{reason="panic"}[1h])
   < on (instance, job) group_left sum_over_time(up[1h])
 or
-increase(fluxpackr_thumbnail_failures_total{reason="panic"}[1h]) > 0
+increase(open_origin_thumbnail_failures_total{reason="panic"}[1h]) > 0
 or
-fluxpackr_thumbnail_failures_total{reason="panic"} > 0
-and count_over_time(fluxpackr_thumbnail_failures_total{reason="panic"}[1h])
+open_origin_thumbnail_failures_total{reason="panic"} > 0
+and count_over_time(open_origin_thumbnail_failures_total{reason="panic"}[1h])
   < on (instance, job) group_left sum_over_time(up[1h])
 ```
 
@@ -806,40 +806,40 @@ Series for a dashboard, not a rule, and why.
 
 | Series | Why it is not a rule |
 |---|---|
-| `fluxpackr_partition_evictions_total` | Climbs harmlessly with a spill tier (section [1](#the-eviction-trap)). |
-| `fluxpackr_partition_resident_segments`, `fluxpackr_spill_resident_bytes` | Memory and capacity graphs; the condition is the refusal (A11). |
-| `fluxpackr_spill_packs_total` | One per partition roll: a cadence. |
-| `fluxpackr_spill_read_failures_total{channel,track}` | Reads of a committed pack that failed (a damaged index, a short file, a volume that will not open it). The viewer sees the same 404 as eviction, so this is the only series that tells a failing disk apart. Any increase is worth a look; the WARN `a spill pack does not read back` (or `a spill directory does not read`) names the path: check the volume (`dmesg`, SMART). |
-| `fluxpackr_queue_depth` | Non-zero is the buffer working; its bound is a drop on the same edge. |
-| `fluxpackr_channel_heartbeat_age_seconds` | Carries no content signal; A5 is the liveness question. |
-| `fluxpackr_segments_produced_total` | Beside `segments_filled_total`, the share of a day on slate. |
-| `fluxpackr_ingest_jitter_seconds`, `fluxpackr_ingest_reordered_packets_total` | A10's diagnostics; absent on plain UDP. |
-| `fluxpackr_ingest_mux_delay_seconds{channel,input}` | MON-17: how far ahead of its PCR a transport-stream input sends each video frame (PTS − PCR at the PES start), a histogram the console shows as p95 per input. The sender's choice (ffmpeg's `-muxdelay`, 0.7 s by default; the frames behind a large IDR read lower), so no healthy value to name. A PCR break or wrap is not measured across. UDP, RTP and SRT only. |
-| `fluxpackr_ingest_bitrate_bps`, `fluxpackr_ingest_datagrams_per_second`, `fluxpackr_ingest_rate_age_seconds` | The arrival meter on datagram transports; no healthy value to name. Read the age first: the bitrate holds its last reading on a silent input. |
-| `fluxpackr_format_adoptions_total{channel,track,outcome}` | What the channel did about each format change: `absorbed` costs nothing, `adopted` is what A19 counts, `rate` is a frame rate that settled anew. |
-| `fluxpackr_ingest_refusals_total{transport,reason}` | A door's ordinary work; the reason is the diagnosis ([below](#reading-a-doors-refusal-reasons)). |
-| `fluxpackr_pull_fetch_failures_total{channel,input,object,reason}` | Requests an `hls-pull` origin did not serve, the other direction from refusals: never sum the two ([below](#reading-an-hls-pull-inputs-refusals-and-failed-requests)). |
-| `fluxpackr_pull_hedges_total{channel,input,object,outcome}` | `hls-pull` requests with no headers after T/2, sent again on a new connection; `outcome` is `fresh`, `shared` or `neither` ([below](#reading-an-hls-pull-inputs-refusals-and-failed-requests)). |
-| `fluxpackr_ingest_dial_rejections_total{channel,input,reason}` | An SRT caller's dials the peer rejected ([below](#reading-an-srt-callers-rejected-dials)). |
-| `fluxpackr_ingest_srt_latency_seconds{channel,input}` | The TSBPD delay negotiated (the larger end wins): a setting, shown in `/api/streams` as `srt_latency_ms`. |
-| `fluxpackr_ingest_srt_rtt_seconds{channel,input}`, `fluxpackr_ingest_srt_recv_dropped_total`, `fluxpackr_ingest_srt_recv_lost_total` | MON-17: an SRT connection's own RTT, read at each scrape, and its receiver's drops (too late for the latency window) and losses (missing, recovered or not), summed across reconnects. The console shows the RTT per input. A link property with no healthy value to name; a loss that is recovered costs nothing, a drop is also an `ingest-demux` gap. |
-| `fluxpackr_ingest_oneway_latency_seconds{channel,input,source}` | MON-17: arrival less the sender's wall clock, from an RTP input's RTCP sender report (`rtcp-sr`) or a CMAF-ingest `prft` (`prft`), shown on the console per input. Only as true as both hosts' NTP sync (TIME-10), so no threshold; absent for a sender that stamps nothing. |
-| `fluxpackr_input_active` | Which leg of a redundant group carries the channel (ING-13). Under `switchBack: "manual"` a channel stays on its standby until restarted. |
-| `fluxpackr_ingest_dts_recurrences_total{channel,input,track}` | A redundant pair's DTS-equality merge seeing a DTS twice in its window: an assumption under stress, expected to stay absent. If it moves, read the encoder's restarts around the switch and check the segments either side for a skipped instant. |
-| `fluxpackr_preview_decodes_total`, `fluxpackr_preview_decode_duration_milliseconds` | A cadence and a capacity graph; the condition is `reason="budget"`. |
-| `fluxpackr_thumbnail_failures_total{channel,reason}` | Blank tiles. `panic` raises A22. `unsupported` on every tile is a codec the decoder cannot read (`thumbnails: false` stops the cost); `budget` is the tile's own decode overrunning the deadline, or the channel's own decode permit held past it by its preview or another of its tiles (#1604); `queue` is a feed faster than real time; `no_idr` is the encoder's GOP. A blank tile changes nothing a viewer plays. |
-| `fluxpackr_tls_renewal_failures_total` | A24's diagnostic; certmagic retries. |
-| `fluxpackr_timing_invariant_violations_total{channel,invariant}` | Exported only by a node with `node.timingInvariants: true`, as every live lane and field trial runs; absent on a release node. Units after which, and channel stops at which (each judged once), the timing stage's state broke an invariant (`A1` to `E2`, each stated in `internal/timing/invariants.go`); the first while one anchor is in force logs `timing: the stage's state breaks a timing invariant`. Nothing is refused. Always 0; an increment is a timing-stage defect: file it with the WARN line. A rule waits for one on a release node (#1678). |
-| `fluxpackr_dropped_units_total{edge="timing-reanchor"}` | The cost of a re-anchor (up to about a GOP plus the mux's audio lead), of an audio re-map, or of a late return, after a cut, a stall or a fill, whose IDR stays on the map in force (#1421): that drops the video ahead of the first IDR the return delivers, under a GOP when that IDR is the return's first, more when it was lost, never audio, and moves no re-anchor counter, so frames here with `fluxpackr_reanchors_total` flat are that return, not a climb with no event. |
-| `fluxpackr_dropped_units_total{edge="timing"}` | What the stage held at a pipeline end, the partial GOP before the first anchor, early audio below it, and B-frames a step sent a position behind their own P frame (#2019). A step back stays `packager`'s. |
-| `fluxpackr_dropped_units_total{edge="sink"}` | Media for positions the fill wrote (at most two per return), media below a handover or past a stop, and a quarantined or not-yet-stated track's units. Each moves with its event; a climb with none is A28's. |
-| `fluxpackr_dropped_units_total{edge="packager"}` | The rest of a position cut at a hole or a re-anchored IDR (GEN-8), a lost head, units for a settled position, and audio duplicates at one tick. Read it beside A10 and A18. |
-| `fluxpackr_dropped_units_total{edge="cmaf-ingest"}`, `fluxpackr_dropped_units_total{edge="ertmp-ingest"}`, `fluxpackr_dropped_units_total{edge="ts-ingest"}` | What a door held when its session closed or its channel stopped, about one position at most; on a redundant input, also what a leg held at a cancel or switch. `ts-ingest`'s `track=""` series is datagrams `allowSources` refused. |
-| `fluxpackr_dropped_units_total{edge="hls-pull"}` | Segments delivered past their deadline, and units that repeat media already offered. |
-| `fluxpackr_node_clock_slew_ppm` | This host's clock discipline, read beside the skew gauge ([Reading the clock series](#reading-the-clock-series)). |
-| `fluxpackr_schedule_age_seconds{channel}` | Seconds since the XMLTV file was last read good. Past twice `refresh`, `/api/streams` marks the programme `stale: true`: the external converter's fault, costing a stale now/next, not media. A file with no programme for the channel's id logs `the channel's schedule file holds no programme for its XMLTV channel`. |
-| `fluxpackr_delivery_manifest_holds_total{protocol,outcome}` | Manifest requests held while nothing was listable yet. `expired` is a late first segment (A5); on a thumbnails channel it also rises at a start, for up to one sheet's span. |
-| `fluxpackr_control_request_duration_milliseconds`, `fluxpackr_delivery_request_duration_milliseconds` | Latency histograms: green while a channel is dead (MON-11). |
+| `open_origin_partition_evictions_total` | Climbs harmlessly with a spill tier (section [1](#the-eviction-trap)). |
+| `open_origin_partition_resident_segments`, `open_origin_spill_resident_bytes` | Memory and capacity graphs; the condition is the refusal (A11). |
+| `open_origin_spill_packs_total` | One per partition roll: a cadence. |
+| `open_origin_spill_read_failures_total{channel,track}` | Reads of a committed pack that failed (a damaged index, a short file, a volume that will not open it). The viewer sees the same 404 as eviction, so this is the only series that tells a failing disk apart. Any increase is worth a look; the WARN `a spill pack does not read back` (or `a spill directory does not read`) names the path: check the volume (`dmesg`, SMART). |
+| `open_origin_queue_depth` | Non-zero is the buffer working; its bound is a drop on the same edge. |
+| `open_origin_channel_heartbeat_age_seconds` | Carries no content signal; A5 is the liveness question. |
+| `open_origin_segments_produced_total` | Beside `segments_filled_total`, the share of a day on slate. |
+| `open_origin_ingest_jitter_seconds`, `open_origin_ingest_reordered_packets_total` | A10's diagnostics; absent on plain UDP. |
+| `open_origin_ingest_mux_delay_seconds{channel,input}` | MON-17: how far ahead of its PCR a transport-stream input sends each video frame (PTS − PCR at the PES start), a histogram the console shows as p95 per input. The sender's choice (ffmpeg's `-muxdelay`, 0.7 s by default; the frames behind a large IDR read lower), so no healthy value to name. A PCR break or wrap is not measured across. UDP, RTP and SRT only. |
+| `open_origin_ingest_bitrate_bps`, `open_origin_ingest_datagrams_per_second`, `open_origin_ingest_rate_age_seconds` | The arrival meter on datagram transports; no healthy value to name. Read the age first: the bitrate holds its last reading on a silent input. |
+| `open_origin_format_adoptions_total{channel,track,outcome}` | What the channel did about each format change: `absorbed` costs nothing, `adopted` is what A19 counts, `rate` is a frame rate that settled anew. |
+| `open_origin_ingest_refusals_total{transport,reason}` | A door's ordinary work; the reason is the diagnosis ([below](#reading-a-doors-refusal-reasons)). |
+| `open_origin_pull_fetch_failures_total{channel,input,object,reason}` | Requests an `hls-pull` origin did not serve, the other direction from refusals: never sum the two ([below](#reading-an-hls-pull-inputs-refusals-and-failed-requests)). |
+| `open_origin_pull_hedges_total{channel,input,object,outcome}` | `hls-pull` requests with no headers after T/2, sent again on a new connection; `outcome` is `fresh`, `shared` or `neither` ([below](#reading-an-hls-pull-inputs-refusals-and-failed-requests)). |
+| `open_origin_ingest_dial_rejections_total{channel,input,reason}` | An SRT caller's dials the peer rejected ([below](#reading-an-srt-callers-rejected-dials)). |
+| `open_origin_ingest_srt_latency_seconds{channel,input}` | The TSBPD delay negotiated (the larger end wins): a setting, shown in `/api/streams` as `srt_latency_ms`. |
+| `open_origin_ingest_srt_rtt_seconds{channel,input}`, `open_origin_ingest_srt_recv_dropped_total`, `open_origin_ingest_srt_recv_lost_total` | MON-17: an SRT connection's own RTT, read at each scrape, and its receiver's drops (too late for the latency window) and losses (missing, recovered or not), summed across reconnects. The console shows the RTT per input. A link property with no healthy value to name; a loss that is recovered costs nothing, a drop is also an `ingest-demux` gap. |
+| `open_origin_ingest_oneway_latency_seconds{channel,input,source}` | MON-17: arrival less the sender's wall clock, from an RTP input's RTCP sender report (`rtcp-sr`) or a CMAF-ingest `prft` (`prft`), shown on the console per input. Only as true as both hosts' NTP sync (TIME-10), so no threshold; absent for a sender that stamps nothing. |
+| `open_origin_input_active` | Which leg of a redundant group carries the channel (ING-13). Under `switchBack: "manual"` a channel stays on its standby until restarted. |
+| `open_origin_ingest_dts_recurrences_total{channel,input,track}` | A redundant pair's DTS-equality merge seeing a DTS twice in its window: an assumption under stress, expected to stay absent. If it moves, read the encoder's restarts around the switch and check the segments either side for a skipped instant. |
+| `open_origin_preview_decodes_total`, `open_origin_preview_decode_duration_milliseconds` | A cadence and a capacity graph; the condition is `reason="budget"`. |
+| `open_origin_thumbnail_failures_total{channel,reason}` | Blank tiles. `panic` raises A22. `unsupported` on every tile is a codec the decoder cannot read (`thumbnails: false` stops the cost); `budget` is the tile's own decode overrunning the deadline, or the channel's own decode permit held past it by its preview or another of its tiles (#1604); `queue` is a feed faster than real time; `no_idr` is the encoder's GOP. A blank tile changes nothing a viewer plays. |
+| `open_origin_tls_renewal_failures_total` | A24's diagnostic; certmagic retries. |
+| `open_origin_timing_invariant_violations_total{channel,invariant}` | Exported only by a node with `node.timingInvariants: true`, as every live lane and field trial runs; absent on a release node. Units after which, and channel stops at which (each judged once), the timing stage's state broke an invariant (`A1` to `E2`, each stated in `internal/timing/invariants.go`); the first while one anchor is in force logs `timing: the stage's state breaks a timing invariant`. Nothing is refused. Always 0; an increment is a timing-stage defect: file it with the WARN line. A rule waits for one on a release node (#1678). |
+| `open_origin_dropped_units_total{edge="timing-reanchor"}` | The cost of a re-anchor (up to about a GOP plus the mux's audio lead), of an audio re-map, or of a late return, after a cut, a stall or a fill, whose IDR stays on the map in force (#1421): that drops the video ahead of the first IDR the return delivers, under a GOP when that IDR is the return's first, more when it was lost, never audio, and moves no re-anchor counter, so frames here with `open_origin_reanchors_total` flat are that return, not a climb with no event. |
+| `open_origin_dropped_units_total{edge="timing"}` | What the stage held at a pipeline end, the partial GOP before the first anchor, early audio below it, and B-frames a step sent a position behind their own P frame (#2019). A step back stays `packager`'s. |
+| `open_origin_dropped_units_total{edge="sink"}` | Media for positions the fill wrote (at most two per return), media below a handover or past a stop, and a quarantined or not-yet-stated track's units. Each moves with its event; a climb with none is A28's. |
+| `open_origin_dropped_units_total{edge="packager"}` | The rest of a position cut at a hole or a re-anchored IDR (GEN-8), a lost head, units for a settled position, and audio duplicates at one tick. Read it beside A10 and A18. |
+| `open_origin_dropped_units_total{edge="cmaf-ingest"}`, `open_origin_dropped_units_total{edge="ertmp-ingest"}`, `open_origin_dropped_units_total{edge="ts-ingest"}` | What a door held when its session closed or its channel stopped, about one position at most; on a redundant input, also what a leg held at a cancel or switch. `ts-ingest`'s `track=""` series is datagrams `allowSources` refused. |
+| `open_origin_dropped_units_total{edge="hls-pull"}` | Segments delivered past their deadline, and units that repeat media already offered. |
+| `open_origin_node_clock_slew_ppm` | This host's clock discipline, read beside the skew gauge ([Reading the clock series](#reading-the-clock-series)). |
+| `open_origin_schedule_age_seconds{channel}` | Seconds since the XMLTV file was last read good. Past twice `refresh`, `/api/streams` marks the programme `stale: true`: the external converter's fault, costing a stale now/next, not media. A file with no programme for the channel's id logs `the channel's schedule file holds no programme for its XMLTV channel`. |
+| `open_origin_delivery_manifest_holds_total{protocol,outcome}` | Manifest requests held while nothing was listable yet. `expired` is a late first segment (A5); on a thumbnails channel it also rises at a start, for up to one sheet's span. |
+| `open_origin_control_request_duration_milliseconds`, `open_origin_delivery_request_duration_milliseconds` | Latency histograms: green while a channel is dead (MON-11). |
 
 ### Reading a stage edge per track
 
@@ -851,7 +851,7 @@ per track by its frame duration (40 ms at 25 fps video, 21.3 ms for 48 kHz AAC) 
 
 ### Reading a door's refusal reasons
 
-`fluxpackr_ingest_refusals_total{transport,reason}` counts every refusal. The WARN beside it logs the
+`open_origin_ingest_refusals_total{transport,reason}` counts every refusal. The WARN beside it logs the
 first refusal of each reason per declared route, then at most once a minute with `sinceLast` and
 `total`.
 
@@ -954,7 +954,7 @@ and every later publish is refused `route` with no restart counted. Declare the 
 
 ### Reading an hls-pull input's refusals and failed requests
 
-An `hls-pull` input's refusals are `fluxpackr_ingest_refusals_total{transport="hls-pull"}`, under
+An `hls-pull` input's refusals are `open_origin_ingest_refusals_total{transport="hls-pull"}`, under
 the CMAF-Ingest segment reasons and these, each logged as `an hls-pull object was refused`. An
 object that panicked under guard is counted `fragment-malformed` and logged at ERROR as `an hls-pull
 object panicked under guard`, with the stack: a defect to report. A segment costs only itself; an init
@@ -980,12 +980,12 @@ restart. While a read fails, the channel's `reason` in `/api/streams` and the co
 `awaiting_first_read: ` and the last failure's sentence, cut at 64 characters: a refusal's reason and
 the start of its detail, or which fetch failed and how (`connect`, `timeout`, `http-4xx`, `http-5xx`),
 the URL itself usually cut off. The whole sentence, with the failed request, is in the WARN `the
-first read of an hls-pull channel failed`. What the origin failed to serve is `fluxpackr_pull_fetch_failures_total{object,reason}`
+first read of an hls-pull channel failed`. What the origin failed to serve is `open_origin_pull_fetch_failures_total{object,reason}`
 (`http-4xx`, `http-5xx`, `timeout`, `connect`), with the WARN `an hls-pull request was not served by
 the origin`. A segment is retried until its position's deadline, then given up (logged); one that
-arrives late is dropped on `fluxpackr_dropped_units_total{edge="hls-pull"}`. A request with no
+arrives late is dropped on `open_origin_dropped_units_total{edge="hls-pull"}`. A request with no
 headers after T/2 is sent again on a new connection, counted on
-`fluxpackr_pull_hedges_total{object,outcome}` with an info line: `fresh` climbing is requests hung
+`open_origin_pull_hedges_total{object,outcome}` with an info line: `fresh` climbing is requests hung
 on the shared connection that a new one served, `neither` is the origin or the object, and only
 `neither` also counts a failure.
 
@@ -1001,14 +1001,14 @@ reports `SourceLost` with `playlist.unreachable`, and `SourceReconnected` with `
 
 ### Reading an SRT caller's rejected dials
 
-`fluxpackr_ingest_dial_rejections_total` groups the peer's reject codes; the `the input went away;
+`open_origin_ingest_dial_rejections_total` groups the peer's reject codes; the `the input went away;
 rebinding` line carries the exact code.
 
 | reason | codes | what to change |
 |---|---|---|
 | `encryption` | 1011 | one end has a passphrase and the other none |
 | `passphrase` | 1010 | the passphrases differ: check what `passphraseRef` resolves to |
-| `handshake` | 1004, 1400 | usually the `streamid`; a fluxpackr door sends this for one it does not route |
+| `handshake` | 1004, 1400 | usually the `streamid`; a open-origin door sends this for one it does not route |
 | `resource` | 1404–1406, 1415 | nothing is served under this `streamid` in this mode |
 | `refused` | 1002, 1401, 1403 | the peer's access rules for this node's address |
 | `busy` | 1003, 1005, 1402, 1407, 1423 | the peer is full or the resource is held |
@@ -1020,14 +1020,14 @@ Timeouts are not rejections and appear only in the log line.
 
 ### Reading the clock series
 
-`fluxpackr_ingest_clock_skew_seconds` is the instantaneous distance between a track's media time and
-its arrival. Never take a rate of two scrapes; read `deriv(fluxpackr_ingest_clock_skew_seconds[1h]) * 1e6`
+`open_origin_ingest_clock_skew_seconds` is the instantaneous distance between a track's media time and
+its arrival. Never take a rate of two scrapes; read `deriv(open_origin_ingest_clock_skew_seconds[1h]) * 1e6`
 as a trend in ppm (positive: the source is fast). The node's end of the difference is this host's
-wall clock, so add the host's own slew, `fluxpackr_node_clock_slew_ppm` (wall against monotonic,
+wall clock, so add the host's own slew, `open_origin_node_clock_slew_ppm` (wall against monotonic,
 fitted over ten minutes, absent for the first minute):
 
 ```promql
-deriv(fluxpackr_ingest_clock_skew_seconds[1h]) * 1e6 + on() group_left() fluxpackr_node_clock_slew_ppm
+deriv(open_origin_ingest_clock_skew_seconds[1h]) * 1e6 + on() group_left() open_origin_node_clock_slew_ppm
 ```
 
 A sum near zero means this node's clock moves: fix its NTP. A sum at the gauge's rate with the slew
@@ -1054,7 +1054,7 @@ encoder or one reference clock per channel.
 
 ### A dash.js viewer's image 400s
 
-`fluxpackr_delivery_requests_total{kind="image",code="400"}` rises with dash.js viewers on a
+`open_origin_delivery_requests_total{kind="image",code="400"}` rises with dash.js viewers on a
 thumbnails channel: dash.js requests `.../NaN.jpg` for the newest listed sheet until its span ends.
 It is accepted, and A20 counts only 5xx. **What to do:** nothing.
 
@@ -1090,7 +1090,7 @@ that commit belongs to.
 
 A row is deleted by the commit that makes it false rather than edited to point at the new rule, and
 the direction this table cannot see is held by a test: `TestEveryExportedFamilyIsNamedByARuleOrByTheRunbook`
-fails `make check` if a `fluxpackr_*` family is exported and named by no rule, no recording rule and
+fails `make check` if a `open_origin_*` family is exported and named by no rule, no recording rule and
 nowhere on this page. A series may still be deliberately unalarmed — most are — but it can no longer
 be *undecided*, which is the state that looked identical to health from a dashboard and identical to
 diligence from this file.
@@ -1156,8 +1156,8 @@ which under-prices its memory about 6.5 times: a node of thumbnail channels is m
 ### What the node exports about itself
 
 ```promql
-fluxpackr_node_units_used     # what the admitted channels weigh, right now
-fluxpackr_node_units_budget   # node.maxUnits, read from the live configuration
+open_origin_node_units_used     # what the admitted channels weigh, right now
+open_origin_node_units_budget   # node.maxUnits, read from the live configuration
 ```
 
 Both are node-level, unlabelled (MON-12), computed at scrape from the snapshot admission reads, and
@@ -1166,7 +1166,7 @@ never absent. `used` counts every admitted channel, failed ones included.
 ### A23 node nearly out of units
 
 ```promql
-fluxpackr_node_units_used / fluxpackr_node_units_budget > 0.95
+open_origin_node_units_used / open_origin_node_units_budget > 0.95
 ```
 
 `for: 15m`, severity **ticket**.
@@ -1235,7 +1235,7 @@ not randomness:
 
 ```sh
 umask 077
-openssl rand -hex 16 > /etc/fluxpackr/rtmp-stream-key
+openssl rand -hex 16 > /etc/open-origin/rtmp-stream-key
 ```
 
 Hex is safe in a URL; base64's `+` and `/` may need encoding. `limits.attemptsPerMinute` is 0 (no
@@ -1276,7 +1276,7 @@ listeners: public: {
         mode:    "acme"
         domains: ["origin.example.com"]
         email:   "ops@example.com"
-        storage: "/var/lib/fluxpackr/acme"
+        storage: "/var/lib/open-origin/acme"
     }
 }
 ```
@@ -1289,7 +1289,7 @@ interface, or behind a terminating proxy.
 ### A24 certificate close to expiry
 
 ```promql
-fluxpackr_tls_certificate_expiry_seconds - time() < 7 * 86400
+open_origin_tls_certificate_expiry_seconds - time() < 7 * 86400
 ```
 
 `for: 1h`, severity **page**.
@@ -1299,7 +1299,7 @@ means renewal has failed for three weeks. For certificates shorter than about th
 to a third of the lifetime. The gauge covers `static` listeners too, whose renewal is not this
 node's.
 
-**What to do.** Read `fluxpackr_tls_renewal_failures_total{listener}`. Climbing: the CA refuses; check
+**What to do.** Read `open_origin_tls_renewal_failures_total{listener}`. Climbing: the CA refuses; check
 the HTTP-01 path to the challenge port and certmagic's lines in stderr. Zero: nothing is renewing.
 The last resort is a certificate obtained out of band and a restart with `mode: "static"`. A
 rotation costs a node restart (user guide 7, "TLS: three modes"). Do not delete `tls.storage`: it
@@ -1315,8 +1315,8 @@ Available at an evaluation if every track's worst freshness over five minutes st
 (A5's 6·`d`); slate counts as available.
 
 ```promql
-channel:fluxpackr_available:min5m
-  = min by (channel) (max_over_time(fluxpackr_segment_freshness_seconds[5m]) < bool 12)
+channel:open_origin_available:min5m
+  = min by (channel) (max_over_time(open_origin_segment_freshness_seconds[5m]) < bool 12)
 ```
 
 | | |
@@ -1363,15 +1363,15 @@ expression, threshold or `for:` owes a case there that goes red without it.
 
 ```yaml
 scrape_configs:
-  - job_name: fluxpackr          # the job label A0 matches on
+  - job_name: open-origin          # the job label A0 matches on
     scrape_interval: 15s
     authorization:
-      credentials_file: /etc/fluxpackr/control-token
+      credentials_file: /etc/open-origin/control-token
     static_configs:
-      - targets: ["fluxpackr-1.internal:8080"]
+      - targets: ["open-origin-1.internal:8080"]
 ```
 
-[A0](#a0-node-not-scraped) matches `job="fluxpackr"`; eight more rules match `up` on `instance` and
+[A0](#a0-node-not-scraped) matches `job="open-origin"`; eight more rules match `up` on `instance` and
 `job`, so relabel both alike.
 
 ---

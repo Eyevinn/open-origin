@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/open-origin/internal/config"
 )
 
 // What a configuration generation could not apply, held at the control
@@ -17,12 +17,12 @@ import (
 // draws), a PUT and the dry run show them. Options.WindowFit stands in for the composition root's
 // check here.
 //
-// cmd/fluxpackr/heldfindings_test.go (same basename) runs the real check
+// cmd/open-origin/heldfindings_test.go (same basename) runs the real check
 // through the composition root.
 
 // TestEverythingAGenerationCouldNotApplyIsHeld is #775 at the control plane's
 // edge, with Options.WindowFit standing in for the composition root's check
-// (cmd/fluxpackr's heldfindings_test.go runs the real one). Beside #671's
+// (cmd/open-origin's heldfindings_test.go runs the real one). Beside #671's
 // warnings the node holds the running generation's window-fit findings and its
 // takes_effect_on_restart list: a save and a reload set them,
 // GET /api/config shows them, a PUT and the dry run answer them, a refused

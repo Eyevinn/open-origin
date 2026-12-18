@@ -8,14 +8,14 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/open-origin/internal/config"
 )
 
 // The control port's /origin/ mount (operator console FR-5, #1511): the
 // delivery origin routed inside the control router, behind its guard and its
 // metrics middleware. Not internal/output's origin_test.go, which tests the
 // origin itself: internal/output imports this package, so these tests route to
-// a stub of its shape, and cmd/fluxpackr/originmetrics_test.go builds the real
+// a stub of its shape, and cmd/open-origin/originmetrics_test.go builds the real
 // one.
 
 // stubOrigin is the delivery origin's shape, not its content: a chi router with
@@ -89,7 +89,7 @@ func TestTheOriginAnswersOnTheControlPortAsOnItsOwn(t *testing.T) {
 }
 
 // TestAnOrigin5xxIsCountedOnTheControlPort is the user guide's claim that an
-// origin 5xx served on /origin/* is also in fluxpackr_control_requests_total,
+// origin 5xx served on /origin/* is also in open_origin_control_requests_total,
 // so it fires A21: the origin is routed inside the control router, behind its
 // metrics middleware, and the status it writes is the status counted.
 func TestAnOrigin5xxIsCountedOnTheControlPort(t *testing.T) {
@@ -102,14 +102,14 @@ func TestAnOrigin5xxIsCountedOnTheControlPort(t *testing.T) {
 		t.Fatalf("GET /origin/... = %d, want the origin's %d", got, http.StatusInternalServerError)
 	}
 	body := do(t, handler, http.MethodGet, "/metrics", nil).Body.String()
-	if !strings.Contains(body, `fluxpackr_control_requests_total{code="500"} 1`) {
+	if !strings.Contains(body, `open_origin_control_requests_total{code="500"} 1`) {
 		var counted []string
 		for _, line := range strings.Split(body, "\n") {
-			if strings.HasPrefix(line, "fluxpackr_control_requests_total") {
+			if strings.HasPrefix(line, "open_origin_control_requests_total") {
 				counted = append(counted, line)
 			}
 		}
-		t.Errorf("an origin 500 is not in fluxpackr_control_requests_total{code=\"500\"}, which A21 reads; it holds %q", counted)
+		t.Errorf("an origin 500 is not in open_origin_control_requests_total{code=\"500\"}, which A21 reads; it holds %q", counted)
 	}
 }
 

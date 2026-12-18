@@ -7,7 +7,7 @@ import (
 
 	"github.com/Comcast/gots/v3/packet"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // captureAudioPID is the fixture's audio elementary stream. The capture's PCR

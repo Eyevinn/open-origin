@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // This file's one scenario stops and restarts the shared feed process — the
@@ -49,7 +49,7 @@ func outageEvidenceBound(feedLead time.Duration) time.Duration {
 	return presence + 2*lostAfter + feedLead + waitForPoll
 }
 
-// feedLeadIn is the largest lead fluxpackr_ingest_clock_skew_seconds reports on
+// feedLeadIn is the largest lead open_origin_ingest_clock_skew_seconds reports on
 // the ladder's tracks in one scrape: the signed PTS-grid-minus-arrival distance
 // of the last unit each track placed, where only a grid instant ahead of its
 // arrival is held by the pacer.
@@ -57,7 +57,7 @@ func feedLeadIn(body []byte) time.Duration {
 	metrics := ParseMetrics(body)
 	lead := time.Duration(0)
 	for _, track := range []string{"v1080", "v720", "v540", "a-main"} {
-		skew := metrics[`fluxpackr_ingest_clock_skew_seconds{channel="ladder",track="`+track+`"}`]
+		skew := metrics[`open_origin_ingest_clock_skew_seconds{channel="ladder",track="`+track+`"}`]
 		lead = max(lead, time.Duration(skew*float64(time.Second)))
 	}
 	return lead
@@ -109,18 +109,18 @@ func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 		text := string(body)
 		outageEvidence, scrapeErr = text, err
 		feedLead = max(feedLead, feedLeadIn(body))
-		missing := strings.Contains(text, `fluxpackr_track_missing{channel="ladder",track="v1080"} 1`) ||
-			strings.Contains(text, `fluxpackr_track_missing{channel="ladder",track="v720"} 1`) ||
-			strings.Contains(text, `fluxpackr_track_missing{channel="ladder",track="v540"} 1`) ||
-			strings.Contains(text, `fluxpackr_track_missing{channel="ladder",track="a-main"} 1`)
-		degraded := strings.Contains(text, `fluxpackr_channel_state{channel="ladder",state="DEGRADED"} 1`)
+		missing := strings.Contains(text, `open_origin_track_missing{channel="ladder",track="v1080"} 1`) ||
+			strings.Contains(text, `open_origin_track_missing{channel="ladder",track="v720"} 1`) ||
+			strings.Contains(text, `open_origin_track_missing{channel="ladder",track="v540"} 1`) ||
+			strings.Contains(text, `open_origin_track_missing{channel="ladder",track="a-main"} 1`)
+		degraded := strings.Contains(text, `open_origin_channel_state{channel="ladder",state="DEGRADED"} 1`)
 		if err == nil && (missing || degraded) {
 			break
 		}
 		time.Sleep(waitForPoll)
 	}
 	outageSLILatency := time.Since(outageStarted)
-	// The step that stood here waited for fluxpackr_segments_missed_deadline_total
+	// The step that stood here waited for open_origin_segments_missed_deadline_total
 	// to move on v1080, inside a bound derived from the packager's deadline
 	// backstop and measured over eleven consecutive runs. That verdict no longer
 	// arrives, and not because the bound was wrong: GEN-4's fill runs before

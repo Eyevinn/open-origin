@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The janitor evicts whole partitions, never a segment (ARC-2), so that the

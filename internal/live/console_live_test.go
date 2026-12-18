@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/open-origin/internal/config"
 )
 
 // The operator console's live lane (#1513, epic #1506): a node of two channels,
@@ -66,7 +66,7 @@ func requireDocker(t *testing.T) {
 // host's network instead and listens on the loopback port itself.
 func startPrometheus(t *testing.T, h *Harness) string {
 	t.Helper()
-	name := fmt.Sprintf("fluxpackr-live-prometheus-%d-%d", os.Getpid(), h.ports.Prometheus)
+	name := fmt.Sprintf("open-origin-live-prometheus-%d-%d", os.Getpid(), h.ports.Prometheus)
 	info, _ := exec.Command("docker", "info", "--format", "{{.OperatingSystem}}").Output()
 	target := fmt.Sprintf("127.0.0.1:%d", h.ports.Control)
 	run := []string{"create", "--name", name, "--network", "host", consolePrometheusImage,
@@ -77,7 +77,7 @@ func startPrometheus(t *testing.T, h *Harness) string {
 			consolePrometheusImage, "--config.file=/etc/prometheus/prometheus.yml"}
 	}
 	yml := filepath.Join(h.tmp, "prometheus.yml")
-	body := fmt.Sprintf("global:\n  scrape_interval: %s\nscrape_configs:\n  - job_name: fluxpackr\n    static_configs:\n      - targets: [%q]\n",
+	body := fmt.Sprintf("global:\n  scrape_interval: %s\nscrape_configs:\n  - job_name: open-origin\n    static_configs:\n      - targets: [%q]\n",
 		consoleScrape, target)
 	if err := os.WriteFile(yml, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
@@ -152,20 +152,20 @@ func TestPlayersDriveTheOperatorConsole(t *testing.T) {
 	container := startPrometheus(t, h)
 	waitForLive(t, h, "v1080", "v720", "a-main")
 	if err := waitForMetricTextNonFatal(h, waitForLiveBound, "cut LIVE", func(text string) bool {
-		return strings.Contains(text, `fluxpackr_channel_state{channel="cut",state="LIVE"} 1`)
+		return strings.Contains(text, `open_origin_channel_state{channel="cut",state="LIVE"} 1`)
 	}); err != nil {
 		t.Fatal(err)
 	}
 	// The trends route needs two samples to learn the scrape interval from
 	// (series.go); three is one more than that, so a chart has a line to draw.
 	h.WaitFor(time.Minute, "Prometheus holding three scrapes of the node", func() (bool, string, error) {
-		n, body, err := prometheusSamples(h, `count_over_time(fluxpackr_channel_state{channel="ladder",state="LIVE"}[5m])`)
+		n, body, err := prometheusSamples(h, `count_over_time(open_origin_channel_state{channel="ladder",state="LIVE"}[5m])`)
 		return n >= 3, body, err
 	})
 
 	h.cutLeg("lo")
 	if err := waitForMetricTextNonFatal(h, 30*time.Second, "cut on FILLER", func(text string) bool {
-		return strings.Contains(text, `fluxpackr_channel_state{channel="cut",state="FILLER"} 1`)
+		return strings.Contains(text, `open_origin_channel_state{channel="cut",state="FILLER"} 1`)
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/open-origin/internal/monitor"
 )
 
 // #1289 is the relative clause's half of #1285. An hls-pull source whose EXTINF

@@ -11,10 +11,10 @@ import (
 	"github.com/Comcast/gots/v3/packet"
 	"github.com/Comcast/gots/v3/packet/adaptationfield"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux/es"
-	"github.com/Eyevinn/fluxpackr/internal/demux/pes"
-	"github.com/Eyevinn/fluxpackr/internal/demux/psi"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/demux/es"
+	"github.com/Eyevinn/open-origin/internal/demux/pes"
+	"github.com/Eyevinn/open-origin/internal/demux/psi"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // PacketSize is the transport packet size, 188 bytes. Named because a datagram is

@@ -18,12 +18,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/hub"
-	"github.com/Eyevinn/fluxpackr/internal/testroutes"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/hub"
+	"github.com/Eyevinn/open-origin/internal/testroutes"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The fixtures in this file are the only ones in the package with a document
@@ -79,7 +79,7 @@ type mutableNode struct {
 
 	// sources is the precedence chain this node was built from, kept because
 	// reload needs it: a reload re-reads the sources, and re-opens the writable
-	// document from them (cmd/fluxpackr/serve.go's supervision.reapply).
+	// document from them (cmd/open-origin/serve.go's supervision.reapply).
 	sources []config.Source
 
 	// built is what this fixture has already handed out. A test drives the
@@ -99,7 +99,7 @@ type mutableNode struct {
 // file, which is how the flags-layer case is set up.
 func newMutableNode(t *testing.T, document string, layers ...config.Source) *mutableNode {
 	t.Helper()
-	t.Setenv("FLUXPACKR_TEST_CONTROL_TOKEN", theToken)
+	t.Setenv("OPEN_ORIGIN_TEST_CONTROL_TOKEN", theToken)
 
 	path := filepath.Join(t.TempDir(), "config.cue")
 	if err := os.WriteFile(path, []byte(document), 0o644); err != nil {
@@ -117,7 +117,7 @@ func newMutableNode(t *testing.T, document string, layers ...config.Source) *mut
 	}
 
 	logged := &bytes.Buffer{}
-	auth, err := NewAuth(bearerListener(config.SecretRef{Env: "FLUXPACKR_TEST_CONTROL_TOKEN"}), logger(logged))
+	auth, err := NewAuth(bearerListener(config.SecretRef{Env: "OPEN_ORIGIN_TEST_CONTROL_TOKEN"}), logger(logged))
 	if err != nil {
 		t.Fatalf("NewAuth: %v", err)
 	}
@@ -188,7 +188,7 @@ func (n *mutableNode) handler(t *testing.T) http.Handler {
 
 // reload is what SIGHUP does, in the order the signal path does it: re-read the
 // sources, load, swap, adopt the document the reload just opened, converge
-// (cmd/fluxpackr/serve.go's supervision.reapply). It is spelled out here rather
+// (cmd/open-origin/serve.go's supervision.reapply). It is spelled out here rather
 // than called, because that function belongs to the composition root and this
 // package has no dependency on cmd/.
 //
@@ -199,7 +199,7 @@ func (n *mutableNode) handler(t *testing.T) http.Handler {
 // There is no reloadRefused beside it. The rule that a reload adopts only on the
 // path config.Load accepted belongs to reapply, and a fixture here that simply
 // did not call adopt would be asserting its own behaviour; that property is
-// tested where the behaviour is, in cmd/fluxpackr/reapply_test.go.
+// tested where the behaviour is, in cmd/open-origin/reapply_test.go.
 //
 // It runs through ControlPlane.Reload, under the transaction's lock, as the
 // signal path does (#451).
@@ -631,7 +631,7 @@ func TestAFailedWriteLeavesTheGenerationAndTheChannelsAlone(t *testing.T) {
 		ID:       "news",
 		Document: []byte(`{template: "fast", window: "30m"}`),
 		IfMatch:  currentTag(t, node.store),
-		Actor:    "env:FLUXPACKR_TEST_CONTROL_TOKEN",
+		Actor:    "env:OPEN_ORIGIN_TEST_CONTROL_TOKEN",
 		Method:   http.MethodPut,
 		Route:    "/api/config/channels/{id}",
 	})
@@ -1261,7 +1261,7 @@ func TestANodeWithNoWritableDocumentRefusesEveryMutationAndSaysWhy(t *testing.T)
 // a credential into and the one a proxy will log.
 func TestALiteralSecretIsRefusedAndNeverEchoedBack(t *testing.T) {
 	node := newMutableNode(t, operatorDocument)
-	const credential = "postgres://fluxpackr:hunter2@db/fluxpackr"
+	const credential = "postgres://open-origin:hunter2@db/open-origin"
 
 	response := node.send(t, http.MethodPut, "/api/config",
 		[]byte("node: {role: \"packager\", postgres: dsn: \""+credential+"\"}\n"),
@@ -1289,7 +1289,7 @@ func TestASecretReferenceStaysAReferenceInBothDirections(t *testing.T) {
 	node := newMutableNode(t, operatorDocument)
 
 	response := node.send(t, http.MethodPut, "/api/config",
-		[]byte(operatorDocument+"\nnode: {role: \"packager\", postgres: dsn: {env: \"FLUXPACKR_DSN\"}}\n"),
+		[]byte(operatorDocument+"\nnode: {role: \"packager\", postgres: dsn: {env: \"OPEN_ORIGIN_DSN\"}}\n"),
 		"If-Match", node.etag(t))
 	if response.Code != http.StatusOK {
 		t.Fatalf("a document carrying a secret reference = %d, want %d: %s",
@@ -1297,11 +1297,11 @@ func TestASecretReferenceStaysAReferenceInBothDirections(t *testing.T) {
 	}
 
 	written := string(node.file(t))
-	if !strings.Contains(written, `env: "FLUXPACKR_DSN"`) {
+	if !strings.Contains(written, `env: "OPEN_ORIGIN_DSN"`) {
 		t.Errorf("the reference is not in the written document as a reference:\n%s", written)
 	}
 	read := node.send(t, http.MethodGet, "/api/config", nil).Body.String()
-	if !strings.Contains(read, "FLUXPACKR_DSN") {
+	if !strings.Contains(read, "OPEN_ORIGIN_DSN") {
 		t.Errorf("the effective configuration does not report where the secret comes from:\n%s", read)
 	}
 }
@@ -1334,7 +1334,7 @@ func TestOneAuditLinePerTransactionNamesTheTokenByNameAndNeverItsValue(t *testin
 	}
 
 	for _, want := range []string{
-		`actor=env:FLUXPACKR_TEST_CONTROL_TOKEN`,
+		`actor=env:OPEN_ORIGIN_TEST_CONTROL_TOKEN`,
 		`method=PUT`,
 		`route=/api/config/channels/{id}`,
 		`target=channels.news`,
@@ -1351,7 +1351,7 @@ func TestOneAuditLinePerTransactionNamesTheTokenByNameAndNeverItsValue(t *testin
 		}
 	}
 	for _, want := range []string{
-		`actor=env:FLUXPACKR_TEST_CONTROL_TOKEN`,
+		`actor=env:OPEN_ORIGIN_TEST_CONTROL_TOKEN`,
 		`method=DELETE`,
 		`target=channels.sports`,
 		`outcome=refused`,
@@ -1546,7 +1546,7 @@ func TestTheControlRequestMetricsGainNoPathLabel(t *testing.T) {
 
 	scrape := node.send(t, http.MethodGet, "/metrics", nil).Body.String()
 	for _, line := range strings.Split(scrape, "\n") {
-		if !strings.HasPrefix(line, "fluxpackr_control_request") {
+		if !strings.HasPrefix(line, "open_origin_control_request") {
 			continue
 		}
 		for _, leaked := range []string{"news", "a-channel-nobody-has", "path=", "route="} {
@@ -1556,7 +1556,7 @@ func TestTheControlRequestMetricsGainNoPathLabel(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(scrape, `fluxpackr_control_requests_total{code="200"}`) {
+	if !strings.Contains(scrape, `open_origin_control_requests_total{code="200"}`) {
 		t.Errorf("the control requests are not counted by status code at all:\n%s", scrape)
 	}
 }

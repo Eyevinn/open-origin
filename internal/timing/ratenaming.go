@@ -1,6 +1,6 @@
 package timing
 
-import "github.com/Eyevinn/fluxpackr/pkg/api"
+import "github.com/Eyevinn/open-origin/pkg/api"
 
 // aacFrameSamples is an AAC frame's length in samples (ISO/IEC 14496-3), the
 // audio TIME-2 keeps at AudioTimescale: 21.3 ms, so 1.56 frames to a 29.97 fps

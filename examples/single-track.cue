@@ -1,7 +1,7 @@
 // examples/single-track.cue — one channel, one input, one video track and one
 // audio track. The simplest thing that is a real channel.
 //
-//	fluxpackr serve -config examples/single-track.cue
+//	open-origin serve -config examples/single-track.cue
 //
 // Feed it with the baseline command from docs/internal/ffmpeg-references.md, which produces
 // exactly what this file declares: 1280x720 at 25 fps with a fixed 2 s closed GOP,

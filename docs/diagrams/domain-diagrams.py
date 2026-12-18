@@ -8,8 +8,8 @@ Edit this file, not the HTML. Every figure is static inline SVG laid out here, s
 lambda and a label is a call.
 
 The page is drawn from the CONTEXT.md entries in TERMS and the code in CODE, as they read at
-DRAWN_AT. fluxpackr:review runs --touched over a PR's range and notes a change to any of them;
-fluxpackr:document diagrams, run by hand once a milestone closes, redraws from --touched
+DRAWN_AT. open-origin:review runs --touched over a PR's range and notes a change to any of them;
+open-origin:document diagrams, run by hand once a milestone closes, redraws from --touched
 DRAWN_AT origin/main and moves DRAWN_AT.
 """
 import argparse, itertools, os, re, subprocess, sys
@@ -710,14 +710,14 @@ def main():
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>fluxpackr Domain Diagrams</title>
+<title>open-origin Domain Diagrams</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans+Condensed:wght@600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
 <style>{CSS}</style>
 </head>
 <body>
 <main class="wrap">
-<h1>fluxpackr domain diagrams</h1>
+<h1>open-origin domain diagrams</h1>
 <p class="lede">Pictures for the terms in <code>CONTEXT.md</code> that are about time and contribution. Each definition
 is condensed from the glossary, and the glossary stays the authority. Numbers are kept small for legibility; real grid
 positions count from the Unix epoch.</p>

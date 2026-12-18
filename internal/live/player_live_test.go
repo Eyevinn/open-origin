@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/open-origin/internal/config"
 )
 
 // player_live_test.go composes the Phase 4 live harness with hack/player's
@@ -377,7 +377,7 @@ const playableWindowPositions = 8
 // not a thing any deployment does and not what these scenarios are testing.
 //
 // It was measured, across the twenty-four retained reconfiguration bundles in
-// /tmp/fluxpackr-live. Every attempt this lane runs is repeat 1, 2 or 3 of one
+// /tmp/open-origin-live. Every attempt this lane runs is repeat 1, 2 or 3 of one
 // driver run against one harness, and repeats 2 and 3 begin some twenty seconds
 // after the channel started while repeat 1 begins three or four seconds after —
 // so repeat 1 sees a two-second window and its siblings see twenty. Every
@@ -422,11 +422,11 @@ func waitForPlayableWindow(t *testing.T, h *Harness, tracks ...string) {
 
 func waitForLiveNonFatal(h *Harness, timeout time.Duration, tracks ...string) error {
 	return waitForMetricTextNonFatal(h, timeout, "channel LIVE with tracks "+strings.Join(tracks, ","), func(text string) bool {
-		if !strings.Contains(text, `fluxpackr_channel_state{channel="ladder",state="LIVE"} 1`) {
+		if !strings.Contains(text, `open_origin_channel_state{channel="ladder",state="LIVE"} 1`) {
 			return false
 		}
 		for _, track := range tracks {
-			if !strings.Contains(text, `fluxpackr_track_missing{channel="ladder",track="`+track+`"} 0`) {
+			if !strings.Contains(text, `open_origin_track_missing{channel="ladder",track="`+track+`"} 0`) {
 				return false
 			}
 		}
@@ -440,7 +440,7 @@ func waitForTrackMissingNonFatal(h *Harness, timeout time.Duration, track string
 		want = "1"
 	}
 	return waitForMetricTextNonFatal(h, timeout, fmt.Sprintf("track_missing{track=%q}=%s", track, want), func(text string) bool {
-		return strings.Contains(text, fmt.Sprintf(`fluxpackr_track_missing{channel="ladder",track="%s"} %s`, track, want))
+		return strings.Contains(text, fmt.Sprintf(`open_origin_track_missing{channel="ladder",track="%s"} %s`, track, want))
 	})
 }
 
@@ -448,7 +448,7 @@ func waitForTrackMissingNonFatal(h *Harness, timeout time.Duration, track string
 
 // startPlayerProxy starts hack/player/serve.py as a child process (the same
 // startProcess/stopProcess/processText plumbing the harness itself uses for
-// ffmpeg and fluxpackr) pointed at the harness's public listener, on a port
+// ffmpeg and open-origin) pointed at the harness's public listener, on a port
 // reserved the same way reservePorts reserves the harness's own ports:
 // probe-then-close, then hand the number to the child. It is ready when it
 // actually answers an HTTP request -- never after a fixed sleep.

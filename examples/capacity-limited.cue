@@ -1,6 +1,6 @@
 // examples/capacity-limited.cue — more channels than the node is sized for.
 //
-//	fluxpackr serve -config examples/capacity-limited.cue
+//	open-origin serve -config examples/capacity-limited.cue
 //
 // Four channels are configured on a node whose maxChannels is 2. Two run; the
 // other two are refused by the admission gate and stay visible with a reason:

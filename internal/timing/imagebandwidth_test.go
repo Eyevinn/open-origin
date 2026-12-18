@@ -3,7 +3,7 @@ package timing
 import (
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The thumbnail track's arithmetic (PKG-12, ADR-0010), which projection.go

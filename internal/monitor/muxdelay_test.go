@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // TestTheMuxDelayIsAHistogramPerInputOnTheDecisionsBuckets is MON-17's export
@@ -24,7 +24,7 @@ func TestTheMuxDelayIsAHistogramPerInputOnTheDecisionsBuckets(t *testing.T) {
 	}
 
 	exported := scrape(t, health)
-	const series = `fluxpackr_ingest_mux_delay_seconds_bucket{channel="ch-a",input="hi",le="%s"} %d`
+	const series = `open_origin_ingest_mux_delay_seconds_bucket{channel="ch-a",input="hi",le="%s"} %d`
 	cumulative := map[string]int{"0.1": 0, "0.6": 0, "0.65": 1, "0.7": 3, "0.75": 3, "2": 3, "+Inf": 4}
 	for le, count := range cumulative {
 		if want := fmt.Sprintf(series, le, count); !strings.Contains(exported, want) {
@@ -37,10 +37,10 @@ func TestTheMuxDelayIsAHistogramPerInputOnTheDecisionsBuckets(t *testing.T) {
 			t.Errorf("the bucket %s of the decision's 0.05 s steps from 0.1 to 2 s is not exported", le)
 		}
 	}
-	if got := strings.Count(exported, "fluxpackr_ingest_mux_delay_seconds_bucket{"); got != 40 {
+	if got := strings.Count(exported, "open_origin_ingest_mux_delay_seconds_bucket{"); got != 40 {
 		t.Errorf("exported %d buckets, want the decision's 39 and +Inf", got)
 	}
-	if want := `fluxpackr_ingest_mux_delay_seconds_count{channel="ch-a",input="hi"} 4`; !strings.Contains(exported, want) {
+	if want := `open_origin_ingest_mux_delay_seconds_count{channel="ch-a",input="hi"} 4`; !strings.Contains(exported, want) {
 		t.Errorf("missing %s:\n%s", want, exported)
 	}
 }
@@ -57,10 +57,10 @@ func TestAnInputTheConfigurationDropsTakesItsMuxDelayWithIt(t *testing.T) {
 	health.Open("ch-a", []api.TrackID{"v720"}, []string{"mid"}, false)
 
 	exported := scrape(t, health)
-	if strings.Contains(exported, `fluxpackr_ingest_mux_delay_seconds_count{channel="ch-a",input="hi"}`) {
+	if strings.Contains(exported, `open_origin_ingest_mux_delay_seconds_count{channel="ch-a",input="hi"}`) {
 		t.Errorf("the dropped input's mux delay is still exported:\n%s", exported)
 	}
-	if !strings.Contains(exported, `fluxpackr_ingest_mux_delay_seconds_count{channel="ch-a",input="mid"} 1`) {
+	if !strings.Contains(exported, `open_origin_ingest_mux_delay_seconds_count{channel="ch-a",input="mid"} 1`) {
 		t.Errorf("the kept input's mux delay was not kept across the reopen:\n%s", exported)
 	}
 }

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The second anchor (ING-14, m3-contribution AD-6): an encoder that owns its own
@@ -390,7 +390,7 @@ func TestAnInheritedTimelinePlacesEveryUnitAtItsOwnTimestampOverD(t *testing.T) 
 }
 
 // TestACleanInheritedFeedReportsAResidualOfZero is the user's decision on
-// #2242 (2026-11-19): fluxpackr_ingest_pts_residual_seconds stays on an inherited
+// #2242 (2026-11-19): open_origin_ingest_pts_residual_seconds stays on an inherited
 // timeline (hls-pull, cmaf-ingest-tfdt), where no cut rule reads it and it says
 // only how the encoder's own stamps sit on the declared rate's lattice. Unlike
 // A/V drift, which the stage leaves out there (#1672), it is reported for every

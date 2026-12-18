@@ -3,7 +3,7 @@ package ingest
 import (
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
 // Every transport this build reads is MPEG-2 transport stream, so every one of

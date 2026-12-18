@@ -6,5 +6,5 @@ listeners: {
 	public: tls: {mode: "acme", domains: []}
 	control: tls: {mode: "acme", email: "ops.example.com"}
 	rtmp: {port: 1935, tls: {mode: "acme", challenge: "tls-alpn-01"}}
-	cmafIngest: {port: 9000, tls: {mode: "acme", storage: "var/lib/fluxpackr/acme"}}
+	cmafIngest: {port: 9000, tls: {mode: "acme", storage: "var/lib/open-origin/acme"}}
 }

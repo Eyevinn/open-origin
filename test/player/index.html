@@ -1,6 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>fluxpackr player verification</title>
+<title>open-origin player verification</title>
 <style>
   :root { color-scheme: dark light }
   body { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 1.5rem; }
@@ -15,7 +15,7 @@
   .bad { color: #d33; font-weight: bold }
 </style>
 
-<h1>fluxpackr player verification — <span id="ch"></span> · both players, same origin</h1>
+<h1>open-origin player verification — <span id="ch"></span> · both players, same origin</h1>
 
 <section>
   <strong>HLS (hls.js)</strong>
@@ -117,7 +117,7 @@ function logVisibility(log) {
 }
 
 /* ---------- HLS ---------- */
-// window.fluxpackrHarness reads these two refs after the IIFE returns; a
+// window.openOriginHarness reads these two refs after the IIFE returns; a
 // player that never loaded (unsupported browser) leaves hlsState.unsupported
 // true rather than undefined, so a driver can tell "no player" from "not
 // snapshotted yet".
@@ -377,7 +377,7 @@ function probeFields(name) {
   };
 }
 
-/* ---------- window.fluxpackrHarness ----------
+/* ---------- window.openOriginHarness ----------
  * A structured surface next to the DOM stats above, not instead of them —
  * both read the same counters (`stalls`, `fatal`, `fragments`) so a driven
  * run and a hand-read screen cannot disagree. Kept additive: nothing here
@@ -485,7 +485,7 @@ function dashSnapshot() {
 // dash.js's equivalent is `setRepresentationForTypeByIndex` with ABR off, and its DVR seek is
 // `player.seek()`, which resolves against the manifest's timeline rather
 // than the element's (possibly still-empty) `seekable` range.
-window.fluxpackrHarness = {
+window.openOriginHarness = {
   snapshot() {
     return { hls: hlsSnapshot(), dash: dashSnapshot(), at: performance.now(), visibilityState: document.visibilityState };
   },

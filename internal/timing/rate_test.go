@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/testsupport/timingshapes"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/testsupport/timingshapes"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The rate lock and millisecond-quantised timestamps (TIME-3, m3-contribution
@@ -188,7 +188,7 @@ func TestARunThatSettledAtANewRateOpensAConfiguration(t *testing.T) {
 	}
 	if reanchors != 0 {
 		t.Errorf("the settled rate change also produced %d re-anchoring boundaries;"+
-			" a Configuration change is not one and fluxpackr_reanchors_total must not move", reanchors)
+			" a Configuration change is not one and open_origin_reanchors_total must not move", reanchors)
 	}
 	if want := (api.Rational{Num: 50, Den: 1}); after != want {
 		t.Errorf("the Configuration opened at %d/%d, want %d/%d", after.Num, after.Den, want.Num, want.Den)

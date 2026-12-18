@@ -9,11 +9,11 @@ import (
 	// The bandwidth agreement below is a claim about two renderers, so the other
 	// one has to be in the build. It is a test-only import: the two protocols share
 	// segments, not code, and nothing outside this file reaches across.
-	_ "github.com/Eyevinn/fluxpackr/internal/dash"
+	_ "github.com/Eyevinn/open-origin/internal/dash"
 
-	"github.com/Eyevinn/fluxpackr/internal/paramsets"
-	"github.com/Eyevinn/fluxpackr/internal/testgolden"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/paramsets"
+	"github.com/Eyevinn/open-origin/internal/testgolden"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // A renderer's contract is that it reads api.ManifestInput and nothing else. These

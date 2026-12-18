@@ -14,8 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/pathelem"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/pathelem"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Spill is the second tier of ARC-1's chain: completed segments on local disk,

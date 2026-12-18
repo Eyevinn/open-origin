@@ -13,8 +13,8 @@ import (
 	"cuelang.org/go/cue/literal"
 	"cuelang.org/go/cue/token"
 
-	"github.com/Eyevinn/fluxpackr/internal/ingest"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // configHashLength is how much of the digest a ChannelConfig's hash keeps. It is
@@ -740,7 +740,7 @@ func (c ChannelConfig) EffectiveHLSWindow() time.Duration {
 // segmentDuration and the pulled input, so an edit of any of them (window is the
 // only live field among them) loads the channel awaiting a first read, and
 // reconcile rejects it before either hash is compared (AwaitingFirstRead; hub's
-// awaitingFirstRead; cmd/fluxpackr's pulledKey). The running channel is stopped
+// awaitingFirstRead; cmd/open-origin's pulledKey). The running channel is stopped
 // and is off air until its read applies and a reapply starts it again. The other
 // four live fields stay updates on such a channel.
 func LiveFields() []string {
@@ -821,7 +821,7 @@ func (c ChannelConfig) hash(includeLive bool) string {
 		// as what it resolves to: this hash is in /api/config and the ETag, and a
 		// secret leaves the process in no form (OPS-5). A value rotated behind an
 		// unchanged reference is the per-generation resolve's to pick up (the
-		// keyrings in cmd/fluxpackr), not a restart's.
+		// keyrings in cmd/open-origin), not a restart's.
 		address := input.Address
 		_, _ = fmt.Fprintf(digest,
 			"  mode=%s latency=%s streamid=%q passphraseRef=%s app=%q streamKeyRef=%s republish=%s path=%q\n",

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/monitor/ui"
+	"github.com/Eyevinn/open-origin/internal/config"
+	"github.com/Eyevinn/open-origin/internal/monitor/ui"
 )
 
 // TestTheConsoleIsServedWholeFromTheBinary is #1507's first criterion: / is the

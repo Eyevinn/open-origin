@@ -64,7 +64,7 @@ func waitForFillerDecision(t *testing.T, h *Harness, since time.Time) time.Time 
 			if err != nil {
 				return false, string(body), err
 			}
-			if !strings.Contains(string(body), `fluxpackr_channel_state{channel="ladder",state="FILLER"} 1`) {
+			if !strings.Contains(string(body), `open_origin_channel_state{channel="ladder",state="FILLER"} 1`) {
 				return false, "state not yet FILLER", nil
 			}
 			for _, record := range recordsOfType(timelineRecords(t, h), "state.change") {
@@ -163,7 +163,7 @@ func firstNodeLineAfter(t *testing.T, h *Harness, match string, since time.Time)
 func refusalSeries(body string) []string {
 	var series []string
 	for name, value := range ParseMetrics([]byte(body)) {
-		if strings.HasPrefix(name, "fluxpackr_ingest_refusals_total{") {
+		if strings.HasPrefix(name, "open_origin_ingest_refusals_total{") {
 			series = append(series, fmt.Sprintf("%s = %v", name, value))
 		}
 	}
@@ -172,7 +172,7 @@ func refusalSeries(body string) []string {
 }
 
 // refusalReasons is the distinct reason labels in a scrape's refusal series.
-var refusalReason = regexp.MustCompile(`fluxpackr_ingest_refusals_total\{[^}]*reason="([^"]+)"`)
+var refusalReason = regexp.MustCompile(`open_origin_ingest_refusals_total\{[^}]*reason="([^"]+)"`)
 
 func refusalReasons(body string) []string {
 	seen := map[string]bool{}

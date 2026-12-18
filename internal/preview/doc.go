@@ -8,12 +8,12 @@
 // picture. That is the whole of the feature, and it is the small half of this
 // package.
 //
-// It owns the hardened decode. `/preview.jpg` is the first place in fluxpackr
+// It owns the hardened decode. `/preview.jpg` is the first place in open-origin
 // where attacker-controlled bytes drive compute on the operator's own box, in
 // the monitoring path, where a hang looks exactly like a healthy quiet node —
 // so MON-4's four properties are the deliverable and each of them is structural
 // here rather than advisory: a capacity-one permit, a one-slot Go chan held for
-// each fluxpackr channel (not a mutex and a comment), means at most one decode
+// each open-origin channel (not a mutex and a comment), means at most one decode
 // per channel; a pixel budget read off the SPS *before* any slice is decoded
 // means an oversized bitstream is refused rather than half-reconstructed; a
 // deadline and a `recover` sit on the decoding goroutine's own boundary; and a

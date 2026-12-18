@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/internal/testsupport"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/testsupport"
+	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/datarhei/gosrt"
 )
 
@@ -134,13 +134,13 @@ func TestEveryDoorRefusesEveryBoundItIsGivenAndNamesWhichOne(t *testing.T) {
 			// HTTP door answers 429 with an empty body, because a detail here
 			// would be a fact about the document reaching an unauthenticated
 			// peer (OPS-5). So "the refusal's reason names which limit it hit"
-			// is a claim about fluxpackr_ingest_refusals_total{transport,reason}
+			// is a claim about open_origin_ingest_refusals_total{transport,reason}
 			// and not about anything on the wire. The limiter's own error does
 			// name the bound, and that is asserted where it is reachable:
 			// TestAnOverLimitSourcesBytesNeverReachTheDemuxOrTheProducer below
 			// and TestTheLimitersReasonIsReadBackFromItsError next door.
 			if got := counted.count(each.transport, each.bound); got < 1 {
-				t.Errorf("fluxpackr_ingest_refusals_total{transport=%q,reason=%q} = %d, want at least 1",
+				t.Errorf("open_origin_ingest_refusals_total{transport=%q,reason=%q} = %d, want at least 1",
 					each.transport, each.bound, got)
 			}
 			for _, other := range []string{RefusedConnections, RefusedAttempts, RefusedBytes} {

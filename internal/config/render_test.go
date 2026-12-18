@@ -18,13 +18,13 @@ func TestSecretReferencesStayVisible(t *testing.T) {
 	cfg, err := Load(FromBytes("config.cue", []byte(`
 node: {
 	role: "packager"
-	postgres: dsn: env: "FLUXPACKR_POSTGRES_DSN"
+	postgres: dsn: env: "OPEN_ORIGIN_POSTGRES_DSN"
 }
 `)))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if !strings.Contains(string(cfg.Effective()), "FLUXPACKR_POSTGRES_DSN") {
+	if !strings.Contains(string(cfg.Effective()), "OPEN_ORIGIN_POSTGRES_DSN") {
 		t.Errorf("the effective rendering hides the secret's reference:\n%s", cfg.Effective())
 	}
 }
@@ -33,7 +33,7 @@ node: {
 // open: rejecting a literal credential is no good if the rejection message —
 // which is logged and returned over HTTP — quotes it back.
 func TestAnInlinedSecretIsNotEchoedBack(t *testing.T) {
-	const credential = "postgres://fluxpackr:hunter2@db/fluxpackr"
+	const credential = "postgres://open-origin:hunter2@db/open-origin"
 
 	_, err := Load(FromBytes("config.cue", []byte(
 		"node: {role: \"packager\", postgres: dsn: \""+credential+"\"}\n")))

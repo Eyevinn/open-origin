@@ -3,7 +3,7 @@
 
 `make conformance` calls this on the JSON the validator writes:
 
-    ./hack/conformance/msvverdict.py /tmp/fluxpackr-conformance/ladder.json
+    ./hack/conformance/msvverdict.py /tmp/open-origin-conformance/ladder.json
 
 It exists because **mediastreamvalidator exits 0 while printing "MUST fix
 issues"** — observed on 1.24.5 (686.23b-241115) both against a deliberately

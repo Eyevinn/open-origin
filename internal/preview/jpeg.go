@@ -9,8 +9,8 @@ import (
 	"github.com/Eyevinn/hi264/pkg/yuv"
 	hevcframe "github.com/Eyevinn/hi265/pkg/frame"
 
-	"github.com/Eyevinn/fluxpackr/internal/paramsets"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/paramsets"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // jpegQuality is what the preview is encoded at.

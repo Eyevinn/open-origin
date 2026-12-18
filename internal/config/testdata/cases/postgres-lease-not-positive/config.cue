@@ -2,6 +2,6 @@
 // Milestone HA, and it is bounded now so that milestone inherits the bound
 // rather than meeting it.
 node: postgres: {
-	dsn: file: "/run/secrets/fluxpackr-dsn"
+	dsn: file: "/run/secrets/open-origin-dsn"
 	leaseTTL: "0s"
 }

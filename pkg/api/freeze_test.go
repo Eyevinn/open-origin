@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/open-origin/internal/testgolden"
 )
 
 // NFR-11's freeze discipline is a doc-comment convention, and a convention that
@@ -345,7 +345,7 @@ func TestPkgAPIImportsOnlyTheStandardLibrary(t *testing.T) {
 				continue
 			}
 			t.Errorf("%s imports %q; pkg/api compiles against the standard library only, so that\n"+
-				"`go get github.com/Eyevinn/fluxpackr/pkg/api` pulls no transitive dependency (NFR-10)",
+				"`go get github.com/Eyevinn/open-origin/pkg/api` pulls no transitive dependency (NFR-10)",
 				fset.Position(spec.Pos()).Filename, path)
 		}
 	}

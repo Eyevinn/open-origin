@@ -142,7 +142,7 @@ func TestTheSoakSampleStepGradesTheSeriesItAlreadyTook(t *testing.T) {
 // dash.js-library-blocked slot (the startup getCurrentDVRInfo().range
 // null-dereference documented in hack/player/README.md's "Known library
 // defect" section -- external, pinned, unmodified dash.js 4.7.4 code, not a
-// fluxpackr defect) keeps the combined verdict off "passed" even when every
+// open-origin defect) keeps the combined verdict off "passed" even when every
 // measurement that actually ran was clean. A weekly report that reads
 // blocked-not-failed every time for that one third-party reason must not be
 // read as a failing lane -- so this report renders its own player-step

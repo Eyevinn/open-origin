@@ -3,7 +3,7 @@
 // `segdir`/`segdirQuota` pair on the node, and a ten-minute window instead of
 // sixty seconds.
 //
-//	fluxpackr serve -config examples/dvr-spill.cue
+//	open-origin serve -config examples/dvr-spill.cue
 //
 // Feed it with the same baseline command single-track.cue names, unchanged —
 // this file differs in what the node does with the segments, not in what the
@@ -26,7 +26,7 @@
 // packs on disk and is served from there. Reading that small number as "the
 // window is not being retained" is the mistake this example exists to pre-empt.
 // The series that does answer for the window is
-// `fluxpackr_time_shift_depth_seconds`, which is the node's depth across both
+// `open_origin_time_shift_depth_seconds`, which is the node's depth across both
 // tiers and should reach 600 or a little over; the manifest agrees:
 //
 //	curl -s localhost:8081/channels/demo/dash/manifest.mpd | grep timeShiftBufferDepth
@@ -67,7 +67,7 @@ node: {
 	// Nothing stats this at load time — the tier creates it on the way up
 	// (store.NewSpill's MkdirAll), and a directory it cannot create fails
 	// startup rather than degrading to RAM-only.
-	segdir: "/tmp/fluxpackr-spill"
+	segdir: "/tmp/open-origin-spill"
 
 	// segdir and segdirQuota are one decision written as two fields; setting
 	// either alone is a validation error. 1 GiB is far more than this single

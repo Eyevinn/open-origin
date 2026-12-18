@@ -3,7 +3,7 @@
 // itself; a written window is kept. With no running node the tier is the
 // document's node.segdir, the one a node starting on it opens.
 node: {
-	segdir:      "/var/lib/fluxpackr/segments"
+	segdir:      "/var/lib/open-origin/segments"
 	segdirQuota: "64GiB"
 }
 

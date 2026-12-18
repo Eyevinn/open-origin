@@ -27,9 +27,9 @@ import (
 	"github.com/Eyevinn/mp4ff/hevc"
 	"github.com/Eyevinn/mp4ff/mp4"
 
-	"github.com/Eyevinn/fluxpackr/internal/paramsets"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/paramsets"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // DASH-IF CMAF-Ingest Interface 1: the receiver half (ING-14, FR-3,
@@ -257,14 +257,14 @@ import (
 // (input.cue's #Address disjunction).
 const TransportCMAFIngest = "cmaf-ingest"
 
-// CMAFIngestEdge is the fluxpackr_dropped_units_total edge this door counts on
+// CMAFIngestEdge is the open_origin_dropped_units_total edge this door counts on
 // (#658): the units a session still held when it closed, and the rest of any
 // fragment a POST was delivering into it. internal/monitor names it in its edge
 // vocabulary from here, so the string is spelled once.
 const CMAFIngestEdge = TransportCMAFIngest
 
 // The reasons this door refuses, which are the reason label values of
-// fluxpackr_ingest_refusals_total{transport="cmaf-ingest"} (#156's series).
+// open_origin_ingest_refusals_total{transport="cmaf-ingest"} (#156's series).
 //
 // A closed set declared in the transport's own file, which is the contract that
 // series' help text states: the limiter's three live in limits.go and these are
@@ -754,7 +754,7 @@ type errIngestRefused struct {
 	detail string
 
 	// counted says the refusal has already reached
-	// fluxpackr_ingest_refusals_total. The door limiter counts its own three
+	// open_origin_ingest_refusals_total. The door limiter counts its own three
 	// (limits.go), so a handler that counted every refusal it answered would
 	// double every rate refusal.
 	counted bool
@@ -2415,7 +2415,7 @@ func (t *cmafTrack) units(
 //
 // There is exactly one CMAF-Ingest door per process — listeners.cmafIngest is
 // node-level, not per channel — and two things have to find each other across
-// it: the handler, which cmd/fluxpackr builds from the document and hands to
+// it: the handler, which cmd/open-origin builds from the document and hands to
 // internal/output for binding, and each input's branch, which the registry
 // builds when its channel starts. Neither can reach the other through a
 // parameter, so the door is a package-level pointer this package owns.
@@ -3194,7 +3194,7 @@ func (s *cmafSession) stalledTrack(track api.TrackID, idle time.Duration) (count
 // counted once, and either a line per track or, when every track is past the
 // bound, one line and one loss for the input.
 //
-// The counter is fluxpackr_ingest_refusals_total{reason="idle"} and the line is
+// The counter is open_origin_ingest_refusals_total{reason="idle"} and the line is
 // its own rather than "a cmaf-ingest request was refused", because there is no
 // request here to refuse — this is the arm that fires between two of them. What
 // makes them the same reason is the operator's question, which is the same

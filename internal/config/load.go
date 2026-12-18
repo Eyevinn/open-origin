@@ -25,11 +25,11 @@ import (
 	cueerrors "cuelang.org/go/cue/errors"
 	"cuelang.org/go/cue/parser"
 
-	"github.com/Eyevinn/fluxpackr/internal/iframe"
-	"github.com/Eyevinn/fluxpackr/internal/ingest"
-	"github.com/Eyevinn/fluxpackr/internal/pathelem"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/iframe"
+	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/pathelem"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The schema travels inside the binary. Shipping a schema/ directory beside the
@@ -1006,7 +1006,7 @@ func checkDurations(cfg *Config, document cue.Value) error {
 // than of the document: POST /api/config/validate must not reject a document
 // that is perfectly sound for a node bound on 127.0.0.1, and the flag layer can
 // still move the address after the file was written. It lives in
-// cmd/fluxpackr's startup path (MON-10).
+// cmd/open-origin's startup path (MON-10).
 //
 // #TLS's rules joined them for the same reason (MON-8). They are a relation
 // between mode and the fields the mode needs, and stating them in CUE means
@@ -2341,7 +2341,7 @@ func article(kind string) string {
 // returns false while any *other* video track still agreed with the anchor in
 // force: on a three-rung ladder from three inputs, a standby for one rung would
 // fail over that leg alone, the suspect run would be refused, every unit in it
-// dropped, and fluxpackr_segments_refused_total would climb — one rung producing
+// dropped, and open_origin_segments_refused_total would climb — one rung producing
 // nothing, the channel DEGRADED, and no Interval opened. So the rule is not "a
 // standby declares the same names as an active": it is "a standby declares the
 // whole video track set the channel's actives declare between them", which
@@ -2706,7 +2706,7 @@ func checkRouting(channel ChannelConfig, id, prefix string, paths map[string]str
 			// that holds them (internal/ingest's routeForKey), so a second input
 			// holding the same pair is one no publish reaches (#733). Here the
 			// pair is compared by reference; two references to one value are
-			// refused when the node resolves them (cmd/fluxpackr's
+			// refused when the node resolves them (cmd/open-origin's
 			// ertmpCollisions).
 			pair := ertmpPair{app: address.App, key: key.String()}
 			holder := ertmpHolder{input: prefix + "inputs." + name, door: door}

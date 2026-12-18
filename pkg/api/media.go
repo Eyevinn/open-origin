@@ -56,7 +56,7 @@ type TrackRef struct {
 	Track    TrackID
 }
 
-// CodecID identifies a codec in fluxpackr's own vocabulary rather than a
+// CodecID identifies a codec in open-origin's own vocabulary rather than a
 // library's. That indirection is the point: a parsed third-party codec struct in
 // this package would put its upstream's release cadence on our public surface
 // (NFR-10), so a Configuration's codec identity travels as one of the constants

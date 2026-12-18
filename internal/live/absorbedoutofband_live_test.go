@@ -82,7 +82,7 @@ func TestAnEncoderWhoseSamplesCarryNoSetsDecodesFromItsOwnInit(t *testing.T) {
 				t.Logf("position %d decoded cleanly from %s", position.Number, position.Init)
 			}
 
-			adopted := fmt.Sprintf(`fluxpackr_format_adoptions_total{channel="ladder",outcome="adopted",track=%q}`,
+			adopted := fmt.Sprintf(`open_origin_format_adoptions_total{channel="ladder",outcome="adopted",track=%q}`,
 				door.video)
 			if value, present, body, err := h.metric(adopted); err != nil || !present || value != 1 {
 				t.Errorf("%s = %v (present=%t, err=%v), want 1: the join opened no boundary of its own\n%s",

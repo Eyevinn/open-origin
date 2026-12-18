@@ -8,8 +8,8 @@ import (
 	"github.com/Eyevinn/hi265/pkg/timecode"
 	"github.com/Eyevinn/mp4ff/hevc"
 
-	"github.com/Eyevinn/fluxpackr/internal/paramsets"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/paramsets"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The HEVC floor this package will encode against, asserted at compile time.

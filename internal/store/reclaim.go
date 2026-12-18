@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // Startup's posture toward segdir, and why the tier supplies the mechanism
@@ -69,7 +69,7 @@ import (
 // Resumability does not appear in that list any more, and its absence is the
 // point rather than an omission. The first version conditioned the sweep on
 // whether api.TimingLockAt could still project a Configuration for a channel
-// (cmd/fluxpackr's channelsThatMayResume, now gone), because under a
+// (cmd/open-origin's channelsThatMayResume, now gone), because under a
 // delete-everything rule that projection was the only thing standing between a
 // restart and a resumed channel's DVR window. Keeping every committed pack of
 // every configured channel is strictly the safer answer in the same future: a
@@ -82,13 +82,13 @@ import (
 // startup's posture toward segdir is a node question, not a channel's. The tier
 // serves one channel's configuration and the directory belongs to the node. So
 // NewSpill still neither scans nor deletes, this is never called from inside the
-// tier, and cmd/fluxpackr decides whether a node sweeps at all and which
+// tier, and cmd/open-origin decides whether a node sweeps at all and which
 // channels it is holding — while the walk itself lives here, beside packPath,
 // because the shape it matches has to be the shape packPath writes and two
 // copies of that shape in two packages is the one drift this file cannot
 // survive.
 
-// segDirMarker is the file that says "fluxpackr writes this directory, and
+// segDirMarker is the file that says "open-origin writes this directory, and
 // deletes from it". It is the evidence, and requiring it is the whole of this
 // sweep's safety: a path-shape match alone is weak — {a}/{1}/{b}/{2}.pack is a
 // shape another program could plausibly produce — and deleting a tree this node
@@ -99,18 +99,18 @@ import (
 // of channel names is a property worth keeping. An operator looking for what
 // owns the directory runs `ls -a`, and the marker's own text tells them the
 // rest.
-const segDirMarker = ".fluxpackr-segdir"
+const segDirMarker = ".open-origin-segdir"
 
 // segDirMarkerText is written into the marker rather than leaving it empty,
 // because the person who finds this file is an operator wondering what created
 // it, and an empty file answers nothing. It states the layout, what survives a
 // restart and what does not, so that the sentences an operator needs are in the
 // directory itself and not only in this repository.
-const segDirMarkerText = `fluxpackr spill directory (node.segdir).
+const segDirMarkerText = `open-origin spill directory (node.segdir).
 
 Media below this file is written as {channel}/{configID}/{track}/{partition}.pack.
 
-At startup fluxpackr keeps every pack that carries a commit footer and belongs to
+At startup open-origin keeps every pack that carries a commit footer and belongs to
 a channel this node still has configured: those packs go on being served, their
 bytes are counted against node.segdir_quota, and they leave later on the ordinary
 live-window policy. It deletes the rest — a pack with no footer, which holds
@@ -132,7 +132,7 @@ still had open, so a footerless pack under a configured channel means the
 previous run did not finish draining: it was killed, it crashed, or this volume
 refused the write. That is logged as a warning at the next start.
 
-fluxpackr deletes only files matching that layout, and only in a directory
+open-origin deletes only files matching that layout, and only in a directory
 holding this marker. Do not keep anything else here.
 `
 
@@ -222,7 +222,7 @@ type Reclamation struct {
 // A directory with no marker is adopted rather than emptied: the marker is
 // written, nothing is deleted and nothing is counted, and the next start
 // reclaims. That costs one run's worth of orphans exactly once per volume — on
-// the first start of a build that has this code, and on a volume fluxpackr has
+// the first start of a build that has this code, and on a volume open-origin has
 // used before — and buys the guarantee that this function's first act on an
 // unfamiliar directory is never a delete.
 //

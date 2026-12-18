@@ -8,7 +8,7 @@ import (
 
 	"github.com/Eyevinn/mp4ff/mp4"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // TestASlatePositionHandsOverToAReorderedFeedWithoutOverlap is #297, on the shape

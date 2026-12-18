@@ -69,13 +69,13 @@ func TestOneOfTwoSRTInputsGoingAwayDegradesTheChannelAndFillsOnlyItsTracks(t *te
 	h.expectsWarning("the input went away; rebinding",
 		"the audio feeder's connection closes, and that SourceLost is this lane's subject")
 
-	const filled = `fluxpackr_segments_filled_total{channel="ladder",track="a-main"}`
+	const filled = `open_origin_segments_filled_total{channel="ladder",track="a-main"}`
 	cut := len(processText(h.node))
 	stopProcess(audio)
 	h.WaitFor(15*time.Second, "DEGRADED with the audio track filled", func() (bool, string, error) {
 		body, err := h.metrics()
 		text := string(body)
-		return strings.Contains(text, `fluxpackr_channel_state{channel="ladder",state="DEGRADED"} 1`) &&
+		return strings.Contains(text, `open_origin_channel_state{channel="ladder",state="DEGRADED"} 1`) &&
 			ParseMetrics(body)[filled] >= 3, text, err
 	})
 	since := processText(h.node)[cut:]
@@ -91,7 +91,7 @@ func TestOneOfTwoSRTInputsGoingAwayDegradesTheChannelAndFillsOnlyItsTracks(t *te
 		}
 	}
 	if body, err := h.metrics(); err != nil ||
-		ParseMetrics(body)[`fluxpackr_segments_filled_total{channel="ladder",track="v1080"}`] != 0 {
+		ParseMetrics(body)[`open_origin_segments_filled_total{channel="ladder",track="v1080"}`] != 0 {
 		t.Errorf("the video track was filled while its input kept delivering (err=%v):\n%s", err, body)
 	}
 

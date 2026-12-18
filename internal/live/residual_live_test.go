@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/packager"
+	"github.com/Eyevinn/open-origin/internal/packager"
 )
 
 // Concern: the PTS-residual histogram reads the input's injected arrival error
@@ -42,7 +42,7 @@ channels: %s: {
 }
 `
 
-// residualBuckets are fluxpackr_ingest_pts_residual_seconds's le values as the
+// residualBuckets are open_origin_ingest_pts_residual_seconds's le values as the
 // exposition writes them (epic #1254 decision 12).
 var residualBuckets = []string{"0.0005", "0.001", "0.002", "0.005", "0.01", "0.02", "0.04", "+Inf"}
 
@@ -126,11 +126,11 @@ func TestTheResidualHistogramReadsTheInput(t *testing.T) {
 			}
 			metrics := ParseMetrics(body)
 			bucket := func(side, le string) float64 {
-				return metrics[`fluxpackr_ingest_pts_residual_seconds_bucket{channel="`+arm.channel+
+				return metrics[`open_origin_ingest_pts_residual_seconds_bucket{channel="`+arm.channel+
 					`",side="`+side+`",track="v1080",le="`+le+`"}`]
 			}
 			count := func(side string) (float64, bool) {
-				v, ok := metrics[`fluxpackr_ingest_pts_residual_seconds_count{channel="`+arm.channel+
+				v, ok := metrics[`open_origin_ingest_pts_residual_seconds_count{channel="`+arm.channel+
 					`",side="`+side+`",track="v1080"}`]
 				return v, ok
 			}
@@ -139,7 +139,7 @@ func TestTheResidualHistogramReadsTheInput(t *testing.T) {
 			if !haveLate || !haveEarly {
 				t.Fatalf("no residual series for v1080 on both sides:\n%s", body)
 			}
-			if strings.Contains(string(body), `fluxpackr_ingest_pts_residual_seconds_count{channel="`+arm.channel+
+			if strings.Contains(string(body), `open_origin_ingest_pts_residual_seconds_count{channel="`+arm.channel+
 				`",side="late",track="a-main"}`) {
 				t.Error("a-main exports a residual; no source defines an audio lattice")
 			}
@@ -149,8 +149,8 @@ func TestTheResidualHistogramReadsTheInput(t *testing.T) {
 					row = append(row, fmt.Sprintf("%s≤%s:%.0f", side, le, bucket(side, le)))
 				}
 			}
-			sigma := metrics[`fluxpackr_ingest_frame_noise_seconds{channel="`+arm.channel+`",track="v1080"}`]
-			within := metrics[`fluxpackr_ingest_jumps_within_noise_total{channel="`+arm.channel+`",track="v1080"}`]
+			sigma := metrics[`open_origin_ingest_frame_noise_seconds{channel="`+arm.channel+`",track="v1080"}`]
+			within := metrics[`open_origin_ingest_jumps_within_noise_total{channel="`+arm.channel+`",track="v1080"}`]
 			reanchors := reanchorsOf(metrics, arm.channel)
 			t.Logf("%s: %.0f early, %.0f late; %s; σ %.4f ms; %.0f re-anchors, %.0f within the noise",
 				arm.channel, early, late, strings.Join(row, " "), sigma*1e3, reanchors, within)
@@ -179,7 +179,7 @@ func TestTheResidualHistogramReadsTheInput(t *testing.T) {
 			}
 			for _, track := range []string{"v1080", "a-main"} {
 				for _, identity := range packager.Identities() {
-					key := `fluxpackr_output_identity_violations_total{channel="` + arm.channel + `",identity="` +
+					key := `open_origin_output_identity_violations_total{channel="` + arm.channel + `",identity="` +
 						identity + `",track="` + track + `"}`
 					if v, ok := metrics[key]; !ok || v != 0 {
 						t.Errorf("%s = %v (exported %v), want 0", key, v, ok)

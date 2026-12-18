@@ -10,9 +10,9 @@ import (
 	"github.com/Eyevinn/hi264/pkg/yuv"
 	"github.com/Eyevinn/mp4ff/avc"
 
-	"github.com/Eyevinn/fluxpackr/internal/paramsets"
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/paramsets"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // lengthPrefix is the four-byte NAL length an avcC with lengthSizeMinusOne=3

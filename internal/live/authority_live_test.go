@@ -80,7 +80,7 @@ func outOfBandLine(track string) *regexp.Regexp {
 // departure, as the leg is held a segment from there ("persistently", one
 // segment duration), so the line comes about two segments after the step; the
 // bound adds half a segment for the delivery. lo's media is refused and
-// counted on fluxpackr_units_unanchorable_total (A26), the filler covers its
+// counted on open_origin_units_unanchorable_total (A26), the filler covers its
 // positions, and hi loses nothing: no position of it filled, no unit dropped
 // by the packager (decision 3).
 //
@@ -199,7 +199,7 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 		t.Run(arm.name, func(t *testing.T) {
 			h := start(t, onset, arm.step)
 			h.expectsWarning(outOfBandWarning, arm.why)
-			h.expectsCounterToMove("fluxpackr_units_unanchorable_total",
+			h.expectsCounterToMove("open_origin_units_unanchorable_total",
 				"lo's media is refused outside the band and counted on A26 (#1262, decision O3)")
 			h.expectsDiscards("packager", arm.placed+" before the keyframe that shows lo left the band open a "+
 				"position off a sync sample, and the packager drops them (loseHead) before the stage can know; "+
@@ -227,16 +227,16 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 				t.Logf("the WARN came %s after lo stepped", after)
 			}
 			h.WaitFor(settle*d+5*time.Second, "lo's positions filled and its media counted", func() (bool, string, error) {
-				filled, refused := metric(h, "fluxpackr_segments_filled_total", "v540"), metric(h, "fluxpackr_units_unanchorable_total", "v540")
+				filled, refused := metric(h, "open_origin_segments_filled_total", "v540"), metric(h, "open_origin_units_unanchorable_total", "v540")
 				return filled >= settle && refused > 0, fmt.Sprintf("v540 filled %v, refused %v", filled, refused), nil
 			})
 			if n := strings.Count(processText(h.node), outOfBandWarning); n != 1 {
 				t.Errorf("the node wrote the WARN %d times, want once while lo stays outside the band", n)
 			}
-			if got := metric(h, "fluxpackr_units_unanchorable_total", "v1080"); got != 0 {
+			if got := metric(h, "open_origin_units_unanchorable_total", "v1080"); got != 0 {
 				t.Errorf("v1080 had %v units refused, want none: only the leg outside the band loses media", got)
 			}
-			if got := metric(h, "fluxpackr_segments_filled_total", "v1080"); got != 0 {
+			if got := metric(h, "open_origin_segments_filled_total", "v1080"); got != 0 {
 				t.Errorf("v1080 had %v positions filled, want none", got)
 			}
 			t.Logf("the channel re-anchored %v times", reanchoredOnHi(t, h))
@@ -245,7 +245,7 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 				if err != nil {
 					t.Fatalf("metrics: %v", err)
 				}
-				return ParseMetrics(body)[fmt.Sprintf(`fluxpackr_dropped_units_total{channel="twoencoders",edge="packager",track=%q}`, track)]
+				return ParseMetrics(body)[fmt.Sprintf(`open_origin_dropped_units_total{channel="twoencoders",edge="packager",track=%q}`, track)]
 			}
 			if got := dropped("v540"); got > arm.bound {
 				t.Errorf("the packager dropped %v units of v540, want at most %v: %s before the keyframe that shows "+
@@ -267,7 +267,7 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 			return time.Duration(lo)*frame >= settle*d+d, fmt.Sprintf("lo %d frames", lo), nil
 		})
 		for _, track := range []string{"v1080", "v540"} {
-			if got := metric(h, "fluxpackr_segments_filled_total", track); got != 0 {
+			if got := metric(h, "open_origin_segments_filled_total", track); got != 0 {
 				t.Errorf("%s had %v positions filled, want none: inside the band nothing is lost", track, got)
 			}
 		}
@@ -338,11 +338,11 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 			if arm.refused {
 				h.expectsWarning(outOfBandWarning, "lo starts ahead of its map past the packager's grace "+
 					"and is refused, across hi's re-anchors too (#1809, user 2026-11-10)")
-				h.expectsCounterToMove("fluxpackr_units_unanchorable_total",
+				h.expectsCounterToMove("open_origin_units_unanchorable_total",
 					"lo's media is refused on A26 ahead of its map past the packager's grace (#1809)")
 			}
 			// The channel's start, to within 50 ms: the harness returns once its
-			// 50 ms poll of the node's output sees "fluxpackr serving", so began
+			// 50 ms poll of the node's output sees "open-origin serving", so began
 			// trails the sink's start by up to that, and the start grace runs
 			// from the sink's.
 			began := time.Now()
@@ -381,9 +381,9 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 			}
 			offset := onset + gops*key
 			degraded := func() (bool, string) {
-				produced := metric(h, "fluxpackr_segments_produced_total", "v1080")
+				produced := metric(h, "open_origin_segments_produced_total", "v1080")
 				body, _ := h.metrics()
-				on := strings.Contains(string(body), `fluxpackr_channel_state{channel="twoencoders",state="DEGRADED"} 1`)
+				on := strings.Contains(string(body), `open_origin_channel_state{channel="twoencoders",state="DEGRADED"} 1`)
 				return on, fmt.Sprintf("DEGRADED %t, v1080 produced %v", on, produced)
 			}
 			if arm.refused {
@@ -414,7 +414,7 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 			}
 			if arm.refused {
 				h.WaitFor(settle*d+15*time.Second, "one WARN naming v540 and its media counted", func() (bool, string, error) {
-					refused := metric(h, "fluxpackr_units_unanchorable_total", "v540")
+					refused := metric(h, "open_origin_units_unanchorable_total", "v540")
 					warned := outOfBandLine("v540").MatchString(processText(h.node))
 					return warned && refused > 0, fmt.Sprintf("v540 refused %v, warned %v", refused, warned), nil
 				})
@@ -445,15 +445,15 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 				// grace's remainder and for them.
 				h.WaitFor(grace+settle*d, "the channel DEGRADED and serving hi's segments after the refusal", func() (bool, string, error) {
 					on, state := degraded()
-					return on && metric(h, "fluxpackr_segments_produced_total", "v1080") >= settle, state, nil
+					return on && metric(h, "open_origin_segments_produced_total", "v1080") >= settle, state, nil
 				})
 				if n := strings.Count(processText(h.node), outOfBandWarning); n != 1 {
 					t.Errorf("the node wrote the WARN %d times, want once", n)
 				}
-				if got := metric(h, "fluxpackr_units_unanchorable_total", "v1080"); got != 0 {
+				if got := metric(h, "open_origin_units_unanchorable_total", "v1080"); got != 0 {
 					t.Errorf("v1080 had %v units refused, want none: only lo is refused", got)
 				}
-				if got := metric(h, "fluxpackr_segments_filled_total", "v1080"); got != 0 {
+				if got := metric(h, "open_origin_segments_filled_total", "v1080"); got != 0 {
 					t.Errorf("v1080 had %v positions filled, want none", got)
 				}
 				// Which side of the degraded open hi's first re-anchor fell, so a
@@ -476,7 +476,7 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 				}
 				t.Logf("hi's first re-anchor: %s", side)
 			} else {
-				if got := metric(h, "fluxpackr_units_unanchorable_total", "v540"); got != 0 {
+				if got := metric(h, "open_origin_units_unanchorable_total", "v540"); got != 0 {
 					t.Errorf("v540 had %v units refused, want none: a leg with nothing placed goes on the map in force", got)
 				}
 				if strings.Contains(processText(h.node), outOfBandWarning) {

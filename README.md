@@ -1,9 +1,9 @@
-<img src="images/fluxpackr-logo.svg" alt="fluxpackr – live origin packager in Go" width="520">
+<img src="images/open-origin-logo.svg" alt="open-origin – live origin packager in Go" width="520">
 
-[![ci](https://github.com/Eyevinn/fluxpackr/actions/workflows/ci.yml/badge.svg)](https://github.com/Eyevinn/fluxpackr/actions/workflows/ci.yml)
-[![govulncheck](https://github.com/Eyevinn/fluxpackr/actions/workflows/govulncheck.yml/badge.svg)](https://github.com/Eyevinn/fluxpackr/actions/workflows/govulncheck.yml)
-[![Go Reference](https://pkg.go.dev/badge/github.com/Eyevinn/fluxpackr.svg)](https://pkg.go.dev/github.com/Eyevinn/fluxpackr)
-[![license](https://img.shields.io/github/license/Eyevinn/fluxpackr.svg)](https://github.com/Eyevinn/fluxpackr/blob/main/LICENSE)
+[![ci](https://github.com/Eyevinn/open-origin/actions/workflows/ci.yml/badge.svg)](https://github.com/Eyevinn/open-origin/actions/workflows/ci.yml)
+[![govulncheck](https://github.com/Eyevinn/open-origin/actions/workflows/govulncheck.yml/badge.svg)](https://github.com/Eyevinn/open-origin/actions/workflows/govulncheck.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/Eyevinn/open-origin.svg)](https://pkg.go.dev/github.com/Eyevinn/open-origin)
+[![license](https://img.shields.io/github/license/Eyevinn/open-origin.svg)](https://github.com/Eyevinn/open-origin/blob/main/LICENSE)
 
 **A pure-Go live origin packager that conditions contribution feeds *once* — onto a wall-clock
 grid — and serves DASH, HLS and (later) MoQ from the same bytes.**
@@ -38,8 +38,8 @@ Then, in a second terminal:
 
 ```sh
 make check                                   # build · test · lint · the pkg/api gates
-./fluxpackr version                          # version, commit, build date (from the build's own metadata)
-./fluxpackr serve -config examples/single-track.cue
+./open-origin version                          # version, commit, build date (from the build's own metadata)
+./open-origin serve -config examples/single-track.cue
 ffplay 'http://127.0.0.1:8081/channels/demo/hls/index.m3u8'
 ```
 
@@ -86,7 +86,7 @@ watching the stream in a real browser, what to try by hand, and what a restart c
 
 ## The idea
 
-Most packagers are built as a pipeline that produces *streams*. fluxpackr is built around a much
+Most packagers are built as a pipeline that produces *streams*. open-origin is built around a much
 stronger claim: **if every segment's position in time is decided by arithmetic instead of by state,
 then almost everything expensive downstream becomes free.**
 
@@ -165,7 +165,7 @@ timing anchor and one at-rest key), with **filler spans** in between. The grid n
 
 - **input lost** → slate on the same grid, sharing the live init segment: the player splices with
   no re-initialization, and the live timeline stays unbroken.
-- **encoder restarted** → the timestamps broke, so fluxpackr *re-anchors* into a new Interval. Same
+- **encoder restarted** → the timestamps broke, so open-origin *re-anchors* into a new Interval. Same
   Configuration, same grid, same `availabilityStartTime`; the store's strictly-monotonic segment
   numbering makes overlap structurally impossible.
 - **format actually changed** → a new Configuration, a new grid, a new storage namespace — while the

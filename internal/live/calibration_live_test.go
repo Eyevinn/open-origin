@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The calibration lane (OPS-1, FR-12): one transport at one channel count,
@@ -213,7 +213,7 @@ func startCalibrationRun(t *testing.T, transport string, channels int, thumbnail
 		}
 		log := processText(h.node)
 		if !strings.Contains(log, "address already in use") || attempt == 3 {
-			t.Fatalf("fluxpackr did not start on attempt %d\n%s", attempt, h.diagnostics("startup", nil))
+			t.Fatalf("open-origin did not start on attempt %d\n%s", attempt, h.diagnostics("startup", nil))
 		}
 		stopProcess(h.node)
 		h.node = nil
@@ -254,7 +254,7 @@ func (r *calibrationRun) writeCredentials() {
 // committed document must not carry a credential (OPS-5), so the harness writes
 // it where the document points.
 func calibrationStreamKey(index int) string {
-	return fmt.Sprintf("fluxpackr-calibration-key-%02d", index)
+	return fmt.Sprintf("open-origin-calibration-key-%02d", index)
 }
 
 // calibrationOutputs is the transport half of the one feeder's command line:
@@ -551,7 +551,7 @@ func (r *calibrationRun) reportDroppedUnits() {
 	for name, value := range ParseMetrics(body) {
 		// The ingest edge only: a stage edge has a series per track (#768),
 		// and this counts channels.
-		if strings.HasPrefix(name, "fluxpackr_dropped_units_total{") &&
+		if strings.HasPrefix(name, "open_origin_dropped_units_total{") &&
 			strings.Contains(name, fmt.Sprintf(`edge=%q`, calibrationDropEdge(r.spec.Transport))) && value > 0 {
 			total += value
 			channels++
@@ -576,7 +576,7 @@ func (r *calibrationRun) requireTilesWereDecoded() {
 	}
 	failed, series := 0.0, 0
 	for name, value := range ParseMetrics(body) {
-		if strings.HasPrefix(name, "fluxpackr_thumbnail_failures_total{") {
+		if strings.HasPrefix(name, "open_origin_thumbnail_failures_total{") {
 			failed += value
 			series++
 		}
@@ -604,7 +604,7 @@ func (r *calibrationRun) requireTilesWereDecoded() {
 
 // calibrationContext is what a calibration number means nothing without: a
 // per-channel cost is a fact about a machine, a feed and a channel shape rather
-// than about fluxpackr, so the three travel with the numbers in the same
+// than about open-origin, so the three travel with the numbers in the same
 // report. It is measurementContext's counterpart for a lane whose feed is not
 // an encoder.
 func (r *calibrationRun) calibrationContext() map[string]any {

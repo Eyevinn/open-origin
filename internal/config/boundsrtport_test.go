@@ -7,10 +7,10 @@ import (
 )
 
 // TestInputsOnTheBoundSRTPortJudgesTheDoorThatIsBound is #615's function on its
-// own, over the rows the reload test in cmd/fluxpackr does not reach: when it
+// own, over the rows the reload test in cmd/open-origin does not reach: when it
 // stays silent, and that a generation with no SRT door at all is still checked
 // against the one the node bound. A node that bound no door never calls it
-// (resolveGeneration, cmd/fluxpackr's reloadsrtport_test.go).
+// (resolveGeneration, cmd/open-origin's reloadsrtport_test.go).
 func TestInputsOnTheBoundSRTPortJudgesTheDoorThatIsBound(t *testing.T) {
 	const boundPort, movedPort = 6000, 6001
 	bound := ListenerConfig{Host: "127.0.0.1", Port: boundPort}

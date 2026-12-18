@@ -89,8 +89,8 @@ func waitForAudioOnlyFill(t *testing.T, h *Harness, before map[string]float64, s
 				return false, string(body), err
 			}
 			values := ParseMetrics(body)
-			degraded := values[`fluxpackr_channel_state{channel="ladder",state="DEGRADED"}`] == 1
-			filled := values[`fluxpackr_segments_filled_total{channel="ladder",track="a-main"}`]
+			degraded := values[`open_origin_channel_state{channel="ladder",state="DEGRADED"}`] == 1
+			filled := values[`open_origin_segments_filled_total{channel="ladder",track="a-main"}`]
 			records := recordsOfType(withoutFillerJoins(timelineRecords(t, h)), "filler.opened")
 			state := fmt.Sprintf("degraded=%t a-main filled=%.0f (was %.0f) spans=%d (was %d)",
 				degraded, filled, before["a-main"], len(records), spansBefore)
@@ -116,7 +116,7 @@ func TestAnEAC3ChannelFillsItsAudioWithSilence(t *testing.T) {
 
 	configID := configIDInForce(t, h, "a-main")
 	initBefore := fetchInitDigest(t, h, configID, "a-main")
-	videoProducedKey := `fluxpackr_segments_produced_total{channel="ladder",track="v720"}`
+	videoProducedKey := `open_origin_segments_produced_total{channel="ladder",track="v720"}`
 	openings := make([]time.Time, 0, dolbyCycles)
 
 	for cycle := 1; cycle <= dolbyCycles; cycle++ {

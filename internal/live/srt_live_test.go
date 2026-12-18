@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // SRT's two directions, and the one thing SRT changes downstream (ING-4).
@@ -56,9 +56,9 @@ func TestASRTListenerModeInputServesAChannelAndADisconnectFillsItAheadOfStarvati
 	h.startSRTFeed()
 	waitForLive(t, h, "v1080", "a-main")
 
-	restartKey := `fluxpackr_channel_restarts_total{channel="ladder"}`
-	producedKey := `fluxpackr_segments_produced_total{channel="ladder",track="v1080"}`
-	refusalPrefix := "fluxpackr_ingest_refusals_total"
+	restartKey := `open_origin_channel_restarts_total{channel="ladder"}`
+	producedKey := `open_origin_segments_produced_total{channel="ladder",track="v1080"}`
+	refusalPrefix := "open_origin_ingest_refusals_total"
 	restartsBefore, _, _, _ := h.metric(restartKey)
 	producedBefore, _, _, _ := h.metric(producedKey)
 
@@ -114,7 +114,7 @@ func TestASRTListenerModeInputServesAChannelAndADisconnectFillsItAheadOfStarvati
 	// SourceInfo reached internal/monitor at all. #166 plumbed it, and the
 	// /api/streams half below is the assertion that reaches the composition
 	// root: it is the one place in the tree where the node's own describer
-	// wiring (cmd/fluxpackr) is exercised end to end.
+	// wiring (cmd/open-origin) is exercised end to end.
 	log := processText(h.node)
 	if !strings.Contains(log, "address=srt://"+srtLaneStreamID) {
 		t.Fatalf("no node log line renders this input by its routing key %q:\n%s", srtLaneStreamID, log)
@@ -174,7 +174,7 @@ func TestASRTListenerModeInputServesAChannelAndADisconnectFillsItAheadOfStarvati
 			return false, string(body), err
 		}
 		return strings.Contains(string(body),
-			`fluxpackr_channel_state{channel="ladder",state="FILLER"} 1`), string(body), nil
+			`open_origin_channel_state{channel="ladder",state="FILLER"} 1`), string(body), nil
 	})
 	filled := time.Since(disconnect)
 	margin := lossTimeout - filled
@@ -291,7 +291,7 @@ func TestASRTCallerModeInputDialsItsPeerAndServesAChannel(t *testing.T) {
 	// The negotiated latency, read off the node rather than off the peer
 	// (#272): the caller's 300ms beats the feeder's 120ms, so 0.3 says the
 	// input's latency was applied and the handshake's result was reported.
-	latencyKey := `fluxpackr_ingest_srt_latency_seconds{channel="ladder",input="hi"}`
+	latencyKey := `open_origin_ingest_srt_latency_seconds{channel="ladder",input="hi"}`
 	if latency, present, body, err := h.metric(latencyKey); err != nil || !present || latency != 0.3 {
 		t.Fatalf("%s = %v (present %v, %v), want 0.3:\n%s", latencyKey, latency, present, err, body)
 	}
@@ -302,8 +302,8 @@ func TestASRTCallerModeInputDialsItsPeerAndServesAChannel(t *testing.T) {
 		t.Fatalf("/api/streams does not render the caller's srt_latency_ms as 300 (%v):\n%s", err, streams)
 	}
 
-	producedKey := `fluxpackr_segments_produced_total{channel="ladder",track="v1080"}`
-	restartKey := `fluxpackr_channel_restarts_total{channel="ladder"}`
+	producedKey := `open_origin_segments_produced_total{channel="ladder",track="v1080"}`
+	restartKey := `open_origin_channel_restarts_total{channel="ladder"}`
 	producedBefore, _, _, _ := h.metric(producedKey)
 	restartsBefore, _, _, _ := h.metric(restartKey)
 
@@ -428,7 +428,7 @@ func TestTheSameCaptureOverSRTAndOverUDPProducesTheSameSegmentBytes(t *testing.T
 			side := positions[channel][track]
 			newest := side[len(side)-1].Number
 			completed, _, _, err := h.metric(fmt.Sprintf(
-				`fluxpackr_segments_produced_total{channel=%q,track=%q}`, channel, track))
+				`open_origin_segments_produced_total{channel=%q,track=%q}`, channel, track))
 			if err != nil {
 				t.Fatalf("%s/%s: reading the completion counter: %v", channel, track, err)
 			}
@@ -492,12 +492,12 @@ func waitForLiveChannel(t *testing.T, h *Harness, channel string, tracks ...stri
 		if err != nil {
 			return false, text, err
 		}
-		if !strings.Contains(text, fmt.Sprintf(`fluxpackr_channel_state{channel=%q,state="LIVE"} 1`, channel)) {
+		if !strings.Contains(text, fmt.Sprintf(`open_origin_channel_state{channel=%q,state="LIVE"} 1`, channel)) {
 			return false, text, nil
 		}
 		for _, track := range tracks {
 			if !strings.Contains(text,
-				fmt.Sprintf(`fluxpackr_track_missing{channel=%q,track=%q} 0`, channel, track)) {
+				fmt.Sprintf(`open_origin_track_missing{channel=%q,track=%q} 0`, channel, track)) {
 				return false, text, nil
 			}
 		}

@@ -47,13 +47,13 @@ type TLS struct {
 func (m *Metrics) RegisterTLS() *TLS {
 	t := &TLS{
 		expiry: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Namespace: "fluxpackr",
+			Namespace: "open_origin",
 			Subsystem: "tls",
 			Name:      "certificate_expiry_seconds",
 			Help:      "Unix time at which the certificate this listener is terminating with stops being valid.",
 		}, []string{"listener"}),
 		failures: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Namespace: "fluxpackr",
+			Namespace: "open_origin",
 			Subsystem: "tls",
 			Name:      "renewal_failures_total",
 			Help:      "Attempts to obtain or renew this listener's certificate that failed.",

@@ -12,7 +12,7 @@ listeners: {
 		port: 8080
 		auth: {
 			mode: "bearer"
-			tokenRef: file: "/run/secrets/fluxpackr-control-token"
+			tokenRef: file: "/run/secrets/open-origin-control-token"
 		}
 		readHeaderTimeout: "10s"
 		readTimeout:       "30s"

@@ -4,13 +4,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // TestAFillableOutageMissesAtMostOnePositionPerTrack is the premise runbook
 // A6's forgiveness rests on (#984 gap 10, decided on #1033): on a channel the
 // generator can fill, an ordinary outage moves
-// fluxpackr_segments_missed_deadline_total by at most one per track.
+// open_origin_segments_missed_deadline_total by at most one per track.
 //
 // The one is the position the loss landed in. It holds real media, and it is
 // the backstop's only when its deadline, two positions past its end

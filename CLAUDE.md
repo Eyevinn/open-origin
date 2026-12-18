@@ -19,5 +19,5 @@ Always run checks before committing:
 
 ## GitHub
 
-`origin` is the fork; `upstream` is `Eyevinn/fluxpackr`.
+`origin` is the fork; `upstream` is `Eyevinn/open-origin`.
 `gh` is pinned to the fork via `gh repo set-default` — keep issue/PR operations there.

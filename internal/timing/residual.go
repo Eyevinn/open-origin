@@ -4,7 +4,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // The input's shape, reported and never acted on (epic #1254 decision 15, task
@@ -16,7 +16,7 @@ import (
 //
 // Video tracks only (decision 1 on #1259): the lattice is the video frame grid,
 // and no source gives an audio track one. An audio series pinned at 0 would read
-// as clean whatever the audio did; A/V is fluxpackr_av_drift_seconds.
+// as clean whatever the audio did; A/V is open_origin_av_drift_seconds.
 
 // noiseWeight is the EWMA weight of the noise estimator, 1/256: about ten seconds
 // of frames at 25 fps. It is the estimator decision 15's measured numbers (0 on a

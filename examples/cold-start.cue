@@ -1,7 +1,7 @@
 // examples/cold-start.cue — a channel that goes on air on slate before its
 // first packet ever arrives (GEN-5).
 //
-//	fluxpackr serve -config examples/cold-start.cue
+//	open-origin serve -config examples/cold-start.cue
 //
 // Then, deliberately, *do not start a feed*. Every other example in this
 // directory is written to be fed; this one is written to be watched while it is

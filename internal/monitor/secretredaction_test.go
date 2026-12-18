@@ -8,7 +8,7 @@ import (
 
 // This file is #639's control-plane half: #613's #SecretRef redaction asserted
 // on the 422 a refused document gets from the dry run and the transactions. The
-// SIGHUP log half is the file of the same name in package cmd/fluxpackr.
+// SIGHUP log half is the file of the same name in package cmd/open-origin.
 
 // TestACredentialPastedIntoASecretRefNeverLeavesInA422 is #639: #613's
 // redaction asserted where it leaves the process, not only on config.Load's
