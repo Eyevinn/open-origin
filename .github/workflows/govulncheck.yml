@@ -29,7 +29,7 @@ concurrency:
 jobs:
   vulncheck:
     runs-on: ubuntu-latest
-    # govulncheck compiles from the x/vuln go.mod pins (seconds warm, a minute
+    # govulncheck compiles from the x/vuln hack/tools/go.mod pins (seconds warm, a minute
     # or two cold), fetches the database, and scans the module.
     timeout-minutes: 15
     steps:
@@ -38,5 +38,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          # The lint, cue and govulncheck builds are keyed by the tools' module too.
+          cache-dependency-path: |
+            go.sum
+            hack/tools/go.sum
 
       - run: make vulncheck

@@ -1,0 +1,879 @@
+{
+  "queries": [
+    {
+      "route": "series",
+      "name": "active",
+      "step": "15s",
+      "query": "max by (input) (open_origin_input_active{channel=\"ch-a\"})"
+    },
+    {
+      "route": "series",
+      "name": "active",
+      "step": "1m0s",
+      "query": "max by (input) (max_over_time(open_origin_input_active{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "avdrift",
+      "step": "15s",
+      "query": "max(open_origin_av_drift_seconds{channel=\"ch-a\"})"
+    },
+    {
+      "route": "series",
+      "name": "avdrift",
+      "step": "1m0s",
+      "query": "max(max_over_time(open_origin_av_drift_seconds{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "bitrate",
+      "step": "15s",
+      "query": "max by (input) (open_origin_ingest_bitrate_bps{channel=\"ch-a\"})"
+    },
+    {
+      "route": "series",
+      "name": "bitrate",
+      "step": "1m0s",
+      "query": "max by (input) (max_over_time(open_origin_ingest_bitrate_bps{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "clockskew",
+      "step": "15s",
+      "query": "max by (track) (open_origin_ingest_clock_skew_seconds{channel=\"ch-a\"})"
+    },
+    {
+      "route": "series",
+      "name": "clockskew",
+      "step": "1m0s",
+      "query": "max by (track) (max_over_time(open_origin_ingest_clock_skew_seconds{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "datagrams",
+      "step": "15s",
+      "query": "max by (input) (open_origin_ingest_datagrams_per_second{channel=\"ch-a\"})"
+    },
+    {
+      "route": "series",
+      "name": "datagrams",
+      "step": "1m0s",
+      "query": "max by (input) (max_over_time(open_origin_ingest_datagrams_per_second{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "dropped",
+      "step": "15s",
+      "query": "max by (edge) (sum without (track) (rate(open_origin_dropped_units_total{channel=\"ch-a\"}[60s])))"
+    },
+    {
+      "route": "series",
+      "name": "dropped",
+      "step": "1m0s",
+      "query": "max by (edge) (sum without (track) (rate(open_origin_dropped_units_total{channel=\"ch-a\"}[60s])))"
+    },
+    {
+      "route": "series",
+      "name": "evictions",
+      "step": "15s",
+      "query": "max by (track) (rate(open_origin_partition_evictions_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "evictions",
+      "step": "1m0s",
+      "query": "max by (track) (rate(open_origin_partition_evictions_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "filled",
+      "step": "15s",
+      "query": "max by (track) (rate(open_origin_segments_filled_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "filled",
+      "step": "1m0s",
+      "query": "max by (track) (rate(open_origin_segments_filled_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "freshness",
+      "step": "15s",
+      "query": "max by (track) (open_origin_segment_freshness_seconds{channel=\"ch-a\"})"
+    },
+    {
+      "route": "series",
+      "name": "freshness",
+      "step": "1m0s",
+      "query": "max by (track) (max_over_time(open_origin_segment_freshness_seconds{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "implausible",
+      "step": "15s",
+      "query": "max by (track) (rate(open_origin_pts_implausible_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "implausible",
+      "step": "1m0s",
+      "query": "max by (track) (rate(open_origin_pts_implausible_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "jitter",
+      "step": "15s",
+      "query": "max by (input) (open_origin_ingest_jitter_seconds{channel=\"ch-a\"})"
+    },
+    {
+      "route": "series",
+      "name": "jitter",
+      "step": "1m0s",
+      "query": "max by (input) (max_over_time(open_origin_ingest_jitter_seconds{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "missed",
+      "step": "15s",
+      "query": "max by (track) (rate(open_origin_segments_missed_deadline_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "missed",
+      "step": "1m0s",
+      "query": "max by (track) (rate(open_origin_segments_missed_deadline_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "missing",
+      "step": "15s",
+      "query": "max by (track) (open_origin_track_missing{channel=\"ch-a\"})"
+    },
+    {
+      "route": "series",
+      "name": "missing",
+      "step": "1m0s",
+      "query": "max by (track) (max_over_time(open_origin_track_missing{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "muxdelayp95",
+      "step": "15s",
+      "query": "max by (input) (histogram_quantile(0.95, sum by (instance, input, le) (rate(open_origin_ingest_mux_delay_seconds_bucket{channel=\"ch-a\"}[60s]))))"
+    },
+    {
+      "route": "series",
+      "name": "muxdelayp95",
+      "step": "1m0s",
+      "query": "max by (input) (histogram_quantile(0.95, sum by (instance, input, le) (rate(open_origin_ingest_mux_delay_seconds_bucket{channel=\"ch-a\"}[60s]))))"
+    },
+    {
+      "route": "series",
+      "name": "oneway",
+      "step": "15s",
+      "query": "max by (input) (open_origin_ingest_oneway_latency_seconds{channel=\"ch-a\"})"
+    },
+    {
+      "route": "series",
+      "name": "oneway",
+      "step": "1m0s",
+      "query": "max by (input) (max_over_time(open_origin_ingest_oneway_latency_seconds{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "produced",
+      "step": "15s",
+      "query": "max by (track) (rate(open_origin_segments_produced_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "produced",
+      "step": "1m0s",
+      "query": "max by (track) (rate(open_origin_segments_produced_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "pullfailures",
+      "step": "15s",
+      "query": "max by (reason) (sum without (input, object) (rate(open_origin_pull_fetch_failures_total{channel=\"ch-a\"}[60s])))"
+    },
+    {
+      "route": "series",
+      "name": "pullfailures",
+      "step": "1m0s",
+      "query": "max by (reason) (sum without (input, object) (rate(open_origin_pull_fetch_failures_total{channel=\"ch-a\"}[60s])))"
+    },
+    {
+      "route": "series",
+      "name": "pullhedges",
+      "step": "15s",
+      "query": "max by (outcome) (sum without (input, object) (rate(open_origin_pull_hedges_total{channel=\"ch-a\"}[60s])))"
+    },
+    {
+      "route": "series",
+      "name": "pullhedges",
+      "step": "1m0s",
+      "query": "max by (outcome) (sum without (input, object) (rate(open_origin_pull_hedges_total{channel=\"ch-a\"}[60s])))"
+    },
+    {
+      "route": "series",
+      "name": "queue",
+      "step": "15s",
+      "query": "max by (edge) (open_origin_queue_depth{channel=\"ch-a\"})"
+    },
+    {
+      "route": "series",
+      "name": "queue",
+      "step": "1m0s",
+      "query": "max by (edge) (max_over_time(open_origin_queue_depth{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "reanchors",
+      "step": "15s",
+      "query": "60 * max by (cause) (rate(open_origin_reanchors_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "reanchors",
+      "step": "1m0s",
+      "query": "60 * max by (cause) (rate(open_origin_reanchors_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "refused",
+      "step": "15s",
+      "query": "max by (track) (rate(open_origin_segments_refused_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "refused",
+      "step": "1m0s",
+      "query": "max by (track) (rate(open_origin_segments_refused_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "reordered",
+      "step": "15s",
+      "query": "max by (input) (rate(open_origin_ingest_reordered_packets_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "reordered",
+      "step": "1m0s",
+      "query": "max by (input) (rate(open_origin_ingest_reordered_packets_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "resident",
+      "step": "15s",
+      "query": "max by (track) (open_origin_partition_resident_segments{channel=\"ch-a\"})"
+    },
+    {
+      "route": "series",
+      "name": "resident",
+      "step": "1m0s",
+      "query": "max by (track) (max_over_time(open_origin_partition_resident_segments{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "spillbytes",
+      "step": "15s",
+      "query": "max by (track) (open_origin_spill_resident_bytes{channel=\"ch-a\"})"
+    },
+    {
+      "route": "series",
+      "name": "spillbytes",
+      "step": "1m0s",
+      "query": "max by (track) (max_over_time(open_origin_spill_resident_bytes{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "spillpacks",
+      "step": "15s",
+      "query": "60 * max by (track) (rate(open_origin_spill_packs_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "spillpacks",
+      "step": "1m0s",
+      "query": "60 * max by (track) (rate(open_origin_spill_packs_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "spillreadfailures",
+      "step": "15s",
+      "query": "max by (track) (rate(open_origin_spill_read_failures_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "spillreadfailures",
+      "step": "1m0s",
+      "query": "max by (track) (rate(open_origin_spill_read_failures_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "spillrefused",
+      "step": "15s",
+      "query": "60 * max by (track) (rate(open_origin_spill_packs_refused_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "spillrefused",
+      "step": "1m0s",
+      "query": "60 * max by (track) (rate(open_origin_spill_packs_refused_total{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "srtlatency",
+      "step": "15s",
+      "query": "max by (input) (open_origin_ingest_srt_latency_seconds{channel=\"ch-a\"})"
+    },
+    {
+      "route": "series",
+      "name": "srtlatency",
+      "step": "1m0s",
+      "query": "max by (input) (max_over_time(open_origin_ingest_srt_latency_seconds{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "srtrtt",
+      "step": "15s",
+      "query": "max by (input) (open_origin_ingest_srt_rtt_seconds{channel=\"ch-a\"})"
+    },
+    {
+      "route": "series",
+      "name": "srtrtt",
+      "step": "1m0s",
+      "query": "max by (input) (max_over_time(open_origin_ingest_srt_rtt_seconds{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "timeshift",
+      "step": "15s",
+      "query": "max(open_origin_time_shift_depth_seconds{channel=\"ch-a\"})"
+    },
+    {
+      "route": "series",
+      "name": "timeshift",
+      "step": "1m0s",
+      "query": "max(max_over_time(open_origin_time_shift_depth_seconds{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "trackoffset",
+      "step": "15s",
+      "query": "max by (track) (open_origin_track_offset_seconds{channel=\"ch-a\"})"
+    },
+    {
+      "route": "series",
+      "name": "trackoffset",
+      "step": "1m0s",
+      "query": "max by (track) (max_over_time(open_origin_track_offset_seconds{channel=\"ch-a\"}[60s]))"
+    },
+    {
+      "route": "series",
+      "name": "unanchorable",
+      "step": "15s",
+      "query": "max by (track) (sum without (reason) (rate(open_origin_units_unanchorable_total{channel=\"ch-a\"}[60s])))"
+    },
+    {
+      "route": "series",
+      "name": "unanchorable",
+      "step": "1m0s",
+      "query": "max by (track) (sum without (reason) (rate(open_origin_units_unanchorable_total{channel=\"ch-a\"}[60s])))"
+    },
+    {
+      "route": "node series",
+      "name": "control",
+      "step": "15s",
+      "query": "sum by (instance, code) (rate(open_origin_control_requests_total[60s]))"
+    },
+    {
+      "route": "node series",
+      "name": "control",
+      "step": "1m0s",
+      "query": "sum by (instance, code) (rate(open_origin_control_requests_total[60s]))"
+    },
+    {
+      "route": "node series",
+      "name": "controlp95",
+      "step": "15s",
+      "query": "histogram_quantile(0.95, sum by (instance, le) (rate(open_origin_control_request_duration_milliseconds_bucket[60s])))"
+    },
+    {
+      "route": "node series",
+      "name": "controlp95",
+      "step": "1m0s",
+      "query": "histogram_quantile(0.95, sum by (instance, le) (rate(open_origin_control_request_duration_milliseconds_bucket[60s])))"
+    },
+    {
+      "route": "node series",
+      "name": "cpu",
+      "step": "15s",
+      "query": "max by (instance) (rate(process_cpu_seconds_total[60s])) and on (instance) open_origin_node_units_budget"
+    },
+    {
+      "route": "node series",
+      "name": "cpu",
+      "step": "1m0s",
+      "query": "max by (instance) (rate(process_cpu_seconds_total[60s])) and on (instance) open_origin_node_units_budget"
+    },
+    {
+      "route": "node series",
+      "name": "delivery",
+      "step": "15s",
+      "query": "sum by (instance, code) (rate(open_origin_delivery_requests_total[60s]))"
+    },
+    {
+      "route": "node series",
+      "name": "delivery",
+      "step": "1m0s",
+      "query": "sum by (instance, code) (rate(open_origin_delivery_requests_total[60s]))"
+    },
+    {
+      "route": "node series",
+      "name": "deliveryp95",
+      "step": "15s",
+      "query": "histogram_quantile(0.95, sum by (instance, kind, le) (rate(open_origin_delivery_request_duration_milliseconds_bucket[60s])))"
+    },
+    {
+      "route": "node series",
+      "name": "deliveryp95",
+      "step": "1m0s",
+      "query": "histogram_quantile(0.95, sum by (instance, kind, le) (rate(open_origin_delivery_request_duration_milliseconds_bucket[60s])))"
+    },
+    {
+      "route": "node series",
+      "name": "deliveryp95all",
+      "step": "15s",
+      "query": "histogram_quantile(0.95, sum by (instance, le) (rate(open_origin_delivery_request_duration_milliseconds_bucket[60s])))"
+    },
+    {
+      "route": "node series",
+      "name": "deliveryp95all",
+      "step": "1m0s",
+      "query": "histogram_quantile(0.95, sum by (instance, le) (rate(open_origin_delivery_request_duration_milliseconds_bucket[60s])))"
+    },
+    {
+      "route": "node series",
+      "name": "goroutines",
+      "step": "15s",
+      "query": "max by (instance) (go_goroutines) and on (instance) open_origin_node_units_budget"
+    },
+    {
+      "route": "node series",
+      "name": "goroutines",
+      "step": "1m0s",
+      "query": "max by (instance) (max_over_time(go_goroutines[60s])) and on (instance) open_origin_node_units_budget"
+    },
+    {
+      "route": "node series",
+      "name": "holds",
+      "step": "15s",
+      "query": "sum by (instance, outcome) (rate(open_origin_delivery_manifest_holds_total[60s]))"
+    },
+    {
+      "route": "node series",
+      "name": "holds",
+      "step": "1m0s",
+      "query": "sum by (instance, outcome) (rate(open_origin_delivery_manifest_holds_total[60s]))"
+    },
+    {
+      "route": "node series",
+      "name": "previewfailures",
+      "step": "15s",
+      "query": "sum by (instance, reason) (rate(open_origin_preview_failures_total[60s]))"
+    },
+    {
+      "route": "node series",
+      "name": "previewfailures",
+      "step": "1m0s",
+      "query": "sum by (instance, reason) (rate(open_origin_preview_failures_total[60s]))"
+    },
+    {
+      "route": "node series",
+      "name": "previewp95",
+      "step": "15s",
+      "query": "histogram_quantile(0.95, sum by (instance, le) (rate(open_origin_preview_decode_duration_milliseconds_bucket[60s])))"
+    },
+    {
+      "route": "node series",
+      "name": "previewp95",
+      "step": "1m0s",
+      "query": "histogram_quantile(0.95, sum by (instance, le) (rate(open_origin_preview_decode_duration_milliseconds_bucket[60s])))"
+    },
+    {
+      "route": "node series",
+      "name": "previews",
+      "step": "15s",
+      "query": "sum by (instance) (rate(open_origin_preview_decodes_total[60s]))"
+    },
+    {
+      "route": "node series",
+      "name": "previews",
+      "step": "1m0s",
+      "query": "sum by (instance) (rate(open_origin_preview_decodes_total[60s]))"
+    },
+    {
+      "route": "node series",
+      "name": "refusals",
+      "step": "15s",
+      "query": "sum by (instance, reason) (rate(open_origin_ingest_refusals_total[60s]))"
+    },
+    {
+      "route": "node series",
+      "name": "refusals",
+      "step": "1m0s",
+      "query": "sum by (instance, reason) (rate(open_origin_ingest_refusals_total[60s]))"
+    },
+    {
+      "route": "node series",
+      "name": "rss",
+      "step": "15s",
+      "query": "max by (instance) (process_resident_memory_bytes) and on (instance) open_origin_node_units_budget"
+    },
+    {
+      "route": "node series",
+      "name": "rss",
+      "step": "1m0s",
+      "query": "max by (instance) (max_over_time(process_resident_memory_bytes[60s])) and on (instance) open_origin_node_units_budget"
+    },
+    {
+      "route": "node series",
+      "name": "slew",
+      "step": "15s",
+      "query": "max by (instance) (open_origin_node_clock_slew_ppm)"
+    },
+    {
+      "route": "node series",
+      "name": "slew",
+      "step": "1m0s",
+      "query": "max by (instance) (max_over_time(open_origin_node_clock_slew_ppm[60s]))"
+    },
+    {
+      "route": "node series",
+      "name": "tlsexpiry",
+      "step": "15s",
+      "query": "max by (instance, listener) ((open_origin_tls_certificate_expiry_seconds - time()) / 86400)"
+    },
+    {
+      "route": "node series",
+      "name": "tlsexpiry",
+      "step": "1m0s",
+      "query": "max by (instance, listener) ((max_over_time(open_origin_tls_certificate_expiry_seconds[60s]) - time()) / 86400)"
+    },
+    {
+      "route": "node series",
+      "name": "tlsrenewals",
+      "step": "15s",
+      "query": "sum by (instance) (rate(open_origin_tls_renewal_failures_total[60s]))"
+    },
+    {
+      "route": "node series",
+      "name": "tlsrenewals",
+      "step": "1m0s",
+      "query": "sum by (instance) (rate(open_origin_tls_renewal_failures_total[60s]))"
+    },
+    {
+      "route": "node series",
+      "name": "units",
+      "step": "15s",
+      "query": "label_replace(max by (instance) (open_origin_node_units_used), \"line\", \"used\", \"\", \"\") or label_replace(max by (instance) (open_origin_node_units_budget), \"line\", \"budget\", \"\", \"\")"
+    },
+    {
+      "route": "node series",
+      "name": "units",
+      "step": "1m0s",
+      "query": "label_replace(max by (instance) (max_over_time(open_origin_node_units_used[60s])), \"line\", \"used\", \"\", \"\") or label_replace(max by (instance) (open_origin_node_units_budget), \"line\", \"budget\", \"\", \"\")"
+    }
+  ],
+  "labels": {
+    "go_goroutines": [
+      "instance",
+      "job"
+    ],
+    "open_origin_av_drift_seconds": [
+      "channel",
+      "instance",
+      "job"
+    ],
+    "open_origin_control_request_duration_milliseconds_bucket": [
+      "code",
+      "instance",
+      "job",
+      "le"
+    ],
+    "open_origin_control_requests_total": [
+      "code",
+      "instance",
+      "job"
+    ],
+    "open_origin_delivery_manifest_holds_total": [
+      "instance",
+      "job",
+      "outcome",
+      "protocol"
+    ],
+    "open_origin_delivery_request_duration_milliseconds_bucket": [
+      "code",
+      "instance",
+      "job",
+      "kind",
+      "protocol",
+      "le"
+    ],
+    "open_origin_delivery_requests_total": [
+      "code",
+      "instance",
+      "job",
+      "kind",
+      "protocol"
+    ],
+    "open_origin_dropped_units_total": [
+      "channel",
+      "edge",
+      "instance",
+      "job",
+      "track"
+    ],
+    "open_origin_ingest_bitrate_bps": [
+      "channel",
+      "input",
+      "instance",
+      "job"
+    ],
+    "open_origin_ingest_clock_skew_seconds": [
+      "channel",
+      "instance",
+      "job",
+      "track"
+    ],
+    "open_origin_ingest_datagrams_per_second": [
+      "channel",
+      "input",
+      "instance",
+      "job"
+    ],
+    "open_origin_ingest_jitter_seconds": [
+      "channel",
+      "input",
+      "instance",
+      "job"
+    ],
+    "open_origin_ingest_mux_delay_seconds_bucket": [
+      "channel",
+      "input",
+      "instance",
+      "job",
+      "le"
+    ],
+    "open_origin_ingest_oneway_latency_seconds": [
+      "channel",
+      "input",
+      "instance",
+      "job",
+      "source"
+    ],
+    "open_origin_ingest_refusals_total": [
+      "instance",
+      "job",
+      "reason",
+      "transport"
+    ],
+    "open_origin_ingest_reordered_packets_total": [
+      "channel",
+      "input",
+      "instance",
+      "job"
+    ],
+    "open_origin_ingest_srt_latency_seconds": [
+      "channel",
+      "input",
+      "instance",
+      "job"
+    ],
+    "open_origin_ingest_srt_rtt_seconds": [
+      "channel",
+      "input",
+      "instance",
+      "job"
+    ],
+    "open_origin_input_active": [
+      "channel",
+      "input",
+      "instance",
+      "job"
+    ],
+    "open_origin_node_clock_slew_ppm": [
+      "instance",
+      "job"
+    ],
+    "open_origin_node_units_budget": [
+      "instance",
+      "job"
+    ],
+    "open_origin_node_units_used": [
+      "instance",
+      "job"
+    ],
+    "open_origin_partition_evictions_total": [
+      "channel",
+      "instance",
+      "job",
+      "track"
+    ],
+    "open_origin_partition_resident_segments": [
+      "channel",
+      "instance",
+      "job",
+      "track"
+    ],
+    "open_origin_preview_decode_duration_milliseconds_bucket": [
+      "instance",
+      "job",
+      "le"
+    ],
+    "open_origin_preview_decodes_total": [
+      "instance",
+      "job"
+    ],
+    "open_origin_preview_failures_total": [
+      "channel",
+      "instance",
+      "job",
+      "reason"
+    ],
+    "open_origin_pts_implausible_total": [
+      "channel",
+      "instance",
+      "job",
+      "track"
+    ],
+    "open_origin_pull_fetch_failures_total": [
+      "channel",
+      "input",
+      "instance",
+      "job",
+      "object",
+      "reason"
+    ],
+    "open_origin_pull_hedges_total": [
+      "channel",
+      "input",
+      "instance",
+      "job",
+      "object",
+      "outcome"
+    ],
+    "open_origin_queue_depth": [
+      "channel",
+      "edge",
+      "instance",
+      "job"
+    ],
+    "open_origin_reanchors_total": [
+      "cause",
+      "channel",
+      "instance",
+      "job"
+    ],
+    "open_origin_segment_freshness_seconds": [
+      "channel",
+      "instance",
+      "job",
+      "track"
+    ],
+    "open_origin_segments_filled_total": [
+      "channel",
+      "instance",
+      "job",
+      "track"
+    ],
+    "open_origin_segments_missed_deadline_total": [
+      "channel",
+      "instance",
+      "job",
+      "track"
+    ],
+    "open_origin_segments_produced_total": [
+      "channel",
+      "instance",
+      "job",
+      "track"
+    ],
+    "open_origin_segments_refused_total": [
+      "channel",
+      "instance",
+      "job",
+      "track"
+    ],
+    "open_origin_spill_packs_refused_total": [
+      "channel",
+      "instance",
+      "job",
+      "track"
+    ],
+    "open_origin_spill_packs_total": [
+      "channel",
+      "instance",
+      "job",
+      "track"
+    ],
+    "open_origin_spill_read_failures_total": [
+      "channel",
+      "instance",
+      "job",
+      "track"
+    ],
+    "open_origin_spill_resident_bytes": [
+      "channel",
+      "instance",
+      "job",
+      "track"
+    ],
+    "open_origin_time_shift_depth_seconds": [
+      "channel",
+      "instance",
+      "job"
+    ],
+    "open_origin_tls_certificate_expiry_seconds": [
+      "instance",
+      "job",
+      "listener"
+    ],
+    "open_origin_tls_renewal_failures_total": [
+      "instance",
+      "job",
+      "listener"
+    ],
+    "open_origin_track_missing": [
+      "channel",
+      "instance",
+      "job",
+      "track"
+    ],
+    "open_origin_track_offset_seconds": [
+      "channel",
+      "instance",
+      "job",
+      "track"
+    ],
+    "open_origin_units_unanchorable_total": [
+      "channel",
+      "instance",
+      "job",
+      "reason",
+      "track"
+    ],
+    "process_cpu_seconds_total": [
+      "instance",
+      "job"
+    ],
+    "process_resident_memory_bytes": [
+      "instance",
+      "job"
+    ]
+  }
+}

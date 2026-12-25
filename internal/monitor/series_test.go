@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,8 +17,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/prometheus/prometheus/promql/parser"
 
 	"github.com/Eyevinn/open-origin/internal/config"
 	"github.com/Eyevinn/open-origin/internal/hub"
@@ -336,18 +335,18 @@ func TestEverySeriesTemplateNamesAMetricTheRegistryExports(t *testing.T) {
 	}
 }
 
-// TestEverySeriesTemplateParsesAndGroupsByLabelsItsMetricCarries: Prometheus
-// refuses a template it cannot parse and the series answers only its error, and
-// a by or without label its metric does not carry folds every line into one or
-// drops nothing, with nothing red either way (#1645). Every channel and node
-// template, as a counter's rate and as a gauge both plain and at a step past
-// the scrape, parses with Prometheus's own parser, and every label it groups
-// by, drops or matches on is one the registry exports on that metric, or the
-// target labels a scrape adds, or a histogram bucket's le.
-func TestEverySeriesTemplateParsesAndGroupsByLabelsItsMetricCarries(t *testing.T) {
-	families := exportedFamilies(t)
+// identifierPattern is every name in a query: metrics, labels and functions.
+var identifierPattern = regexp.MustCompile(`[a-zA-Z_:][a-zA-Z0-9_:]*`)
+
+// TestEverySeriesQueryIsInThePromQLChecksGolden writes out what
+// hack/tools/promqlcheck reads with Prometheus's own parser (make promql-check),
+// which is a module of its own: every channel and node template's query, as a
+// counter's rate and as a gauge both plain and at a step past the scrape, and
+// for each metric a query names the labels the registry exports on it, the
+// target labels a scrape adds, and a histogram bucket's le.
+func TestEverySeriesQueryIsInThePromQLChecksGolden(t *testing.T) {
 	exported, carried := map[string]bool{}, map[string]map[string]bool{}
-	for _, family := range families {
+	for _, family := range exportedFamilies(t) {
 		exported[family.GetName()] = true
 		carried[family.GetName()] = map[string]bool{"instance": true, "job": true}
 		for _, metric := range family.GetMetric() {
@@ -356,48 +355,47 @@ func TestEverySeriesTemplateParsesAndGroupsByLabelsItsMetricCarries(t *testing.T
 			}
 		}
 	}
-	carries := func(metric, label string) bool {
-		return carried[resolveFamily(metric, exported)][label] || label == "le" && strings.HasSuffix(metric, "_bucket")
+	type query struct {
+		Route string `json:"route"`
+		Name  string `json:"name"`
+		Step  string `json:"step"`
+		Query string `json:"query"`
 	}
-	for route, ask := range map[string]struct {
+	golden := struct {
+		Queries []query             `json:"queries"`
+		Labels  map[string][]string `json:"labels"`
+	}{Labels: map[string][]string{}}
+	for _, ask := range []struct {
+		route     string
 		templates map[string]seriesTemplate
 		selector  string
-	}{"series": {seriesTemplates, `{channel="ch-a"}`}, "node series": {nodeSeriesTemplates, ""}} {
-		for name, template := range ask.templates {
+	}{{"series", seriesTemplates, `{channel="ch-a"}`}, {"node series", nodeSeriesTemplates, ""}} {
+		for _, name := range slices.Sorted(maps.Keys(ask.templates)) {
 			for _, step := range []time.Duration{15 * time.Second, time.Minute} {
-				query := template.query(ask.selector, step, 15*time.Second)
-				expr, err := parser.NewParser(parser.Options{}).ParseExpr(query)
-				if err != nil {
-					t.Errorf("the %s route's %q does not parse: %v\n%s", route, name, err, query)
-					continue
-				}
-				parser.Inspect(expr, func(node parser.Node, _ []parser.Node) error {
-					aggregate, grouping := node.(*parser.AggregateExpr)
-					selector, matching := node.(*parser.VectorSelector)
-					switch {
-					case grouping:
-						parser.Inspect(aggregate.Expr, func(inner parser.Node, _ []parser.Node) error {
-							if selector, ok := inner.(*parser.VectorSelector); ok {
-								for _, label := range aggregate.Grouping {
-									if !carries(selector.Name, label) {
-										t.Errorf("the %s route's %q groups %s by %s, which it does not carry\n%s", route, name, selector.Name, label, query)
-									}
-								}
-							}
-							return nil
-						})
-					case matching:
-						for _, matcher := range selector.LabelMatchers {
-							if matcher.Name != "__name__" && !carries(selector.Name, matcher.Name) {
-								t.Errorf("the %s route's %q matches %s on %s, which it does not carry\n%s", route, name, selector.Name, matcher.Name, query)
-							}
-						}
+				text := ask.templates[name].query(ask.selector, step, 15*time.Second)
+				golden.Queries = append(golden.Queries, query{ask.route, name, step.String(), text})
+				for _, metric := range identifierPattern.FindAllString(text, -1) {
+					family := resolveFamily(metric, exported)
+					if !exported[family] {
+						continue
 					}
-					return nil
-				})
+					labels := slices.Sorted(maps.Keys(carried[family]))
+					if strings.HasSuffix(metric, "_bucket") {
+						labels = append(labels, "le")
+					}
+					golden.Labels[metric] = labels
+				}
 			}
 		}
 	}
+	var body bytes.Buffer
+	encoder := json.NewEncoder(&body)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(golden); err != nil {
+		t.Fatal(err)
+	}
+	testgolden.Assert(t, "queries", body.Bytes())
 }
 
 // TestEveryChannelSeriesIsTheHighestNodes is MON-16's "each line is the highest

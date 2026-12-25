@@ -3,8 +3,8 @@
 # definition.
 #
 # A clean clone needs the Go toolchain and Python 3 stdlib: golangci-lint, cue
-# and govulncheck are pinned as tool dependencies in go.mod and run through
-# `go tool`, while the conformance verdict unit tests deliberately have no
+# and govulncheck are pinned as tool dependencies in hack/tools/go.mod and run
+# through `go tool`, while the conformance verdict unit tests deliberately have no
 # Python package dependencies.
 #
 # The reasons behind the less obvious defaults below live in
@@ -192,16 +192,20 @@ PLAYER_REPEAT   ?= 3
 PKG ?= ./...
 ## RUN is read with $(value RUN), unexpanded, so a regex's `$` reaches go test as
 ## written: RUN='^A$|^B$' runs A and B (a `$$` still works, as an anchor twice).
+# The pinned tools are in a module of their own (hack/tools/go.mod), and run on
+# this one.
+GO_TOOL = go tool -modfile=hack/tools/go.mod
+
 RUN ?=
 GO_TEST_RUN = $(if $(value RUN),-run '$(value RUN)',)
 
-.PHONY: check build test golden race cover vet-tags conventions doc-refs prbody-check conformance-verdict-check tsfeed-check slowdisk-check fieldtrial-check alerts-test handover-facts lint vulncheck api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check takeover-model fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose console-check viewer-check player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
+.PHONY: check build test golden race cover vet-tags conventions doc-refs prbody-check conformance-verdict-check tsfeed-check slowdisk-check fieldtrial-check promql-check alerts-test handover-facts lint vulncheck api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check takeover-model fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose console-check viewer-check player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
 
 ## check: build, test, lint, the tagged-file type check, the two pkg/api gates,
 ## the convention greps, the doc-reference check, the PR-body and
-## conformance-verdict tests, the console's and viewer's JS tests and the
-## alert-rule tests — the one command CI runs
-check: build test lint vet-tags api-deps api-freeze silence-check conventions doc-refs prbody-check conformance-verdict-check tsfeed-check slowdisk-check fieldtrial-check console-check viewer-check alerts-test
+## conformance-verdict tests, the console's and viewer's JS tests, the console's
+## PromQL and the alert-rule tests — the one command CI runs
+check: build test lint vet-tags api-deps api-freeze silence-check conventions doc-refs prbody-check conformance-verdict-check tsfeed-check slowdisk-check fieldtrial-check console-check viewer-check promql-check alerts-test
 
 ## build: the single static pure-Go binary. Version identity comes from
 ## runtime/debug.ReadBuildInfo inside the binary, so nothing is stamped here.
@@ -430,6 +434,9 @@ conventions:
 		echo "$$anglicised"; fail=1; }; \
 	[ "$$(grep -h 'notRequirements = \[\]string' pkg/api/freeze_test.go pkg/api/gen.go | sort -u | wc -l | tr -d ' ')" = 1 ] || { \
 		echo "pkg/api's two notRequirements copies disagree"; fail=1; }; \
+	[ "$$(grep -hoE 'cuelang\.org/go v[^ ]+' go.mod hack/tools/go.mod | sort | uniq -c | awk '{print $$1}')" = 2 ] || { \
+		echo "go.mod and hack/tools/go.mod pin different versions of cuelang.org/go:"; \
+		echo "the trial specs would be read by another CUE than the node's"; fail=1; }; \
 	gomp4=$$(grep -rIn 'github.com/abema/go-mp4' --include='*.go' $(NOT_REPOSITORY_CONTENT) . || true); \
 	[ -z "$$gomp4" ] || { \
 		echo "github.com/abema/go-mp4 is a forbidden import; this tree's MP4 library is Eyevinn/mp4ff."; \
@@ -585,13 +592,13 @@ slowdisk-check:
 	python3 -m unittest discover -s hack/slowdisk -p 'test_*.py'
 
 ## fieldtrial-check: the #475 field-trial rig (relay loop, sampler, portal server and freeze), stdlib
-## Python, and the trial specs (#2554), which trialspec.py reads through go.mod's `go tool cue`;
-## the first `go tool cue version` compiles it once, before the classes run at once.
+## Python, and the trial specs (#2554), which trialspec.py reads through the cue hack/tools pins;
+## the first `cue version` compiles it once, before the classes run at once.
 ## Its tests wait on real subprocesses and timers, so each TestCase class runs in
 ## its own process, all at once. A discovery that names no test class of its own
 ## (an import error) fails here rather than running nothing.
 fieldtrial-check:
-	go tool cue version >/dev/null
+	$(GO_TOOL) cue version >/dev/null
 	cd hack/fieldtrial && classes=$$(python3 -c 'import unittest as u; \
 		f = lambda s: [n for t in s for n in f(t)] if isinstance(s, u.TestSuite) else [type(s).__module__ + "." + type(s).__name__]; \
 		n = sorted(set(f(u.defaultTestLoader.discover(".", "test_*.py")))); \
@@ -611,6 +618,15 @@ viewer-check:
 	python3 -m unittest discover -s hack/viewer -p 'test_*.py'
 
 VIEWER_TESTS = $(wildcard hack/viewer/*.test.mjs)
+
+## promql-check: every query the console's trend routes send, parsed by
+## Prometheus's own parser, and its labels against the ones the registry exports
+## (#1645). It is a module of its own, hack/tools, which `go test ./...` does not
+## enter; what it reads is a golden internal/monitor's tests keep in step. That
+## file is outside its module, where Go's test cache does not look for a change,
+## so -count=1: without it a stale pass answers for a query that no longer parses.
+promql-check:
+	cd hack/tools && go vet ./... && go test -count=1 ./...
 
 ## alerts-test: evaluate deploy/alerts.yaml against the cases in
 ## deploy/alerts_test.yaml with promtool (#394). internal/monitor/alerts_test.go
@@ -1045,17 +1061,17 @@ macos-soak: build
 ## GOLANGCI_LINT_CACHE says otherwise.
 lint:
 	go vet ./...
-	GOLANGCI_LINT_CACHE=$${GOLANGCI_LINT_CACHE:-$(CURDIR)/.lintcache} go tool golangci-lint run --allow-serial-runners
+	GOLANGCI_LINT_CACHE=$${GOLANGCI_LINT_CACHE:-$(CURDIR)/.lintcache} $(GO_TOOL) golangci-lint run --allow-serial-runners
 
-## vulncheck: govulncheck over the module, from the x/vuln go.mod pins as a
-## tool. Reachability-based: it fails only on a vulnerability this module's
+## vulncheck: govulncheck over the module, from the x/vuln hack/tools/go.mod pins
+## as a tool. Reachability-based: it fails only on a vulnerability this module's
 ## own code calls, in a dependency or in the Go standard library, and reports
 ## the rest. It reads the vulnerability database at run time, so unchanged code
 ## goes red on a CVE disclosed overnight — which is why it is not in `check`
 ## and runs in its own workflow, on every push and pull request and on weekday
 ## mornings (.github/workflows/govulncheck.yml). The govulncheck half of OPS-4.
 vulncheck:
-	go tool govulncheck ./...
+	$(GO_TOOL) govulncheck ./...
 
 ## vet-tags: type-check the files `check` would otherwise never compile.
 ##

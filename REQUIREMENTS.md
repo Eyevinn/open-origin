@@ -785,7 +785,7 @@ still hides later targets, "so the #65 gate is a separate check that names its
 file". The gate is not a separate check. Its constant-time rules, on
 `ertmpDoor.routeForKey` in `internal/ingest/ertmp.go` and on `Auth.Verify` in
 `internal/monitor/auth.go`, are part of the `conventions` target
-(`Makefile:420-447`). Each rule names its file when it fails. But `make check`
+(`Makefile:464-502`). Each rule names its file when it fails. But `make check`
 stops at the first red target, so a red target before `conventions` means
 these rules never run. Decided in the Makefile's `conventions` target.
 

@@ -637,14 +637,15 @@ Two edges are worth stating because they look backwards:
 Third-party direct dependencies (`go.mod`): `cuelang.org/go` (schema), `Comcast/gots` (transport
 stream), `Eyevinn/mp4ff`, `hi264`, `hi265` (fMP4 and slate encoding), `Eyevinn/dash-mpd`,
 `hls-m3u8` (manifests), `go-chi/chi` (routing), `prometheus/client_golang` (metrics),
-`caddyserver/certmagic` (ACME, `go.mod:48`), `datarhei/gosrt` (SRT), `modernc.org/sqlite` (the
-timeline's database, `go.mod:56`; pure Go, so the build keeps `CGO_ENABLED=0`,
-`internal/timeline/database.go:15-17`).
+`caddyserver/certmagic` (ACME, `go.mod:47`), `datarhei/gosrt` (SRT), `modernc.org/sqlite` (the
+timeline's database, `go.mod:54`; pure Go, so the build keeps `CGO_ENABLED=0`,
+`internal/timeline/database.go:15-17`). The tools the gates run, and the PromQL parser one of them
+reads the console's queries with, are pinned in a module of their own, `hack/tools/go.mod`.
 
 Build and verification: `make build` produces one static binary with `CGO_ENABLED=0` (`Makefile`);
 `make check` is the per-commit gate — `Makefile` `check:` is the list, and
 `docs/developer-guide.md` § 4 says what each target guards; CI runs only `make check`
-(`.github/workflows/ci.yml:39`); nightly adds race, fuzz, external box oracles and DASH-IF
+(`.github/workflows/ci.yml:47`); nightly adds race, fuzz, external box oracles and DASH-IF
 validation (`.github/workflows/nightly.yml`); `make vulncheck` runs govulncheck over the module in
 its own workflow, on every push and pull request and on weekday mornings, because the database it
 reads moves without a commit (`.github/workflows/govulncheck.yml`).
@@ -915,7 +916,7 @@ lanes need Docker (`.github/workflows/nightly.yml`).
 
 - **No deployment descriptor.** No Dockerfile, systemd unit, Kubernetes manifest, or Terraform for
   the serving node is in the repo, and `deploy/` holds two files: `alerts.yaml` and the promtool
-  cases `make alerts-test` evaluates it against, `alerts_test.yaml` (`Makefile:615-616`, #394).
+  cases `make alerts-test` evaluates it against, `alerts_test.yaml` (`Makefile:631-632`, #394).
   Environments (dev, staging, prod) are not defined anywhere. Likely lives in a separate deployment
   repository or is not yet written.
 - **Node roles are declared, not exercised.** The schema accepts `packager`, `view` and `worker`

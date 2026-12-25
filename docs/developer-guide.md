@@ -126,6 +126,7 @@ table for every package under `internal/`), the Python PR-body, verdict-parser, 
 field-trial rig tests, the operator console's JS tests under Node 18 or later (`console-check`),
 the viewer's proxy, rig and page tests and the player driver's verdict tests (`viewer-check`; no
 lane plays the viewer page in a browser, so its stubbed page tests are that logic's only coverage),
+the console's PromQL read by Prometheus's own parser (`promql-check`),
 and the alert-rule evaluation (`alerts-test`: promtool, built once per user from the Prometheus
 module the Makefile pins, which that first build downloads). The exception is `doc-refs`, which
 fetches both remotes' refs to prove that every commit, branch and tag a Markdown file cites is still
@@ -144,6 +145,7 @@ how the timing picture is re-run: `verification.md`. The decision table:
 | added or removed a package under `internal/` | a row in `docs/architecture.md`'s build-unit table, then `make check` | `conventions` |
 | a doc that cites a commit, branch or tag | `make doc-refs`; a record's dead reference gets a row in `docs/internal/README.md`'s dead-reference table, never an edit to the record | `doc-refs`, in `make check`, in a checkout and not in CI |
 | a pull request's body | `python3 hack/prbody/prbody.py body.md` before `gh pr create --body-file body.md`; the body needs a `Spec:` line (below) | nothing yet: a PR does not exist when `make check` runs, and CI is off until the Actions quota resets |
+| a trend's query in `internal/monitor/series.go` | `make golden PKG=./internal/monitor RUN=PromQLChecksGolden`, review the diff, then `make promql-check` | both, in `make check` |
 | a golden's expected bytes | `make golden PKG=./internal/<pkg> RUN=<Test>`, review the diff | the golden diff in `make check` |
 | box/fragment layout in `packager` | `make oracle-check` (needs Docker) | oracle drift vs GPAC + Shaka — nightly, or a reviewer |
 | the committed captures' derivation (`internal/channel/gen.go`) | `make fixtures` + `make fixtures-check` (needs ffmpeg) | `fixtures-check`, manual cadence |
@@ -222,8 +224,8 @@ measured on Linux, where libx264 makes the cores the contended resource.
 
 ## 5. Tool versions
 
-The coordinates the gates and probes run with. The Go libraries are pinned by `go.mod` and move
-only by a deliberate bump. The Go toolchain is a *floor* in `go.mod` rather than a pin, so its row
+The coordinates the gates and probes run with. The Go libraries are pinned by `go.mod`,
+and the tools the gates run by `hack/tools/go.mod`; both move only by a deliberate bump. The Go toolchain is a *floor* in `go.mod` rather than a pin, so its row
 states both numbers. The rest are recorded here because nothing in the build fails when they drift.
 
 | Tool | Version | Used for |

@@ -13,8 +13,8 @@ grid — and serves DASH, HLS and (later) MoQ from the same bytes.**
 ## Quickstart
 
 A clean clone needs the Go toolchain and nothing else — linters and the CUE binary are pinned as tool
-dependencies in `go.mod`, and `make check` is the only build path (so a release build is reproducible
-locally by definition). For a live channel you also want `ffmpeg` for the test feed.
+dependencies in `hack/tools/go.mod`, and `make check` is the only build path (so a release build is
+reproducible locally by definition). For a live channel you also want `ffmpeg` for the test feed.
 
 **Start the feed first.** A channel has a start deadline of five segments (10 seconds at the
 default 2-second segment), and a node started before media
@@ -374,8 +374,8 @@ See [CONTRIBUTING](CONTRIBUTING.md). To report a vulnerability, see [SECURITY](S
 
 This project is licensed under the MIT License, see [LICENSE](LICENSE). The binary links only code
 under MIT, BSD, Apache-2.0 and CC0 licenses, with GPL and dual-licensed engines explicitly excluded
-from the core. `go.mod` also pins development tools that are never linked into it, among them golangci-lint
-(GPL-3.0). The Pebble ACME test server (MPL-2.0) is deliberately not pinned there: `make
+from the core. `hack/tools/go.mod` pins the development tools, which are never linked into it, among them
+golangci-lint (GPL-3.0). The Pebble ACME test server (MPL-2.0) is deliberately not pinned there: `make
 tls-acme-live` needs it installed separately.
 
 ## Support
