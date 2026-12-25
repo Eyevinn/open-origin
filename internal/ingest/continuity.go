@@ -98,6 +98,10 @@ import (
 // for a DTS at or after the opening's own. A DTS below it, an encoder restarted
 // to its base, is judged against the whole window (#1096's review).
 type continuity struct {
+	// mu is held by legForwarder.claim over the arbiter's verdict on a unit and
+	// everything below, so the methods here take no lock of their own. It is
+	// never held over a send to the sink: a standby claims, and is refused, under
+	// it, and one that waited for a busy sink would read as a silent input.
 	mu sync.Mutex
 
 	// window is arbiter.window: the longest a discarded unit is held, and how
@@ -137,8 +141,6 @@ func newContinuity(window time.Duration) *continuity {
 // track's latest opening only for a DTS below the opening's: opens is a unit a
 // takeover that changes the Configuration opens it on.
 func (c *continuity) forwarded(u api.MediaUnit, opens bool) (recurred bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if u.ParamSets != nil {
 		c.sets[u.TrackID] = u.ParamSets
 	}
@@ -203,8 +205,6 @@ func prune(kept []api.MediaUnit, track api.TrackID, recent []stamped) []api.Medi
 
 // held keeps a unit a leg discarded.
 func (c *continuity) held(leg string, u api.MediaUnit) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	kept := append(c.kept[leg], u)
 	c.kept[leg] = within(kept, u.ArrivalTS, c.window, func(u api.MediaUnit) time.Time { return u.ArrivalTS })
 	// The units the window let go are cleared, or the backing array keeps
@@ -226,8 +226,6 @@ func (c *continuity) held(leg string, u api.MediaUnit) {
 func (c *continuity) takeOver(leg string, opening api.MediaUnit, switchBack bool,
 	video map[api.TrackID]bool, announced map[api.TrackID]*api.ParamSets,
 ) (replay, dropped []api.MediaUnit, repeats map[api.TrackID]map[int64]bool, reconfigures bool, twice []api.TrackID) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	arrival := func(u api.MediaUnit) time.Time { return u.ArrivalTS }
 	kept := within(c.kept[leg], opening.ArrivalTS, c.window, arrival)
 	delete(c.kept, leg)

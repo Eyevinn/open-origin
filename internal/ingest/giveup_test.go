@@ -79,7 +79,7 @@ func (s *liveSession) depth() int   { return 0 }
 func (s *liveSession) close() error { return nil }
 
 // trunkPanicReporter panics on the first unit the trunk edge forwards, before
-// the unit reaches the output (legForwarder.emit reports the depth first): the
+// the unit reaches the output (legForwarder.send reports the depth first): the
 // defect the forwarder's guard contains is the injected Reporter's (merge's
 // doc comment), and the trunk edge calls it with each unit.
 type trunkPanicReporter struct {

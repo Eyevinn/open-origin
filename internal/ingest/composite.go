@@ -1359,8 +1359,10 @@ type legForwarder struct {
 	to      report
 	edge    string
 	waiting *atomic.Int64
-	decide  *arbiter
-	cont    *continuity
+	// decide and cont are a pair's arbiter and its record of the trunk: both
+	// nil on a trunk of one leg, and never one without the other (merge).
+	decide *arbiter
+	cont   *continuity
 	// door is the edge a unit this leg drops on cancellation is counted on.
 	door string
 
@@ -1393,86 +1395,117 @@ type legForwarder struct {
 }
 
 // take is one unit of the leg.
+//
+// Claiming a unit and recording it as the trunk's is one step (claim), and
+// sending it is the next. An active's socket can close while its last unit is
+// on its way to a busy sink, and the standby takes over from what the record
+// says the trunk carries: a unit claimed and not yet recorded is one the
+// standby sends again.
 func (f *legForwarder) take(unit api.MediaUnit) {
-	if f.decide != nil {
-		if unit.ParamSets != nil {
-			if f.announced == nil {
-				f.announced = map[api.TrackID]*api.ParamSets{}
-			}
-			f.announced[unit.TrackID] = unit.ParamSets
-		}
-		// The one place a standby's units can be dropped, and the only
-		// thing its role changes: the leg's branch is bound, demuxed and
-		// metered exactly like the active's, so a switch is a decision and
-		// not a connection setup. Nothing is counted here — see merge's doc
-		// comment. The sets are owed both ways the channel can have stopped
-		// hearing this leg: a discarded unit, and a switch away from it
-		// with no unit in between (#651). The whole unit and not its arrival
-		// alone, because a switch-back is made on the returning leg's video
-		// random-access unit (reassess's opener, #825).
-		claimed, regained, back := f.decide.saw(f.name, unit)
-		if !claimed || regained {
-			if f.owed == nil {
-				f.owed = map[api.TrackID]bool{}
-			}
-			for track := range f.announced {
-				f.owed[track] = true
-			}
-		}
-		if f.cont != nil {
-			switch {
-			case !claimed:
-				// Held rather than counted: still a discard (#763).
-				f.cont.held(f.name, unit)
-			case !f.carrying:
-				// The leg has just taken the channel over, and on the trunk's
-				// clock it continues by DTS: what it held past the trunk goes
-				// first, and its repeats are skipped below. What it held that
-				// the trunk carried nothing for and does not go is counted on
-				// the leg's door, as emit counts its drop (#920, #887).
-				var replay, dropped []api.MediaUnit
-				var twice []api.TrackID
-				replay, dropped, f.repeats, f.reconfigures, twice = f.cont.takeOver(
-					f.name, unit, back, f.decide.video[f.name], f.announced)
-				f.to.droppedUnits(f.door, dropped)
-				for _, track := range twice {
-					f.to.DTSRecurred(f.name, track)
-				}
-				for _, held := range replay {
-					f.emit(held, false)
-				}
-			}
-		}
-		f.carrying = claimed
-		if !claimed {
-			return
-		}
-		if carried, continuing := f.repeats[unit.TrackID]; continuing {
-			opens := f.reconfigures && unit.RandomAccess && f.decide.video[f.name][unit.TrackID]
-			if carried[unit.DTS] && !opens {
-				return
-			}
-			delete(f.repeats, unit.TrackID)
-			f.emit(unit, opens)
-			return
-		}
+	if f.decide == nil {
+		f.send(unit)
+		return
 	}
-	f.emit(unit, false)
+	replay, dropped, recurred, forwards := f.claim(&unit)
+	if len(dropped) > 0 {
+		f.to.droppedUnits(f.door, dropped)
+	}
+	for _, track := range recurred {
+		f.to.DTSRecurred(f.name, track)
+	}
+	for _, held := range replay {
+		f.send(held)
+	}
+	if forwards {
+		f.send(unit)
+	}
 }
 
-// emit forwards one claimed unit onto the trunk. opens is the unit a takeover
+// claim asks the arbiter for the unit and records what the trunk carries of
+// this leg, all under continuity's lock, so no other leg's takeover falls
+// between the two. It returns the held units to send ahead of the unit, the
+// held units the trunk goes without, to be counted, the track of each DTS
+// recurrence, and whether the unit itself is sent.
+func (f *legForwarder) claim(unit *api.MediaUnit) (
+	replay, dropped []api.MediaUnit, recurred []api.TrackID, forwards bool,
+) {
+	f.cont.mu.Lock()
+	defer f.cont.mu.Unlock()
+	if unit.ParamSets != nil {
+		if f.announced == nil {
+			f.announced = map[api.TrackID]*api.ParamSets{}
+		}
+		f.announced[unit.TrackID] = unit.ParamSets
+	}
+	// The one place a standby's units can be dropped, and the only
+	// thing its role changes: the leg's branch is bound, demuxed and
+	// metered exactly like the active's, so a switch is a decision and
+	// not a connection setup. Nothing is counted here — see merge's doc
+	// comment. The sets are owed both ways the channel can have stopped
+	// hearing this leg: a discarded unit, and a switch away from it
+	// with no unit in between (#651). The whole unit and not its arrival
+	// alone, because a switch-back is made on the returning leg's video
+	// random-access unit (reassess's opener, #825).
+	claimed, regained, back := f.decide.saw(f.name, *unit)
+	if !claimed || regained {
+		if f.owed == nil {
+			f.owed = map[api.TrackID]bool{}
+		}
+		for track := range f.announced {
+			f.owed[track] = true
+		}
+	}
+	if !claimed {
+		// Held rather than counted: still a discard (#763).
+		f.cont.held(f.name, *unit)
+		f.carrying = false
+		return nil, nil, nil, false
+	}
+	if !f.carrying {
+		// The leg has just taken the channel over, and on the trunk's
+		// clock it continues by DTS: what it held past the trunk goes
+		// first, and its repeats are skipped below. What it held that
+		// the trunk carried nothing for and does not go is counted on
+		// the leg's door, as send counts its drop (#920, #887).
+		replay, dropped, f.repeats, f.reconfigures, recurred = f.cont.takeOver(
+			f.name, *unit, back, f.decide.video[f.name], f.announced)
+		for i := range replay {
+			if f.record(&replay[i], false) {
+				recurred = append(recurred, replay[i].TrackID)
+			}
+		}
+	}
+	f.carrying = true
+	opens := false
+	if carried, continuing := f.repeats[unit.TrackID]; continuing {
+		opens = f.reconfigures && unit.RandomAccess && f.decide.video[f.name][unit.TrackID]
+		if carried[unit.DTS] && !opens {
+			return replay, dropped, recurred, false
+		}
+		delete(f.repeats, unit.TrackID)
+	}
+	if f.record(unit, opens) {
+		recurred = append(recurred, unit.TrackID)
+	}
+	return replay, dropped, recurred, true
+}
+
+// record gives a claimed unit the epoch its track is owed and notes it as the
+// trunk's, and reports whether its DTS recurred. opens is the unit a takeover
 // that changes the Configuration opens it on, whose DTS is not a recurrence
 // (continuity).
-func (f *legForwarder) emit(unit api.MediaUnit, opens bool) {
+func (f *legForwarder) record(unit *api.MediaUnit, opens bool) (recurred bool) {
 	if f.owed[unit.TrackID] {
 		if unit.ParamSets == nil {
 			unit.ParamSets = f.announced[unit.TrackID]
 		}
 		delete(f.owed, unit.TrackID)
 	}
-	if f.cont != nil && f.cont.forwarded(unit, opens) {
-		f.to.DTSRecurred(f.name, unit.TrackID)
-	}
+	return f.cont.forwarded(*unit, opens)
+}
+
+// send forwards one claimed unit onto the trunk.
+func (f *legForwarder) send(unit api.MediaUnit) {
 	if f.edge != "" {
 		depth := int(f.waiting.Add(1))
 		// Deferred, so a Reporter that panics on this depth leaves the count as
@@ -1486,8 +1519,8 @@ func (f *legForwarder) emit(unit api.MediaUnit, opens bool) {
 		// it, and abandoning the receive would leave it blocked on a send
 		// nobody takes. The unit held here is dropped, so the leg's door
 		// counts it, as it counts a cancelled batch's tail (#766, #827, #887);
-		// continuity's forwarded above is left as is, as the merge it serves
-		// ends with this context.
+		// what claim recorded is left as is, as the merge it serves ends with
+		// this context.
 		f.to.droppedUnits(f.door, []api.MediaUnit{unit})
 	case f.out <- unit:
 	}

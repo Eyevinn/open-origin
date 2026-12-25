@@ -576,7 +576,7 @@ func TestAStandbysWithheldParameterSetsReachTheChannelOnItsFirstForwardedUnit(t 
 	go func() {
 		defer close(done)
 		forwardLeg(t.Context(), leg{units: units, name: "backup", log: log}, out,
-			report{to: g.reporter}, "", new(atomic.Int64), g.arbiter, nil)
+			report{to: g.reporter}, "", new(atomic.Int64), g.arbiter, newContinuity(g.arbiter.window()))
 	}()
 
 	sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68, 0xeb}}}
@@ -1272,6 +1272,53 @@ func TestAFailoverOnOneClockCarriesEveryInstantOnceInOrder(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// TestAUnitOnItsWayToTheTrunkIsNotSentAgainAtTheFailover: the active's socket
+// can close while its last unit is claimed and not yet taken by the sink, and
+// the standby then takes the channel over on what the trunk is recorded to
+// carry. The unit is on the record from its claim, so the standby neither
+// replays its own copy nor sends it live: every DTS is carried once. In which
+// order the sink takes the two legs' sends at that instant is not held here.
+func TestAUnitOnItsWayToTheTrunkIsNotSentAgainAtTheFailover(t *testing.T) {
+	for _, lead := range []struct {
+		name string
+		by   int64
+	}{{"lockstep", 0}, {"standby ahead", 1}, {"standby behind", -1}} {
+		t.Run(lead.name, func(t *testing.T) {
+			g := newGroup(t, SwitchBackManual)
+			sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67}, {0x68}}}
+			f := g.forward(map[string]*api.ParamSets{"main": sets, "backup": sets})
+			next := f.run(5, 1, lead.by, presentedInOrder, "main", "backup")
+			g.clock.Advance(switchInterval)
+
+			main := f.legs["main"]
+			last := api.MediaUnit{TrackID: "v1", DTS: next, PTS: next, ArrivalTS: g.clock.Now(), Payload: []byte("main")}
+			if _, _, _, forwards := main.claim(&last); !forwards {
+				t.Fatal("the active's last unit was not claimed, so this checks nothing")
+			}
+			g.arbiter.observed("main", api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()})
+			f.take("backup", next+lead.by, presentedInOrder, false)
+			main.send(last)
+
+			f.run(5, next+1, lead.by, presentedInOrder, "backup")
+			if got := g.live(); got != "backup" {
+				t.Fatalf("live leg is %s after the active was lost, want backup", got)
+			}
+			got := dtsOf(f.carried())
+			slices.Sort(got)
+			var want []int64
+			for dts := int64(1); dts <= next+5+lead.by; dts++ {
+				want = append(want, dts)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("the trunk carried DTS %v, want 1 to %d once each", got, next+5+lead.by)
+			}
+			if got := g.recurrences(); len(got) != 0 {
+				t.Errorf("open_origin_ingest_dts_recurrences_total read %v, want nothing", got)
+			}
+		})
 	}
 }
 

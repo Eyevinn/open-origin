@@ -1407,9 +1407,10 @@ func TestALegRestatesItsParameterSetsEveryTimeItRegainsTheChannel(t *testing.T) 
 
 			// Both halves of the merge, driven directly, each announcing its own sets
 			// once, on its first unit.
-			main := startForwarding(t, g, "main",
+			cont := newContinuity(g.arbiter.window())
+			main := startForwarding(t, g, cont, "main",
 				&api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68, 0xeb}}})
-			backup := startForwarding(t, g, "backup",
+			backup := startForwarding(t, g, cont, "backup",
 				&api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x4d}, {0x68, 0xee}}})
 
 			step := func(mainDelivers bool) {
@@ -1461,25 +1462,33 @@ type forwarding struct {
 	done  chan struct{}
 	sets  *api.ParamSets
 	sent  int64
+	// clock is where the leg's DTS start: an encoder per leg, so no DTS of one
+	// is the other's (continuity).
+	clock int64
 }
 
-func startForwarding(t *testing.T, g *group, name string, sets *api.ParamSets) *forwarding {
+// startForwarding starts a leg over cont, which the legs of one pair share, as
+// merge has them do.
+func startForwarding(t *testing.T, g *group, cont *continuity, name string, sets *api.ParamSets) *forwarding {
 	t.Helper()
 	f := &forwarding{
 		g: g, units: make(chan api.MediaUnit), out: make(chan api.MediaUnit, 256),
 		done: make(chan struct{}), sets: sets,
 	}
+	if name == "backup" {
+		f.clock = 1 << 40
+	}
 	go func() {
 		defer close(f.done)
 		forwardLeg(t.Context(), leg{units: f.units, name: name, log: slog.New(slog.DiscardHandler)}, f.out,
-			report{to: g.reporter}, "", new(atomic.Int64), g.arbiter, nil)
+			report{to: g.reporter}, "", new(atomic.Int64), g.arbiter, cont)
 	}()
 	return f
 }
 
 // send offers one video unit, carrying the leg's sets if it is the first.
 func (f *forwarding) send() {
-	unit := api.MediaUnit{TrackID: "v720", PTS: f.sent, ArrivalTS: f.g.clock.Now()}
+	unit := api.MediaUnit{TrackID: "v720", DTS: f.clock + f.sent, PTS: f.sent, ArrivalTS: f.g.clock.Now()}
 	if f.sent == 0 {
 		unit.ParamSets = f.sets
 	}
@@ -1488,7 +1497,7 @@ func (f *forwarding) send() {
 	// A second track's unit at the same instant, whose send returning means
 	// the video unit has been decided before the clock moves again:
 	// forwardLeg takes one unit at a time.
-	f.units <- api.MediaUnit{TrackID: "a128", ArrivalTS: unit.ArrivalTS}
+	f.units <- api.MediaUnit{TrackID: "a128", DTS: unit.DTS, ArrivalTS: unit.ArrivalTS}
 }
 
 // assertRestated closes the leg and checks that its first video unit
@@ -1529,10 +1538,12 @@ func (f *forwarding) assertRestated(t *testing.T, what string, from []int64) {
 
 // sendIDR is send with the video unit a random-access one.
 func (f *forwarding) sendIDR() {
-	unit := api.MediaUnit{TrackID: "v720", PTS: f.sent, ArrivalTS: f.g.clock.Now(), RandomAccess: true}
+	unit := api.MediaUnit{
+		TrackID: "v720", DTS: f.clock + f.sent, PTS: f.sent, ArrivalTS: f.g.clock.Now(), RandomAccess: true,
+	}
 	f.sent++
 	f.units <- unit
-	f.units <- api.MediaUnit{TrackID: "a128", ArrivalTS: unit.ArrivalTS}
+	f.units <- api.MediaUnit{TrackID: "a128", DTS: unit.DTS, ArrivalTS: unit.ArrivalTS}
 }
 
 // drain closes the leg and returns the video units it forwarded.
@@ -1559,8 +1570,9 @@ func TestASwitchBackOpensOnTheReturningLegsIDRCarryingItsSets(t *testing.T) {
 	g.deliver("main")
 	g.deliver("backup")
 	mainSets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68, 0xeb}}}
-	main := startForwarding(t, g, "main", mainSets)
-	backup := startForwarding(t, g, "backup",
+	cont := newContinuity(g.arbiter.window())
+	main := startForwarding(t, g, cont, "main", mainSets)
+	backup := startForwarding(t, g, cont, "backup",
 		&api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x4d}, {0x68, 0xee}}})
 	main.send()
 	backup.send()

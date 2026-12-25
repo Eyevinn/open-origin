@@ -89,6 +89,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A failover between two inputs on one clock no longer sends a unit twice when the lost input's last
+  unit was still on its way to the packager
 - A restart no longer packages again, with other bytes, a position the volume holds, and a
   position listed before a `SIGKILL` but in no pack is marked missing
 - A position the volume refused or never wrote is marked missing when the RAM ring lets it go or
