@@ -5,6 +5,7 @@ package live
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/url"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/bluenviron/gortmplib"
 	"github.com/bluenviron/gortmplib/pkg/codecs"
+	"github.com/bluenviron/gortmplib/pkg/message"
 )
 
 // The format-adoption lane for the Enhanced RTMP extended video path: what an
@@ -289,6 +291,13 @@ func startERTMPAdoptionPublish(t *testing.T, h *Harness) *ertmpAdoptionPublish {
 	return publish
 }
 
+// announceOnly is a connection for a further Writer on one a first Writer
+// already reads: since gortmplib v1.0.7 each Writer drains its connection on a
+// goroutine of its own, and two of them race on its read buffer.
+type announceOnly struct{ gortmplib.Conn }
+
+func (announceOnly) Read() (message.Message, error) { return nil, io.EOF }
+
 func (p *ertmpAdoptionPublish) run(ctx context.Context, target *url.URL, stop <-chan struct{}) error {
 	client := &gortmplib.Client{URL: target, Publish: true}
 	dial, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -326,7 +335,7 @@ func (p *ertmpAdoptionPublish) run(ctx context.Context, target *url.URL, stop <-
 			track = &gortmplib.Track{Codec: &codecs.H265{
 				VPS: ertmpAdoptionVPS10, SPS: ertmpAdoptionSPS10, PPS: ertmpAdoptionPPS10,
 			}}
-			writer = &gortmplib.Writer{Conn: client, Tracks: []*gortmplib.Track{track}}
+			writer = &gortmplib.Writer{Conn: announceOnly{client}, Tracks: []*gortmplib.Track{track}}
 			if err := writer.Initialize(); err != nil {
 				return fmt.Errorf("announcing the changed parameter sets: %w", err)
 			}

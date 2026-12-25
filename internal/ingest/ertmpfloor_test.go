@@ -456,6 +456,13 @@ type ertmpHEVCFeed struct {
 	announce map[int]*codecs.H265
 }
 
+// announceOnly is a connection for a further Writer on one a first Writer
+// already reads: since gortmplib v1.0.7 each Writer drains its connection on a
+// goroutine of its own, and two of them race on its read buffer.
+type announceOnly struct{ gortmplib.Conn }
+
+func (announceOnly) Read() (message.Message, error) { return nil, io.EOF }
+
 // publishERTMPHEVC publishes an hvc1 feed, so every video message on the wire
 // is an extended one.
 func publishERTMPHEVC(t *testing.T, addr net.Addr, app, key string, feed ertmpHEVCFeed) error {
@@ -486,7 +493,7 @@ func publishERTMPHEVC(t *testing.T, addr net.Addr, app, key string, feed ertmpHE
 		at := time.Duration(frame) * step
 		if sets := feed.announce[frame]; sets != nil {
 			track = &gortmplib.Track{Codec: sets}
-			writer = &gortmplib.Writer{Conn: client, Tracks: []*gortmplib.Track{track}}
+			writer = &gortmplib.Writer{Conn: announceOnly{client}, Tracks: []*gortmplib.Track{track}}
 			if err := writer.Initialize(); err != nil {
 				return err
 			}

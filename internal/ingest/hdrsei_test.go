@@ -292,7 +292,7 @@ func publishHDRCapture(t *testing.T, addr net.Addr, units []api.MediaUnit, vps, 
 			}
 			if !inBandOnly {
 				track = &gortmplib.Track{Codec: &codecs.H265{VPS: vps, SPS: sps, PPS: pps}}
-				writer = &gortmplib.Writer{Conn: client, Tracks: []*gortmplib.Track{track}}
+				writer = &gortmplib.Writer{Conn: announceOnly{client}, Tracks: []*gortmplib.Track{track}}
 				if err := writer.Initialize(); err != nil {
 					return err
 				}
