@@ -338,9 +338,9 @@ func TestATooLatePacketIsACountedGapAndNeverAStall(t *testing.T) {
 		// Three packets given up on between the first two messages: the
 		// receiver delivers 10, then 14, and 11 to 13 never arrive.
 		sequences: []uint32{10, 14, 15, 16},
-		// And the library's PktRecvDrop climbing all the while, as it does
-		// for every retransmission that lands after its packet already did
-		// (#1352): none of those is a unit lost, so none is a drop here.
+		// And the library's PktRecvDrop climbing all the while by a count of
+		// its own (#1352): the gap this reader reports is the one it read in
+		// the sequence numbers, whatever the library's counter says.
 		drops: []uint64{0, 5, 9, 40},
 	}
 	counting := &countingReport{}
@@ -1596,8 +1596,8 @@ func (c *statsConn) Stats(s *srt.Statistics) { *s = c.stats }
 
 // TestTheSRTStatisticsReadIsTheConnectionsRTTDropsAndLosses is MON-17 on SRT
 // (#1663): the smoothed RTT, the receiver's drops as the holes TSBPD skipped
-// (PktRecvLost, #2239) and not the late and duplicate copies of PktRecvDrop,
-// and its losses as libsrt counts them (PktRecvLoss, recovered or not).
+// (PktRecvLost, #2239) and not PktRecvDrop, which adds what arrived and was not
+// delivered, and its losses as libsrt counts them (PktRecvLoss, recovered or not).
 func TestTheSRTStatisticsReadIsTheConnectionsRTTDropsAndLosses(t *testing.T) {
 	t.Parallel()
 

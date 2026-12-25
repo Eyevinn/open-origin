@@ -386,35 +386,34 @@ type srtReader struct {
 	// one after it; that is a gap at the demux edge and never a stall, so the
 	// skip in sequence numbers is reported as it is read. The library counts
 	// the same skipped holes in PktRecvLost, which stats exports as Dropped
-	// (#2239); not in PktRecvDrop, where gosrt v0.13.0 counts every
-	// retransmission that arrives after its packet was received, acknowledged
-	// or delivered — a duplicate, or a late copy of a hole TSBPD already
-	// skipped — so copies that arrived rather than packets that did not
+	// (#2239); not in PktRecvDrop, which since gosrt v0.15.0 is libsrt's count:
+	// those holes and, with them, packets that arrived and were not delivered,
+	// because they could not be decrypted or did not fit the receive buffer
 	// (#1352, congestion/live/receive.go).
 	//
 	// One hole is outside this count: one ahead of a connection's first
 	// delivered packet, since the reader seeds next from that packet, while
 	// PktRecvLost counts it from the handshake's initial sequence number. The
 	// initial sequence number the handshake agreed would close it, and gosrt
-	// v0.13.0 still keeps it private: counting it is owed until a gosrt tag
+	// v0.15.0 still keeps it private: counting it is owed until a gosrt tag
 	// exposes it (#1359, user 2026-11-09).
 	next circular.Number
 	seen bool
 
 	// header and read are the door's payload deadlines: how long the first
 	// message may take to arrive, and each one after it (#285). They are this
-	// reader's to enforce because gosrt's own SetReadDeadline is a no-op
-	// (connection.go), and they are not the peer-idle timeout's job: that one
-	// is reset by any packet, and a live peer acknowledges and keepalives
-	// whether or not it has media, so an encoder whose capture has stalled
-	// never reaches it. With a gosrt peer that has no media, gosrt repeats a
+	// reader's to enforce because gosrt's own SetReadDeadline was a no-op until
+	// v0.14.0, and they are not the peer-idle timeout's job: that one is reset
+	// by any packet, and a live peer acknowledges and keepalives whether or
+	// not it has media, so an encoder whose capture has stalled never reaches
+	// it. With a gosrt peer that has no media, gosrt repeats a
 	// confirmed ACK and its ACKACK once a second (v0.13.0; v0.12.0 sent
 	// none), so this holds for an idleTimeout above a second. Zero on both is
 	// no bound.
 	//
-	// deadline closes the connection when a read outlasts its bound, which is
-	// the only way to end a blocked Read, and expired records that it did so
-	// the loss names the clock rather than "connection closed". They are real
+	// deadline closes the connection when a read outlasts its bound, which
+	// ends a blocked Read and the session with it, and expired records that it
+	// did so the loss names the clock rather than "connection closed". They are real
 	// time and not the injected clock's, for the RTMP door's deadlines' reason:
 	// nothing about media time is decided here.
 	header, read time.Duration
@@ -564,8 +563,8 @@ func (r *srtReader) Close() error {
 // (given up on, not received or recovered in time for its latency window) and
 // lost (found missing, whether or not a retransmission recovered them), each
 // since the connection opened. Dropped is gosrt's PktRecvLost, the holes TSBPD
-// skipped, and not its PktRecvDrop, which counts late and duplicate copies
-// that did arrive (#2239). Lost is gosrt's PktRecvLoss, libsrt's
+// skipped, and not its PktRecvDrop, which adds packets that did arrive and
+// were not delivered (#2239). Lost is gosrt's PktRecvLoss, libsrt's
 // pktRcvLossTotal.
 type SRTStats struct {
 	RTT           time.Duration
@@ -819,7 +818,7 @@ func describeRejection(code srt.RejectionReason) srtRejection {
 	return srtRejection{"an unnamed code", RejectedOther, "a code this build does not name"}
 }
 
-// srtRejectPrefix is how gosrt v0.13.0 renders a rejected dial: an unwrapped
+// srtRejectPrefix is how gosrt v0.15.0 renders a rejected dial: an unwrapped
 // fmt.Errorf of the handshake type, whose String() writes a reject code in base
 // 32 ("REJECT (vj)" is 1011). The library exposes no typed reason on Dial, so
 // the code is read back out of that text — and a gosrt that changed the text
@@ -1210,8 +1209,9 @@ func NewSRTDoor(options SRTDoorOptions) (*SRTDoor, error) {
 	// declare one of its own — so it is set in the accept path, on the request,
 	// after the streamid has said which input this is for.
 
-	// Every connection the door admits shares this one UDP socket, which gosrt
-	// leaves on the OS default (#1359).
+	// Every connection the door admits shares this one UDP socket. gosrt asks
+	// for the same size itself since v0.15.0 and never shrinks what it finds,
+	// but only this ask says what the OS granted (#1359).
 	var granted int
 	config.ListenerControl = func(_, _ string, conn syscall.RawConn) (err error) {
 		granted, err = sizeReceiveBuffer(conn, srtReceiveBuffer)

@@ -81,7 +81,7 @@ code.
 
 **ING-4.** The row names Eyevinn/gosrt, with haivision/srtgo behind a build
 tag, and lists TSBPD, TLPKTDROP and the live-CC profile among what the ingest
-sets. The build uses `datarhei/gosrt` v0.13.0, and has no srtgo path and no
+sets. The build uses `datarhei/gosrt` v0.15.0, and has no srtgo path and no
 build tag. TSBPD, TLPKTDROP and live congestion control are not settings either:
 gosrt's `Config.Validate` forces them on every `Listen` and `Dial`, so `latency`
 is the only SRT timing number an operator sets. Decided in `go.mod`, with the
@@ -97,7 +97,7 @@ AVC or HEVC and audio is AAC or AC-3. AV1, VP9, Opus and FLAC are refused by
 name as `unsupported-codec` on air, at the track gate. Only a publisher that
 declares its FourCCs in the connect command's `fourCcList` is refused earlier,
 at connect: ffmpeg 9.0.1 publishing over flv declares none, so its publishes are
-refused on air. E-AC-3 cannot arrive, because gortmplib v1.0.2 has no codec for
+refused on air. E-AC-3 cannot arrive, because gortmplib v1.0.7 has no codec for
 it. Decided in
 `refusedFourCCs` and `ertmpProducer.bind` (`internal/ingest/ertmp.go`), under
 the 2026-09-09 M3 decision recorded in

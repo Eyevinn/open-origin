@@ -266,7 +266,7 @@ cover:
 ## The go-mp4 rule is here and not in api-deps because api-deps cannot see it.
 ## api-deps reads `go list -deps ./pkg/api` and nothing else, and go-mp4 is not
 ## reachable from pkg/api at all: it arrives as a *direct require of gortmplib*
-## (gortmplib@v1.0.2/go.mod) and therefore lands in our go.mod as an indirect,
+## (gortmplib@v1.0.7/go.mod) and therefore lands in our go.mod as an indirect,
 ## where no gate this repository had would notice an import of it appearing in a
 ## file. This tree already has one MP4 library — Eyevinn/mp4ff — and it is the
 ## one every init segment, every fragment and every golden is written by
@@ -623,8 +623,8 @@ VIEWER_TESTS = $(wildcard hack/viewer/*.test.mjs)
 ##
 ## promtool is built from the pinned Prometheus module and reused, and nothing
 ## enters this repository's go.mod. Not `go run .../cmd/promtool@version`: every
-## Prometheus 3.x go.mod carries `exclude` directives, and v0.315.0 a `replace`,
-## which the Go command refuses for pkg@version. So the downloaded module is
+## Prometheus 3.x go.mod up to v0.315.0 carried `exclude` directives or a `replace`,
+## which the Go command refuses for pkg@version, and a later one may again. So the downloaded module is
 ## built as its own main module, its dependencies verified against its own
 ## go.sum and the checksum database. GOWORK=off because it ships a go.work
 ## naming nested modules its zip does not carry; -mod=readonly so that a
@@ -641,7 +641,7 @@ VIEWER_TESTS = $(wildcard hack/viewer/*.test.mjs)
 ## to force a rebuild. It is built under a temporary name and renamed into
 ## place, so two worktrees running `check` at once never execute half a binary.
 ## Moving PROMTOOL_VERSION moves the path, so a bump builds afresh.
-PROMTOOL_VERSION = v0.315.0
+PROMTOOL_VERSION = v0.317.0
 PROMTOOL = $(firstword $(subst :, ,$(shell go env GOPATH)))/pkg/open-origin-tools/promtool-$(PROMTOOL_VERSION)
 
 alerts-test:

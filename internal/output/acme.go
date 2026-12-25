@@ -54,7 +54,7 @@ const acmeObtainTimeout = 2 * time.Minute
 // the thing a rate limit counts; see acmeObtainTimeout for what it still asks
 // the CA.
 //
-// On logging: certmagic v0.25.4 takes a *zap.Logger on Config.Logger and this
+// On logging: certmagic v0.25.6 takes a *zap.Logger on Config.Logger and this
 // node's posture is stdlib slog (MON-1). Logger is deliberately left nil, so
 // certmagic logs its own diagnosis in its own format to stderr, and the node
 // logs the outcome it cares about through its own logger below. A zap-to-slog

@@ -81,6 +81,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   segment of units (and its `window` with an `hls-pull` input) before it fails, not 4096 units
 - `/preview.jpg` and thumbnail tiles refuse an HEVC access unit of more than 699 NAL units, and
   walk an AVC one up to `preview.maxPixels`/256 + 291, where both stopped at 1024
+- SRT (gosrt v0.15.0): a caller-mode input asks for the same UDP receive buffer as the door, and a
+  dial to a peer with no passphrase or another one fails, where it could connect
+- SRT: a connection holds at most 8192 packets between arrival and delivery (43 Mbit/s at a `latency`
+  of 2 s), and a `latency` above 65.535 s is refused, where it wrapped
 
 ### Fixed
 

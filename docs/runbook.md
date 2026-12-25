@@ -379,12 +379,12 @@ inputs' 8 MiB and caps a third at `kern.ipc.maxsockbuf`.
 
 **SRT loss before the first packet.** On an SRT input `ingest-demux` counts the sequence numbers
 skipped between one delivered packet and the next. A hole ahead of a connection's first delivered
-packet, such as loss in a burst at connect, is not counted, because gosrt v0.13.0 keeps the
+packet, such as loss in a burst at connect, is not counted, because gosrt v0.15.0 keeps the
 connection's initial sequence number private. Until gosrt exposes it (#1359, criterion 3, owed; #1745), the
 count starts at the first delivered packet and undercounts a bad start.
 gosrt's own count of the holes its receiver skipped, `PktRecvLost`, does include that hole: with a
 connection's first data packet withheld it read 1 where `ingest-demux` read 0, in 3 runs of 3
-(#2249; gosrt `congestion/live/receive.go:73`, `:399-401`). So
+(#2249; gosrt v0.15.0 `congestion/live/receive.go:105`, `:612-614`). So
 `open_origin_ingest_srt_recv_dropped_total`, which reads `PktRecvLost`, counts a start hole that
 `open_origin_dropped_units_total{edge="ingest-demux"}` does not.
 
@@ -401,6 +401,12 @@ gosrt peer), so on a long path it had little or no window at all. A latency too 
 shows here as holes on `edge="ingest-demux"` while the input stays connected and the path loses
 packets. Raise `listeners.srt.latency`, the input's `address.latency` for a caller, or the sender's
 own, towards 4 × RTT: the larger end wins.
+
+A higher latency also holds more packets. Since gosrt v0.15.0 a connection holds at most 8192 between
+arrival and delivery, libsrt's default, which at the usual 1316 bytes a packet is 86 Mbit: 43 Mbit/s
+at a latency of 2 s, 10 Mbit/s at 8 s. A packet past that is dropped, and one no retransmission
+replaces in time shows as the same holes. A latency above 65.535 s, the most an SRT handshake
+carries, is refused when the door binds or the caller dials.
 
 ### A28 media discarded continuously
 

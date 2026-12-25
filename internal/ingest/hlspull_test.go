@@ -279,7 +279,7 @@ func TestAnOversizedOrMalformedPlaylistIsRefusedAndGrowsNoMemory(t *testing.T) {
 			"the scan holds what it refuses", long, short)
 	}
 
-	// hls-m3u8 v0.6.5 sets a key on the last segment for a URI with no
+	// hls-m3u8 v0.7.0 sets a key on the last segment for a URI with no
 	// EXTINF, and with no segment yet that one is nil: the parser panics.
 	const panics = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-KEY:METHOD=NONE\n0.m4s\n"
 	if err := guard("a probe", func() error {

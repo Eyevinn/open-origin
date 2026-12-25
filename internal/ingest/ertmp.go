@@ -43,7 +43,7 @@ import (
 // Three shapes of this transport decide the design, and none of them is what
 // "run an RTMP server" suggests.
 //
-// **There is no server.** gortmplib v1.0.2 exports ServerConn over an
+// **There is no server.** gortmplib v1.0.7 exports ServerConn over an
 // io.ReadWriter and nothing else: no listener, no accept loop, no place to hand
 // a *tls.Config. So the accept loop is ours (ertmpDoor.accept below), it is
 // what #155's output.IngestDoor.Accept takes, and RTMPS is free — the loop is
@@ -1341,7 +1341,7 @@ func newERTMPProducer(
 }
 
 // ertmpSequenceTap is the local reader over the Enhanced RTMP extended video
-// tag, and it exists because gortmplib v1.0.2 does not dispatch one (#167).
+// tag, and it exists because gortmplib v1.0.7 does not dispatch one (#167).
 //
 // Reader.Read's switch names *message.Video, VideoExCodedFrames and
 // VideoExFramesX and nothing else, so a VideoExSequenceStart falls off the end

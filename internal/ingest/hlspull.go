@@ -127,7 +127,7 @@ import (
 //
 // Every object fetched is held to the door's per-fragment budget, 16 MiB, and
 // a media playlist's segment count to the input's PlaylistEntries before the
-// parser sees it (decision 3). hls-m3u8 v0.6.5 reads a line of any length, so a
+// parser sees it (decision 3). hls-m3u8 v0.7.0 reads a line of any length, so a
 // byte bound per line would bound nothing it does not already.
 
 // TransportHLSPull is the transport name, as the schema spells it (input.cue's

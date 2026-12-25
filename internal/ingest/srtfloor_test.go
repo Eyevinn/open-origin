@@ -27,7 +27,7 @@ import (
 //
 // **It is datarhei/gosrt and not Eyevinn/gosrt.** The fork named in
 // REQUIREMENTS.md's dependency table is v0.4.1 and stale; the upstream this
-// pins is v0.13.0 and is where the protocol work happens. ING-4's departure
+// pins is v0.15.0 and is where the protocol work happens. ING-4's departure
 // paragraph in REQUIREMENTS.md records the choice, and docs/internal/reuse-risks.md
 // R-4 says why the fork's name cannot be imported.
 //
@@ -200,7 +200,7 @@ func TestGosrtValidateForcesTheLiveFieldsTheDoorNeverSets(t *testing.T) {
 			"and ING-4 says every Listen and Dial forces TLPKTDROP")
 	}
 	if !config.NAKReport {
-		t.Error("Validate left NAKReport off: v0.13.0 forces it with the live profile, " +
+		t.Error("Validate left NAKReport off: v0.15.0 forces it with the live profile, " +
 			"so a version that does not is one whose live profile moved")
 	}
 	if config.Congestion != "live" {

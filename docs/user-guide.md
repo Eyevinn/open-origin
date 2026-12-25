@@ -286,7 +286,7 @@ milliseconds (section 6.1). The SRT loss count (`edge="ingest-demux"`) starts at
 delivered packet: loss before it is not counted until gosrt exposes the initial sequence number
 (#1359, #1745; runbook [A10](runbook.md#a10-sustained-ingest-loss)).
 
-The SRT stack is `datarhei/gosrt` v0.13.0 (`go.mod`), in pure Go; there is no srtgo (libsrt) build
+The SRT stack is `datarhei/gosrt` v0.15.0 (`go.mod`), in pure Go; there is no srtgo (libsrt) build
 and no build tag that selects one. TSBPD, too-late packet drop and live congestion control are
 always on and have no field: gosrt's `Config.Validate` forces all three on every listen and dial,
 so the TSBPD delay, `latency` below, is the only part of them an operator sets (pinned by
@@ -297,7 +297,7 @@ so the TSBPD delay, `latency` below, is the only part of them an operator sets (
 | `mode` | — | `"listener"` routes by `streamid` at the door; `"caller"` dials a peer |
 | `streamid` | — | on a listener, exactly `<channel>/<input>` (or `#!::r=<channel>/<input>`), so names may not contain `/`; on a caller, whatever the peer expects |
 | `passphraseRef` | none | the admission rule and the encryption; 10 to 79 bytes. A door without one off loopback is refused unless every listener input has its own |
-| `listeners.srt.latency`, `address.latency` | `120ms` | the TSBPD delay: the door's for listeners, the input's for a caller. The larger end wins; see `srt_latency_ms` in `/api/streams` |
+| `listeners.srt.latency`, `address.latency` | `120ms` | the TSBPD delay: the door's for listeners, the input's for a caller, at most 65.535 s. The larger end wins; see `srt_latency_ms` in `/api/streams` |
 | `allowSources` | none | exact IP addresses (no CIDR, no names), checked before admission; not on a caller |
 | a second caller on a `streamid` | — | refused as `republish`; the incumbent keeps the input |
 | `listeners.srt.idleTimeout` | `5s` | the peer-idle timeout, reset by any packet |
