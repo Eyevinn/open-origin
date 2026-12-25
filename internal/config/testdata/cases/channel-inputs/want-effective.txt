@@ -67,9 +67,9 @@ channels: news: {
 		}
 		lo: {
 			address: {
-				transport: "rtp"
-				host:      "239.0.0.7"
-				port:      5001
+				transport:    "rtp"
+				host:         "239.0.0.7"
+				port:         5001
 				allowSources: ["10.0.0.1"]
 			}
 			tracks: [{

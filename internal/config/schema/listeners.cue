@@ -68,7 +68,7 @@ package schema
 // control port, and the effective configuration is the most sensitive document
 // the node holds.
 #ControlListener: {
-	#Listener
+	#Listener... // fields may follow (CUE v0.18); #ControlListener stays closed
 
 	auth: #Auth
 }
@@ -293,7 +293,7 @@ package schema
 //	idleTimeout          the protocol's peer-idle     each read once published
 //	                     timeout
 #IngestDoor: {
-	#Listener
+	#Listener...
 
 	// host defaults to every interface, as the delivery listener's does: a
 	// contribution door exists to be reached from outside the node.
@@ -380,7 +380,7 @@ package schema
 // reaches the loader rather than being removed from the shape, so the refusal is
 // in the operator's words instead of CUE's "field not allowed".
 #SRTListener: {
-	#IngestDoor
+	#IngestDoor...
 
 	// passphraseRef points at the pre-shared key every connection to this door
 	// must present. Absent admits unencrypted connections, so the loader
@@ -451,7 +451,7 @@ package schema
 // ours either way, and a tls block turns the socket into a TLS one before the
 // RTMP handshake begins.
 #RTMPListener: {
-	#IngestDoor
+	#IngestDoor...
 
 	// streamKeyRef is a door-level stream key: one key for every publish to
 	// this node, for a deployment that would rather rotate one secret than one
@@ -536,7 +536,7 @@ package schema
 //	                   track is past it, and it is what an operator reaching
 //	                   for readTimeout on this door actually wanted.
 #CMAFIngestListener: {
-	#IngestDoor
+	#IngestDoor...
 
 	// readTimeout is "0s" for the reason set out above: any positive value
 	// cuts a healthy chunked POST on a timer (#237, #286).

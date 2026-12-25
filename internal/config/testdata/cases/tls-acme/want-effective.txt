@@ -7,8 +7,8 @@ listeners: {
 		writeTimeout:      "0s"
 		idleTimeout:       "120s"
 		tls: {
-			mode: "acme"
-			domains: ["origin.example.com", "backup.example.com"]
+			mode:      "acme"
+			domains:   ["origin.example.com", "backup.example.com"]
 			email:     "ops@example.com"
 			challenge: "http-01"
 			storage:   "/var/lib/open-origin/acme"
@@ -55,4 +55,4 @@ preview: {
 	maxPixels: 8912896
 }
 templates: {}
-channels: {}
+channels:  {}

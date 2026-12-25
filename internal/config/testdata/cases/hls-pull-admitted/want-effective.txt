@@ -55,7 +55,7 @@ channels: news: {
 			transport:    "hls-pull"
 			url:          "https://origin.example/live/master.m3u8"
 			maxBandwidth: 3000000
-			allowHosts: ["cdn.example"]
+			allowHosts:   ["cdn.example"]
 		}
 		tracks: [{
 			name:       "v720"

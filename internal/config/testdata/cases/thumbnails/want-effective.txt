@@ -49,14 +49,14 @@ preview: {
 templates: scrubbable: {
 	chunkDuration:     "500ms"
 	heartbeatInterval: "5s"
-	inputs: {}
-	segmentDuration: "2s"
-	thumbnails:      true
-	window:          "1m34s"
-	startPolicy:     "strict"
-	periodPolicy:    "configuration"
-	anchorSource:    "arrival-time"
-	carriage:        "out-of-band"
+	inputs:            {}
+	segmentDuration:   "2s"
+	thumbnails:        true
+	window:            "1m34s"
+	startPolicy:       "strict"
+	periodPolicy:      "configuration"
+	anchorSource:      "arrival-time"
+	carriage:          "out-of-band"
 	filler: {
 		lossTimeout: "4s"
 		hysteresis:  "5s"
@@ -74,14 +74,14 @@ channels: {
 	news: {
 		chunkDuration:     "500ms"
 		heartbeatInterval: "5s"
-		inputs: {}
-		segmentDuration: "2s"
-		thumbnails:      true
-		window:          "1m34s"
-		startPolicy:     "strict"
-		periodPolicy:    "configuration"
-		anchorSource:    "arrival-time"
-		carriage:        "out-of-band"
+		inputs:            {}
+		segmentDuration:   "2s"
+		thumbnails:        true
+		window:            "1m34s"
+		startPolicy:       "strict"
+		periodPolicy:      "configuration"
+		anchorSource:      "arrival-time"
+		carriage:          "out-of-band"
 		filler: {
 			lossTimeout: "4s"
 			hysteresis:  "5s"
@@ -98,15 +98,15 @@ channels: {
 	sports: {
 		chunkDuration:     "500ms"
 		heartbeatInterval: "5s"
-		inputs: {}
-		segmentDuration: "2s"
-		template:        "scrubbable"
-		thumbnails:      true
-		window:          "1m34s"
-		startPolicy:     "strict"
-		periodPolicy:    "configuration"
-		anchorSource:    "arrival-time"
-		carriage:        "out-of-band"
+		inputs:            {}
+		segmentDuration:   "2s"
+		template:          "scrubbable"
+		thumbnails:        true
+		window:            "1m34s"
+		startPolicy:       "strict"
+		periodPolicy:      "configuration"
+		anchorSource:      "arrival-time"
+		carriage:          "out-of-band"
 		filler: {
 			lossTimeout: "4s"
 			hysteresis:  "5s"
@@ -123,15 +123,15 @@ channels: {
 	weather: {
 		chunkDuration:     "500ms"
 		heartbeatInterval: "5s"
-		inputs: {}
-		segmentDuration: "2s"
-		template:        "scrubbable"
-		thumbnails:      false
-		window:          "60s"
-		startPolicy:     "strict"
-		periodPolicy:    "configuration"
-		anchorSource:    "arrival-time"
-		carriage:        "out-of-band"
+		inputs:            {}
+		segmentDuration:   "2s"
+		template:          "scrubbable"
+		thumbnails:        false
+		window:            "60s"
+		startPolicy:       "strict"
+		periodPolicy:      "configuration"
+		anchorSource:      "arrival-time"
+		carriage:          "out-of-band"
 		filler: {
 			lossTimeout: "4s"
 			hysteresis:  "5s"

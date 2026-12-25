@@ -50,4 +50,4 @@ preview: {
 	maxPixels: 8912896
 }
 templates: {}
-channels: {}
+channels:  {}

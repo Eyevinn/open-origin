@@ -50,15 +50,15 @@ preview: {
 }
 templates: dvr: {
 	heartbeatInterval: "5s"
-	inputs: {}
-	segmentDuration: "2s"
-	chunkDuration:   "500ms"
-	window:          "4h0m0s"
-	thumbnails:      false
-	startPolicy:     "strict"
-	periodPolicy:    "configuration"
-	anchorSource:    "arrival-time"
-	carriage:        "out-of-band"
+	inputs:            {}
+	segmentDuration:   "2s"
+	chunkDuration:     "500ms"
+	window:            "4h0m0s"
+	thumbnails:        false
+	startPolicy:       "strict"
+	periodPolicy:      "configuration"
+	anchorSource:      "arrival-time"
+	carriage:          "out-of-band"
 	filler: {
 		lossTimeout: "4s"
 		hysteresis:  "5s"
@@ -75,15 +75,15 @@ templates: dvr: {
 channels: {
 	news: {
 		heartbeatInterval: "5s"
-		inputs: {}
-		segmentDuration: "2s"
-		chunkDuration:   "500ms"
-		window:          "4h0m0s"
-		thumbnails:      false
-		startPolicy:     "strict"
-		periodPolicy:    "configuration"
-		anchorSource:    "arrival-time"
-		carriage:        "out-of-band"
+		inputs:            {}
+		segmentDuration:   "2s"
+		chunkDuration:     "500ms"
+		window:            "4h0m0s"
+		thumbnails:        false
+		startPolicy:       "strict"
+		periodPolicy:      "configuration"
+		anchorSource:      "arrival-time"
+		carriage:          "out-of-band"
 		filler: {
 			lossTimeout: "4s"
 			hysteresis:  "5s"
@@ -100,15 +100,15 @@ channels: {
 	sports: {
 		template:          "dvr"
 		heartbeatInterval: "5s"
-		inputs: {}
-		segmentDuration: "2s"
-		chunkDuration:   "500ms"
-		window:          "4h0m0s"
-		thumbnails:      false
-		startPolicy:     "strict"
-		periodPolicy:    "configuration"
-		anchorSource:    "arrival-time"
-		carriage:        "out-of-band"
+		inputs:            {}
+		segmentDuration:   "2s"
+		chunkDuration:     "500ms"
+		window:            "4h0m0s"
+		thumbnails:        false
+		startPolicy:       "strict"
+		periodPolicy:      "configuration"
+		anchorSource:      "arrival-time"
+		carriage:          "out-of-band"
 		filler: {
 			lossTimeout: "4s"
 			hysteresis:  "5s"
@@ -125,14 +125,14 @@ channels: {
 	weather: {
 		chunkDuration:     "500ms"
 		heartbeatInterval: "5s"
-		inputs: {}
-		segmentDuration: "2s"
-		window:          "60s"
-		thumbnails:      false
-		startPolicy:     "strict"
-		periodPolicy:    "configuration"
-		anchorSource:    "arrival-time"
-		carriage:        "out-of-band"
+		inputs:            {}
+		segmentDuration:   "2s"
+		window:            "60s"
+		thumbnails:        false
+		startPolicy:       "strict"
+		periodPolicy:      "configuration"
+		anchorSource:      "arrival-time"
+		carriage:          "out-of-band"
 		filler: {
 			lossTimeout: "4s"
 			hysteresis:  "5s"

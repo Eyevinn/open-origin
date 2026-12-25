@@ -85,6 +85,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dial to a peer with no passphrase or another one fails, where it could connect
 - SRT: a connection holds at most 8192 packets between arrival and delivery (43 Mbit/s at a `latency`
   of 2 s), and a `latency` above 65.535 s is refused, where it wrapped
+- The effective configuration's CUE text is aligned as CUE v0.18 aligns it; no value changes
 
 ### Fixed
 
