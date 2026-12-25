@@ -383,9 +383,9 @@ var (
 // here publishes.
 func ertmpTestASC() *mpeg4audio.AudioSpecificConfig {
 	return &mpeg4audio.AudioSpecificConfig{
-		Type:         mpeg4audio.ObjectTypeAACLC,
-		SampleRate:   48000,
-		ChannelCount: 2,
+		Type:          mpeg4audio.ObjectTypeAACLC,
+		SampleRate:    48000,
+		ChannelConfig: 2,
 	}
 }
 

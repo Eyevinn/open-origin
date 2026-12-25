@@ -14,6 +14,13 @@ linters:
     # set are matched by identity, never by message.
     - errorlint
     - misspell
+  exclusions:
+    rules:
+      # A test that waits for a goroutine to end reads its error channel for the
+      # wait. errcheck flags that receive since v2.16.0; outside tests it stands.
+      - linters: [errcheck]
+        path: _test\.go$
+        source: '(^\s*(case )?|; )<-'
 
 formatters:
   enable:

@@ -1716,12 +1716,12 @@ func TestAPublisherInsideTheDoorsByteBoundIsAdmitted(t *testing.T) {
 //
 // The same two bytes are #177's own committed fuzz seed
 // (internal/paramsets/testdata/fuzz/FuzzParamSets/aac-asc-with-no-channel-configuration),
-// and mediacommon round-trips them exactly — Unmarshal gives ChannelCount 0 and
+// and mediacommon round-trips them exactly — Unmarshal gives ChannelConfig 0 and
 // Marshal gives the two bytes back — so this is what an encoder sending it puts
 // on the wire and not an approximation of it.
 func ertmpUncarriableASC() *mpeg4audio.AudioSpecificConfig {
 	return &mpeg4audio.AudioSpecificConfig{
-		Type: mpeg4audio.ObjectTypeAACLC, SampleRate: 48000, ChannelCount: 0,
+		Type: mpeg4audio.ObjectTypeAACLC, SampleRate: 48000, ChannelConfig: 0,
 	}
 }
 
