@@ -240,9 +240,22 @@ golden:
 	@git diff --quiet -- ':(glob)**/testdata/**' || { \
 		echo "goldens updated and verified; review the diff, then run make test, make check"; exit 1; }
 
-## race: repeat the whole suite under the race detector; -timeout 25m sits below the nightly job's 60 min so a hang still dumps goroutines.
+## race: the whole suite twice under the race detector. PART=timing, channel or
+## rest runs one of the three parts the nightly gives a runner each: the two
+## packages that take longest, and every other one, a new one included.
+##
+## The oracle's laws draw 100 shapes here where `make test` draws 1,000 from the
+## same seed. A further shape is more arithmetic on the same goroutines, which the
+## detector learns nothing from, and at 1,000 internal/timing ran past the timeout
+## on a CI runner. -timeout 25m sits below the nightly job's limit, so a hang
+## still dumps its goroutines.
 race:
-	go test -race -count=2 -timeout 25m ./...
+	ORACLE_SHAPES=$(or $(ORACLE_SHAPES),100) ORACLE_SEED=$(ORACLE_SEED) go test -race -count=2 -timeout 25m $(RACE_PACKAGES_$(PART))
+
+RACE_PACKAGES_        = ./...
+RACE_PACKAGES_timing  = ./internal/timing
+RACE_PACKAGES_channel = ./internal/channel
+RACE_PACKAGES_rest    = $$(go list ./... | grep -vE '/internal/(timing|channel)$$')
 
 ## cover: write whole-tree coverage and print the per-function report.
 cover:

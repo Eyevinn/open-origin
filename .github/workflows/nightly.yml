@@ -29,19 +29,23 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A runner for each part: on one, internal/timing and internal/channel shared
+  # four cores with every other package, and from 2026-12-04 to 2026-12-25 every
+  # run that failed had internal/timing past make race's per-binary -timeout 25m.
   race:
     runs-on: ubuntu-latest
-    # make race took 25m55s and 26m44s on the two nightlies that passed at
-    # ace3ffd7 (2026-11-14, 2026-11-17), and three of six were cancelled at 30
-    # minutes. 60 is about twice the slower one, and stays above make race's
-    # per-binary -timeout 25m, so a hang still dumps its goroutines first.
-    timeout-minutes: 60
+    # Above that 25 minutes and the build, so a hang still dumps its goroutines.
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [timing, channel, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: make race
+      - run: make race PART=${{ matrix.part }}
 
   fixtures:
     runs-on: ubuntu-latest

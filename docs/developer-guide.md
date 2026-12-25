@@ -149,7 +149,7 @@ how the timing picture is re-run: `verification.md`. The decision table:
 | a golden's expected bytes | `make golden PKG=./internal/<pkg> RUN=<Test>`, review the diff | the golden diff in `make check` |
 | box/fragment layout in `packager` | `make oracle-check` (needs Docker) | oracle drift vs GPAC + Shaka — nightly, or a reviewer |
 | the committed captures' derivation (`internal/channel/gen.go`) | `make fixtures` + `make fixtures-check` (needs ffmpeg) | `fixtures-check`, manual cadence |
-| concurrency, goroutine lifecycles | `make race` | the nightly `race` job |
+| concurrency, goroutine lifecycles | `make race`, or the part you touched: `make race PART=timing`, `channel` or `rest` | the nightly's three `race` jobs |
 | added a `Fuzz*` target | nothing — `make fuzz-targets` enumerates via `go test -list` | the nightly matrix discovers it automatically |
 | timing, channel, store, or anything playback-visible | the relevant live lane: `make live RUN=<Test>`, `make live-player` | nothing hermetic — this is the class of defect the unit suite cannot see |
 | HLS manifest shape | `make conformance` against a running ladder (macOS) | `make macos-check`, which exits nonzero on a measured MUST — and, if nobody runs that either, the finding later and publicly |
