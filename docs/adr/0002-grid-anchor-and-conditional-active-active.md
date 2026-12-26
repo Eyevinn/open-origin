@@ -148,7 +148,7 @@ on one and `[22 22 22 22 6]` on the other.
 (`internal/ingest/ertmp.go:65-72`). That door runs only on `arrival-time`, which this ADR already
 rules out of byte identity, so today it changes nothing anyone compares. It becomes a condition of
 its own once the anchor is agreed (ADR-0003's adopted lock). The CMAF-Ingest door delivers every
-track in 90 kHz (`internal/ingest/cmafingest.go:173-201`), so on `cmaf-ingest-tfdt` 48 kHz AAC
+track in 90 kHz (`internal/ingest/cmafread.go:37-65`), so on `cmaf-ingest-tfdt` 48 kHz AAC
 converts exactly (1920 ticks a frame) and never reaches it. 44.1 kHz AAC steps 1114 or 1115 ticks of
 the grid's 48000 audio timescale, and either first step gives 21 frames a fragment and 5 fragments a
 position at the default 500 ms chunk and 2 s segment. Only an encoder whose audio timescale rounds a

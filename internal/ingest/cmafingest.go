@@ -3,7 +3,6 @@ package ingest
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -268,10 +267,7 @@ const (
 	RefusedRequestDeadline = "request-deadline"
 
 	// The reason a bound input that has delivered nothing earns is
-	// RefusedIdle, and it is declared in ertmp.go rather than here for the
-	// reason RefusedRepublish is declared in srt.go: "the peer stopped sending
-	// and this node let go" is one fact wherever it happens, and MON-12 wants
-	// one label for it and not one spelling per door.
+	// RefusedIdle, which refusals.go declares for every door.
 	//
 	// On this door it is what CMAFIngestOptions.SourceIdleTimeout counts,
 	// whether the silence falls inside an open POST or between two of them
@@ -1917,34 +1913,6 @@ func (d *CMAFIngestDoor) authorize(r *http.Request) string {
 	return RefusedUnauthorized
 }
 
-// CredentialDigest is a credential as the doors compare it: its SHA-256 digest,
-// which never leaves the process and is never logged (OPS-5). It is the node's
-// one digest function: the composition root's secretDigest (#733) is this, so
-// the digest it computes for an eRTMP key at install (ERTMPKey.Digest) is the
-// one the door compares a presented key's with.
-//
-// A configured credential is digested once — the CMAF-Ingest door's when the
-// door is built, each eRTMP key when its generation's table is installed — and
-// a presented one once per request or publish, as monitor.Auth does for the
-// control token (#777).
-func CredentialDigest(value []byte) [sha256.Size]byte { return sha256.Sum256(value) }
-
-// credentialMatches compares a presented credential's digest with a configured
-// one's, as the control token is compared (internal/monitor/auth.go,
-// Auth.Verify), and in constant time.
-//
-// It takes digests and hashes nothing. subtle.ConstantTimeCompare is
-// constant-time only across inputs of one length: it returns 0 at once when
-// the lengths differ, so over the raw values the time a refusal takes tells a
-// peer the configured credential's length. Two digests are always 32 bytes
-// (#504). And the configured digest is computed once, not per call, so a
-// refusal no longer takes time per 64-byte block of the configured credential
-// (#777): what is left is the presented value's own hashing, which the peer
-// already knows the length of.
-func credentialMatches(presented, configured [sha256.Size]byte) bool {
-	return subtle.ConstantTimeCompare(presented[:], configured[:]) == 1
-}
-
 // credentialOf reads one Authorization header's parameter for a scheme.
 //
 // The scheme is matched case-insensitively, which RFC 9110 §11.1 requires, and
@@ -1973,24 +1941,6 @@ func peerOf(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
-}
-
-// limiterReason is which of the limiter's three bounds an ErrDoorLimit was.
-//
-// The limiter has already counted it under that reason and its error text names
-// it, which is what this reads: the alternative is a second error type carrying
-// a reason the limiter already reported, for a value only the status map needs.
-func limiterReason(err error) string {
-	message := err.Error()
-	switch {
-	case strings.HasSuffix(message, RefusedConnections):
-		return RefusedConnections
-	case strings.HasSuffix(message, RefusedAttempts):
-		return RefusedAttempts
-	case strings.HasSuffix(message, RefusedBytes):
-		return RefusedBytes
-	}
-	return RefusedConnections
 }
 
 // dialCMAFIngest opens one CMAF-Ingest session: it registers the input in the

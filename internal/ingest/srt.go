@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -135,22 +134,6 @@ const (
 	// entries; udp.go), and on a group it is also the source-specific join; at
 	// the SRT door it is this comparison.
 	RefusedPeer = "peer"
-
-	// RefusedRepublish is a second connection for a route that already has one,
-	// queued for its input or bound by it.
-	// SRT declares no republish policy of its own (#Address), so the answer is
-	// the conservative one MEDIA-2 defaults to: the incumbent keeps the input,
-	// because a stolen streamid must not be able to take a live channel off
-	// air.
-	RefusedRepublish = "republish"
-
-	// RefusedDraining is a new session (an SRT connection, an eRTMP publish, a
-	// CMAF-Ingest source not already publishing) that arrived while the node
-	// drains (NFR-13, SM3). The sessions already live are kept until the
-	// channels finish; a new one is work no viewer will see, so its encoder is
-	// told to go elsewhere. Declared here and answered by every door, as
-	// RefusedRepublish is: the vocabulary is the package's.
-	RefusedDraining = "draining"
 )
 
 // maxStreamID is the longest streamid this door will look at, in bytes.
@@ -1605,11 +1588,9 @@ func (d *SRTDoor) undeclared(route SRTRoute) (string, error) {
 	return RefusedStopped, errChannelStopped
 }
 
-// The placeholders a log line names an undeclared route by (#734, OPS-5).
-const (
-	undeclaredRoute = "(not a declared route)"
-	undeclaredInput = "(not a declared input)"
-)
+// undeclaredInput is the placeholder a log line names an undeclared input by
+// (#734, OPS-5).
+const undeclaredInput = "(not a declared input)"
 
 // declaredRoute is a refused route as a log line may name it: by the parts the
 // document declares and by nothing else the peer chose (#734, OPS-5). The
@@ -1857,30 +1838,6 @@ func allowsPeer(allow []string, peer string) bool {
 		}
 	}
 	return false
-}
-
-// PeerAddr is the address an SRT allowSources entry or a peer names: an exact
-// IP address, with an optional port dropped, IPv6 bracketed or not, and
-// IPv4-in-IPv6 unmapped so the two spellings of one IPv4 peer are one value.
-// Anything else — a CIDR prefix, a host name — is an error: the allowlist names
-// exact addresses and resolves nothing (#513).
-//
-// Exported because internal/config refuses an entry this does not parse, and
-// the loader and the accept path must read an entry the same way.
-func PeerAddr(entry string) (netip.Addr, error) {
-	host := entry
-	if h, _, err := net.SplitHostPort(entry); err == nil {
-		host = h
-	} else if inner, bracketed := strings.CutPrefix(entry, "["); bracketed {
-		if h, closed := strings.CutSuffix(inner, "]"); closed {
-			host = h
-		}
-	}
-	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		return netip.Addr{}, err
-	}
-	return addr.Unmap(), nil
 }
 
 // peerHost is the address half of a peer, with the ephemeral port dropped.

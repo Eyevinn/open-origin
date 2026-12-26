@@ -42,7 +42,7 @@ func assertNoCanary(t *testing.T, where, text string) {
 //
 // What a door refuses under is every Refused* constant its file names in code,
 // wherever the constant is declared — a door counts under reasons limits.go,
-// srt.go and cmafread.go declare as well as its own — and limits.go's, because
+// refusals.go and cmafread.go declare as well as its own — and limits.go's, because
 // every door is behind the shared limiter, which counts its three itself. reads
 // are the files its media goes through besides its own, whose refusals are the
 // door's too.

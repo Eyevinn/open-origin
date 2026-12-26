@@ -30,11 +30,11 @@ import (
 
 // refusalReasonCeiling is how many Refused* constants this package declares.
 //
-// Fifty-one at this tip: the shared door limiter's three (limits.go), nine for
-// SRT's stream-ID handshake (srt.go), five for eRTMP (ertmp.go), eleven for
-// CMAF-Ingest's path and authorisation checks (cmafingest.go), thirteen for the
-// fragment checks it shares with hls-pull (cmafread.go) and ten for hls-pull
-// (hlspull.go). Raise it in the same commit as the reason that moves it,
+// Fifty-one at this tip: the shared door limiter's three (limits.go), the five
+// several doors share (refusals.go), seven for SRT's stream-ID handshake
+// (srt.go), four for eRTMP (ertmp.go), eleven for CMAF-Ingest's path and
+// authorisation checks (cmafingest.go), eleven for the fragment checks it shares
+// with hls-pull (cmafread.go) and ten for hls-pull (hlspull.go). Raise it in the same commit as the reason that moves it,
 // which is the point — the number is a scrape's worth of new series, and MON-12
 // is the requirement that says somebody decides to spend them.
 const refusalReasonCeiling = 51

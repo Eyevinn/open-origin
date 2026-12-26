@@ -8,7 +8,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"slices"
 	"syscall"
 	"time"
 
@@ -149,47 +148,6 @@ const (
 
 	// RefusedNoInit is a fragment for a track whose CMAF header has not arrived.
 	RefusedNoInit = "no-init"
-
-	// RefusedInitUnpackageable is a codec this build packages, arriving with a
-	// decoder configuration this build cannot turn into an init segment: one
-	// carrying no parameter set at all, or one whose values internal/paramsets
-	// refuses — an AudioSpecificConfig outside the audio M1 packages
-	// (channel_configuration 0 or above stereo, HE-AAC, a sampling frequency
-	// that does not fit an mp4a sample entry), or a codec string or coded size
-	// it will not answer for.
-	//
-	// It is a separate reason from RefusedUnsupportedCodec because it is a
-	// different fact about the peer and a different fix: that one is a codec
-	// this build has no packager for at all, and this one is a codec it
-	// packages whose parameters it cannot put in a manifest. An operator who
-	// sees this one looks at what their encoder puts in the sequence header; an
-	// operator who sees the other one changes codec.
-	//
-	// **Both reasons are the whole package's and not this door's** (#180). An
-	// eRTMP sequence header internal/paramsets refuses is this reason too, and
-	// was RefusedUnsupportedCodec until #180 — so an operator counting either
-	// label across doors was adding two different failures together. Which door
-	// met the fact is on the `transport` label; the reason is the fact. The
-	// absent-parameter-set shapes below are this reason rather than the other
-	// one for the same rule: a codec this build packages, carrying nothing it
-	// can describe, is not a codec it cannot package.
-	//
-	// Nothing here separates "no parameter set" from "a parameter set out of
-	// bounds", because the label is the class of refusal and the log line is
-	// where the detail goes — the reader's own words travel into it unwrapped.
-	//
-	// An avcC or hvcC declaring NAL unit lengths other than 4 bytes is this
-	// reason too (#408, refuseNALLengthSize): a conformant decoder configuration
-	// this build cannot package, fixed on the encoder with the codec left alone.
-	// It was fragment-malformed until then, by way of mp4ff's decoder.
-	RefusedInitUnpackageable = "init-unpackageable"
-
-	// RefusedUnsupportedCodec is a codec this build does not package, at any
-	// door: a CMAF header whose sample entry names one, or an Enhanced RTMP
-	// publisher that declares or sends one. The eRTMP door spelled it "fourcc"
-	// until #180, after the field it reads it off — a transport's word for the
-	// fact rather than the fact.
-	RefusedUnsupportedCodec = "unsupported-codec"
 
 	// RefusedTimescaleChanged is a second CMAF header for a track that declares
 	// a different mdhd timescale.
@@ -1684,28 +1642,6 @@ func (t *cmafTrack) header(init *mp4.InitSegment) (opened bool, label string, er
 	t.hdr.renew(sets, t.sets)
 	t.sets, t.announced = sets, false
 	return true, labl, nil
-}
-
-// sameParamSets is the epoch comparison, and it is the same one
-// internal/demux/es makes: two epochs are the same epoch when their codec
-// matches and their records are equal as an *ordered* sequence of byte strings
-// (api.ParamSets' own rule), so a header that re-sent the same sets in a
-// different order would open a Configuration for nothing.
-//
-// It is one function for both producer doors rather than one each. A CMAF
-// header and an Enhanced RTMP sequence header are the same event — a track
-// re-declaring its parameter sets — and the rule that decides whether one of
-// them opens a Configuration is ADR-0004's, not the transport's. Two copies of
-// it could drift, and a copy that loosened on one door would open an epoch the
-// other door would have absorbed.
-//
-// nil is a track that has no sets yet, so two of them are the same epoch and a
-// declared one never matches an undeclared one.
-func sameParamSets(a, b *api.ParamSets) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return a.Codec == b.Codec && slices.EqualFunc(a.Records, b.Records, bytes.Equal)
 }
 
 // rescale converts one of this track's tick counts into the delivered

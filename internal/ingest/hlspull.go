@@ -327,45 +327,6 @@ func RefusedReason(err error) (string, bool) {
 	return "", false
 }
 
-// shownURL renders a URL without its userinfo and its query, which is where a
-// credential or an origin's token would ride (OPS-5).
-func shownURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.Opaque != "" {
-		return "(an address that does not parse)"
-	}
-	return u.Host + u.EscapedPath()
-}
-
-// endpoint is the address as /api/streams shows it: String(), except an
-// hls-pull master, which is its host alone, since an origin's token can ride in
-// its path (the user's D-2538-1). The logs keep String()'s host and path.
-func (a Address) endpoint() string {
-	if a.Transport != TransportHLSPull {
-		return a.String()
-	}
-	return MastersAsHosts(a.String(), a.URL)
-}
-
-// MastersAsHosts is text as /api/streams shows it: each of these hls-pull
-// masters, wherever text names it with its path, as an address or as a URI, is
-// its host alone, as endpoint shows it (the user's D-2538-1 on #2538). A
-// channel's reason passes through it; the logs keep the path.
-func MastersAsHosts(text string, masters ...string) string {
-	shown := make([]string, 0, len(masters))
-	for _, master := range masters {
-		shown = append(shown, shownURL(master))
-	}
-	// The longest first, so that a master whose path extends another's is not
-	// left with its tail.
-	slices.SortFunc(shown, func(a, b string) int { return len(b) - len(a) })
-	for _, master := range shown {
-		host, _, _ := strings.Cut(master, "/")
-		text = strings.ReplaceAll(text, master, host)
-	}
-	return text
-}
-
 // shownURI is an origin's URI as a refusal detail or a log line prints it:
 // scheme://host/path, with no userinfo, query or fragment, since a query can
 // carry a signed token (the lead's N4 on #1248).

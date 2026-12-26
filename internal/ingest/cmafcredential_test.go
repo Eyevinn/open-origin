@@ -76,20 +76,22 @@ func TestACMAFIngestCredentialOfTheWrongLengthIsRefused(t *testing.T) {
 // digests, compares them once and hashes nothing; and CredentialDigest is
 // SHA-256 over its argument.
 func TestTheCMAFIngestCredentialIsComparedOverDigests(t *testing.T) {
-	file, err := parser.ParseFile(token.NewFileSet(), "cmafingest.go", nil, parser.SkipObjectResolution)
-	if err != nil {
-		t.Fatalf("parsing cmafingest.go: %v", err)
-	}
 	functions := map[string]*ast.FuncDecl{}
-	for _, decl := range file.Decls {
-		if function, ok := decl.(*ast.FuncDecl); ok {
-			functions[function.Name.Name] = function
+	for _, name := range []string{"cmafingest.go", "credential.go"} {
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("parsing %s: %v", name, err)
+		}
+		for _, decl := range file.Decls {
+			if function, ok := decl.(*ast.FuncDecl); ok {
+				functions[function.Name.Name] = function
+			}
 		}
 	}
 
 	authorize, compare, digest := functions["authorize"], functions["credentialMatches"], functions["CredentialDigest"]
 	if authorize == nil || compare == nil || digest == nil {
-		t.Fatal("cmafingest.go has no authorize, credentialMatches or CredentialDigest; the comparison moved, " +
+		t.Fatal("cmafingest.go has no authorize, or credential.go no credentialMatches or CredentialDigest; the comparison moved, " +
 			"and this test with it")
 	}
 

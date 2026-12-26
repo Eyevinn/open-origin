@@ -339,7 +339,7 @@ cover:
 ## `==` or a bytes.Equal there leaks the key a byte at a time to a peer on a
 ## low-latency path, and no test can time it. It compares through
 ## credentialMatches, the CMAF-Ingest door's SHA-256 digest comparison in
-## internal/ingest/cmafingest.go, of the presented key's digest with the one the
+## internal/ingest/credential.go, of the presented key's digest with the one the
 ## keyring computed at install (ERTMPKey.Digest), so the rule requires that call
 ## in routeForKey, a read of .Digest and none of .Key there, no continue or break
 ## in it (a skip by app is the declared-app oracle, #777), and
@@ -485,11 +485,11 @@ conventions:
 		echo "$$keyguard: ertmpDoor.routeForKey does not compare each key's installed Digest, or reads the raw Key; a configured key is hashed once, at install (#777)"; fail=1; }; \
 	! printf '%s\n' "$$keyfn" | grep -qwE 'continue|break' || { \
 		echo "$$keyguard: ertmpDoor.routeForKey leaves an iteration early; every key on the door is compared, whatever its app, or a refusal's timing says which apps are declared (#777)"; fail=1; }; \
-	credfn=$$(sed 's|//.*||' internal/ingest/cmafingest.go | awk '/^func credentialMatches\(/,/^}/'); \
+	credfn=$$(sed 's|//.*||' internal/ingest/credential.go | awk '/^func credentialMatches\(/,/^}/'); \
 	printf '%s\n' "$$credfn" | grep -q 'subtle\.ConstantTimeCompare' || { \
-		echo "internal/ingest/cmafingest.go: credentialMatches does not call subtle.ConstantTimeCompare (#65, #612)"; fail=1; }; \
+		echo "internal/ingest/credential.go: credentialMatches does not call subtle.ConstantTimeCompare (#65, #612)"; fail=1; }; \
 	! printf '%s\n' "$$credfn" | grep -qE 'sha256\.Sum256|CredentialDigest\(' || { \
-		echo "internal/ingest/cmafingest.go: credentialMatches hashes; the configured digest is computed once, before any comparison (#777)"; fail=1; }; \
+		echo "internal/ingest/credential.go: credentialMatches hashes; the configured digest is computed once, before any comparison (#777)"; fail=1; }; \
 	keyloose=$$(printf '%s\n' "$$keyfn" | grep -nE 'bytes\.(Equal|Compare)|reflect\.DeepEqual|slices\.Equal|strings\.Compare' || true); \
 	[ -z "$$keyloose" ] || { \
 		echo "$$keyguard: routeForKey compares with a variable-time helper; a stream key is a bearer credential (#65, OPS-5):"; \

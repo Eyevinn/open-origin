@@ -125,3 +125,25 @@ func lengthPrefixedNALs(sample []byte) [][]byte {
 	}
 	return nalus
 }
+
+// sameParamSets is the epoch comparison, and it is the same one
+// internal/demux/es makes: two epochs are the same epoch when their codec
+// matches and their records are equal as an *ordered* sequence of byte strings
+// (api.ParamSets' own rule), so a header that re-sent the same sets in a
+// different order would open a Configuration for nothing.
+//
+// It is one function for both producer doors rather than one each. A CMAF
+// header and an Enhanced RTMP sequence header are the same event — a track
+// re-declaring its parameter sets — and the rule that decides whether one of
+// them opens a Configuration is ADR-0004's, not the transport's. Two copies of
+// it could drift, and a copy that loosened on one door would open an epoch the
+// other door would have absorbed.
+//
+// nil is a track that has no sets yet, so two of them are the same epoch and a
+// declared one never matches an undeclared one.
+func sameParamSets(a, b *api.ParamSets) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Codec == b.Codec && slices.EqualFunc(a.Records, b.Records, bytes.Equal)
+}

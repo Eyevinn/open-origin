@@ -14,6 +14,10 @@ import (
 // refusalAnnounceEvery for an archive refusal. A scan is one line a minute.
 const refusalLogEvery = time.Minute
 
+// undeclaredRoute is the placeholder a door's log line names an undeclared route
+// by (#734, OPS-5).
+const undeclaredRoute = "(not a declared route)"
+
 // refusalLog is the one rule the SRT, eRTMP and CMAF-Ingest doors log a
 // refusal under (#1153, decision ING-Q2): the first refusal of each (reason,
 // route) pair is logged, so a second misconfigured encoder is named even when

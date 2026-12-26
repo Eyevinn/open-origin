@@ -105,40 +105,19 @@ const (
 	// misconfigured client, not a viewer.
 	RefusedPlay = "play"
 
-	// The reason a second publisher on a live routing key earns is
-	// RefusedRepublish, and it is declared in srt.go rather than here: SRT and
-	// Enhanced RTMP refuse the same fact for the same reason, and MON-12 wants
-	// one label for it and not two spellings of one. Whichever transport's file
-	// it sits in, the vocabulary is the package's.
-	//
-	// The two codec reasons are the same arrangement with cmafread.go, and
-	// this door used to break it (#180). A codec this build does not package is
-	// RefusedUnsupportedCodec at every door — this one spelled it "fourcc",
-	// after the field it happens to read it off, which is a transport's word
-	// for one fact and not the fact. A sequence header this build cannot turn
-	// into an init segment is RefusedInitUnpackageable at every door — this one
-	// spelled it RefusedUnsupportedCodec, which is the *other* fact's label. An
-	// operator counting either across doors was adding two different failures
-	// together; both are declared in cmafread.go and used from here.
+	// What this door refuses under besides these is in refusals.go, since other
+	// doors refuse the same facts: a second publisher on a live routing key
+	// (RefusedRepublish), a publisher that went quiet (RefusedIdle), and the two
+	// codec reasons. This door used to break that arrangement (#180). It spelled
+	// a codec this build does not package "fourcc", after the field it happens to
+	// read it off, and a sequence header this build cannot turn into an init
+	// segment RefusedUnsupportedCodec, which is the *other* fact's label, so an
+	// operator counting either across doors was adding two failures together.
 
 	// RefusedTracks is a publisher offering a track set this input cannot bind
 	// — a second video or a second audio stream (see the multitrack note on
 	// ertmpProducer.bind).
 	RefusedTracks = "tracks"
-
-	// RefusedIdle is a publisher this door reaped because it delivered nothing
-	// for listeners.rtmp.idleTimeout: a wedged encoder rather than a rejected
-	// one (#236). It is counted under the same series as every other refusal
-	// because what it records is the same fact — a connection this door will
-	// not go on holding — and an operator watching for sources that wedge has
-	// no other number to watch: a source that freezes rather than disconnects
-	// never reconnects, so the attempt bound never sees it.
-	//
-	// The word is no transport's, in spelling or in meaning, so a second door
-	// that grows an idle clock uses this constant rather than declaring one of
-	// its own: MON-12 wants one label for one fact, and "the peer stopped
-	// sending and this node let go" is one fact wherever it happens.
-	RefusedIdle = "idle"
 )
 
 // errERTMPIdle is what a reaped connection fails with, and it is a named error
