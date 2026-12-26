@@ -1249,6 +1249,21 @@ func (p *pdtSession) at(n int64, step time.Duration) int64 {
 	return (p.base.Unix() + n + int64(step/time.Second)) * deliveredTimescale
 }
 
+// TestAPulledSegmentBehindTheWallClockIsNotWarnedAbout: an origin may stand any
+// distance behind this node's clock, and its channel is judged on the origin's
+// own edge (#1342). So a segment 100 s behind the wall clock and inside its
+// deadline is delivered without the warning the CMAF-Ingest door gives a
+// fragment that far behind (itemCaller.judgesLateness).
+func TestAPulledSegmentBehindTheWallClockIsNotWarnedAbout(t *testing.T) {
+	p := newPDTSession(t)
+	if got := p.segment(0, 0, 0, 3); len(got) != 25 {
+		t.Fatalf("the segment offered %d units, want its 25; log:\n%s", len(got), p.logged)
+	}
+	if log := p.logged.String(); strings.Contains(log, "further behind the wall clock") {
+		t.Errorf("a pulled segment inside its deadline was warned about as late:\n%s", log)
+	}
+}
+
 // TestEverySegmentsOffsetIsJudgedAndMediaFollowsAStepOfWholeSegments is #1249's
 // behaviour 1 below the live lanes (criteria 1 and 2): each segment's offset,
 // PDT − tfdt, is judged against the track's. A forward step of two segments

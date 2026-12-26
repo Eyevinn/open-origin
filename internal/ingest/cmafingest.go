@@ -1429,7 +1429,7 @@ func (s *cmafSession) deliver(track api.TrackID, item ingestItem, arrival time.T
 	s.writing.Lock()
 	defer s.writing.Unlock()
 
-	units, err := decodeItem(s.branch, s.tracks, cmafIngestNamed, track, item, arrival)
+	units, err := decodeItem(s.branch, s.tracks, cmafIngestCaller, track, item, arrival)
 	if err != nil {
 		return err
 	}
@@ -1442,9 +1442,8 @@ func (s *cmafSession) deliver(track api.TrackID, item ingestItem, arrival time.T
 	return nil
 }
 
-// cmafIngestNamed is how the shared decode path's log lines name the door's
-// transport, so the door's lines read as they always have.
-const cmafIngestNamed = "a cmaf-ingest"
+// cmafIngestCaller is the door as the shared decode path knows it.
+var cmafIngestCaller = itemCaller{named: "a cmaf-ingest"}
 
 // offer puts one unit in the session's buffer, and is false once the session
 // has closed.

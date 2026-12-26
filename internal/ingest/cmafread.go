@@ -1871,6 +1871,19 @@ func (t *cmafTrack) units(
 // on hls-pull, which shares it, only reaches the block sooner.
 var ingestUnitBuffer = 2 * fragmentSamples(sourceIdleDefault)
 
+// itemCaller is which of decodeItem's two callers is reading.
+type itemCaller struct {
+	// named is the transport as the log lines name it ("a cmaf-ingest", "an
+	// hls-pull").
+	named string
+
+	// judgesLateness says the caller itself says when a fragment is late, so
+	// decodeItem does not. hls-pull's positions are judged on the origin's own
+	// edge (Frontier, #1342), and its follower says a segment is late against the
+	// deadline that clock gives it.
+	judgesLateness bool
+}
+
 // decodeItem is the decode path the CMAF-Ingest door and hls-pull share
 // (ING-14, ADR-0015's "one box reader"): one item off the wire, a CMAF header
 // or a fragment, against its track's state, out as the units the caller offers.
@@ -1879,9 +1892,8 @@ var ingestUnitBuffer = 2 * fragmentSamples(sourceIdleDefault)
 // It is the door's session half lifted off the session, so a second caller
 // meets the same refusals, the same grid and the same warnings. What it leaves
 // to the caller is the order lock and the offer, whose dropped-units edge is
-// the caller's own. named is the transport as the log lines name it ("a
-// cmaf-ingest", "an hls-pull").
-func decodeItem(b *branch, tracks map[api.TrackID]*cmafTrack, named string,
+// the caller's own.
+func decodeItem(b *branch, tracks map[api.TrackID]*cmafTrack, caller itemCaller,
 	track api.TrackID, item ingestItem, arrival time.Time) ([]api.MediaUnit, error) {
 
 	state, declared := tracks[track]
@@ -1926,11 +1938,11 @@ func decodeItem(b *branch, tracks map[api.TrackID]*cmafTrack, named string,
 		}
 		state.grid, state.backstop, state.judged = grid, b.options.DeadlineBackstop, b.judged
 		if opened {
-			b.log.Info(named+" track declared its format",
+			b.log.Info(caller.named+" track declared its format",
 				"track", string(track), "timescale", state.timescale,
 				"codec", string(state.sets.Codec), "grid", grid)
 		}
-		labelled(b, named, track, label)
+		labelled(b, caller.named, track, label)
 		return nil, nil
 	}
 
@@ -1941,7 +1953,7 @@ func decodeItem(b *branch, tracks map[api.TrackID]*cmafTrack, named string,
 	}
 	if inexact > 0 {
 		b.once("cmaf-timescale-residue",
-			named+" track's decode times do not convert exactly into the delivered "+
+			caller.named+" track's decode times do not convert exactly into the delivered "+
 				"timescale, so they are rounded — the same residue an MPEG-2 transport stream "+
 				"imposes on this pipeline",
 			"track", string(track),
@@ -1950,19 +1962,16 @@ func decodeItem(b *branch, tracks map[api.TrackID]*cmafTrack, named string,
 	}
 	if offset := state.undisplacedOffset(units); offset > 0 {
 		b.once("cmaf-undisplaced-offset-"+string(track),
-			named+" video track's IDR presents after it decodes and its CMAF header carries "+
+			caller.named+" video track's IDR presents after it decodes and its CMAF header carries "+
 				"no edit list; this channel's anchor lands every IDR at its grid start, so the video "+
 				"is presented that much earlier against the audio than the encoder stamped it — "+
 				"enable the encoder's edit list (elst) to keep its A/V sync",
 			"track", string(track),
 			"offsetMs", offset.Milliseconds())
 	}
-	// Not on hls-pull: its positions are judged on the origin's own edge there
-	// (Frontier, #1342), and its follower says a segment is late against the
-	// deadline that clock gives it.
-	if lag, bound := state.behind(units, arrival); lag > 0 && named != hlsPullNamed {
+	if lag, bound := state.behind(units, arrival); lag > 0 && !caller.judgesLateness {
 		b.once("cmaf-tfdt-behind",
-			named+" fragment arrived further behind the wall clock than this channel's anchor "+
+			caller.named+" fragment arrived further behind the wall clock than this channel's anchor "+
 				"allows; its positions pass their deadline before its media arrives, so every audio "+
 				"position is closed short and its frames refused and every video position is reported "+
 				"missing — the encoder's clock or latency must be within the bound",

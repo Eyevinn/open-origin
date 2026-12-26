@@ -291,9 +291,11 @@ const (
 	FetchTimeout  = "timeout" // its headers or its body past its bound
 	FetchConnect  = "connect" // no answer: DNS, refused, reset, TLS
 	maxRedirects  = 10        // Go's own default, kept with the rule applied at each hop
-	hlsPullNamed  = "an hls-pull"
 	pullUserAgent = "open-origin"
 )
+
+// hlsPullCaller is a follower as the shared decode path knows it.
+var hlsPullCaller = itemCaller{named: "an hls-pull", judgesLateness: true}
 
 // What open_origin_pull_hedges_total counts a hedged request under, its outcome:
 // which of its two requests answered, a closed set (ADR-0015).
@@ -1945,7 +1947,7 @@ func (f *follower) deliver(body []byte, seg pulled, deadline time.Time) bool {
 					return err
 				}
 			}
-			units, err := decodeItem(s.branch, s.tracks, hlsPullNamed, f.track, item, arrival)
+			units, err := decodeItem(s.branch, s.tracks, hlsPullCaller, f.track, item, arrival)
 			if err != nil {
 				return err
 			}
