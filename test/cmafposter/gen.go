@@ -37,7 +37,7 @@
 // What it produces, measured the same day: the video track declares mdhd
 // timescale 90000 and the audio track 48000. That disagreement is the
 // measurement the receiver's wire-learned-timescale decision rests on
-// (internal/ingest/cmafingest.go's header), so this fixture is also the evidence
+// (internal/ingest/cmafread.go's header), so this fixture is also the evidence
 // for it.
 package main
 

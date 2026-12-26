@@ -1634,7 +1634,7 @@ func TestTheDoorsConnectionBoundRefusesAndIsCountedByTheLimiter(t *testing.T) {
 // message was decoded would be a bound that pays the cost it exists to refuse.
 // It sits between the socket and ServerConn's own reader, which is the same
 // place srt.go puts it (before the demux and before the meter) and the same
-// place cmafingest.go's budgetReader does.
+// place cmafread.go's budgetReader does.
 //
 // The clock is scripted and never advances, so the token bucket never refills:
 // exactly BytesPerSecond bytes pass and the next read is refused. That makes

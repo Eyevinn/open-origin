@@ -20,7 +20,7 @@ func TestATransportStreamInputCountsItsTimestampsAt90kHz(t *testing.T) {
 	// CMAF-Ingest reports the same 90 kHz and for a different reason: it is not
 	// a transport stream, it is a receiver that *converts* into 90 kHz because
 	// the stage holds one inbound timescale for a channel whose CMAF tracks
-	// declare two (see cmafingest.go's deliveredTimescale).
+	// declare two (see cmafread.go's deliveredTimescale).
 	if got := SourceTimescale(TransportCMAFIngest); got != deliveredTimescale {
 		t.Errorf("SourceTimescale(%q) = %d, want the timescale the receiver delivers in, %d",
 			TransportCMAFIngest, got, deliveredTimescale)

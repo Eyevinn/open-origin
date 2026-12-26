@@ -31,7 +31,7 @@ import (
 //
 // The video mdhd timescale that muxer declared is 90000 and the audio one is
 // 48000, which is the measurement the wire-learned-timescale decision in
-// cmafingest.go's header rests on.
+// cmafread.go's header rests on.
 const (
 	testCaptureSPS = "6764001facb402802dd808800000030080000019078c1950"
 	testCapturePPS = "68ef3cb0"

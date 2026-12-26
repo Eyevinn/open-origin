@@ -49,7 +49,7 @@ func SourceTimescale(transport string) int64 {
 		// and 90 kHz is the value that makes the conversion the identity for
 		// the video track, which is the one the anchor is taken from and the
 		// one #159's tfdt/d is computed on. The whole argument, with the
-		// arithmetic and what it costs a 44.1 kHz track, is in cmafingest.go's
+		// arithmetic and what it costs a 44.1 kHz track, is in cmafread.go's
 		// header beside deliveredTimescale.
 		return timing.MPEG2TSTimescale
 	case TransportERTMP:

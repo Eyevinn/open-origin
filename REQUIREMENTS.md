@@ -168,7 +168,7 @@ multiple of the segment duration (`off-grid`) or whose first sample is not a
 sync sample (`not-sync-start`), because on that path nothing downstream checks
 either. Decided in the `anchorSource` default
 (`internal/config/schema/channel.cue`) and in the header of
-`internal/ingest/cmafingest.go`. ADR-0002's 2026-10-23 addendum adds a second
+`internal/ingest/cmafread.go`. ADR-0002's 2026-10-23 addendum adds a second
 condition on byte identity, a track whose sample step is not constant in its own
 timescale; it is documented and not fixed.
 

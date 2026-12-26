@@ -111,7 +111,7 @@ const (
 	// one label for it and not two spellings of one. Whichever transport's file
 	// it sits in, the vocabulary is the package's.
 	//
-	// The two codec reasons are the same arrangement with cmafingest.go, and
+	// The two codec reasons are the same arrangement with cmafread.go, and
 	// this door used to break it (#180). A codec this build does not package is
 	// RefusedUnsupportedCodec at every door — this one spelled it "fourcc",
 	// after the field it happens to read it off, which is a transport's word
@@ -119,7 +119,7 @@ const (
 	// into an init segment is RefusedInitUnpackageable at every door — this one
 	// spelled it RefusedUnsupportedCodec, which is the *other* fact's label. An
 	// operator counting either across doors was adding two different failures
-	// together; both are declared in cmafingest.go and used from here.
+	// together; both are declared in cmafread.go and used from here.
 
 	// RefusedTracks is a publisher offering a track set this input cannot bind
 	// — a second video or a second audio stream (see the multitrack note on
@@ -617,7 +617,7 @@ func (p *ertmpPublisher) hangUp() {
 // message was decoded would already have paid what it exists to refuse. This
 // sits between the socket and ServerConn's own reader — the same place srt.go
 // puts it (before the demux and before the meter) and the same place
-// cmafingest.go's budgetReader does.
+// cmafread.go's budgetReader does.
 //
 // gortmplib never type-asserts ServerConn.RW back to a net.Conn — it wraps it in
 // a byte counter of its own and reads through that (server_conn.go's Initialize)

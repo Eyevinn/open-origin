@@ -23,7 +23,7 @@ import (
 // track is quarantined, its unit and every v720 unit after it dropped and
 // counted until the intact set returns, which joins Configuration 1 again.
 // No door hands such a set to the sink: over every door the demuxer or the
-// ingest refuses it first (es/avc.go's checkSPSBounds, cmafingest.go's and
+// ingest refuses it first (es/avc.go's checkSPSBounds, cmafread.go's and
 // ertmp.go's init checks), so this arm pins the sink's backstop for a set that
 // reaches it unpackageable.
 func TestADamagedSPSCostsTwoConfigurationsOnlyWhenItStillBuildsAnInit(t *testing.T) {

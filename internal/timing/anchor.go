@@ -140,7 +140,7 @@ func SnapToGrid(g Grid, u api.MediaUnit, sourceTimescale int64) (Anchor, error) 
 // for the CMAF-Ingest receiver is the 90 kHz it converts every track into: the
 // tracks of one encoder do not agree on a timescale (ffmpeg's dash muxer
 // declares 90000 video and 48000 audio), so the door delivers one clock and the
-// video tfdt reaches here verbatim. See internal/ingest's cmafingest.go.
+// video tfdt reaches here verbatim. See internal/ingest's cmafread.go.
 func InheritTimeline(g Grid, u api.MediaUnit, sourceTimescale int64) (Anchor, error) {
 	if !u.RandomAccess {
 		// A segment can only start on a random-access point, whichever fact the

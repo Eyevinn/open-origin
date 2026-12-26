@@ -351,7 +351,7 @@ func TestNoCMAFIngestRefusalWritesAPathItDoesNotDeclare(t *testing.T) {
 		})
 	}
 	delete(covered, "")
-	assertEveryReasonHasARow(t, "cmafingest.go", covered)
+	assertEveryReasonHasARow(t, "cmafingest.go", covered, "cmafread.go")
 }
 
 // A refusal names the path by its declared parts (#734): the publishing point

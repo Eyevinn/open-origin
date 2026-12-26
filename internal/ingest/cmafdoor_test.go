@@ -1327,7 +1327,7 @@ func TestAnInitThePackagerCannotDescribeIsCountedAndDeliversNothing(t *testing.T
 
 // testInheritedBranch is testBranch for a channel on the inherited anchor: the
 // grid reaches the door on CompositeOptions, which is the only thing that tells
-// this door its anchor source (see cmafingest.go's header).
+// this door its anchor source (see cmafread.go's header).
 func testInheritedBranch(t *testing.T, door *CMAFIngestDoor, clock timing.Scheduler, path string,
 	tracks ...api.TrackID) (*branch, *cmafSession) {
 

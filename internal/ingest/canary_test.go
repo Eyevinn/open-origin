@@ -42,14 +42,18 @@ func assertNoCanary(t *testing.T, where, text string) {
 //
 // What a door refuses under is every Refused* constant its file names in code,
 // wherever the constant is declared — a door counts under reasons limits.go,
-// srt.go and cmafingest.go declare as well as its own — and limits.go's, because
-// every door is behind the shared limiter, which counts its three itself.
-func assertEveryReasonHasARow(t *testing.T, file string, covered map[string]bool) {
+// srt.go and cmafread.go declare as well as its own — and limits.go's, because
+// every door is behind the shared limiter, which counts its three itself. reads
+// are the files its media goes through besides its own, whose refusals are the
+// door's too.
+func assertEveryReasonHasARow(t *testing.T, file string, covered map[string]bool, reads ...string) {
 	t.Helper()
 	declared, _ := refusalReasonsDeclaredHere(t)
 	names := refusedNamesIn(t, file)
-	for name := range refusedNamesIn(t, "limits.go") {
-		names[name] = true
+	for _, shared := range append(reads, "limits.go") {
+		for name := range refusedNamesIn(t, shared) {
+			names[name] = true
+		}
 	}
 	// And every reason any non-test file counts under this door's transport,
 	// which is how composite.go counts srt/unsupported-codec without srt.go

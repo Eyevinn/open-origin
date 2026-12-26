@@ -590,7 +590,7 @@ flowchart TB
 | `pkg/api` | the contract set: 53 frozen types, the only surface an external adapter compiles against | none | `pkg/api/doc.go`, `pkg/api/freeze_test.go`, `docs/internal/interface-freeze.md` |
 | `internal/channel` | Generation | config, demux, hub, iframe, ingest, loss, monitor, output, packager, paramsets, preview, schedule, slate, timing, api | `internal/channel/` |
 | `internal/hub` | Supervision | config, ingest, timing, api | `internal/hub/` |
-| `internal/ingest` | Ingest — five pushed transports and the pulled one, the producer seam, the merge, redundancy, the door limiter, the origin-edge and arrival clocks, the takeover hand-off | demux, loss, paramsets, timing, api | `internal/ingest/udp.go`, `rtp.go`, `srt.go`, `ertmp.go`, `cmafingest.go`, `hlspull.go`, `frontier.go`, `seam.go`, `composite.go`, `redundancy.go`, `limits.go`, `registry.go`, `handoff.go`, `takeover.go` |
+| `internal/ingest` | Ingest — five pushed transports and the pulled one, the producer seam, the merge, redundancy, the door limiter, the origin-edge and arrival clocks, the takeover hand-off | demux, loss, paramsets, timing, api | `internal/ingest/udp.go`, `rtp.go`, `srt.go`, `ertmp.go`, `cmafingest.go`, `hlspull.go`, `cmafread.go`, `frontier.go`, `seam.go`, `composite.go`, `redundancy.go`, `limits.go`, `registry.go`, `handoff.go`, `takeover.go` |
 | `internal/loss` | Loss verdict | api | `internal/loss/detector.go` |
 | `internal/demux` | Demux | paramsets, api, and its own `es`, `pes`, `psi` subpackages | `internal/demux/session.go`, `serviceinfo.go`, `es/`, `pes/`, `psi/` |
 | `internal/paramsets` | codec facts derived from parameter sets | api | `internal/paramsets/paramsets.go` |

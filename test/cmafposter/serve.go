@@ -29,7 +29,7 @@
 // computes (PDT minus tfdt over the timescale) is zero. On the video track it is
 // exact: every segment is 2 s and the base is on the grid. On the audio track it
 // is exact to the PDT text's nanosecond and no closer, since the fixture's AAC
-// segments are 96256 ticks at 48 kHz (internal/ingest/cmafingest.go's off-grid
+// segments are 96256 ticks at 48 kHz (internal/ingest/cmafread.go's off-grid
 // note) and RFC 3339 carries no fraction of a nanosecond.
 //
 // # Faults
