@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -703,14 +704,12 @@ func TestAReloadQueuedBehindATransactionIsRefusedOnceTheDrainBegins(t *testing.T
 		defer close(reloaded)
 		node.supervision.reapply()
 	}()
-	// Long enough for the reload to be waiting on the lock before the drain's
-	// Quiesce is, which is the order the defect needs. It is a sleep because the
-	// product has no observable for "a goroutine is blocked on this mutex", and
-	// adding one for a test would put a seam on the transaction lock. So the order
-	// is checked after the fact instead (refusedBeforeTheStop, below): a machine
-	// too loaded to queue the reload first fails this test as not having
-	// reproduced #606, rather than passing without it.
-	time.Sleep(250 * time.Millisecond)
+	// The order the defect needs: the reload waits on the lock, then the drain's
+	// Quiesce behind it, and only then does the PUT let go. Both have to be
+	// waiting by then: a sync.Mutex wakes the longest waiter and does not hold the
+	// lock for it, so a Quiesce that arrived as the PUT unlocked could take it
+	// first, however long the reload had waited.
+	waitOnMutex(t, "Transactions).Reload(")
 
 	drained := make(chan error, 1)
 	go func() { drained <- node.supervision.drain(nil) }()
@@ -720,6 +719,7 @@ func TestAReloadQueuedBehindATransactionIsRefusedOnceTheDrainBegins(t *testing.T
 			t.Fatalf("readiness had not failed by the test's deadline after the drain began:\n%s", node.log)
 		}
 	}
+	waitOnMutex(t, "Transactions).Quiesce.")
 	finish()
 	<-committed
 	select {
@@ -758,6 +758,24 @@ func TestAReloadQueuedBehindATransactionIsRefusedOnceTheDrainBegins(t *testing.T
 			t.Errorf("the hub has channel c (%s): a reload refused by the drain started it (#606)", state.Lifecycle)
 		}
 	}
+}
+
+// waitOnMutex returns once a goroutine with caller on its stack waits for a
+// mutex. A blocked Lock has no other observable, and one added to the product
+// for a test would be a seam on the transaction lock. The state is the runtime's
+// own name for it, in the first line of a goroutine's stack.
+func waitOnMutex(t *testing.T, caller string) {
+	t.Helper()
+	buffer := make([]byte, 1<<20)
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		for stack := range strings.SplitSeq(string(buffer[:runtime.Stack(buffer, true)]), "\n\n") {
+			state, frames, _ := strings.Cut(stack, "\n")
+			if strings.Contains(state, "[sync.Mutex.Lock") && strings.Contains(frames, caller) {
+				return
+			}
+		}
+	}
+	t.Fatalf("no goroutine with %q on its stack was waiting for a mutex by the test's deadline", caller)
 }
 
 // hangingStages is a channel whose stop hangs: its sink ends on hang and on
