@@ -10,11 +10,14 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/open-origin/internal/testsupport"
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
@@ -231,9 +234,9 @@ func takerOverTwoTracks(t *testing.T) (*Memory, string) {
 // Yield reads the volume with the ring's lock released, and a sweep that
 // releases a namespace then (partition.go's sweepStaleLocked and
 // SweepRemoved) leaves a track Yield listed with no namespace. Yield skips it
-// rather than panicking. Each track's pack of 0..4 is a FIFO here, so the read
-// of 3 waits until the test opens it, which is the moment both namespaces go;
-// the FIFO then closes empty, which reads as a pack still being written: a miss.
+// rather than panicking. Each track's pack of 0..4 is a FIFO here, so Yield's
+// open of the first waits until the test opens it too, and both namespaces go
+// while it waits. An empty FIFO reads as a pack still being written: a miss.
 func TestYieldSkipsANamespaceSweptWhileItReadsTheVolume(t *testing.T) {
 	ring, dir := takerOverTwoTracks(t)
 	var fifos []string
@@ -258,45 +261,44 @@ func TestYieldSkipsANamespaceSweptWhileItReadsTheVolume(t *testing.T) {
 		_, err := ring.Yield()
 		yielded <- err
 	}()
-	opened := make(chan *os.File, len(fifos))
-	for _, path := range fifos {
-		go func() {
-			if writer, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil { //nolint:gosec // a path this test built
-				opened <- writer
-			}
-		}()
-	}
-	// A FIFO made where a regular file was just written can be opened for
-	// reading by an outside process too, an on-access file scanner, 1-62 ms
-	// after (#2491's review r2 N4). So a Yield that never reads can still free
-	// a writer: the select below catches such a Yield because it answers in
-	// microseconds, first, but that is a race in principle.
-	var first *os.File
-	select {
-	case first = <-opened: // Yield is reading one track's pack, its lock released
-	case err := <-yielded:
-		for _, path := range fifos { // free both writers
-			if reader, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil { //nolint:gosec // a path this test built
-				defer reader.Close() //nolint:errcheck // a read end of a test's FIFO
-			}
-		}
-		t.Fatalf("Yield answered %v without reading the volume, want it to read 0..4 of each track", err)
-	}
+	waitForYieldToOpenAPack(t, yielded)
 	ring.mu.Lock()
 	clear(ring.tracks)
 	ring.mu.Unlock()
-	_ = first.Close()
+	for _, path := range fifos { // opened for both ends, so neither this open nor Yield's waits
+		both, err := os.OpenFile(path, os.O_RDWR, 0) //nolint:gosec // a path this test built
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer both.Close() //nolint:errcheck // a test's FIFO
+	}
 
 	if err := <-yielded; err != nil {
 		t.Fatal(err)
 	}
-	// Free the other track's writer, which no read ever met.
-	for _, path := range fifos {
-		if reader, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil { //nolint:gosec // a path this test built
-			defer reader.Close() //nolint:errcheck // a read end of a test's FIFO
+}
+
+// waitForYieldToOpenAPack returns once a goroutine is in Yield's open of a pack,
+// which a FIFO holds there with the ring's lock released. It reads the stacks,
+// since a FIFO's writer learns of the open only as Yield goes on, and Yield can
+// then answer before the test acts.
+func waitForYieldToOpenAPack(t *testing.T, yielded <-chan error) {
+	t.Helper()
+	buffer := make([]byte, 1<<20)
+	for deadline := time.Now().Add(testsupport.WaitCap(t)); time.Now().Before(deadline); {
+		for stack := range strings.SplitSeq(string(buffer[:runtime.Stack(buffer, true)]), "\n\n") {
+			if strings.Contains(stack, "(*Memory).Yield(") && strings.Contains(stack, "segmentFromPack(") &&
+				strings.Contains(stack, "os.Open(") {
+				return
+			}
+		}
+		select {
+		case err := <-yielded:
+			t.Fatalf("Yield answered %v without reading the volume, want it to read 0..4 of each track", err)
+		case <-time.After(time.Millisecond):
 		}
 	}
-	_ = (<-opened).Close()
+	t.Fatal("Yield opened no pack by the test's deadline")
 }
 
 // TestAVolumeThatDoesNotReadLeavesTheRingAsItWas is #2491's review F5: a read
