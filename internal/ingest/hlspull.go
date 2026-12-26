@@ -1150,6 +1150,14 @@ type hlsSession struct {
 	// it to wake on (wake), made by the first that asks. Under writing.
 	videoed chan struct{}
 
+	// passed is how many of each track's units the branch has passed on, batch
+	// how many it was handed last and may still hold, and ends each fetched
+	// segment the channel's clocks have not been told of (tell). Under passing.
+	passing sync.Mutex
+	passed  map[api.TrackID]uint64
+	batch   map[api.TrackID]uint64
+	ends    []segmentEnd
+
 	units     chan api.MediaUnit
 	lost      chan error
 	closed    chan struct{}
@@ -1220,8 +1228,11 @@ func dialHLSPull(ctx context.Context, b *branch) (session, error) {
 	return &unitSession{branch: b, producer: s}, nil
 }
 
-// Produce is the unitProducer half: whatever the followers have delivered.
+// Produce is the unitProducer half: whatever the followers have delivered. The
+// branch calls it again once it has passed on every unit of the call before.
 func (s *hlsSession) Produce(ctx context.Context, units *[]api.MediaUnit) error {
+	s.passedOn()
+	first := len(*units)
 	select {
 	case <-ctx.Done():
 		return nil
@@ -1235,9 +1246,68 @@ func (s *hlsSession) Produce(ctx context.Context, units *[]api.MediaUnit) error 
 		case unit := <-s.units:
 			*units = append(*units, unit)
 		default:
+			s.handed((*units)[first:])
 			return nil
 		}
 	}
+}
+
+// segmentEnd is a segment whose fetch is over, delivered or given up: the end
+// of its media on the PDT anchor, zero without a PDT, what the load of began
+// lists after it (past), and how many units its track had offered by then.
+type segmentEnd struct {
+	track   api.TrackID
+	offered uint64
+	end     time.Time
+	past    time.Duration
+	began   time.Time
+}
+
+// handed notes the batch the branch was handed.
+func (s *hlsSession) handed(units []api.MediaUnit) {
+	s.passing.Lock()
+	defer s.passing.Unlock()
+	if s.batch == nil {
+		s.batch = map[api.TrackID]uint64{}
+	}
+	for _, unit := range units {
+		s.batch[unit.TrackID]++
+	}
+}
+
+// passedOn counts the batch handed last as passed on, and tells the channel's
+// clocks of each segment that completes.
+func (s *hlsSession) passedOn() {
+	s.passing.Lock()
+	defer s.passing.Unlock()
+	if s.passed == nil {
+		s.passed = map[api.TrackID]uint64{}
+	}
+	for track, units := range s.batch {
+		s.passed[track] += units
+	}
+	clear(s.batch)
+	s.tell()
+}
+
+// tell reports to the channel's clocks, which a catch-up follows (#2520), each
+// fetched segment whose units the branch has passed on. Reported at its fetch, a
+// backlog fetched faster than the channel takes it ended the catch-up with
+// that media still in units: the clock went to the wall and the backstop ruled
+// its positions missing (#39). Called with passing held, so a track's segments are
+// told in the order they were fetched.
+func (s *hlsSession) tell() {
+	options := s.branch.options
+	s.ends = slices.DeleteFunc(s.ends, func(e segmentEnd) bool {
+		if e.offered > s.passed[e.track] {
+			return false
+		}
+		if s.grid == 0 {
+			options.Arrivals.Fetched(e.track, e.past, e.began, options.Clock.Now())
+		}
+		options.Frontier.Fetched(e.track, e.end, options.Clock.Now())
+		return true
+	})
 }
 
 // Close stops the followers and counts what the buffer still held on the
@@ -1348,6 +1418,7 @@ type follower struct {
 	// the highest media sequence a unit was offered from (#2410).
 	through int64
 	offered uint64
+	sent    uint64 // how many units it has offered (segmentEnd)
 
 	// missing is a pdt.missing told and no PDT listed since; idled is the
 	// silence last counted idle; waiting is an audio track whose last load
@@ -1608,17 +1679,19 @@ func (f *follower) catchUp(seqNo uint64, segments []*m3u8.MediaSegment, texts ma
 	return newest
 }
 
-// fetched reports a segment's end to the channel's clock once its fetch is
-// over, delivered or given up: a catch-up follows it (#2520). past is what the
-// load of began lists after it, which the arrival-time anchor's clock reads.
+// fetched notes that a segment's fetch is over, delivered or given up, for the
+// channel's clocks to be told once its units are passed on (hlsSession.tell).
+// past is what the load of began lists after it, which the arrival-time
+// anchor's clock reads.
 func (f *follower) fetched(segment *m3u8.MediaSegment, extinf, past time.Duration, began time.Time) {
-	options := f.s.branch.options
-	if f.s.grid == 0 {
-		options.Arrivals.Fetched(f.track, past, began, options.Clock.Now())
-	}
+	e := segmentEnd{track: f.track, offered: f.sent, past: past, began: began}
 	if !segment.ProgramDateTime.IsZero() {
-		options.Frontier.Fetched(f.track, segment.ProgramDateTime.Add(extinf), options.Clock.Now())
+		e.end = segment.ProgramDateTime.Add(extinf)
 	}
+	f.s.passing.Lock()
+	defer f.s.passing.Unlock()
+	f.s.ends = append(f.s.ends, e)
+	f.s.tell()
 }
 
 // mapOf is the EXT-X-MAP a segment's header comes from: its own, else the
@@ -1937,6 +2010,7 @@ func (f *follower) deliver(body []byte, seg pulled, deadline time.Time) bool {
 					s.branch.report.droppedUnits(HLSPullEdge, units[i:])
 					return errIngestSessionClosed
 				}
+				f.sent++
 				f.through = max(f.through, unit.DTS+unit.Duration)
 				f.offered = max(f.offered, seg.sequence)
 				if track := s.tracks[f.track]; track != nil && track.video && !s.video {

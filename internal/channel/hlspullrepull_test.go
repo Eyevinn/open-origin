@@ -33,9 +33,8 @@ const repullSegment = 2 * time.Second
 // repullOrigin is a live origin of segments of d on the clock now: segment n's
 // PDT is n·d from the Unix epoch, its tfdt the same instant, and it is listed
 // once it is complete. It lists the newest `window` segments, more than a
-// restart's downtime here, and serves each segment serve after it is asked.
-func repullOrigin(t *testing.T, window int64, d time.Duration, now func() time.Time,
-	serve time.Duration) *httptest.Server {
+// restart's downtime here, and serves each segment at once.
+func repullOrigin(t *testing.T, window int64, d time.Duration, now func() time.Time) *httptest.Server {
 	gop := int(d / (40 * time.Millisecond)) // 25 fps
 	extinf := fmt.Sprintf("%.3f", d.Seconds())
 	t.Helper()
@@ -62,7 +61,6 @@ func repullOrigin(t *testing.T, window int64, d time.Duration, now func() time.T
 				http.NotFound(w, r)
 				return
 			}
-			time.Sleep(serve)
 			_, _ = w.Write(cmafFragment(t, uint32(n), n*gop, gop, reconfVideoStep))
 		}
 	}))
@@ -90,12 +88,42 @@ func pulledPositions(t *testing.T, segments *store.Memory) func() []int64 {
 
 // aheadClock is the wall clock moved ahead by by: a downtime without the wait.
 type aheadClock struct {
-	timing.SystemClock // its tickers
-	by                 *atomic.Int64
+	timing.SystemClock
+	by *atomic.Int64
 }
 
 func (c aheadClock) Now() time.Time                  { return time.Now().Add(time.Duration(c.by.Load())) }
 func (c aheadClock) Since(t time.Time) time.Duration { return c.Now().Sub(t) }
+
+// NewTicker's ticks read as Now does: a deadline is judged at the tick's own
+// instant, and one read a downtime early rules nothing.
+func (c aheadClock) NewTicker(d time.Duration) timing.Ticker {
+	t := aheadTicker{Ticker: c.SystemClock.NewTicker(d), ticks: make(chan time.Time, 1), stopped: make(chan struct{})}
+	go func() {
+		for {
+			select {
+			case <-t.stopped:
+				return
+			case <-t.Ticker.Ticks():
+			}
+			select {
+			case t.ticks <- c.Now():
+			default:
+			}
+		}
+	}()
+	return t
+}
+
+// aheadTicker is a ticker whose values are aheadClock's.
+type aheadTicker struct {
+	timing.Ticker
+	ticks   chan time.Time
+	stopped chan struct{}
+}
+
+func (t aheadTicker) Ticks() <-chan time.Time { return t.ticks }
+func (t aheadTicker) Stop()                   { t.Ticker.Stop(); close(t.stopped) }
 
 // runPulled runs channel ch-a's stages over segments and events until the
 // track has written `more` positions past those it held, then cancels them and
@@ -144,7 +172,7 @@ func TestARestartedPulledChannelMarksNothingMissingThatTheOriginStillLists(t *te
 		t.Run(anchor, func(t *testing.T) {
 			t.Parallel()
 			const window = 20 // segments the origin lists: 40 s
-			origin := repullOrigin(t, window, repullSegment, time.Now, 0)
+			origin := repullOrigin(t, window, repullSegment, time.Now)
 			ch := loadedChannel(t, fmt.Sprintf(`channels: "ch-a": {
 	frameRate:       "25"
 	anchorSource:    %q
@@ -248,11 +276,10 @@ func longDowntime(t *testing.T, down int64, bounded bool) {
 	var by atomic.Int64
 	clock := aheadClock{by: &by}
 	// 23 segments, the most an hls-pull reader admits at W (W/d + 3,
-	// RefusedPlaylistTooLarge). Each segment is served in 20 ms, far faster
-	// than real time but not at once: the catch-up ends when its last segment
-	// is fetched, and an origin serving the whole downtime in a few
-	// milliseconds ended it before the stage had judged the first of its units.
-	origin := repullOrigin(t, 23, d, clock.Now, 20*time.Millisecond)
+	// RefusedPlaylistTooLarge), each served at once: the whole downtime is
+	// fetched in a few milliseconds, before the stage has judged the first of
+	// its units. A catch-up that was over for the stage by then lost the map.
+	origin := repullOrigin(t, 23, d, clock.Now)
 	ch := loadedChannel(t, fmt.Sprintf(`channels: "ch-a": {
 	frameRate:       "25"
 	anchorSource:    "arrival-time"

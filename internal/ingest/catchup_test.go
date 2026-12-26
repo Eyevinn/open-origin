@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -205,7 +206,7 @@ func (o *catchUpOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // The first load joins at newest − 7 and fetches every segment from there to
 // the newest, one load back to back, and not one unit is counted late, so every
 // position the volume lacks is offered from the very segments an uninterrupted
-// run fetched. The catch-up is over at the end of that load.
+// run fetched. The catch-up is over once the branch has passed that load on.
 func TestAResumedPDTChannelFetchesALongDowntimeTheOriginStillListsAndCountsNothingLate(t *testing.T) {
 	const newest = 600_000_000
 	origin := &catchUpOrigin{t: t, oldest: newest - 19, newest: newest}
@@ -238,8 +239,88 @@ func TestAResumedPDTChannelFetchesALongDowntimeTheOriginStillListsAndCountsNothi
 	if offered := len(s.units); offered != 80*len(want) {
 		t.Errorf("%d units were offered, want the %d of %d segments", offered, 80*len(want), len(want))
 	}
+	passOn(t, s)
 	if lag := frontier.Lag(clock.Now()); lag > 12*time.Second {
-		t.Errorf("after the load that fetched the listed edge the lag is %v: the catch-up did not end", lag)
+		t.Errorf("the load that fetched the listed edge passed on, the lag is %v: the catch-up did not end", lag)
+	}
+}
+
+// passOn has the branch take what the session holds and pass it on, as
+// branch.produce does: the call after a batch is what says it was passed on.
+func passOn(t *testing.T, s *hlsSession) {
+	t.Helper()
+	var units []api.MediaUnit
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	for _, ctx := range []context.Context{t.Context(), stopped} {
+		if err := s.Produce(ctx, &units); err != nil {
+			t.Fatalf("Produce: %v", err)
+		}
+	}
+	if len(units) == 0 || len(s.units) != 0 {
+		t.Fatalf("the branch took %d units and left %d", len(units), len(s.units))
+	}
+}
+
+// TestACatchUpHoldsTheClockUntilItsMediaIsPassedOn is the catch-up's end when
+// the origin serves the downtime faster than the channel takes it. One load
+// fetches every segment the volume lacks, and all of it waits in the session's
+// buffer: the clock stands where it stood before the first was fetched, moves a
+// d per segment the branch passes on, and the catch-up ends with the last. Told
+// of each segment at its fetch, the clock went to the wall with the whole
+// downtime still to be packaged, and the next tick of the deadline backstop
+// ruled its positions missing. On both anchors, whose clocks differ.
+func TestACatchUpHoldsTheClockUntilItsMediaIsPassedOn(t *testing.T) {
+	const newest = 600_000_000
+	for _, pdt := range []bool{true, false} {
+		origin := &catchUpOrigin{t: t, oldest: newest - 19, newest: newest}
+		server := httptest.NewServer(origin)
+		s := testPullSession(t, server.URL, &bytes.Buffer{}, &recordingReporter{})
+		s.branch.options.SegmentDuration, s.branch.options.Timescale = catchUpD, timing.VideoTimescale
+		clock := timing.NewScriptedClock(time.Unix(0, 0).Add((newest + 1) * catchUpD))
+		s.branch.options.Clock, s.opened = clock, clock.Now()
+		frontier, arrivals := NewFrontier(60*time.Second, catchUpD), NewArrivals(60*time.Second, catchUpD)
+		behind := func() time.Duration { return clock.Now().Sub(arrivals.At(clock.Now())) }
+		over := func() bool { return arrivals.over }
+		if pdt {
+			s.grid = int64(catchUpD/time.Millisecond) * deliveredTimescale / 1000
+			frontier.Resume(newest-7, nil, 0, nil)
+			s.branch.options.Frontier = frontier
+			behind = func() time.Duration { return frontier.Lag(clock.Now()) }
+			over = func() bool { return frontier.over }
+		} else {
+			arrivals.Resume(newest-7, nil, 0, nil)
+			s.branch.options.Arrivals = arrivals
+		}
+		playlist, _ := url.Parse(server.URL + "/v/media.m3u8")
+		f := &follower{s: s, track: "v", playlist: playlist}
+		f.step(t.Context())
+		server.Close()
+
+		fetched := len(origin.requested)
+		if fetched < 8 || origin.requested[fetched-1] != newest || len(s.units) != 80*fetched {
+			t.Fatalf("PDT %v: one load fetched %v and left %d units waiting, want the downtime to the newest",
+				pdt, origin.requested, len(s.units))
+		}
+		for passed := 0; ; passed++ {
+			if got, want := behind(), time.Duration(fetched-passed)*catchUpD; got != want || over() != (passed == fetched) {
+				t.Errorf("PDT %v: %d of %d fetched segments passed on, the clock stands %v behind (over %v), "+
+					"want %v", pdt, passed, fetched, got, over(), want)
+			}
+			if passed == fetched {
+				break
+			}
+			var units []api.MediaUnit
+			for range 80 {
+				units = append(units, <-s.units)
+			}
+			s.handed(units)
+			if got, want := behind(), time.Duration(fetched-passed)*catchUpD; got != want {
+				t.Errorf("PDT %v: the branch still holds segment %d and the clock stands %v behind, want %v",
+					pdt, passed, got, want)
+			}
+			s.passedOn()
+		}
 	}
 }
 
@@ -312,7 +393,7 @@ func TestAResumedArrivalTimeChannelsClockIsHeldUntilEveryTrackFetchedItsListedEd
 	if got, want := a.At(now), now.Add(-60*time.Second); !got.Equal(want) {
 		t.Errorf("catching up, the clock reads %v, want %v: held 60 s, past the 56 s limit", got, want)
 	}
-	if !a.CatchingUp() {
+	if !a.CatchingUp(now) {
 		t.Error("two tracks catching up, the stage is told none is")
 	}
 	f := &follower{s: &hlsSession{branch: &branch{options: CompositeOptions{Arrivals: a}}}}
@@ -328,18 +409,26 @@ func TestAResumedArrivalTimeChannelsClockIsHeldUntilEveryTrackFetchedItsListedEd
 		t.Errorf("with a still at its start, the lag is %v, want a's 60 s", lag)
 	}
 	a.Fetched("a", edgeWindow, relisted, fetched)
-	if lag := a.Lag(); lag != 61*time.Second || !a.CatchingUp() {
+	if lag := a.Lag(); lag != 61*time.Second || !a.CatchingUp(fetched) {
 		t.Errorf("a fetch the window behind its listing, a second after the load: the lag is %v, catching up "+
-			"%v, want 61 s, still held (the end is against the listing, not the wall)", lag, a.CatchingUp())
+			"%v, want 61 s, still held (the end is against the listing, not the wall)", lag, a.CatchingUp(fetched))
 	}
 	a.Fetched("v", 0, relisted, fetched)
-	if !a.CatchingUp() {
+	if !a.CatchingUp(fetched) {
 		t.Error("v fetched its listed edge and the catch-up ended with a still behind")
 	}
+	// The end is the latest instant reported, in whatever order.
+	last := fetched.Add(time.Second)
+	a.Fetched("v", 0, relisted, last)
 	a.Fetched("a", 0, relisted, fetched)
-	if lag := a.Lag(); lag != 0 || a.CatchingUp() {
-		t.Errorf("both tracks fetched their listed edge: the lag is %v, catching up %v, want 0, over", lag,
-			a.CatchingUp())
+	if lag := a.Lag(); lag != 0 || a.CatchingUp(last.Add(1)) {
+		t.Errorf("both tracks fetched their listed edge: the lag is %v, a unit that arrives next is the "+
+			"catch-up's %v, want 0, over", lag, a.CatchingUp(last.Add(1)))
+	}
+	for _, arrival := range []time.Time{loaded, last} {
+		if !a.CatchingUp(arrival) {
+			t.Errorf("the catch-up over at %v, a unit of it that arrived at %v is read as live media", last, arrival)
+		}
 	}
 	if got := a.At(now); !got.Equal(now) {
 		t.Errorf("the catch-up over, the clock reads %v, want the wall's %v", got, now)
@@ -363,9 +452,9 @@ func TestAnArrivalTimeCatchUpTheOriginOutrunsEndsPastTheWindowBehindItsListing(t
 	_, _ = a.CatchUp("a", extinfs, loaded)
 	later := loaded.Add(30 * time.Second)
 	a.Fetched("v", edgeWindow+edgeD, later, later)
-	if lag := a.Lag(); lag != 0 || a.CatchingUp() {
+	if lag := a.Lag(); lag != 0 || a.CatchingUp(later.Add(1)) {
 		t.Errorf("v stands 62 s behind its listing: the lag is %v, catching up %v, want 0, over", lag,
-			a.CatchingUp())
+			a.CatchingUp(later.Add(1)))
 	}
 	if _, ok := a.CatchUp("a", extinfs, later); ok {
 		t.Error("a catch-up started again after the window ended it")
@@ -379,11 +468,12 @@ func TestAnArrivalTimeCatchUpTheOriginOutrunsEndsPastTheWindowBehindItsListing(t
 func TestOnlyAResumedArrivalsOnACarryingInputCatchesUp(t *testing.T) {
 	extinfs, loaded := arrivalListing(50, 119)
 	fresh := NewArrivals(edgeWindow, edgeD)
-	if _, ok := fresh.CatchUp("v", extinfs, loaded); ok || fresh.Lag() != 0 || !fresh.At(loaded).Equal(loaded) {
+	if _, ok := fresh.CatchUp("v", extinfs, loaded); ok || fresh.Lag() != 0 || !fresh.At(loaded).Equal(loaded) ||
+		fresh.CatchingUp(loaded) || fresh.CatchingUp(time.Time{}) {
 		t.Error("an Arrivals with no Resume caught up or held its clock")
 	}
 	var none *Arrivals
-	if _, ok := none.CatchUp("v", extinfs, loaded); ok || none.Lag() != 0 {
+	if _, ok := none.CatchUp("v", extinfs, loaded); ok || none.Lag() != 0 || none.CatchingUp(loaded) {
 		t.Error("a nil Arrivals caught up")
 	}
 	channel := resumedArrivals(edgeWindow, 90)
@@ -395,7 +485,7 @@ func TestOnlyAResumedArrivalsOnACarryingInputCatchesUp(t *testing.T) {
 	if _, ok := carrying.CatchUp("v", extinfs, loaded); !ok || carrying.Lag() != 60*time.Second {
 		t.Errorf("the carrying input's view: the lag is %v, want the channel's 60 s", carrying.Lag())
 	}
-	if standby.Lag() != 0 {
+	if standby.Lag() != 0 || standby.CatchingUp(loaded) || !carrying.CatchingUp(loaded) {
 		t.Error("a hot standby's view reads the catch-up's lag")
 	}
 	standby.Fetched("v", 0, loaded, loaded)
@@ -469,9 +559,9 @@ func TestAResumedArrivalTimeChannelWaitsForAConfiguredTrackUpToItsLossTimeout(t 
 	}
 
 	a := resumed()
-	if lag := a.Lag(); lag != 60*time.Second || !a.CatchingUp() {
+	if lag := a.Lag(); lag != 60*time.Second || !a.CatchingUp(loaded) {
 		t.Errorf("v at its edge and a not read yet: the lag is %v, catching up %v, want a's 60 s held",
-			lag, a.CatchingUp())
+			lag, a.CatchingUp(loaded))
 	}
 	later, read := arrivalListing(51, 120)
 	if i, ok := a.CatchUp("a", later, read); !ok || 51+i != 91 {
@@ -479,9 +569,9 @@ func TestAResumedArrivalTimeChannelWaitsForAConfiguredTrackUpToItsLossTimeout(t 
 			"before its own read's edge", 51+i, ok)
 	}
 	a.Fetched("a", 0, read, read)
-	if a.Lag() != 0 || a.CatchingUp() {
+	if a.Lag() != 0 || a.CatchingUp(read.Add(1)) {
 		t.Errorf("both configured tracks fetched their edge: the lag is %v, catching up %v, want over",
-			a.Lag(), a.CatchingUp())
+			a.Lag(), a.CatchingUp(read.Add(1)))
 	}
 
 	a = resumed()
@@ -490,9 +580,9 @@ func TestAResumedArrivalTimeChannelWaitsForAConfiguredTrackUpToItsLossTimeout(t 
 		t.Errorf("a never read, just inside lossTimeout: the clock reads %v, want %v, a's 60 s held", got, want)
 	}
 	ended := loaded.Add(catchUpLoss)
-	if got := a.At(ended); !got.Equal(ended) || a.CatchingUp() {
+	if got := a.At(ended); !got.Equal(ended) || a.CatchingUp(ended.Add(1)) {
 		t.Errorf("a never read, lossTimeout after v reached its edge: the clock reads %v, catching up %v, "+
-			"want the wall's %v, over", got, a.CatchingUp(), ended)
+			"want the wall's %v, over", got, a.CatchingUp(ended.Add(1)), ended)
 	}
 	if _, ok := a.CatchUp("a", later, ended); ok {
 		t.Error("a track read after lossTimeout started a catch-up that was over")
@@ -521,7 +611,7 @@ func TestACatchUpNoTrackJoinedBeforeTheChannelOpenedNeverStarts(t *testing.T) {
 	running := resumedArrivals(edgeWindow, 90)
 	_, _ = running.CatchUp("v", extinfs, loaded)
 	running.Disarm()
-	if _, ok := running.CatchUp("a", extinfs, loaded); !ok || !running.CatchingUp() {
+	if _, ok := running.CatchUp("a", extinfs, loaded); !ok || !running.CatchingUp(loaded) {
 		t.Error("the channel opening on a running catch-up's media ended it, or refused a track joining it")
 	}
 }

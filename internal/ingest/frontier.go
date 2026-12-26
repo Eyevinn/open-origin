@@ -46,7 +46,8 @@ import (
 //
 // A resumed channel catches up before it goes live (#2520, D-2520-2): the stage
 // build sets where (Resume), each track's first join of a session starts there
-// (CatchUp) and reports every segment it fetches (Fetched). While any track
+// (CatchUp) and reports every segment it fetched once its units have left the
+// session (Fetched, hlsSession.tell). While any track
 // catches up the clock is the lowest track's newest fetched end, extrapolated
 // one d per d as a listing is and never above that track's listing, and the
 // cap's floor and the stale-listing drop yield (D-2520-7), so a backlog the
@@ -344,8 +345,9 @@ func (f *Frontier) CatchUp(track api.TrackID, oldest, edge, at time.Time) (time.
 	return start, true
 }
 
-// Fetched records the end of a segment of track fetched at at, delivered or
-// given up, while the track catches up. A nil Frontier records nothing.
+// Fetched records the end of a segment of track, delivered or given up, whose
+// units had all been passed on at at, while the track catches up. A nil
+// Frontier records nothing.
 func (f *Frontier) Fetched(track api.TrackID, end, at time.Time) {
 	if f == nil || end.IsZero() {
 		return
@@ -623,9 +625,12 @@ type Arrivals struct {
 
 	// The catch-up (#2520): from is the instant of the volume's newest position
 	// + 1, set by Resume; caught is each catching-up track's fetched edge on its
-	// listing's instants; over says it ended and does not start again.
+	// listing's instants; over says it ended and does not start again. until is
+	// the newest instant one of its segments was reported at or it ended at,
+	// which no unit of it arrived after.
 	from          time.Time
 	resumes, over bool
+	until         time.Time
 	caught        map[api.TrackID]caught
 	wait          catchUpWait
 	log           *slog.Logger // where the catch-up's end is told, nil for none (Resume)
@@ -665,9 +670,10 @@ func (a *Arrivals) Resume(from int64, tracks []api.TrackID, loss time.Duration, 
 	a.wait, a.log = catchUpWait{tracks: tracks, loss: loss}, log
 }
 
-// end is Frontier.end for this clock. Called with mu held.
-func (a *Arrivals) end(reason string) {
+// end is Frontier.end for this clock, at at. Called with mu held.
+func (a *Arrivals) end(reason string, at time.Time) {
 	a.caught, a.over = nil, true
+	a.reached(at)
 	endedCatchUp(a.log, reason)
 }
 
@@ -765,9 +771,9 @@ func (a *Arrivals) Await(report Waiting) (remove func()) {
 	}
 }
 
-// Fetched records that track fetched a segment, delivered or given up, at at,
-// with behind still listed past it in the load of loaded, while it catches up.
-// A nil Arrivals records nothing.
+// Fetched records that track fetched a segment, delivered or given up, whose
+// units had all been passed on at at, with behind still listed past it in the
+// load of loaded, while it catches up. A nil Arrivals records nothing.
 func (a *Arrivals) Fetched(track api.TrackID, behind time.Duration, loaded, at time.Time) {
 	if a == nil {
 		return
@@ -789,10 +795,11 @@ func (a *Arrivals) Fetched(track api.TrackID, behind time.Duration, loaded, at t
 	}
 	c.behind = behind
 	a.caught[track] = c
+	a.reached(at)
 	// The end (D-2520-8): this track stands more than the window behind its
 	// listed edge, or every track that joined fetched its own.
 	if a.window > 0 && behind > a.window {
-		a.end(catchUpOutrun)
+		a.end(catchUpOutrun, at)
 		return
 	}
 	over := true
@@ -800,15 +807,33 @@ func (a *Arrivals) Fetched(track api.TrackID, behind time.Duration, loaded, at t
 		over = over && c.behind == 0
 	}
 	if over && a.wait.done(func(track api.TrackID) bool { _, ok := a.caught[track]; return ok }, at) {
-		a.end(catchUpCaughtUp)
+		a.end(catchUpCaughtUp, at)
 	}
 }
 
-// CatchingUp is whether the channel still catches up (#2520): a track joined
-// on a resume and the catch-up is not over. The stage reads it for the map its
-// log left (timing.Adoptable.CatchUp).
-func (a *Arrivals) CatchingUp() bool {
-	return a.Lag() > 0
+// reached moves until to at, never back: a tick that ends the catch-up (At) can
+// be older than the last report. Called with mu held.
+func (a *Arrivals) reached(at time.Time) {
+	if at.After(a.until) {
+		a.until = at
+	}
+}
+
+// CatchingUp is whether the channel was catching up (#2520) when a unit
+// arrived at arrival: a track had joined on a resume and the catch-up was not
+// over. The stage reads it for the map its log left (timing.Adoptable.CatchUp).
+// It is asked of the unit's arrival and not of now: the last of the catch-up's
+// units are still on their way to the stage when it ends (#39).
+func (a *Arrivals) CatchingUp(arrival time.Time) bool {
+	if a == nil {
+		return false
+	}
+	if a.to != nil {
+		return a.carrying() && a.to.CatchingUp(arrival)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.caught) > 0 || (!a.until.IsZero() && !arrival.After(a.until))
 }
 
 // Lag is how far the catch-up holds the clock back: the most any catching-up
@@ -848,7 +873,7 @@ func (a *Arrivals) At(t time.Time) time.Time {
 	}
 	a.mu.Lock()
 	if len(a.caught) > 0 && a.wait.expired(t) {
-		a.end(catchUpNeverJoined)
+		a.end(catchUpNeverJoined, t)
 	}
 	a.mu.Unlock()
 	held := a.Lag()

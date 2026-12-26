@@ -405,7 +405,7 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	// D-2520-10), so neither a track's first unit nor a step is judged on its
 	// arrival: only a timeline that broke, by a step past the tolerance, a
 	// replay or the encoder's own signal, is a break.
-	if s.catchingUp() {
+	if s.catchingUp(unit) {
 		return comparable && (replayed || signalled || step > s.stepTolerance())
 	}
 	// A ladder leg other than the reference with nothing placed goes on the

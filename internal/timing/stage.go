@@ -481,12 +481,12 @@ type Adoptable struct {
 	// the same-cut gate as the backstop, refusing a taker whose cuts differ from
 	// the running node's (user, 2026-11-24 on #2333). Nil is never a takeover.
 	Takeover func() bool
-	// CatchUp reports whether a resumed arrival-time channel still fetches what
-	// its origin listed while the node was down (#2520, D-2520-10): that media
-	// arrives a downtime late, so its arrival says nothing of the map. Read when
-	// the first IDR is adopted and while the kept map is in force. Nil is never
-	// a catch-up.
-	CatchUp func() bool
+	// CatchUp reports whether a unit that arrived at arrival is what a resumed
+	// arrival-time channel fetched of its origin's listing from while the node
+	// was down (#2520, D-2520-10): that media arrives a downtime late, so its
+	// arrival says nothing of the map. Asked of the first IDR when it is adopted
+	// and of each unit while the kept map is in force. Nil is never a catch-up.
+	CatchUp func(arrival time.Time) bool
 }
 
 // driftTolerance is the evidence buffer's entry trigger: how far a unit's
@@ -2584,7 +2584,7 @@ func (s *stage) place(ctx context.Context, unit api.MediaUnit, out chan<- GridUn
 	// Not while a resumed channel catches up on the map its log left (#2520,
 	// D-2520-15): its media arrives a downtime late, so its arrival says
 	// nothing of its timestamp, and the PTS continuity check judges it alone.
-	if drift, judgeable := s.drift(unit, trackGrid); judgeable && !s.catchingUp() &&
+	if drift, judgeable := s.drift(unit, trackGrid); judgeable && !s.catchingUp(unit) &&
 		magnitude(drift) > TicksIn(defaultPlausibilityTolerance, trackGrid.Timescale) {
 		s.refusePaced(unit, segment)
 		return false, true

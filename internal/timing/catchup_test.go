@@ -3,6 +3,8 @@ package timing
 import (
 	"testing"
 	"time"
+
+	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
 // A resumed arrival-time channel catches up before it goes live (#2520,
@@ -27,7 +29,6 @@ func TestACatchUpKeepsTheMapItsLogLeftThoughItsMediaArrivesADowntimeLate(t *test
 	left := Adoptable{Grid: first[0].Grid.Config(), Anchor: first[0].Anchor.Published(first[0].Grid),
 		Drift: first[0].Drift}
 	catching := left
-	catching.CatchUp = func() bool { return true }
 	onKeptMap := func(placed []GridUnit) bool {
 		for _, unit := range placed {
 			if !SameMap(left.Anchor, unit.Anchor.Published(unit.Grid), left.Grid.Timescale) {
@@ -46,6 +47,10 @@ func TestACatchUpKeepsTheMapItsLogLeftThoughItsMediaArrivesADowntimeLate(t *test
 		if onKeptMap(runStage(t, feed, adoptOptions(left))) {
 			t.Fatalf("%s late: a cold restart keeps the map too, so the catch-up proves nothing", late)
 		}
+		// Asked of each unit's own arrival: the catch-up is over by the time the
+		// stage reads the last of its media.
+		from, to := feed[0].ArrivalTS, feed[len(feed)-1].ArrivalTS
+		catching.CatchUp = func(arrival time.Time) bool { return !arrival.Before(from) && !arrival.After(to) }
 		placed := runStage(t, feed, adoptOptions(catching))
 		if len(placed) != len(feed) || len(onTime) != len(feed) || !onKeptMap(placed) {
 			t.Fatalf("%s late: a catch-up placed %d of %d units, on the kept map: %v", late, len(placed),
@@ -74,7 +79,7 @@ func TestACorruptTimestampMidCatchUpIsStillRefused(t *testing.T) {
 		t.Fatalf("the first run placed %d units and recorded no drift", len(first))
 	}
 	left := Adoptable{Grid: first[0].Grid.Config(), Anchor: first[0].Anchor.Published(first[0].Grid),
-		Drift: first[0].Drift, CatchUp: func() bool { return true }}
+		Drift: first[0].Drift, CatchUp: func(time.Time) bool { return true }}
 	const flipAt = 75
 	for _, row := range []struct {
 		name string
@@ -127,7 +132,7 @@ func TestARealStepMidCatchUpIsStillABreak(t *testing.T) {
 		t.Fatalf("the first run placed %d units and recorded no drift", len(first))
 	}
 	left := Adoptable{Grid: first[0].Grid.Config(), Anchor: first[0].Anchor.Published(first[0].Grid),
-		Drift: first[0].Drift, CatchUp: func() bool { return true }}
+		Drift: first[0].Drift, CatchUp: func(time.Time) bool { return true }}
 	const step = 150 * time.Second
 	resumed := append(feed[:0:0], feed[25*80:]...)
 	for i := range resumed {
@@ -162,20 +167,20 @@ func TestARealStepMidCatchUpIsStillABreak(t *testing.T) {
 func TestOnlyACatchUpOnTheKeptMapIsJudgedByPTSContinuityAlone(t *testing.T) {
 	t.Parallel()
 	catching := true
-	s := &stage{options: StageOptions{Adopt: Adoptable{CatchUp: func() bool { return catching }}}}
+	s := &stage{options: StageOptions{Adopt: Adoptable{CatchUp: func(time.Time) bool { return catching }}}}
 	s.anchorDrift.kept = true
-	if s.catchingUp() {
+	if s.catchingUp(api.MediaUnit{}) {
 		t.Error("a stage whose adopt read no catch-up judges by PTS continuity alone")
 	}
 	s.catchUp = true
-	if !s.catchingUp() {
+	if !s.catchingUp(api.MediaUnit{}) {
 		t.Fatal("a catch-up on the kept map is judged on its arrivals")
 	}
-	if catching = false; s.catchingUp() {
+	if catching = false; s.catchingUp(api.MediaUnit{}) {
 		t.Error("a catch-up that is over still judges by PTS continuity alone")
 	}
 	catching, s.anchorDrift.kept = true, false
-	if s.catchingUp() {
+	if s.catchingUp(api.MediaUnit{}) {
 		t.Error("a catch-up off the kept map judges by PTS continuity alone")
 	}
 }
@@ -188,9 +193,9 @@ func TestOnlyACatchUpOnTheKeptMapIsJudgedByPTSContinuityAlone(t *testing.T) {
 func TestAReanchorEndsACatchUpsJudgmentByPTSContinuityAlone(t *testing.T) {
 	t.Parallel()
 	s := &stage{grid: mustGrid(t, 25, 1), catchUp: true,
-		options: StageOptions{Adopt: Adoptable{CatchUp: func() bool { return true }}}}
+		options: StageOptions{Adopt: Adoptable{CatchUp: func(time.Time) bool { return true }}}}
 	s.anchorDrift.kept = true
-	if !s.catchingUp() {
+	if !s.catchingUp(api.MediaUnit{}) {
 		t.Fatal("a catch-up on the kept map is judged on its arrivals")
 	}
 	idr := videoUnit(250, true)
@@ -199,7 +204,7 @@ func TestAReanchorEndsACatchUpsJudgmentByPTSContinuityAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.recordDrift(s.grid, anchor, idr)
-	if s.catchingUp() {
+	if s.catchingUp(api.MediaUnit{}) {
 		t.Error("a catch-up that re-anchored judges the new map's units by PTS continuity alone")
 	}
 }

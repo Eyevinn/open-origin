@@ -347,7 +347,7 @@ func (s *stage) adopt(grid Grid, idr api.MediaUnit) (Anchor, bool) {
 	s.takeover = left.Takeover != nil && left.Takeover()
 	// A catch-up skips it too (#2520, D-2520-10): its first IDR is media the
 	// origin listed while the node was down, fetched a downtime late.
-	s.catchUp = left.CatchUp != nil && left.CatchUp()
+	s.catchUp = left.CatchUp != nil && left.CatchUp(idr.ArrivalTS)
 	if !s.takeover && !s.catchUp && magnitude(drift-opened) > TicksIn(s.options.driftTolerance(), timescale) {
 		s.note("timing: derived the anchor afresh, since the feed's first IDR sits further from the map the "+
 			"channel's log left than the drift tolerance",
@@ -495,15 +495,15 @@ func (s *stage) takenOver(unit api.MediaUnit) bool {
 		s.anchor == s.anchorDrift.on
 }
 
-// catchingUp is whether a resumed arrival-time channel still catches up on the
-// map adopt kept (#2520, D-2520-10). Its units are the media the origin listed
-// while the node was down, fetched back to back, so they arrive a downtime late
-// and their arrival says nothing of the map: they are judged by PTS continuity
-// alone (anomalous). Once the catch-up is over, or the map is no longer the one
-// the log left (a re-anchor clears kept, recordDrift), they are judged as any
-// unit is.
-func (s *stage) catchingUp() bool {
-	return s.catchUp && s.anchorDrift.kept && s.options.Adopt.CatchUp()
+// catchingUp is whether unit is of a resumed arrival-time channel's catch-up,
+// on the map adopt kept (#2520, D-2520-10). Such units are the media the origin
+// listed while the node was down, fetched back to back, so they arrive a
+// downtime late and their arrival says nothing of the map: they are judged by
+// PTS continuity alone (anomalous). A unit that arrived once the catch-up was
+// over, or on a map that is no longer the one the log left (a re-anchor clears
+// kept, recordDrift), is judged as any unit is.
+func (s *stage) catchingUp(unit api.MediaUnit) bool {
+	return s.catchUp && s.anchorDrift.kept && s.options.Adopt.CatchUp(unit.ArrivalTS)
 }
 
 // driftOn is anchor's recorded drift, and nil for an anchor recordDrift did not

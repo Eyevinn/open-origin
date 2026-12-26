@@ -736,22 +736,25 @@ user's shape B1, D-2520-2).
   position filled. A track that stops is still caught a loss timeout after its last media.
 - **The arrival-time map is kept** (D-2520-10). The map the log left is adopted without its
   half-segment drift test, and the catch-up's units are judged on it by PTS continuity alone,
-  because they arrive a downtime late. Nor does the 60 s plausibility clamp judge them (D-2520-15),
-  so a downtime longer than a minute keeps the map too; a corrupt timestamp is still refused by the
-  offset and continuity checks. A real step, a replay or an encoder signal is still a break, and
-  once a re-anchor leaves the kept map its units are judged as any unit is. No Frontier is built
-  on this anchor, so its renderers, its presentation delay and its own silence clauses are as
-  before.
+  because they arrive a downtime late. A unit is the catch-up's by its own arrival, so one still on
+  its way when the catch-up ends is judged as the rest were (#39). Nor does the 60 s plausibility
+  clamp judge them (D-2520-15), so a downtime longer than a minute keeps the map too; a corrupt
+  timestamp is still refused by the offset and continuity checks. A real step, a replay or an
+  encoder signal is still a break, and once a re-anchor leaves the kept map its units are judged as
+  any unit is. No Frontier is built on this anchor, so its renderers, its presentation delay and its
+  own silence clauses are as before.
 - **Where it ends** (D-2520-8, D-2520-12, D-2520-14). Once every configured track has fetched its
   listed edge, or one track's fetched media stands more than the window behind the origin's newest
-  listed segment. Both are measured against the listing, not the wall clock. A start the window
-  bound places is therefore not ended at once. A configured track that has not joined holds the end
-  for at most the channel's lossTimeout from when every joined track reached its edge, and the
-  clock waits for it as if it had joined at the first join's start. Once over, the catch-up does not
-  start again in that build, and the cap applies again. What left the playlist by then is closed by
-  the follower's existing "left the playlist" skip. A track first listed after the end joins at its
-  newest, as before. A catch-up no track joined before the channel opened on its first media or its
-  cold start never starts.
+  listed segment. A segment counts as fetched once its units have left the input's buffer for the
+  channel: counted at the fetch, an origin faster than the channel ended the catch-up with that
+  media still queued, and its positions were ruled missing (#39). Both are measured against the
+  listing, not the wall clock. A start the window bound places is therefore not ended at once. A
+  configured track that has not joined holds the end for at most the channel's lossTimeout from when
+  every joined track reached its edge, and the clock waits for it as if it had joined at the first
+  join's start. Once over, the catch-up does not start again in that build, and the cap applies
+  again. What left the playlist by then is closed by the follower's existing "left the playlist"
+  skip. A track first listed after the end joins at its newest, as before. A catch-up no track
+  joined before the channel opened on its first media or its cold start never starts.
 - **What a viewer sees** (D-2520-9). The downtime stalls, then the edge moves faster than real time
   until it reaches live. HLS and DASH `SegmentTimeline` documents list the catch-up as it is written.
   A DASH `$Number$` client asks for the wall-clock edge and is refused until the catch-up reaches
