@@ -19,6 +19,7 @@ import (
 	"github.com/datarhei/gosrt/circular"
 	"github.com/datarhei/gosrt/packet"
 
+	"github.com/Eyevinn/open-origin/internal/ingest/sockbuf"
 	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
@@ -1197,7 +1198,7 @@ func NewSRTDoor(options SRTDoorOptions) (*SRTDoor, error) {
 	// but only this ask says what the OS granted (#1359).
 	var granted int
 	config.ListenerControl = func(_, _ string, conn syscall.RawConn) (err error) {
-		granted, err = sizeReceiveBuffer(conn, srtReceiveBuffer)
+		granted, err = sockbuf.SizeReceive(conn, srtReceiveBuffer)
 		return err
 	}
 

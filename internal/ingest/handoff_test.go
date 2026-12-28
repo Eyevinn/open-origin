@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/open-origin/internal/ingest/sockbuf"
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/Eyevinn/open-origin/pkg/api"
@@ -632,7 +633,7 @@ func onlySocket(key string) func() map[string]*os.File {
 // reader reads on, forwarding what it can and never waiting; the first frame
 // the hand-off connection cannot take at once ends the forwarding and decides
 // the gate against the takeover, and the taker, reading the connection's end
-// before a seal, never reads its socket. Both ends asked for socketBuffer per
+// before a seal, never reads its socket. Both ends asked for sockbuf.UDP per
 // forwarded socket (decision 2).
 func TestATakerThatStopsReadingHasTheTakeoverTakenBack(t *testing.T) {
 	address := Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
@@ -651,9 +652,9 @@ func TestATakerThatStopsReadingHasTheTakeoverTakenBack(t *testing.T) {
 
 	h, taking := pausedTakeover(t, onlySocket(key))
 	for side, buffer := range map[string]func() (int, int){"running node's send": h.Buffer, "taker's receive": taking.Buffer} {
-		if asked, granted := buffer(); asked != socketBuffer || granted <= 0 {
+		if asked, granted := buffer(); asked != sockbuf.UDP || granted <= 0 {
 			t.Errorf("the %s buffer asked %d and read back %d, want %d asked and a grant read back",
-				side, asked, granted, socketBuffer)
+				side, asked, granted, sockbuf.UDP)
 		}
 	}
 

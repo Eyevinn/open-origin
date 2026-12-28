@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"runtime"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -16,6 +15,7 @@ import (
 	"golang.org/x/net/ipv4"
 
 	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/ingest/sockbuf"
 	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
@@ -44,12 +44,6 @@ const (
 const (
 	datagramSize   = 7 * demux.PacketSize
 	readBufferSize = 4*datagramSize + 1
-
-	// socketBuffer is the kernel receive buffer. It is large deliberately: a 6
-	// Mbps feed overruns the default within a scheduling hiccup, and the loss
-	// that produces looks exactly like encoder artifacts — which is the failure
-	// docs/internal/ffmpeg-references.md warns about on the receive side.
-	socketBuffer = 4 << 20
 )
 
 // listen binds the socket for one input and joins the group if there is one.
@@ -93,7 +87,7 @@ func listen(ctx context.Context, address Address) (*net.UDPConn, error) {
 		_ = listener.Close()
 		return nil, fmt.Errorf("ingest: binding %s produced a %T rather than a UDP connection", address, listener)
 	}
-	if err := setReadBuffer(conn, socketBuffer); err != nil {
+	if err := setReadBuffer(conn, sockbuf.UDP); err != nil {
 		// A kernel that refuses the size still delivers datagrams, just fewer of
 		// them under load. Failing the input over it would be worse.
 		_ = err
@@ -115,7 +109,7 @@ func listen(ctx context.Context, address Address) (*net.UDPConn, error) {
 
 // setReadBuffer is listen's ask for a bound socket's receive buffer. It is a
 // variable only so a test can see the size asked, and have the kernel grant
-// less than socketBuffer on any host (#2787).
+// less than sockbuf.UDP on any host (#2787).
 var setReadBuffer = (*net.UDPConn).SetReadBuffer
 
 // groupJoiner is the half of *ipv4.PacketConn a join calls, named so a test can
@@ -270,7 +264,7 @@ func dialSocket(ctx context.Context, b *branch) (*datagramSocket, error) {
 		return nil, fmt.Errorf("ingest: binding %s: %w", b.input.Address, err)
 	}
 	b.warnUnstamped(raw)
-	b.reportReceiveBuffer(receiveBuffer(raw))
+	b.reportReceiveBuffer(sockbuf.ReadBack(raw))
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	socket := &datagramSocket{
 		allow:   sourceAllowlist(b.input.Address),
@@ -307,7 +301,7 @@ func (b *branch) warnUnstamped(raw syscall.RawConn) {
 
 // reportReceiveBuffer exports the receive buffer the kernel read back for this
 // input's socket, bound or inherited, and says once per input and never per
-// redial that it holds less than socketBuffer (the user, 2026-11-18, on
+// redial that it holds less than sockbuf.UDP (the user, 2026-11-18, on
 // #2266). The gauge and the line carry the raw read-back, as the SRT door's
 // line does; only the comparison halves it, on Linux alone, which reports
 // double what it took (socket(7)) where darwin reports what it took. Zero is a
@@ -317,20 +311,10 @@ func (b *branch) reportReceiveBuffer(granted int) {
 		return
 	}
 	b.report.UDPReceiveBuffer(b.input.Name, granted)
-	if took(granted) < socketBuffer {
+	if sockbuf.Took(granted) < sockbuf.UDP {
 		b.once("receive-buffer", "udp receive buffer smaller than requested",
-			"requested_bytes", socketBuffer, "granted_bytes", granted, "sysctl", "net.core.rmem_max")
+			"requested_bytes", sockbuf.UDP, "granted_bytes", granted, "sysctl", "net.core.rmem_max")
 	}
-}
-
-// took is the buffer the kernel took, from what it read back as granted: half
-// of it on Linux, which reports double what it took (socket(7)), and all of it
-// on darwin, which reports what it took.
-func took(granted int) int {
-	if runtime.GOOS == "linux" {
-		return granted / 2
-	}
-	return granted
 }
 
 // waiting is this socket's report to the channel's Arrivals (#2265): whether a

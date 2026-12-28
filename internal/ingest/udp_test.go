@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/ingest/sockbuf"
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/Eyevinn/open-origin/pkg/api"
@@ -411,14 +412,14 @@ func TestBindingAUDPInputReportsTheBufferTheKernelGrantedItsSocket(t *testing.T)
 	if !ok || granted == 0 {
 		t.Fatalf("binding input main reported a receive buffer of %v, want its granted size", recorder.receiveBuffer)
 	}
-	if readBack := receiveBuffer(socket.raw); granted != readBack {
+	if readBack := sockbuf.ReadBack(socket.raw); granted != readBack {
 		t.Errorf("binding reported %d bytes, but the bound socket reads back %d", granted, readBack)
 	}
 }
 
 // grantReceiveBufferShort makes listen's ask record each size asked and ask
 // the kernel for 64 KiB instead, under any host's cap, so a bound socket is
-// granted less than socketBuffer on every host and not only on one whose cap
+// granted less than sockbuf.UDP on every host and not only on one whose cap
 // is under 4 MiB, as a stock Linux rmem_max is (#2787). It swaps a package
 // variable, so a test that calls it does not run in parallel.
 func grantReceiveBufferShort(t *testing.T) *[]int {
@@ -457,7 +458,7 @@ func TestAUDPInputAsksForFourMiBAtBind(t *testing.T) {
 	}
 	recorder.mu.Lock()
 	defer recorder.mu.Unlock()
-	if readBack := receiveBuffer(socket.raw); readBack == 0 || recorder.receiveBuffer["main"] != readBack {
+	if readBack := sockbuf.ReadBack(socket.raw); readBack == 0 || recorder.receiveBuffer["main"] != readBack {
 		t.Errorf("a socket granted short reported %v, but reads back %d", recorder.receiveBuffer, readBack)
 	}
 }
@@ -497,7 +498,7 @@ func TestAUDPInputReportsTheBufferOfASocketItInherited(t *testing.T) {
 	}
 	recorder.mu.Lock()
 	defer recorder.mu.Unlock()
-	if readBack := receiveBuffer(socket.raw); readBack == 0 || recorder.receiveBuffer["main"] != readBack {
+	if readBack := sockbuf.ReadBack(socket.raw); readBack == 0 || recorder.receiveBuffer["main"] != readBack {
 		t.Errorf("an input on an inherited socket reported %v, but the socket reads back %d",
 			recorder.receiveBuffer, readBack)
 	}

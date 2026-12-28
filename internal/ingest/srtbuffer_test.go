@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/Eyevinn/open-origin/internal/ingest/sockbuf"
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
@@ -115,7 +116,7 @@ func boundReceiveBuffer(t *testing.T, address string) int {
 
 // TestAUDPInputGrantedLessThanItAskedSaysSoOnceAndExportsTheGrant is the
 // user's decision of 2026-11-18 on #2266: a UDP or RTP input whose socket the
-// kernel granted less than socketBuffer logs one WARN, "udp receive buffer
+// kernel granted less than sockbuf.UDP logs one WARN, "udp receive buffer
 // smaller than requested", with the asked and granted bytes and the sysctl to
 // raise, however often it redials, and the gauge holds the raw read-back. The
 // seam that grants less is a real socket sized to 64 KiB, below any cap; a
@@ -153,8 +154,8 @@ func TestAUDPInputGrantedLessThanItAskedSaysSoOnceAndExportsTheGrant(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	readBack := receiveBuffer(raw)
-	short, gauge := bind(func(b *branch) { b.reportReceiveBuffer(receiveBuffer(raw)) })
+	readBack := sockbuf.ReadBack(raw)
+	short, gauge := bind(func(b *branch) { b.reportReceiveBuffer(sockbuf.ReadBack(raw)) })
 	if len(short) != 1 || !strings.Contains(short[0], `msg="udp receive buffer smaller than requested"`) ||
 		!strings.Contains(short[0], "requested_bytes=4194304") ||
 		!strings.Contains(short[0], "granted_bytes="+strconv.Itoa(readBack)) ||

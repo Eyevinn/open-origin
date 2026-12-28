@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Eyevinn/open-origin/internal/ingest/sockbuf"
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
@@ -69,27 +70,27 @@ type handoffHeader struct {
 	Forwarded int `json:"forwarded"`
 }
 
-// sizeHandoffBuffer asks for socketBuffer per forwarded socket as the hand-off
+// sizeHandoffBuffer asks for sockbuf.UDP per forwarded socket as the hand-off
 // connection's send buffer on the running node's end, send, and its receive
 // buffer on the taker's (#2314, the user 2026-11-24), and returns the ask and
 // what the kernel reports it took, as a udp socket's buffer is read back. A
-// datagram socket's own buffer holds socketBuffer while its reader waits, so
+// datagram socket's own buffer holds sockbuf.UDP while its reader waits, so
 // the connection holds as long a wait of the taker for each; a kernel that caps
-// it takes the largest size it allows (sizeReceiveBuffer). Nothing forwarded
+// it takes the largest size it allows (sockbuf.SizeReceive). Nothing forwarded
 // asks for nothing.
 func sizeHandoffBuffer(conn *net.UnixConn, send bool, forwarded int) (asked, granted int) {
 	if forwarded == 0 {
 		return 0, 0
 	}
-	asked = socketBuffer * forwarded
+	asked = sockbuf.UDP * forwarded
 	raw, err := conn.SyscallConn()
 	if err != nil {
 		return asked, 0
 	}
 	if send {
-		granted, _ = sizeSendBuffer(raw, asked)
+		granted, _ = sockbuf.SizeSend(raw, asked)
 	} else {
-		granted, _ = sizeReceiveBuffer(raw, asked)
+		granted, _ = sockbuf.SizeReceive(raw, asked)
 	}
 	return asked, granted
 }

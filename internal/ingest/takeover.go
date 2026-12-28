@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Eyevinn/open-origin/internal/ingest/sockbuf"
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
@@ -459,7 +460,7 @@ func (h *Handoff) Answered() <-chan struct{} { return h.answered }
 func (h *Handoff) Err() error { return h.err }
 
 // Buffer is the send buffer this node asked for on the hand-off connection,
-// socketBuffer per forwarded socket, and what the kernel reports it took, read
+// sockbuf.UDP per forwarded socket, and what the kernel reports it took, read
 // back as the udp sockets read theirs; zero asked keeps the kernel's default.
 func (h *Handoff) Buffer() (asked, granted int) { return h.asked, h.granted }
 
@@ -467,7 +468,7 @@ func (h *Handoff) Buffer() (asked, granted int) { return h.asked, h.granted }
 // for, compared as a udp socket's receive buffer is (reportReceiveBuffer):
 // Linux's read-back halved, and none read back never short (#2314).
 func (h *Handoff) ShortBuffer() bool {
-	return h.granted != 0 && took(h.granted) < h.asked
+	return h.granted != 0 && sockbuf.Took(h.granted) < h.asked
 }
 
 // LogTo sets where this takeover tells of the reads a stall after the seal
@@ -972,7 +973,7 @@ func (t *Taking) SentEnd() bool {
 func (t *Taking) Sealed() <-chan struct{} { return t.sealed }
 
 // Buffer is the receive buffer this process asked for on the hand-off
-// connection, socketBuffer per socket the running node forwards, and what the
+// connection, sockbuf.UDP per socket the running node forwards, and what the
 // kernel reports it took; zero asked keeps the kernel's default.
 func (t *Taking) Buffer() (asked, granted int) { return t.asked, t.granted }
 
