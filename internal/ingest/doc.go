@@ -32,17 +32,18 @@
 // declares a transport no constructor has registered is refused at load rather
 // than accepted and silently unserved ("declared, not built").
 //
-// Two parts of the wire are packages under this one. handoff is the takeover's
+// Three parts of it are packages under this one. handoff is the takeover's
 // connection (ADR-0017), which the udp reader asks whether it may read and tells
-// what it read. sockbuf is the size of a socket's kernel buffers, which that
-// connection and the doors both ask for.
+// what it read. inputclock is the two clocks a channel's positions fall due on
+// when its input runs behind the wall clock. sockbuf is the size of a socket's
+// kernel buffers, which that connection and the doors both ask for.
 //
 // It does not own the meaning of the bytes. Parsing PAT/PMT/PES, detecting a
 // codec, and tracking parameter sets are internal/demux's; this package binds the
 // socket, recovers datagram order, and stamps arrival time. It does not own the
 // grid either: arrival wall-clock time rides on api.MediaUnit.ArrivalTS, and
-// internal/timing decides what it means (TIME-8). It keeps two clocks of its
-// own. Frontier is the origin-edge clock an hls-program-date-time channel judges
+// internal/timing decides what it means (TIME-8). It feeds the two clocks of
+// inputclock. Frontier is the origin-edge clock an hls-program-date-time channel judges
 // its positions on in place of the wall clock (ADR-0015, #1342). It is read from
 // the pulled playlists, which only this package sees, and the follower's
 // deadline, the packager's backstop, the fill and the silence clauses all read

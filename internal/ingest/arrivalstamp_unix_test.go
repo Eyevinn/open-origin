@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/ingest/inputclock"
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/Eyevinn/open-origin/pkg/api"
@@ -123,7 +124,7 @@ func TestADatagramSocketHoldsItsChannelsClockAtItsQueuesOldestArrival(t *testing
 	const held = 200 * time.Millisecond
 	grantReceiveBufferShort(t) // as a stock Linux rmem_max grants, on every host (#2787)
 	wall := func() time.Time { return time.Now().Round(0) }
-	arrivals := NewArrivals(60*time.Second, 2*time.Second)
+	arrivals := inputclock.NewArrivals(60*time.Second, 2*time.Second)
 	b := &branch{
 		input: InputSpec{Name: "main", Address: Address{
 			Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t),
@@ -199,7 +200,7 @@ func TestADatagramSocketHoldsItsChannelsClockAtItsQueuesOldestArrival(t *testing
 	}
 
 	// A standby's queue is its own and not the channel's (withPDTOf).
-	standby := &Arrivals{to: arrivals, carrying: func() bool { return false }}
+	standby := arrivals.While(func() bool { return false })
 	remove := standby.Await(func() (time.Duration, bool) { return time.Minute, true })
 	defer remove()
 	if got := lag(); got != 0 {

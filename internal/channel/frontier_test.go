@@ -9,6 +9,7 @@ import (
 
 	"github.com/Eyevinn/open-origin/internal/config"
 	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/ingest/inputclock"
 	"github.com/Eyevinn/open-origin/internal/monitor"
 	"github.com/Eyevinn/open-origin/internal/output"
 	"github.com/Eyevinn/open-origin/pkg/api"
@@ -16,20 +17,20 @@ import (
 
 // The sink on an hls-program-date-time channel's own clock (#1342): the
 // backstop, the fill's floor and ceiling, and the silence clauses all read
-// ingest.Frontier through one view, and these are the pairs that have to meet
+// inputclock.Frontier through one view, and these are the pairs that have to meet
 // at timing.DeadlineGraceSegments on it, each on a scripted clock. The grid is
 // the epoch's, as an inherited timeline's is, so a fixture unit's decode time
 // is its own instant (TestASiblingsStepALoadLaterJoinsTheSpanTheFirstStepOpened).
 //
-// internal/ingest's frontier_test.go (same basename) proves ingest.Frontier's
-// own arithmetic; these prove the sink that reads it.
+// inputclock's frontier_test.go (same basename) proves inputclock.Frontier's own
+// arithmetic; these prove the sink that reads it.
 
 // frontierRun is the ladder fixture on the PDT anchor, with slate behind it,
 // delivered whole segments at a time (an hls-pull input's shape), judged on
 // frontier and with its clock at the first copy's last arrival plus lag.
 type frontierRun struct {
 	*starvedRun
-	frontier *ingest.Frontier
+	frontier *inputclock.Frontier
 	feed     []fixtureUnit
 	half     int
 	epoch    time.Time
@@ -37,7 +38,7 @@ type frontierRun struct {
 	lastSeen time.Duration // the first copy's last arrival, after the epoch
 }
 
-func startFrontierRun(t *testing.T, gap int64, lag time.Duration, frontier *ingest.Frontier) *frontierRun {
+func startFrontierRun(t *testing.T, gap int64, lag time.Duration, frontier *inputclock.Frontier) *frontierRun {
 	t.Helper()
 	feed := reconnectedFeed(ladderFixture(readFixture(t)), gap)
 	half := len(feed) / 2
@@ -133,10 +134,10 @@ func TestABackwardPDTStepIsWaitedOutOnTheChannelsClock(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name     string
-		frontier *ingest.Frontier
+		frontier *inputclock.Frontier
 		fills    bool
 	}{
-		{"on the channel's clock", ingest.NewFrontier(60*time.Second, sinkSegment), false},
+		{"on the channel's clock", inputclock.NewFrontier(60*time.Second, sinkSegment), false},
 		{"on the wall clock (no Frontier, the base)", nil, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -214,7 +215,7 @@ func TestAForwardStepAfterABackwardOneFillsExactlyItsLength(t *testing.T) {
 		t.Run(fmt.Sprint("prompt units ", prompt), func(t *testing.T) {
 			const k = 2
 			lag := k * sinkSegment
-			frontier := ingest.NewFrontier(60*time.Second, sinkSegment)
+			frontier := inputclock.NewFrontier(60*time.Second, sinkSegment)
 			run := startFrontierRun(t, k, lag, frontier)
 			run.listed(run.clock.Now().Add(-lag))
 			first := run.feed[:run.half]
@@ -273,7 +274,7 @@ func TestAForwardStepWhoseTracksArriveAPollApartFillsExactlyItsLength(t *testing
 	t.Parallel()
 	const k, prompt = 2, 40
 	lag := k * sinkSegment
-	frontier := ingest.NewFrontier(60*time.Second, sinkSegment)
+	frontier := inputclock.NewFrontier(60*time.Second, sinkSegment)
 	run := startFrontierRun(t, k, lag, frontier)
 	run.listed(run.clock.Now().Add(-lag))
 	first := run.feed[:run.half]
@@ -337,7 +338,7 @@ func TestAForwardStepWhoseTracksArriveAPollApartFillsExactlyItsLength(t *testing
 func TestALaggedOutageIsFilledFromItsLastPositionAndAcrossTheFallback(t *testing.T) {
 	t.Parallel()
 	lag := 2 * sinkSegment
-	frontier := ingest.NewFrontier(60*time.Second, sinkSegment)
+	frontier := inputclock.NewFrontier(60*time.Second, sinkSegment)
 	run := startFrontierRun(t, 0, lag, frontier)
 	run.listed(run.clock.Now().Add(-lag))
 	run.feedUnits(run.units(run.feed[:run.half], lag))
@@ -369,7 +370,7 @@ func TestALaggedOutageIsFilledFromItsLastPositionAndAcrossTheFallback(t *testing
 func TestAPlaylistThatStoppedMovingIsFilledBeforeTheFallback(t *testing.T) {
 	t.Parallel()
 	lag := 2 * sinkSegment
-	frontier := ingest.NewFrontier(60*time.Second, sinkSegment)
+	frontier := inputclock.NewFrontier(60*time.Second, sinkSegment)
 	run := startFrontierRun(t, 0, lag, frontier)
 	edge := run.clock.Now().Add(-lag)
 	run.listed(edge)
@@ -401,7 +402,7 @@ func TestAPlaylistThatStoppedMovingIsFilledBeforeTheFallback(t *testing.T) {
 func TestASourceLostOnALaggedChannelIsJudgedOnTheChannelsClock(t *testing.T) {
 	t.Parallel()
 	lost := func(lag time.Duration) (fills string, runs, dropped int) {
-		run := startFrontierRun(t, 0, lag, ingest.NewFrontier(60*time.Second, sinkSegment))
+		run := startFrontierRun(t, 0, lag, inputclock.NewFrontier(60*time.Second, sinkSegment))
 		run.listed(run.clock.Now().Add(-lag))
 		run.feedUnits(run.units(run.feed[:run.half], lag))
 		run.say(api.SourceLost)
@@ -439,7 +440,7 @@ func TestASourceLostOnALaggedChannelIsJudgedOnTheChannelsClock(t *testing.T) {
 func TestALaggedChannelsStopRecordsUpToTheWallClockMissingOnItsOwnNamespace(t *testing.T) {
 	t.Parallel()
 	lag := 2 * sinkSegment
-	frontier := ingest.NewFrontier(60*time.Second, sinkSegment)
+	frontier := inputclock.NewFrontier(60*time.Second, sinkSegment)
 	run := startFrontierRun(t, 0, lag, frontier)
 	run.listed(run.clock.Now().Add(-lag))
 	first := run.feed[:run.half]

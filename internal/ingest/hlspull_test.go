@@ -27,6 +27,7 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 
 	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/ingest/inputclock"
 	"github.com/Eyevinn/open-origin/internal/packager"
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 	"github.com/Eyevinn/open-origin/internal/timing"
@@ -1989,7 +1990,7 @@ func TestAnIdleRejoinDuringACatchUpJoinsAtTheNewest(t *testing.T) {
 		s.branch.options.DeadlineBackstop = packager.DeadlineBackstop(window, catchUpD)
 		clock := timing.NewScriptedClock(time.Unix(0, 0).Add((newest+2)*catchUpD + 500*time.Millisecond))
 		s.branch.options.Clock, s.opened = clock, clock.Now()
-		frontier := NewFrontier(window, catchUpD)
+		frontier := inputclock.NewFrontier(window, catchUpD)
 		frontier.Resume(newest-30, nil, 0, nil)
 		s.branch.options.Frontier = frontier
 		playlist, _ := url.Parse(server.URL + "/v/media.m3u8")
@@ -2369,7 +2370,7 @@ func backwardStepRepeat(t *testing.T, step time.Duration, target int,
 	s := testPullSession(t, server.URL, &logged, reporter)
 	s.grid = deliveredTimescale
 	s.branch.options.SegmentDuration, s.branch.options.Timescale = time.Second, timing.VideoTimescale
-	s.branch.options.Frontier = NewFrontier(60*time.Second, time.Second)
+	s.branch.options.Frontier = inputclock.NewFrontier(60*time.Second, time.Second)
 	s.branch.options.Frontier.Listed("a", edge, time.Duration(target)*time.Second, time.Now())
 	playlist, _ := url.Parse(server.URL + "/media.m3u8")
 	f := &follower{s: s, track: "v", playlist: playlist, joined: true, next: 7,

@@ -12,6 +12,7 @@ import (
 
 	"github.com/Eyevinn/open-origin/internal/hub"
 	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/ingest/inputclock"
 	"github.com/Eyevinn/open-origin/internal/monitor"
 	"github.com/Eyevinn/open-origin/internal/output"
 	"github.com/Eyevinn/open-origin/internal/paramsets"
@@ -339,13 +340,13 @@ type SinkOptions struct {
 	// positions and its silence on: the origin's live edge, read from its
 	// inputs' playlists (#1342). Nil, every other channel's, is the wall clock,
 	// and every call below then passes the tick's own instant through.
-	Frontier *ingest.Frontier
+	Frontier *inputclock.Frontier
 
 	// Arrivals is the clock a push channel judges its positions and its
 	// silence on while input waits in a socket's queue: the oldest waiting
 	// datagram's arrival, and the wall clock once nothing waits (#2265). Nil
 	// reads the wall clock. It is not a Frontier, so no renderer follows it.
-	Arrivals *ingest.Arrivals
+	Arrivals *inputclock.Arrivals
 
 	// Schedule is the channel's planned schedule, whose Programmes each
 	// generation's writer records (output.WriterOptions.Schedule, #1293). Nil
@@ -402,7 +403,7 @@ type Sink struct {
 
 	// frontier is this sink's reading of the channel's clock (frontierAt), nil
 	// on every channel but an hls-program-date-time one.
-	frontier *ingest.FrontierView
+	frontier *inputclock.FrontierView
 
 	// pending is a ladder-wide reconfiguration being coalesced: one or more
 	// declared tracks have already stated a new parameter-set epoch and the sink
@@ -550,9 +551,9 @@ func (s *Sink) Units() int64 { return s.units.Load() }
 // verdict about a position (the packager's backstop, the fill's floor and
 // ceiling) and every silence (the loss detector, presence's starvation) is
 // judged at. On an hls-program-date-time channel it is the origin's live edge,
-// bounded by the media this sink has been handed (ingest.FrontierView, #1342);
+// bounded by the media this sink has been handed (inputclock.FrontierView, #1342);
 // on every other channel it is wall, less the age of the oldest datagram still
-// waiting in an input's socket (ingest.Arrivals, #2265), and wall once nothing
+// waiting in an input's socket (inputclock.Arrivals, #2265), and wall once nothing
 // waits.
 //
 // No renderer reads it. This value moves back k·d at a backward listing, which
@@ -567,12 +568,12 @@ func (s *Sink) frontierAt(wall time.Time) time.Time {
 
 // stampAt is the instant an arrival of track at wall is stamped with for the
 // loss detector and presence: that track's own reading of the channel's clock
-// (ingest.FrontierView.AtFor), not frontierAt's minimum over every track. A
+// (inputclock.FrontierView.AtFor), not frontierAt's minimum over every track. A
 // sibling that holds the shared reading back must not age this track's media:
 // after a forward step it did, by the sibling's hold, and the fill wrote this
 // track's next position over media on its way (#1342). Verdicts stay on
 // frontierAt; on every other channel both are wall, held by a catch-up's lag as
-// frontierAt is (ingest.Arrivals.Lag, #2520).
+// frontierAt is (inputclock.Arrivals.Lag, #2520).
 func (s *Sink) stampAt(track api.TrackID, wall time.Time) time.Time {
 	s.letGo()
 	return s.frontier.AtFor(track, wall.Add(-s.stampHold))

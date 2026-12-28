@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/open-origin/internal/ingest/inputclock"
 	"github.com/Eyevinn/open-origin/internal/packager"
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 	"github.com/Eyevinn/open-origin/internal/timing"
@@ -35,7 +36,7 @@ func TestAResumedPDTCatchUpPastTheWindowIsNotRefusedAsNotWallclock(t *testing.T)
 	s.branch.options.DeadlineBackstop = packager.DeadlineBackstop(window, catchUpD)
 	clock := timing.NewScriptedClock(time.Unix(0, 0).Add((newest+2)*catchUpD + 500*time.Millisecond))
 	s.branch.options.Clock, s.opened = clock, clock.Now()
-	frontier := NewFrontier(window, catchUpD)
+	frontier := inputclock.NewFrontier(window, catchUpD)
 	frontier.Resume(newest-30, nil, 0, nil)
 	s.branch.options.Frontier = frontier
 	playlist, _ := url.Parse(server.URL + "/v/media.m3u8")

@@ -161,7 +161,7 @@ func TestATakerRefusesARunningNodeFromBeforeVersions(t *testing.T) {
 		taking.Close()
 	}
 	if !errors.Is(err, errTakeoverEnded) || !errors.Is(err, handoff.ErrVersion) {
-		t.Fatalf("takeOver = %v, want errTakeoverEnded and ErrHandoffVersion", err)
+		t.Fatalf("takeOver = %v, want errTakeoverEnded and handoff.ErrVersion", err)
 	}
 	names := fmt.Sprintf("the running node speaks version 0 (none sent: a build from before versions), the taker "+
 		"version %d", handoff.Version)

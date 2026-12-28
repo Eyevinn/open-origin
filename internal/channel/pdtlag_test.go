@@ -9,6 +9,7 @@ import (
 
 	"github.com/Eyevinn/open-origin/internal/config"
 	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/ingest/inputclock"
 	"github.com/Eyevinn/open-origin/internal/monitor"
 	"github.com/Eyevinn/open-origin/internal/output"
 	"github.com/Eyevinn/open-origin/internal/testsupport"
@@ -239,7 +240,7 @@ func (s *stampedFlags) SegmentFilled(track api.TrackID, seg int64) {
 func runLagged(t *testing.T, row laggedRow) laggedOutcome {
 	t.Helper()
 	epoch := time.Unix(0, 0)
-	var frontier *ingest.Frontier
+	var frontier *inputclock.Frontier
 	var flags *stampedFlags
 	run := startLadderPhased(t, epoch.Sub(sinkEpoch), func(o *SinkOptions) {
 		filled(o)
@@ -253,7 +254,7 @@ func runLagged(t *testing.T, row laggedRow) laggedOutcome {
 			o.InheritedTimeline, o.FrameRate = true, api.Rational{Num: 25, Den: 1}
 		}
 		if row.anchor == config.AnchorHLSProgramDateTime {
-			frontier = ingest.NewFrontier(60*time.Second, sinkSegment)
+			frontier = inputclock.NewFrontier(60*time.Second, sinkSegment)
 			o.PDT, o.Frontier = &ingest.PDTFacts{}, frontier
 		}
 		flags = &stampedFlags{recordingStates: o.Report.(*recordingStates)}

@@ -20,6 +20,7 @@ import (
 
 	"github.com/Eyevinn/mp4ff/mp4"
 	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/ingest/inputclock"
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/Eyevinn/open-origin/pkg/api"
@@ -100,7 +101,7 @@ func (o *posterOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // segment is still being fetched (review r2 of #2531, B3): dialHLSPull starts the
 // followers in the input's track order, and a channel declares its video first.
 // resumed, when set, is the channel's catch-up (#2520).
-func pullPoster(t *testing.T, phase, span time.Duration, resumed *Arrivals, videoFirst bool) []api.MediaUnit {
+func pullPoster(t *testing.T, phase, span time.Duration, resumed *inputclock.Arrivals, videoFirst bool) []api.MediaUnit {
 	t.Helper()
 	// On the poster's 8 s grid, its scripted instants ahead of the wall clock
 	// the puller's request deadlines are held to.
@@ -289,7 +290,7 @@ func TestArrivalTimeAudioStartsAtItsVideosPosition(t *testing.T) {
 func TestAResumedArrivalTimeChannelsAudioKeepsItsCatchUpStart(t *testing.T) {
 	const phase = 42500 * time.Millisecond
 	base := time.Unix(time.Now().Unix()/8*8+16-40, 0)
-	resumed := NewArrivals(24*time.Second, 4*time.Second)
+	resumed := inputclock.NewArrivals(24*time.Second, 4*time.Second)
 	// Where the volume ends: three segments of d before the join.
 	resumed.Resume(base.Add(phase).Unix()/4-3, []api.TrackID{"v", "a0", "a1"}, 8*time.Second, nil)
 	units := pullPoster(t, phase, 12*time.Second, resumed, false)

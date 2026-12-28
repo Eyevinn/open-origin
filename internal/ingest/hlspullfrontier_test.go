@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/open-origin/internal/ingest/inputclock"
 	"github.com/Eyevinn/open-origin/internal/packager"
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
@@ -34,7 +35,7 @@ func TestAFollowersListedEdgeIsTheNewestPDTPlusItsEXTINF(t *testing.T) {
 	s := testPullSession(t, server.URL, &bytes.Buffer{}, &recordingReporter{})
 	s.grid = deliveredTimescale
 	s.branch.options.Clock = clock
-	frontier := NewFrontier(60*time.Second, time.Second)
+	frontier := inputclock.NewFrontier(60*time.Second, time.Second)
 	s.branch.options.Frontier = frontier
 	playlist, _ := url.Parse(server.URL + "/media.m3u8")
 	// joined past the listed segment, so the load fetches nothing.
@@ -57,10 +58,10 @@ func TestAFollowersListedEdgeIsTheNewestPDTPlusItsEXTINF(t *testing.T) {
 func TestOnThePDTAnchorAnOriginBehindTheNodesClockByLessThanTheCapIsDelivered(t *testing.T) {
 	for _, row := range []struct {
 		name     string
-		frontier *Frontier
+		frontier *inputclock.Frontier
 		offered  bool
 	}{
-		{"on the origin's edge", NewFrontier(60*time.Second, time.Second), true},
+		{"on the origin's edge", inputclock.NewFrontier(60*time.Second, time.Second), true},
 		{"on the wall clock (no Frontier, the base)", nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {

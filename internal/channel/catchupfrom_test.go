@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/open-origin/internal/config"
-	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/ingest/inputclock"
 	"github.com/Eyevinn/open-origin/internal/monitor"
 	"github.com/Eyevinn/open-origin/internal/timeline"
 	"github.com/Eyevinn/open-origin/pkg/api"
@@ -143,7 +143,7 @@ func TestACatchUpThatEndsAtOnceReadsNoSilence(t *testing.T) {
 		t.Run(fmt.Sprintf("held %s", held), func(t *testing.T) {
 			t.Parallel()
 			epoch := time.Unix(0, 0)
-			var arrivals *ingest.Arrivals
+			var arrivals *inputclock.Arrivals
 			run := startLadderPhased(t, epoch.Sub(sinkEpoch), func(o *SinkOptions) {
 				filled(o)
 				o.StartGrace = 30 * time.Second
@@ -220,7 +220,7 @@ func TestACatchUpThatEndsAtOnceReadsNoSilence(t *testing.T) {
 func TestALadderThatStopsAsItsCatchUpEndsIsDegradedADAfterItsLastMedia(t *testing.T) {
 	t.Parallel()
 	stops := func(held time.Duration) (degradedAt, filledAt time.Time) {
-		var arrivals *ingest.Arrivals
+		var arrivals *inputclock.Arrivals
 		var flags *stampedFlags
 		run := startLadderWith(t, func(o *SinkOptions) {
 			filled(o)
@@ -259,9 +259,9 @@ func TestALadderThatStopsAsItsCatchUpEndsIsDegradedADAfterItsLastMedia(t *testin
 // heldArrivals is a resumed channel's input clock held by lag, a whole number
 // of d: one track joined a listing loaded at loaded whose catch-up starts lag
 // behind its edge, the oldest two segments being inside D-2520-5's 2·d.
-func heldArrivals(t *testing.T, lag time.Duration, loaded time.Time) *ingest.Arrivals {
+func heldArrivals(t *testing.T, lag time.Duration, loaded time.Time) *inputclock.Arrivals {
 	t.Helper()
-	arrivals := ingest.NewArrivals(60*time.Second, sinkSegment)
+	arrivals := inputclock.NewArrivals(60*time.Second, sinkSegment)
 	arrivals.Resume(-1<<20, nil, 0, nil)
 	extinfs := slices.Repeat([]time.Duration{sinkSegment}, int(lag/sinkSegment)+2)
 	if _, ok := arrivals.CatchUp("v720", extinfs, loaded); !ok || arrivals.Lag() != lag {
@@ -280,13 +280,13 @@ func TestAResumedChannelsCatchUpEndIsToldByTheClockThatHoldsIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name     string
-		frontier *ingest.Frontier
+		frontier *inputclock.Frontier
 	}{
-		{"hls-program-date-time", ingest.NewFrontier(time.Minute, sinkSegment)},
+		{"hls-program-date-time", inputclock.NewFrontier(time.Minute, sinkSegment)},
 		{"arrival-time", nil},
 	} {
 		var logged bytes.Buffer
-		arrivals := ingest.NewArrivals(time.Minute, sinkSegment)
+		arrivals := inputclock.NewArrivals(time.Minute, sinkSegment)
 		resumeCatchUp(row.frontier, arrivals, 100, []api.TrackID{"v"}, 2*sinkSegment,
 			slog.New(slog.NewTextHandler(&logged, nil)))
 		row.frontier.Disarm() // the channel opens on something else, as sink.go's open does

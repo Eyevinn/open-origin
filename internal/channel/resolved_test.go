@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/ingest/inputclock"
 )
 
 // The resolved-through checkpoint as a channel publishes it. Three other
@@ -20,9 +20,9 @@ func TestOnlyAPDTChannelPublishesWhatItRuled(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name     string
-		frontier *ingest.Frontier
+		frontier *inputclock.Frontier
 	}{
-		{"on the hls-program-date-time anchor", ingest.NewFrontier(60*time.Second, sinkSegment)},
+		{"on the hls-program-date-time anchor", inputclock.NewFrontier(60*time.Second, sinkSegment)},
 		{"on the wall clock (no Frontier)", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/demux"
 	"github.com/Eyevinn/open-origin/internal/hub"
 	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/ingest/inputclock"
 	"github.com/Eyevinn/open-origin/internal/loss"
 	"github.com/Eyevinn/open-origin/internal/monitor"
 	"github.com/Eyevinn/open-origin/internal/output"
@@ -103,7 +104,7 @@ type Options struct {
 	Frontiers *Frontiers
 
 	// arrivals records the input clock each channel's ingest and sink share
-	// (ingest.Arrivals), so a test reports a socket's queue into the one the
+	// (inputclock.Arrivals), so a test reports a socket's queue into the one the
 	// built sink reads (#2367). Nil records none, and no node sets it.
 	arrivals *arrivalsTable
 
@@ -251,16 +252,16 @@ func (s *Slates) Forget(id api.ChannelID) {
 // Frontier has no entry, and a nil table holds nothing.
 type Frontiers struct {
 	mu   sync.Mutex
-	held map[api.ChannelID]*ingest.Frontier
+	held map[api.ChannelID]*inputclock.Frontier
 }
 
 // NewFrontiers returns an empty table.
 func NewFrontiers() *Frontiers {
-	return &Frontiers{held: map[api.ChannelID]*ingest.Frontier{}}
+	return &Frontiers{held: map[api.ChannelID]*inputclock.Frontier{}}
 }
 
 // set records the Frontier a channel was built with; nil drops its entry.
-func (t *Frontiers) set(id api.ChannelID, frontier *ingest.Frontier) {
+func (t *Frontiers) set(id api.ChannelID, frontier *inputclock.Frontier) {
 	if t == nil {
 		return
 	}
@@ -292,11 +293,11 @@ func (t *Frontiers) Forget(id api.ChannelID) { t.set(id, nil) }
 // (Options.arrivals). A nil table holds nothing.
 type arrivalsTable struct {
 	mu   sync.Mutex
-	held map[api.ChannelID]*ingest.Arrivals
+	held map[api.ChannelID]*inputclock.Arrivals
 }
 
 // set records the input clock a channel was built with.
-func (t *arrivalsTable) set(id api.ChannelID, arrivals *ingest.Arrivals) {
+func (t *arrivalsTable) set(id api.ChannelID, arrivals *inputclock.Arrivals) {
 	if t == nil {
 		return
 	}
@@ -379,16 +380,16 @@ func Stages(o Options) hub.Stages {
 		// The clock an hls-program-date-time channel judges its positions on,
 		// read from its inputs' playlists (#1342); nil, the wall clock, on
 		// every other channel.
-		var frontier *ingest.Frontier
+		var frontier *inputclock.Frontier
 		if stage.Config.AnchorSource == config.AnchorHLSProgramDateTime {
-			frontier = ingest.NewFrontier(stage.Config.Window.Duration(), stage.Config.SegmentDuration.Duration())
+			frontier = inputclock.NewFrontier(stage.Config.Window.Duration(), stage.Config.SegmentDuration.Duration())
 		}
 		o.Frontiers.set(stage.ID, frontier)
 		// The clock a push channel's positions fall due on while input waits
 		// in a socket's queue (#2265). Every channel has one and only datagram
 		// sockets report into it; it is not a Frontier, so it moves no
 		// renderer and no presentation delay.
-		arrivals := ingest.NewArrivals(stage.Config.Window.Duration(), stage.Config.SegmentDuration.Duration())
+		arrivals := inputclock.NewArrivals(stage.Config.Window.Duration(), stage.Config.SegmentDuration.Duration())
 		o.arrivals.set(stage.ID, arrivals)
 		source := ingest.Composite(ingest.CompositeOptions{
 			Channel:   stage.ID,
@@ -1083,7 +1084,7 @@ func classificationPolicy(cfg config.ChannelConfig) api.ClassificationPolicy {
 // resumeCatchUp sets a resumed channel's catch-up on both its clocks (#2520),
 // and log, nil for none, is told of its end by the clock that holds it (#2665):
 // Arrivals, never joined on the PDT anchor, would tell a disarm there.
-func resumeCatchUp(frontier *ingest.Frontier, arrivals *ingest.Arrivals, from int64, tracks []api.TrackID,
+func resumeCatchUp(frontier *inputclock.Frontier, arrivals *inputclock.Arrivals, from int64, tracks []api.TrackID,
 	loss time.Duration, log *slog.Logger) {
 	frontier.Resume(from, tracks, loss, log) // nil on arrival-time
 	if frontier != nil {

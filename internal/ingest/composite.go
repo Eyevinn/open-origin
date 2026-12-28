@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/ingest/inputclock"
 	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
@@ -246,12 +247,12 @@ type CompositeOptions struct {
 	// positions on, read from its inputs' playlists (#1342): their followers
 	// record into it, and the redundancy arbiter judges its legs' silence on it.
 	// Nil, every other channel's, is the wall clock.
-	Frontier *Frontier
+	Frontier *inputclock.Frontier
 
 	// Arrivals is the clock a push channel judges its positions on while
 	// input waits in a socket's queue (#2265): its datagram sockets report
 	// into it. Nil reads the wall clock.
-	Arrivals *Arrivals
+	Arrivals *inputclock.Arrivals
 }
 
 // gridTicks is the channel's d in the timescale an input delivers in, or zero
@@ -451,12 +452,7 @@ func (o CompositeOptions) withPDTOf(input InputSpec, arbitrating *atomic.Pointer
 	if channel := o.PDT; channel != nil {
 		o.PDT = &PDTFacts{to: channel, carrying: carrying}
 	}
-	if channel := o.Frontier; channel != nil {
-		o.Frontier = &Frontier{to: channel, carrying: carrying}
-	}
-	if channel := o.Arrivals; channel != nil {
-		o.Arrivals = &Arrivals{to: channel, carrying: carrying}
-	}
+	o.Frontier, o.Arrivals = o.Frontier.While(carrying), o.Arrivals.While(carrying)
 	return o
 }
 

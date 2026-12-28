@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/ingest/inputclock"
 	"github.com/Eyevinn/open-origin/internal/loss"
 	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/Eyevinn/open-origin/pkg/api"
@@ -216,7 +217,7 @@ type arbiter struct {
 
 	// frontier is the clock every leg's silence is judged on: the wall clock,
 	// nil, on every channel but an hls-program-date-time one (#1342).
-	frontier *FrontierView
+	frontier *inputclock.FrontierView
 }
 
 // newArbiter builds the group, or returns nil for a channel that declared no

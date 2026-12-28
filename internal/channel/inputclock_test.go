@@ -11,7 +11,7 @@ import (
 
 	"github.com/Eyevinn/open-origin/internal/config"
 	"github.com/Eyevinn/open-origin/internal/hub"
-	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/ingest/inputclock"
 	"github.com/Eyevinn/open-origin/internal/loss"
 	"github.com/Eyevinn/open-origin/internal/monitor"
 	"github.com/Eyevinn/open-origin/internal/slate"
@@ -23,7 +23,7 @@ import (
 // The sink on a push channel's input clock (#2265): while a datagram waits in
 // an input's socket queue, every verdict on a position is taken at the oldest
 // waiting datagram's arrival rather than at the wall clock, and at the wall
-// clock once nothing waits (ingest.Arrivals). internal/ingest's
+// clock once nothing waits (inputclock.Arrivals). internal/ingest's
 // arrivalstamp_unix_test.go proves a socket's report; these prove the sink that
 // reads it, on a scripted clock.
 
@@ -65,7 +65,7 @@ func startPausedRun(t *testing.T, clocked bool, adjust ...func(*SinkOptions)) *p
 			return
 		}
 		clock := o.Clock
-		o.Arrivals = ingest.NewArrivals(60*time.Second, pausedD)
+		o.Arrivals = inputclock.NewArrivals(60*time.Second, pausedD)
 		o.Arrivals.Await(func() (time.Duration, bool) {
 			since := run.since.Load()
 			if since == nil {
@@ -260,7 +260,7 @@ func TestASilentSenderReachesItsDeadlineAtTheSameInstantOnTheInputsClock(t *test
 
 // TestThroughTheStageBuildAPausedReaderHoldsTheSinksDeadline is #2367's third
 // criterion: the clock a channel's sockets report their queue into
-// (ingest.Arrivals) is the one its own sink judges positions on, as Stages
+// (inputclock.Arrivals) is the one its own sink judges positions on, as Stages
 // builds the two. A reader paused 3 s, its input waiting in the queue, loses
 // no position. A sink handed a clock of its own judges on the wall clock, which
 // gives them up (the wall-clock row of the first test above).
@@ -272,7 +272,7 @@ func TestThroughTheStageBuildAPausedReaderHoldsTheSinksDeadline(t *testing.T) {
 
 	clock := timing.NewScriptedClock(sinkEpoch)
 	health := monitor.NewHealth(clock)
-	table := &arrivalsTable{held: map[api.ChannelID]*ingest.Arrivals{}}
+	table := &arrivalsTable{held: map[api.ChannelID]*inputclock.Arrivals{}}
 	run := &pausedRun{feed: gopFeed(t, every(int(pausedD/(40*time.Millisecond))))}
 	run.starvedRun = &starvedRun{
 		events: newEvents(t), segments: store.NewMemory(store.Options{}), clock: clock,

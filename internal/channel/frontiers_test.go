@@ -6,7 +6,7 @@ import (
 
 	"github.com/Eyevinn/open-origin/internal/config"
 	"github.com/Eyevinn/open-origin/internal/hub"
-	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/ingest/inputclock"
 	"github.com/Eyevinn/open-origin/internal/store"
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
@@ -22,7 +22,7 @@ func TestTheFrontiersTableAnswersEachChannelsTarget(t *testing.T) {
 		t.Errorf("a nil table answers %v, want 0", got)
 	}
 	table := NewFrontiers()
-	frontier := ingest.NewFrontier(time.Minute, 2*time.Second)
+	frontier := inputclock.NewFrontier(time.Minute, 2*time.Second)
 	now := time.Unix(1_800_000_000, 0)
 	frontier.Listed("v", now, 4*time.Second, now)
 	table.set("pdt", frontier)

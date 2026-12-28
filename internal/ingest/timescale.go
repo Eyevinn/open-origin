@@ -1,6 +1,11 @@
 package ingest
 
-import "github.com/Eyevinn/open-origin/internal/timing"
+import (
+	"time"
+
+	"github.com/Eyevinn/open-origin/internal/timing"
+	"github.com/Eyevinn/open-origin/pkg/api"
+)
 
 // The timescale an input's timestamps arrive counted in — a static property of
 // the transport, not of the stream.
@@ -71,4 +76,12 @@ func SourceTimescale(transport string) int64 {
 // why the stage's unwrap is decided by this and not by the timescale (DS2, #1954).
 func TSFramed(transport string) bool {
 	return transport == TransportUDP || transport == TransportRTP || transport == TransportSRT
+}
+
+// UnitEnd is where a pulled unit's media ends on the wall clock: its decode time
+// plus its duration, on the epoch the hls-program-date-time anchor shifts every
+// pulled tfdt onto, in the timescale an hls-pull input delivers in.
+func UnitEnd(unit api.MediaUnit) time.Time {
+	end := unit.DTS + unit.Duration
+	return time.Unix(end/deliveredTimescale, (end%deliveredTimescale)*int64(time.Second)/deliveredTimescale)
 }

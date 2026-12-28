@@ -193,9 +193,9 @@ func TestATakerKeepsTheRunningNodesMapThoughItsFeedCaughtUpFromALateStart(t *tes
 // The taker keeps the map and its video on it (#2333), but its audio's first
 // unit is not spared (user, 2026-11-24 on #2341): judged on its drift, it is
 // held and given a map of its own (reanchorTrack), off the one the running
-// node cuts it on. So no audio position is cut alike on the two nodes, and the same-cut gate (ingest/takeover.go), which
-// passes only once every forwarded track has a position cut alike, refuses the
-// takeover before the seal. Half a segment past the margin, so the arrival
+// node cuts it on. So no audio position is cut alike on the two nodes, and the
+// same-cut gate (handoff/takeover.go), which passes only once every forwarded
+// track has a position cut alike, refuses the takeover before the seal. Half a segment past the margin, so the arrival
 // skew between the tracks cannot decide it; the control is half a segment
 // short of it, where the audio is placed on the kept map.
 func TestATakerWhoseAudioSitsPastTheMarginOnTheKeptMapIsRefused(t *testing.T) {
