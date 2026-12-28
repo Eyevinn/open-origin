@@ -1,4 +1,4 @@
-package ingest
+package handoff
 
 import (
 	"context"
@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"sync"
 	"syscall"
 	"time"
 
@@ -33,21 +32,21 @@ type Offer struct {
 	Anchors map[api.ChannelID]api.TimingAnchor
 }
 
-// HandoffVersion is the hand-off protocol this build speaks, in the header the
+// Version is the hand-off protocol this build speaks, in the header the
 // running node sends and in the taker's 'V' frame back (#2348). A build from
 // before versions sends none, read as 0: it speaks a protocol this one does not
 // (#2343's 'S' body), so it differs as any other version does.
-const HandoffVersion = 1
+const Version = 1
 
-// ErrHandoffVersion is a takeover refused before the seal because the running
+// ErrVersion is a takeover refused before the seal because the running
 // node and the taker speak different hand-off protocol versions (#2348, the
 // user 2026-11-24): the running node runs on and the taker exits.
-var ErrHandoffVersion = errors.New("the running node and the taker speak different hand-off protocol versions")
+var ErrVersion = errors.New("the running node and the taker speak different hand-off protocol versions")
 
-// versionDiffers is ErrHandoffVersion naming both versions, the running node's
+// versionDiffers is ErrVersion naming both versions, the running node's
 // first.
 func versionDiffers(running, taker int) error {
-	return fmt.Errorf("%w: the running node speaks version %s, the taker version %s", ErrHandoffVersion,
+	return fmt.Errorf("%w: the running node speaks version %s, the taker version %s", ErrVersion,
 		versionName(running), versionName(taker))
 }
 
@@ -58,19 +57,19 @@ func versionName(version int) string {
 	return fmt.Sprint(version)
 }
 
-// handoffHeader is the message ahead of the descriptors: the keys in the order
+// header is the message ahead of the descriptors: the keys in the order
 // their descriptors follow, one per one-byte message, and the anchors.
-type handoffHeader struct {
+type header struct {
 	Version int                                `json:"version"`
 	Sockets []string                           `json:"sockets"`
 	Anchors map[api.ChannelID]api.TimingAnchor `json:"anchors"`
 	// Forwarded is how many of Sockets are datagram sockets, the ones the
 	// running node forwards what it reads from, which size the connection's
-	// buffers on both ends (sizeHandoffBuffer).
+	// buffers on both ends (sizeBuffer).
 	Forwarded int `json:"forwarded"`
 }
 
-// sizeHandoffBuffer asks for sockbuf.UDP per forwarded socket as the hand-off
+// sizeBuffer asks for sockbuf.UDP per forwarded socket as the hand-off
 // connection's send buffer on the running node's end, send, and its receive
 // buffer on the taker's (#2314, the user 2026-11-24), and returns the ask and
 // what the kernel reports it took, as a udp socket's buffer is read back. A
@@ -78,7 +77,7 @@ type handoffHeader struct {
 // the connection holds as long a wait of the taker for each; a kernel that caps
 // it takes the largest size it allows (sockbuf.SizeReceive). Nothing forwarded
 // asks for nothing.
-func sizeHandoffBuffer(conn *net.UnixConn, send bool, forwarded int) (asked, granted int) {
+func sizeBuffer(conn *net.UnixConn, send bool, forwarded int) (asked, granted int) {
 	if forwarded == 0 {
 		return 0, 0
 	}
@@ -95,23 +94,23 @@ func sizeHandoffBuffer(conn *net.UnixConn, send bool, forwarded int) (asked, gra
 	return asked, granted
 }
 
-// ErrHandoffPathTooLong is a hand-off socket path a Unix socket address cannot
+// ErrPathTooLong is a hand-off socket path a Unix socket address cannot
 // hold (sun_path: 104 bytes on Darwin, 108 on Linux, with its NUL).
-var ErrHandoffPathTooLong = errors.New("ingest: the hand-off socket's path is longer than a Unix socket address holds")
+var ErrPathTooLong = errors.New("ingest: the hand-off socket's path is longer than a Unix socket address holds")
 
-// CheckHandoffPath refuses a path a Unix socket cannot bind, naming its length
+// CheckPath refuses a path a Unix socket cannot bind, naming its length
 // and the limit.
-func CheckHandoffPath(path string) error {
+func CheckPath(path string) error {
 	if limit := len(syscall.RawSockaddrUnix{}.Path) - 1; len(path) > limit {
-		return fmt.Errorf("%w: %s is %d bytes, the limit is %d", ErrHandoffPathTooLong, path, len(path), limit)
+		return fmt.Errorf("%w: %s is %d bytes, the limit is %d", ErrPathTooLong, path, len(path), limit)
 	}
 	return nil
 }
 
-// ListenHandoff opens the hand-off socket at path, mode 0600, replacing one a
+// Listen opens the hand-off socket at path, mode 0600, replacing one a
 // stopped node left.
-func ListenHandoff(path string) (*net.UnixListener, error) {
-	if err := CheckHandoffPath(path); err != nil {
+func Listen(path string) (*net.UnixListener, error) {
+	if err := CheckPath(path); err != nil {
 		return nil, err
 	}
 	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
@@ -128,13 +127,13 @@ func ListenHandoff(path string) (*net.UnixListener, error) {
 	return listener, nil
 }
 
-// ServeHandoff answers every connection on listener with offer's sockets and
+// Serve answers every connection on listener with offer's sockets and
 // anchors, then hands the connection to hand as a Handoff, which owns the
 // takeover from there and returns once it has ended; a nil hand ends it at
 // once. Connections are answered one at a time, so one takeover runs at a
 // time. It returns once listener is closed. offer's files are closed after
 // each answer.
-func ServeHandoff(listener *net.UnixListener, offer func() Offer, hand func(*Handoff)) error {
+func Serve(listener *net.UnixListener, offer func() Offer, hand func(*Handoff)) error {
 	for {
 		conn, err := listener.AcceptUnix()
 		if err != nil {
@@ -145,26 +144,26 @@ func ServeHandoff(listener *net.UnixListener, offer func() Offer, hand func(*Han
 		}
 		given := offer()
 		forwarded := forwardedOf(given.Sockets)
-		asked, granted := sizeHandoffBuffer(conn, true, forwarded)
-		err = writeHandoff(conn, given, forwarded)
+		asked, granted := sizeBuffer(conn, true, forwarded)
+		err = writeOffer(conn, given, forwarded)
 		for _, file := range given.Sockets {
 			_ = file.Close()
 		}
 		if err == nil && hand != nil {
-			handoff := newHandoff(conn, asked, granted)
-			hand(handoff)
-			handoff.Close()
+			h := newHandoff(conn, asked, granted)
+			hand(h)
+			h.Close()
 		}
 		_ = conn.Close()
 	}
 }
 
-func writeHandoff(conn *net.UnixConn, offer Offer, forwarded int) error {
-	header := handoffHeader{Version: HandoffVersion, Anchors: offer.Anchors, Forwarded: forwarded}
+func writeOffer(conn *net.UnixConn, offer Offer, forwarded int) error {
+	head := header{Version: Version, Anchors: offer.Anchors, Forwarded: forwarded}
 	for key := range offer.Sockets {
-		header.Sockets = append(header.Sockets, key)
+		head.Sockets = append(head.Sockets, key)
 	}
-	frame, err := encodeFrame(0, header)
+	frame, err := encodeFrame(0, head)
 	if err != nil {
 		return err
 	}
@@ -174,7 +173,7 @@ func writeHandoff(conn *net.UnixConn, offer Offer, forwarded int) error {
 	}
 	// One descriptor per one-byte message, so no read joins two and no
 	// kernel's per-message limit on descriptors is reached.
-	for _, key := range header.Sockets {
+	for _, key := range head.Sockets {
 		rights, err := unixRights(offer.Sockets[key])
 		if err != nil {
 			return fmt.Errorf("ingest: passing %s: %w", key, err)
@@ -193,7 +192,7 @@ func writeHandoff(conn *net.UnixConn, offer Offer, forwarded int) error {
 // ctx's cause: a running node that never answers would otherwise hold the
 // taker for good.
 func Takeover(ctx context.Context, path string) (*Taking, error) {
-	if err := CheckHandoffPath(path); err != nil {
+	if err := CheckPath(path); err != nil {
 		return nil, err
 	}
 	dialed, err := new(net.Dialer).DialContext(ctx, "unix", path)
@@ -205,7 +204,7 @@ func Takeover(ctx context.Context, path string) (*Taking, error) {
 	}
 	conn := dialed.(*net.UnixConn)
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Unix(1, 0)) })
-	received, err := receiveHandoff(conn)
+	received, err := receiveOffer(conn)
 	stop()
 	if err != nil {
 		_ = conn.Close()
@@ -218,16 +217,16 @@ func Takeover(ctx context.Context, path string) (*Taking, error) {
 	return received, nil
 }
 
-// receiveHandoff reads one hand-off from conn: its header and each socket.
+// receiveOffer reads one hand-off from conn: its header and each socket.
 // Reading what the running node sends next is receive's.
-func receiveHandoff(conn *net.UnixConn) (*Taking, error) {
-	var header handoffHeader
-	if err := readBody(conn, &header); err != nil {
+func receiveOffer(conn *net.UnixConn) (*Taking, error) {
+	var head header
+	if err := readBody(conn, &head); err != nil {
 		return nil, fmt.Errorf("ingest: reading the hand-off: %w", err)
 	}
-	offer := Offer{Sockets: map[string]*os.File{}, Anchors: header.Anchors}
+	offer := Offer{Sockets: map[string]*os.File{}, Anchors: head.Anchors}
 	oob := make([]byte, 64)
-	for _, key := range header.Sockets {
+	for _, key := range head.Sockets {
 		file, err := readRights(conn, oob, key)
 		if err != nil {
 			for _, f := range offer.Sockets {
@@ -239,9 +238,9 @@ func receiveHandoff(conn *net.UnixConn) (*Taking, error) {
 	}
 	// Every descriptor is read first, so the running node has written its whole
 	// hand-off and reads this version whatever it is.
-	err := writeFrame(conn, frameVersion, HandoffVersion)
-	if header.Version != HandoffVersion {
-		err = fmt.Errorf("ingest: %w", versionDiffers(header.Version, HandoffVersion))
+	err := writeFrame(conn, frameVersion, Version)
+	if head.Version != Version {
+		err = fmt.Errorf("ingest: %w", versionDiffers(head.Version, Version))
 	} else if err != nil {
 		err = fmt.Errorf("ingest: answering the hand-off with this node's version: %w", err)
 	}
@@ -252,7 +251,7 @@ func receiveHandoff(conn *net.UnixConn) (*Taking, error) {
 		return nil, err
 	}
 	received := newTaking(offer, conn)
-	received.asked, received.granted = sizeHandoffBuffer(conn, false, header.Forwarded)
+	received.asked, received.granted = sizeBuffer(conn, false, head.Forwarded)
 	return received, nil
 }
 
@@ -269,93 +268,4 @@ func readRights(conn *net.UnixConn, oob []byte, key string) (*os.File, error) {
 		return nil, fmt.Errorf("%d descriptors arrived where one was sent", len(fds))
 	}
 	return os.NewFile(uintptr(fds[0]), key), nil
-}
-
-// sockets is the node's table of its datagram sockets: the ones listen bound,
-// which a hand-off passes, and the ones a takeover received, which listen takes
-// in place of binding. It is node-wide because the sockets are: a channel's
-// branches are built in internal/channel, and a port belongs to the node.
-// Each is keyed by the input's address as its document declares it
-// (Address.String), so the taker finds it from its own document.
-var sockets = struct {
-	sync.Mutex
-	bound     map[string]*net.UDPConn
-	inherited map[string]*os.File
-	queues    map[string]*pending
-}{bound: map[string]*net.UDPConn{}, inherited: map[string]*os.File{}, queues: map[string]*pending{}}
-
-// DatagramSockets is the datagram sockets this node holds, each a duplicate
-// the caller closes, for an Offer.
-func DatagramSockets() map[string]*os.File {
-	sockets.Lock()
-	defer sockets.Unlock()
-	files := map[string]*os.File{}
-	for key, conn := range sockets.bound {
-		file, err := conn.File()
-		if err != nil {
-			delete(sockets.bound, key) // closed since it was bound
-			continue
-		}
-		files[key] = file
-	}
-	return files
-}
-
-// Inherit installs the sockets a takeover received, for listen and
-// TakeInherited to take in place of binding. Each is taken at most once.
-func Inherit(files map[string]*os.File) {
-	sockets.Lock()
-	defer sockets.Unlock()
-	for key, file := range files {
-		sockets.inherited[key] = file
-	}
-}
-
-// TakeInherited returns the received socket under key, or nil, and forgets it.
-func TakeInherited(key string) *os.File {
-	sockets.Lock()
-	defer sockets.Unlock()
-	file := sockets.inherited[key]
-	delete(sockets.inherited, key)
-	return file
-}
-
-// inheritedUDP is the received datagram socket for address, or nil.
-func inheritedUDP(address Address) (*net.UDPConn, error) {
-	file := TakeInherited(address.String())
-	if file == nil {
-		return nil, nil
-	}
-	defer func() { _ = file.Close() }()
-	packets, err := net.FilePacketConn(file)
-	if err != nil {
-		return nil, fmt.Errorf("ingest: taking the passed socket for %s: %w", address, err)
-	}
-	conn, ok := packets.(*net.UDPConn)
-	if !ok {
-		_ = packets.Close()
-		return nil, fmt.Errorf("ingest: the socket passed for %s is a %T rather than a UDP socket", address, packets)
-	}
-	return conn, nil
-}
-
-// forwardedOf is how many of files are this node's datagram sockets: those a
-// takeover forwards what it reads from.
-func forwardedOf(files map[string]*os.File) int {
-	sockets.Lock()
-	defer sockets.Unlock()
-	n := 0
-	for key := range files {
-		if sockets.bound[key] != nil {
-			n++
-		}
-	}
-	return n
-}
-
-// held records a socket listen bound or took, for a later hand-off.
-func held(address Address, conn *net.UDPConn) {
-	sockets.Lock()
-	defer sockets.Unlock()
-	sockets.bound[address.String()] = conn
 }

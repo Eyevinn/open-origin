@@ -33,6 +33,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/config"
 	"github.com/Eyevinn/open-origin/internal/hub"
 	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/ingest/handoff"
 	"github.com/Eyevinn/open-origin/internal/monitor"
 	"github.com/Eyevinn/open-origin/internal/output"
 	"github.com/Eyevinn/open-origin/internal/preview"
@@ -143,7 +144,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		return err
 	}
 	defer releaseSegDir()
-	var taking *ingest.Taking
+	var taking *handoff.Taking
 	if flags.takeover {
 		if taking, err = start.takeOver(cfg, logger); err != nil {
 			return err
@@ -508,7 +509,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		Ingest:    ingestDoors(cfg.Listeners, rtmp, cmafIngest, logger),
 		Metrics:   metrics,
 		Logger:    logger,
-		Inherited: ingest.TakeInherited,
+		Inherited: handoff.TakeInherited,
 	})
 	if err != nil {
 		return err

@@ -28,6 +28,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/demux"
 	"github.com/Eyevinn/open-origin/internal/hub"
 	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/ingest/handoff"
 	"github.com/Eyevinn/open-origin/internal/monitor"
 	"github.com/Eyevinn/open-origin/internal/output"
 	"github.com/Eyevinn/open-origin/internal/store"
@@ -201,7 +202,7 @@ var newsTrack = api.TrackRef{Channel: "news", ConfigID: 1, Track: "v720"}
 // cutAlike has both processes cut position 1 of newsTrack as theirs and ours
 // say, once the running node observes: the taker's first cut, which began
 // before the forwarding did, is not compared.
-func cutAlike(t *testing.T, tier *heldTier, taking *ingest.Taking, ours, theirs string) {
+func cutAlike(t *testing.T, tier *heldTier, taking *handoff.Taking, ours, theirs string) {
 	t.Helper()
 	select {
 	case <-tier.observed:
@@ -215,7 +216,7 @@ func cutAlike(t *testing.T, tier *heldTier, taking *ingest.Taking, ours, theirs 
 
 // sealOutcome is the taker's Outcome once the running node sealed or ended the
 // takeover.
-func sealOutcome(t *testing.T, taking *ingest.Taking) error {
+func sealOutcome(t *testing.T, taking *handoff.Taking) error {
 	t.Helper()
 	select {
 	case <-taking.Sealed():
@@ -269,7 +270,7 @@ func TestServeTakeoverTakesTheRunningNodesListenersAndAnchors(t *testing.T) {
 	defer taking.Close()
 	for _, name := range []string{"control", "public"} {
 		key := output.SocketKey(name, config.ListenerConfig{Host: "127.0.0.1"}.Address())
-		file := ingest.TakeInherited(key)
+		file := handoff.TakeInherited(key)
 		if file == nil {
 			t.Errorf("the %s listener was not passed under %q", name, key)
 			continue
@@ -358,7 +359,7 @@ func answering(name string) http.Handler {
 func bindAnswering(t *testing.T, cfg *config.Config, name string) (*output.Listeners, <-chan error) {
 	t.Helper()
 	listeners, err := output.Bind(output.BindOptions{Listeners: cfg.Listeners, Control: http.NewServeMux(),
-		Public: answering(name), Inherited: ingest.TakeInherited})
+		Public: answering(name), Inherited: handoff.TakeInherited})
 	if err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
@@ -479,7 +480,7 @@ func stillRuns(t *testing.T, done <-chan error) {
 func takerSockets() {
 	for _, name := range []string{"control", "public"} {
 		key := output.SocketKey(name, config.ListenerConfig{Host: "127.0.0.1"}.Address())
-		if file := ingest.TakeInherited(key); file != nil {
+		if file := handoff.TakeInherited(key); file != nil {
 			_ = file.Close()
 		}
 	}
@@ -1541,7 +1542,7 @@ func TestAnEmptyNodeIsTakenOverWithNoCutButNotByAnotherVersion(t *testing.T) {
 		return tier, logged
 	}
 	t.Run("this version", func(t *testing.T) {
-		tier, logged := takeOverEmpty(t, handoffConfig(t), versionFrame(ingest.HandoffVersion))
+		tier, logged := takeOverEmpty(t, handoffConfig(t), versionFrame(handoff.Version))
 		for deadline := time.Now().Add(testsupport.WaitCap(t)); !slices.Contains(tier.askedFor(), "seal"); time.Sleep(time.Millisecond) {
 			if strings.Contains(logged.String(), "refused") || time.Now().After(deadline) {
 				t.Fatalf("an empty node did not seal for a taker of its version; its tier was asked %v:\n%s",
@@ -1933,7 +1934,7 @@ func udpBranches(t *testing.T, n int) []*net.UDPConn {
 		}
 	}()
 	for deadline := time.Now().Add(testsupport.WaitCap(t)); ; time.Sleep(time.Millisecond) {
-		sockets := ingest.DatagramSockets()
+		sockets := handoff.DatagramSockets()
 		for _, file := range sockets {
 			_ = file.Close()
 		}
@@ -1985,7 +1986,7 @@ func stoppedTaker(t *testing.T, cfg *config.Config) *net.UnixConn {
 		t.Fatalf("dialling the hand-off socket: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	if _, err := conn.Write(versionFrame(ingest.HandoffVersion)); err != nil {
+	if _, err := conn.Write(versionFrame(handoff.Version)); err != nil {
 		t.Fatal(err)
 	}
 	return conn
@@ -2108,21 +2109,21 @@ func queuedOn(t *testing.T, conn *net.UnixConn, buffer []byte) int {
 
 // sendUntilStalled sends a datagram on sender, one at a time, until the
 // running node's hand-off connection to taker stalls. Each wait is on the
-// datagram queued on taker or on the stall (ingest.Stalls), never on a timed
+// datagram queued on taker or on the stall (handoff.Stalls), never on a timed
 // silence, and gives up at WaitCap (#2386).
 func sendUntilStalled(t *testing.T, sender *net.UDPConn, taker *net.UnixConn, buffer []byte) error {
 	t.Helper()
-	payload, before, last := nullPackets(), ingest.Stalls(), queuedOn(t, taker, buffer)
+	payload, before, last := nullPackets(), handoff.Stalls(), queuedOn(t, taker, buffer)
 	for sent := 0; sent < 1<<16; sent++ {
 		_, _ = sender.Write(payload)
 		deadline := time.Now().Add(testsupport.WaitCap(t))
-		for ingest.Stalls() == before && queuedOn(t, taker, buffer) == last {
+		for handoff.Stalls() == before && queuedOn(t, taker, buffer) == last {
 			if time.Now().After(deadline) {
 				return fmt.Errorf("the running node neither forwarded datagram %d nor stalled", sent)
 			}
 			time.Sleep(50 * time.Microsecond)
 		}
-		if ingest.Stalls() != before {
+		if handoff.Stalls() != before {
 			return nil
 		}
 		last = queuedOn(t, taker, buffer)
@@ -2366,15 +2367,15 @@ func TestATakerWhoseAnswerCameLateWritesNothingAndExits(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			listener, err := ingest.ListenHandoff(socket)
+			listener, err := handoff.Listen(socket)
 			if err != nil {
 				t.Fatal(err)
 			}
 			exited, tookBack, took := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			served := make(chan error, 1)
 			go func() {
-				served <- ingest.ServeHandoff(listener, func() ingest.Offer { return ingest.Offer{} },
-					func(h *ingest.Handoff) {
+				served <- handoff.Serve(listener, func() handoff.Offer { return handoff.Offer{} },
+					func(h *handoff.Handoff) {
 						defer close(tookBack)
 						if err := h.Seal(map[api.ChannelID]api.Term{"news": held}); err != nil {
 							t.Error(err)
@@ -2485,15 +2486,15 @@ func TestATakerWhoseRunningNodeEndsWithoutAnEndReadsItsSockets(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	listener, err := ingest.ListenHandoff(socket)
+	listener, err := handoff.Listen(socket)
 	if err != nil {
 		t.Fatal(err)
 	}
 	served := make(chan error, 1)
 	go func() {
-		served <- ingest.ServeHandoff(listener,
-			func() ingest.Offer { return ingest.Offer{Sockets: map[string]*os.File{input.Address.String(): file}} },
-			func(h *ingest.Handoff) {
+		served <- handoff.Serve(listener,
+			func() handoff.Offer { return handoff.Offer{Sockets: map[string]*os.File{input.Address.String(): file}} },
+			func(h *handoff.Handoff) {
 				if err := h.Seal(map[api.ChannelID]api.Term{"news": 0}); err != nil {
 					t.Error(err)
 					return

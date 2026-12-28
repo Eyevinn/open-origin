@@ -20,6 +20,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/config"
 	"github.com/Eyevinn/open-origin/internal/hub"
 	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/ingest/handoff"
 	"github.com/Eyevinn/open-origin/internal/monitor"
 	"github.com/Eyevinn/open-origin/internal/output"
 	"github.com/Eyevinn/open-origin/internal/store"
@@ -35,13 +36,13 @@ import (
 // from, ahead of the sockets. The running node goes on reading, packaging and
 // writing until it seals (takeOverWrites). A node with no hand-off socket to
 // reach is refused.
-func takeOver(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ingest.Taking, error) {
+func takeOver(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*handoff.Taking, error) {
 	if !cfg.Node.Spills() {
 		return nil, errors.New("--takeover needs node.segdir and node.segdirQuota: the running node's " +
 			"hand-off socket is under the segdir")
 	}
-	received, err := ingest.Takeover(ctx, store.HandoffSocket(cfg.Node.SegDir))
-	if errors.Is(err, ingest.ErrHandoffVersion) {
+	received, err := handoff.Takeover(ctx, store.HandoffSocket(cfg.Node.SegDir))
+	if errors.Is(err, handoff.ErrVersion) {
 		// The running node reads this process's version and refuses too (#2348).
 		logger.Error("the takeover is refused before the seal; the running node runs on and this process exits",
 			"error", err)
@@ -50,7 +51,7 @@ func takeOver(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*in
 	if err != nil {
 		return nil, fmt.Errorf("--takeover: %w", err)
 	}
-	ingest.Inherit(received.Sockets)
+	handoff.Inherit(received.Sockets)
 	received.Queue()
 	asked, granted := received.Buffer()
 	logger.Info("took the running node's listening sockets and anchors over its hand-off socket",
@@ -188,7 +189,7 @@ type takeoverTier interface {
 // timeout of the stop, with errTakeoverInterrupted. Once acknowledged it waits for
 // the running node to stop reading, which binds the SRT door, and to package
 // what it read and exit, so the two never accept at once.
-func takeOverWrites(start *startWatch, taking *ingest.Taking, cfg *config.Config, logger *slog.Logger,
+func takeOverWrites(start *startWatch, taking *handoff.Taking, cfg *config.Config, logger *slog.Logger,
 	tier takeoverTier, segments *store.Memory, events *timeline.InProcess, predecessor *atomic.Bool,
 	srt *ingest.SRTDoor) error {
 	var ended error
@@ -396,7 +397,7 @@ var errTakeoverInterrupted = errors.New("serve --takeover was stopped before the
 // (user, #2263): the start's watch holds those signals, so without this only a
 // SIGKILL ended a takeover whose running node never answered. How long it may
 // wait with no signal is #2264's.
-func (w *startWatch) takeOver(cfg *config.Config, logger *slog.Logger) (*ingest.Taking, error) {
+func (w *startWatch) takeOver(cfg *config.Config, logger *slog.Logger) (*handoff.Taking, error) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	go func() {
@@ -448,7 +449,7 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 	err := os.MkdirAll(filepath.Dir(path), 0o750)
 	var listener *net.UnixListener
 	if err == nil {
-		listener, err = ingest.ListenHandoff(path)
+		listener, err = handoff.Listen(path)
 	}
 	if err != nil {
 		const msg = "this node starts without its hand-off socket, so serve --takeover cannot take it over"
@@ -463,10 +464,10 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 		logger.Log(context.Background(), level, msg, append([]any{"error", err}, args...)...)
 		restart.ranOn(fmt.Sprintf("%s: %v", msg, err))
 	}
-	offer := func() ingest.Offer {
-		sockets := ingest.DatagramSockets()
+	offer := func() handoff.Offer {
+		sockets := handoff.DatagramSockets()
 		maps.Copy(sockets, listeners.Sockets())
-		return ingest.Offer{Sockets: sockets, Anchors: anchors(events, configs, clock)}
+		return handoff.Offer{Sockets: sockets, Anchors: anchors(events, configs, clock)}
 	}
 	quit := make(chan struct{})
 	quitHandoff := sync.OnceFunc(func() {
@@ -474,7 +475,7 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 		_ = listener.Close()
 	})
 	var shortBuffer sync.Once
-	hand := func(h *ingest.Handoff) {
+	hand := func(h *handoff.Handoff) {
 		h.LogTo(logger)
 		restart.began()
 		asked, granted := h.Buffer()
@@ -511,12 +512,12 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 		if err != nil {
 			events.TakeBack() // no Release before the seal, so the taker's marker is read here (#2686)
 		}
-		if errors.Is(err, ingest.ErrTakerGone) {
+		if errors.Is(err, handoff.ErrTakerGone) {
 			h.StopForwarding()
 			ranOn(slog.LevelWarn, "the process taking this node over went away before it sealed; this node runs on",
 				err)
 			return
-		} else if errors.Is(err, ingest.ErrTakerStalled) {
+		} else if errors.Is(err, handoff.ErrTakerStalled) {
 			// The connection closes as hand returns: the taker reads its end
 			// before a seal and exits (#2314).
 			ranOn(slog.LevelWarn, "the process taking this node over stopped reading what this node forwards "+
@@ -577,7 +578,7 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 				return h.Seal(terms)
 			}
 		}
-		if err := tell(); errors.Is(err, ingest.ErrTakerStalled) {
+		if err := tell(); errors.Is(err, handoff.ErrTakerStalled) {
 			if released := errors.Join(releaseHeld(tier), events.Release(nil)); released != nil {
 				ranOn(slog.LevelError, "the process taking this node over stopped reading what this node forwards "+
 					"before it was told the seal, and this node could not write what it held; it runs on",
@@ -661,7 +662,7 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
-		if err := ingest.ServeHandoff(listener, offer, hand); err != nil {
+		if err := handoff.Serve(listener, offer, hand); err != nil {
 			logger.Error("the hand-off socket stopped accepting", "path", path, "error", err)
 		}
 	}()
@@ -913,7 +914,7 @@ func runningChannels(channels func() []hub.State) map[api.ChannelID]bool {
 // sameCutPositions is how many positions of d the same-cut gate waits
 // (sameCutBound, #2469): three the gate itself needs, since the taker opens its
 // first position at the first boundary it reads after the hand-off (up to one
-// d) and does not tell that one (ingest.Taking.Cut), so the one it tells closes
+// d) and does not tell that one (handoff.Taking.Cut), so the one it tells closes
 // a d later again; one for a feed paced to the clock while it leads it, which
 // moves the first boundary the taker reads up to a position further; and one
 // for closing the told position and the taker's start-up, each measured well
@@ -964,7 +965,7 @@ func sameCutBound(cfg *config.Config, forwarded map[api.ChannelID][]api.TrackID)
 // answeredTakeover is a takeover the taker answered: its Handoff, what the loop
 // closes once it is done with it, and what closes this node's hand-off socket.
 type answeredTakeover struct {
-	*ingest.Handoff
+	*handoff.Handoff
 	done        chan struct{}
 	stopHandoff func()
 }
@@ -1013,7 +1014,7 @@ func (s supervision) takenOver(h answeredTakeover) error {
 	}
 	step("end")
 	ended := h.End(h.Newest())
-	if errors.Is(ended, ingest.ErrTakerStalled) {
+	if errors.Is(ended, handoff.ErrTakerStalled) {
 		// End stopped the reads before it closed the connection, so the taker,
 		// reading its end after the seal, reads the sockets from there (#2314).
 		// What it could not send is sized here, and counted nowhere: the

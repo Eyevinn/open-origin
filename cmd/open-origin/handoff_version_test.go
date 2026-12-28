@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/open-origin/internal/config"
-	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/ingest/handoff"
 	"github.com/Eyevinn/open-origin/internal/monitor"
 	"github.com/Eyevinn/open-origin/internal/store"
 	"github.com/Eyevinn/open-origin/internal/testsupport"
@@ -53,7 +53,7 @@ func TestARunningNodeRefusesATakerOfAnotherProtocolVersionBeforeTheSeal(t *testi
 		t.Fatal(err)
 	}
 	defer func() { _ = conn.Close() }()
-	if _, err := conn.Write(versionFrame(ingest.HandoffVersion + 1)); err != nil {
+	if _, err := conn.Write(versionFrame(handoff.Version + 1)); err != nil {
 		t.Fatal(err)
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(testsupport.WaitCap(t)))
@@ -61,8 +61,8 @@ func TestARunningNodeRefusesATakerOfAnotherProtocolVersionBeforeTheSeal(t *testi
 	if err != nil {
 		t.Fatalf("reading the running node until it closes: %v", err)
 	}
-	names := fmt.Sprintf("the running node speaks version %d, the taker version %d", ingest.HandoffVersion,
-		ingest.HandoffVersion+1)
+	names := fmt.Sprintf("the running node speaks version %d, the taker version %d", handoff.Version,
+		handoff.Version+1)
 	if !strings.Contains(string(said), "R") || !strings.Contains(string(said), names) {
 		t.Errorf("the running node sent %q, want a refusal naming %q", said, names)
 	}
@@ -107,7 +107,7 @@ func TestARunningNodeRefusesASilentTakerItForwardsNothingTo(t *testing.T) {
 		t.Fatalf("reading the running node until it closes: %v", err)
 	}
 	names := fmt.Sprintf("the running node speaks version %d, the taker version 0 (none sent: a build from "+
-		"before versions)", ingest.HandoffVersion)
+		"before versions)", handoff.Version)
 	if !strings.Contains(string(said), names) {
 		t.Errorf("the running node sent %q, want a refusal naming %q", said, names)
 	}
@@ -160,17 +160,17 @@ func TestATakerRefusesARunningNodeFromBeforeVersions(t *testing.T) {
 	if err == nil {
 		taking.Close()
 	}
-	if !errors.Is(err, errTakeoverEnded) || !errors.Is(err, ingest.ErrHandoffVersion) {
+	if !errors.Is(err, errTakeoverEnded) || !errors.Is(err, handoff.ErrVersion) {
 		t.Fatalf("takeOver = %v, want errTakeoverEnded and ErrHandoffVersion", err)
 	}
 	names := fmt.Sprintf("the running node speaks version 0 (none sent: a build from before versions), the taker "+
-		"version %d", ingest.HandoffVersion)
+		"version %d", handoff.Version)
 	if got := strings.Count(logged.String(), "level=ERROR"); got != 1 ||
 		!strings.Contains(logged.String(), "the takeover is refused before the seal") ||
 		!strings.Contains(logged.String(), names) {
 		t.Errorf("want the taker's one ERROR refusing the takeover naming %q, got %d:\n%s", names, got, logged)
 	}
-	if got, want := <-answered, versionFrame(ingest.HandoffVersion); string(got) != string(want) {
+	if got, want := <-answered, versionFrame(handoff.Version); string(got) != string(want) {
 		t.Errorf("the taker sent %q, want its version %q", got, want)
 	}
 }

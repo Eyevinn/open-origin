@@ -1,8 +1,7 @@
-package ingest
+package handoff
 
 import (
 	"bufio"
-	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -194,15 +193,6 @@ var cutJudged atomic.Pointer[func(Cut)]
 // the seal or after it (send): a test's sync point, read through Stalls.
 var stalls atomic.Int64
 
-// Stalls is how many hand-off connections have stalled in this process (send),
-// so that a test waits on the stall rather than infers it from a timed silence
-// (#2386). The node itself reads it nowhere.
-func Stalls() int64 { return stalls.Load() }
-
-// reading is held for reading by each socket read with what it forwards, so
-// End sends 'E' only once no read is under way.
-var reading sync.RWMutex
-
 func newHandoff(conn *net.UnixConn, asked, granted int) *Handoff {
 	h := &Handoff{
 		conn: conn, asked: asked, granted: granted, log: slog.New(slog.DiscardHandler),
@@ -350,8 +340,8 @@ func (h *Handoff) agreeLocked() {
 func (h *Handoff) theirVersion(version int) {
 	h.gate.Lock()
 	defer h.gate.Unlock()
-	if version != HandoffVersion {
-		h.decideLocked(versionDiffers(HandoffVersion, version))
+	if version != Version {
+		h.decideLocked(versionDiffers(Version, version))
 		return
 	}
 	h.version = true
@@ -417,7 +407,7 @@ func (h *Handoff) GiveUp(within string) {
 	h.gate.Lock()
 	defer h.gate.Unlock()
 	if !h.version {
-		h.decideLocked(fmt.Errorf("%w, within %s", versionDiffers(HandoffVersion, 0), within))
+		h.decideLocked(fmt.Errorf("%w, within %s", versionDiffers(Version, 0), within))
 		return
 	}
 	h.decideLocked(fmt.Errorf("the taker cut no position alike on every forwarded track within %s", within))
@@ -465,8 +455,8 @@ func (h *Handoff) Err() error { return h.err }
 func (h *Handoff) Buffer() (asked, granted int) { return h.asked, h.granted }
 
 // ShortBuffer is whether the kernel took less send buffer than this node asked
-// for, compared as a udp socket's receive buffer is (reportReceiveBuffer):
-// Linux's read-back halved, and none read back never short (#2314).
+// for, compared as a udp input's receive buffer is (sockbuf.Took): Linux's
+// read-back halved, and none read back never short (#2314).
 func (h *Handoff) ShortBuffer() bool {
 	return h.granted != 0 && sockbuf.Took(h.granted) < h.asked
 }
@@ -541,23 +531,7 @@ func (h *Handoff) stallBeforeSeal() {
 	stalls.Add(1)
 }
 
-// forward sends one datagram read under key to the taker, never waiting on it
-// (send).
-func forward(key string, stamp time.Time, payload []byte) {
-	h := forwardingTo.Load()
-	if h == nil {
-		return
-	}
-	frame := datagramFrame(key, stamp, payload)
-	h.write.Lock()
-	defer h.write.Unlock()
-	if forwardingTo.Load() != h {
-		return
-	}
-	_ = h.send(frame)
-}
-
-// datagramFrame is the frame forward sends for one datagram read under key:
+// datagramFrame is the frame Forward sends for one datagram read under key:
 // kind, key size, key, stamp, size, datagram.
 func datagramFrame(key string, stamp time.Time, payload []byte) []byte {
 	frame := append([]byte{frameDatagram}, binary.BigEndian.AppendUint16(nil, uint16(len(key)))...) //nolint:gosec // an address
@@ -689,76 +663,6 @@ func (h *Handoff) Discarded() (datagrams, bytes int) {
 	return h.discarded, h.discardedBytes
 }
 
-// paused, while set, is closed once this node's socket reads, paused for a
-// taker that stopped reading after the seal, may go on (#2314).
-var paused atomic.Pointer[chan struct{}]
-
-// pauseReading stops this node's socket reads until resumeReading: each read
-// under way finishes, and one blocked on an empty socket is woken. sockets is
-// held across both, so a resumeReading between them cannot leave the
-// deadlines past with the reads not paused.
-func pauseReading() {
-	wait := make(chan struct{})
-	sockets.Lock()
-	defer sockets.Unlock()
-	if paused.CompareAndSwap(nil, &wait) {
-		pastDeadlines()
-	}
-}
-
-// resumeReading lets the reads pauseReading stopped go on, and says whether
-// they were paused.
-func resumeReading() bool {
-	wait := paused.Swap(nil)
-	if wait == nil {
-		return false
-	}
-	sockets.Lock()
-	for _, conn := range sockets.bound {
-		_ = conn.SetReadDeadline(time.Time{})
-	}
-	sockets.Unlock()
-	close(*wait)
-	return true
-}
-
-// wakeReads wakes every read blocked on an empty socket, by a read deadline
-// already past.
-func wakeReads() {
-	sockets.Lock()
-	defer sockets.Unlock()
-	pastDeadlines()
-}
-
-// pastDeadlines sets every bound socket's read deadline in the past, sockets
-// held.
-func pastDeadlines() {
-	for _, conn := range sockets.bound {
-		_ = conn.SetReadDeadline(time.Unix(1, 0))
-	}
-}
-
-// never is a wait that never ends: the reads' once this node has stopped
-// reading for its taker.
-var never = make(chan struct{})
-
-// halted is nil while this node reads its sockets, and what a read waits on
-// otherwise: never once End stopped the reads, and the resumption while a
-// stall after the seal paused them.
-func halted() <-chan struct{} {
-	if ceasedReading.Load() {
-		return never
-	}
-	if wait := paused.Load(); wait != nil {
-		return *wait
-	}
-	return nil
-}
-
-// ceasedReading is whether End has stopped this process's socket reads: for
-// good, since the sockets are the taker's from then on.
-var ceasedReading atomic.Bool
-
 // Close ends the forwarding and the connection, and resumes the reads a stall
 // after the seal paused: the taker went away, or this node stops.
 func (h *Handoff) Close() {
@@ -783,7 +687,7 @@ type Taking struct {
 	asked   int
 	granted int
 
-	queues map[string]*pending
+	queues map[string]*Queue
 
 	sealed  chan struct{}
 	outcome error
@@ -804,13 +708,13 @@ type Taking struct {
 
 func newTaking(offer Offer, conn *net.UnixConn) *Taking {
 	t := &Taking{
-		Offer: offer, conn: conn, queues: map[string]*pending{},
+		Offer: offer, conn: conn, queues: map[string]*Queue{},
 		sealed: make(chan struct{}), ended: make(chan struct{}), caught: make(chan struct{}),
 		gone: make(chan struct{}), cutOnce: map[api.TrackRef]bool{}, ours: map[api.TrackRef]int64{},
 	}
 	t.end = sync.OnceFunc(func() { close(t.ended) })
 	for key := range offer.Sockets {
-		t.queues[key] = newPending()
+		t.queues[key] = newQueue()
 	}
 	return t
 }
@@ -1061,101 +965,12 @@ func (t *Taking) closeSockets() {
 	}
 }
 
-// Queue installs the taker's queues, by socket key, for the socket listen
-// takes under that key to read ahead of its kernel queue.
+// Queue installs the taker's queues, by socket key, for the reader of
+// the socket it takes under that key to read ahead of its kernel queue.
 func (t *Taking) Queue() {
 	sockets.Lock()
 	defer sockets.Unlock()
 	for key, q := range t.queues {
 		sockets.queues[key] = q
 	}
-}
-
-// queuedFor returns the queue Queue installed under key, or nil.
-func queuedFor(key string) *pending {
-	sockets.Lock()
-	defer sockets.Unlock()
-	return sockets.queues[key]
-}
-
-// pending is a socket's forwarded datagrams, read ahead of the socket: open
-// while the running node forwards, then ended, handed when the socket is this
-// process's to read and not when it never will be.
-type pending struct {
-	mu     sync.Mutex
-	items  []Datagram
-	done   bool
-	handed bool
-	more   chan struct{}
-}
-
-func newPending() *pending { return &pending{more: make(chan struct{})} }
-
-func (p *pending) push(d Datagram) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.done {
-		return
-	}
-	p.items = append(p.items, d)
-	close(p.more)
-	p.more = make(chan struct{})
-}
-
-func (p *pending) end(handed bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.done {
-		return
-	}
-	p.done, p.handed = true, handed
-	close(p.more)
-}
-
-// queueState is what pending.next found.
-type queueState int
-
-const (
-	queueGot     queueState = iota // a datagram
-	queueHanded                    // empty and ended: read the socket
-	queueStopped                   // ended unhanded, or ctx done: read nothing
-)
-
-// next takes the oldest datagram, waiting for one while the queue is open.
-func (p *pending) next(ctx context.Context) (Datagram, queueState) {
-	for {
-		p.mu.Lock()
-		if len(p.items) > 0 {
-			d := p.items[0]
-			p.items = p.items[1:]
-			p.mu.Unlock()
-			return d, queueGot
-		}
-		if p.done {
-			handed := p.handed
-			p.mu.Unlock()
-			if handed {
-				return Datagram{}, queueHanded
-			}
-			return Datagram{}, queueStopped
-		}
-		more := p.more
-		p.mu.Unlock()
-		select {
-		case <-more:
-		case <-ctx.Done():
-			return Datagram{}, queueStopped
-		}
-	}
-}
-
-// front is the oldest datagram queued, and whether the socket is the reader's
-// to read once the queue is empty.
-func (p *pending) front() (Datagram, bool, bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if len(p.items) > 0 {
-		return p.items[0], true, false
-	}
-	return Datagram{}, false, p.done && p.handed
 }

@@ -22,7 +22,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/open-origin/internal/config"
-	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/ingest/handoff"
 	"github.com/Eyevinn/open-origin/internal/monitor"
 	"github.com/Eyevinn/open-origin/internal/store"
 	"github.com/Eyevinn/open-origin/internal/testsupport"
@@ -86,7 +86,7 @@ type pressed struct {
 	runningDB *timeline.InProcess
 	sealed    api.Term
 
-	taking   *ingest.Taking
+	taking   *handoff.Taking
 	taker    *store.Spill
 	takerDB  *timeline.InProcess
 	segments *store.Memory
@@ -98,7 +98,7 @@ type pressed struct {
 	run      func(tier takeoverTier) error // the taker's takeOverWrites
 }
 
-func press(t *testing.T, cutTo int64, hand func(p *pressed, h *ingest.Handoff)) *pressed {
+func press(t *testing.T, cutTo int64, hand func(p *pressed, h *handoff.Handoff)) *pressed {
 	t.Helper()
 	cfg := handoffConfig(t, "news")
 	segdir := cfg.Node.SegDir
@@ -167,14 +167,14 @@ func press(t *testing.T, cutTo int64, hand func(p *pressed, h *ingest.Handoff)) 
 
 	// Its hand-off socket, which hand plays once the taker is on it.
 	socket := store.HandoffSocket(segdir)
-	listener, err := ingest.ListenHandoff(socket)
+	listener, err := handoff.Listen(socket)
 	if err != nil {
 		t.Fatal(err)
 	}
 	served := make(chan error, 1)
 	go func() {
-		served <- ingest.ServeHandoff(listener, func() ingest.Offer { return ingest.Offer{} },
-			func(h *ingest.Handoff) {
+		served <- handoff.Serve(listener, func() handoff.Offer { return handoff.Offer{} },
+			func(h *handoff.Handoff) {
 				if err := h.Seal(map[api.ChannelID]api.Term{newsTrack.Channel: p.sealed}); err != nil {
 					t.Error(err)
 					return
@@ -307,7 +307,7 @@ func TestALateAnswerLeavesTheVolumeAndTheLogTheRunningNodesAlone(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			expire, tookBack := make(chan struct{}), make(chan struct{})
-			p := press(t, row.at, func(p *pressed, h *ingest.Handoff) {
+			p := press(t, row.at, func(p *pressed, h *handoff.Handoff) {
 				defer close(tookBack)
 				select { // the timer, or an answer it crossed with
 				case <-expire:
@@ -372,7 +372,7 @@ func TestALateAnswerLeavesTheVolumeAndTheLogTheRunningNodesAlone(t *testing.T) {
 // its 'E' after the answer.
 func TestATakerWritesNothingUntilTheRunningNodesEnd(t *testing.T) {
 	answered, end := make(chan struct{}), make(chan struct{})
-	p := press(t, 18, func(p *pressed, h *ingest.Handoff) {
+	p := press(t, 18, func(p *pressed, h *handoff.Handoff) {
 		<-h.Answered()
 		p.running.Drop()
 		p.runningDB.Drop()
@@ -527,7 +527,7 @@ func (p *pressed) handedOver(t *testing.T) {
 func TestAStopWhileTheTakerWaitsForTheEndIsHonouredWithinTheDrainTimeout(t *testing.T) {
 	const drain = 50 * time.Millisecond
 	frozen := make(chan struct{})
-	p := press(t, 18, func(_ *pressed, h *ingest.Handoff) {
+	p := press(t, 18, func(_ *pressed, h *handoff.Handoff) {
 		<-h.Answered()
 		<-frozen
 	})
@@ -576,7 +576,7 @@ func TestAStopWhileTheTakerWaitsForTheEndIsHonouredWithinTheDrainTimeout(t *test
 // for the signal (supervision.loop, interrupted).
 func TestAnEndInsideTheDrainTimeoutOfAStopIsTheHandOver(t *testing.T) {
 	answered, end := make(chan struct{}), make(chan struct{})
-	p := press(t, 18, func(p *pressed, h *ingest.Handoff) {
+	p := press(t, 18, func(p *pressed, h *handoff.Handoff) {
 		<-h.Answered()
 		p.running.Drop()
 		p.runningDB.Drop()
@@ -601,7 +601,7 @@ func TestAnEndInsideTheDrainTimeoutOfAStopIsTheHandOver(t *testing.T) {
 // said once is the stop case's count, over a further drain timeout.
 func TestTheUnconfirmedLineIsLoggedWithNoSignal(t *testing.T) {
 	line := notice(unconfirmed)
-	p := press(t, 18, func(p *pressed, h *ingest.Handoff) {
+	p := press(t, 18, func(p *pressed, h *handoff.Handoff) {
 		<-h.Answered()
 		p.running.Drop()
 		p.runningDB.Drop()
@@ -631,7 +631,7 @@ func TestTheUnconfirmedLineIsLoggedWithNoSignal(t *testing.T) {
 func TestTheRunningNodesDrainIsCountedFromItsEnd(t *testing.T) {
 	const drain = 100 * time.Millisecond
 	line, ended, exits := notice(unconfirmed), make(chan time.Time, 1), make(chan struct{})
-	p := press(t, 18, func(p *pressed, h *ingest.Handoff) {
+	p := press(t, 18, func(p *pressed, h *handoff.Handoff) {
 		<-h.Answered()
 		p.running.Drop()
 		p.runningDB.Drop()
@@ -664,13 +664,13 @@ func TestTheRunningNodesDrainIsCountedFromItsEnd(t *testing.T) {
 func TestALateEndTheTakerHasNotCaughtUpWithIsWaitedOn(t *testing.T) {
 	const drain = 100 * time.Millisecond
 	line, ended := notice(unconfirmed), make(chan time.Time, 1)
-	p := press(t, 18, func(p *pressed, h *ingest.Handoff) {
+	p := press(t, 18, func(p *pressed, h *handoff.Handoff) {
 		<-h.Answered()
 		p.running.Drop()
 		p.runningDB.Drop()
 		awaitInHand(t, line.seen, "the taker's line that the wait passed the drain timeout")
 		ended <- time.Now()
-		_ = h.End([]ingest.Cut{{Track: newsTrack, Seg: 99}})
+		_ = h.End([]handoff.Cut{{Track: newsTrack, Seg: 99}})
 	}) // hand returns: the running node exits right after its 'E', so Gone closes
 	p.cfg.Listeners.DrainTimeout = config.Duration(drain)
 	p.tee = line
@@ -695,7 +695,7 @@ func TestALateEndTheTakerHasNotCaughtUpWithIsWaitedOn(t *testing.T) {
 // (D-2516-9). How soon it serves is the next case's.
 func TestStoppingTheRunningNodeLetsTheTakerWriteAndServe(t *testing.T) {
 	line := notice(unconfirmed)
-	p := press(t, 18, func(p *pressed, h *ingest.Handoff) {
+	p := press(t, 18, func(p *pressed, h *handoff.Handoff) {
 		<-h.Answered()
 		p.running.Drop()
 		p.runningDB.Drop()
@@ -726,7 +726,7 @@ func TestAConnectionEndedWithNoEndIsServedOnAtOnce(t *testing.T) {
 		drain *= 2
 	}
 	closed := make(chan time.Time, 1)
-	p := press(t, 18, func(p *pressed, h *ingest.Handoff) {
+	p := press(t, 18, func(p *pressed, h *handoff.Handoff) {
 		<-h.Answered()
 		p.running.Drop()
 		p.runningDB.Drop()
@@ -756,7 +756,7 @@ func TestAnEndThatArrivedWhenTheStopsDrainTimeoutFiresIsTheHandOver(t *testing.T
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
 			line, signalled := notice(unconfirmed), make(chan struct{})
 			line.held = make(chan struct{})
-			p := press(t, 18, func(p *pressed, h *ingest.Handoff) {
+			p := press(t, 18, func(p *pressed, h *handoff.Handoff) {
 				<-h.Answered()
 				p.running.Drop()
 				p.runningDB.Drop()
@@ -852,7 +852,7 @@ func TestATakerWhoseReleaseFailsSaysSoAndServesOn(t *testing.T) {
 		{"its events", func(p *pressed) takeoverTier { refuseEventRows(t, p.segdir); return p.taker }, events},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			p := press(t, 18, func(p *pressed, h *ingest.Handoff) {
+			p := press(t, 18, func(p *pressed, h *handoff.Handoff) {
 				<-h.Answered()
 				p.running.Drop()
 				p.runningDB.Drop()
@@ -882,7 +882,7 @@ func TestAVolumeThatDoesNotReadAtYieldRefusesThePress(t *testing.T) {
 		t.Skip("root opens a file whatever its mode")
 	}
 	answered := make(chan error, 1)
-	p := press(t, 18, func(p *pressed, h *ingest.Handoff) {
+	p := press(t, 18, func(p *pressed, h *handoff.Handoff) {
 		<-h.Answered()
 		answered <- h.Err()
 		if h.Err() == nil { // the taker answered: let it go on, so the case fails rather than hangs

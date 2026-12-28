@@ -15,6 +15,7 @@ import (
 	"golang.org/x/net/ipv4"
 
 	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/ingest/handoff"
 	"github.com/Eyevinn/open-origin/internal/ingest/sockbuf"
 	"github.com/Eyevinn/open-origin/internal/timing"
 	"github.com/Eyevinn/open-origin/pkg/api"
@@ -59,9 +60,9 @@ func listen(ctx context.Context, address Address) (*net.UDPConn, error) {
 	}
 	// A socket the node this one took over passed is taken, never bound
 	// again (ADR-0017), and its group memberships and options came with it.
-	if conn, err := inheritedUDP(address); conn != nil || err != nil {
+	if conn, err := handoff.InheritedUDP(address.String()); conn != nil || err != nil {
 		if conn != nil {
-			held(address, conn)
+			handoff.Register(address.String(), conn)
 		}
 		return conn, err
 	}
@@ -103,7 +104,7 @@ func listen(ctx context.Context, address Address) (*net.UDPConn, error) {
 			return nil, err
 		}
 	}
-	held(address, conn)
+	handoff.Register(address.String(), conn)
 	return conn, nil
 }
 
@@ -219,7 +220,7 @@ type datagramSocket struct {
 	// key is the socket's hand-off key, and queue the datagrams the node this
 	// one takes over reads from it and forwards, read ahead of it (#2264).
 	key   string
-	queue atomic.Pointer[pending]
+	queue atomic.Pointer[handoff.Queue]
 
 	clock  timing.Clock
 	report report
@@ -280,7 +281,7 @@ func dialSocket(ctx context.Context, b *branch) (*datagramSocket, error) {
 		wall:    time.Now,
 		key:     b.input.Address.String(),
 	}
-	if q := queuedFor(socket.key); q != nil {
+	if q := handoff.QueueFor(socket.key); q != nil {
 		socket.queue.Store(q)
 	}
 	socket.advance(time.Now())
@@ -328,7 +329,7 @@ func (b *branch) reportReceiveBuffer(granted int) {
 func (s *datagramSocket) waiting() (time.Duration, bool) {
 	now := time.Now()
 	if q := s.queue.Load(); q != nil {
-		oldest, ok, handed := q.front()
+		oldest, ok, handed := q.Front()
 		if ok {
 			return now.Sub(oldest.Stamp), true
 		}
@@ -428,12 +429,12 @@ func (s *datagramSocket) meter(size int, arrival time.Time) {
 // stopped reading after the seal pauses it, it waits (#2314).
 func (s *datagramSocket) receive(ctx context.Context) ([]byte, time.Time, error) {
 	if q := s.queue.Load(); q != nil {
-		d, state := q.next(ctx)
+		d, state := q.Next(ctx)
 		switch state {
-		case queueGot:
+		case handoff.QueueGot:
 			s.advance(d.Stamp)
 			return s.deliver(copy(s.buffer, d.Payload), d.Stamp, max(s.wall().Sub(d.Stamp), 0))
-		case queueStopped:
+		case handoff.QueueStopped:
 			<-ctx.Done()
 			return nil, time.Time{}, nil
 		}
@@ -454,20 +455,19 @@ func (s *datagramSocket) receive(ctx context.Context) ([]byte, time.Time, error)
 
 // readSocket is receive's read of the socket itself, held against a takeover's
 // End so what it reads is forwarded first; wait is what a read a takeover
-// halted (halted) waits on before it reads again.
+// halted (handoff.Halted) waits on before it reads again.
 func (s *datagramSocket) readSocket(ctx context.Context) ([]byte, time.Time, <-chan struct{}, error) {
-	reading.RLock()
-	defer reading.RUnlock()
-	if wait := halted(); wait != nil {
+	if wait := handoff.StartRead(); wait != nil {
 		return nil, time.Time{}, wait, nil
 	}
+	defer handoff.EndRead()
 	read, from, residency, err := s.next()
 	for err == nil && len(s.allow) > 0 && !slices.Contains(s.allow, from.Addr().Unmap()) {
 		s.report.Dropped(TSIngestEdge, 1)
 		read, from, residency, err = s.next()
 	}
 	if err != nil {
-		if wait := halted(); wait != nil {
+		if wait := handoff.Halted(); wait != nil {
 			return nil, time.Time{}, wait, nil
 		}
 		if ctx.Err() != nil {
@@ -482,7 +482,7 @@ func (s *datagramSocket) readSocket(ctx context.Context) ([]byte, time.Time, <-c
 // deliver hands out the read datagram's first read bytes, forwarded first if
 // a takeover runs, with its arrival.
 func (s *datagramSocket) deliver(read int, stamp time.Time, residency time.Duration) ([]byte, time.Time, error) {
-	forward(s.key, stamp, s.buffer[:read])
+	handoff.Forward(s.key, stamp, s.buffer[:read])
 	s.last = latest(s.last, s.clock.Now().Add(-residency))
 	return s.buffer[:read], s.last, nil
 }

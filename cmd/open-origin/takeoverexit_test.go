@@ -27,6 +27,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/config"
 	"github.com/Eyevinn/open-origin/internal/hub"
 	"github.com/Eyevinn/open-origin/internal/ingest"
+	"github.com/Eyevinn/open-origin/internal/ingest/handoff"
 	"github.com/Eyevinn/open-origin/internal/monitor"
 	"github.com/Eyevinn/open-origin/internal/output"
 	"github.com/Eyevinn/open-origin/internal/store"
@@ -90,7 +91,7 @@ func runningOver(t *testing.T, cfg *config.Config, tier takeoverTier, events *ti
 
 // answered is a taker that answers the running node once it has sealed, on its
 // own log: takeOverWrites's return arrives on the channel returned.
-func answered(t *testing.T, cfg *config.Config, taking *ingest.Taking) <-chan error {
+func answered(t *testing.T, cfg *config.Config, taking *handoff.Taking) <-chan error {
 	t.Helper()
 	events := timeline.New()
 	events.Hold()
@@ -145,7 +146,7 @@ func TestATakenOverNodeClosesItsDoorsBeforeItsChannelsStop(t *testing.T) {
 		[]output.IngestDoor{{Name: "cmafIngest", Listener: door, Handler: answering("door")}},
 		slog.New(slog.DiscardHandler))
 	t.Cleanup(func() {
-		if file := ingest.TakeInherited(output.SocketKey("cmafIngest", door.Address())); file != nil {
+		if file := handoff.TakeInherited(output.SocketKey("cmafIngest", door.Address())); file != nil {
 			_ = file.Close()
 		}
 	})
@@ -247,7 +248,7 @@ func TestATakeBackThatCannotReleaseSaysSoAndRunsOn(t *testing.T) {
 // stopped reading what the running node forwards before it was told the seal
 // is taken back, with a WARN when what the node held is written and an ERROR of
 // its own when it cannot be; either way the node runs on. The stall is made
-// while the node seals, after the gate agreed (ingest.StallForwarding).
+// while the node seals, after the gate agreed (handoff.StallForwarding).
 func TestATakerThatStalledBeforeTheSealIsTakenBack(t *testing.T) {
 	const stalled = "the process taking this node over stopped reading what this node forwards before it was told the seal"
 	for _, c := range []struct {
@@ -264,7 +265,7 @@ func TestATakerThatStalledBeforeTheSealIsTakenBack(t *testing.T) {
 			cfg := handoffConfig(t, "news")
 			tier := newHeldTier()
 			var stalledAtSeal atomic.Bool
-			tier.sealing = func() { stalledAtSeal.Store(ingest.StallForwarding()) }
+			tier.sealing = func() { stalledAtSeal.Store(handoff.StallForwarding()) }
 			logs := &lockedLog{}
 			_, done := runningOver(t, cfg, c.tier(tier), timeline.New(), nil, nil,
 				slog.New(slog.NewTextHandler(logs, nil)))
@@ -429,14 +430,14 @@ func TestATakersReclaimLinesPrintAtItsReleaseAndNotAfterATakeBack(t *testing.T) 
 			counter := &recovering{}
 			logs := &lockedLog{}
 			atAnswer := make(chan string, 1)
-			listener, err := ingest.ListenHandoff(store.HandoffSocket(segdir))
+			listener, err := handoff.Listen(store.HandoffSocket(segdir))
 			if err != nil {
 				t.Fatal(err)
 			}
 			served := make(chan error, 1)
 			go func() {
-				served <- ingest.ServeHandoff(listener, func() ingest.Offer { return ingest.Offer{} },
-					func(h *ingest.Handoff) {
+				served <- handoff.Serve(listener, func() handoff.Offer { return handoff.Offer{} },
+					func(h *handoff.Handoff) {
 						if err := h.Seal(map[api.ChannelID]api.Term{newsTrack.Channel: sealed}); err != nil {
 							t.Error(err)
 							return

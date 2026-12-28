@@ -32,15 +32,10 @@
 // declares a transport no constructor has registered is refused at load rather
 // than accepted and silently unserved ("declared, not built").
 //
-// It also hosts the takeover hand-off (ADR-0017; handoff.go, takeover.go), the
-// running node's half of replacing it without a stop: over a Unix socket under
-// segdir it passes its listening sockets, as descriptors, and each channel's
-// anchor; forwards the datagrams it reads, which the taker packages in step;
-// digests each position it packages and compares it with the taker's (the
-// same-cut gate); and, once every pack it has open is committed, seals and hands
-// over each channel's writer term. Each end is a process of the same user on the
-// same segdir, so what the other sends is trusted (ING-12's carve-out). The
-// sequence's rules are the ADR's; this package keeps them at the wire.
+// Two parts of the wire are packages under this one. handoff is the takeover's
+// connection (ADR-0017), which the udp reader asks whether it may read and tells
+// what it read. sockbuf is the size of a socket's kernel buffers, which that
+// connection and the doors both ask for.
 //
 // It does not own the meaning of the bytes. Parsing PAT/PMT/PES, detecting a
 // codec, and tracking parameter sets are internal/demux's; this package binds the

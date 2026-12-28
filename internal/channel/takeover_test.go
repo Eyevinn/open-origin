@@ -297,7 +297,7 @@ func TestATakerWhoseAudioSitsPastTheMarginOnTheKeptMapIsRefused(t *testing.T) {
 // than the running node did: by half the target duration, the most a reload
 // trails another's on a playlist with no PDT (hlspull.go's pacing), and 0.7 s
 // of a slow fetch. Every position both cut, but the taker's first (which it
-// does not tell, ingest.Taking.Cut) and each one's last, is the same bytes. A
+// does not tell, handoff.Taking.Cut) and each one's last, is the same bytes. A
 // taker trailing by 2.3 s here (measured on #2402; 2.1 s still cuts alike) cuts
 // its audio differently, so the same-cut gate refuses it and nothing is lost.
 func TestATakerPullingTheOriginItselfCutsAsTheRunningNodeDoesOnArrivalTime(t *testing.T) {
@@ -370,7 +370,7 @@ func TestATakerPullingTheOriginItselfCutsAsTheRunningNodeDoesOnArrivalTime(t *te
 // a taker of a pulled channel opens inside a position, so its cut of that first
 // position, which the running node also cut and committed before its seal,
 // conceals its audio. The same-cut gate never compares that position
-// (ingest.Taking.Cut). Once the taker releases as serve --takeover does, it
+// (handoff.Taking.Cut). Once the taker releases as serve --takeover does, it
 // serves for every position at or below the running node's newest committed
 // one the running node's bytes and EXTINF, and neither its records nor the
 // timeline file keep a concealment row for bytes it no longer serves; a

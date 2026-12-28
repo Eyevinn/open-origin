@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/open-origin/internal/demux"
+	"github.com/Eyevinn/open-origin/internal/ingest/handoff"
 	"github.com/Eyevinn/open-origin/internal/ingest/sockbuf"
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 	"github.com/Eyevinn/open-origin/internal/timing"
@@ -478,7 +479,7 @@ func TestAUDPInputReportsTheBufferOfASocketItInherited(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	Inherit(map[string]*os.File{address.String(): file})
+	handoff.Inherit(map[string]*os.File{address.String(): file})
 
 	recorder := &recordingReporter{}
 	b := &branch{
@@ -492,7 +493,7 @@ func TestAUDPInputReportsTheBufferOfASocketItInherited(t *testing.T) {
 		t.Fatalf("taking the passed socket: %v", err)
 	}
 	defer func() { _ = socket.Close() }()
-	if left := TakeInherited(address.String()); left != nil {
+	if left := handoff.TakeInherited(address.String()); left != nil {
 		_ = left.Close()
 		t.Fatal("the input bound a socket of its own and left the passed one untaken")
 	}
