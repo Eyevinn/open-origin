@@ -127,7 +127,7 @@ func svtJoin(t *testing.T, server string, origin *svtOrigin, silence time.Durati
 	s.branch.options.SegmentDuration, s.branch.options.Timescale = svtD, timing.VideoTimescale
 	s.branch.options.Clock, s.opened = origin.clock, origin.clock.Now()
 	s.grid, _ = s.branch.options.gridTicks(deliveredTimescale)
-	s.branch.input.PlaylistEntries = productionEntries(s)
+	s.branch.input.Pull.PlaylistEntries = productionEntries(s)
 	s.branch.input.Tracks = []demux.TrackBinding{{ID: "v", Kind: demux.KindVideo}, {ID: "a", Kind: demux.KindAudio}}
 	s.tracks = map[api.TrackID]*cmafTrack{"v": {id: "v"}, "a": {id: "a"}}
 	go func() { // the session's units, drained as the channel would
@@ -460,7 +460,7 @@ func TestAnAudiosFirstJoinSkipsASegmentItsFetchCannotReachInTime(t *testing.T) {
 	s.branch.options.SegmentDuration, s.branch.options.Timescale = svtD, timing.VideoTimescale
 	s.branch.options.Clock, s.opened = clock, clock.Now()
 	s.grid, _ = s.branch.options.gridTicks(deliveredTimescale)
-	s.branch.input.PlaylistEntries = productionEntries(s)
+	s.branch.input.Pull.PlaylistEntries = productionEntries(s)
 	s.branch.input.Tracks = []demux.TrackBinding{{ID: "v", Kind: demux.KindVideo}, {ID: "a", Kind: demux.KindAudio}}
 	s.tracks = map[api.TrackID]*cmafTrack{"v": {id: "v"}, "a": {id: "a"}}
 	go func() { // the session's units, drained as the channel would

@@ -411,10 +411,9 @@ func Stages(o Options) hub.Stages {
 			Timescale:       timing.VideoTimescale,
 			Redundancy:      redundancyFor(stage.Config, specs),
 			Resumptions:     resumptions,
-			PDT:             pdt,
+			Pull:            ingest.PullOptions{PDT: pdt, ReferenceVideo: timingReference(stage.Config)},
 			Frontier:        frontier,
 			Arrivals:        arrivals,
-			ReferenceVideo:  timingReference(stage.Config),
 			DeadlineBackstop: packager.DeadlineBackstop(stage.Config.Window.Duration(),
 				stage.Config.SegmentDuration.Duration()),
 		})
@@ -764,10 +763,8 @@ func inputs(cfg config.ChannelConfig) []ingest.InputSpec {
 			// anchorSource is anchored from arrival like any other, and the
 			// operator surface said the opposite of its own timing stage.
 			InheritedTimeline: inheritedTimeline(cfg),
-			// An hls-pull input's binding and its playlist bound (ING-15).
-			Renditions:      renditions(input),
-			PlaylistEntries: playlistEntries(input, cfg),
-			PlaylistD:       cfg.SegmentDuration.Duration(),
+			// An hls-pull input's bindings and its playlist bound (ING-15).
+			Pull: pullSpec(input, cfg),
 		})
 	}
 	return specs
@@ -778,16 +775,21 @@ func inputs(cfg config.ChannelConfig) []ingest.InputSpec {
 // from, so the read and the running source bind tracks to renditions alike.
 func InputSpecs(cfg config.ChannelConfig) []ingest.InputSpec { return inputs(cfg) }
 
-// renditions is an hls-pull input's track-to-rendition binding, or nil.
-func renditions(input config.Input) map[api.TrackID]string {
+// pullSpec is what an hls-pull input is told of its document and its channel,
+// and the zero value for any other transport.
+func pullSpec(input config.Input, cfg config.ChannelConfig) ingest.PullSpec {
 	if input.Address.Transport != ingest.TransportHLSPull {
-		return nil
+		return ingest.PullSpec{}
 	}
-	out := make(map[api.TrackID]string, len(input.Tracks))
+	renditions := make(map[api.TrackID]string, len(input.Tracks))
 	for _, track := range input.Tracks {
-		out[api.TrackID(track.Name)] = track.Rendition
+		renditions[api.TrackID(track.Name)] = track.Rendition
 	}
-	return out
+	return ingest.PullSpec{
+		Renditions:      renditions,
+		PlaylistEntries: playlistEntries(cfg),
+		SegmentDuration: cfg.SegmentDuration.Duration(),
+	}
 }
 
 // playlistEntries is the most segments an hls-pull input's media playlist may
@@ -796,10 +798,7 @@ func renditions(input config.Input) map[api.TrackID]string {
 // loader's floor, timing.MinSegmentDuration, the smallest d any channel can
 // have, so the bound never refuses what the read value would admit (the lead's
 // decision 3 on #1248).
-func playlistEntries(input config.Input, cfg config.ChannelConfig) int {
-	if input.Address.Transport != ingest.TransportHLSPull {
-		return 0
-	}
+func playlistEntries(cfg config.ChannelConfig) int {
 	d := cfg.SegmentDuration.Duration()
 	if d <= 0 {
 		d = timing.MinSegmentDuration

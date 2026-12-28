@@ -447,7 +447,7 @@ func TestAnHLSPullPlaylistIsBoundToTheWindowOverDPlusThree(t *testing.T) {
 		{config.Input{Address: config.Address{Transport: "srt"}}, 2 * time.Second, 0},
 	} {
 		cfg := config.ChannelConfig{Window: config.Duration(time.Minute), SegmentDuration: config.Duration(each.d)}
-		if got := playlistEntries(each.input, cfg); got != each.wanted {
+		if got := pullSpec(each.input, cfg).PlaylistEntries; got != each.wanted {
 			t.Errorf("a %s input, a 60s window over d = %v: bound %d segments, want %d",
 				each.input.Address.Transport, each.d, got, each.wanted)
 		}
@@ -571,7 +571,7 @@ func TestStagesHandTheHLSPullDoorTheSinksReferenceAndTheChannelsBound(t *testing
 		address: {transport: "hls-pull", url: "%s/master.m3u8"}
 		tracks: [{name: "v720", kind: "video", bandwidth: 3_000_000, resolution: "1280x720", rendition: "v720"}]
 	}`, origin.URL))
-		bound := playlistEntries(ch.Inputs["origin"], ch)
+		bound := pullSpec(ch.Inputs["origin"], ch).PlaylistEntries
 		listed.Store(int64(bound) + 1)
 		logged := &syncBuffer{}
 		runStagedSource(t, ch, Options{Logger: slog.New(slog.NewTextHandler(logged, nil))}, func() bool {

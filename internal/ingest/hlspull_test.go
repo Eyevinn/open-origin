@@ -131,11 +131,11 @@ func (o *pullOrigin) served(path string) int {
 // bound to the 4 Mb/s rendition.
 func pulledInput(server string) InputSpec {
 	return InputSpec{
-		Name:       "origin",
-		Address:    Address{Transport: TransportHLSPull, URL: server + "/master.m3u8"},
-		Tracks:     []demux.TrackBinding{{ID: "v", Kind: demux.KindVideo}},
-		Renditions: map[api.TrackID]string{"v": "v4000"},
-		Timescale:  SourceTimescale(TransportHLSPull),
+		Name:      "origin",
+		Address:   Address{Transport: TransportHLSPull, URL: server + "/master.m3u8"},
+		Tracks:    []demux.TrackBinding{{ID: "v", Kind: demux.KindVideo}},
+		Pull:      PullSpec{Renditions: map[api.TrackID]string{"v": "v4000"}},
+		Timescale: SourceTimescale(TransportHLSPull),
 	}
 }
 
@@ -1214,7 +1214,7 @@ func newPDTSession(t *testing.T) *pdtSession {
 		facts: &PDTFacts{}, logged: &bytes.Buffer{}, base: time.Now().Add(-100 * time.Second).Truncate(time.Second)}
 	s := testPullSession(t, "http://origin.example", p.logged, p.reporter)
 	s.branch.options.SegmentDuration, s.branch.options.Timescale = time.Second, timing.VideoTimescale
-	s.branch.options.Refusals, s.branch.options.PDT = p.refusals, p.facts
+	s.branch.options.Refusals, s.branch.options.Pull.PDT = p.refusals, p.facts
 	s.grid = deliveredTimescale
 	p.f = &follower{s: s, track: "v"}
 	if !p.f.deliver(p.origin.init, pulled{}, time.Now().Add(time.Hour)) {
@@ -2464,7 +2464,7 @@ func TestASegmentWithNoPDTTakesTheStampBeforeItInTheSameRead(t *testing.T) {
 	refusals := &recordingRefusals{}
 	s := testPullSession(t, server.URL, &bytes.Buffer{}, &recordingReporter{})
 	s.branch.options.SegmentDuration, s.branch.options.Timescale = time.Second, timing.VideoTimescale
-	s.branch.options.Refusals, s.branch.options.PDT = refusals, &PDTFacts{}
+	s.branch.options.Refusals, s.branch.options.Pull.PDT = refusals, &PDTFacts{}
 	s.grid = deliveredTimescale
 	playlist, _ := url.Parse(server.URL + "/media.m3u8")
 	f := &follower{s: s, track: "v", playlist: playlist, joined: true, next: 10}

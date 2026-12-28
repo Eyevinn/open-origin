@@ -209,6 +209,44 @@ func eventDetail(address Address, kind api.SourceEventKind) string {
 	return address.String()
 }
 
+// PullSpec is what one hls-pull input is told of its document and its channel
+// (InputSpec.Pull).
+type PullSpec struct {
+	// Renditions is each track's rendition substring: a track binds to the
+	// rendition whose URI contains it.
+	Renditions map[api.TrackID]string
+
+	// PlaylistEntries is the most segments the input's media playlist may list:
+	// the channel's window over its d, plus the three of the live-edge rule (the
+	// user's bound, #1248), with d the loader's 1 s floor while the source's is
+	// unread. Zero bounds nothing.
+	PlaylistEntries int
+
+	// SegmentDuration is the channel's d, or zero while the first read has not
+	// read it, so a refusal can name the window that would admit what a playlist
+	// lists (#2362). It is not CompositeOptions.SegmentDuration, which is zero on
+	// every channel whose anchor inherits no timeline.
+	SegmentDuration time.Duration
+}
+
+// PullOptions is what a channel's hls-pull inputs share (CompositeOptions.Pull).
+type PullOptions struct {
+	// PDT is told every transition an input's PDT makes on the
+	// hls-program-date-time anchor, for the channel's timeline (#1249). Nil
+	// tells nothing.
+	PDT *PDTFacts
+
+	// ReferenceVideo is the channel's timing reference track, the timing
+	// stage's: the declared reference, else the first video track declared. An
+	// input on the hls-program-date-time anchor reports each track's move off its
+	// own PDT against this one's (#2356). Empty reports none.
+	ReferenceVideo api.TrackID
+
+	// moves is the channel's track moves those inputs record, one per start
+	// (Composite). Nil reports none.
+	moves *trackMoves
+}
+
 // PDTFact is one transition of a pulled track's PDT: a step of its offset, or
 // its PDT going missing. The channel appends it to its timeline as
 // api.PDTOffsetChanged or api.PDTMissing under the Configuration it runs, which
@@ -933,7 +971,7 @@ func (p *puller) readMaster(ctx context.Context, input InputSpec, now time.Time)
 		return nil, nil, nil, err
 	}
 	ladder := ladderOf(playlist.(*m3u8.MasterPlaylist))
-	bound, err := bind(func(reference string) string { return p.shownAt(base, reference) }, ladder, input.Tracks, input.Renditions)
+	bound, err := bind(func(reference string) string { return p.shownAt(base, reference) }, ladder, input.Tracks, input.Pull.Renditions)
 	return base, ladder, bound, err
 }
 
@@ -1028,7 +1066,7 @@ func ReadFirst(ctx context.Context, inputs []InputSpec, declared time.Duration, 
 			if err != nil {
 				return read, err
 			}
-			media, texts, err := parseMedia(body, input.PlaylistEntries, input.PlaylistD)
+			media, texts, err := parseMedia(body, input.Pull.PlaylistEntries, input.Pull.SegmentDuration)
 			if err != nil {
 				return read, err
 			}
@@ -1499,7 +1537,7 @@ func (f *follower) step(ctx context.Context) time.Duration {
 		}
 		return f.retry()
 	}
-	playlist, texts, err := parseMedia(body, s.branch.input.PlaylistEntries, s.branch.input.PlaylistD)
+	playlist, texts, err := parseMedia(body, s.branch.input.Pull.PlaylistEntries, s.branch.input.Pull.SegmentDuration)
 	if err != nil {
 		s.failed(f.track, err)
 		return f.retry()
@@ -1775,7 +1813,7 @@ func (f *follower) pdtMissing(sequence uint64) {
 	f.served(now)
 	if !f.missing {
 		f.missing = true
-		s.branch.options.PDT.Add(PDTFact{Track: f.track, Missing: true, At: now})
+		s.branch.options.Pull.PDT.Add(PDTFact{Track: f.track, Missing: true, At: now})
 	}
 }
 
@@ -2184,7 +2222,7 @@ func (f *follower) placedVideo(m videoMove, seg pulled) error {
 		s.moved = &m
 	}
 	for position := range s.videoAt {
-		if position < s.moved.position-int64(s.branch.input.PlaylistEntries) {
+		if position < s.moved.position-int64(s.branch.input.Pull.PlaylistEntries) {
 			delete(s.videoAt, position)
 		}
 	}
@@ -2283,13 +2321,13 @@ type trackMove struct {
 // an input that stops carrying the channel drops the moves it recorded.
 func (s *hlsSession) movedOffPDT(track api.TrackID, move time.Duration) {
 	b := s.branch
-	channel, reference := b.options.moves, b.options.ReferenceVideo
+	channel, reference := b.options.Pull.moves, b.options.Pull.ReferenceVideo
 	if channel == nil || reference == "" {
 		return
 	}
 	channel.mu.Lock()
 	defer channel.mu.Unlock()
-	if !b.options.PDT.carries() {
+	if !b.options.Pull.PDT.carries() {
 		for id, moved := range channel.moves {
 			if moved.by == s {
 				delete(channel.moves, id)
@@ -2348,7 +2386,7 @@ func (f *follower) tell(offset, at, scale, r int64, sequence uint64) {
 		"an hls-pull track's PDT stepped against its media; the media follows the PDT, so a forward step leaves "+
 			"its positions to the filler and a backward one's repeated media is dropped",
 		"track", string(f.track), "sequence", sequence, "step", step, "position", position)
-	b.options.PDT.Add(PDTFact{Track: f.track, Position: position, Step: step, At: b.options.Clock.Now()})
+	b.options.Pull.PDT.Add(PDTFact{Track: f.track, Position: position, Step: step, At: b.options.Clock.Now()})
 }
 
 // nearest is the whole number of d nearest ticks, a half rounded away from

@@ -155,7 +155,7 @@ func productionEntries(s *hlsSession) int {
 func TestThePositionsHeldAreBoundedWhileARenditionDisagrees(t *testing.T) {
 	p := newPDTSession(t)
 	pdt := onTheGridShape(p, p.f.s, &trackMoves{})
-	p.f.s.branch.input.PlaylistEntries = productionEntries(p.f.s)
+	p.f.s.branch.input.Pull.PlaylistEntries = productionEntries(p.f.s)
 	p.f.s.tracks["w"] = &cmafTrack{id: "w"}
 	video, other := p.f, &follower{s: p.f.s, track: "w"}
 	if !other.deliver(p.origin.init, pulled{}, time.Now().Add(time.Hour)) {
@@ -179,9 +179,9 @@ func TestThePositionsHeldAreBoundedWhileARenditionDisagrees(t *testing.T) {
 	p.f.s.writing.Lock()
 	held := len(p.f.s.videoAt)
 	p.f.s.writing.Unlock()
-	if held > p.f.s.branch.input.PlaylistEntries+1 {
+	if held > p.f.s.branch.input.Pull.PlaylistEntries+1 {
 		t.Errorf("after 60 positions the session holds %d, want at most PlaylistEntries + 1 = %d", held,
-			p.f.s.branch.input.PlaylistEntries+1)
+			p.f.s.branch.input.Pull.PlaylistEntries+1)
 	}
 }
 
@@ -195,7 +195,7 @@ func TestThePositionsHeldAreBoundedWhileARenditionDisagrees(t *testing.T) {
 func TestARenditionBehindIsJudgedAgainstThePositionItPlaces(t *testing.T) {
 	p := newPDTSession(t)
 	pdt := onTheGridShape(p, p.f.s, &trackMoves{})
-	p.f.s.branch.input.PlaylistEntries = productionEntries(p.f.s)
+	p.f.s.branch.input.Pull.PlaylistEntries = productionEntries(p.f.s)
 	p.f.s.tracks["w"] = &cmafTrack{id: "w"}
 	other := &follower{s: p.f.s, track: "w"}
 	if !other.deliver(p.origin.init, pulled{}, time.Now().Add(time.Hour)) {

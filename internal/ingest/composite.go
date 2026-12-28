@@ -118,20 +118,9 @@ type InputSpec struct {
 	// this build does not implement.
 	InheritedTimeline bool
 
-	// Renditions is each track's rendition substring, for an hls-pull input
-	// (ING-15): a track binds to the rendition whose URI contains it.
-	Renditions map[api.TrackID]string
-
-	// PlaylistEntries is the most segments an hls-pull input's media playlist
-	// may list: the channel's window over its d, plus the three of the
-	// live-edge rule (the user's bound, #1248), with d the loader's 1 s floor
-	// while the source's is unread. Zero bounds nothing.
-	PlaylistEntries int
-
-	// PlaylistD is the channel's d, or zero while the first read has not read
-	// it, so a refusal can name the window that would admit what a playlist
-	// lists (#2362).
-	PlaylistD time.Duration
+	// Pull is what an hls-pull input alone is told (ING-15), and the zero value
+	// on every other transport.
+	Pull PullSpec
 }
 
 // CompositeOptions are what a channel's source is built from.
@@ -229,19 +218,8 @@ type CompositeOptions struct {
 	// tell that stamp from every other discontinuity. Nil tells nothing.
 	Resumptions *Resumptions
 
-	// PDT is told every transition an hls-pull input's PDT makes on the
-	// hls-program-date-time anchor, for the channel's timeline (#1249). Nil
-	// tells nothing.
-	PDT *PDTFacts
-
-	// ReferenceVideo is the channel's timing reference track, the timing
-	// stage's: the declared reference, else the first video track declared. An
-	// hls-pull input on the hls-program-date-time anchor reports each track's
-	// move off its own PDT against this one's (#2356). Empty reports none.
-	ReferenceVideo api.TrackID
-	// moves is the channel's track moves those inputs record, one per start
-	// (Composite). Nil reports none.
-	moves *trackMoves
+	// Pull is what only the channel's hls-pull inputs read.
+	Pull PullOptions
 
 	// Frontier is the clock an hls-program-date-time channel judges its
 	// positions on, read from its inputs' playlists (#1342): their followers
@@ -426,7 +404,7 @@ func (o CompositeOptions) branches(arbitrating *atomic.Pointer[arbiter]) []Compo
 	branches := make([]CompositeOptions, len(o.Inputs))
 	for i, input := range o.Inputs {
 		branches[i] = o.withPDTOf(input, arbitrating)
-		branches[i].moves = moves
+		branches[i].Pull.moves = moves
 	}
 	return branches
 }
@@ -449,8 +427,8 @@ func (o CompositeOptions) withPDTOf(input InputSpec, arbitrating *atomic.Pointer
 		}
 		return !input.Standby
 	}
-	if channel := o.PDT; channel != nil {
-		o.PDT = &PDTFacts{to: channel, carrying: carrying}
+	if channel := o.Pull.PDT; channel != nil {
+		o.Pull.PDT = &PDTFacts{to: channel, carrying: carrying}
 	}
 	o.Frontier, o.Arrivals = o.Frontier.While(carrying), o.Arrivals.While(carrying)
 	return o

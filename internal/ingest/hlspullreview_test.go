@@ -273,7 +273,7 @@ func TestARedirectedMastersCDNPathIsNeverPrinted(t *testing.T) {
 	var logged bytes.Buffer
 	s := testPullSession(t, server.URL, &logged, &recordingReporter{})
 	input := InputSpec{Name: "origin", Tracks: []demux.TrackBinding{{ID: "v", Kind: demux.KindVideo}},
-		Renditions: map[api.TrackID]string{"v": "v/"}}
+		Pull: PullSpec{Renditions: map[api.TrackID]string{"v": "v/"}}}
 	base, _, bound, err := s.puller.readMaster(t.Context(), input, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -298,14 +298,14 @@ func TestARedirectedMastersCDNPathIsNeverPrinted(t *testing.T) {
 	if len(lines) != 4 {
 		t.Fatalf("want a detail, a hedge line and two WARN lines, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
-	input.Renditions = map[api.TrackID]string{"v": "w/"}
+	input.Pull.Renditions = map[api.TrackID]string{"v": "w/"}
 	_, _, _, err = s.puller.readMaster(t.Context(), input, time.Now())
 	if reason, _ := RefusedReason(err); reason != RefusedRenditionAmbiguous {
 		t.Fatalf("a rendition matching w/a and w/b: got %v, want %s", err, RefusedRenditionAmbiguous)
 	}
 	lines = append(lines, fmt.Sprint(err))
 	input.Address = Address{Transport: TransportHLSPull, URL: master}
-	input.Renditions = map[api.TrackID]string{"v": "x/"}
+	input.Pull.Renditions = map[api.TrackID]string{"v": "x/"}
 	_, err = ReadFirst(t.Context(), []InputSpec{input}, 0, timing.SystemClock{})
 	if reason, _ := RefusedReason(err); reason != RefusedPlaylistMalformed {
 		t.Fatalf("a segment whose EXTINF is 0: got %v, want %s", err, RefusedPlaylistMalformed)

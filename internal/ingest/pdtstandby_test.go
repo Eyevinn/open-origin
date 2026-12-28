@@ -28,7 +28,7 @@ func registerPDTTeller(t *testing.T) {
 	register(transportPDTTeller, func(o CompositeOptions, input InputSpec, _ *slog.Logger) api.IngestSource {
 		tellersMu.Lock()
 		defer tellersMu.Unlock()
-		tellers[input.Name] = o.PDT
+		tellers[input.Name] = o.Pull.PDT
 		return &pdtTeller{units: make(chan api.MediaUnit), events: make(chan api.SourceEvent)}
 	})
 	t.Cleanup(func() { delete(transports, transportPDTTeller) })
@@ -65,7 +65,7 @@ func TestAHotStandbysPDTFactsNeverReachTheChannel(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	_, _, err := Composite(CompositeOptions{
-		Channel: "ch", Clock: timing.SystemClock{}, Heartbeat: time.Second, PDT: channel,
+		Channel: "ch", Clock: timing.SystemClock{}, Heartbeat: time.Second, Pull: PullOptions{PDT: channel},
 		Inputs: []InputSpec{
 			{Name: "main", Address: Address{Transport: transportPDTTeller}, Tracks: tracks},
 			{Name: "backup", Address: Address{Transport: transportPDTTeller}, Tracks: tracks, Standby: true},

@@ -14,7 +14,7 @@ import (
 // channel's moves, and returns the PDT a whole second before grid line n.
 func onTheGridShape(p *pdtSession, s *hlsSession, moves *trackMoves) func(n int64) time.Time {
 	s.branch.options.SegmentDuration, s.grid = 4*time.Second, 4*deliveredTimescale
-	s.branch.options.ReferenceVideo, s.branch.options.moves = "v", moves
+	s.branch.options.Pull.ReferenceVideo, s.branch.options.Pull.moves = "v", moves
 	base := p.base.Truncate(4 * time.Second).Add(-time.Second)
 	return func(n int64) time.Time { return base.Add(time.Duration(n) * 4 * time.Second) }
 }
@@ -63,7 +63,7 @@ func TestTheTrackOffsetReadsEachTracksMoveOffItsPDTAgainstTheReference(t *testin
 func (p *pdtSession) secondSession(pdt *PDTFacts) *follower {
 	p.t.Helper()
 	s := testPullSession(p.t, "http://origin.example", &bytes.Buffer{}, p.reporter)
-	s.branch.options.Timescale, s.branch.options.Refusals, s.branch.options.PDT = timing.VideoTimescale, p.refusals, pdt
+	s.branch.options.Timescale, s.branch.options.Refusals, s.branch.options.Pull.PDT = timing.VideoTimescale, p.refusals, pdt
 	held := p.f
 	p.f = &follower{s: s, track: "v"}
 	p.audio(48000)
@@ -103,11 +103,11 @@ func TestEveryBranchOfOneStartSharesTheChannelsTrackMoves(t *testing.T) {
 	o := CompositeOptions{Inputs: []InputSpec{{Name: "vid"}, {Name: "aud"}}}
 	var arbitrating atomic.Pointer[arbiter]
 	start, next := o.branches(&arbitrating), o.branches(&arbitrating)
-	if start[0].moves == nil || start[0].moves != start[1].moves {
-		t.Errorf("one start's branches hold the moves %p and %p, want one shared", start[0].moves, start[1].moves)
+	if start[0].Pull.moves == nil || start[0].Pull.moves != start[1].Pull.moves {
+		t.Errorf("one start's branches hold the moves %p and %p, want one shared", start[0].Pull.moves, start[1].Pull.moves)
 	}
-	if next[0].moves == start[0].moves {
-		t.Errorf("the next start holds the last start's moves %p, want its own", next[0].moves)
+	if next[0].Pull.moves == start[0].Pull.moves {
+		t.Errorf("the next start holds the last start's moves %p, want its own", next[0].Pull.moves)
 	}
 }
 
@@ -119,7 +119,7 @@ func TestAStandbysMovesReadNothingAndAnInputThatStopsCarryingDropsItsOwn(t *test
 	p := newPDTSession(t)
 	moves := &trackMoves{}
 	carrying := false
-	p.f.s.branch.options.PDT = &PDTFacts{to: p.facts, carrying: func() bool { return carrying }}
+	p.f.s.branch.options.Pull.PDT = &PDTFacts{to: p.facts, carrying: func() bool { return carrying }}
 	pdt := onTheGridShape(p, p.f.s, moves)
 	video := p.f
 	p.audio(48000)
