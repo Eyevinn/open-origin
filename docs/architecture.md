@@ -88,7 +88,7 @@ landed between the passes and were re-verified; the Mermaid gained the third. Al
 
 1. An encoder reaches the node through one of four doors, chosen per input by a declared
    `transport` and never sniffed (`internal/config/schema/input.cue:62-266`): a transport stream
-   over UDP or RTP on a per-input socket (`internal/ingest/udp.go:61`), the same over SRT
+   over UDP or RTP on a per-input socket (`internal/ingest/udp.go:56`), the same over SRT
    (`internal/ingest/srt.go`), an Enhanced RTMP publish (`internal/ingest/ertmp.go`), or a DASH-IF
    CMAF-Ingest POST (`internal/ingest/cmafingest.go`). The sixth transport reverses the
    direction: an `hls-pull` input is one the node dials. It reads an origin's master playlist,
@@ -111,10 +111,10 @@ landed between the passes and were re-verified; the Mermaid gained the third. Al
    own `EXT-X-PROGRAM-DATE-TIME`: a video segment at position PDT / d, refused as off the grid when
    its PDT is not within the printed resolution of a whole d, with no state carried from the
    segment before. A step of the PDT against the media's own decode times is told to the timeline
-   and moves nothing (`internal/ingest/hlspull.go:79-101`, `internal/channel/sink.go:997`
+   and moves nothing (`internal/ingest/hlspull.go:79-101`, `internal/channel/sink.go:998`
    `recordPDT`; ADR-0015, `CONTEXT.md` **PDT anchor**). Such a channel judges when a position is
-   due on the origin's live edge, `ingest.Frontier`, and not on the wall clock
-   (`internal/ingest/frontier.go:64`, `CONTEXT.md` **Origin-edge clock**).
+   due on the origin's live edge, `inputclock.Frontier`, and not on the wall clock
+   (`internal/ingest/inputclock/frontier.go:64`, `CONTEXT.md` **Origin-edge clock**).
 4. Access units are packaged into chunked CMAF segments, one moof plus mdat per chunk
    (`internal/packager/doc.go`).
 5. Each completed chunk is written to the segment store under `channel/{configID}/{track}/$Number$`
@@ -152,7 +152,7 @@ landed between the passes and were re-verified; the Mermaid gained the third. Al
    track by the channel and per input by the arbiter, which is why it lives in a leaf both import.
    On a channel fed by several inputs the latch covers only the tracks the closed input declared,
    so one input's loss is not a whole-channel fill (`internal/loss/detector.go:245` `Observe`,
-   `internal/channel/sink.go:976` `lostTracks`; #349). A pulled input reports its own loss: a track
+   `internal/channel/sink.go:977` `lostTracks`; #349). A pulled input reports its own loss: a track
    its origin served nothing for 3·T, T the playlists' target duration, is idle, and when every
    track is the input is reported lost as `playlist.unreachable` and found again as
    `playlist.recovered` (`internal/ingest/hlspull.go:102-109`, ADR-0015).
@@ -161,7 +161,7 @@ landed between the passes and were re-verified; the Mermaid gained the third. Al
    (`internal/ingest/redundancy.go`). The standby was already connected, demuxed and metered with
    its units discarded, so a failover is a decision and not a connection setup. It switches back
    per `switchBack` — `manual` or `preferred` (`internal/config/schema/channel.cue:303`,
-   `internal/ingest/redundancy.go:19-21`).
+   `internal/ingest/redundancy.go:20-22`).
 4. **Otherwise** the channel switches that track to generated slate on the same grid under the same
    init segment; the channel state becomes `FILLER` or `DEGRADED` (`internal/channel/fill.go`,
    `internal/channel/loss.go`, `internal/slate/doc.go`). A track presence tracker has already
@@ -188,12 +188,12 @@ If `filler.maxDuration` is set and elapses, the channel is declared dead (A3,
 
 ### S3. The node is asked to stop, then comes back (operational)
 
-1. The process receives SIGTERM (`cmd/open-origin/serve.go:886` `supervise`). Signals are caught at
+1. The process receives SIGTERM (`cmd/open-origin/serve.go:887` `supervise`). Signals are caught at
    the top of `serve` and acted on once the loop runs (#772). The operator console's Restart,
    `POST /api/node/restart` on the control listener, does not drain: it starts `serve --takeover`
    with the node's own arguments, which takes the node over (ADR-0017), and the old process exits 0
    once the taker answers; a node that cannot be taken over answers 409 and runs on
-   (`internal/monitor/restart.go`, `cmd/open-origin/takeover.go:738` `Restart`; MON-3, OUT-8, #2397).
+   (`internal/monitor/restart.go`, `cmd/open-origin/takeover.go:739` `Restart`; MON-3, OUT-8, #2397).
    S7 is that takeover.
 2. Readiness fails immediately so a load balancer stops routing.
 3. The drain runs in **four** phases in a fixed order, and the order is a guarantee rather than an
@@ -201,14 +201,14 @@ If `filler.maxDuration` is set and elapses, the channel is declared dead (A3,
    refuse every new session as `draining` and keep the live ones; delivery drains; the channels
    finish the position they are writing, on the feeds the doors kept; the doors close; and the
    control listener drains last, so that all of the above can be watched on `/readyz`,
-   `/metrics` and `/api/streams` (`cmd/open-origin/serve.go:1292-1329`; NFR-13, SM3, #1724). The
+   `/metrics` and `/api/streams` (`cmd/open-origin/serve.go:1293-1330`; NFR-13, SM3, #1724). The
    whole thing is bounded by one `drainTimeout`, 30s by default
    (`internal/config/schema/defaults.cue:54`), which three of the four phases spend: delivery,
    the channels and control; closing the doors takes no context and spends none
-   (`cmd/open-origin/serve.go:1212-1219`, `:1236-1237`; #2200). That deadline starts at the signal and also cuts a
+   (`cmd/open-origin/serve.go:1213-1220`, `:1237-1238`; #2200). That deadline starts at the signal and also cuts a
    reconcile still in flight, and the channels stop under the control plane's transaction lock, so
    no transaction or reload applies during the drain; a SIGHUP then is refused with a line
-   (`cmd/open-origin/serve.go:1236-1268`; `internal/monitor/transaction.go:493` `draining`, `:511`
+   (`cmd/open-origin/serve.go:1237-1269`; `internal/monitor/transaction.go:493` `draining`, `:511`
    `Quiesce`; #573, #577, #772).
 4. A door is closed rather than drained, and only after the channel phase, because a door closed
    earlier would cut the feed each channel's last position is made from. A contribution session has
@@ -220,10 +220,10 @@ If `filler.maxDuration` is set and elapses, the channel is declared dead (A3,
    for another reason (`cmd/open-origin/serve.go` `exitFor`). On restart it recomputes the grid
    position from the wall clock and continues the numbering (`docs/user-guide.md` §8).
 6. With `node.segdir` configured, the disk tier is reclaimed at startup and the DVR window resumes;
-   without it, the window refills from the live edge (`cmd/open-origin/serve.go:1869` `reclaimSegDir`,
+   without it, the window refills from the live edge (`cmd/open-origin/serve.go:1870` `reclaimSegDir`,
    `internal/store/reclaim.go`). An `hls-pull` channel still awaiting its first read keeps its
    committed media, resumption record and programme journal through that sweep
-   (`cmd/open-origin/serve.go:1875-1884`, `internal/store/reclaim.go:298-306`
+   (`cmd/open-origin/serve.go:1876-1885`, `internal/store/reclaim.go:298-306`
    `ReclaimPreviousRunsKeeping`; #2201). The journal, `.programmes.jsonl` in the channel's
    directory, holds the Programme rows the channel appended, and a reopened channel replays the
    ones its timeline lacks (`internal/store/programmes.go:40`, `:54` `RecordProgramme`, `:95`
@@ -234,11 +234,11 @@ If `filler.maxDuration` is set and elapses, the channel is declared dead (A3,
    Interval it stopped on when the feed's timestamps continue within the drift tolerance
    (`internal/timing/framerate.go:326` `adopt`; OUT-8). A resumed `hls-pull` channel first fetches
    the span the volume lacks, as far as its origin still lists it, and then goes live
-   (`internal/ingest/frontier.go:280` `Resume`; #2520).
+   (`internal/ingest/inputclock/frontier.go:222` `Resume`; #2520).
 
 Failure branch: if in-flight responses outlive `drainTimeout`, the drain returns `ErrDrainDeadline`
 and is logged as such, naming the phase that spent the deadline (`internal/output/listeners.go:23`,
-`cmd/open-origin/serve.go:1339-1347`).
+`cmd/open-origin/serve.go:1340-1348`).
 
 ### S4. An operator changes the configuration (control)
 
@@ -264,7 +264,7 @@ and is logged as such, naming the phase that spent the deadline (`internal/outpu
    the request's cancellation, so a client that goes away does not cut the drains short
    (`internal/monitor/transaction.go:872`; #491).
 5. The same converge runs when the operator edits the file and sends SIGHUP
-   (`cmd/open-origin/serve.go:963` `reapply`). The reload runs under the control plane's transaction
+   (`cmd/open-origin/serve.go:964` `reapply`). The reload runs under the control plane's transaction
    lock, so a reload and a transaction never swap generations beside each other
    (`internal/monitor/transaction.go:415` `Reload`; #451).
 6. A listener is configured when it binds, and the logger and the spill tier when the node starts,
@@ -273,7 +273,7 @@ and is logged as such, naming the phase that spent the deadline (`internal/outpu
    `takes_effect_on_restart`, and a reload and a transaction alike log them in one WARN line
    (`internal/config/restart.go:27`, `:86` `RestartRequired`; `internal/monitor/transaction.go:214`,
    `:541`; #494, #532). `logging.level` and the preview decoder's cadence and budget are re-read
-   for every generation (`cmd/open-origin/serve.go:3111` `resolveGeneration`; #532, #534).
+   for every generation (`cmd/open-origin/serve.go:3112` `resolveGeneration`; #532, #534).
 7. A changed `segmentDuration` restarts the channel, and its new pipeline opens a new Configuration
    on a new grid. The retired Configuration is bounded and swept on its own grid
    (`internal/timing/projection.go:260` `BoundOn`, `internal/store/partition.go:485`; #498, #533).
@@ -292,7 +292,7 @@ Those are reason strings on a `Rejection` matched with
 `errors.As`; the `errors.Is` sentinels the previous pass could have described were removed by #242.
 While a takeover is under way (S7), a transaction is refused with 503 and a SIGHUP with a WARN
 line, both saying `a takeover of this node is under way`: the taker runs the document it loaded at
-its start (`internal/monitor/transaction.go:487`, `:729`, `cmd/open-origin/serve.go:980` `reload`; #2684).
+its start (`internal/monitor/transaction.go:487`, `:729`, `cmd/open-origin/serve.go:981` `reload`; #2684).
 Whichever way the document arrives, the loader also refuses an input behind a door the document does
 not declare, two eRTMP inputs on one routing pair, and a `segmentDuration` no audio track can hold,
 naming the nearest one that loads (`internal/config/load.go:2698`, `:2831`, `:1963`; #776, #733,
@@ -321,7 +321,7 @@ MON-16).
    A13/A14, `deploy/alerts.yaml:342`, `:353`).
 4. A permanent defect (a GOP that does not divide the segment duration, judged again whenever the
    stage locks a different cadence, so an encoder restarted mid-run is refused as at startup:
-   `internal/channel/sink.go:1135` `checkGOP`, #1168) fails at once with the stage's own sentence,
+   `internal/channel/sink.go:1136` `checkGOP`, #1168) fails at once with the stage's own sentence,
    is counted once per track as `open_origin_units_unanchorable_total{reason="gop-off-grid"}`, which
    A26 leaves out, and is paged by A14 on the failed lifecycle (`internal/monitor/collectors.go:89`,
    `deploy/alerts.yaml:239`, `:353`; TIME-9, #1640);
@@ -379,35 +379,35 @@ node running with `node.segdir` and `60s` without (`internal/config/schema/chann
 1. An operator starts `open-origin serve --takeover` on the running node's config and segdir, or
    presses the console's Restart, which starts it (S3 step 1). A takeover needs `node.segdir` and
    `segdirQuota`, since the hand-off socket is under the segdir; a plain start on a segdir a running
-   node holds is refused, and only `--takeover` shares it (`cmd/open-origin/takeover.go:372`
+   node holds is refused, and only `--takeover` shares it (`cmd/open-origin/takeover.go:373`
    `holdSegDir`, `internal/store/fence.go:132` `HoldSegDir`; ADR-0017, OUT-8, #2262).
 2. The taker connects to the running node's hand-off socket, `<segdir>/.state/handoff.sock`, and
    takes its listening sockets as descriptors: the datagram socket of every `udp` and `rtp` input
    and the control, public and contribution TCP listeners, so no socket is bound twice. The SRT
    door's socket is not passed: the taker binds it once the running node's has closed. Each
    channel's anchor comes with them, and the taker keeps the one the shared timeline database holds
-   (`internal/ingest/handoff.go:194` `Takeover`, `cmd/open-origin/takeover.go:38` `takeOver`;
+   (`internal/ingest/handoff/handoff.go:194` `Takeover`, `cmd/open-origin/takeover.go:39` `takeOver`;
    ADR-0017, "What the new process takes").
 3. The running node keeps reading, packaging and serving, and forwards every datagram it reads.
    The taker packages what was forwarded in step and holds every write to the volume and the log
-   (`internal/ingest/takeover.go`, `internal/store/takeover.go:101` `Hold`,
+   (`internal/ingest/handoff/takeover.go`, `internal/store/takeover.go:101` `Hold`,
    `internal/timeline/takeover.go:21` `Hold`, `internal/held/held.go`). An `hls-pull` channel is
    forwarded nothing: the taker pulls the origin itself (ADR-0017's 2026-11-27 addendum).
 4. The same-cut gate compares each position both processes cut. Once both have cut one alike on
    every track it judges, the running node commits every pack it has open and seals, and the
    taker takes each channel's writer term in the timeline database and answers
-   (`internal/ingest/takeover.go:572` `Seal`, `internal/store/fence.go:60` `TakeTerm`).
+   (`internal/ingest/handoff/takeover.go:547` `Seal`, `internal/store/fence.go:60` `TakeTerm`).
 5. The running node stops reading, tells the taker the newest position it packaged per track,
    closes its doors, stops its channels, drains delivery and control and exits 0
-   (`cmd/open-origin/takeover.go:980` `takenOver`). The taker writes what it held once the running
+   (`cmd/open-origin/takeover.go:981` `takenOver`). The taker writes what it held once the running
    node has acknowledged the answer, reads the passed sockets, and accepts on the passed TCP
    sockets once the running node has drained; a connection made in between waits in the accept
-   queue (`cmd/open-origin/takeover.go:191` `takeOverWrites`; ADR-0017 rules (d) to (f)).
+   queue (`cmd/open-origin/takeover.go:192` `takeOverWrites`; ADR-0017 rules (d) to (f)).
 
 Failure branch: a position cut differently, no position cut alike within five positions of the
 largest segment duration among the channels it judges, or a taker speaking another hand-off
 protocol version refuses the takeover before the seal: one ERROR line, the running node runs on,
-and the taker exits having written nothing (`cmd/open-origin/takeover.go:921` `sameCutPositions`;
+and the taker exits having written nothing (`cmd/open-origin/takeover.go:922` `sameCutPositions`;
 #2348, #2469). A taker that goes away or stays silent for the drain timeout after the seal and
 before it answers leaves the running node to take its writer terms back, write what it held and
 run on (rule (f), #2331). A taker that dies after it answered leaves no node: a supervisor must
@@ -501,7 +501,7 @@ flowchart LR
 
 | Area | Owns | Key entities | May call |
 |---|---|---|---|
-| Ingest | receiving each declared input over any of five pushed transports (udp, rtp, srt, ertmp, cmaf-ingest) and pulling a sixth, `hls-pull`, from an HLS origin (ING-15, `internal/ingest/hlspull.go`); the jitter and reorder window, the per-door limiter, input redundancy and the hot/standby switch; the origin-edge clock a PDT-anchor channel judges its positions on (`Frontier`, `internal/ingest/frontier.go:64`); the one-way latency from a sender's own clock stamp, an RTCP sender report on RTP or a `prft` on CMAF-Ingest (`internal/ingest/oneway.go`, MON-17, #1663); the arrival clock, the wall clock less the age of the oldest datagram still waiting in an input's socket queue (`Arrivals`, `internal/ingest/frontier.go:611`, TIME-11, #2265); the takeover's hand-off, which passes the node's listening sockets and anchors to the taker, forwards what it reads and compares both processes' cuts, the same-cut gate (`internal/ingest/handoff.go`, `takeover.go`; ADR-0017) | contribution feed, input, door, redundant group, pull ingest, hand-off | Demux, Loss, Timing (`internal/ingest/doc.go`) |
+| Ingest | receiving each declared input over any of five pushed transports (udp, rtp, srt, ertmp, cmaf-ingest) and pulling a sixth, `hls-pull`, from an HLS origin (ING-15, `internal/ingest/hlspull.go`); the jitter and reorder window, the per-door limiter, input redundancy and the hot/standby switch; the origin-edge clock a PDT-anchor channel judges its positions on (`Frontier`, `internal/ingest/inputclock/frontier.go:64`); the one-way latency from a sender's own clock stamp, an RTCP sender report on RTP or a `prft` on CMAF-Ingest (`internal/ingest/oneway.go`, MON-17, #1663); the arrival clock, the wall clock less the age of the oldest datagram still waiting in an input's socket queue (`Arrivals`, `internal/ingest/inputclock/arrivals.go:49`, TIME-11, #2265); the takeover's hand-off, which passes the node's listening sockets and anchors to the taker, forwards what it reads and compares both processes' cuts, the same-cut gate (`internal/ingest/handoff/`; ADR-0017) | contribution feed, input, door, redundant group, pull ingest, hand-off | Demux, Loss, Timing (`internal/ingest/doc.go`) |
 | Loss | one question about one subject: is it down, and may its state change yet — the gap measurement, the transport latch, the sustained-recovery run | subject, leading edge, hysteresis window | none (`internal/loss/doc.go`) |
 | Demux | stream reconstruction, codec detection, parameter-set state, service info | access unit, program, parameter-set epoch | none (`internal/demux/doc.go`) |
 | Timing | grid arithmetic, frame rates, A/V alignment, anchor and re-anchor rule — a timestamp wrap continued per track rather than ending the Interval, a small step re-anchored when the encoder signals it (`internal/timing/stage.go:1889` `unwrap`; #1061, #1062) — the clock-skew report (reported, never corrected), the judgement of a keyframe's offset as jitter, a jump or a step (`internal/timing/classify.go`, TIME-8, DEMUX-10), the input-shape report — each video frame's residual against the frame lattice, reported and never acted on (`internal/timing/residual.go`), ticketed past 2 ms as A29 (`deploy/alerts.yaml:501`, #1641) — the reference video, the track marked `reference: true` or else the first video track declared, read from the declaration (`internal/config/channel.go:359-362`, #1664), an invariant check of the stage's state after every unit, off unless `node.timingInvariants` turns it on (`internal/timing/invariants.go`, #1678), the shared manifest projection and the thumbnail cadence | wall-clock grid, timing anchor, timing lock | none (`internal/timing/doc.go`) |
@@ -525,7 +525,7 @@ A third distinction is newer and easy to miss. A **door** is where a connection 
 node-level socket; an **input** is what a channel declares, and a connection is routed to one by a
 key it presents — an SRT `streamid`, an eRTMP `app` plus stream key, a CMAF-Ingest path prefix
 (`internal/config/schema/listeners.cue:27-35`). A UDP or RTP input is the exception: it binds its
-own socket and has no door (`internal/ingest/udp.go:61`), and SRT in caller mode binds nothing at
+own socket and has no door (`internal/ingest/udp.go:56`), and SRT in caller mode binds nothing at
 all (`internal/config/schema/input.cue:117`). An `hls-pull` input binds nothing either: the node
 dials the origin (`internal/config/schema/input.cue:245`).
 
@@ -590,7 +590,7 @@ flowchart TB
 | `pkg/api` | the contract set: 53 frozen types, the only surface an external adapter compiles against | none | `pkg/api/doc.go`, `pkg/api/freeze_test.go`, `docs/internal/interface-freeze.md` |
 | `internal/channel` | Generation | config, demux, hub, iframe, ingest, loss, monitor, output, packager, paramsets, preview, schedule, slate, timing, api | `internal/channel/` |
 | `internal/hub` | Supervision | config, ingest, timing, api | `internal/hub/` |
-| `internal/ingest` | Ingest — five pushed transports and the pulled one, the producer seam, the merge, redundancy, the door limiter, the origin-edge and arrival clocks, the takeover hand-off | demux, loss, paramsets, timing, api | `internal/ingest/udp.go`, `rtp.go`, `srt.go`, `ertmp.go`, `cmafingest.go`, `hlspull.go`, `cmafread.go`, `frontier.go`, `seam.go`, `composite.go`, `redundancy.go`, `address.go`, `credential.go`, `limits.go`, `refusals.go`, `registry.go`, `handoff.go`, `takeover.go` |
+| `internal/ingest` | Ingest — five pushed transports and the pulled one, the producer seam, the merge, redundancy, the door limiter, the origin-edge and arrival clocks, the takeover hand-off | demux, loss, paramsets, timing, api, and its own `handoff`, `inputclock`, `sockbuf` subpackages | `internal/ingest/udp.go`, `rtp.go`, `srt.go`, `ertmp.go`, `cmafingest.go`, `hlspull.go`, `cmafread.go`, `seam.go`, `composite.go`, `redundancy.go`, `address.go`, `credential.go`, `limits.go`, `refusals.go`, `registry.go`, `handoff/`, `inputclock/`, `sockbuf/` |
 | `internal/loss` | Loss verdict | api | `internal/loss/detector.go` |
 | `internal/demux` | Demux | paramsets, api, and its own `es`, `pes`, `psi` subpackages | `internal/demux/session.go`, `serviceinfo.go`, `es/`, `pes/`, `psi/` |
 | `internal/paramsets` | codec facts derived from parameter sets | api | `internal/paramsets/paramsets.go` |
@@ -658,26 +658,26 @@ One OS process. Every unit below is a goroutine or goroutine group inside it; ev
 
 | Runtime unit | Runs | Invoked by | Concurrency | Talks to | Sync/async | Timeout | On failure |
 |---|---|---|---|---|---|---|---|
-| signal loop | `supervise` in `cmd/open-origin/serve.go:886` | SIGHUP, SIGTERM, SIGINT, and a takeover's answer, which stops the node (`serve.go:931`) | main goroutine; a reload holds the control plane's transaction lock, so it never runs beside a control transaction (`serve.go:959-965`, #451) | config loader, hub reconcile, listeners drain | sync | drain 30s (`defaults.cue:54`) | SIGHUP with an invalid document leaves the running generation untouched (`serve.go:954`); a changed `listeners`, `logging` or `node` field that only a restart applies is left out, the rest is applied, and one WARN names it as taking effect on restart (`internal/config/restart.go:89`, `internal/monitor/transaction.go:541`, #494, #532); a SIGHUP while a takeover is under way is refused with a WARN (`serve.go:980`, #2684) |
+| signal loop | `supervise` in `cmd/open-origin/serve.go:887` | SIGHUP, SIGTERM, SIGINT, and a takeover's answer, which stops the node (`serve.go:932`) | main goroutine; a reload holds the control plane's transaction lock, so it never runs beside a control transaction (`serve.go:960-966`, #451) | config loader, hub reconcile, listeners drain | sync | drain 30s (`defaults.cue:54`) | SIGHUP with an invalid document leaves the running generation untouched (`serve.go:955`); a changed `listeners`, `logging` or `node` field that only a restart applies is left out, the rest is applied, and one WARN names it as taking effect on restart (`internal/config/restart.go:89`, `internal/monitor/transaction.go:541`, #494, #532); a SIGHUP while a takeover is under way is refused with a WARN (`serve.go:981`, #2684) |
 | public delivery server | `internal/output/listeners.go`, routes in `origin.go:383` | HTTP from players and CDN on `:8081` (`defaults.cue:15-16`) | one goroutine per connection | store, timeline, renderers, slate regeneration | sync request/response, chunked body while a segment grows | readHeader 10s, read 30s, write 0s (unbounded, streaming), idle 120s (`defaults.cue:18-23`) | drained first on shutdown; 404 for unknown channel; 503 counted by A20 |
 | control server | `internal/output/listeners.go`, routes in `internal/monitor/handler.go:396-442` | HTTP from operators and Prometheus on `:8080` (`defaults.cue:44-45`) | one goroutine per connection | config store, hub, health, preview, timeline, schedules; the delivery origin's own handler under `/origin/*` for the console's player; Prometheus, for the series routes | sync | readHeader 10s, read 30s, write 30s, idle 120s (`defaults.cue:49-52`) | serves the operator console at `/` and its embedded files (`internal/monitor/handler.go:374-380`); bearer required off loopback, else startup refusal (`internal/monitor/auth.go`); `/healthz` and `/readyz`'s status answer without it, `/readyz`'s reason only with it (`internal/monitor/handler.go:345-352`, #798); a configuration write is a 503 while a takeover is under way (`internal/monitor/transaction.go:729`, #2684); drained last, outliving delivery and the channels |
-| SRT contribution door | `internal/ingest/srt.go:1174` `NewSRTDoor`, bound before the pair (`cmd/open-origin/serve.go:388-395`); on a takeover, whose hand-off does not pass its socket, bound once the running node's door has closed (`srt.go:1241` `Bind`, ADR-0017) | an SRT caller connecting, routed by `streamid`, which on a listener input must be the input's own `<channel>/<input>` (`input.cue:148-160`, #505) | one goroutine per connection | the per-input demux session | async | peer-idle 5s (`listeners.cue:444`), without a payload for the `lossTimeout` of the channel it routes to unless `readTimeout` overrides it for the door (`:435`, #2677), TSBPD latency 120ms (`:421`) | refuses a new caller as `draining` from the drain's start and is closed after the channel phase, never drained (`internal/ingest/refusals.go:16-21`); a door that dies is logged and left dead, delivery is untouched (`cmd/open-origin/serve.go:409-413`); a second caller for a route already held is refused and the incumbent keeps it (`internal/ingest/refusals.go:8-14`, #347) |
+| SRT contribution door | `internal/ingest/srt.go:1175` `NewSRTDoor`, bound before the pair (`cmd/open-origin/serve.go:389-396`); on a takeover, whose hand-off does not pass its socket, bound once the running node's door has closed (`srt.go:1242` `Bind`, ADR-0017) | an SRT caller connecting, routed by `streamid`, which on a listener input must be the input's own `<channel>/<input>` (`input.cue:148-160`, #505) | one goroutine per connection | the per-input demux session | async | peer-idle 5s (`listeners.cue:444`), without a payload for the `lossTimeout` of the channel it routes to unless `readTimeout` overrides it for the door (`:435`, #2677), TSBPD latency 120ms (`:421`) | refuses a new caller as `draining` from the drain's start and is closed after the channel phase, never drained (`internal/ingest/refusals.go:16-21`); a door that dies is logged and left dead, delivery is untouched (`cmd/open-origin/serve.go:410-414`); a second caller for a route already held is refused and the incumbent keeps it (`internal/ingest/refusals.go:8-14`, #347) |
 | eRTMP contribution door | accept loop from `internal/ingest/ertmp.go:791`; the socket is bound by `internal/output` | a publisher dialling, routed by `app` + stream key | one goroutine per connection | the per-input unit producer | async | idle 5s — a publish deadline, not an HTTP keep-alive (`listeners.cue:508`) | `republish` decides whether a second publisher is refused or replaces the incumbent (`input.cue:229`); a new publish during a drain is refused as `draining` (`internal/ingest/ertmp.go:953`) |
 | CMAF-Ingest contribution door | HTTP handler from `internal/ingest/cmafingest.go`, mounted by `internal/output` | an encoder POSTing to a path prefix | one goroutine per request, and one request per track for the life of the channel | the per-input unit producer | async | read 0s, so a chunked POST is never cut on a timer (`listeners.cue:543`, #286), and a positive one beside `sourceIdleTimeout` is refused (`internal/config/load.go:1345`, #1152); idle 120s (`listeners.cue:584`), `sourceIdleTimeout` 8s between complete fragments of a track, the input reported gone once every track is past it and one idle track under a live one left to `lossTimeout` (`:575`, #1271) | the one transport delivering a whole segment at a time, which the liveness rules are told explicitly rather than left to infer (`internal/ingest/delivery.go`); a source not already publishing is refused as `draining` during a drain (`internal/ingest/cmafingest.go:1550`) |
 | door limiter, one per door | `internal/ingest/limits.go` | every accepted connection | shared, per door | the door's accept path | sync | — | bounds connections, attempts per minute and bytes per second per source, where every request of one CMAF-Ingest source shares one budget (`internal/ingest/limits.go:32-38`, #492); all three default to 0, meaning no bound (`listeners.cue:329-365`) |
 | channel supervisor, one per channel | `internal/hub/supervise.go` | `hub.Start` after listeners bind; reconcile | one goroutine per channel | builds source and sink | async | backoff base 1s, factor 2, cap 60s; stable after 5m (`defaults.cue:91-98`) | more than 5 restarts in 10m is terminal `failed` (`internal/hub/restart.go:117`); permanent defect or stale term fails at once |
 | ingest branch, one per input | `internal/ingest/composite.go`, `seam.go` | socket bound or connection accepted at channel start | one goroutine per input, merged into one trunk | a demux session (datagram shape) or the merge directly (unit shape) | async over `chan MediaUnit` | heartbeat 5s (`channel.cue:38`) | above the merge a bounded window may drop with gap accounting; below it dropping is forbidden (`internal/ingest/doc.go`) |
-| hls-pull ingest branch, one per `hls-pull` input, with a follower per bound track | `internal/ingest/hlspull.go:1139` `dialHLSPull`, `:1359` `follower`; the first read, `:993` `ReadFirst`, is the composition root's (`cmd/open-origin/firstread.go`) | the channel's admission, once its first read is applied | one goroutine per bound track beside the session's | the origin's master and media playlists and segments, then CMAF-Ingest's decode path, and `ingest.Frontier` | async | a playlist request has T whole; a segment still in time has its position's deadline; a request with no headers after T/2 is sent again beside the first (`hlspull.go:50-62`) | a segment completing after its deadline is decoded and counted on `open_origin_dropped_units_total{edge="hls-pull"}` and never offered; one the origin never served costs its position, which the filler covers; a track idle for 3·T is counted, and every track idle reports the input lost (`hlspull.go:102-109`, #1285, #1286) |
+| hls-pull ingest branch, one per `hls-pull` input, with a follower per bound track | `internal/ingest/hlspull.go:1177` `dialHLSPull`, `:1397` `follower`; the first read, `:1031` `ReadFirst`, is the composition root's (`cmd/open-origin/firstread.go`) | the channel's admission, once its first read is applied | one goroutine per bound track beside the session's | the origin's master and media playlists and segments, then CMAF-Ingest's decode path, and `ingest.Frontier` | async | a playlist request has T whole; a segment still in time has its position's deadline; a request with no headers after T/2 is sent again beside the first (`hlspull.go:50-62`) | a segment completing after its deadline is decoded and counted on `open_origin_dropped_units_total{edge="hls-pull"}` and never offered; one the origin never served costs its position, which the filler covers; a track idle for 3·T is counted, and every track idle reports the input lost (`hlspull.go:102-109`, #1285, #1286) |
 | redundancy arbiter, one per group | `internal/ingest/redundancy.go` | a standby declared on the channel | one per redundant group, inside the merge | one `loss.Detector` per leg | async | the channel's own `lossTimeout` and `hysteresis` — deliberately not a second set | switches the carrying leg; `switchBack` decides whether a recovered active takes it back (`channel.cue:303`) |
 | sink (anchor, packager, writer) | `internal/channel/sink.go` | the channel's pipeline | one goroutine per channel | store, timeline, preview cells, health reporter | async | segment 2s, chunk 500ms, hysteresis 5s, maxDuration 0s = off (`channel.cue:85`, `:124`, `:411`, `:423`) | loss switches the track to slate; a defect ends the run with `hub.ErrPermanentDefect` |
 | store janitor and spill | `internal/store/partition.go`, `spill.go` | partition roll | per store | disk when `segdir` is set | async | retention = `window` 60s, or 4h when unset on a node with a disk tier (`channel.cue:145-155`, #1523), never less than three target durations of whole segments plus two, (⌈3T/d⌉ + 2)·d (`channel.cue:132-139`, #523, #607, #662); with thumbnails on, never less than ⌈3T/S⌉·S plus two segments on the sheet span S = 3k·d, which is then the default too (`:141-146`, `internal/timing/window.go:68`, #1162) | a spill tier refusing packs is A11; eviction is by whole partition, never per segment; a quota is required alongside `segdir` (`node.cue:72`) |
-| timeline watcher | `logTimeline` in `cmd/open-origin/serve.go:723` | channel start | one goroutine | logger | async | none | logs a marshal error and continues |
-| preview decoder | `internal/preview/decoder.go:157-164` | control request for `/preview.jpg`, and a thumbnail stage's tile, which takes its channel's permit (`cmd/open-origin/serve.go:313-315`, #481) | one decode permit per channel, shared by its `/preview.jpg` and its tiles (#1604) | preview cells | sync on request | cadence 10s, deadline 2s, maxPixels 8912896 (`defaults.cue:120-124`), applied again on every reload (`decoder.go:259`, #534) | a decoder panic is A22 |
+| timeline watcher | `logTimeline` in `cmd/open-origin/serve.go:724` | channel start | one goroutine | logger | async | none | logs a marshal error and continues |
+| preview decoder | `internal/preview/decoder.go:157-164` | control request for `/preview.jpg`, and a thumbnail stage's tile, which takes its channel's permit (`cmd/open-origin/serve.go:314-316`, #481) | one decode permit per channel, shared by its `/preview.jpg` and its tiles (#1604) | preview cells | sync on request | cadence 10s, deadline 2s, maxPixels 8912896 (`defaults.cue:120-124`), applied again on every reload (`decoder.go:259`, #534) | a decoder panic is A22 |
 | thumbnail stage, one per Configuration on a channel with `thumbnails: true` | `internal/channel/thumbnail.go:206` `start`, `:290` `run` | the Configuration opening, with an AVC or HEVC video track | one goroutine, fed by the sink through a queue one sheet's positions deep that it never waits on (`thumbnail.go:153`, `:220` `tap`) | the preview decoder, the store through the Configuration's writer | async | the decoder's deadline | a tile track whose picture the decode budget refuses opens no image track (`thumbnail.go:114`, #1158); a full queue or a failed decode leaves a blank tile, counted on `open_origin_thumbnail_failures_total` by reason; no media segment waits for it; a tile's decoder panic is A22 and one ERROR line (`deploy/alerts.yaml:562`, `thumbnail.go:350`; #481, #996, #1139); priced at admission as one unit (`internal/hub/cost.go:185`, #485) |
 | schedule poll loop, one per running channel with an XMLTV `schedule`, and its follower, one per running channel | `internal/schedule/schedule.go` `Schedule.Run`, started by its follower, `Followed.Run` in the same file, which the sink stage starts in `internal/channel/stages.go` | the channel's pipeline starting; stops with it | one goroutine; the follower is one more on every running channel, the hourly default's included, since that is how an added `schedule` is seen | the XMLTV file | async | polls every 30s (`schedule.PollInterval`); the follower reads the channel's `schedule` from the live configuration at the same cadence | a failed read or parse keeps the last good read; the WARN lines it logs, and when, are the user guide's (section 5, "The programme schedule"); a `schedule` edit is live (`config.LiveFields`), so it rebuilds nothing: the follower stops the loop and starts one on the new source; a hung read stalls only the loop inside it, and the sink, `/api/streams` and `/metrics` read the last good read, which ages; a loop stopped while its read hangs returns once the read does, so until then each stop leaves one goroutine behind: an edit's new loop reads its own file under its own lock, and a restart's waits on the hung loop's lock, a growth the restart-storm limit bounds (#1294, #1402, #1423) |
 | console series routes | `internal/monitor/series.go:223` `seriesRoute`, `:241` `nodeSeriesRoute` | the console asking for a channel's or the node's trend | one goroutine per request | the Prometheus server `prometheus.url` names: a `query_range` of a PromQL template the page picks by name and never writes | sync | 5s for every query of one request (`series.go:163`) | an unreachable, slow or too young Prometheus is a 200 whose body says why, never a 5xx, so an open console cannot raise A21; `prometheus` is read per request off the current generation, so repointing it restarts nothing (`internal/monitor/doc.go`, `internal/config/restart.go`; MON-16, #1510) |
-| hand-off server, one per node with a `segdir` | `cmd/open-origin/takeover.go:440` `serveHandoff`, on `<segdir>/.state/handoff.sock`, mode 0600 (`internal/ingest/handoff.go:112` `ListenHandoff`) | a `serve --takeover` connecting | one taker at a time: a second start is refused by the segdir lock (`cmd/open-origin/takeover.go:372`) | the taker: the passed sockets and anchors, then every datagram read, both sides' cuts, the seal, the answer and the end | async; it never waits on the taker, and the first frame the connection cannot take whole stops the forwarding (`internal/ingest/takeover.go`, #2314) | the same-cut bound, five positions of the largest d among the channels it judges (`cmd/open-origin/takeover.go:921`); the drain timeout for an answer after the seal (#2331) | a cut that differs, the bound, or another protocol version refuses before the seal and the node runs on; a taker gone or silent after the seal leaves the node to take its writer terms back; a node that cannot open the socket starts without it and cannot be taken over (`takeover.go:453-458`) |
-| taker, during a takeover only | `serve --takeover`: `cmd/open-origin/takeover.go:38` `takeOver`, `:191` `takeOverWrites` | an operator, or the console's Restart (`:738`) | a second process on the same host, config and segdir | the running node's hand-off socket, the shared timeline database, the volume | async | no limit on the running node's end once it answered: past one drain timeout it says so once at WARN (ADR-0017, Consequences) | writes nothing before the running node acknowledges its answer; refused, it exits with status 1 and the running node runs on |
+| hand-off server, one per node with a `segdir` | `cmd/open-origin/takeover.go:441` `serveHandoff`, on `<segdir>/.state/handoff.sock`, mode 0600 (`internal/ingest/handoff/handoff.go:112` `Listen`) | a `serve --takeover` connecting | one taker at a time: a second start is refused by the segdir lock (`cmd/open-origin/takeover.go:373`) | the taker: the passed sockets and anchors, then every datagram read, both sides' cuts, the seal, the answer and the end | async; it never waits on the taker, and the first frame the connection cannot take whole stops the forwarding (`internal/ingest/handoff/takeover.go`, #2314) | the same-cut bound, five positions of the largest d among the channels it judges (`cmd/open-origin/takeover.go:922`); the drain timeout for an answer after the seal (#2331) | a cut that differs, the bound, or another protocol version refuses before the seal and the node runs on; a taker gone or silent after the seal leaves the node to take its writer terms back; a node that cannot open the socket starts without it and cannot be taken over (`takeover.go:454-459`) |
+| taker, during a takeover only | `serve --takeover`: `cmd/open-origin/takeover.go:39` `takeOver`, `:192` `takeOverWrites` | an operator, or the console's Restart (`:739`) | a second process on the same host, config and segdir | the running node's hand-off socket, the shared timeline database, the volume | async | no limit on the running node's end once it answered: past one drain timeout it says so once at WARN (ADR-0017, Consequences) | writes nothing before the running node acknowledges its answer; refused, it exits with status 1 and the running node runs on |
 | node clock sampler | `internal/monitor/nodeclock.go` | metric scrape | one per node | the wall and monotonic clocks | sync | absent until 60s of scrapes are in hand | publishes this host's own wall-versus-monotonic slew, so an operator can tell NTP here from a drifting encoder there; wired into no re-anchor decision on purpose |
 | ACME manager | `internal/output/acme.go:99` | a listener with `tls.mode: acme` | certmagic's own goroutines | ACME issuer, storage dir | async | `acmeObtainTimeout` at bind | bind fails if the first certificate cannot be obtained |
 
@@ -854,14 +854,14 @@ flowchart TB
 | open-origin process | all runtime units above | 1 per node; role `all-in-one` default, `packager`, `view`, `worker` accepted (`node.cue:14`, `defaults.cue:64`) | none defined in repo | `:8081` public (host `""`), `:8080` control (host `127.0.0.1`) (`defaults.cue:15-16`, `:44-45`) | grid recomputed from wall clock on restart; with `segdir`, the timeline, the writer terms, the programme journals and the packs are on the volume and a restart reads them back, and without it the process is otherwise stateless. The console's Restart starts `serve --takeover` beside it, in a session of its own, which takes it over; under a systemd service unit's default `KillMode=control-group` the old process's exit stops that successor too (`cmd/open-origin/takeover.go` `restarter`, ADR-0017) |
 | taker process | the runtime units above, beside the running node until that node exits | 0 or 1, during a takeover only | | the running node's passed sockets; it accepts on none until the running node has drained | a taker that dies after it answered leaves no node: a supervisor must start one, at a restart's cost (ADR-0017, Consequences) |
 | contribution doors | the SRT, eRTMP and CMAF-Ingest accept paths | 0 to 3 per node, each optional (`listeners.cue:44-46`) | | an operator-declared host and port — **there is no default port**; `#Listener` constrains only the range (`listeners.cue:110`), and the loader refuses two listeners on one port and interface, the SRT door's UDP port excepted against TCP ones (`internal/config/load.go:1114`, #506). `examples/contribution-doors.cue:76-107` uses 5010, 5011 and 5012 | none; a door holds no state |
-| per-input UDP/RTP sockets | one ingest branch each | one per udp or rtp input | | the input's own `host` and `port` (`input.cue:62-107`); a multicast input binds wildcard and joins the group; the loader refuses either on the SRT door's UDP port and interface (`internal/config/load.go:1162-1174`, #524); with `allowSources` set, a datagram from any other address is dropped at the read and counted (`internal/ingest/udp.go:523` `sourceAllowlist`); each asks for a 4 MiB receive buffer and logs a smaller grant once (`internal/ingest/udp.go:52`, ING-16); a takeover passes each to the taker rather than binding it twice (S7); and on Linux a multicast socket receives only the group it joined (`internal/ingest/multicastall_linux.go:11`; #826) | none |
-| in-memory ring | segment hot tier | 1 per process | | not exposed | lost on restart; refills at one segment per `d`. A node without `segdir` warns at start when its channels' windows outgrow the memory it can see, a cgroup's `memory.max` or else physical memory (`cmd/open-origin/memory.go`, `cmd/open-origin/serve.go:1997`, #2677) |
+| per-input UDP/RTP sockets | one ingest branch each | one per udp or rtp input | | the input's own `host` and `port` (`input.cue:62-107`); a multicast input binds wildcard and joins the group; the loader refuses either on the SRT door's UDP port and interface (`internal/config/load.go:1162-1174`, #524); with `allowSources` set, a datagram from any other address is dropped at the read and counted (`internal/ingest/udp.go:512` `sourceAllowlist`); each asks for a 4 MiB receive buffer and logs a smaller grant once (`internal/ingest/sockbuf/sockbuf.go:11`, ING-16); a takeover passes each to the taker rather than binding it twice (S7); and on Linux a multicast socket receives only the group it joined (`internal/ingest/multicastall_linux.go:11`; #826) | none |
+| in-memory ring | segment hot tier | 1 per process | | not exposed | lost on restart; refills at one segment per `d`. A node without `segdir` warns at start when its channels' windows outgrow the memory it can see, a cgroup's `memory.max` or else physical memory (`cmd/open-origin/memory.go`, `cmd/open-origin/serve.go:1998`, #2677) |
 | `node.segdir` volume | disk spill tier, packs per partition, each channel's programme journal (`internal/store/programmes.go:40`), and under `.state` the timeline's database and the hand-off socket (`internal/store/reclaim.go:107-128`) | 0 or 1 per process (`node.cue:59`); a running node holds it by a lock, and only a `--takeover` start shares it (`internal/store/fence.go:132`) | | not exposed | reclaimed at startup; survives SIGKILL (`internal/store/reclaim.go`); a timeline database that stopped taking rows is set aside at the next start as `timeline.db.broken-<time>` (`internal/store/reclaim.go:164-170`). `segdirQuota` is required alongside it (`node.cue:72`) |
 | `tls.storage` directory | ACME certificates and account | 0 or 1 per listener (`internal/output/acme.go`) | | not exposed | renewed in-process by certmagic |
 | Prometheus | scrapes `/metrics`, evaluates `deploy/alerts.yaml`; and, when `prometheus.url` is set, answers the console's trend queries | external | | reaches `:8080`; the node reaches it at `prometheus.url`, an http or https URL with no credential in it (`internal/config/schema/config.cue`) | rules assume a 15s scrape, 1m evaluation and a 2s grid (`deploy/alerts.yaml:23-25`) |
 | HLS origin | the source of an `hls-pull` input: master and media playlists and CMAF segments | external, one per `hls-pull` input, and a channel takes at most one | | reached by the node, never reaching it: only the master's own host, at any port, and the hosts the input's `allowHosts` names, and a redirect hop is held to the same rule; the environment's proxy is never read (`internal/ingest/hlspull.go:116-124`, ADR-0015) | none; a restart reads the origin again |
 | CDN or load balancer | fronts the public listener, terminates TLS unless the listener does | external | | | readiness on `/readyz` drives routing during drain; the probe needs no token, the reason does (#798) |
-| Postgres | lease, timeline, config for multi-node HA | external | | | not connected in this build, and one node's timeline and writer terms are the SQLite file on its `segdir` volume instead (`internal/timeline/database.go`); configuration validates and warns `configured_inert` (`cmd/open-origin/serve.go:1657-1665`, `examples/ha-profile.cue`) |
+| Postgres | lease, timeline, config for multi-node HA | external | | | not connected in this build, and one node's timeline and writer terms are the SQLite file on its `segdir` volume instead (`internal/timeline/database.go`); configuration validates and warns `configured_inert` (`cmd/open-origin/serve.go:1658-1666`, `examples/ha-profile.cue`) |
 
 TLS is per listener, doors included: none, `static` (a certificate path plus a key reference), or
 `acme` (domains, email and storage required) (`internal/config/schema/listeners.cue:170-254`,
@@ -869,7 +869,7 @@ TLS is per listener, doors included: none, `static` (a certificate path plus a k
 its own encryption (`listeners.cue:376-378`). A door bound off loopback must be guarded: the loader
 refuses a CMAF-Ingest door with auth `none` there, and an SRT door with no passphrase unless every
 listener-mode input routed through it declares its own (`listeners.cue:385-391`,
-`:588-592`; #364, #509). Every door secret is at least 10 bytes (`cmd/open-origin/serve.go:2732`,
+`:588-592`; #364, #509). Every door secret is at least 10 bytes (`cmd/open-origin/serve.go:2733`,
 #774). Secrets are references to an environment variable or
 a file, never literals, and one function resolves them (`internal/config/secret.go:65`,
 `examples/ha-profile.cue`). CI runs on GitHub-hosted `ubuntu-latest`; the nightly oracle and DASH-IF
@@ -881,7 +881,7 @@ lanes need Docker (`.github/workflows/nightly.yml`).
 |---|---|---|---|---|
 | S1.1 | Delivery edge, Ingest | `internal/output/listeners.go`, `internal/ingest` | encoder → door, or encoder → the branch's own socket, or the pull branch → origin | open-origin process; a door port from `listeners`, a udp/rtp port from the input, or an outbound connection to the HLS origin |
 | S1.2 | Demux | `internal/demux` | ingest branch → demux (same goroutine), or no demux at all on the unit-producer shape | open-origin process |
-| S1.3 | Generation, Timing, Ingest | `internal/channel`, `internal/timing`, `internal/ingest/frontier.go` | branches → merge → trunk → sink; on a PDT-anchor channel the origin-edge clock beside it | open-origin process |
+| S1.3 | Generation, Timing, Ingest | `internal/channel`, `internal/timing`, `internal/ingest/inputclock` | branches → merge → trunk → sink; on a PDT-anchor channel the origin-edge clock beside it | open-origin process |
 | S1.4 | Packaging | `internal/packager` | sink → packager (in the sink goroutine) | open-origin process |
 | S1.5 | Archive, Timeline | `internal/store`, `internal/timeline` | sink → store Put, sink → timeline append | in-memory ring, `segdir` volume if set |
 | S1.6 | Rendering, Delivery edge | `internal/hls`, `internal/dash`, `internal/output` | player → CDN → public server → timeline | `:8081`, CDN |
@@ -895,10 +895,10 @@ lanes need Docker (`.github/workflows/nightly.yml`).
 | S2.6 | Loss, Timing | `internal/loss`, `internal/ingest/seam.go`, `internal/timing/anchor.go`, `internal/timing/stage.go` | sustained run → `LIVE`, re-anchored only if the anchor no longer places it; a rebound session's first unit → judged on the anchor | open-origin process |
 | S3.1-2 | Node self-report | `internal/monitor`, `internal/monitor/restart.go` | signal → signal loop → readiness; Restart → `serve --takeover` | open-origin process; the CDN sees `/readyz` fail |
 | S3.3-4 | Ingest, Delivery edge, Supervision, Node self-report | `internal/ingest` (`RefusedDraining`), `internal/output/listeners.go`, `internal/hub`, `internal/monitor/transaction.go` | doors refuse new sessions → DrainDelivery → channels stop under the transaction lock → CloseIngest → DrainControl | open-origin process; doors close after the channel phase |
-| S3.5-6 | Archive, Timeline, Ingest | `internal/store/reclaim.go`, `internal/store/programmes.go`, `internal/timeline/database.go`, `internal/ingest/frontier.go` | exit 0 → startup → reclaim `segdir`, read the timeline database back, replay the programme journal; a resumed pull channel → fetch the span the volume lacks | `segdir` volume; the HLS origin |
+| S3.5-6 | Archive, Timeline, Ingest | `internal/store/reclaim.go`, `internal/store/programmes.go`, `internal/timeline/database.go`, `internal/ingest/inputclock` | exit 0 → startup → reclaim `segdir`, read the timeline database back, replay the programme journal; a resumed pull channel → fetch the span the volume lacks | `segdir` volume; the HLS origin |
 | S4.1-2 | Node self-report | `internal/monitor/handler.go` | operator → control server | `:8080` |
 | S4.3-4 | Configuration plane, Supervision | `internal/config`, `internal/hub/reconcile.go`, `cmd/open-origin/validate.go` | transaction → document write → reconcile; `open-origin validate` → the loader alone, in a process of its own | open-origin process, config file on local disk |
-| S4.5 | Configuration plane | `cmd/open-origin/serve.go:963` `reapply`, `internal/monitor/transaction.go` | SIGHUP → signal loop → reload under the transaction lock | open-origin process |
+| S4.5 | Configuration plane | `cmd/open-origin/serve.go:964` `reapply`, `internal/monitor/transaction.go` | SIGHUP → signal loop → reload under the transaction lock | open-origin process |
 | S4.6 | Configuration plane | `internal/config/restart.go`, `internal/monitor/transaction.go` | transaction or reload → restart-only fields named → answer and one WARN line | open-origin process |
 | S4.7 | Supervision, Timing, Rendering, Archive | `internal/hub/reconcile.go`, `internal/timing/projection.go`, `internal/hls`, `internal/dash`, `internal/store/partition.go` | reconcile → channel restart → new Configuration on the timeline → the retired one bounded on its own grid | open-origin process, in-memory ring |
 | S4 (console) | Node self-report | `internal/monitor/ui/ui.go`, `internal/monitor/series.go` | browser → control server → the same transaction as S4.2; a trend: control server → Prometheus | `:8080`, and the Prometheus at `prometheus.url` |
@@ -908,8 +908,8 @@ lanes need Docker (`.github/workflows/nightly.yml`).
 | S6.3-5 | Delivery edge, Rendering, Archive | `internal/output/channels.go`, `internal/output/programmes.go`, `internal/output/origin.go` | player → public server → timeline read, store read, the last position cut | `:8081`, in-memory ring or `segdir` |
 | S6.6 | Node self-report | `internal/monitor/catchup.go` | console → control server → the programmes list and the timeline | `:8080` |
 | S7.1 | Node self-report, Archive | `internal/monitor/restart.go`, `cmd/open-origin/takeover.go`, `internal/store/fence.go` | operator or Restart → `serve --takeover` → the segdir lock | the same host; `segdir` volume |
-| S7.2 | Ingest, Timeline | `internal/ingest/handoff.go`, `internal/timeline/database.go` | taker → hand-off socket → sockets and anchors; the anchor kept from the timeline database | `<segdir>/.state/handoff.sock`, `timeline.db` |
-| S7.3-4 | Ingest, Archive, Timeline | `internal/ingest/takeover.go`, `internal/store/takeover.go`, `internal/timeline/takeover.go`, `internal/held` | forwarded reads → the taker's pipeline, its writes held; cuts compared → seal → writer terms taken | both processes; `segdir` volume |
+| S7.2 | Ingest, Timeline | `internal/ingest/handoff/handoff.go`, `internal/timeline/database.go` | taker → hand-off socket → sockets and anchors; the anchor kept from the timeline database | `<segdir>/.state/handoff.sock`, `timeline.db` |
+| S7.3-4 | Ingest, Archive, Timeline | `internal/ingest/handoff/takeover.go`, `internal/store/takeover.go`, `internal/timeline/takeover.go`, `internal/held` | forwarded reads → the taker's pipeline, its writes held; cuts compared → seal → writer terms taken | both processes; `segdir` volume |
 | S7.5 | Delivery edge, Ingest, Archive | `cmd/open-origin/takeover.go` (`takenOver`, `takeOverWrites`), `internal/output/listeners.go` | answer → the running node drains and exits → the taker writes what it held, reads the sockets, accepts | the passed sockets; `segdir` volume |
 
 ## Gaps
@@ -921,7 +921,7 @@ lanes need Docker (`.github/workflows/nightly.yml`).
   repository or is not yet written.
 - **Node roles are declared, not exercised.** The schema accepts `packager`, `view` and `worker`
   (`node.cue:14`), and ADR-0013 defines what each runs, but this build runs every role as
-  `all-in-one`; the HA profile logs `configured_inert` (`cmd/open-origin/serve.go:1657-1665`) and
+  `all-in-one`; the HA profile logs `configured_inert` (`cmd/open-origin/serve.go:1658-1666`) and
   `go.mod` carries no Postgres driver. ADR-0003's leader election, fencing across nodes, and
   follower backfill are design, not code, except for the term-fenced write and append sessions
   already in `internal/store` and `internal/timeline`. The writer term that fences two processes

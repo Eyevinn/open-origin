@@ -423,7 +423,7 @@ SVT, which lists a segment up to 6.6 s after its end. The track then stayed on f
 origin's PDT came forward again. The user chose option (c) on #1342: on this anchor alone, the
 channel judges its positions on the origin's own edge. Every other anchor keeps the wall clock.
 
-**The clock** (`internal/ingest` `Frontier`). On every load, each track's follower records the end of
+**The clock** (`internal/ingest/inputclock` `Frontier`). On every load, each track's follower records the end of
 the newest segment listed (its PDT plus its EXTINF) and the instant that end was first listed. The
 clock at t is the newest such end plus the time since it was listed. It never runs ahead of t and
 never more than the cap behind it. It decides when a position is due, never where one is: positions
