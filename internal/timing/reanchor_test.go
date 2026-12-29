@@ -20,7 +20,7 @@ import (
 // *disagreement between renditions*, and that is not incidental to them — it is
 // the whole reason the fixture exists.
 //
-// `45a6efd` was this exact defect one field over: observeGOP held one cadence for
+// The same defect was once one field over: observeGOP held one cadence for
 // the whole stage where a ladder needs one per encoder, and it passed its test
 // because ladderFixture gives every rendition identical timestamps by
 // construction. A single evidence buffer for the stage would fail the same way
@@ -1911,7 +1911,7 @@ func TestOnlyTheReferenceLegMovesTheMapInEveryArrivalOrder(t *testing.T) {
 // nearest-slot placement took the half where an IDR stamped 1 ms early lost
 // its position; what was left was the sibling veto reading which leg's units
 // of one instant came first, so the same feed opened a different number of
-// Intervals and lost different positions in each order (W at 13488d4a: 2,681
+// Intervals and lost different positions in each order (2,681
 // of 6,880 row pairs). Only the reference moving the map, the channel's
 // Intervals, each leg's lost positions and its refused units are the same
 // whichever leg's units come first. The jitter itself is #1101's trade

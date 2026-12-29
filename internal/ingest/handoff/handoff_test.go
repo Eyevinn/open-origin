@@ -269,7 +269,7 @@ func TestTheRunningNodeSealsOnlyWhenTheTakerCutEveryTrackAsItDid(t *testing.T) {
 }
 
 // TestTheGateWaitsForEveryTrackItGatesNotOnlyThoseThisNodeHasPackaged is the
-// PDT arm of #2402's lane, red in the lead's parallel gate of 75ae7d06: a
+// PDT arm of #2402's lane, seen red once in a parallel run: a
 // gate on a channel's video and audio passed once the video agreed, at a
 // boundary where this node had packaged the video's position and not yet the
 // audio's, so the press sealed with the audio never compared. The gate is

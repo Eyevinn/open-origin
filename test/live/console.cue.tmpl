@@ -4,7 +4,7 @@
 //
 // ladder is filler.cue.tmpl's shape on the hi and mid legs, and stays LIVE: the
 // console's player plays it. It publishes thumbnails, so the player's seek-bar
-// hover has a tile to draw (#1860); the loader refuses a thumbnails window under
+// hover has a tile to draw; the loader refuses a thumbnails window under
 // 94 s at d = 2 s, so its window is 120 s, as thumbnails.cue.tmpl's. cut is the
 // lo leg alone, which the lane cuts, so the whole channel goes to filler and the
 // timeline bar draws the span. The harness feeds each leg video and audio; each
@@ -23,7 +23,7 @@ node: role: "all-in-one"
 node: timingInvariants: true
 prometheus: url: "http://127.0.0.1:@PROMETHEUS_PORT@"
 // One channels struct, not a `channels:` line per channel: the editor edits a
-// member in the one top-level field that declares it (#1544).
+// member in the one top-level field that declares it.
 channels: {
 	ladder: {
 		inputs: {
@@ -37,7 +37,7 @@ channels: {
 		thumbnails:      true
 	}
 	// cut's window is an expression, so the editor's drawer has a value to show
-	// it evaluates to (#1547), and the lane edits the hidden field it reads.
+	// it evaluates to, and the lane edits the hidden field it reads.
 	cut: {
 		inputs: lo: {address: {transport: "udp", host: "127.0.0.1", port: @INPUT_LO_PORT@}, tracks: [{name: "v540", kind: "video", bandwidth: 900000}]}
 		segmentDuration: "2s"

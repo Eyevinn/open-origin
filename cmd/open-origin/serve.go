@@ -1832,8 +1832,7 @@ type segDirReclaimer interface {
 // start empty — so segdirQuota, which is the node's promise about the volume,
 // silently understates by however much media is down there. A node restarted a
 // few times can fill a volume while reporting itself well inside its ceiling,
-// with every series green. That is the same shape as the defect 6b845d7
-// measured, and it is why "warn and continue" is not an option: a warning would
+// with every series green. That defect has been measured once, and it is why "warn and continue" is not an option: a warning would
 // leave the promise false and merely say so.
 //
 // **The first version of this fixed it by deleting everything, and that cost

@@ -198,7 +198,7 @@ func sampleSizes(t *testing.T, body []byte) string {
 // holds only what the later bridge's first segment covers, and an audio
 // segment (96256 ticks against a 96000-tick position) starts partway into one
 // almost every time, so it is short on one node by construction when the two
-// bridges join one segment apart (review B1 of PR #1253, probe 27b5e33).
+// bridges join one segment apart.
 func TestTwoHLSBridgesFeedTwoNodesByteIdenticalSegments(t *testing.T) {
 	t.Parallel()
 	master := startHLSOrigin(t)

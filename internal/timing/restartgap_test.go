@@ -535,7 +535,7 @@ func TestAnAudioTrackThatReturnsAloneKeepsItsMediaWithNoVideoAtAll(t *testing.T)
 //
 // It was real and it was defaultPlausibilityTolerance, but the distance it
 // measured was the age of the anchor plus the outage rather than the outage:
-// measured at 5f02c40, a returning audio track was partly placed at 59 s since
+// measured before the repair, a returning audio track was partly placed at 59 s since
 // the anchor and wholly refused at 60 s. That boundary is no longer reachable
 // by such a track, because the run is repaired before place is ever asked to
 // judge it — which is worth a test of its own, since a threshold nobody can

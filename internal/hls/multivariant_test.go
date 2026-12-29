@@ -447,7 +447,7 @@ func TestAMeasuredVariantStatesItsAverageBandwidth(t *testing.T) {
 // at render time, and a multivariant playlist a player fetches once at startup
 // keeps that mean for the session.
 //
-// The numbers are the macOS lane's own at b55d90d, read out of that run's
+// The numbers are the macOS lane's own, read out of that run's
 // validator JSON: the 640x360 derived track declared 55_616 bit/s off its first
 // segments and delivered 61_666 over the five minutes that followed.
 // mediastreamvalidator reported it as "Measured average bitrate compared to

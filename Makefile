@@ -57,7 +57,7 @@ LIVE_CORRUPTION_SECONDS ?= 52
 # slower box and a longer suite: the suite had grown by four scenarios twice in
 # one milestone, and the cost of a number that is too large is nothing at all
 # while the cost of one that is too small is the evidence.
-# **The suite outgrew 2700 too, 2026-11-19 at e1a9cd0e, same machine and
+# **The suite outgrew 2700 too, 2026-11-19, same machine and
 # LIVE_PARALLEL=4:** the default run hit the deadline at 581 pass, 0 fail with
 # four lanes still running, and the same commit with 3600 passed 607 with
 # go test's own time at 2748 s (#2236). 3600 is the user's number (2026-11-19),

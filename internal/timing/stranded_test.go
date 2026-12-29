@@ -362,8 +362,7 @@ func (c tornReturn) units() []api.MediaUnit {
 // #198), channel-wide (ADR-0012), and the audio that follows is the same
 // encoder's, on the same clock: it belongs at the new Interval's first
 // position, beside the video, and is not the closed Interval's tail. The two
-// arms are the two shapes #1099's review measured off the filler lane's gates
-// (eea07456, 227e65fc).
+// arms are the two shapes #1099's review measured off the filler lane's runs.
 func TestATornReturnsAudioResumesAtTheVideosPosition(t *testing.T) {
 	t.Parallel()
 	for _, arm := range []struct {

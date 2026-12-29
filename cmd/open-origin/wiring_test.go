@@ -9,7 +9,7 @@ import (
 // This file is the composition root's guard on itself, and it exists because
 // the hermetic gate did not describe the root at all.
 //
-// The exposure was measured before it was chosen (#188). At a480f5c, serve and
+// The exposure was measured before it was chosen (#188). At that time serve and
 // the helpers it calls assemble **78 option fields across 12 structs**. Each
 // one was dropped in turn and the whole suite re-run: 9 were caught by a test,
 // 4 by nothing but an unused-variable compile error — which is not a guard but

@@ -27,7 +27,7 @@ import (
 //
 // Before the fix the last 1.4 s stayed queued until the input closed and was
 // discarded there; live, it waited for the return's arrivals and the sink
-// discarded it under the fill (shortfall 1.88 s in gate 6861c8c6).
+// discarded it under the fill (a shortfall of 1.88 s, seen live).
 func TestAPacedStageReleasesALostSessionsQueueByTheWallClock(t *testing.T) {
 	t.Parallel()
 	const (

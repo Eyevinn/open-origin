@@ -24,8 +24,8 @@ import (
 // it is not "wasted disk": the quota is the node's promise about the volume, and
 // packs nobody counts make the promise false — a node restarted a few times can
 // fill a volume while every signal, including segdirQuota's own accounting,
-// reports it comfortably inside its ceiling. That is the defect b35d61f and
-// 455d1f7 were written for, and it is the one this file must not reintroduce
+// reports it comfortably inside its ceiling. That is the defect the
+// reclaim was first written for, and it is the one this file must not reintroduce
 // from the other side.
 //
 // **The first version of this file closed that hole by deleting everything, and

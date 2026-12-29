@@ -1131,7 +1131,7 @@ func TestATakerThatResumesAfterTheDrainTimeoutTakesNothing(t *testing.T) {
 // the seal. The same-cut gate compares only the tracks the running node
 // forwards datagrams of; with none, the running node seals at once and hands
 // over, rather than waiting on a cut that never comes (the live takeover arms
-// on srt, ertmp and cmaf-ingest, gate of PR #2311 at 5aab051b).
+// on srt, ertmp and cmaf-ingest).
 func TestATakeoverOfANodeFedOverAConnectionSealsWithNoCutToCompare(t *testing.T) {
 	cfg := handoffConfig(t, "news")
 	in := cfg.Channels["news"].Inputs["in"]

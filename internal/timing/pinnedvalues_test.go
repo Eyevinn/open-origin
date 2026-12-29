@@ -8,7 +8,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Values the constants audit at f60b28ae found no test holding (#2673): each
+// Values no other test holds (#2673): each
 // test below fails if the value it names moves in either direction, and states
 // the source the value comes from as a literal, so a test that read the symbol on
 // both sides would not do.

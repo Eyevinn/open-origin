@@ -31,8 +31,8 @@ func outOfBandLine(track string) *regexp.Regexp {
 // 24 and 44 s in).
 //
 // This lane reaches #1450's mechanism, a leg released from the hold past the
-// band after the reference moves the map, only now and then (#1449's run at
-// c41bed7c did), so it does not prove that fix; the timing stage's unit rows
+// band after the reference moves the map, only now and then (#1449's run
+// did), so it does not prove that fix; the timing stage's unit rows
 // do. lo arrives a lag after the instant its units map to that no re-anchor
 // changes: its start after hi's, plus how far into its position hi's
 // anchoring keyframe arrived, which a re-anchor on hi's own jitter keeps. The

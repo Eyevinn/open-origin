@@ -16,9 +16,8 @@ import (
 )
 
 // The volume an upgrade meets (OUT-8): testdata/previousformat/segdir is
-// what origin/main's binary at 52995d73, the epic's base, left behind, which
-// is FLXPACK2 packs and a .configuration record and no .state/, since no
-// released binary wrote a timeline database (user, 2026-11-25, on #2367). It
+// what a binary from before the timeline database left behind: FLXPACK2 packs
+// and a .configuration record, and no .state/ (#2367). It
 // was written by `open-origin serve` with one channel, ch-a, declaring this
 // package's fixture tracks (one UDP input carrying v720 and a-main, d 2s,
 // chunks 500ms, window 60s, segdirQuota set), fed the first 3.2 s of

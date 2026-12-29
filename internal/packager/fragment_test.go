@@ -1954,7 +1954,7 @@ func equalInt64Slices(a, b []int64) bool {
 // every later one until the track truly recovers, renders as an ordinary
 // segment that 404s.
 //
-// Measured live at 84c04b0 on a single-rendition channel: three segments 404ed
+// Measured live on a single-rendition channel: three segments 404ed
 // with no EXT-X-GAP, hls.js retried them and then raised a *fatal*
 // networkError, and playback never resumed. The audio track of the same
 // channel, which had no refusal, closed its span correctly — which is what

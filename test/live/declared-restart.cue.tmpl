@@ -1,7 +1,7 @@
 // Runtime media scratch: @SEGDIR@
 //
 // A declared AVC channel on air on slate before its first packet, then an
-// encoder restart (#371). It pairs with
+// encoder restart. It pairs with
 // TestAnEncoderRestartOnADeclaredChannelPadsWhatTheDecoderCanRead.
 //
 // The declaration is the one #360's rig ran and every value in it is chosen so
@@ -15,7 +15,7 @@
 // carries does not parse, and before #371 both players died on it.
 //
 // One mono AAC track, matching the harness's sine, so the audio half is
-// absorbed with no boundary of its own (#77).
+// absorbed with no boundary of its own.
 listeners: {
 	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
 	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}

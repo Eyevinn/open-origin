@@ -602,7 +602,7 @@ var oracleLaws = []oracleLaw{
 		name: "4",
 		claim: "per track and per Interval, a re-anchor costs at most one position for a step under a frame, " +
 			"and for a step of a frame or more at most two of video and one of audio",
-		source:   "ADR-0008's #1156 correction and its 2026-10-28 addendum; #1384; #1408's row; decision 18 (#2029)",
+		source:   "ADR-0008's 2026-10-19 correction and its 2026-10-28 addendum; #1384; #1408's row; decision 18 (#2029)",
 		families: timingshapes.Families,
 		applies:  func(f timingshapes.Feed) bool { return inContract(f) && f.DividesD() && !holeHasIDR(f) },
 		holds: func(_ *testing.T, r oracleRun) []string {

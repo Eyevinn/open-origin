@@ -448,7 +448,7 @@ func TestADrainCompletesTheSegmentItWasWriting(t *testing.T) {
 	// trails the wall clock by 242–880 ms, and the playlist listed it a further
 	// 0.12–1.23 s after that. So a signal sent off the *playlist* edge landed
 	// anywhere in the first three quarters of the position and the remainder was
-	// anywhere between half a second and a whole one — sixteen runs at eec96a2:
+	// anywhere between half a second and a whole one — sixteen runs:
 	// 0.52, 0.52, 0.54, 0.57, 0.61, 0.77, 0.83, 1.24, 1.25, 1.26, 1.53, 1.58,
 	// 1.87, 1.87, 1.88, 1.92 s, four of the first ten under a half-segment floor,
 	// every one of them a position the channel completed.

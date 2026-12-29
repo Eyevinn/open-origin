@@ -1176,7 +1176,7 @@ func TestAJudgedJumpKeepsItsPositionWhateverItsArrival(t *testing.T) {
 // frame and under a frame is judged too, and moves it by more (decision 33): the
 // replaced anchor carries the closed Interval's audio only below the new
 // boundary, none on that anchor past it, and the one AAC frame that straddles
-// the boundary on the new map is discarded on ReanchorEdge (c9bae7a8: the
+// the boundary on the new map is discarded on ReanchorEdge (the
 // closed position may be short by that one frame). Within half a frame every
 // audio unit is placed.
 func TestAJudgedJumpMovesTheAnchorInstantByItsStep(t *testing.T) {
@@ -1470,13 +1470,13 @@ func TestALateStepWithAGOPShorterThanDReanchorsOnTheNextBoundaryIDR(t *testing.T
 // IDRs in a row sit as late as each other, but the frames between them do not
 // carry it, so it is jitter, judged as such: read as a step, the lattice moved
 // off the frames and the next IDR on time opened its position off a sync unit,
-// a third of all positions lost (99 of 300 over 10 min at 5981a80f).
+// a third of all positions lost (99 of 300 over 10 min).
 //
 // Review r3 R3-B1 adds a frame lost mid-GOP, and a lateness just past half a
 // frame under ±1 ms jitter on every frame: a check that counted the frames
 // after the last IDR read the one as the frames carrying the lateness, and the
-// other whenever the GOP's last frame jittered late (cde275c4). Review r4 adds
-// that lateness on every IDR under jitter, which cde275c4 read as steps without
+// other whenever the GOP's last frame jittered late. A second shape has
+// that lateness on every IDR under jitter, which was once read as steps without
 // losing a position (6 to 30 Intervals in 13 of 20 seeds). A jittered row runs
 // 20 seeds.
 func TestAKeyframeLateOnItsOwnTwiceInARowOpensNothing(t *testing.T) {
@@ -1649,7 +1649,7 @@ func TestAnEarlyStepPastHalfAFrameLosesAtMostOnePosition(t *testing.T) {
 // boundary, sits on the lattice, so misplaced passes it. Every position after
 // that one then follows one that opened off a sync unit, and was refused as a
 // run misplaced had had its IDR for, though that IDR was on the lattice. Only
-// a7d650bd's misread of the IDR's short step as a lost head IDR's gap let an
+// a misread of the IDR's short step as a lost head IDR's gap let an
 // IDR after it through, three positions late; back by a whole frame, onto its
 // boundary, nothing did. The cadence's next IDR re-anchors: at most ADR-0008's
 // two segments, whether the IDR came back half a frame, three quarters or one.

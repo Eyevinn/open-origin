@@ -1940,7 +1940,7 @@ func (r *matrixRun) declareFlapNoise(survives bool) {
 		// timeline shows and a run with none is held at zero.
 		r.expectsReanchorDiscards(boundedByEvents, "a feed that started behind the clock and caught up during the flap "+
 			"returns off its anchor and is re-anchored on, and its units ahead of the first IDR have no Interval: "+
-			"18 units of a-main and 21 of v720 on udp-rtp/ffmpeg-bframes in gate 5e257876 (#1303, #1088)")
+			"18 units of a-main and 21 of v720 on udp-rtp/ffmpeg-bframes in one run (#1303, #1088)")
 	}
 }
 

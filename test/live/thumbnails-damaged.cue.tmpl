@@ -1,4 +1,4 @@
-// The damaged-IDR thumbnail lane's channel (#485): one input, one 320x180 video
+// The damaged-IDR thumbnail lane's channel: one input, one 320x180 video
 // track and one audio track, `thumbnails: true`. The lane feeds it itself, with
 // test/tsfeed's --damage-idr over an encode it generates, so the input carries
 // a picture no decoder can read inside a stream every other stage reads
@@ -20,7 +20,7 @@ channels: ladder: {
 	chunkDuration: "500ms"
 	window: "120s"
 	// The lane reads each tile off v540.m3u8, and a sheet spans 30 s, as long as
-	// the default hlsWindow (#1018), so the playlist lists the whole window.
+	// the default hlsWindow, so the playlist lists the whole window.
 	hlsWindow: window
 	thumbnails: true
 }

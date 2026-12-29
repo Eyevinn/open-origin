@@ -1168,7 +1168,7 @@ func checkListenerPorts(l ListenersConfig, inputs []socket) []FieldError {
 				Msg: fmt.Sprintf("%d on %s is the SRT door's UDP port (listeners.srt.port on %s): an input "+
 					"may not share it on one interface, because the second of the two binds fails at "+
 					"start, or, for a door on every interface bound after the input, the input takes "+
-					"the port's IPv4 datagrams and the door answers no caller (#524)",
+					"the port's IPv4 datagrams and the door answers no caller",
 					in.port, describeHost(in.host), describeHost(door.Host)),
 			})
 		}
@@ -2702,7 +2702,7 @@ func checkRouting(channel ChannelConfig, id, prefix string, paths map[string]str
 				Path: at + "transport",
 				Msg: fmt.Sprintf("%s is reached only through the node's listeners.%s door, which this "+
 					"document does not declare, so no encoder could ever reach it: add a listeners.%s "+
-					"block (#776)", describeDoorInput(address), door, door),
+					"block", describeDoorInput(address), door, door),
 			})
 		}
 
@@ -3163,7 +3163,7 @@ func checkRateNaming(channel ChannelConfig, prefix string) []FieldError {
 			"cannot start at %d/%d fps: the stage holds every unit until it names the rate, %d of them, "+
 			"and it stops the channel at %d; declare the channel's format "+
 			"(frameRate, each video resolution and each audio channels), which names the rate at "+
-			"once%s, or carry fewer tracks (rate-naming-past-held, #1873)",
+			"once%s, or carry fewer tracks (rate-naming-past-held)",
 			video, aac+ac3, rate.Num, rate.Den, held, timing.DefaultMaxHeld, codec),
 	}}
 }

@@ -163,7 +163,7 @@ func runPulled(t *testing.T, ch config.ChannelConfig, segments *store.Memory, ev
 // so the same Configuration resumes. The origin lists a 40 s window, so every
 // segment the node missed is still listed when it comes back: no
 // segments.missing row may cover a position the origin lists below where the
-// second run begins. At a535e7fb the restarted session joins at the newest
+// second run begins. The restarted session joins at the newest
 // listed segment (internal/ingest's hlspull.go, the join) and nothing seeds it
 // from the volume, so the downtime is a closed missing span on both anchors.
 func TestARestartedPulledChannelMarksNothingMissingThatTheOriginStillLists(t *testing.T) {

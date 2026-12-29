@@ -53,12 +53,12 @@ func TestInputsOnTheBoundSRTPortJudgesTheDoorThatIsBound(t *testing.T) {
 	}
 
 	// The door moved back to its bound port: bound and next agree, and an
-	// input on it never reaches the function, because Load's #524 check
-	// refuses it first.
+	// input on it never reaches the function, because Load's own check
+	// refuses it first, in words of its own.
 	t.Run("the door moved back to its bound port", func(t *testing.T) {
 		_, err := Load(FromBytes("config.cue", []byte(door(boundPort)+input(boundPort))))
-		if err == nil || !strings.Contains(err.Error(), "(#524)") {
-			t.Fatalf("Load did not refuse an input on the declared door's port with #524's message: %v", err)
+		if err == nil || !strings.Contains(err.Error(), "the second of the two binds fails at start") {
+			t.Fatalf("Load did not refuse an input on the declared door's port with its own message: %v", err)
 		}
 	})
 }

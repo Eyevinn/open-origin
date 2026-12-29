@@ -39,7 +39,7 @@ import (
 // offsets are non-negative, through it at 0.
 //
 // **What it asserts is decision (b′) on #738**: |A−V| < 5 ms over the rows of
-// the probe that decision was taken on (3decac6e): every video timescale the
+// the probe that decision was taken on: every video timescale the
 // probe fed, 48 and 44.1 kHz audio, both anchors, with and without B-frames.
 // ffmpeg's AAC encoder starts every track with a priming frame and an audio
 // edit list that skips it, so a door that ignores that edit list plays the

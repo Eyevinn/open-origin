@@ -1,7 +1,7 @@
 # promtool rule tests for deploy/alerts.yaml, run by `make alerts-test` in
-# `make check` (#394). internal/monitor/alerts_test.go checks that the rules
+# `make check`. internal/monitor/alerts_test.go checks that the rules
 # name real series and real runbook sections, and that each section quotes its
-# rule's expr, `for:` and severity as written (#800); this file checks what they
+# rule's expr, `for:` and severity as written; this file checks what they
 # compute, which is the half a name check cannot see.
 #
 # Written against the rules file's own assumptions: a 15 s scrape and a 1 m
@@ -18,7 +18,7 @@
 # that added it names the mutation.
 #
 # Every case carries `up`, because A6, A7, A8, A11, A19, A21, A22 and A26 read
-# it (#391, #397, #404): their counters are absent until their first
+# it: their counters are absent until their first
 # increment, so each rule has an arm that counts a series as new while its
 # window holds a successful scrape (up == 1) that did not carry it. A case
 # without `up` would leave that arm silent and test the rule as it was before.
@@ -31,7 +31,7 @@
 # back; and a node that stopped answering scrapes for two minutes without
 # restarting, whose counters must not read as new when it answers again.
 #
-# The A2, A4, A15, A20, A21 and SLI cases (#398) are for rules whose
+# The A2, A4, A15, A20, A21 and SLI cases are for rules whose
 # correctness is arithmetic rather than naming: a vector match, an aggregation's
 # label set, a subquery's step, a label exclusion, a comparison's bool.
 #
@@ -378,7 +378,7 @@ tests:
 
   # ------------------------------------------------------------------------ A8
   # OpenOriginImplausibleTimestamps, over open_origin_pts_implausible_total, which
-  # fires above 10 in fifteen minutes: at 11, spelled >= 11 (#403).
+  # fires above 10 in fifteen minutes: at 11, spelled >= 11.
 
   # 1. A first run of implausible units: v's counter appears at 14 and a's at 3.
   #    v fires; a is under the threshold on its first reading as on any other.
@@ -452,7 +452,7 @@ tests:
       - {eval_time: 36m, alertname: OpenOriginImplausibleTimestamps, exp_alerts: []}
       - {eval_time: 37m, alertname: OpenOriginImplausibleTimestamps, exp_alerts: []}
 
-  # 5. The threshold's boundary (#403). On counters that already existed, ch's
+  # 5. The threshold's boundary. On counters that already existed, ch's
   #    v climbs by 11 at 20m15s and fires, and a climbs by exactly 10 and does
   #    not; increase() reads those ten as 10.17, which `> 10` fired on. On
   #    counters that are new, ch2's v appears at 11 at 20m and fires through
@@ -486,7 +486,7 @@ tests:
   #    the counter steps from 20 to 30 at 18m45s. increase() extrapolates half
   #    a scrape interval towards a window start its samples do not reach, so at
   #    20m it reads the ten as 10.83. That is under 11 and over 10.5, which is
-  #    why the threshold is spelled >= 11 and not > 10.5 (#403). The arm is
+  #    why the threshold is spelled >= 11 and not > 10.5. The arm is
   #    silent: every scrape in the window carried the counter.
   - name: "A8 6 exactly ten seen by a Prometheus scraping for ninety seconds is silent"
     interval: 15s
@@ -639,7 +639,7 @@ tests:
       - {eval_time: 26m, alertname: OpenOriginUnanchorableMedia, exp_alerts: []}
       - {eval_time: 27m, alertname: OpenOriginUnanchorableMedia, exp_alerts: []}
 
-  # 5. A GOP refusal (#1640): the channel fails and pages as A14, and its count
+  # 5. A GOP refusal: the channel fails and pages as A14, and its count
   #    on the same series, 1 at 20m, is not A26's to read.
   - name: "A26 5 a GOP refusal does not fire"
     interval: 15s
@@ -654,8 +654,8 @@ tests:
 
   # ----------------------------------------------------------------------- A18
   # OpenOriginReanchorChurn, over open_origin_reanchors_total{channel, cause}
-  # summed over cause (#759), which fires above 6 in an hour: at 7, spelled
-  # >= 7 (#403). Every cause is exported from 0 for every channel, so it has no
+  # summed over cause, which fires above 6 in an hour: at 7, spelled
+  # >= 7. Every cause is exported from 0 for every channel, so it has no
   # first-increment arm.
 
   # 1. The threshold's boundary. ch re-anchors seven times at 70m15s and fires
@@ -697,7 +697,7 @@ tests:
       - {eval_time: 71m, alertname: OpenOriginReanchorChurn, exp_alerts: []}
       - {eval_time: 100m, alertname: OpenOriginReanchorChurn, exp_alerts: []}
 
-  # 3. The causes are one count (#759): ch re-anchors four times on a rebind
+  # 3. The causes are one count: ch re-anchors four times on a rebind
   #    and three times on its timeline in the same hour, seven in all, and
   #    fires; ch2's six are split three and three and do not.
   - name: "A18 3 the count is summed over cause"
@@ -720,7 +720,7 @@ tests:
 
   # ----------------------------------------------------------------------- A19
   # OpenOriginFormatChurn, over open_origin_format_changes_total{channel, track},
-  # which fires above 3 in an hour (#397): at 4, spelled >= 4 (#403). The
+  # which fires above 3 in an hour: at 4, spelled >= 4. The
   # window is an hour, so these cases run for 150 minutes and their events are
   # at 70m.
 
@@ -748,7 +748,7 @@ tests:
 
   # 2. Ordinary churn on counters that already existed: v changes four more
   #    times at 70m15s and fires; a changes exactly three times and does not.
-  #    increase() reads those three as 3.01, which `> 3` fired on (#403).
+  #    increase() reads those three as 3.01, which `> 3` fired on.
   - name: "A19 2 ordinary churn fires above the threshold, and only above it"
     interval: 15s
     input_series:
@@ -818,8 +818,8 @@ tests:
 
   # ----------------------------------------------------------------------- A22
   # OpenOriginPreviewDecoderPanicked, over open_origin_preview_failures_total's
-  # panic child, with an hour's window (#397). The vector is labelled by
-  # channel and reason (#1604); the other reasons are here to show the rule
+  # panic child, with an hour's window. The vector is labelled by
+  # channel and reason; the other reasons are here to show the rule
   # reads panic alone.
 
   # 1. The first panic after the node has been scraped without the child: it
@@ -892,7 +892,7 @@ tests:
       - {eval_time: 131m, alertname: OpenOriginPreviewDecoderPanicked, exp_alerts: []}
       - {eval_time: 132m, alertname: OpenOriginPreviewDecoderPanicked, exp_alerts: []}
 
-  # 5. A tile's panic (#996): the thumbnail counter's panic child exists at zero
+  # 5. A tile's panic: the thumbnail counter's panic child exists at zero
   #    from the channel's open and goes 0 to 1 at 70m, beside the same channel's
   #    budget child climbing and a second channel that never panics. It fires
   #    for the channel that did, with its channel label, and clears when the
@@ -955,7 +955,7 @@ tests:
       - {eval_time: 129m, expr: *a22q, exp_samples: []}
 
   # ------------------------------------------------------------------------ A2
-  # OpenOriginRenditionOnFiller (#398), for: 10m. The fill counter already
+  # OpenOriginRenditionOnFiller, for: 10m. The fill counter already
   # exists (an earlier outage put it there); from 10m15s it climbs one a scrape
   # on the tracks being filled, so its rate is above zero from 11m and the
   # alert fires at 21m.
@@ -1004,7 +1004,7 @@ tests:
       - {eval_time: 40m, alertname: OpenOriginRenditionOnFiller, exp_alerts: []}
 
   # ------------------------------------------------------------------------ A4
-  # OpenOriginChannelOnFillerWithNoDeadline (#398). The FILLER state time climbs
+  # OpenOriginChannelOnFillerWithNoDeadline. The FILLER state time climbs
   # fifteen seconds a scrape from 0, so it passes 3600 after 60m.
 
   # 1. An hour on filler with no deadline configured: fires after the hour.
@@ -1043,10 +1043,10 @@ tests:
       - {eval_time: 70m, alertname: OpenOriginChannelOnFillerWithNoDeadline, exp_alerts: []}
 
   # ----------------------------------------------------------------------- A15
-  # OpenOriginReadinessFlapping (#398), over a thirty-minute subquery at a
+  # OpenOriginReadinessFlapping, over a thirty-minute subquery at a
   # one-minute step. In cases 1 and 2 each state holds for four scrapes, a
   # minute, so a one-minute step sees every crossing. A dip shorter than a
-  # minute that falls between two minute marks is not a crossing (#405): case 3.
+  # minute that falls between two minute marks is not a crossing: case 3.
 
   # 1. Node n1 crosses five times, at 11m to 15m, and fires from 15m until the
   #    first crossing leaves the window at 40m. Node n2 crosses four times and
@@ -1088,7 +1088,7 @@ tests:
       - {eval_time: 15m, alertname: OpenOriginReadinessFlapping, exp_alerts: []}
       - {eval_time: 39m, alertname: OpenOriginReadinessFlapping, exp_alerts: []}
 
-  # 3. A dip out of LIVE shorter than a minute is not a crossing (#405). n1
+  # 3. A dip out of LIVE shorter than a minute is not a crossing. n1
   #    crosses four times at 11m to 14m, as in case 1, and then leaves LIVE for
   #    two scrapes, 15m15s and 15m30s, between the minute marks at 15m and 16m.
   #    At the one-minute step that is four crossings, which does not fire; at
@@ -1107,10 +1107,10 @@ tests:
       - {eval_time: 40m, alertname: OpenOriginReadinessFlapping, exp_alerts: []}
 
   # ----------------------------------------------------------------------- A20
-  # OpenOriginDeliveryServerErrors (#398), for: 10m. Every counter climbs from
+  # OpenOriginDeliveryServerErrors, for: 10m. Every counter climbs from
   # 0, so the ratio exists from 1m and the alert fires from 11m. It has no
   # first-increment arm: a child's first scrape is lost to a ten-minute ratio
-  # as noise (#404, and the runbook's A20). Cases 3 and 4 (#800) pin the [5m]
+  # as noise (#404, and the runbook's A20). Cases 3 and 4 pin the [5m]
   # window: the errors change inside it, and each case is red against one of
   # [10m] and [2m30s] in both rates.
 
@@ -1147,7 +1147,7 @@ tests:
             value: 1
       - {eval_time: 30m, expr: *a20q, exp_samples: [{labels: *a20n1, value: 1}]}
 
-  # 2. (#512) What the page says, and the edge of the ratio. n1 fails 2 in 100
+  # 2. What the page says, and the edge of the ratio. n1 fails 2 in 100
   #    and pages with the rule's labels and annotations from 11m; a 503 is a
   #    server error here, unlike A21. n2 fails 9 in 1000, just inside 1%, and
   #    does not fire.
@@ -1181,7 +1181,7 @@ tests:
               runbook_url: "docs/runbook.md#a20-delivery-server-errors"
       - {eval_time: 30m, alertname: OpenOriginDeliveryServerErrors, exp_alerts: *a20page}
 
-  # 3. (#800) The window, against [10m]. n1 fails 3 in 100 until 20m and then
+  # 3. The window, against [10m]. n1 fails 3 in 100 until 20m and then
   #    none. A [5m] window holds 19 sample intervals: at 24m three of them
   #    carry errors, 9 in about 1850 (0.5%), and the page is gone; a [10m]
   #    window still reads 1.8% at 24m and 1.5% at 25m.
@@ -1200,7 +1200,7 @@ tests:
     promql_expr_test:
       - {eval_time: 20m, expr: *a20q, exp_samples: [{labels: *a20n1, value: 1}]}
 
-  # 4. (#800) The window, against [2m30s]. n1 fails 60 requests at once every
+  # 4. The window, against [2m30s]. n1 fails 60 requests at once every
   #    four minutes, from 2m, among 97 good ones a sample. Every [5m] window
   #    holds a burst, about 3%, so the condition holds from 2m and pages at
   #    12m; a [2m30s] window is empty of errors for 1m45s in every four, so
@@ -1221,10 +1221,10 @@ tests:
       - {eval_time: 30m, expr: *a20q, exp_samples: [{labels: *a20n1, value: 1}]}
 
   # ----------------------------------------------------------------------- A21
-  # OpenOriginControlServerErrors (#398), over open_origin_control_requests_total
+  # OpenOriginControlServerErrors, over open_origin_control_requests_total
   # {code}, with a fifteen-minute window. Each code's child is created by the
   # first request answered with it, so the rule carries the first-increment
-  # arm inside its sum (#404). Case 2 is the ordinary shape; 3 to 5 are the
+  # arm inside its sum. Case 2 is the ordinary shape; 3 to 5 are the
   # other three.
 
   # 1. A draining node: /readyz answers 503 on every probe. Nothing fires.
@@ -1331,7 +1331,7 @@ tests:
       - {eval_time: 37m, alertname: OpenOriginControlServerErrors, exp_alerts: []}
 
   # ----------------------------------------------------------------------- SLI
-  # The two recording rules in open-origin-sli (#398), over freshness gauges.
+  # The two recording rules in open-origin-sli, over freshness gauges.
   # Every track reads 1 s except for three scrapes, 10m15s to 10m45s, when ch's
   # v reads 12.5, ch2's v reads exactly 12, and ch3's v reads 11.5. The spike
   # is in a five-minute window from 11m to 15m.
@@ -1392,7 +1392,7 @@ tests:
       - {eval_time: 16m, expr: *sliq, exp_samples: *sliup}
 
   # ===================================================================== #512
-  # The rules that had no case (#512), less one since retired (#1031): A0, A1,
+  # The rules that had no case, less one since retired: A0, A1,
   # A3, A5, A10, A12, A13, A14, both A16 rules, A17, A23, A24 and A25. Each has one case that
   # fires and one that stays quiet just inside its threshold. The firing ones
   # are alert_rule_test and not a read of ALERTS, because what they pin is the
@@ -1806,7 +1806,7 @@ tests:
                 (the bound is from the channel's newest arrival, so a track whose
                 arrivals trail it reads past 30 s by that spread); the
                 stage then re-anchors after half a segment of refusals and skips the
-                ~30 s of media it held ahead of the clock (#1045), and the ticket above
+                ~30 s of media it held ahead of the clock, and the ticket above
                 has been firing long before. Fix the encoder's clock (NTP); restarting
                 the channel re-anchors it.
               runbook_url: "docs/runbook.md#a16-ingest-clock-skew"
@@ -2049,11 +2049,11 @@ tests:
       - {eval_time: 15m, alertname: OpenOriginAnchorNotDeterministic, exp_alerts: []}
 
   # ----------------------------------------------------------------------- A28
-  # OpenOriginMediaDiscardedContinuously (#768). The stage edges of
+  # OpenOriginMediaDiscardedContinuously. The stage edges of
   #   open_origin_dropped_units_total{channel, edge, track}
   # exist from a Configuration's opening, at zero for every declared track, but
-  # for one: ts-ingest's track="" series, the datagrams allowSources refused
-  # (#826), appears with its first increment. The rule needs no new-series arm
+  # for one: ts-ingest's track="" series, the datagrams allowSources refused,
+  # appears with its first increment. The rule needs no new-series arm
   # all the same: it fires on a discard that lasts half an hour, and the first
   # increment increase() cannot see is one sample of that. A 25 fps video track v and a 48 kHz AAC
   # track a; a stuck AAC track climbs at 47 units a second, 705 a sample.
@@ -2129,7 +2129,7 @@ tests:
     promql_expr_test:
       - {eval_time: 60m, expr: *a28q, exp_samples: [{labels: *a28n, value: 1}]}
 
-  # 4. The door edges are stage edges too (#827). A stop's tail moves ts-ingest
+  # 4. The door edges are stage edges too. A stop's tail moves ts-ingest
   #    once on ch3 and is silent; a ts-ingest that moves in every window on ch1,
   #    and an ertmp-ingest that does on ch2, each fire after thirty minutes,
   #    one alert per channel and edge.
@@ -2161,12 +2161,12 @@ tests:
 
   # ----------------------------------------------------------------------- A29
   # OpenOriginIngestResidualPastTwoMilliseconds, any share of residuals past
-  # le="0.002" over 10m, for: 10m, ticket (#1641). The histogram is per side,
+  # le="0.002" over 10m, for: 10m, ticket. The histogram is per side,
   # and the rule sums the sides. 25 fps is 375 residuals a scrape. A rate needs
   # two samples, so a share that holds from the first one is true from 1m and
   # fires at 11m.
   #
-  # The shapes are the residual lane's two arms at 9e2f087e
+  # The shapes are the residual lane's two arms
   # (internal/live/residual_live_test.go): clean, every residual in
   # side="late"'s le="0.0005"; ±1 ms jitter, 1825 early (1235 within 1 ms, all
   # within 2 ms) and 2725 late (2500 within 1 ms, all within 2 ms).

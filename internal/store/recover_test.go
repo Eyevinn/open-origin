@@ -277,8 +277,8 @@ func TestAFLXPACK2PackStillReadsAndAFooterlessOneRecoversNothing(t *testing.T) {
 // TestAFLXPACK3PackStillReadsAndItsMarkersStillRecover pins the current pack
 // format the way the FLXPACK2 test pins the last one, so a build that changes
 // packMagic or packMarkerSize fails here and not on a node upgraded with packs
-// on its volume. testdata/flxpack3.pack is a pack committed by the writer at
-// 65dea965 (three segments at positions 0 to 2, the FLXPACK2 fixture's, then
+// on its volume. testdata/flxpack3.pack is a pack committed by this format's first
+// writer (three segments at positions 0 to 2, the FLXPACK2 fixture's, then
 // CommitOpenPacks): this version serves it byte for byte, and the same pack
 // with its footer cut is recovered whole from its markers. A deliberate format
 // change keeps this file, which is what the previous build left on a volume,

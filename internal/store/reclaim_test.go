@@ -403,7 +403,7 @@ func TestAChannelThisTierWillNotSpillForKeepsNothing(t *testing.T) {
 }
 
 // TestKeptBytesCountAgainstTheQuota is the half that keeps this fix from
-// reintroducing the defect it replaced. b35d61f and 455d1f7 exist because
+// reintroducing the defect it replaced. The reclaim exists because
 // Spill.total starts at zero, so a previous run's packs were bytes the ceiling
 // did not know about and a node could fill a volume while every series read
 // green. Keeping those packs without counting them would be that defect again,

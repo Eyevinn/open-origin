@@ -28,7 +28,7 @@ jobs:
     # not self-terminate — a deadlock outside a test binary, a wedged runner — so
     # it is generous against a cold cache (nothing is pre-built: the pinned
     # golangci-lint and cue compile from source on every run) and still bounded.
-    # 20 minutes stopped being generous with #29: on the slower of the runners
+    # 20 minutes is not enough: on the slower of the runners
     # it lands on, `make check` reaches `alerts-test` at 15.4 minutes and
     # building promtool takes about 6.5 more, about 22 in all. 45 is about
     # twice that.

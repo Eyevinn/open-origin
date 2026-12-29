@@ -34,7 +34,7 @@ func InputsBehindAnUnboundDoor(bound ListenersConfig, next *Config) []FieldError
 				Msg: fmt.Sprintf("%s is reached only through the node's listeners.%s door, and the running "+
 					"node bound none: it started without one, and a door added since takes effect only on "+
 					"restart, so no encoder could reach this input until then: restart the node with "+
-					"listeners.%s declared, then add the input (#776)", describeDoorInput(address), door, door),
+					"listeners.%s declared, then add the input", describeDoorInput(address), door, door),
 			})
 		}
 	}
@@ -107,7 +107,7 @@ func InputsOnTheBoundSRTPort(bound ListenerConfig, next *Config) []FieldError {
 			Path: in.path,
 			Msg: fmt.Sprintf("%d on %s is the UDP port the running SRT door is bound to (listeners.srt.port "+
 				"on %s, as this node started; a changed listeners.srt.port takes effect only on restart): an "+
-				"input may not share it on one interface, because its bind fails when it starts (#524, #615)",
+				"input may not share it on one interface, because its bind fails when it starts",
 				in.port, describeHost(in.host), describeHost(bound.Host)),
 		})
 	}

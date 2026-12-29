@@ -966,7 +966,7 @@ export function evaluateRecoveryAfterMutation({
 // (ADR-0015's 2026-10-31 amendment), which leaves less buffer than a step of
 // 2·d stands still for, so a player may rebuffer on the way through it: the
 // user accepted that cost on 2026-10-31. One episode can fire `waiting` more
-// than once while the edge stands still (#1356's lane, 3cdf0f97: twice, 3.5 s
+// than once while the edge stands still (#1356's lane: twice, 3.5 s
 // apart), so the episode is not counted. What fails the attempt is a stall in
 // the steady play before the step, a player that has not played a whole freeze
 // window of media since its last stall began by the end, and a dash.js player

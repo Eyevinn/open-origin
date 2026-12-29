@@ -4,7 +4,7 @@
 // with a spill directory so it can be taken over (FR-6 A). The lane behind it
 // fails the udp active over to the srt standby and takes the node over: the
 // same-cut gate judges only the tracks the running node forwards the taker, and
-// an srt leg forwards it nothing (#2313).
+// an srt leg forwards it nothing.
 listeners: {
 	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
 	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}

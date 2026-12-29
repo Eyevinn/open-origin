@@ -15,7 +15,7 @@
 #   - every rule carries a runbook_url whose fragment is a real heading in
 #     docs/runbook.md;
 #   - that section quotes the rule as written: its expr, its `for:` and its
-#     severity, each compared with this file (#800), so a threshold changed on
+#     severity, each compared with this file, so a threshold changed on
 #     one side alone fails;
 #   - the rules compute what their cases in deploy/alerts_test.yaml say, which
 #     `make alerts-test` evaluates with promtool.
@@ -24,11 +24,11 @@
 # a 1 m evaluation interval, and the schema's default 2 s grid. Section 1 of the
 # runbook says what to change when a deployment differs.
 #
-# "More than N" is written >= N+1 (#403). increase() scales the rise it
+# "More than N" is written >= N+1. increase() scales the rise it
 # counted inside its window up to the window's edges and never down, so
 # exactly N events read as a little over N, and `> N` fired on them.
 #
-# The new-series arm (#391, #397, #404). A6, A7, A8, A11, A19, A21, A22 and
+# The new-series arm. A6, A7, A8, A11, A19, A21, A22 and
 # A26 read counters the node exports only from their first increment (for
 # A21, a code's child is created by the first request answered with it), so a
 # counter first appears at 1 and increase() reads that as no increase at all.
@@ -184,14 +184,14 @@ groups:
           summary: "{{ $labels.channel }}/{{ $labels.track }} has positions the filler could not cover"
           description: >-
             Since GEN-4 this counter is the set the fill could not reach, plus
-            at most one position per track per outage, often none (#1033): the
+            at most one position per track per outage, often none: the
             one the loss landed in, which holds real media, when the backstop
             completes it short, unmarked. The rule forgives that one miss on a track whose fill began inside the same
             ten minutes, and nothing else, so a firing is a position the fill did
             not cover (ordinarily advertised EXT-X-GAP and answering 404) or a
             miss with no outage beside it. Both counters are also read from
             their first appearance, so the first miss after a node starts or
-            restarts is judged the same way (#391). Read the runbook before
+            restarts is judged the same way. Read the runbook before
             acting: on a channel that cannot be filled this is the outage alarm.
           runbook_url: "docs/runbook.md#a6-unfillable-deadline-misses"
 
@@ -211,7 +211,7 @@ groups:
             held. Corruption upstream, not a fault here; the channel dropped the
             span and kept running, so this counter is the only evidence.
             The counter is absent until its first increment, and the rule
-            reads that first one too (#391).
+            reads that first one too.
           runbook_url: "docs/runbook.md#a7-spans-the-archive-refused"
 
       - alert: OpenOriginImplausibleTimestamps
@@ -228,12 +228,12 @@ groups:
           description: >-
             The timing stage refused these units for corrupt timestamps: past
             the 60 s plausibility clamp, a PTS a segment or more from its DTS,
-            or a lone unit off the timeline its neighbours agree on (#727). A
+            or a lone unit off the timeline its neighbours agree on. A
             handful is the stage doing its job on corrupt packets; a run of them
             is a feed or encoder sending corrupt timestamps. A ladder leg that
             restarted alone is counted by A26, not here.
             The counter is absent until its first increment, and the rule
-            reads that first one too (#391).
+            reads that first one too.
           runbook_url: "docs/runbook.md#a8-implausible-timestamps"
 
       - alert: OpenOriginUnanchorableMedia
@@ -259,8 +259,8 @@ groups:
             an INFO line says when it returns. On an audio track it is a defect here. The smallest
             reading is a whole evidence buffer or a segment of the leg's frames.
             The counter is absent until its first increment, and the rule
-            reads that first one too (#391). reason="gop-off-grid" is not
-            read here: that refusal fails the channel and pages as A14 (#1640).
+            reads that first one too. reason="gop-off-grid" is not
+            read here: that refusal fails the channel and pages as A14.
           runbook_url: "docs/runbook.md#a26-media-this-node-could-not-anchor"
 
   # ------------------------------------------------------------------- edges
@@ -318,7 +318,7 @@ groups:
             RAM ring keeps serving the hot tail; what is being lost is how far
             back a viewer can seek.
             The counter is absent until its first increment, and the rule
-            reads that first one too (#391).
+            reads that first one too.
           runbook_url: "docs/runbook.md#a11-spill-tier-refusing-packs"
 
       - alert: OpenOriginTimeShiftDepthShort
@@ -371,7 +371,7 @@ groups:
           description: >-
             Each crossing moves the node in or out of the load balancer's pool
             and drains the players on it; a dip out of LIVE shorter than a
-            minute is deliberately not a crossing (#405). This is the shadow of
+            minute is deliberately not a crossing. This is the shadow of
             /readyz under the default node policy, which reads LIVE only: a node
             all-on-filler with dead inputs is not ready (MON-14). On nodes
             configured with readiness.policy freshness, drop the state term
@@ -432,7 +432,7 @@ groups:
             (the bound is from the channel's newest arrival, so a track whose
             arrivals trail it reads past 30 s by that spread); the
             stage then re-anchors after half a segment of refusals and skips the
-            ~30 s of media it held ahead of the clock (#1045), and the ticket above
+            ~30 s of media it held ahead of the clock, and the ticket above
             has been firing long before. Fix the encoder's clock (NTP); restarting
             the channel re-anchors it.
           runbook_url: "docs/runbook.md#a16-ingest-clock-skew"
@@ -495,7 +495,7 @@ groups:
             The rendition's identity is unstable. Each change risks a new
             Configuration, which is a new grid and a new storage namespace.
             The counter is absent until its first increment, and the rule
-            reads that first one too (#397).
+            reads that first one too.
           runbook_url: "docs/runbook.md#a19-format-churn"
 
       - alert: OpenOriginIngestResidualPastTwoMilliseconds
@@ -556,7 +556,7 @@ groups:
             node is draining or holding readiness down, so a rule that included
             it would fire on every deploy. A code's child is absent until the
             first request answered with it, and the rule reads that first 500
-            too (#404).
+            too.
           runbook_url: "docs/runbook.md#a21-control-listener-errors"
 
       - alert: OpenOriginPreviewDecoderPanicked
@@ -584,10 +584,10 @@ groups:
             stream, and it is not self-clearing — the same defect is reachable
             from the wire until someone fixes it. A channel's panic child is
             absent until that channel's first panic, and again once the
-            channel is removed (#1604), and the rule reads that first one
-            too (#397). A tile's decode panics on the same decoder, and the
-            rule reads the thumbnail counter's panic child the same two ways
-            (#996): that child starts at zero at the channel's first
+            channel is removed, and the rule reads that first one
+            too. A tile's decode panics on the same decoder, and the
+            rule reads the thumbnail counter's panic child the same two ways:
+            that child starts at zero at the channel's first
             Configuration open on a thumbnails channel, yet a first tile
             can panic before the scrape that would show it at zero. The alert
             then carries that channel, and nothing logs a tile's panic.

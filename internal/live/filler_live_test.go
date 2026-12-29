@@ -326,7 +326,7 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 			// position the return owns (#913):
 			// an encoder whose return re-anchors on a boundary before the fill's
 			// next tick owns that position, the span closes at its anchor, and
-			// nothing is dropped (gate 7a5f771d, #2070).
+			// nothing is dropped (#2070).
 			returnsReason := "the input comes back into positions the fill wrote over its loss: 144 to 181 units in the " +
 				"run that first counted it"
 			h.expectsFillerReturnDiscards(boundedByEvents, returnsReason)
@@ -960,7 +960,7 @@ func TestAFlappingInputDoesNotFlapTheChannel(t *testing.T) {
 				// shows, and a run with none is held at zero.
 				h.expectsReanchorDiscards(boundedByEvents, "a return the feed's catch-up moved off its anchor is "+
 					"re-anchored on, and its units ahead of the first IDR are discarded: 20 units of a-main and "+
-					"18 of v720 in gate e39291df (#1303, #1088)")
+					"18 of v720 in one run (#1303, #1088)")
 				h.expectsReanchors("ladder", 1, "encoder return", boundedByEvents, "a feed that started behind the "+
 					"clock and closed its lag during the flap is re-anchored on once, by the timing stage's own judgment "+
 					"and not at the fill's close, and a feed that closed no lag is not: one in gate e39291df, at the end "+
@@ -1346,7 +1346,7 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 		// sink moved in every such run, so it stays required.
 		h.expectsReanchorDiscards(boundedByEvents, "a return the feed's closing lag moved off its anchor is "+
 			"re-anchored on, and its units ahead of the first IDR are discarded: a-main 18 and v720 27, 13 and "+
-			"35 in gate 7a5f771d's repeat 3, probe 8d578f12 and gate 4d3f0f8c (#2070, #1088)")
+			"35 in three runs (#2070, #1088)")
 		h.expectsReanchors("ladder", 1, "encoder return", boundedByEvents, "the return a closing lag moved off its "+
 			"anchor is re-anchored on, once, and a feed that closed no lag is not: one in each of the three runs "+
 			"above, each with the feed opening at 0.05x to 0.28x, none in the three re-runs of 4d3f0f8c, never "+

@@ -271,8 +271,8 @@ func TestTheGridDoesNotMoveAcrossAReanchor(t *testing.T) {
 // production on either side of the boundary, and the segments after it must be
 // *ahead* of the ones before — a re-anchor that placed the resumed stream back
 // where the reset PTS pointed would have every segment refused by the store's
-// monotonic cursor for the life of the Configuration, which is the failure
-// 356ff1c's clamp was hiding.
+// monotonic cursor for the life of the Configuration, a failure that a clamp
+// once hid.
 func TestBothTracksKeepProducingAcrossAReanchor(t *testing.T) {
 	t.Parallel()
 	run := runRestart(t)

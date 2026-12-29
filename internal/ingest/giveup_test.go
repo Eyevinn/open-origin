@@ -148,7 +148,7 @@ func TestAChainEndsOnlyWhenItsContextEnds(t *testing.T) {
 	// A pair reports the panic on its active as the arbiter's voice decides:
 	// the leg's SourceLost or the switch it causes. Either is a report; what
 	// SH2 asks of it is the same, media on the output again with the context
-	// live (at 4a577684 the active's leg closed and the standby's units were
+	// live (before the fix the active's leg closed and the standby's units were
 	// discarded, so nothing reached the output).
 	t.Run("pair", func(t *testing.T) {
 		bindings := []demux.TrackBinding{{ID: "v1", Kind: demux.KindVideo}}

@@ -2629,7 +2629,7 @@ func TestASilenceNoTickRuledOnInsideTheDebounceIsFilled(t *testing.T) {
 // 14.1 s, starts just before that release: the tick at 13.5 s finds it down by
 // 2.1 s and Decide holds it off, and the media is back at 14.1 s, before the
 // next. Position [12 s, 14 s) is the one it skipped whole. In the red run
-// (f56d9119) the three instants were 26.898, 28.898 and 29.360, a-main
+// the three instants were 26.898, 28.898 and 29.360, a-main
 // returning early through a map of its own on the switch away.
 func TestASilenceATickRuledOnInsideTheDebounceIsFilled(t *testing.T) {
 	t.Parallel()

@@ -19,8 +19,8 @@
 // document lists channels — it is being told what the fleet runs. Rejecting them
 // visibly, with the role as the reason, is the honest way to say "not mine".
 //
-// At M0 a view node has nothing to serve either: manifest rendering arrives with
-// the pipeline milestones. What is real today is the role's effect on admission.
+// A view node has nothing to serve yet: rendering from an externalized timeline is
+// not built. What is real today is the role's effect on admission.
 
 listeners: {
 	public: port: 8081

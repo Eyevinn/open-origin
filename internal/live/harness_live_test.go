@@ -871,7 +871,7 @@ var feedRate = regexp.MustCompile(`:rate=([0-9]+)(?:/([0-9]+))?`)
 // contention leaves an -re feed seconds behind, and -re then reads faster than
 // real time until it has caught up: a node anchored before that sees the
 // feed's timestamps gain the whole lag on wall time, and a restart's kept
-// anchor is then rightly refused on drift (c8547e11: 3.8 s at the first anchor).
+// anchor is then rightly refused on drift (seen: 3.8 s at the first anchor).
 //
 // The lag is ffmpeg's own, from its latest -progress block: speed is out_time
 // over the wall time ffmpeg has run, so the lag is out_time/speed - out_time.

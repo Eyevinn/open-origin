@@ -15,7 +15,7 @@ import (
 
 // This file's one scenario is the repeat-the-start regression: it keeps one
 // continuous three-muxer feed running and restarts only the origin
-// LIVE_REPEAT times (default 12), which is the shape 1bbc46c actually
+// LIVE_REPEAT times (default 12), which is the shape the defect actually
 // recurred in — a fresh origin process re-deriving a frame rate from PES
 // timing that a live feed does not hand it identically every time.
 

@@ -76,7 +76,7 @@ func lateReturn(frames int, cuts ...lateCut) []api.MediaUnit {
 // (ADR-0002, down) lands in the position the anchor in force already maps that
 // IDR to whenever the lateness left the IDR's arrival inside it: the same map.
 // Opened as an Interval, it was an anchor-broken row with nothing moved, which
-// the HEVC filler lane read as a recovery that re-anchored (ee54f2c0: 106.000 s
+// the HEVC filler lane read as a recovery that re-anchored (106.000 s
 // of PTS against 106.000 s of anchor). Such a run is placed on the anchor in
 // force. A return late enough that its IDR arrives a position on moves the map
 // by that position, and still opens one.
@@ -181,7 +181,7 @@ func audioOffItsVideo(placed []GridUnit) int {
 // IDR, 3.55 s late where the IDR, 19 frames on, was 2.65 s late, the audio's
 // offset sat about 0.9 s off the video's, and the next late return (#233's
 // override, judged from it) put 259 audio units more than 100 ms off their
-// video (at 6b87c0a6). Three cuts, each
+// video. Three cuts, each
 // returning late (the reviewer's seed 98, without its jitter): the first moves
 // the map by d, the second lands its IDR on the map in force, and the third
 // returns 2 s late.

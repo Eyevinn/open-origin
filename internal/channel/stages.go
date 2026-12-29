@@ -1012,9 +1012,9 @@ func declaredTracks(cfg config.ChannelConfig) []trackSpec {
 // SRT input, an eRTMP publish and a CMAF-Ingest POST each declare a routing key
 // and no host or port, so `host:port` came out as ":0" and a channel whose
 // eRTMP encoder never arrived reported "no input at ertmp://:0" — an address the
-// operator cannot find in their document because it is not in it. `4ad96a8`
-// added the per-transport rendering for exactly that reason and this was the
-// second renderer it did not know about. Measured on a real node, 2026-09-15,
+// operator cannot find in their document because it is not in it. The
+// per-transport rendering exists for exactly that reason, and this was the
+// second renderer, which did not use it. Measured on a real node, 2026-09-15,
 // while bringing up the eRTMP door.
 //
 // One renderer and not two is the point rather than a tidy-up: both call sites

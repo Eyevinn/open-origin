@@ -682,7 +682,7 @@ func Stage(ctx context.Context, in <-chan api.MediaUnit, o StageOptions) (<-chan
 // *track*, and one field standing in for N is this file's only recurring defect
 // — closed four times, always found by a live ladder, never by this suite,
 // because a fixture built from one encoder gives every rendition identical
-// timestamps (history: 45a6efd, 84c04b0, ae361c9, and observeRate's scope).
+// timestamps.
 // Per channel: options, held, anchorIndex/anchored/anchorTrack (one anchor per
 // Interval, ADR-0002), grid/built (TIME-1), anchor, reference. Per track, in a
 // map: tracks, rates, cadences, suspect, lastPlaced, bands, carried. The

@@ -85,8 +85,8 @@ listeners: {
 		// SRT's encryption *is* its admission rule: refusing a connection and
 		// encrypting it are the same act, so a door with no passphrase admits
 		// unencrypted connections. The loader refuses one off loopback unless
-		// every listener input below declares a passphraseRef of its own
-		// (#509), so this door on 0.0.0.0 needs this line or those.
+		// every listener input below declares a passphraseRef of its own,
+		// so this door on 0.0.0.0 needs this line or those.
 		passphraseRef: file: "/tmp/open-origin-srt-passphrase"
 		// Three legs, so the connection bound is three and not one. Zero would
 		// mean no limit rather than "refuse everything" — declaring a door must

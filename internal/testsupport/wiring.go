@@ -203,7 +203,7 @@ func (w Wiring) Check(t *testing.T) {
 					"remove the entry, because the reason it names is no longer true", literal.at, exception)
 			case !set && exception == "":
 				t.Errorf("%s: %s builds no %s — what it starts runs without it, and nothing "+
-					"else in `make check` would notice (#188, #205). Wire it, or list it in "+
+					"else in `make check` would notice. Wire it, or list it in "+
 					"deliberatelyZero with the reason, as %s for every literal or %s for this one",
 					literal.at, literal.qualified, field, key, site)
 			}

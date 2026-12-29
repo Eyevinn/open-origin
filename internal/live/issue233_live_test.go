@@ -12,8 +12,8 @@ import (
 
 // #233's two lanes: a source that comes back with its own timeline restarted.
 //
-// They began as recording lanes during the investigation (2026-09-21, main
-// 5f02c40) and assert the repair now. What they measured before it is written
+// They began as recording lanes during the investigation (2026-09-21)
+// and assert the repair now. What they measured before it is written
 // into each one, because the numbers are what say the repair is a repair.
 
 // TestIssue233APlainEncoderRestartIsAbsorbedAtEveryOutageLength is the bisect

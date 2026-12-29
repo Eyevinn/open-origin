@@ -45,7 +45,7 @@ func encoderReturn(log, transport string, since, letGo time.Time) (returned time
 	return returned, strays, ok
 }
 
-// The node log of gate 513d586e's red per-fragment run (#1087): the reload
+// The node log of a red per-fragment run (#1087): the reload
 // landed between two of ffmpeg's uploads, whose next reached the successor 2 ms
 // after the rebuild, bound it and was refused for want of its header; ffmpeg ran
 // on until its next write failed at 30.061, and the relaunched one's headers

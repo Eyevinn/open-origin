@@ -145,7 +145,7 @@ func TestTheFrameRateIsLockedOnlyWhenTwoStepsAgree(t *testing.T) {
 }
 
 // TestPictureReorderingDoesNotChangeTheLockedFrameRate is the frame rate's half of
-// the defect 45a6efd and 84c04b0 each closed one field over, and it is the one that
+// a defect that was closed twice one field over, and it is the one that
 // reached a conformance gate.
 //
 // observeRate read the step off presentation timestamps while units arrive in
@@ -216,7 +216,7 @@ func TestPictureReorderingDoesNotChangeTheLockedFrameRate(t *testing.T) {
 // twice. Which one a run got depended on nothing but how the merge happened to
 // interleave, which is why a ladder verification could pass over it.
 //
-// The 25/3 the Phase 5 logs recorded and ae361c9 attributed to picture reordering
+// The 25/3 that was once recorded and attributed to picture reordering
 // was the same defect's other arm: 10800 ticks is three frame durations, which is
 // what a cross-leg step is on a ladder whose muxes *did* agree on a phase.
 //
@@ -979,8 +979,7 @@ func videoUnit(frame int, randomAccess bool) api.MediaUnit {
 //
 // It exists because every other fixture in this tree carries PTS == DTS — the
 // committed capture's encoder emits no B-frames — so no test here could tell the
-// two clocks apart, which is how one defect reached three fields in a row
-// (45a6efd, 84c04b0, observeRate).
+// two clocks apart, which is how one defect reached three fields in a row.
 //
 // The shape is libx264 at its defaults: bframes=3 with b-pyramid=normal, so a
 // mini-GOP of four display frames is emitted as the P that closes it, then the

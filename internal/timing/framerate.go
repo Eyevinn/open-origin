@@ -35,7 +35,6 @@ import (
 // On a quantised clock the rate it locks is the broadcast rate nearest the
 // run's mean, and no longer the last step's (#1467); elsewhere it is the last
 // step's, as it always was.
-// History: ae361c9 and the ladder-scope defect on observeRate.
 const maxRateSteps = 60
 
 // framerate is one video track's frame-rate detection. The rate is the exact
@@ -98,8 +97,7 @@ func quantised(sourceTimescale int64, r *framerate) bool {
 // 33, 33, 34 at any ×1001 rate, so two consecutive steps *do* agree, on 33 —
 // and the exact reduced ratio of that is 1000/33, 30.303 fps, which no encoder
 // has ever produced. Locked, it puts the channel on air one frame duration off
-// with nothing saying so (measured on this tree at 1a6c8b8, and worse than the
-// PRD's claim that such a feed cannot lock at all). An agreement on a quantised
+// with nothing saying so (measured on this tree). An agreement on a quantised
 // clock is the quantiser's, and a rate outside the broadcast set is how that is
 // recognised without knowing what the source timescale means.
 //
@@ -111,7 +109,7 @@ func quantised(sourceTimescale int64, r *framerate) bool {
 // (#1467), and otherwise the last step's rate, which on an exact clock with a
 // constant step is the feed's own (10, 48, 120 fps).
 //
-// Invariants, each once the site of a live defect (history: 45a6efd, 84c04b0):
+// Invariants, each once the site of a live defect:
 //   - The rate is the *anchoring* track's — the stream ADR-0002 snapped the
 //     grid's origin from — so the Configuration's two timing facts describe one
 //     named stream. Per-stage state measured the ladder's interleaving instead;

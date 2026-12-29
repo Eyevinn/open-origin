@@ -211,9 +211,9 @@ func TestADiscardSeriesNoConfigurationSizesIsAFinding(t *testing.T) {
 // Live-wins drops on sink only the returning feed's media for a position the
 // fill wrote, so a return is required to move sink only when the span closed
 // past the anchor of the Interval it closed under (#913). The two returns are
-// the archived gate runs' shapes, at d = 2 s: d237858e's udp-rtp return
+// two recorded runs' shapes, at d = 2 s: in the first the udp-rtp return
 // re-anchored at :44 before the fill's tick could claim the position from :44,
-// so the span closed at :44 and sink stayed at 0; c12cfbc8's fill ticked 1 ms
+// so the span closed at :44 and sink stayed at 0; in the second the fill ticked 1 ms
 // before its re-anchor at :28 and wrote that position, so the span closed at
 // :30 and sink moved 144.
 func TestAReturnIsRequiredToDiscardOnlyWhereTheFillWroteAPositionItOwns(t *testing.T) {

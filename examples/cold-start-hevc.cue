@@ -8,7 +8,7 @@
 // there is no cold-start switch, half a declaration is refused by name — is true
 // here word for word and is not repeated. What follows is only what changes when
 // the declared codec is `hevc`, and all of it was measured rather than reasoned
-// about (issue #107, docs/user-guide.md section 6.5).
+// about (docs/user-guide.md section 6.5).
 //
 // # The feed, and what it does to this channel
 //
@@ -21,7 +21,7 @@
 //
 // That command produces exactly what this file declares — 1280x720, 25 fps,
 // HEVC, one channel of AAC at 48 kHz — and a declaration that contradicts its
-// own feed is the mistake #77 was filed for, so change both or neither.
+// own feed is an easy mistake, so change both or neither.
 //
 // **Expect a Configuration boundary at the join.** Matching means byte-identical
 // parameter sets and the synthesised ones are hi265's: they carry a BT.709 VUI,
@@ -38,9 +38,9 @@
 // x265 enables weighted prediction from the `veryfast` preset upward, so the
 // `medium` above has it, and a P slice then owes a `pred_weight_table`
 // (ISO/IEC 23008-2 7.3.6.1). hi265 writes it since v0.6.0, so the channel stays
-// fillable after the join. Before that the command needed `weightp=0`, and
-// without it the channel was **unfillable from the join on**: the next input
-// loss was `DEGRADED` with no slate rather than `FILLER` (#24, #111).
+// fillable after the join. Without that table the channel would be
+// **unfillable from the join on**: the next input loss `DEGRADED` with no slate
+// rather than `FILLER`.
 //
 // # What the slate looks like, before and after
 //

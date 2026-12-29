@@ -141,7 +141,7 @@ func TestACMAFIngestPairWithIdenticalTfdtsSwitchesWithoutOpeningAnInterval(t *te
 	h.expectsFillerReturnDiscards(boundedByEvents, "the active publisher is killed and the channel fills until the pair switches, and the "+
 		"media that arrives for the filled positions is dropped: 143 units in the run that first counted it. Not required: the "+
 		"switch is made inside a tick, and a run whose fill has not closed on the timeline by the sweep has no return to "+
-		"require it at (1 of 3 on the Mac at c38c82ac, D9 on #955)")
+		"require it at (1 of 3 on a Mac, #955)")
 	h.expectsDiscards("sink", "unbounded until a timeline of this lane shows its fill closing before the "+
 		"sweep: the lane ends six seconds after the switch, and no archived run kept its node log (#769)")
 
