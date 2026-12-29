@@ -122,6 +122,7 @@ table for every package under `internal/`), the Python verdict-parser and tsfeed
 the viewer's proxy, rig and page tests and the player driver's verdict tests (`viewer-check`; no
 lane plays the viewer page in a browser, so its stubbed page tests are that logic's only coverage),
 the console's PromQL read by Prometheus's own parser (`promql-check`),
+the form of the changelog's entry files (`changelog-check`),
 and the alert-rule evaluation (`alerts-test`: promtool, built once per user from the Prometheus
 module the Makefile pins, which that first build downloads). The `check` targets are independent, so `make -j8 check` runs them
 side by side: on a Mac it took 90 s where one after another took 175-204 s, with the same verdicts;
@@ -131,6 +132,7 @@ judged, and what each gate cannot see, is [`verification.md`](verification.md). 
 | You touched… | Run before pushing | What catches you if you don't |
 |---|---|---|
 | anything at all | `make check` | CI, identically |
+| anything a user would notice | an entry file in [`changelog.d/`](../changelog.d/README.md), then `make check` | `changelog-check` for its form; that it is missing, only a reviewer |
 | `pkg/api` | `make check` | `pkg/api/freeze_test.go` (stability, signatures), `api-deps` (imports) |
 | `go.mod` — a dependency bump, or a new import | `make vulncheck` (pinned govulncheck, live database; fails only on a vulnerability the module's code reaches) | the `govulncheck` workflow on push, pull request and weekday mornings — not in `make check`, since the database moves |
 | added or removed a package under `internal/` | a row in `docs/architecture.md`'s build-unit table, then `make check` | `conventions` |

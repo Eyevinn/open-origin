@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Changes since the latest release are listed in [changelog.d](changelog.d/).
+
+## [0.3.0] - 2027-01-01
+
 ### Added
 
 - `open-origin serve --takeover` replaces a running node on its `node.segdir`: it takes the node's
@@ -134,7 +138,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `hls-pull` master shows as its host alone in `/api/streams`' `endpoint` (`hls-pull://<host>`)
   and `reason`, a refused `url` drops its query, and logs name a request by its relative URI
 
-## [0.2.0] - 2026-11-19
+## 0.2.0 - 2026-11-19
 
 ### Added
 
@@ -281,7 +285,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - mp4ff v0.65.0, hi265 v0.6.2 and hi264 v0.12.2: hi265 refuses an HEVC slice whose QP is outside
   0 to 51, where it panicked, so `/preview.jpg` and thumbnails answer `decode` for it, not `panic`
 
-## [0.1.0] - 2026-11-06
+## 0.1.0 - 2026-11-06
 
 ### Added
 
@@ -405,6 +409,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Built with the go1.26.10 toolchain, which fixes standard-library CVEs in `net/http`,
   `net/textproto`, `crypto/tls`, `crypto/x509` and `html/template`; `golang.org/x/net` is v0.61.0
 
-[Unreleased]: https://github.com/Eyevinn/open-origin/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/Eyevinn/open-origin/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/Eyevinn/open-origin/releases/tag/v0.1.0
+[Unreleased]: https://github.com/Eyevinn/open-origin/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Eyevinn/open-origin/releases/tag/v0.3.0

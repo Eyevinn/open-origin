@@ -89,6 +89,7 @@ These live beside the thing they document, under the rule in § 2.4.
 
 | File | The question it answers |
 |---|---|
+| [`changelog.d/README.md`](../changelog.d/README.md) | How do I say what my change means for users, and what happens to those entries at a release? |
 | [`test/player/README.md`](../test/player/README.md) | How do I put a real browser player — hls.js, dash.js, Safari's own engine — against a running node? |
 | [`viewer/README.md`](../viewer/README.md) | How do I list a node's programmes and play one, live or from its start, in a browser? |
 | [`test/tsfeed/README.md`](../test/tsfeed/README.md) | How do I feed something other than one clean stream: damaged TS, a cut leg of a ladder? |
@@ -257,8 +258,9 @@ the other went. Code comments cite section numbers, so `git grep -n 'user-guide\
 definition. `REQUIREMENTS.md` only when it changes what is in scope or at what priority — and citing
 a requirement ID in a new `.go` or `.cue` file is a documentation change too, since `make
 conventions` gates its `UNBUILT` block. `CLAUDE.md` takes nothing. `AGENTS.md` takes a rule
-only when no gate can hold it and no other document states it. `CHANGELOG.md` takes one or two lines under `[Unreleased]`
-per change a user would notice, naming the affected command, flag, config key or API. The
+only when no gate can hold it and no other document states it. `CHANGELOG.md` takes the
+entries of a release when it is prepared; until then a change that a user would notice is a file in
+`changelog.d/`, one or two lines naming the affected command, flag, config key, metric or API. The
 READMEs outside `docs/` follow § 2.4.
 
 **Adding a document** is a new row in § 1, in the same commit, and the row is not finished until it

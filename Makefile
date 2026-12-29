@@ -196,13 +196,13 @@ GO_TOOL = go tool -modfile=tools/go.mod
 RUN ?=
 GO_TEST_RUN = $(if $(value RUN),-run '$(value RUN)',)
 
-.PHONY: check build test golden race cover vet-tags conventions conformance-verdict-check tsfeed-check promql-check alerts-test lint vulncheck api-deps silence silence-check dolby-silence dolby-silence-check oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose console-check viewer-check player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
+.PHONY: check build test golden race cover vet-tags conventions conformance-verdict-check tsfeed-check promql-check alerts-test changelog-check lint vulncheck api-deps silence silence-check dolby-silence dolby-silence-check oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose console-check viewer-check player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
 
 ## check: build, test, lint, the tagged-file type check, pkg/api's import gate,
 ## the convention greps, the conformance-verdict and feed-sender tests, the
-## console's and viewer's JS tests, the console's PromQL and the alert-rule
-## tests — the one command CI runs
-check: build test lint vet-tags api-deps silence-check conventions conformance-verdict-check tsfeed-check console-check viewer-check promql-check alerts-test
+## console's and viewer's JS tests, the console's PromQL, the alert-rule tests
+## and the changelog's entry files — the one command CI runs
+check: build test lint vet-tags api-deps silence-check conventions conformance-verdict-check tsfeed-check console-check viewer-check promql-check alerts-test changelog-check
 
 ## build: the single static pure-Go binary. Version identity comes from
 ## runtime/debug.ReadBuildInfo inside the binary, so nothing is stamped here.
@@ -635,6 +635,12 @@ alerts-test:
 		GOWORK=off go -C "$$dir" build -mod=readonly -o $(PROMTOOL).$$$$ ./cmd/promtool && \
 		mv -f $(PROMTOOL).$$$$ $(PROMTOOL); }
 	$(PROMTOOL) test rules deploy/alerts_test.yaml
+
+## changelog-check: the entry files in changelog.d and the top of CHANGELOG.md,
+## as changelog.d/README.md describes them. It looks for the tag of the latest
+## version, so a clone needs its tags (CI's checkout fetches them).
+changelog-check:
+	scripts/check-changelog.sh
 
 # LIVE_WITH_SKIP_SUMMARY runs the go test command line $(1) for `live` and
 # `live-player` (dev-1621): it echoes and streams the run as before, then lists

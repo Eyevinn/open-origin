@@ -30,5 +30,8 @@ conventions` checks that every citation resolves); a number that is missing here
 21. No path or host name of a machine and no session id enters the tree, a commit message or a pull
     request.
 
+A change that users will notice adds an entry file, as [`changelog.d/README.md`](changelog.d/README.md)
+describes. `CHANGELOG.md` is edited only in the pull request that prepares a release.
+
 A claim that something was verified uses one of the seven words in
 [`docs/verification.md`](docs/verification.md) § 7.

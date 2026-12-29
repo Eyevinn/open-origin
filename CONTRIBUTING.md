@@ -15,7 +15,9 @@ We follow the [GitHub Flow](https://guides.github.com/introduction/flow/index.ht
 3.  If you've changed APIs, update the documentation.
 4.  Ensure `make check` passes. The [developer guide](docs/developer-guide.md) §4 says which
     other gates apply to what you touched.
-5.  Issue that pull request!
+5.  For a change that users will notice, add an entry file to [changelog.d](changelog.d/), as its
+    [README](changelog.d/README.md) describes, instead of editing `CHANGELOG.md`.
+6.  Issue that pull request!
 
 When submitting code changes your submissions are understood to be under the same MIT License that covers the project. Feel free to contact Eyevinn Technology if that's a concern.
 
